@@ -129,3 +129,95 @@ trace:
   - "client -> edge -> api -> db"
   - { path: ["db", "api", "edge", "client"], color: "#10B981", duration_ms: 480 }
 ```
+
+---
+
+# 6. コード進化 Morph（`code-morph`）
+
+WWDC Magic Move 風に、共通行が滑らかにスライド移動しながら追加行がハイライト出現します。
+
+```code-morph
+title: "src/render.rs"
+lang: "rust"
+steps:
+  - label: "Naive Sync"
+    code: |
+      pub fn render_deck(md: &str) -> Vec<u8> {
+          let slides = parse_markdown(md);
+          encode_pptx(&slides)
+      }
+  - label: "Add Auto-Layout"
+    code: |
+      pub fn render_deck(md: &str) -> Vec<u8> {
+          let slides = parse_markdown(md);
+          let layout = auto_layout(&slides, Palette::dads());
+          encode_pptx(&layout)
+      }
+  - label: "Self-Healing Diagnostics"
+    code: |
+      pub fn render_deck(md: &str) -> Result<Vec<u8>> {
+          let slides = parse_markdown(md);
+          let layout = auto_layout(&slides, Palette::dads());
+          ensure_zero_overlap(&layout)?;
+          Ok(encode_pptx(&layout))
+      }
+```
+
+---
+
+# 7. クリック参加型ライブクイズ（`quiz`）
+
+選択肢カードをクリックすると `OnShapeClick` トリガーで正誤バッジ・解説カードが連動表示されます。
+
+```quiz
+question: "soraneDocs の動的スライドが PowerPoint でもそのまま動く理由は？"
+explanation: "すべて標準 OOXML（p:timing アニメーション + p14:morph 変形 + OnShapeClick トリガー）へ純 Rust で直接コンパイルするためです。"
+options:
+  - { label: "A", text: "内部で MP4 動画に書き出しているから" }
+  - { label: "B", text: "OOXML ネイティブの Morph とアニメーションへコンパイルしているから", correct: true }
+  - { label: "C", text: "HTML と JavaScript を埋め込んでいるから" }
+  - { label: "D", text: "外部クラウドサーバで毎フレーム描画しているから" }
+```
+
+---
+
+# 8. 動的サンキーフロー（`sankey`）
+
+ステージごとにノードと帯が `Wipe(Left)` で左から右へ流れ込み、転換率％がカスケード表示されます。
+
+```sankey
+title: "ドキュメント作成から配布までの転換フロー"
+unit: "件"
+stages:
+  - name: "1. 起案"
+    nodes:
+      - { id: md, label: "Markdown 執筆", value: 1000 }
+  - name: "2. 自動整形"
+    nodes:
+      - { id: pptx, label: "PPTX 出力", value: 620 }
+      - { id: docx, label: "DOCX 配布資料", value: 380 }
+  - name: "3. 配布完了"
+    nodes:
+      - { id: live, label: "docs.sorane.dev 公開", value: 840 }
+flows:
+  - "md -> pptx: 620"
+  - "md -> docx: 380"
+  - "pptx -> live: 540"
+  - "docx -> live: 300"
+```
+
+---
+
+# 9. タイプライター実行ターミナル（`terminal animate`）
+
+ネット接続なしで絶対に失敗しないライブデモ演出。コマンド行は左から `Wipe`、出力行は順に `Fade` 出現します。
+
+```terminal animate title="sorane-cli — build & verify"
+$ sorane build dynamic-motion-showcase.md --out deck.pptx
+  ✓ Parsed 9 authored slides -> expanded 15 Morph/animated slides
+  ✓ Placed 12 wordcloud tags (0 overlaps, 0 out-of-bounds)
+  ✓ Compiled 4 bar-race + 3 code-morph transitions (morph 650ms)
+$ sorane diagnose deck.pptx --strict
+  PASS — 0 geometric warnings across 15 slides (18ms)
+```
+

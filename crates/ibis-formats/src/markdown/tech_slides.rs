@@ -326,7 +326,7 @@ pub(super) fn build_terminal_shapes(
     info: Option<&str>,
     code: &str,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
-) -> Vec<Shape> {
+) -> (Vec<Shape>, Vec<ibis_doc_model::animation::Animation>) {
     let meta = parse_code_fence_meta(info);
     let title = meta.title.unwrap_or_else(|| "zsh — terminal".to_string());
 
@@ -496,13 +496,48 @@ pub(super) fn build_terminal_shapes(
         bottom: 110_000,
     };
     autofit_paragraphs(&mut paragraphs, body_frame.width, body_frame.height, insets, 950);
+    let body_id = fresh_shape_id();
     shapes.push(Shape::new(
-        fresh_shape_id(),
+        body_id,
         body_frame,
         ShapeKind::TextBox(make_text_body(paragraphs, VerticalAnchor::Top, insets)),
     ));
 
-    shapes
+    let mut animations = Vec::new();
+    let animate = info.is_some_and(|s| {
+        s.split_whitespace().any(|tok| {
+            let t = tok.trim();
+            t.eq_ignore_ascii_case("animate")
+                || t.eq_ignore_ascii_case("animate=true")
+                || t.eq_ignore_ascii_case("typewriter")
+        })
+    });
+    if animate {
+        use ibis_doc_model::animation::{
+            Animation, AnimationClass, AnimationLook, AnimationSide, AnimationStart,
+        };
+        let mut delay_ms = 120u32;
+        for (p_idx, line) in code.lines().enumerate() {
+            let trimmed = line.trim_start();
+            let is_cmd = trimmed.starts_with("$ ")
+                || trimmed.starts_with("% ")
+                || trimmed.starts_with("> ");
+            let (look, dur, step_gap) = if is_cmd {
+                (AnimationLook::Wipe(AnimationSide::Left), 380, 480)
+            } else {
+                (AnimationLook::Fade, 180, 170)
+            };
+            let mut anim = Animation::effect(body_id, AnimationClass::Entrance, look);
+            anim.start = AnimationStart::WithPrevious;
+            anim.delay = delay_ms;
+            anim.duration = dur;
+            anim.paragraph = Some((p_idx as u32, p_idx as u32));
+            animations.push(anim);
+            delay_ms += step_gap;
+        }
+    }
+
+    (shapes, animations)
 }
 
 // ---------------------------------------------------------------------------

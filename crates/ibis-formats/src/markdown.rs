@@ -11038,7 +11038,9 @@ pub fn open_markdown_presentation_with_in_memory_assets(
     let expanded_buf = tech_slides::expand_frontmatter_vars(initial_fm, raw_trimmed);
     let after_vars = expanded_buf.as_deref().unwrap_or(raw_trimmed);
     let bar_race_buf = dynamic_slides::expand_bar_race_slides(after_vars);
-    let raw_text = bar_race_buf.as_deref().unwrap_or(after_vars);
+    let after_race = bar_race_buf.as_deref().unwrap_or(after_vars);
+    let code_morph_buf = dynamic_slides::expand_code_morph_slides(after_race);
+    let raw_text = code_morph_buf.as_deref().unwrap_or(after_race);
     let (frontmatter, body) = roundtrip::frontmatter(raw_text.trim_start())
         .map_or((None, raw_text), |(metadata, body)| (Some(metadata), body));
     let mut builtin_ds_name: Option<String> = None;
@@ -17850,15 +17852,15 @@ edges:
 
     #[test]
     fn slide_auto_layout_dynamic_motion_showcase_wordcloud_bar_race_chart_and_trace() {
-        use ibis_doc_model::animation::{AnimationClass, AnimationLook};
+        use ibis_doc_model::animation::{AnimationClass, AnimationLook, AnimationTrigger};
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../www/samples/dynamic-motion-showcase.md");
         let md = std::fs::read(&path).expect("read dynamic-motion-showcase.md");
         let opened = open_markdown_presentation(md).expect("build dynamic showcase pptx");
         let deck = &opened.presentation;
 
-        // 6 authored slides, where slide #2 (bar-race with 4 frames) expands into 4 slides => 9 slides total!
-        assert_eq!(deck.slides.len(), 9, "bar-race should expand 1 slide into 4 frames");
+        // 10 authored slides: bar-race (1->4) + code-morph (1->3) => 15 slides total!
+        assert_eq!(deck.slides.len(), 15, "bar-race(4) + code-morph(3) should expand to 15 slides");
 
         // Slide 1 (index 1): wordcloud with Zoom cascade + Emphasis::Scale pulse
         let wc = &deck.slides[1];
@@ -17925,7 +17927,50 @@ edges:
             .count();
         assert_eq!(motion_count, 6, "expected 6 Motion hops (3 forward + 3 return)");
 
-        // Zero geometric layout issues across ALL 9 slides
+        // Slides 9..=11: 3 code-morph slides sharing !!code-window + !!code-* line Morph IDs
+        for cm_idx in 9..=11 {
+            let s = &deck.slides[cm_idx];
+            assert!(
+                s.shape_names.values().any(|n| n == "!!code-window"),
+                "code-morph step {cm_idx} missing !!code-window"
+            );
+            assert!(
+                s.shape_names.values().filter(|n| n.starts_with("!!code-")).count() >= 7,
+                "code-morph step {cm_idx} should tag code lines with !!code-* morph names"
+            );
+            if cm_idx > 9 {
+                assert_eq!(
+                    s.transition.as_ref().map(|t| t.effect.as_str()),
+                    Some("morph"),
+                    "code-morph step {cm_idx} should use morph transition"
+                );
+            }
+        }
+
+        // Slide 12: interactive quiz with OnShapeClick triggers
+        let qz = &deck.slides[12];
+        let click_triggered = qz
+            .animations
+            .iter()
+            .filter(|a| matches!(a.trigger, AnimationTrigger::OnShapeClick(_)))
+            .count();
+        assert!(click_triggered >= 9, "expected >=9 OnShapeClick quiz animations, got {click_triggered}");
+
+        // Slide 13: animated sankey with staggered Wipe nodes & flow ribbons
+        let sk = &deck.slides[13];
+        let sk_wipes = sk
+            .animations
+            .iter()
+            .filter(|a| matches!(a.look, AnimationLook::Wipe(_)))
+            .count();
+        assert!(sk_wipes >= 8, "expected >=8 sankey Wipe animations, got {sk_wipes}");
+
+        // Slide 14: animated typewriter terminal (per-paragraph Wipe + Fade)
+        let tm = &deck.slides[14];
+        let para_anims = tm.animations.iter().filter(|a| a.paragraph.is_some()).count();
+        assert_eq!(para_anims, 6, "expected 6 per-line terminal typewriter animations");
+
+        // Zero geometric layout issues across ALL 15 slides
         for (idx, slide) in deck.slides.iter().enumerate() {
             let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
             let geom: Vec<_> = diags
@@ -17944,7 +17989,7 @@ edges:
             .source
             .save(&opened.presentation, crate::SaveOptions::default())
             .expect("save dynamic showcase pptx");
-        assert!(pptx_bytes.len() > 20_000, "saved pptx unexpectedly small");
+        assert!(pptx_bytes.len() > 25_000, "saved pptx unexpectedly small");
     }
 
     #[test]

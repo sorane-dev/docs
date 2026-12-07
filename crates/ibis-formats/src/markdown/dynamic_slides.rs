@@ -1416,3 +1416,1000 @@ pub(super) fn build_arch_trace_flow(
 
     (shapes, animations)
 }
+
+// ============================================================================
+// 5. Code Evolution Auto-Morph (```code-morph -> ```code-morph-frame)
+// ============================================================================
+
+#[derive(Debug, Clone, Deserialize)]
+struct CodeMorphSpec {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    lang: Option<String>,
+    #[serde(default)]
+    auto_advance_ms: Option<u32>,
+    #[serde(default)]
+    steps: Vec<CodeMorphStepInput>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct CodeMorphStepInput {
+    label: String,
+    code: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct CodeMorphFrameRendered {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    lang: Option<String>,
+    label: String,
+    step_index: usize,
+    step_count: usize,
+    #[serde(default)]
+    auto_advance_ms: Option<u32>,
+    lines: Vec<CodeMorphLine>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct CodeMorphLine {
+    text: String,
+    morph_key: String,
+    #[serde(default)]
+    added: bool,
+}
+
+fn fnv1a_hex(s: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:012x}")
+}
+
+/// Expands any Markdown slide containing a ` ```code-morph ` fence (with >= 2 steps)
+/// into N consecutive Marp slides linked by `<!-- _transition: morph 600ms -->`.
+pub(super) fn expand_code_morph_slides(markdown: &str) -> Option<String> {
+    if !markdown.contains("code-morph") {
+        return None;
+    }
+    let (fm_prefix, body) = if markdown.starts_with("---\n") || markdown.starts_with("---\r\n") {
+        let mut offset = 0usize;
+        let mut found_end = None;
+        for (idx, line) in markdown.split_inclusive('\n').enumerate() {
+            offset += line.len();
+            if idx > 0 && line.trim() == "---" {
+                found_end = Some(offset);
+                break;
+            }
+        }
+        if let Some(end) = found_end {
+            (&markdown[..end], &markdown[end..])
+        } else {
+            ("", markdown)
+        }
+    } else {
+        ("", markdown)
+    };
+
+    let mut slides: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut in_fence = false;
+    for line in body.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            cur.push_str(line);
+        } else if !in_fence && trimmed == "---" {
+            slides.push(std::mem::take(&mut cur));
+        } else {
+            cur.push_str(line);
+        }
+    }
+    slides.push(cur);
+
+    let mut changed = false;
+    let mut out_slides: Vec<String> = Vec::with_capacity(slides.len());
+    for slide in slides {
+        if let Some(expanded) = try_expand_single_code_morph_slide(&slide) {
+            changed = true;
+            out_slides.extend(expanded);
+        } else {
+            out_slides.push(slide);
+        }
+    }
+    if !changed {
+        return None;
+    }
+
+    let mut result = String::with_capacity(markdown.len() * 2);
+    result.push_str(fm_prefix);
+    for (idx, s) in out_slides.iter().enumerate() {
+        if idx > 0 {
+            if !result.ends_with('\n') {
+                result.push('\n');
+            }
+            result.push_str("---\n");
+        }
+        result.push_str(s);
+    }
+    Some(result)
+}
+
+fn try_expand_single_code_morph_slide(slide: &str) -> Option<Vec<String>> {
+    let lines: Vec<&str> = slide.lines().collect();
+    let mut fence_start = None;
+    let mut fence_end = None;
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if fence_start.is_none() {
+            if trimmed == "```code-morph" || trimmed.starts_with("```code-morph ") {
+                fence_start = Some(i);
+            }
+        } else if trimmed == "```" {
+            fence_end = Some(i);
+            break;
+        }
+    }
+    let (start, end) = (fence_start?, fence_end?);
+    let yaml = lines[start + 1..end].join("\n");
+    let spec: CodeMorphSpec = serde_saphyr::from_str(&yaml).ok()?;
+    if spec.steps.len() < 2 {
+        return None;
+    }
+
+    let before = lines[..start].join("\n");
+    let after = lines[end + 1..].join("\n");
+    let total = spec.steps.len();
+    let mut prev_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut generated = Vec::with_capacity(total);
+
+    for (s_idx, step) in spec.steps.iter().enumerate() {
+        let mut occ: HashMap<String, usize> = HashMap::new();
+        let mut step_lines: Vec<CodeMorphLine> = Vec::new();
+        let mut cur_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        for raw_line in step.code.lines() {
+            let norm = raw_line.trim().to_owned();
+            let count = occ.entry(norm.clone()).or_insert(0);
+            let key = format!("!!code-{}-{}", fnv1a_hex(&norm), *count);
+            *count += 1;
+            let added = s_idx > 0 && !norm.is_empty() && !prev_keys.contains(&key);
+            cur_keys.insert(key.clone());
+            step_lines.push(CodeMorphLine {
+                text: raw_line.to_owned(),
+                morph_key: key,
+                added,
+            });
+        }
+        prev_keys = cur_keys;
+
+        let mut frame_yaml = String::new();
+        if let Some(ref t) = spec.title {
+            frame_yaml.push_str(&format!("title: {:?}\n", t));
+        }
+        if let Some(ref l) = spec.lang {
+            frame_yaml.push_str(&format!("lang: {:?}\n", l));
+        }
+        frame_yaml.push_str(&format!("label: {:?}\n", step.label));
+        frame_yaml.push_str(&format!("step_index: {}\n", s_idx));
+        frame_yaml.push_str(&format!("step_count: {}\n", total));
+        if let Some(ms) = spec.auto_advance_ms {
+            frame_yaml.push_str(&format!("auto_advance_ms: {}\n", ms));
+        }
+        frame_yaml.push_str("lines:\n");
+        for cl in &step_lines {
+            frame_yaml.push_str(&format!(
+                "  - {{ text: {:?}, morph_key: {:?}, added: {} }}\n",
+                cl.text, cl.morph_key, cl.added
+            ));
+        }
+
+        let mut s = String::new();
+        if s_idx > 0 {
+            s.push_str("<!-- _transition: morph 600ms -->\n");
+        }
+        if !before.trim().is_empty() {
+            s.push_str(before.trim_end());
+            s.push('\n');
+        }
+        s.push_str("```code-morph-frame\n");
+        s.push_str(&frame_yaml);
+        s.push_str("```\n");
+        if s_idx == 0 && !after.trim().is_empty() {
+            s.push_str(after.trim_start_matches('\n'));
+            if !s.ends_with('\n') {
+                s.push('\n');
+            }
+        }
+        generated.push(s);
+    }
+
+    Some(generated)
+}
+
+pub(super) fn build_code_morph_frame_shapes(
+    frame: EmuRect,
+    code: &str,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Option<DynamicVisualOutput> {
+    let spec: CodeMorphFrameRendered = serde_saphyr::from_str(code).ok()?;
+    if spec.lines.is_empty() {
+        return None;
+    }
+    let mut out = DynamicVisualOutput::default();
+    out.auto_advance_ms = spec.auto_advance_ms;
+    if spec.step_index > 0 {
+        out.morph_transition_ms = Some(600);
+    }
+
+    let bg = Rgb::from_rgb(15, 23, 42);
+    let chrome_bg = Rgb::from_rgb(30, 41, 59);
+    let border_col = Rgb::from_rgb(51, 65, 85);
+    let header_h: Emu = 420_000;
+
+    // Window backdrop (decorative, morphs in place)
+    let mut backdrop = AutoShape::new(
+        Geometry::RoundRect { radius: 10_000 },
+        Fill::Solid(Color::opaque(bg)),
+        Some(solid_stroke(border_col, 12_700)),
+    );
+    backdrop.shadow = Some(subtle_card_shadow(true));
+    let bg_id = fresh_shape_id();
+    out.shapes.push(Shape::new(bg_id, frame, ShapeKind::Auto(backdrop)));
+    out.morph_names.push((bg_id, "!!code-window".to_owned()));
+
+    // Header chrome bar
+    let bar_id = fresh_shape_id();
+    out.shapes.push(Shape::new(
+        bar_id,
+        EmuRect::new(frame.x, frame.y, frame.width, header_h),
+        ShapeKind::Auto(AutoShape::new(
+            Geometry::Rect,
+            Fill::Solid(Color::opaque(chrome_bg)),
+            Some(solid_stroke(border_col, 9_525)),
+        )),
+    ));
+    out.morph_names.push((bar_id, "!!code-chrome".to_owned()));
+
+    // Traffic lights
+    let dot_d: Emu = 105_000;
+    let dot_y = frame.y + (header_h - dot_d) / 2;
+    for (i, rgb) in [
+        Rgb::from_rgb(239, 68, 68),
+        Rgb::from_rgb(245, 158, 11),
+        Rgb::from_rgb(34, 197, 94),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let did = fresh_shape_id();
+        out.shapes.push(Shape::new(
+            did,
+            EmuRect::new(frame.x + 150_000 + (i as i64) * 175_000, dot_y, dot_d, dot_d),
+            ShapeKind::Auto(AutoShape::new(
+                Geometry::Ellipse,
+                Fill::Solid(Color::opaque(rgb)),
+                None,
+            )),
+        ));
+        out.morph_names.push((did, format!("!!code-dot-{i}")));
+    }
+
+    // Window title + Step badge (non-overlapping)
+    let badge_w: Emu = 3_100_000;
+    let title_str = spec
+        .title
+        .clone()
+        .or_else(|| spec.lang.as_ref().map(|l| format!("source.{l}")))
+        .unwrap_or_else(|| "code".to_owned());
+    let title_id = fresh_shape_id();
+    out.shapes.push(Shape::new(
+        title_id,
+        EmuRect::new(
+            frame.x + 740_000,
+            frame.y,
+            (frame.width - 740_000 - badge_w - 160_000).max(800_000),
+            header_h,
+        ),
+        ShapeKind::TextBox(make_text_body(
+            vec![Paragraph {
+                runs: vec![Run {
+                    text: title_str,
+                    style: RunStyle {
+                        font_size: Some(1100),
+                        bold: Some(true),
+                        font: Some("Consolas".to_owned()),
+                        color: Some(Rgb::from_rgb(148, 163, 184)),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            VerticalAnchor::Middle,
+            Insets::default(),
+        )),
+    ));
+    out.morph_names.push((title_id, "!!code-title".to_owned()));
+
+    let step_badge_rect = EmuRect::new(
+        frame.x + frame.width - badge_w - 100_000,
+        frame.y + 45_000,
+        badge_w,
+        header_h - 90_000,
+    );
+    let mut step_paras = vec![Paragraph {
+        align: Some(TextAlign::Center),
+        runs: vec![Run {
+            text: format!(
+                "Step {}/{} — {}",
+                spec.step_index + 1,
+                spec.step_count,
+                spec.label
+            ),
+            style: RunStyle {
+                font_size: Some(1000),
+                bold: Some(true),
+                color: Some(Rgb(0xFFFFFF)),
+                ..RunStyle::default()
+            },
+        }],
+        ..Paragraph::default()
+    }];
+    autofit_paragraphs(&mut step_paras, step_badge_rect.width, step_badge_rect.height, Insets::default(), 750);
+    let mut step_pill = AutoShape::new(
+        Geometry::RoundRect { radius: 30_000 },
+        Fill::Solid(Color::opaque(palette.primary)),
+        None,
+    );
+    step_pill.text = Some(make_text_body(step_paras, VerticalAnchor::Middle, Insets::default()));
+    let step_id = fresh_shape_id();
+    out.shapes.push(Shape::new(step_id, step_badge_rect, ShapeKind::Auto(step_pill)));
+    out.morph_names.push((step_id, "!!code-step-badge".to_owned()));
+
+    // Individual code lines (each gets its own Morph ID so unchanged lines glide vertically!)
+    let body_y = frame.y + header_h + 110_000;
+    let body_h = (frame.height - header_h - 200_000).max(800_000);
+    let n = spec.lines.len().min(16);
+    let row_h = (body_h / (n.max(1) as i64)).clamp(230_000, 360_000);
+    let font_pt = if row_h >= 310_000 { 1250 } else if row_h >= 260_000 { 1100 } else { 950 };
+
+    for (idx, cl) in spec.lines.iter().take(n).enumerate() {
+        let y = body_y + (idx as i64) * row_h;
+        if cl.added {
+            // Subtle green accent bar on left for newly introduced lines (decorative, text: None)
+            let hl_rect = EmuRect::new(frame.x + 80_000, y + 10_000, frame.width - 160_000, row_h - 20_000);
+            let hl = AutoShape::new(
+                Geometry::RoundRect { radius: 8_000 },
+                Fill::Solid(Color::opaque(Rgb::from_rgb(20, 53, 44))),
+                None,
+            );
+            out.shapes.push(Shape::new(fresh_shape_id(), hl_rect, ShapeKind::Auto(hl)));
+        }
+
+        let line_rect = EmuRect::new(frame.x + 150_000, y, frame.width - 300_000, row_h);
+        let prefix = if cl.added { "+ " } else { "  " };
+        let line_color = if cl.added {
+            Rgb::from_rgb(134, 239, 172)
+        } else if cl.text.trim_start().starts_with("//") || cl.text.trim_start().starts_with('#') {
+            Rgb::from_rgb(148, 163, 184)
+        } else {
+            Rgb::from_rgb(241, 245, 249)
+        };
+        let mut paras = vec![Paragraph {
+            runs: vec![
+                Run {
+                    text: format!("{:>2} {prefix}", idx + 1),
+                    style: RunStyle {
+                        font_size: Some(font_pt),
+                        font: Some("Consolas".to_owned()),
+                        color: Some(if cl.added {
+                            Rgb::from_rgb(52, 211, 153)
+                        } else {
+                            Rgb::from_rgb(100, 116, 139)
+                        }),
+                        ..RunStyle::default()
+                    },
+                },
+                Run {
+                    text: cl.text.clone(),
+                    style: RunStyle {
+                        font_size: Some(font_pt),
+                        bold: Some(cl.added),
+                        font: Some("Consolas".to_owned()),
+                        color: Some(line_color),
+                        ..RunStyle::default()
+                    },
+                },
+            ],
+            ..Paragraph::default()
+        }];
+        autofit_paragraphs(&mut paras, line_rect.width, line_rect.height, Insets::default(), 750);
+        let lid = fresh_shape_id();
+        out.shapes.push(Shape::new(
+            lid,
+            line_rect,
+            ShapeKind::TextBox(make_text_body(paras, VerticalAnchor::Middle, Insets::default())),
+        ));
+        out.morph_names.push((lid, cl.morph_key.clone()));
+    }
+
+    Some(out)
+}
+
+// ============================================================================
+// 6. Interactive Click-Triggered Live Quiz (```quiz)
+// ============================================================================
+
+#[derive(Debug, Clone, Deserialize)]
+struct QuizSpec {
+    question: String,
+    #[serde(default)]
+    explanation: Option<String>,
+    #[serde(default)]
+    options: Vec<QuizOptionInput>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct QuizOptionInput {
+    #[serde(default)]
+    label: Option<String>,
+    text: String,
+    #[serde(default)]
+    correct: bool,
+    #[serde(default)]
+    feedback: Option<String>,
+}
+
+pub(super) fn build_quiz_shapes(
+    frame: EmuRect,
+    code: &str,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Option<DynamicVisualOutput> {
+    let spec: QuizSpec = serde_saphyr::from_str(code).ok()?;
+    if spec.options.is_empty() {
+        return None;
+    }
+
+    let mut out = DynamicVisualOutput::default();
+    let q_h: Emu = 620_000;
+    let expl_h: Emu = if spec.explanation.is_some() { 540_000 } else { 0 };
+    let gap: Emu = 140_000;
+
+    // 1. Question banner
+    let q_rect = EmuRect::new(frame.x, frame.y, frame.width, q_h);
+    let q_bg = if palette.is_dark {
+        blend_rgb(palette.primary, palette.surface, 0.72)
+    } else {
+        blend_rgb(palette.primary, Rgb(0xFFFFFF), 0.88)
+    };
+    let mut q_paras = vec![Paragraph {
+        runs: vec![
+            Run {
+                text: "Q. ".to_owned(),
+                style: RunStyle {
+                    font_size: Some(1600),
+                    bold: Some(true),
+                    color: Some(palette.primary),
+                    ..RunStyle::default()
+                },
+            },
+            Run {
+                text: spec.question.clone(),
+                style: RunStyle {
+                    font_size: Some(1500),
+                    bold: Some(true),
+                    color: Some(palette.text),
+                    ..RunStyle::default()
+                },
+            },
+        ],
+        ..Paragraph::default()
+    }];
+    let q_insets = Insets { left: 160_000, right: 160_000, top: 80_000, bottom: 80_000 };
+    autofit_paragraphs(&mut q_paras, q_rect.width, q_rect.height, q_insets, 1000);
+    let mut q_card = AutoShape::new(
+        Geometry::RoundRect { radius: 20_000 },
+        Fill::Solid(Color::opaque(q_bg)),
+        Some(solid_stroke(palette.primary, 15_875)),
+    );
+    q_card.text = Some(make_text_body(q_paras, VerticalAnchor::Middle, q_insets));
+    out.shapes.push(Shape::new(fresh_shape_id(), q_rect, ShapeKind::Auto(q_card)));
+
+    // 2. Option cards grid (2 columns when >= 4 options, else 1 column)
+    let grid_y = frame.y + q_h + gap;
+    let grid_h = (frame.height - q_h - expl_h - gap * if expl_h > 0 { 2 } else { 1 }).max(1_200_000);
+    let opts = &spec.options[..spec.options.len().min(6)];
+    let cols: i64 = if opts.len() >= 4 { 2 } else { 1 };
+    let rows: i64 = ((opts.len() as i64) + cols - 1) / cols;
+    let col_gap: Emu = 160_000;
+    let row_gap: Emu = 120_000;
+    let cell_w = (frame.width - col_gap * (cols - 1)) / cols;
+    let cell_h = ((grid_h - row_gap * (rows - 1).max(0)) / rows.max(1)).clamp(420_000, 920_000);
+    let badge_w: Emu = 760_000;
+    let inner_gap: Emu = 70_000;
+
+    let mut correct_card_ids: Vec<ShapeId> = Vec::new();
+    let letters = ["A", "B", "C", "D", "E", "F"];
+
+    for (idx, opt) in opts.iter().enumerate() {
+        let col = (idx as i64) % cols;
+        let row = (idx as i64) / cols;
+        let cx = frame.x + col * (cell_w + col_gap);
+        let cy = grid_y + row * (cell_h + row_gap);
+
+        let card_w = (cell_w - badge_w - inner_gap).max(1_000_000);
+        let card_rect = EmuRect::new(cx, cy, card_w, cell_h);
+        let badge_rect = EmuRect::new(cx + card_w + inner_gap, cy + 40_000, badge_w, cell_h - 80_000);
+
+        let lbl = opt
+            .label
+            .clone()
+            .unwrap_or_else(|| letters.get(idx).copied().unwrap_or("?").to_owned());
+        let card_bg = if palette.is_dark {
+            Rgb::from_rgb(30, 41, 59)
+        } else {
+            Rgb(0xFFFFFF)
+        };
+        let mut opt_paras = vec![Paragraph {
+            runs: vec![
+                Run {
+                    text: format!("[{lbl}] "),
+                    style: RunStyle {
+                        font_size: Some(1350),
+                        bold: Some(true),
+                        color: Some(palette.primary),
+                        ..RunStyle::default()
+                    },
+                },
+                Run {
+                    text: opt.text.clone(),
+                    style: RunStyle {
+                        font_size: Some(1300),
+                        color: Some(palette.text),
+                        ..RunStyle::default()
+                    },
+                },
+            ],
+            ..Paragraph::default()
+        }];
+        let c_insets = Insets { left: 130_000, right: 110_000, top: 60_000, bottom: 60_000 };
+        autofit_paragraphs(&mut opt_paras, card_rect.width, card_rect.height, c_insets, 950);
+        let mut opt_card = AutoShape::new(
+            Geometry::RoundRect { radius: 18_000 },
+            Fill::Solid(Color::opaque(card_bg)),
+            Some(solid_stroke(blend_rgb(palette.muted, palette.surface, 0.35), 12_700)),
+        );
+        opt_card.shadow = Some(subtle_card_shadow(palette.is_dark));
+        opt_card.text = Some(make_text_body(opt_paras, VerticalAnchor::Middle, c_insets));
+        let card_id = fresh_shape_id();
+        out.shapes.push(Shape::new(card_id, card_rect, ShapeKind::Auto(opt_card)));
+
+        if opt.correct {
+            correct_card_ids.push(card_id);
+        }
+
+        // Click-triggered feedback badge beside the option card (non-overlapping!)
+        let (fb_bg, fb_text) = if opt.correct {
+            (Rgb(0x16A34A), opt.feedback.clone().unwrap_or_else(|| "✓ 正解".to_owned()))
+        } else {
+            (Rgb(0x64748B), opt.feedback.clone().unwrap_or_else(|| "✗ 残念".to_owned()))
+        };
+        let mut fb_paras = vec![Paragraph {
+            align: Some(TextAlign::Center),
+            runs: vec![Run {
+                text: fb_text,
+                style: RunStyle {
+                    font_size: Some(1100),
+                    bold: Some(true),
+                    color: Some(Rgb(0xFFFFFF)),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }];
+        autofit_paragraphs(&mut fb_paras, badge_rect.width, badge_rect.height, Insets::default(), 800);
+        let mut fb_badge = AutoShape::new(
+            Geometry::RoundRect { radius: 22_000 },
+            Fill::Solid(Color::opaque(fb_bg)),
+            None,
+        );
+        fb_badge.text = Some(make_text_body(fb_paras, VerticalAnchor::Middle, Insets::default()));
+        let fb_id = fresh_shape_id();
+        out.shapes.push(Shape::new(fb_id, badge_rect, ShapeKind::Auto(fb_badge)));
+
+        // Clicking this option card reveals its feedback badge via OnShapeClick!
+        let mut reveal = make_anim(
+            fb_id,
+            AnimationClass::Entrance,
+            AnimationLook::Zoom,
+            AnimationStart::OnClick,
+            0,
+            280,
+        );
+        reveal.trigger = AnimationTrigger::OnShapeClick(card_id);
+        out.animations.push(reveal);
+
+        // Celebration pulse on correct card, or dim on wrong card
+        if opt.correct {
+            let mut pulse = make_anim(
+                card_id,
+                AnimationClass::Emphasis,
+                AnimationLook::Scale(105_000, 105_000),
+                AnimationStart::WithPrevious,
+                0,
+                320,
+            );
+            pulse.auto_reverse = true;
+            pulse.trigger = AnimationTrigger::OnShapeClick(card_id);
+            out.animations.push(pulse);
+        } else {
+            let mut dim = make_anim(
+                card_id,
+                AnimationClass::Emphasis,
+                AnimationLook::Scale(96_000, 96_000),
+                AnimationStart::WithPrevious,
+                0,
+                220,
+            );
+            dim.after_effect = AnimationAfterEffect::Dim(Rgb(0x94A3B8));
+            dim.trigger = AnimationTrigger::OnShapeClick(card_id);
+            out.animations.push(dim);
+        }
+    }
+
+    // 3. Explanation reveal banner (triggered when the correct option card is clicked!)
+    if let Some(ref expl) = spec.explanation {
+        let expl_rect = EmuRect::new(frame.x, frame.y + frame.height - expl_h, frame.width, expl_h);
+        let expl_bg = if palette.is_dark {
+            Rgb::from_rgb(20, 53, 44)
+        } else {
+            Rgb::from_rgb(236, 253, 245)
+        };
+        let mut expl_paras = vec![Paragraph {
+            runs: vec![
+                Run {
+                    text: "解説: ".to_owned(),
+                    style: RunStyle {
+                        font_size: Some(1200),
+                        bold: Some(true),
+                        color: Some(Rgb(0x16A34A)),
+                        ..RunStyle::default()
+                    },
+                },
+                Run {
+                    text: expl.clone(),
+                    style: RunStyle {
+                        font_size: Some(1150),
+                        color: Some(palette.text),
+                        ..RunStyle::default()
+                    },
+                },
+            ],
+            ..Paragraph::default()
+        }];
+        let e_insets = Insets { left: 150_000, right: 150_000, top: 60_000, bottom: 60_000 };
+        autofit_paragraphs(&mut expl_paras, expl_rect.width, expl_rect.height, e_insets, 850);
+        let mut expl_card = AutoShape::new(
+            Geometry::RoundRect { radius: 18_000 },
+            Fill::Solid(Color::opaque(expl_bg)),
+            Some(solid_stroke(Rgb(0x16A34A), 12_700)),
+        );
+        expl_card.text = Some(make_text_body(expl_paras, VerticalAnchor::Middle, e_insets));
+        let expl_id = fresh_shape_id();
+        out.shapes.push(Shape::new(expl_id, expl_rect, ShapeKind::Auto(expl_card)));
+
+        let mut reveal_expl = make_anim(
+            expl_id,
+            AnimationClass::Entrance,
+            AnimationLook::Float(AnimationSide::Bottom),
+            AnimationStart::WithPrevious,
+            120,
+            340,
+        );
+        if let Some(&cid) = correct_card_ids.first() {
+            reveal_expl.trigger = AnimationTrigger::OnShapeClick(cid);
+        }
+        out.animations.push(reveal_expl);
+    }
+
+    Some(out)
+}
+
+// ============================================================================
+// 7. Animated Sankey / Flow Diagram (```sankey)
+// ============================================================================
+
+#[derive(Debug, Clone, Deserialize)]
+struct SankeySpec {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    unit: Option<String>,
+    #[serde(default)]
+    stages: Vec<SankeyStageInput>,
+    #[serde(default)]
+    flows: Vec<SankeyFlowInput>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SankeyStageInput {
+    name: String,
+    #[serde(default)]
+    nodes: Vec<SankeyNodeInput>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SankeyNodeInput {
+    id: String,
+    label: String,
+    value: f64,
+    #[serde(default)]
+    color: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum SankeyFlowInput {
+    Detailed {
+        from: String,
+        to: String,
+        value: f64,
+    },
+    Shorthand(String), // "visit -> trial: 420"
+}
+
+pub(super) fn build_sankey_shapes(
+    frame: EmuRect,
+    code: &str,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Option<DynamicVisualOutput> {
+    let spec: SankeySpec = serde_saphyr::from_str(code).ok()?;
+    if spec.stages.len() < 2 {
+        return None;
+    }
+
+    let mut out = DynamicVisualOutput::default();
+    let unit = spec.unit.as_deref().unwrap_or("");
+    let colors = categorical_palette(palette);
+
+    let title_h: Emu = if spec.title.is_some() { 360_000 } else { 0 };
+    if let Some(ref title) = spec.title {
+        out.shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(frame.x, frame.y, frame.width, title_h),
+            ShapeKind::TextBox(make_text_body(
+                vec![Paragraph {
+                    runs: vec![Run {
+                        text: title.clone(),
+                        style: RunStyle {
+                            font_size: Some(1450),
+                            bold: Some(true),
+                            color: Some(palette.text),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                }],
+                VerticalAnchor::Middle,
+                Insets::default(),
+            )),
+        ));
+    }
+
+    let stage_header_h: Emu = 320_000;
+    let body_y = frame.y + title_h + stage_header_h + 60_000;
+    let body_h = (frame.height - title_h - stage_header_h - 100_000).max(1_200_000);
+    let n_stages = spec.stages.len() as i64;
+    let col_w: Emu = (frame.width * 22 / 100).clamp(1_300_000, 2_100_000);
+    let gutter_w: Emu = ((frame.width - col_w * n_stages) / (n_stages - 1).max(1)).max(450_000);
+
+    let max_stage_total = spec
+        .stages
+        .iter()
+        .map(|s| s.nodes.iter().map(|n| n.value.max(0.0)).sum::<f64>())
+        .fold(1.0f64, f64::max);
+
+    // Track node rectangles and color for drawing flows
+    let mut node_info: HashMap<String, (usize, EmuRect, Rgb, f64)> = HashMap::new();
+    let node_gap: Emu = 110_000;
+
+    for (s_idx, stage) in spec.stages.iter().enumerate() {
+        let sx = frame.x + (s_idx as i64) * (col_w + gutter_w);
+        // Stage header
+        out.shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(sx, frame.y + title_h, col_w, stage_header_h),
+            ShapeKind::TextBox(make_text_body(
+                vec![Paragraph {
+                    align: Some(TextAlign::Center),
+                    runs: vec![Run {
+                        text: stage.name.clone(),
+                        style: RunStyle {
+                            font_size: Some(1200),
+                            bold: Some(true),
+                            color: Some(palette.muted),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                }],
+                VerticalAnchor::Middle,
+                Insets::default(),
+            )),
+        ));
+
+        let n_nodes = stage.nodes.len() as i64;
+        let usable_h = (body_h - node_gap * (n_nodes - 1).max(0)).max(600_000);
+        let mut cur_y = body_y;
+        let stage_delay = (s_idx as u32) * 340;
+
+        for (n_idx, node) in stage.nodes.iter().enumerate() {
+            let ratio = (node.value.max(0.0) / max_stage_total).clamp(0.14, 1.0);
+            let remaining = (body_y + body_h - cur_y).max(300_000);
+            let h = ((usable_h as f64 * ratio).round() as i64)
+                .clamp(340_000, remaining);
+            let rect = EmuRect::new(sx, cur_y, col_w, h);
+            let rgb = node
+                .color
+                .as_deref()
+                .and_then(parse_hex_rgb)
+                .unwrap_or(colors[(s_idx * 2 + n_idx) % colors.len()]);
+
+            let val_str = format!("{:.0}{unit}", node.value);
+            let mut paras = vec![
+                Paragraph {
+                    align: Some(TextAlign::Center),
+                    runs: vec![Run {
+                        text: node.label.clone(),
+                        style: RunStyle {
+                            font_size: Some(1150),
+                            bold: Some(true),
+                            color: Some(Rgb(0xFFFFFF)),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                },
+                Paragraph {
+                    align: Some(TextAlign::Center),
+                    runs: vec![Run {
+                        text: val_str,
+                        style: RunStyle {
+                            font_size: Some(1000),
+                            color: Some(Rgb::from_rgb(241, 245, 249)),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                },
+            ];
+            let insets = Insets { left: 70_000, right: 70_000, top: 40_000, bottom: 40_000 };
+            autofit_paragraphs(&mut paras, rect.width, rect.height, insets, 800);
+
+            let mut bar = AutoShape::new(
+                Geometry::RoundRect { radius: 14_000 },
+                Fill::Solid(Color::opaque(rgb)),
+                None,
+            );
+            bar.shadow = Some(subtle_card_shadow(palette.is_dark));
+            bar.text = Some(make_text_body(paras, VerticalAnchor::Middle, insets));
+            let nid = fresh_shape_id();
+            out.shapes.push(Shape::new(nid, rect, ShapeKind::Auto(bar)));
+            out.animations.push(make_anim(
+                nid,
+                AnimationClass::Entrance,
+                AnimationLook::Wipe(AnimationSide::Bottom),
+                AnimationStart::WithPrevious,
+                stage_delay + (n_idx as u32) * 80,
+                340,
+            ));
+
+            node_info.insert(node.id.clone(), (s_idx, rect, rgb, node.value.max(1.0)));
+            cur_y += h + node_gap;
+            if cur_y >= body_y + body_h {
+                break;
+            }
+        }
+    }
+
+    // Draw proportional flow ribbons between adjacent stages with Wipe(Left)!
+    let mut parsed_flows: Vec<(String, String, f64)> = Vec::new();
+    for f in &spec.flows {
+        match f {
+            SankeyFlowInput::Detailed { from, to, value } => {
+                parsed_flows.push((from.clone(), to.clone(), value.max(0.0)));
+            }
+            SankeyFlowInput::Shorthand(s) => {
+                if let Some((edge, val_s)) = s.split_once(':')
+                    && let Some((from, to)) = edge.split_once("->")
+                    && let Ok(v) = val_s.trim().parse::<f64>()
+                {
+                    parsed_flows.push((from.trim().to_owned(), to.trim().to_owned(), v.max(0.0)));
+                }
+            }
+        }
+    }
+
+    // Track per-gutter flow index so conversion labels never overlap
+    let mut gutter_counts: HashMap<usize, usize> = HashMap::new();
+    for (from, to, val) in parsed_flows {
+        let (Some(&(s_from, r_from, rgb_from, from_total)), Some(&(_, r_to, _, _))) =
+            (node_info.get(&from), node_info.get(&to))
+        else {
+            continue;
+        };
+        let gx = r_from.x + r_from.width + 25_000;
+        let gw = (r_to.x - gx - 25_000).max(160_000);
+        let mid_y = ((r_from.y + r_from.height / 2) + (r_to.y + r_to.height / 2)) / 2;
+        let band_h = ((val / max_stage_total) * (body_h as f64) * 0.45)
+            .round()
+            .clamp(70_000.0, 260_000.0) as i64;
+        let band_rect = EmuRect::new(gx, mid_y - band_h / 2, gw, band_h);
+        let band_color = blend_rgb(rgb_from, palette.surface, 0.55);
+
+        let band = AutoShape::new(
+            Geometry::RoundRect { radius: 24_000 },
+            Fill::Solid(Color::opaque(band_color)),
+            None,
+        );
+        let bid = fresh_shape_id();
+        out.shapes.push(Shape::new(bid, band_rect, ShapeKind::Auto(band)));
+
+        let g_idx = *gutter_counts.entry(s_from).or_insert(0);
+        *gutter_counts.get_mut(&s_from).unwrap() += 1;
+        let flow_delay = (s_from as u32) * 340 + 220 + (g_idx as u32) * 90;
+        out.animations.push(make_anim(
+            bid,
+            AnimationClass::Entrance,
+            AnimationLook::Wipe(AnimationSide::Left),
+            AnimationStart::WithPrevious,
+            flow_delay,
+            360,
+        ));
+
+        // Conversion rate badge centered on the flow ribbon (if gutter is wide enough)
+        let pct = (val / from_total * 100.0).round();
+        let pill_w = gw.min(680_000);
+        let pill_h: Emu = 240_000;
+        let pill_y = (mid_y - pill_h / 2).clamp(body_y, body_y + body_h - pill_h);
+        let pill_rect = EmuRect::new(gx + (gw - pill_w) / 2, pill_y, pill_w, pill_h);
+        let mut p_paras = vec![Paragraph {
+            align: Some(TextAlign::Center),
+            runs: vec![Run {
+                text: format!("{pct:.0}%"),
+                style: RunStyle {
+                    font_size: Some(950),
+                    bold: Some(true),
+                    color: Some(rgb_from),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }];
+        autofit_paragraphs(&mut p_paras, pill_rect.width, pill_rect.height, Insets::default(), 750);
+        let pid = fresh_shape_id();
+        out.shapes.push(Shape::new(
+            pid,
+            pill_rect,
+            ShapeKind::TextBox(make_text_body(p_paras, VerticalAnchor::Middle, Insets::default())),
+        ));
+        out.animations.push(make_anim(
+            pid,
+            AnimationClass::Entrance,
+            AnimationLook::Fade,
+            AnimationStart::WithPrevious,
+            flow_delay + 180,
+            220,
+        ));
+    }
+
+    Some(out)
+}
+
