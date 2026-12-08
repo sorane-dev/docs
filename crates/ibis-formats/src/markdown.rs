@@ -18564,6 +18564,31 @@ decision: ibis-formatsで直接生成する
                 .unwrap_or_else(|e| panic!("save {rel} docx: {e:?}"));
             assert!(docx.len() > 8_000, "{rel} saved docx unexpectedly small");
         }
+        // Also verify the Web gallery international standards & protocol showcase
+        let std_rel = "www/samples/standards-protocol-showcase.md";
+        let std_text = std::fs::read_to_string(root.join(std_rel))
+            .unwrap_or_else(|e| panic!("read {std_rel}: {e}"));
+        let spec_rep = diagnose_markdown_specification(&std_text, Some(&root), None);
+        assert!(
+            spec_rep.diagnostics.is_empty(),
+            "{std_rel} spec diagnostics: {:?}",
+            spec_rep.diagnostics
+        );
+        let std_rep = standards::diagnose_standards_document(&std_text);
+        assert!(
+            std_rep.diagnostics.is_empty(),
+            "{std_rel} standards diagnostics: {:?}",
+            std_rep.diagnostics
+        );
+        let xml = standards::export_ietf_xml2rfc_v3(&std_text).expect("xml2rfc v3 export");
+        assert!(xml.contains("<bcp14>MUST</bcp14>"));
+        assert!(xml.contains("draft-sorane-cose-doc-00"));
+        let opened = open_markdown(std_text.into_bytes()).expect("open standards showcase");
+        let docx = opened
+            .source
+            .save(&opened.presentation, crate::SaveOptions::default())
+            .expect("save standards showcase docx");
+        assert!(docx.len() > 8_000);
     }
 
     #[test]

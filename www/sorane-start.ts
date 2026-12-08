@@ -33,6 +33,13 @@
       badge: '設計書',
     },
     {
+      title: '国際標準・プロトコル仕様ショーケース（IETF / ISO / ASCII図SVG）',
+      subtitle: 'BCP 14・terms・bitfield・ascii-art自動SVG・conformance・IANA登録・xml2rfc v3書き出しに対応',
+      name: 'standards-protocol-showcase.md',
+      url: '/samples/standards-protocol-showcase.md',
+      badge: '国際標準',
+    },
+    {
       title: 'デジタル庁デザインシステム準拠ガイドライン雛形（DS-671.1）',
       subtitle: 'DS番号・Normative/Informative・ドラフト/機密性ラベル・点線付き節見出しを Markdown から自動 DOCX/PDF 整形',
       name: 'dads-ds-guideline-template.md',

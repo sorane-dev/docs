@@ -1555,7 +1555,10 @@ fn render_xml_section(
                     if inner.tag_name().name() == "artwork" || inner.tag_name().name() == "sourcecode" {
                         let raw = inner.text().unwrap_or("").trim_matches('\n');
                         if !raw.trim().is_empty() {
-                            if inner.tag_name().name() == "artwork" && looks_like_ascii_diagram(raw) {
+                            if inner.tag_name().name() == "artwork"
+                                && (inner.attribute("type") == Some("ascii-art")
+                                    || looks_like_ascii_diagram(raw))
+                            {
                                 *diagrams_upgraded += 1;
                                 out.push_str("```ascii-art\n");
                             } else {
@@ -1574,7 +1577,7 @@ fn render_xml_section(
             "artwork" => {
                 let raw = child.text().unwrap_or("").trim_matches('\n');
                 if !raw.trim().is_empty() {
-                    if looks_like_ascii_diagram(raw) {
+                    if child.attribute("type") == Some("ascii-art") || looks_like_ascii_diagram(raw) {
                         *diagrams_upgraded += 1;
                         out.push_str("```ascii-art\n");
                     } else {
@@ -1590,6 +1593,116 @@ fn render_xml_section(
                 if !raw.trim().is_empty() {
                     out.push_str(&format!("```{lang}\n{raw}\n```\n\n"));
                 }
+            }
+            "dl" => {
+                let mut current_term: Option<String> = None;
+                for item in child.children().filter(|c| c.is_element()) {
+                    match item.tag_name().name() {
+                        "dt" => {
+                            let mut buf = String::new();
+                            render_xml_inline(item, &mut buf);
+                            let clean = normalize_ws(&buf);
+                            if !clean.is_empty() {
+                                current_term = Some(clean);
+                            }
+                        }
+                        "dd" => {
+                            let mut buf = String::new();
+                            render_xml_inline(item, &mut buf);
+                            let clean = normalize_ws(&buf);
+                            if let Some(term) = current_term.take() {
+                                out.push_str(&format!("- **{term}**: {clean}\n"));
+                            } else if !clean.is_empty() {
+                                out.push_str(&format!("- {clean}\n"));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(term) = current_term {
+                    out.push_str(&format!("- **{term}**\n"));
+                }
+                out.push('\n');
+            }
+            "table" => {
+                let caption = child
+                    .children()
+                    .find(|c| c.is_element() && c.tag_name().name() == "name")
+                    .and_then(|n| n.text())
+                    .map(normalize_ws);
+                let mut header_rows: Vec<Vec<String>> = Vec::new();
+                let mut body_rows: Vec<Vec<String>> = Vec::new();
+                for part in child.children().filter(|c| c.is_element()) {
+                    let pname = part.tag_name().name();
+                    if pname == "thead" || pname == "tbody" || pname == "tfoot" {
+                        for tr in part
+                            .children()
+                            .filter(|c| c.is_element() && c.tag_name().name() == "tr")
+                        {
+                            let mut row = Vec::new();
+                            for cell in tr.children().filter(|c| {
+                                c.is_element()
+                                    && matches!(c.tag_name().name(), "th" | "td")
+                            }) {
+                                let mut buf = String::new();
+                                render_xml_inline(cell, &mut buf);
+                                row.push(normalize_ws(&buf).replace('|', "\\|"));
+                            }
+                            if !row.is_empty() {
+                                if pname == "thead" {
+                                    header_rows.push(row);
+                                } else {
+                                    body_rows.push(row);
+                                }
+                            }
+                        }
+                    }
+                }
+                let cols = header_rows
+                    .iter()
+                    .chain(body_rows.iter())
+                    .map(Vec::len)
+                    .max()
+                    .unwrap_or(0);
+                if cols > 0 {
+                    let hdr = header_rows
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| (1..=cols).map(|c| format!("Col {c}")).collect());
+                    out.push_str(&format!("| {} |\n", hdr.join(" | ")));
+                    out.push_str(&format!("| {} |\n", vec!["---"; cols].join(" | ")));
+                    for mut r in body_rows {
+                        r.resize(cols, String::new());
+                        out.push_str(&format!("| {} |\n", r.join(" | ")));
+                    }
+                    out.push('\n');
+                    if let Some(cap) = caption.filter(|c| !c.is_empty()) {
+                        out.push_str(&format!("*{cap}*\n\n"));
+                    }
+                }
+            }
+            "aside" | "blockquote" => {
+                let mut quoted = Vec::new();
+                for sub in child.children().filter(|c| c.is_element()) {
+                    let mut buf = String::new();
+                    render_xml_inline(sub, &mut buf);
+                    let clean = normalize_ws(&buf);
+                    if !clean.is_empty() {
+                        quoted.push(clean);
+                    }
+                }
+                if quoted.is_empty() {
+                    let mut buf = String::new();
+                    render_xml_inline(child, &mut buf);
+                    let clean = normalize_ws(&buf);
+                    if !clean.is_empty() {
+                        quoted.push(clean);
+                    }
+                }
+                for q in quoted {
+                    out.push_str(&format!("> {q}\n"));
+                }
+                out.push('\n');
             }
             "ul" => {
                 for li in child
@@ -1782,7 +1895,19 @@ pub fn import_ietf_rfc_xml(xml: &str) -> Result<RfcImportResult, Error> {
                 md.push_str(&format!("  url: {u}\n"));
             }
         }
-        md.push_str("```\n");
+        md.push_str("```\n\n");
+    }
+
+    if let Some(back) = root
+        .children()
+        .find(|c| c.is_element() && c.tag_name().name() == "back")
+    {
+        for sec in back
+            .children()
+            .filter(|c| c.is_element() && c.tag_name().name() == "section")
+        {
+            render_xml_section(sec, 1, &mut md, &mut diagrams_upgraded, &mut sections_imported);
+        }
     }
 
     Ok(RfcImportResult {
@@ -1962,12 +2087,34 @@ fn import_ietf_rfc_txt_owned(text: &str) -> RfcImportResult {
             continue;
         }
 
-        // Collect a contiguous non-empty block
-        let start = i;
-        while i < lines.len() && !lines[i].trim().is_empty() && parse_rfc_txt_heading(lines[i]).is_none() {
-            i += 1;
+        // Collect a contiguous non-empty block (rejoining ASCII diagrams split across page breaks)
+        let mut block_lines: Vec<&str> = Vec::new();
+        loop {
+            while i < lines.len() && !lines[i].trim().is_empty() && parse_rfc_txt_heading(lines[i]).is_none() {
+                block_lines.push(lines[i]);
+                i += 1;
+            }
+            if current_ref_kind.is_some() {
+                break;
+            }
+            // Peek past blank lines to see if a diagram continues immediately after a stripped page break
+            let mut next = i;
+            while next < lines.len() && lines[next].trim().is_empty() {
+                next += 1;
+            }
+            let prev_is_art = block_lines.last().is_some_and(|l| {
+                l.contains("+---") || l.contains("+-+-") || l.contains('|')
+            });
+            let next_is_art = lines.get(next).is_some_and(|l| {
+                parse_rfc_txt_heading(l).is_none()
+                    && (l.contains("+---") || l.contains("+-+-") || l.contains('|'))
+            });
+            if prev_is_art && next_is_art && next > i && !block_lines.is_empty() {
+                i = next;
+                continue;
+            }
+            break;
         }
-        let block_lines = &lines[start..i];
 
         if let Some(kind) = current_ref_kind {
             let joined = normalize_ws(&block_lines.join(" "));
@@ -1989,17 +2136,71 @@ fn import_ietf_rfc_txt_owned(text: &str) -> RfcImportResult {
             continue;
         }
 
-        let dedented = dedent_block(block_lines);
+        // Separate trailing "Figure N: ..." caption from ASCII diagrams
+        let mut figure_caption: Option<String> = None;
+        if block_lines.len() >= 3 {
+            let last_trimmed = block_lines.last().unwrap().trim();
+            if last_trimmed.starts_with("Figure ") && last_trimmed.contains(':') {
+                figure_caption = Some(last_trimmed.to_owned());
+                block_lines.pop();
+            }
+        }
+
+        let dedented = dedent_block(&block_lines);
         if looks_like_ascii_diagram(&dedented) {
             diagrams_upgraded += 1;
             md.push_str("```ascii-art\n");
             md.push_str(&dedented);
             md.push_str("\n```\n\n");
+            if let Some(cap) = figure_caption {
+                md.push_str(&format!("*{cap}*\n\n"));
+            }
         } else {
-            let para = convert_rfc_bracket_citations(&normalize_ws(&block_lines.join(" ")));
-            if !para.is_empty() {
-                md.push_str(&para);
-                md.push_str("\n\n");
+            if let Some(cap) = figure_caption {
+                let first_t = block_lines.first().map(|s| s.trim()).unwrap_or("");
+                if first_t.is_empty() {
+                    md.push_str(&format!("*{cap}*\n\n"));
+                    continue;
+                }
+                let para = convert_rfc_bracket_citations(&normalize_ws(&block_lines.join(" ")));
+                if !para.is_empty() {
+                    md.push_str(&para);
+                    md.push_str("\n\n");
+                }
+                md.push_str(&format!("*{cap}*\n\n"));
+                continue;
+            }
+            let first_trimmed = block_lines.first().map(|s| s.trim_start()).unwrap_or("");
+            let is_bullet = first_trimmed.starts_with("o  ")
+                || first_trimmed.starts_with("*  ")
+                || first_trimmed.starts_with("-  ");
+            if is_bullet {
+                let mut joined_bullet = String::new();
+                for (bi, bl) in block_lines.iter().enumerate() {
+                    let t = bl.trim();
+                    if bi == 0 {
+                        let body = t
+                            .strip_prefix("o  ")
+                            .or_else(|| t.strip_prefix("*  "))
+                            .or_else(|| t.strip_prefix("-  "))
+                            .unwrap_or(t)
+                            .trim();
+                        joined_bullet.push_str(body);
+                    } else {
+                        joined_bullet.push(' ');
+                        joined_bullet.push_str(t);
+                    }
+                }
+                let item = convert_rfc_bracket_citations(&normalize_ws(&joined_bullet));
+                if !item.is_empty() {
+                    md.push_str(&format!("- {item}\n\n"));
+                }
+            } else {
+                let para = convert_rfc_bracket_citations(&normalize_ws(&block_lines.join(" ")));
+                if !para.is_empty() {
+                    md.push_str(&para);
+                    md.push_str("\n\n");
+                }
             }
         }
     }

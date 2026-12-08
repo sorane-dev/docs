@@ -747,6 +747,56 @@ impl BaseEditor {
         crate::save::write_replacing(path, &bytes).map_err(|e| e.to_string())
     }
 
+    /// Export the active Markdown specification as an IETF `xml2rfc v3` XML file.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn export_markdown_xml2rfc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_markdown_path() { return; }
+        let Ok((_, md)) = self.live_read_markdown_source() else { return; };
+        let xml = match ibis_formats::markdown::standards::export_ietf_xml2rfc_v3(&md) {
+            Ok(xml) => xml,
+            Err(err) => return self.tell_save_failure(&err.to_string(), cx),
+        };
+        let (stem, _) = self.name_parts();
+        self.ask_path(format!("{stem}.xml"), window, cx, move |this, path, _, cx| {
+            let result = crate::save::write_replacing(&path, xml.as_bytes())
+                .map(|()| crate::i18n::text("file.xml2rfc-exported").to_string())
+                .map_err(|error| error.to_string());
+            this.report_written(result, cx);
+        });
+    }
+
+    /// Run static software-specification and international-standards diagnostics on the active Markdown.
+    pub(crate) fn run_markdown_spec_diagnostics(&mut self, cx: &mut Context<Self>) {
+        if !self.is_markdown_path() { return; }
+        let md = match self.live_read_markdown_source() {
+            Ok((_, text)) => text,
+            Err(err) => return self.set_status(err, cx),
+        };
+        let base_dir = self.path.as_deref().and_then(|p| p.parent());
+        let spec = ibis_formats::markdown::diagnose_markdown_specification(&md, base_dir, None);
+        let stds = ibis_formats::markdown::standards::diagnose_standards_document(&md);
+        let total = spec.diagnostics.len() + stds.diagnostics.len();
+        if total == 0 {
+            self.set_status(crate::i18n::text("file.spec-diagnose-ok").to_string(), cx);
+        } else {
+            let first = spec
+                .diagnostics
+                .first()
+                .map(|d| format!("[{}] {}", d.kind, d.message))
+                .or_else(|| {
+                    stds.diagnostics
+                        .first()
+                        .map(|d| format!("[{}] {}", d.kind, d.message))
+                })
+                .unwrap_or_default();
+            let msg = crate::i18n::format(
+                "file.spec-diagnose-found",
+                &[("count", &total.to_string()), ("first", &first)],
+            );
+            self.set_status(msg, cx);
+        }
+    }
+
     /// ファイル > パスワードで保護…: the window that sets the password (or takes it off).
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn protect_with_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {

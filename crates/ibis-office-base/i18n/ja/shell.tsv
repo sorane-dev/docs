@@ -2753,3 +2753,8 @@ shell.distribution.export	出力先フォルダを選んで作成…
 shell.distribution.choose-dir	配布パッケージの出力先フォルダを選択
 shell.distribution.error-recipients	宛先を少なくとも 1 件入力してください。
 shell.distribution.saved	配布パッケージを作成しました: {dir}（{count} 宛先・署名 {signed} 件）
+file.export.xml2rfc	IETF xml2rfc v3（.xml）
+file.xml2rfc-exported	xml2rfc v3 XML を書き出しました
+file.spec-diagnose	仕様書・国際標準を診断
+file.spec-diagnose-ok	仕様・標準診断: 問題なし（0 件）
+file.spec-diagnose-found	仕様・標準診断: {count} 件の指摘 — {first}

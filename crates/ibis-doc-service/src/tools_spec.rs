@@ -830,7 +830,14 @@ mod tests {
                 "\n",
                 "   +--------+     Packet     +--------+\n",
                 "   | Client | -------------> | Server |\n",
-                "   +--------+                +--------+\n",
+                "\n",
+                "RFC 9999              Sample Signed Packet Protocol        December 2026\n",
+                "\x0c",
+                "   |        | <------------- |        |\n",
+                "   +--------+      ACK       +--------+\n",
+                "   Figure 1: Handshake Overview\n",
+                "\n",
+                "   o  Clients MUST verify tags per [RFC9052].\n",
                 "\n",
                 "Author                     Standards Track                      [Page 1]\n",
                 "\n",
@@ -863,10 +870,12 @@ mod tests {
         let imported_md = fs::read_to_string(&out_md).unwrap();
         assert!(imported_md.contains("[[RFC9052]]"));
         assert!(imported_md.contains("```ascii-art"));
+        assert!(imported_md.contains("*Figure 1: Handshake Overview*"));
+        assert!(imported_md.contains("- Clients MUST verify tags per [[RFC9052]]."));
         assert!(imported_md.contains("```references"));
         assert!(!imported_md.contains("[Page 1]"));
 
-        // 2. xml2rfc v3 .xml -> Rich Markdown round-trip
+        // 2. xml2rfc v3 .xml -> Rich Markdown round-trip (including dl, table, aside, Appendix)
         let rfc_xml = dir.path().join("rfc9999.xml");
         fs::write(
             &rfc_xml,
@@ -882,9 +891,18 @@ mod tests {
     <section>
       <name>Packet Flow</name>
       <t>Endpoints <bcp14>MUST</bcp14> verify tags per <xref target="RFC9052"/>.</t>
+      <dl>
+        <dt>Issuer</dt><dd>Entity signing the payload.</dd>
+      </dl>
+      <table>
+        <name>Header Fields</name>
+        <thead><tr><th>Field</th><th>Bits</th></tr></thead>
+        <tbody><tr><td>Version</td><td>4</td></tr></tbody>
+      </table>
+      <aside><t>Note: Ed25519 is mandatory to implement.</t></aside>
       <figure>
         <name>Flow</name>
-        <artwork><![CDATA[
+        <artwork type="ascii-art"><![CDATA[
 +--------+  TLS  +--------+
 | Sender | ----> | Verify |
 +--------+       +--------+
@@ -899,6 +917,10 @@ mod tests {
         <front><title>CBOR Object Signing and Encryption (COSE)</title></front>
       </reference>
     </references>
+    <section>
+      <name>Appendix A. Examples</name>
+      <t>Example hex payload.</t>
+    </section>
   </back>
 </rfc>"#,
         )
@@ -919,6 +941,10 @@ mod tests {
         let xml_md = fs::read_to_string(&out_xml_md).unwrap();
         assert!(xml_md.contains("MUST"));
         assert!(xml_md.contains("[[RFC9052]]"));
+        assert!(xml_md.contains("- **Issuer**: Entity signing the payload."));
+        assert!(xml_md.contains("| Field | Bits |"));
+        assert!(xml_md.contains("> Note: Ed25519 is mandatory to implement."));
+        assert!(xml_md.contains("# Appendix A. Examples"));
         assert!(xml_md.contains("```ascii-art"));
 
         // 3. Vault-wide cross-file impact analysis (REQ / ADR / SCR / FAQ / RFC)

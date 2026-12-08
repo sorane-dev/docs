@@ -2755,3 +2755,8 @@ shell.distribution.export	Choose Output Folder & Create…
 shell.distribution.choose-dir	Choose output folder for distribution package
 shell.distribution.error-recipients	Enter at least one recipient.
 shell.distribution.saved	Created distribution package: {dir} ({count} recipient(s), {signed} signed)
+file.export.xml2rfc	IETF xml2rfc v3 (.xml)
+file.xml2rfc-exported	Exported xml2rfc v3 XML
+file.spec-diagnose	Diagnose Spec / Standards
+file.spec-diagnose-ok	Spec & Standards Diagnostics: 0 issues
+file.spec-diagnose-found	Spec & Standards Diagnostics: {count} issue(s) — {first}
