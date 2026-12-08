@@ -21,7 +21,7 @@ Safari と Firefox にはこの API が無いので、これまでどおりダ�
 
 ## OS からファイルを開く
 
-マニフェストの `file_handlers` に、アプリが開ける主な種類（Word / Excel / PowerPoint、Markdown、OpenDocument の表とスライド、Visio、EPUB、PDF など）を載せています。インストールした PWA を .docx や .md の開き先にできます。開いたハンドルは、そのまま上書き保存に使います。この関連付けは Chromium 系のデスクトップ向けです。
+マニフェストの `file_handlers` に、アプリが開ける主な種類（Word / Excel / PowerPoint、Markdown、OpenDocument の表とスライド、Visio、EPUB、PDF など）を載せています。インストールした PWA を .docx や .md の開き先にできます。開いたハンドルは、そのまま上書き保存に使います。ファイルマネージャーで複数のファイルを選んで開くと、ファイルごとにアプリのウィンドウが開きます。この関連付けは Chromium 系のデスクトップ向けです。
 
 `.odt` は、いまのところ開ける対象に含まれていません。
 

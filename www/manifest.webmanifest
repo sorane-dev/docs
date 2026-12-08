@@ -22,6 +22,7 @@
   "file_handlers": [
     {
       "action": "./",
+      "launch_type": "multiple-clients",
       "accept": {
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [
           ".docx",

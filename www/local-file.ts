@@ -388,7 +388,10 @@ export function installLaunchQueue(
       resolved = true;
       resolve(file);
     };
+    // Wait briefly for a launch event, but let a delivered file finish reading.
+    const launchTimeout = setTimeout(() => finish(null), 200);
     queue.setConsumer((params) => {
+      clearTimeout(launchTimeout);
       void (async () => {
         const handle = params.files?.[0];
         if (!handle) {
@@ -404,8 +407,5 @@ export function installLaunchQueue(
         }
       })();
     });
-    // Chrome usually delivers the launch file immediately. After a short wait,
-    // startup continues with no file (the start view).
-    setTimeout(() => finish(null), 200);
   });
 }

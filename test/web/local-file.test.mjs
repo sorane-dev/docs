@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   acceptAttribute,
   downloadBytes,
@@ -235,6 +236,33 @@ test('a file delivered after startup without a file is opened once', async () =>
     });
     await new Promise(setImmediate);
     assert.deepEqual(opened, ['late.docx']);
+  } finally {
+    setCurrentHandle(null);
+  }
+});
+
+test('PWA file association gives each selected file its own editor window', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../../www/manifest.webmanifest', import.meta.url), 'utf8'));
+  for (const extension of ['.docx', '.xlsx', '.pptx', '.md']) {
+    const handler = manifest.file_handlers.find(({ accept }) => Object.values(accept).flat().includes(extension));
+    assert.equal(handler?.launch_type, 'multiple-clients', extension);
+  }
+});
+
+test('the startup deadline only waits for delivery, not for reading a local file', async () => {
+  let finishReading;
+  const read = new Promise((resolve) => { finishReading = resolve; });
+  const opened = [];
+  const handle = { getFile: async () => ({ name: 'large.pptx', arrayBuffer: () => read }) };
+  const api = { launchQueue: { setConsumer: (consumer) => consumer({ files: [handle] }) } };
+  try {
+    const startup = installLaunchQueue((file) => { opened.push(file.name); }, api);
+    const deadline = new Promise((resolve) => setTimeout(() => resolve('still reading'), 250));
+    const first = await Promise.race([startup, deadline]);
+    finishReading(new ArrayBuffer(0));
+    assert.equal(first, 'still reading');
+    assert.equal((await startup).handle, handle);
+    assert.deepEqual(opened, []);
   } finally {
     setCurrentHandle(null);
   }
