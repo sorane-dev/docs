@@ -10,6 +10,7 @@ import {
   mimeForFileName,
   pickLocalFile,
   saveLocalFile,
+  writeTrackedCsv,
   setCurrentHandle,
   getCurrentHandle,
   FILE_HANDLER_GROUPS,
@@ -266,4 +267,61 @@ test('the startup deadline only waits for delivery, not for reading a local file
   } finally {
     setCurrentHandle(null);
   }
+});
+
+test('tracked CSV commits only the document handle with unchanged original bytes', async () => {
+  const original = new Uint8Array([0xef, 0xbb, 0xbf, 49, 13, 10]);
+  const edited = new Uint8Array([0xef, 0xbb, 0xbf, 50, 13, 10]);
+  let disk = original;
+  let pending;
+  const wrongHandle = { name: 'sample.csv', createWritable: async () => assert.fail('unrelated handle') };
+  const handle = {
+    name: 'sample.csv',
+    getFile: async () => new Blob([disk]),
+    createWritable: async (options) => {
+      assert.equal(options.mode, 'exclusive');
+      return {
+        write: async (bytes) => { pending = bytes; },
+        close: async () => { disk = pending; },
+        abort: async () => assert.fail('unchanged original'),
+      };
+    },
+  };
+  setCurrentHandle(wrongHandle);
+  try {
+    assert.equal(await writeTrackedCsv(handle, original, edited), true);
+    assert.deepEqual(disk, edited);
+    assert.equal(await writeTrackedCsv(handle, original, original), false);
+  } finally {
+    setCurrentHandle(null);
+  }
+});
+
+test('tracked CSV aborts when the file changes before close', async () => {
+  const original = new Uint8Array([1, 2]);
+  const external = new Uint8Array([1, 3]);
+  let disk = original;
+  let aborted = false;
+  const handle = {
+    getFile: async () => new Blob([disk]),
+    createWritable: async () => ({
+      write: async () => { disk = external; },
+      close: async () => assert.fail('external changes must not be replaced'),
+      abort: async () => { aborted = true; },
+    }),
+  };
+  assert.equal(await writeTrackedCsv(handle, original, new Uint8Array([1, 4])), false);
+  assert.equal(aborted, true);
+  assert.deepEqual(disk, external);
+});
+
+test('CSV Save As refuses an alias of the original before writing', async () => {
+  const target = { name: 'sample.csv', createWritable: async () => assert.fail('original must stay intact') };
+  const original = { isSameEntry: async (handle) => handle === target };
+  await assert.rejects(
+    saveLocalFile('sample.csv', 'text/csv', new Uint8Array([1]), true, {
+      showSaveFilePicker: async () => target,
+    }, original),
+    /Cannot save a copy over the original CSV/,
+  );
 });

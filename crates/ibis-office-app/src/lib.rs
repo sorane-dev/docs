@@ -2551,13 +2551,13 @@ mod web {
     /// Open a local file in the running editor (a second launch, a drop, or
     /// File System Access after startup).
     #[wasm_bindgen]
-    pub fn open_local_file(name: String, bytes: Vec<u8>) -> Result<(), JsValue> {
+    pub fn open_local_file(name: String, bytes: Vec<u8>, handle: JsValue) -> Result<(), JsValue> {
         let opened = with_app(|cx| {
             let mut name_opt = Some(name);
             let mut bytes_opt = Some(bytes);
             if with_workspace(cx, |ws, window, cx| {
                 if let (Some(n), Some(b)) = (name_opt.take(), bytes_opt.take()) {
-                    ws.open_web_bytes_tab(n, b, window, cx);
+                    ws.open_web_local_tab(n, b, handle.clone(), window, cx);
                 }
             })
             .is_some()
@@ -2568,7 +2568,7 @@ mod web {
                 return Some(());
             };
             crate::shell::host_editor::with_editor(cx, |editor, window, cx| {
-                editor.open_web_bytes(n, b, false, window, cx);
+                editor.open_web_local_bytes(n, b, false, handle, window, cx);
             })
         });
         if opened.flatten().is_some() { Ok(()) } else { Err(JsValue::from_str("the editor is not running")) }
@@ -2753,7 +2753,7 @@ mod web {
     /// `ibisoffice:open-error` on the window for a read failure (`detail.name` and
     /// `detail.error`). Without a file the editor opens its start view.
     #[wasm_bindgen]
-    pub async fn run(asset_base: Option<String>, file_name: Option<String>, file: Option<Vec<u8>>) -> Result<(), JsValue> {
+    pub async fn run(asset_base: Option<String>, file_name: Option<String>, file: Option<Vec<u8>>, handle: JsValue) -> Result<(), JsValue> {
         if APPLICATION.with(|app| app.borrow().is_some()) || STARTING.with(|starting| starting.replace(true)) {
             return Err(JsValue::from_str("The editor is already running"));
         }
@@ -2801,7 +2801,7 @@ mod web {
                 sorane_workspace::install(cx);
             }
             if let Some((name, data)) = initial_file {
-                super::open_window_with(cx, move |editor, window, cx| editor.open_web_bytes(name, data, true, window, cx));
+                super::open_window_with(cx, move |editor, window, cx| editor.open_web_local_bytes(name, data, true, handle, window, cx));
             } else {
                 super::open_editor(None, None, cx);
             }

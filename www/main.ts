@@ -53,6 +53,7 @@ import {
   installLaunchQueue,
   pickLocalFile,
   saveLocalFile,
+  writeTrackedCsv,
   setCurrentHandle,
   type PickedLocalFile,
 } from './local-file.js';
@@ -71,6 +72,7 @@ import {
 interface PickedFile {
   name: string;
   bytes: Uint8Array;
+  handle?: FileSystemFileHandle;
 }
 
 /**
@@ -156,7 +158,8 @@ declare global {
     /** HTML conversion from the embedded viewer. */
     ibisOfficeDownloadHtml: (name: string, bytes: Uint8Array) => void;
     /** Called from Rust for 保存 / 名前を付けて保存: in-place File System Access, a save picker, or a download. */
-    ibisOfficeSaveLocal: (name: string, mime: string, bytes: Uint8Array, saveAs: boolean) => Promise<string | null>;
+    ibisOfficeSaveTrackedCsv: typeof writeTrackedCsv;
+    ibisOfficeSaveLocal: (name: string, mime: string, bytes: Uint8Array, saveAs: boolean, original?: FileSystemFileHandle) => Promise<string | null>;
     /** Optional hook installed by sorane-github-vault.js to commit saves directly to GitHub. */
     soraneSaveToGitHub?: (name: string, bytes: Uint8Array) => Promise<{ handled: boolean; name: string | null }>;
     /** Optional hook installed by sorane-google-vault.js to save directly to Google Drive. */
@@ -638,7 +641,7 @@ async function initialFile(): Promise<PickedFile | null> {
   const launched = await launchedFile;
   if (launched) {
     await rememberLocalOpen(launched);
-    return { name: launched.name, bytes: launched.bytes };
+    return launched;
   }
   const url = params.get('open');
   if (url) {
@@ -1065,7 +1068,7 @@ window.ibisOfficeStartAction = (action: string) => {
     const fileName = formatTimestampNoteName(starter.ext);
     queueMicrotask(() => {
       try {
-        open_local_file(fileName, bytes);
+        open_local_file(fileName, bytes, undefined);
       } catch (error) {
         console.warn('ibisOffice: could not create starter draft', error);
       }
@@ -1180,7 +1183,8 @@ window.ibisOfficeOpenFailed = openFailed;
 window.ibisOfficeEmbedAction = embedAction;
 window.soraneSuggestNoteFileName = suggestNoteFileNameFromContent;
 window.ibisOfficeSaveFile = saveFile;
-window.ibisOfficeSaveLocal = async (name, mime, bytes, saveAs) => {
+window.ibisOfficeSaveTrackedCsv = writeTrackedCsv;
+window.ibisOfficeSaveLocal = async (name, mime, bytes, saveAs, original) => {
   const suggestedName = suggestNoteFileNameFromContent(name, bytes);
   if (!saveAs && window.soraneSaveToGitHub) {
     const githubResult = await window.soraneSaveToGitHub(suggestedName, bytes);
@@ -1194,7 +1198,7 @@ window.ibisOfficeSaveLocal = async (name, mime, bytes, saveAs) => {
       return googleResult.name;
     }
   }
-  const result = await saveLocalFile(suggestedName, mime, bytes, saveAs);
+  const result = await saveLocalFile(suggestedName, mime, bytes, saveAs, window, original);
   return result ? result.name : null;
 };
 
@@ -1206,7 +1210,7 @@ async function pickDocumentFile(): Promise<PickedFile | null> {
   await rememberLocalOpen(picked);
   if (ifcWorkspace && extensionOf(picked.name) === 'ifc'
       && open_workspace_ifc(picked.name, picked.bytes)) return null;
-  return { name: picked.name, bytes: picked.bytes };
+  return picked;
 }
 
 function openLocalPicked(file: PickedLocalFile): void {
@@ -1214,7 +1218,7 @@ function openLocalPicked(file: PickedLocalFile): void {
   try {
     window.dispatchEvent(new CustomEvent('sorane:github-file-opened', { detail: null }));
     window.dispatchEvent(new CustomEvent('sorane:google-file-opened', { detail: null }));
-    open_local_file(file.name, file.bytes);
+    open_local_file(file.name, file.bytes, file.handle);
   } catch (error) {
     console.warn('ibisOffice: could not open the local file', error);
   }
@@ -1263,14 +1267,14 @@ async function handleRecentAction(action: string): Promise<void> {
       if (resolved.mode === 'handle') {
         window.dispatchEvent(new CustomEvent('sorane:github-file-opened', { detail: null }));
         await rememberLocalOpen(resolved.file);
-        open_local_file(resolved.file.name, resolved.file.bytes);
+        open_local_file(resolved.file.name, resolved.file.bytes, resolved.file.handle);
         return;
       }
       if (resolved.mode === 'picker') {
         if (resolved.file) {
           window.dispatchEvent(new CustomEvent('sorane:github-file-opened', { detail: null }));
           await rememberLocalOpen(resolved.file);
-          open_local_file(resolved.file.name, resolved.file.bytes);
+          open_local_file(resolved.file.name, resolved.file.bytes, resolved.file.handle);
         }
         return;
       }
@@ -1298,7 +1302,7 @@ async function openGithubRecent(github: RecentGithub): Promise<void> {
   }
   const url = `/api/github/file?path=${encodeURIComponent(github.path)}`;
   const file = await fetchSameOriginUrl(url);
-  open_local_file(file.name, file.bytes);
+  open_local_file(file.name, file.bytes, file.handle);
   window.dispatchEvent(new CustomEvent('sorane:github-file-opened', { detail: { path: github.path, name: file.name } }));
 }
 
@@ -1561,11 +1565,11 @@ if (!('gpu' in navigator)) {
     }
     if (file && topLevel && ifcWorkspace && !hostLoader && extensionOf(file.name) === 'ifc') {
       // Start in the workspace and wait for GPUI to create its window before opening the tab.
-      await run(base);
+      await run(base, undefined, undefined, undefined);
       await waitForEditor(local_file_ready, ja ? 'エディターの準備が間に合いませんでした' : 'The editor did not become ready in time');
-      open_local_file(file.name, file.bytes);
+      open_local_file(file.name, file.bytes, file.handle);
     } else {
-      await run(base, file?.name, file?.bytes);
+      await run(base, file?.name, file?.bytes, file?.handle);
     }
     editorStarted = true;
     installLocalFileDrop();

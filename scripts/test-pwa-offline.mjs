@@ -239,6 +239,64 @@ try {
       await documentPage.close();
     }
   }
+  const csvPage = await context.newPage();
+  const csvName = 'pwa-cp932.csv';
+  const csvBytes = (value) => [
+    ...Buffer.from(`id,name,\r\n00123,${value},\r\n00456,"`),
+    0x93, 0xfa, 0x96, 0x7b, // 日本 in CP932
+    ...Buffer.from('",\r\n'),
+  ];
+  try {
+    await installLaunchFixture(csvPage, csvName, csvBytes('first'));
+    await csvPage.goto(origin + '/?start=1&fd=0', { waitUntil: 'domcontentloaded' });
+    await csvPage.waitForFunction((name) => document.title.includes(name), csvName, { timeout: 120_000 });
+    await csvPage.waitForFunction(() => !document.getElementById('status'));
+    await csvPage.evaluate(() => {
+      const save = window.ibisOfficeSaveTrackedCsv;
+      window.csvSaves = [];
+      window.ibisOfficeSaveTrackedCsv = async (...args) => {
+        const result = await save(...args);
+        window.csvSaves.push(result);
+        return result;
+      };
+    });
+    const editB2 = async (value) => {
+      await csvPage.locator('canvas').first().click({ position: { x: 105, y: 230 } });
+      await csvPage.keyboard.press('ControlOrMeta+Home');
+      await csvPage.keyboard.press('ArrowRight');
+      await csvPage.keyboard.press('ArrowDown');
+      await csvPage.keyboard.type(value, { delay: 40 });
+      await csvPage.waitForFunction((text) => document.activeElement?.value === text, value);
+      await csvPage.keyboard.press('Enter');
+    };
+    const fileBytes = () => csvPage.evaluate(async (name) => {
+      const directory = await navigator.storage.getDirectory();
+      const file = await directory.getFileHandle(name);
+      return [...new Uint8Array(await (await file.getFile()).arrayBuffer())];
+    }, csvName);
+    for (const [i, value] of ['second', 'third'].entries()) {
+      await editB2(value);
+      await csvPage.keyboard.press('ControlOrMeta+s');
+      await csvPage.waitForFunction((count) => window.csvSaves.length >= count, i + 1);
+      assert.deepEqual(await fileBytes(), csvBytes(value));
+    }
+    await csvPage.evaluate(async ({ name, bytes }) => {
+      const directory = await navigator.storage.getDirectory();
+      const file = await directory.getFileHandle(name);
+      const writable = await file.createWritable();
+      await writable.write(new Uint8Array(bytes));
+      await writable.close();
+    }, { name: csvName, bytes: csvBytes('outside') });
+    await editB2('unsaved');
+    await csvPage.keyboard.press('ControlOrMeta+s');
+    await csvPage.waitForFunction(() => window.csvSaves.length === 3);
+    assert.deepEqual(await csvPage.evaluate(() => window.csvSaves), [true, true, false]);
+    assert.deepEqual(await fileBytes(), csvBytes('outside'));
+    assert.equal(await csvPage.evaluate(async () => (await import('/pkg/ibis_office_app.js')).has_unsaved_documents()), true);
+    console.log('PASS: CSV preserves CP932 and unchanged bytes across saves and refuses an external edit');
+  } finally {
+    await csvPage.close();
+  }
 } finally {
   await writeFile(swPath, originalSw);
   await browser.close();

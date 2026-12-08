@@ -364,6 +364,8 @@ pub(crate) struct WebEditorState {
     /// Imports from XML or a report ZIP must save to a new XLSX.
     pub(crate) requires_new_xlsx: bool,
     pub(crate) open_generation: u64,
+    pub(crate) csv_handle: wasm_bindgen::JsValue,
+    pub(crate) csv_saving: bool,
     /// Opened through the device file picker, rather than a URL or a vault.
     device_file: bool,
     /// Exact input for comparison while this law has no edits.
@@ -1716,6 +1718,8 @@ impl BaseEditor {
             self.web.law_source = None;
             self.web.requires_new_xlsx = false;
             self.web.device_file = false;
+            self.web.csv_handle = wasm_bindgen::JsValue::UNDEFINED;
+            self.web.csv_saving = false;
         }
         #[cfg(any(target_os = "android", target_os = "ios", target_family = "wasm"))]
         {
@@ -1965,7 +1969,7 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         cx.spawn_in(window, async move |this, cx| {
-            let (name, data) = match crate::web::pick_file().await {
+            let (name, data, handle) = match crate::web::pick_local_file().await {
                 Ok(Some(file)) => file,
                 Ok(None) => return,
                 Err(err) => {
@@ -1973,7 +1977,7 @@ impl BaseEditor {
                     return;
                 }
             };
-            this.update_in(cx, |this, window, cx| this.open_web_document(name, data, WebDocumentOrigin::DevicePicker, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.open_web_document_task(name, data, WebDocumentOrigin::DevicePicker, handle, window, cx).detach()).ok();
         })
         .detach();
     }
@@ -2021,13 +2025,13 @@ impl BaseEditor {
     /// document. Initial links and the file picker use the same safe path.
     #[cfg(target_family = "wasm")]
     pub fn open_web_bytes(&mut self, name: String, data: Vec<u8>, initial: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let origin = if initial { WebDocumentOrigin::Startup } else { WebDocumentOrigin::Other };
-        self.open_web_document(name, data, origin, window, cx);
+        self.open_web_local_bytes(name, data, initial, wasm_bindgen::JsValue::UNDEFINED, window, cx);
     }
 
     #[cfg(target_family = "wasm")]
-    fn open_web_document(&mut self, name: String, data: Vec<u8>, origin: WebDocumentOrigin, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_web_document_task(name, data, origin, window, cx).detach();
+    pub fn open_web_local_bytes(&mut self, name: String, data: Vec<u8>, initial: bool, handle: wasm_bindgen::JsValue, window: &mut Window, cx: &mut Context<Self>) {
+        let origin = if initial { WebDocumentOrigin::Startup } else { WebDocumentOrigin::Other };
+        self.open_web_document_task(name, data, origin, handle, window, cx).detach();
     }
 
     #[cfg(target_family = "wasm")]
@@ -2035,12 +2039,12 @@ impl BaseEditor {
         &mut self, name: String, data: Vec<u8>, initial: bool, window: &mut Window, cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
         let origin = if initial { WebDocumentOrigin::Startup } else { WebDocumentOrigin::Other };
-        self.open_web_document_task(name, data, origin, window, cx)
+        self.open_web_document_task(name, data, origin, wasm_bindgen::JsValue::UNDEFINED, window, cx)
     }
 
     #[cfg(target_family = "wasm")]
     fn open_web_document_task(
-        &mut self, name: String, data: Vec<u8>, origin: WebDocumentOrigin, window: &mut Window, cx: &mut Context<Self>,
+        &mut self, name: String, data: Vec<u8>, origin: WebDocumentOrigin, handle: wasm_bindgen::JsValue, window: &mut Window, cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
         let initial = origin == WebDocumentOrigin::Startup;
         let device_file = origin == WebDocumentOrigin::DevicePicker;
@@ -2246,6 +2250,10 @@ impl BaseEditor {
                     Ok((opened, None))
                 }
                 Err(err) => Err(err),
+                Ok(None) if extension.is_some_and(|ext| ["csv", "tsv", "tab"].iter().any(|format| ext.eq_ignore_ascii_case(format))) => {
+                    ibis_formats::open_progressive_table_with(data, usize::MAX, None)
+                        .map(|(opened, _)| (opened, None)).map_err(|err| err.to_string())
+                }
                 // Editable Office documents need their original package for Save.
                 // View-only links and other formats can take the lightweight startup path.
                 Ok(None) if initial && !production_image && !crate::embed::show_download()
@@ -2329,6 +2337,9 @@ impl BaseEditor {
                     this.set_production_image_view(production_image, exposure);
                     this.image_provenance = image_provenance;
                     this.set_opened_source(std::sync::Arc::new(opened.source), production_image);
+                    if this.current_csv_format.is_some() {
+                        this.web.csv_handle = handle;
+                    }
                     // (A presentation opens without the speaker notes, as a new one does.)
                     with_format!(this, file_opened(this));
                     if crate::host::is_connected() {

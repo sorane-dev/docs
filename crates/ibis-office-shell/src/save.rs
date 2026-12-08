@@ -304,6 +304,16 @@ impl BaseEditor {
             self.set_status(crate::i18n::text("structured-preview.read-only").to_string(), cx);
             return;
         }
+        if self.web.csv_saving { return; }
+        let save_as = save_as || self.web.requires_new_xlsx
+            || self.structured_source.as_ref().is_some_and(|source|
+                source.document_preview.is_some()
+                    && source.active_mode == crate::structured_code_view::StructuredViewMode::Table);
+        let handle = self.web.csv_handle.clone();
+        if !save_as && !handle.is_undefined() && !handle.is_null() {
+            self.save_web_tracked_csv(handle, window, cx, then);
+            return;
+        }
         let name = self.file_name.clone().map(|n| n.to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "document".to_string());
         let mime = crate::web::mime_for_file_name(&name).to_string();
         let bytes = match self.host_bytes(window, cx) {
@@ -313,15 +323,12 @@ impl BaseEditor {
                 return;
             }
         };
-        let save_as = save_as || self.web.requires_new_xlsx
-            || self.structured_source.as_ref().is_some_and(|source|
-                source.document_preview.is_some()
-                    && source.active_mode == crate::structured_code_view::StructuredViewMode::Table);
         cx.spawn_in(window, async move |this, cx| {
-            let result = crate::web::save_local(&name, &mime, &bytes, save_as).await;
+            let result = crate::web::save_local(&name, &mime, &bytes, save_as, &handle).await;
             this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(Some(saved_name)) => {
+                        if save_as { this.web.csv_handle = wasm_bindgen::JsValue::UNDEFINED; }
                         if !saved_name.is_empty() {
                             this.file_name = Some(saved_name.into());
                         }
@@ -337,6 +344,50 @@ impl BaseEditor {
             .ok();
         })
         .detach();
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn save_web_tracked_csv(&mut self, handle: wasm_bindgen::JsValue, window: &mut Window, cx: &mut Context<Self>, then: Box<dyn FnOnce(&mut Self, &mut Window, &mut Context<Self>)>) {
+        let (Some(original), Some(format), Some(slide)) =
+            (self.current_csv_original.clone(), self.current_csv_format, self.current_csv_slide)
+        else {
+            self.set_status(crate::i18n::text("file.csv-error.missing-data").to_string(), cx);
+            return;
+        };
+        if self.current_slide != slide {
+            self.set_status(crate::i18n::text("file.csv-error.wrong-sheet").to_string(), cx);
+            return;
+        }
+        let bytes = match ibis_formats::csv::rewrite_tracked_csv_checked(&original, &original, format, &self.document, slide) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.set_status(crate::i18n::text(error.i18n_key()).to_string(), cx);
+                return;
+            }
+        };
+        self.web.csv_saving = true;
+        let file_id = self.file_id;
+        let revision = self.document.revision();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = crate::web::save_tracked_csv(&handle, &original, &bytes).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.file_id != file_id { return; }
+                this.web.csv_saving = false;
+                match result {
+                    Ok(()) if this.document.revision() == revision => {
+                        this.current_csv_original = Some(bytes.into());
+                        this.document.begin_csv_edit_tracking();
+                        this.document.mark_clean();
+                        this.set_status(crate::i18n::text("_shell.saved").to_string(), cx);
+                        then(this, window, cx);
+                    }
+                    // Keep the later edits and the old journal. The next same-file
+                    // save will detect the changed baseline and can be saved as a copy.
+                    Ok(()) => this.set_status(crate::i18n::text("file.csv-error.external-change").to_string(), cx),
+                    Err(error) => this.set_status(crate::i18n::format("file.save-failed", &[("error", &error)]), cx),
+                }
+            });
+        }).detach();
     }
 
     #[cfg(not(target_family = "wasm"))]

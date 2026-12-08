@@ -320,38 +320,83 @@ export function downloadBytes(name: string, mime: string, bytes: Uint8Array, doc
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
+// A stream commits on close. Check the original again immediately before
+// committing so an external change during preparation aborts the write.
+export async function writeTrackedCsv(
+  handle: FileSystemFileHandle,
+  original: Uint8Array,
+  bytes: Uint8Array,
+): Promise<boolean> {
+  const expected = original.slice();
+  const replacement = bytes.slice();
+  const unchanged = async () => {
+    const file = await handle.getFile();
+    if (file.size !== expected.length) return false;
+    return new Uint8Array(await file.arrayBuffer()).every((value, index) => value === expected[index]);
+  };
+  if (!(await queryWritePermission(handle))) throw new Error('Write permission was not granted');
+  if (!(await unchanged())) return false;
+  const options: FileSystemCreateWritableOptions & { mode: 'exclusive' } = { keepExistingData: false, mode: 'exclusive' };
+  const stream = await handle.createWritable(options);
+  try {
+    await stream.write(replacement);
+    if (!(await unchanged())) {
+      await stream.abort();
+      return false;
+    }
+    await stream.close();
+    return true;
+  } catch (error) {
+    await stream.abort().catch(() => {});
+    throw error;
+  }
+}
+
 export async function saveLocalFile(
   name: string,
   mime: string,
   bytes: Uint8Array,
   saveAs: boolean,
   api: PickerWindow = window,
+  original?: FileSystemFileHandle,
 ): Promise<SaveLocalResult | null> {
   const copy = bytes.slice();
-  if (!saveAs && currentHandle) {
+  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
+  const target = currentHandle;
+  // CSV in-place writes go through the handle attached to the document.
+  if (!saveAs && target && !/\.(csv|tsv|tab)$/i.test(target.name) && !['csv', 'tsv', 'tab'].includes(ext)) {
     try {
-      await writeHandle(currentHandle, copy);
-      return { name: currentHandle.name || name, method: 'inplace' };
+      await writeHandle(target, copy);
+      return { name: target.name || name, method: 'inplace' };
     } catch (error) {
       if (isAbort(error)) return null;
       // Permission or a missing file: try a picker or a download next.
     }
   }
   if (typeof api.showSaveFilePicker === 'function') {
+    let handle: FileSystemFileHandle | undefined;
     try {
-      const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
-      const handle = await api.showSaveFilePicker({
+      handle = await api.showSaveFilePicker({
         id: 'sorane-docs-save',
         suggestedName: name,
         types: ext
           ? [{ description: name, accept: { [mime || mimeForFileName(name)]: [`.${ext}`] } }]
           : FILE_HANDLER_GROUPS,
       });
-      await writeHandle(handle, copy);
-      setCurrentHandle(handle);
-      return { name: handle.name || name, method: 'picker' };
     } catch (error) {
       if (isAbort(error)) return null;
+    }
+    if (handle) {
+      if (original && await original.isSameEntry(handle)) {
+        throw new Error('Cannot save a copy over the original CSV. Use Save instead.');
+      }
+      try {
+        await writeHandle(handle, copy);
+        setCurrentHandle(handle);
+        return { name: handle.name || name, method: 'picker' };
+      } catch (error) {
+        if (isAbort(error)) return null;
+      }
     }
   }
   downloadBytes(name, mime || mimeForFileName(name), copy, api.document);

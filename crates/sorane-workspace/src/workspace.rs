@@ -1638,11 +1638,20 @@ impl SoraneWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_web_local_tab(name, data, wasm_bindgen::JsValue::UNDEFINED, window, cx);
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub fn open_web_local_tab(
+        &mut self, name: String, data: Vec<u8>, handle: wasm_bindgen::JsValue,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
         let virtual_path = self.vault.as_ref().and_then(|v| {
             v.relative_path_for(Path::new(&name))
                 .map(|rel| v.root().join(rel))
         });
-        self.open_web_bytes_tab_with_path(virtual_path, name, data, window, cx);
+        let virtual_path = if handle.is_undefined() || handle.is_null() { virtual_path } else { None };
+        self.open_web_tab(virtual_path, name, data, handle, window, cx);
     }
 
     #[cfg(target_family = "wasm")]
@@ -1653,6 +1662,14 @@ impl SoraneWorkspace {
         data: Vec<u8>,
         window: &mut Window,
         cx: &mut Context<Self>,
+    ) {
+        self.open_web_tab(virtual_path, name, data, wasm_bindgen::JsValue::UNDEFINED, window, cx);
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn open_web_tab(
+        &mut self, virtual_path: Option<PathBuf>, name: String, data: Vec<u8>, handle: wasm_bindgen::JsValue,
+        window: &mut Window, cx: &mut Context<Self>,
     ) {
         if let Some(ref vp) = virtual_path
             && self.activate_editor_by_path(vp, window, cx)
@@ -1673,7 +1690,7 @@ impl SoraneWorkspace {
                 return;
             };
             ed.update(cx, |e, cx| {
-                e.open_web_bytes(name.clone(), data, false, window, cx);
+                e.open_web_local_bytes(name.clone(), data, false, handle, window, cx);
                 e.embedded_chrome = Some(Self::policy_for_editor(e, None, None));
             });
             ed
@@ -1682,7 +1699,7 @@ impl SoraneWorkspace {
             let seq = self.next_seq();
             let editor = cx.new(|cx| {
                 let mut e = BaseEditor::new(ibis_doc_model::Presentation::new(), window, cx);
-                e.open_web_bytes(name.clone(), data, false, window, cx);
+                e.open_web_local_bytes(name.clone(), data, false, handle, window, cx);
                 e.embedded_chrome = Some(Self::policy_for_editor(&e, None, None));
                 e
             });
@@ -2014,9 +2031,9 @@ impl SoraneWorkspace {
         #[cfg(target_family = "wasm")]
         {
             cx.spawn_in(window, async move |this, cx| {
-                if let Ok(Some((name, bytes))) = ibis_office_shell::web::pick_file().await {
+                if let Ok(Some((name, bytes, handle))) = ibis_office_shell::web::pick_local_file().await {
                     let _ = this.update_in(cx, |ws, window, cx| {
-                        ws.open_web_bytes_tab(name, bytes, window, cx);
+                        ws.open_web_local_tab(name, bytes, handle, window, cx);
                     });
                 }
             })
