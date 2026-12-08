@@ -86,6 +86,7 @@ impl BaseEditor {
                             .child(Icon::new(Material("arrow_back")).size(px(20.)))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.mobile_viewer_menu_open = false;
+                                this.stop_read_aloud(cx);
                                 this.back_to_start(window, cx);
                             })),
                     )
@@ -553,6 +554,50 @@ impl BaseEditor {
                                     this.set_zoom(None, window, cx);
                                 })),
                         )
+                        .when(crate::speech::capabilities().tts, |pill| {
+                            let speaking = self.speech.speaking;
+                            let rate_label = self.speech.rate_label();
+                            pill.child(div().w(px(1.)).h(px(18.)).bg(theme.border))
+                                .child(
+                                    div()
+                                        .id("mobile-read-aloud")
+                                        .size(px(34.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_full()
+                                        .cursor_pointer()
+                                        .when(speaking, |d| d.bg(theme.accent).text_color(theme.accent_foreground))
+                                        .when(!speaking, |d| {
+                                            d.text_color(theme.popover_foreground)
+                                                .hover(|s| s.bg(theme.list_hover))
+                                        })
+                                        .child(Icon::new(Material(if speaking { "stop" } else { "volume_up" })).size(px(17.)))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_read_aloud(window, cx);
+                                        })),
+                                )
+                                .when(speaking, |pill| {
+                                    pill.child(
+                                        h_flex()
+                                            .id("mobile-read-aloud-rate")
+                                            .h(px(28.))
+                                            .px_1p5()
+                                            .items_center()
+                                            .rounded_full()
+                                            .cursor_pointer()
+                                            .bg(theme.muted.opacity(0.65))
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.popover_foreground)
+                                            .hover(|s| s.bg(theme.list_hover))
+                                            .child(rate_label)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.cycle_read_aloud_rate(window, cx);
+                                            })),
+                                    )
+                                })
+                        })
                         .child(
                             div()
                                 .id("mobile-hide-hud")

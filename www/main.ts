@@ -47,6 +47,9 @@ import { SubsetLoader, subsetsOf, type BlockStore } from './subset-fetch.js';
 import type { IbisOfficeEvent } from './ibisoffice-host.js';
 
 import { BRAND_NAME } from './brand.js';
+import { installSpeechBridge } from './sorane-speech.js';
+
+installSpeechBridge();
 import { formatTimestampNoteName, suggestNoteFileNameFromContent } from './note-naming.js';
 import { loadWasm } from './wasm-loader.js';
 import { registerServiceWorker } from './pwa-register.js';
