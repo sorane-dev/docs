@@ -1,0 +1,97 @@
+# デジタル庁デザインシステム（DS-671.1 準拠）文書雛形
+
+デジタル庁「DS-671.1 ユーザビリティ導入ガイドブック」のデザインを参考にした、デジタル庁デザインシステム（DADS）準拠の Markdown / Word（`.docx`）文書雛形です。
+
+Markdown の YAML フロントマターに DS 番号・位置づけ（`Normative` / `Informative`）・ドラフト状態・機密性ラベルを記述するだけで、表紙・バッジ・目次・章見出し・青い点線付き節見出し・表・ヘッダー／フッター・透かしまで自動整形された `.docx` / `.pdf` を生成できます。
+
+## 同梱ファイル
+
+| ファイル | 形式 | 用途 |
+| :--- | :---: | :--- |
+| [dads-ds-guideline.md](dads-ds-guideline.md) | Markdown | 公開版（`Informative`）ガイドブック雛形 |
+| [dads-ds-guideline.docx](dads-ds-guideline.docx) | Word (`.docx`) | 公開版 Word 雛形（上記 Markdown から生成） |
+| [dads-ds-guideline-draft.md](dads-ds-guideline-draft.md) | Markdown | ドラフト・規定文書（`Normative`）＋機密性ラベル付き雛形 |
+| [dads-ds-guideline-draft.docx](dads-ds-guideline-draft.docx) | Word (`.docx`) | ドラフト・機密性ラベル版 Word 雛形（上記 Markdown から生成） |
+
+## 使い方（DOCX / PDF レンダリング）
+
+### CLI から変換する
+
+```sh
+# Word (.docx) へ変換
+ibisOffice --export docx --out-dir ./out docs/templates/dads-ds-guideline.md
+
+# PDF (.pdf) へ変換
+ibisOffice --export pdf --out-dir ./out docs/templates/dads-ds-guideline.md
+
+# ドラフト＋機密性ラベル版を DOCX / PDF へ変換
+ibisOffice --export docx --out-dir ./out docs/templates/dads-ds-guideline-draft.md
+ibisOffice --export pdf  --out-dir ./out docs/templates/dads-ds-guideline-draft.md
+```
+
+### soraneDocs（Web / デスクトップ）で編集する
+
+1. 雛形 `.md` ファイルを soraneDocs で開き、Split ビューでリアルタイムプレビューしながら本文を執筆します。
+2. 右上の「DOCX 出力」または「PDF 出力」から、そのまま配布可能な Word 文書・PDF を書き出せます。
+3. Word だけで編集したい場合は、`.docx` 雛形を直接開いて利用できます。
+
+## YAML フロントマター仕様
+
+`doc_template: ds-guideline`（または `design_system: dads` と `ds_number` / `normative_status` の併用）を指定すると、DS-671.1 準拠のレイアウトが自動で有効になります。
+
+### 基本メタデータ（表紙・ヘッダー・フッター）
+
+| キー | 別名 | 説明 | 例 |
+| :--- | :--- | :--- | :--- |
+| `design_system` | — | デザインシステム指定（`doc_template: ds-guideline` 指定時は自動で `dads` 適用） | `dads` |
+| `doc_template` | `document_template`, `template` | テンプレート指定 | `ds-guideline` |
+| `ds_number` | `doc_number`, `document_id`, `文書番号` | DS 番号（表紙最上部・ヘッダー・フッターに表示） | `DS-671.1` |
+| `series` | `document_series`, `シリーズ` | シリーズ名（DS 番号の横に併記） | `デジタル社会推進実践ガイドブック` |
+| `title` | — | 日本語タイトル（表紙 28pt 太字 `#0017C1`） | `ユーザビリティ導入ガイドブック` |
+| `subtitle` | `english_title`, `title_en`, `subject` | 英語副題（表紙 19pt 太字 `#0017C1`） | `Introduction to Usability` |
+| `date` | `published_date`, `issue_date`, `発行日` | 発行日 | `2026年（令和8年）6月1日` |
+| `organization` | `publisher`, `author`, `発行組織` | 発行組織 | `技術検討会議サービスデザインタスクフォース` |
+| `version` | `版`, `バージョン` | 版数（ドラフトバッジ等にも連携） | `"v0.3"` |
+| `cover` | — | 表紙の自動生成（既定: `true`） | `true` / `false` |
+
+### Normative / Informative バッジ
+
+| キー | 値 | 表紙の表示スタイル |
+| :--- | :--- | :--- |
+| `normative_status`（別名: `conformance`, `normative`, `位置づけ`） | `Informative`（または `参考`） | 白背景＋`#0017C1` 1pt 枠線＋`#0017C1` 太字（DS-671.1 準拠） |
+| `normative_status` | `Normative`（または `規定`） | `#0017C1` 塗りつぶし＋白抜き太字 |
+
+### ドラフト段階のラベル・透かし
+
+| キー | 別名 | 説明 | 例 |
+| :--- | :--- | :--- | :--- |
+| `status` | `stage`, `ステータス` | `draft` / `review` / `ドラフト` / `素案` / `検討中` 等を含むとドラフトモード有効 | `draft` |
+| `draft` | — | 真偽値でドラフトモードを指定 | `true` |
+| `draft_label` | `status_label`, `ドラフトラベル` | 表紙・ヘッダーに表示するドラフトバッジ文言（未指定時は `DRAFT` または `DRAFT  <version>`） | `"DRAFT  検討中 (v0.3)"` |
+| `draft_watermark` | — | ドラフト時の斜め `DRAFT` 透かしの自動付与（既定: `true`） | `true` / `false` |
+
+### 機密性ラベル・取扱情報（ドラフト・内部レビュー用）
+
+soraneDocs の既存の機密性・配布管理メタデータとそのまま連携します。指定すると OOXML カスタムプロパティにも書き込まれ、表紙のバッジ帯・取扱注意カード・2ページ目以降のヘッダーに自動反映されます。
+
+| キー | 日本語別名 | 例 |
+| :--- | :--- | :--- |
+| `sensitivity` | `機密区分`, `秘密度` | `confidential` / `internal` / `restricted` / `public` |
+| `classification_tags` | `取扱制限` | `["関係者限り", "複製禁止"]` |
+| `distribution_scope` | `配布範囲` | `関係府省庁 担当者および受託事業者` |
+| `distribution_purpose` | `配布目的`, `利用目的` | `ガイドライン改定案の事前意見照会` |
+| `handling_notice` | `取扱注意` | `承認前の外部共有・転載を禁じます。` |
+| `classification_owner` | `管理部門`, `所管課` | `サービスデザイン統括班` |
+| `classification_contact` | `連絡先` | `design-review@example.go.jp` |
+| `valid_until` | `有効期限` | `"2026-09-30"` |
+
+## 自動整形されるデザイン要素（DS-671.1 準拠）
+
+- **表紙**: DS 番号＋シリーズ名、28pt タイトル、英語副題、発行日・組織、バッジ帯（Normative/Informative・DRAFT・機密性）、取扱注意カード、下部のデジタル庁ブルー（`#0017C1`）グラデーション装飾
+- **目次（`::: toc`）**: `CONTENTS` 見出し＋章ごとの水平区切り線＋改ページ
+- **章見出し（`# 1 概要`）**: 章ごとの自動改ページ＋48pt ブルー章番号と 20pt 太字タイトルの 2 段組ロックアップ
+- **節見出し（`## 1.1 ...`）**: 上部に `#0017C1` の 1.5pt 点線罫線＋14pt ブルー太字
+- **表**: `#E8EEFF` ヘッダー背景・`#0017C1` 太字・`#0017C1` 1.5pt 下部アクセント線＋淡色ゼブラ行
+- **ヘッダー・フッター（2ページ目以降、`title_page` で表紙は非表示）**:
+  - ヘッダー: 機密性バッジ・`[DRAFT]`・DS 番号＋文書名
+  - フッター: 左に DS 番号＋文書名、右端に `page {page}`

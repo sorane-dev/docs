@@ -483,6 +483,10 @@ design_system: dads-excerpt
 
 デジタル庁デザインシステム（DADS、`digital-go-jp/design-tokens` / `@digital-go-jp/design-tokens` v2.1.0、MIT）からの取り込みでは、Style Dictionary による解決済みの CSS カスタムプロパティ（`tokens.css` / `tokens-simple.css`）を入力形式として採用しています。参照解決済みの単一ファイルを追加依存なしで直接読み込めるためです。
 
+#### デジタル庁ガイドライン文書テンプレート（DS-671.1 準拠）
+
+フロントマターに `doc_template: ds-guideline`（または `design_system: dads` に `ds_number` / `normative_status` を併記）を指定すると、デジタル庁「DS-671.1 ユーザビリティ導入ガイドブック」を参考にした表紙・DS 番号・`Normative` / `Informative` バッジ・ドラフト／機密性ラベル・目次・青い点線付き節見出し・フッター（`page {page}`）を自動生成します。Markdown / Word（`.docx`）の雛形と全キー一覧は [テンプレートガイド](templates/README.md) を参照してください。
+
 ### 形式指定と OKF のタグ
 
 通常の文書には形式指定は不要です。OKF の型と形式指定を併記する原稿では、`type` に知識項目の型、`x-ibis-format` に開き方を書きます。たとえば `type: presentation` の知識項目を文書として開くには `x-ibis-format: document` を併記します。スライドには `x-ibis-format: presentation`、Lawtext には `x-ibis-format: lawtext` を使えます。形式判定の詳細は [入出力仕様](markdown-yaml-spec-ja.md#入力と処理経路) を参照してください。

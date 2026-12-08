@@ -32,6 +32,7 @@
 //!   - Inline Data URI images `![alt](data:image/png;base64,...){width=... height=...}`
 
 mod browser_html;
+mod dads_guideline;
 mod diagrams;
 mod design_spec;
 mod marp;
@@ -1871,13 +1872,17 @@ fn parse_markdown_into(
     };
 
     let mut resolved_design_system = None;
+    let mut resolved_dads_guideline = None;
+    let mut resolved_sensitivity: Option<crate::sensitivity::SensitivityLabel> = None;
     if let Some(frame) = frontmatter {
         if frame.damaged {
             // Do not apply unvalidated YAML to the generic document. Keep
             // the original profile for a later format-specific diagnosis.
             roundtrip::store_profile(frame.metadata.trim_end_matches(['\r', '\n']).to_owned(), &mut doc.properties);
         } else {
-            if let Some(ds_name) = extract_design_system_name(frame.metadata) {
+            let ds_name = extract_design_system_name(frame.metadata);
+            let dads_spec = dads_guideline::parse_frontmatter(frame.metadata, ds_name.as_deref());
+            if let Some(ds_name) = ds_name {
                 let theme = match crate::design_system::load(&ds_name, base_dir, system_design_systems_dir) {
                     Ok(ds) => ds.theme()?,
                     Err(_) if slide_layout::is_builtin_theme_name(&ds_name) => {
@@ -1887,8 +1892,25 @@ fn parse_markdown_into(
                 };
                 theme.apply_to_flow_styles(&mut ctx.styles);
                 resolved_design_system = Some(theme);
+            } else if dads_spec.is_some() {
+                let theme = slide_layout::builtin_design_system_theme("dads");
+                theme.apply_to_flow_styles(&mut ctx.styles);
+                resolved_design_system = Some(theme);
             }
             apply_frontmatter(frame.metadata, doc, &mut ctx);
+            if let Some(spec) = dads_spec {
+                let mut fm_class = crate::sensitivity::parse_frontmatter_classification(frame.metadata);
+                if let Some(ref mut label) = fm_class.label {
+                    let taxonomy = crate::sensitivity::ClassificationTaxonomy::resolve_for_dir(
+                        ctx.base_dir,
+                        label.profile.as_deref(),
+                    );
+                    label.resolve_with_taxonomy(&taxonomy);
+                }
+                resolved_sensitivity = fm_class.label;
+                dads_guideline::apply_page_and_styles(&spec, doc, &mut ctx.styles);
+                resolved_dads_guideline = Some(spec);
+            }
         }
     }
 
@@ -2076,6 +2098,8 @@ fn parse_markdown_into(
     }
 
     doc.comments = ctx.comments;
+    let mut next_media_id = ctx.next_media_id;
+    let media = ctx.media;
 
     // Resolve all paragraphs against final styles.
     doc.styles = Arc::new(ctx.styles);
@@ -2102,6 +2126,16 @@ fn parse_markdown_into(
 
     // If a TOC placeholder was inserted, populate its entries from the document headings.
     populate_toc_blocks(doc);
+
+    if let Some(ref spec) = resolved_dads_guideline {
+        dads_guideline::apply_postprocess(
+            spec,
+            resolved_sensitivity.as_ref(),
+            doc,
+            media,
+            &mut next_media_id,
+        );
+    }
 
     for command in ibis_doc_model::flow_command::updated_fields(doc) {
         let _ = ibis_doc_model::flow_command::apply_to(doc, command);
