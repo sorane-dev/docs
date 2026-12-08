@@ -219,6 +219,14 @@ The tools do not correspond one to one to the menu commands: they cover reading 
 
 - `vba_inspect`: Extract VBA modules/source from `.xlsm`, `.docm`, `.pptm`, or `vbaProject.bin`, flag Win32/Shell/network APIs, and suggest native `soraneDocs` / Google Workspace replacements.
 
+### Software specifications, international standards, and municipal FAQ (`app_*`)
+
+- `app_get_spec_diagnostics`: Run static diagnostics on Markdown specifications and international standards (`REQ-*` traceability, `ui-spec` ↔ `browser html annotate=true` ID cross-check, `state-table` reachability, ISO/IEC / IETF RFC 2119 & 8174 / ITU-T normative keyword linting, undefined `[[REF]]` citations).
+- `app_export_spec_redline_docx`: Compare an original and revised Markdown specification and write a Word (`.docx`) redline document with native Track Changes (`<w:ins>` / `<w:del>`).
+- `app_export_standards_xml2rfc`: Export an IETF Internet-Draft / RFC Markdown manuscript to submission-ready `xml2rfc v3` XML (`<bcp14>`, 72-column ASCII `bitfield` `<artwork>`, normative/informative `<references>`).
+- `app_get_standards_ballot_xlsx` / `app_export_standards_ballot_xlsx`: Round-trip ISO/IEC Ballot Commenting Template (`.xlsx`) workbooks to and from structured `BallotComment` JSON records (with optional `ge`/`te`/`ed` type filtering).
+- `app_get_faq_lint` / `app_apply_faq_sync`: Lint `sorane-faq/0.1` municipal FAQ Vaults or Excel sheets, synchronize bidirectionally with municipal standard `.xlsx` workbooks via ID-keyed merge, and export `soraneSites` bundles (Schema.org `FAQPage` JSON-LD, search index JSON, handbook Markdown).
+
 ## Documents open in ibisOffice
 
 With `--running-app`, the server also reaches the documents that are open in the windows of the running ibisOffice, with the changes you have not saved. `app_list_window_documents` lists them (each has a `document_id` of `w` and a number, a name, the file, and whether it has unsaved changes); give that `document_id` to the read and edit tools as to any other. An edit is made in the window itself: you see it there and undo it with the window's Undo. `app_save_document` writes a *copy* under another name and leaves the window as it is (its own file is saved in the window), and `app_close_document` does not close a window. A document that was never saved cannot be used yet. The folders, `--read-only` and the limits you gave the server apply to these documents too.

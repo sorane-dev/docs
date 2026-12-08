@@ -230,6 +230,14 @@ LIMIT 20
 
 - `vba_inspect`: `.xlsm` / `.docm` / `.pptm` / `vbaProject.bin` から VBA モジュールとソースコードを抽出し、Win32 API・Shell・通信等のリスクフラグ検出と soraneDocs / Google Workspace での代替手段を提案します。
 
+### ソフトウェア設計書・国際標準化・自治体 FAQ（`app_*`）
+
+- `app_get_spec_diagnostics`: Markdown 仕様書・国際標準文書に対して、`REQ-*` トレーサビリティ、`ui-spec` ↔ `browser html annotate=true` の ID 突合、`state-table` 到達性、ISO/IEC・IETF（RFC 2119/8174）・ITU-T の規範語 linter、未定義 `[[REF]]` 検出を一括実行します。
+- `app_export_spec_redline_docx`: 改訂前後 2 つの Markdown 仕様書を比較し、Word ネイティブの変更履歴（`<w:ins>` / `<w:del>`）付き `.docx` を書き出します。
+- `app_export_standards_xml2rfc`: IETF Internet-Draft / RFC 向け Markdown から提出用 `xml2rfc v3` XML（`<bcp14>`・72 桁 ASCII `bitfield` `<artwork>`・Normative/Informative `<references>`）を生成します。
+- `app_get_standards_ballot_xlsx` / `app_export_standards_ballot_xlsx`: ISO/IEC Ballot Commenting Template（`.xlsx`）と構造化 `BallotComment` JSON の双方向変換（`ge`/`te`/`ed` 種別フィルタ対応）を行います。
+- `app_get_faq_lint` / `app_apply_faq_sync`: `sorane-faq/0.1` 自治体 FAQ Vault の品質検証（有効期限・必須メタデータ・ID 重複）、自治体標準 Excel（`.xlsx`）との ID ベース双方向同期、および `soraneSites` 向け Schema.org `FAQPage` JSON-LD・検索インデックス JSON・ハンドブック Markdown の一括書き出しを行います。
+
 ## ibisOffice で開いている文書
 
 `--running-app` を付けると、起動中の ibisOffice のウィンドウで開いている文書を、まだ保存していない変更ごと読み書きできます。`app_list_window_documents` が一覧を返します（`w` と数字の `document_id`、名前、ファイル、未保存の変更があるか）。その `document_id` を、ほかの文書と同じに読み取り・編集のツールへ渡します。編集はウィンドウの文書そのものに対して行われ、ウィンドウにすぐ反映され、ウィンドウの「元に戻す」で取り消せます。`app_save_document` は**別の名前でコピーを保存する**だけで、ウィンドウはそのままです（ウィンドウのファイルへの保存は、ウィンドウで行います）。`app_close_document` はウィンドウを閉じません。一度も保存していない新しい文書は、まだ使えません。サーバーに指定したフォルダー・`--read-only`・制限は、これらの文書にも適用されます。
