@@ -2239,6 +2239,15 @@ impl WorkspaceEditorHost for SoraneWorkspace {
             })
     }
 
+    #[cfg(target_family = "wasm")]
+    pub fn has_unsaved_documents(&self, cx: &App) -> bool {
+        self.panes
+            .iter()
+            .flat_map(|pane| pane.tabs.iter())
+            .filter_map(|tab| tab.state.resident())
+            .any(|editor| editor.read(cx).is_dirty())
+    }
+
     fn all_editors(&self, _cx: &App) -> Vec<Entity<BaseEditor>> {
         self.panes
             .iter()
