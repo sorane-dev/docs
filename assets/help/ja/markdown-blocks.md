@@ -27,7 +27,7 @@ profile: sorane-okf/0.1
 
 | 表現したいこと | 記法 |
 | --- | --- |
-| 流れ・メッセージ順序・状態・ER | `mermaid`。UML、依存関係図、階層図で既存の原稿があれば `plantuml`、`dot`、`d2` |
+| 流れ・メッセージ順序・状態・ER | `mermaid`。UML、依存関係図、階層図で既存の原稿があれば `plantuml`、`dot`、`d2`。IETF RFC パケット図やボックス矢印 ASCII 図には `ascii-art` / `aasvg` / `ditaa` |
 | データの傾向や内訳 | `chart`、または Mermaid の `pie`／`xychart`。Office 側で編集できるグラフは図種と変換経路で決まる |
 | 画面案や操作途中の状態 | `browser html`（`annotate=true` を付けると `data-spec-id="..."` 要素に番号ピンを自動重畳）。HTML と CSS を同じブロックに書く |
 | 作成済みの図や補足資料 | Markdown の画像・リンク、`svg` フェンス |
@@ -39,9 +39,12 @@ profile: sorane-okf/0.1
 | 表現したいこと | フェンスと選択例 |
 | --- | --- |
 | 画面項目定義・イベント・遷移 | `ui-spec`（`screen-spec`）。`browser html annotate=true` の `data-spec-id` と自動突合可能 |
+| 状態遷移表・網羅性チェック | `state-table`（状態×イベントの遷移表。未定義状態・到達不能状態を自動診断） |
 | 改版履歴・承認欄 | `rev-history`（`revision-history`）。版数・日付・作成者・変更内容・承認枠をネイティブ表出力 |
 | 責任分担・SLO・脅威モデル | `raci`、`slo`（`sla`）、`stride`（`threat-model`） |
+| 非 REST 契約・テストベクタ | `protobuf`（`proto`）、`graphql`、`asyncapi`、`test-vectors`（暗号・プロトコル検証値） |
 | 技術設計カード（DOCX/PPTX 共通） | `adr`、`roadmap`、`incident`、`api`、`arch`、`tree`（DOCX 出力時はネイティブ仕様表として組版） |
+| 国際標準化（ISO/IETF/ITU-T） | `terms`（ISO 10241-1 用語）、`references`（規範/参考引用）、`itu-header`（ITU-T 寄書表紙）、`iana`（IANA 登録表）、`conformance`（ICS/PICS）。`standard_profile: iso-iec \| ietf-rfc \| itu-t` で規範 Linter・`xml2rfc v3` 出力に対応 |
 | 業務フローと担当・分岐 | `bpmn-yaml` で業務フローを書く。既存の BPMN 2.0 XML には `bpmn` |
 | HTTP API の入出力 | `openapi operation=submitApplication` で操作一件を表示 |
 | データの構造と必須条件 | `json-schema` でプロパティや制約を表示 |

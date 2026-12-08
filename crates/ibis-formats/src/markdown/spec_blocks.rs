@@ -50,6 +50,12 @@ pub(super) fn is_docx_spec_table_block(lang: &str) -> bool {
             | "c4"
             | "tree"
             | "filetree"
+            | "state-table"
+            | "protobuf"
+            | "proto"
+            | "graphql"
+            | "asyncapi"
+            | "test-vectors"
     )
 }
 
@@ -67,6 +73,11 @@ pub(super) fn render_docx_spec_table(lang: &str, content: &str) -> Option<SpecTa
         "api" | "http" => render_api_docx(content),
         "arch" | "c4" => render_arch_docx(content),
         "tree" | "filetree" => render_tree_docx(content),
+        "state-table" => render_state_table(content),
+        "protobuf" | "proto" => render_protobuf_table(content),
+        "graphql" => render_graphql_table(content),
+        "asyncapi" => render_asyncapi_table(content),
+        "test-vectors" => render_test_vectors_table(content),
         _ => None,
     }
 }
@@ -834,6 +845,8 @@ pub fn diagnose_markdown_specification(
                     for r in extract_req_ids(&cur_fence_body) {
                         referenced_reqs.insert(r);
                     }
+                } else if first == "state-table" {
+                    check_state_table_diagnostics(&cur_fence_body, &mut diagnostics);
                 }
                 in_fence = false;
                 cur_fence_info.clear();
@@ -1028,4 +1041,410 @@ pub fn export_markdown_spec_redline_docx(
         .source
         .save(&rev_opened.presentation, crate::SaveOptions::default())
 }
+
+// ---------------------------------------------------------------------------
+// 9. State Transition Table (```state-table) + Reachability Linter
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+struct StateTableSpec {
+    #[serde(default)]
+    initial: Option<String>,
+    #[serde(default)]
+    states: Vec<String>,
+    #[serde(default)]
+    events: Vec<String>,
+    #[serde(default)]
+    transitions: Vec<StateTransition>,
+    #[serde(default)]
+    strict: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct StateTransition {
+    from: String,
+    event: String,
+    to: String,
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    guard: Option<String>,
+}
+
+fn render_state_table(content: &str) -> Option<SpecTable> {
+    let spec: StateTableSpec = serde_saphyr::from_str(content).ok()?;
+    if spec.states.is_empty() || spec.events.is_empty() {
+        return None;
+    }
+    let mut headers = vec!["状態 \\ イベント".to_owned()];
+    headers.extend(spec.events.iter().cloned());
+    let mut alignments = vec![Some(FlowAlign::Left)];
+    alignments.extend(spec.events.iter().map(|_| Some(FlowAlign::Left)));
+
+    let mut rows = Vec::with_capacity(spec.states.len());
+    for st in &spec.states {
+        let is_init = spec.initial.as_deref() == Some(st.as_str());
+        let mut row = vec![if is_init {
+            format!("▶ **{st}**")
+        } else {
+            format!("**{st}**")
+        }];
+        for ev in &spec.events {
+            let matches: Vec<String> = spec
+                .transitions
+                .iter()
+                .filter(|t| t.from == *st && t.event == *ev)
+                .map(|t| {
+                    let mut cell = format!("→ `{}`", t.to);
+                    if let Some(ref g) = t.guard {
+                        cell.push_str(&format!(" [{g}]"));
+                    }
+                    if let Some(ref a) = t.action {
+                        cell.push_str(&format!(" / {a}"));
+                    }
+                    cell
+                })
+                .collect();
+            row.push(if matches.is_empty() {
+                "—".to_owned()
+            } else {
+                matches.join("; ")
+            });
+        }
+        rows.push(row);
+    }
+
+    Some(SpecTable {
+        headers,
+        alignments,
+        rows,
+    })
+}
+
+fn check_state_table_diagnostics(content: &str, diagnostics: &mut Vec<SpecDiagnostic>) {
+    let Ok(spec) = serde_saphyr::from_str::<StateTableSpec>(content) else {
+        return;
+    };
+    let declared: BTreeSet<&str> = spec.states.iter().map(String::as_str).collect();
+    for tr in &spec.transitions {
+        if !declared.contains(tr.from.as_str()) {
+            diagnostics.push(SpecDiagnostic {
+                severity: "error",
+                kind: "unknown_transition_state",
+                message: format!("`state-table` の遷移元状態 `{}` が `states:` に未定義です。", tr.from),
+                suggestion: Some(format!("`states:` に `{}` を追加してください。", tr.from)),
+            });
+        }
+        if !declared.contains(tr.to.as_str()) {
+            diagnostics.push(SpecDiagnostic {
+                severity: "error",
+                kind: "unknown_transition_state",
+                message: format!("`state-table` の遷移先状態 `{}` が `states:` に未定義です。", tr.to),
+                suggestion: Some(format!("`states:` に `{}` を追加してください。", tr.to)),
+            });
+        }
+    }
+
+    if let Some(init) = spec.initial.as_deref().or_else(|| spec.states.first().map(String::as_str)) {
+        let mut visited: BTreeSet<&str> = BTreeSet::new();
+        let mut queue = std::collections::VecDeque::new();
+        visited.insert(init);
+        queue.push_back(init);
+        while let Some(cur) = queue.pop_front() {
+            for tr in &spec.transitions {
+                if tr.from == cur && !visited.contains(tr.to.as_str()) {
+                    visited.insert(tr.to.as_str());
+                    queue.push_back(tr.to.as_str());
+                }
+            }
+        }
+        for st in &spec.states {
+            if !visited.contains(st.as_str()) {
+                diagnostics.push(SpecDiagnostic {
+                    severity: "warning",
+                    kind: "unreachable_state",
+                    message: format!("`state-table` の状態 `{st}` は初期状態 `{init}` から到達不能です。"),
+                    suggestion: Some(format!("`to: {st}` の遷移を追加するか、不要な状態を削除してください。")),
+                });
+            }
+        }
+    }
+
+    if spec.strict {
+        for st in &spec.states {
+            for ev in &spec.events {
+                if !spec.transitions.iter().any(|t| t.from == *st && t.event == *ev) {
+                    diagnostics.push(SpecDiagnostic {
+                        severity: "warning",
+                        kind: "missing_state_transition",
+                        message: format!("`state-table` で状態 `{st}` × イベント `{ev}` の遷移が未定義です。"),
+                        suggestion: Some("無視・エラー遷移を含め全セルを明示してください。".to_owned()),
+                    });
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 10. Non-REST API Contracts: Protobuf (gRPC), GraphQL, AsyncAPI
+// ---------------------------------------------------------------------------
+
+fn render_protobuf_table(content: &str) -> Option<SpecTable> {
+    let mut rows = Vec::new();
+    let mut current_container = String::new();
+    let mut container_kind = "";
+    for raw in content.lines() {
+        let line = raw.split("//").next().unwrap_or("").trim();
+        if line.is_empty() || line.starts_with("syntax") || line.starts_with("package") || line.starts_with("import") {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("service ") {
+            current_container = rest.split(['{', ' ']).next().unwrap_or("").to_owned();
+            container_kind = "service";
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("message ") {
+            current_container = rest.split(['{', ' ']).next().unwrap_or("").to_owned();
+            container_kind = "message";
+            continue;
+        }
+        if line == "}" {
+            current_container.clear();
+            container_kind = "";
+            continue;
+        }
+        if container_kind == "service" && line.starts_with("rpc ") {
+            let sig = line.trim_start_matches("rpc ").trim_end_matches([';', '{', ' ']);
+            let name = sig.split('(').next().unwrap_or(sig).trim();
+            rows.push(vec![
+                format!("**service** `{current_container}`"),
+                format!("`rpc {name}`"),
+                format!("`{sig}`"),
+            ]);
+        } else if container_kind == "message" && line.contains('=') {
+            let before_eq = line.split('=').next().unwrap_or("").trim();
+            let tag = line
+                .split('=')
+                .nth(1)
+                .unwrap_or("")
+                .trim()
+                .trim_end_matches(';');
+            let parts: Vec<&str> = before_eq.split_whitespace().collect();
+            if parts.len() >= 2 {
+                let field_name = parts[parts.len() - 1];
+                let field_type = parts[..parts.len() - 1].join(" ");
+                rows.push(vec![
+                    format!("message `{current_container}`"),
+                    format!("`{field_name}` (#{tag})"),
+                    format!("`{field_type}`"),
+                ]);
+            }
+        }
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    Some(SpecTable {
+        headers: vec![
+            "Service / Message".to_owned(),
+            "RPC / Field".to_owned(),
+            "Signature / Type".to_owned(),
+        ],
+        alignments: vec![Some(FlowAlign::Left), Some(FlowAlign::Left), Some(FlowAlign::Left)],
+        rows,
+    })
+}
+
+fn render_graphql_table(content: &str) -> Option<SpecTable> {
+    let mut rows = Vec::new();
+    let mut cur_type = String::new();
+    let mut cur_kind = String::new();
+    for raw in content.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        for kw in ["type ", "input ", "interface ", "enum "] {
+            if let Some(rest) = line.strip_prefix(kw) {
+                cur_kind = kw.trim().to_owned();
+                cur_type = rest.split(['{', ' ']).next().unwrap_or("").to_owned();
+                break;
+            }
+        }
+        if line.starts_with("type ")
+            || line.starts_with("input ")
+            || line.starts_with("interface ")
+            || line.starts_with("enum ")
+        {
+            continue;
+        }
+        if line == "}" {
+            cur_type.clear();
+            cur_kind.clear();
+            continue;
+        }
+        if !cur_type.is_empty() {
+            if let Some((lhs, rhs)) = line.split_once(':') {
+                rows.push(vec![
+                    format!("{cur_kind} `{cur_type}`"),
+                    format!("`{}`", lhs.trim()),
+                    format!("`{}`", rhs.trim()),
+                ]);
+            } else if cur_kind == "enum" {
+                rows.push(vec![
+                    format!("enum `{cur_type}`"),
+                    format!("`{line}`"),
+                    "enum value".to_owned(),
+                ]);
+            }
+        }
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    Some(SpecTable {
+        headers: vec![
+            "GraphQL Type".to_owned(),
+            "Field / Operation".to_owned(),
+            "Return / Field Type".to_owned(),
+        ],
+        alignments: vec![Some(FlowAlign::Left), Some(FlowAlign::Left), Some(FlowAlign::Left)],
+        rows,
+    })
+}
+
+fn render_asyncapi_table(content: &str) -> Option<SpecTable> {
+    let val: serde_json::Value = serde_saphyr::from_str(content).ok()?;
+    let channels = val.get("channels")?.as_object()?;
+    let mut rows = Vec::new();
+    for (ch_name, ch_val) in channels {
+        let desc = ch_val
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        for dir in ["publish", "subscribe"] {
+            if let Some(op) = ch_val.get(dir) {
+                let summary = op
+                    .get("summary")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(desc);
+                let msg = op
+                    .get("message")
+                    .and_then(|m| m.get("name").or_else(|| m.get("$ref")).and_then(|v| v.as_str()))
+                    .unwrap_or("payload");
+                rows.push(vec![
+                    format!("`{ch_name}`"),
+                    format!("**{}**", dir.to_ascii_uppercase()),
+                    format!("`{msg}`"),
+                    summary.to_owned(),
+                ]);
+            }
+        }
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    Some(SpecTable {
+        headers: vec![
+            "Channel / Topic".to_owned(),
+            "Direction".to_owned(),
+            "Message".to_owned(),
+            "Description".to_owned(),
+        ],
+        alignments: vec![
+            Some(FlowAlign::Left),
+            Some(FlowAlign::Center),
+            Some(FlowAlign::Left),
+            Some(FlowAlign::Left),
+        ],
+        rows,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 11. Protocol / Crypto Test Vectors (```test-vectors)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+struct TestVectorsSpec {
+    #[serde(default)]
+    suite: Option<String>,
+    #[serde(default)]
+    algorithm: Option<String>,
+    #[serde(default)]
+    vectors: Vec<TestVectorEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TestVectorEntry {
+    id: String,
+    #[serde(default)]
+    description: Option<String>,
+    input: String,
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    nonce: Option<String>,
+    expected: String,
+}
+
+fn chunk_hex_or_b64(s: &str) -> String {
+    if s.len() <= 24 || s.contains(' ') {
+        return format!("`{s}`");
+    }
+    let chunks: Vec<&str> = s
+        .as_bytes()
+        .chunks(16)
+        .filter_map(|c| std::str::from_utf8(c).ok())
+        .collect();
+    format!("`{}`", chunks.join(" "))
+}
+
+fn render_test_vectors_table(content: &str) -> Option<SpecTable> {
+    let spec: TestVectorsSpec = serde_saphyr::from_str(content).ok()?;
+    if spec.vectors.is_empty() {
+        return None;
+    }
+    let mut rows = Vec::new();
+    if spec.suite.is_some() || spec.algorithm.is_some() {
+        rows.push(vec![
+            "**Suite**".to_owned(),
+            spec.suite.unwrap_or_else(|| "Test Vectors".to_owned()),
+            format!("Alg: `{}`", spec.algorithm.unwrap_or_else(|| "—".to_owned())),
+            "—".to_owned(),
+        ]);
+    }
+    for v in spec.vectors {
+        let mut params = vec![format!("in: {}", chunk_hex_or_b64(&v.input))];
+        if let Some(ref k) = v.key {
+            params.push(format!("key: {}", chunk_hex_or_b64(k)));
+        }
+        if let Some(ref n) = v.nonce {
+            params.push(format!("nonce: {}", chunk_hex_or_b64(n)));
+        }
+        rows.push(vec![
+            format!("`{}`", v.id),
+            v.description.unwrap_or_else(|| "—".to_owned()),
+            params.join(" / "),
+            chunk_hex_or_b64(&v.expected),
+        ]);
+    }
+    Some(SpecTable {
+        headers: vec![
+            "Vector ID".to_owned(),
+            "Description".to_owned(),
+            "Input / Key / Nonce".to_owned(),
+            "Expected Output".to_owned(),
+        ],
+        alignments: vec![
+            Some(FlowAlign::Center),
+            Some(FlowAlign::Left),
+            Some(FlowAlign::Left),
+            Some(FlowAlign::Left),
+        ],
+        rows,
+    })
+}
+
 
