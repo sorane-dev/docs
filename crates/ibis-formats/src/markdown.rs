@@ -47,6 +47,7 @@ mod okf_metadata;
 mod qr;
 mod shape_text;
 pub(crate) mod slide_layout;
+mod ascii_art;
 mod dynamic_slides;
 pub mod faq_dataset;
 mod spec_blocks;
@@ -6031,6 +6032,7 @@ fn build_fenced_block(
         "browser" | "window" => build_browser_block(fence_info, content, ctx),
         "dot" | "graphviz" => build_dot_block(content, ctx),
         "d2" => build_d2_block(content, ctx),
+        "ascii-art" | "aasvg" | "ditaa" | "rfc-diagram" => build_ascii_art_block(content, ctx),
         "bpmn" | "bpmn-yaml" => build_bpmn_block(first, fence_info, content, ctx),
         kind if design_spec::is_spec(kind) => build_design_spec_block(fence_info, content, ctx),
         kind if spec_blocks::is_docx_spec_table_block(kind) => {
@@ -6172,6 +6174,15 @@ fn build_dot_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
 fn build_d2_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
     if let Some((bytes, w, h)) = diagrams::render_d2_svg(content) {
         build_diagram_svg_paragraph(bytes, w, h, "__d2__", content.trim(), ctx)
+    } else {
+        build_code_block(content, ctx)
+    }
+}
+
+#[inline(never)]
+fn build_ascii_art_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    if let Some((bytes, w, h)) = ascii_art::render_ascii_art_svg(content) {
+        build_diagram_svg_paragraph(bytes, w, h, "__ascii_art__", content.trim(), ctx)
     } else {
         build_code_block(content, ctx)
     }
@@ -18436,6 +18447,128 @@ msg = missing-rule 1*DIGIT
         assert!(rfc_xml.contains("<sourcecode type=\"cddl\">"), "expected CDDL sourcecode");
         assert!(rfc_xml.contains("Normative References"), "expected Normative References");
         assert!(rfc_xml.contains("Informative References"), "expected Informative References");
+    }
+
+    #[test]
+    fn markdown_ascii_art_state_table_non_rest_contracts_and_test_vectors() {
+        let md = r#"# Protocol & System Contract Specification
+
+## 1. IETF RFC Packet Diagram (`ascii-art`)
+```ascii-art
+ 0                   1                   2                   3
+ 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+|Ver|  Flags  |    Profile    |           PayloadLen            |
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+|                        Sequence Number                        |
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+```
+
+## 2. Box-and-Arrow Architecture (`aasvg`)
+```aasvg
++------------+     HTTPS     +-------------+
+|   Client   | ------------> |  Edge API   |
++------------+               +-------------+
+                                    |
+                                    v
+                             +-------------+
+                             |  Vault DB   |
+                             +-------------+
+```
+
+## 3. State Transition Table (`state-table`)
+```state-table
+initial: Draft
+states: [Draft, InReview, Approved, OrphanState]
+events: [submit, approve, reject]
+transitions:
+  - { from: Draft, event: submit, to: InReview, action: "notify reviewers" }
+  - { from: InReview, event: approve, to: Approved, action: "publish" }
+  - { from: InReview, event: reject, to: Draft, action: "request edits" }
+```
+
+## 4. gRPC / Protobuf (`protobuf`)
+```protobuf
+syntax = "proto3";
+service IntakeService {
+  rpc SubmitApplication(SubmitRequest) returns (SubmitResponse);
+}
+message SubmitRequest {
+  string applicant_name = 1;
+  bytes cose_envelope = 2;
+}
+```
+
+## 5. GraphQL (`graphql`)
+```graphql
+type Query {
+  application(id: ID!): Application
+}
+type Application {
+  id: ID!
+  status: String!
+}
+```
+
+## 6. AsyncAPI (`asyncapi`)
+```asyncapi
+asyncapi: "2.6.0"
+channels:
+  applications.submitted:
+    publish:
+      summary: "Emitted when an application is accepted"
+      message:
+        name: ApplicationSubmittedEvent
+```
+
+## 7. Crypto Test Vectors (`test-vectors`)
+```test-vectors
+suite: "COSE Detached Digest v1"
+algorithm: "SHA-256"
+vectors:
+  - id: "TV-01"
+    description: "Empty payload digest"
+    input: ""
+    expected: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+```
+"#;
+
+        // 1. Open as DOCX: verify 2 SVG diagrams (RFC packet + box-arrow) and 5 native tables
+        let opened = open_markdown(md.as_bytes().to_vec()).expect("open protocol spec docx");
+        let svg_count = opened
+            .presentation
+            .media
+            .iter()
+            .filter(|m| matches!(m.format, ibis_doc_model::MediaFormat::Svg))
+            .count();
+        assert_eq!(svg_count, 2, "expected 2 rendered ASCII Art SVGs (RFC packet + box-arrow)");
+        let svg_texts: Vec<String> = opened
+            .presentation
+            .media
+            .iter()
+            .filter(|m| matches!(m.format, ibis_doc_model::MediaFormat::Svg))
+            .map(|m| String::from_utf8_lossy(&m.data).into_owned())
+            .collect();
+        assert!(svg_texts[0].contains("PayloadLen") && svg_texts[0].contains("Sequence Number"));
+        assert!(svg_texts[1].contains("Client") && svg_texts[1].contains("Edge API") && svg_texts[1].contains("marker-end"));
+
+        let flow = opened.presentation.flow.as_deref().expect("flow");
+        let table_count = flow.body.iter().filter(|b| matches!(b, Block::Table(_))).count();
+        assert_eq!(table_count, 5, "expected 5 native DOCX tables (state-table, proto, graphql, asyncapi, test-vectors)");
+
+        let docx = opened
+            .source
+            .save(&opened.presentation, crate::SaveOptions::default())
+            .expect("save protocol spec docx");
+        assert!(docx.len() > 4_000);
+
+        // 2. Verify state-table reachability linter catches OrphanState!
+        let report = diagnose_markdown_specification(md, None, None);
+        assert!(
+            report.diagnostics.iter().any(|d| d.kind == "unreachable_state" && d.message.contains("OrphanState")),
+            "expected unreachable_state diagnostic for OrphanState: {:?}",
+            report.diagnostics
+        );
     }
 
     #[test]
