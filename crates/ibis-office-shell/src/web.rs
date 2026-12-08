@@ -77,6 +77,19 @@ pub fn silent_vault_save(name: &str, bytes: &[u8]) {
     }
 }
 
+pub fn persist_web_vault_file(rel_path: &str, bytes: &[u8]) {
+    use wasm_bindgen::JsCast as _;
+    if let Ok(fun) =
+        js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("soranePersistWebVaultFile"))
+        && let Ok(fun) = fun.dyn_into::<js_sys::Function>()
+    {
+        let arr = js_sys::Uint8Array::from(bytes);
+        let _ = fun.call2(&JsValue::NULL, &JsValue::from_str(rel_path), &arr.into());
+        return;
+    }
+    silent_vault_save(rel_path, bytes);
+}
+
 pub fn local_storage_get(key: &str) -> Option<String> {
     let storage = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("localStorage")).ok()?;
     if storage.is_null() || storage.is_undefined() {

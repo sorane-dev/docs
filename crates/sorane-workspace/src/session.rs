@@ -517,6 +517,208 @@ pub fn resolve_rename_target_in_vault(
     }
 }
 
+fn strip_md_extension(path: &str) -> &str {
+    if path.len() > 3 && path[path.len() - 3..].eq_ignore_ascii_case(".md") {
+        &path[..path.len() - 3]
+    } else if path.len() > 9 && path[path.len() - 9..].eq_ignore_ascii_case(".markdown") {
+        &path[..path.len() - 9]
+    } else {
+        path
+    }
+}
+
+fn rewrite_single_link_target(
+    target: &str,
+    old_rel: &str,
+    new_rel: &str,
+    is_dir: bool,
+    is_wikilink: bool,
+) -> Option<String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("mailto:")
+        || trimmed.starts_with('#')
+    {
+        return None;
+    }
+    let (base_raw, fragment) = match trimmed.find('#') {
+        Some(idx) => (&trimmed[..idx], &trimmed[idx..]),
+        None => (trimmed, ""),
+    };
+    let had_dot_slash = base_raw.starts_with("./");
+    let normalized = base_raw
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .replace('\\', "/");
+    if normalized.is_empty() {
+        return None;
+    }
+
+    let replaced_base = if is_dir {
+        let old_prefix = format!("{}/", old_rel.trim_matches('/'));
+        let new_prefix = format!("{}/", new_rel.trim_matches('/'));
+        if normalized.len() >= old_prefix.len()
+            && normalized[..old_prefix.len()].eq_ignore_ascii_case(&old_prefix)
+        {
+            Some(format!("{new_prefix}{}", &normalized[old_prefix.len()..]))
+        } else {
+            None
+        }
+    } else {
+        let old_no_ext = strip_md_extension(old_rel);
+        let new_no_ext = strip_md_extension(new_rel);
+        let old_file_name = old_rel.rsplit('/').next().unwrap_or(old_rel);
+        let old_stem = strip_md_extension(old_file_name);
+        let new_file_name = new_rel.rsplit('/').next().unwrap_or(new_rel);
+        let new_stem = strip_md_extension(new_file_name);
+
+        let same_parent = old_rel.rsplit_once('/').map(|(p, _)| p)
+            == new_rel.rsplit_once('/').map(|(p, _)| p);
+
+        if normalized.eq_ignore_ascii_case(old_rel) {
+            Some(new_rel.to_owned())
+        } else if normalized.eq_ignore_ascii_case(old_no_ext) {
+            Some(new_no_ext.to_owned())
+        } else if is_wikilink && normalized.eq_ignore_ascii_case(old_stem) {
+            if same_parent {
+                Some(new_stem.to_owned())
+            } else {
+                Some(new_no_ext.to_owned())
+            }
+        } else if is_wikilink && normalized.eq_ignore_ascii_case(old_file_name) {
+            if same_parent {
+                Some(new_file_name.to_owned())
+            } else {
+                Some(new_rel.to_owned())
+            }
+        } else {
+            None
+        }
+    }?;
+
+    let prefix = if !is_wikilink && had_dot_slash { "./" } else { "" };
+    Some(format!("{prefix}{replaced_base}{fragment}"))
+}
+
+/// Rewrite `[[Wiki links]]` and `[text](path)` Markdown links in `markdown` when
+/// `old_rel` is renamed or moved to `new_rel`. Returns `(updated_markdown, rewrite_count)`.
+pub fn rewrite_markdown_links_for_rename(
+    markdown: &str,
+    old_rel: &str,
+    new_rel: &str,
+    is_dir: bool,
+) -> (String, usize) {
+    let mut out = String::with_capacity(markdown.len());
+    let mut count = 0usize;
+    let mut rest = markdown;
+
+    // Pass 1: rewrite `[[...]]` wiki links
+    while let Some(start) = rest.find("[[") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + 2..];
+        let Some(end) = after_open.find("]]") else {
+            out.push_str("[[");
+            rest = after_open;
+            break;
+        };
+        let inner = &after_open[..end];
+        if inner.contains('\n') {
+            out.push_str("[[");
+            rest = after_open;
+            continue;
+        }
+        let (target_part, alias_part) = match inner.find('|') {
+            Some(idx) => (&inner[..idx], Some(&inner[idx..])),
+            None => (inner, None),
+        };
+        if let Some(updated_target) =
+            rewrite_single_link_target(target_part, old_rel, new_rel, is_dir, true)
+        {
+            out.push_str("[[");
+            out.push_str(&updated_target);
+            if let Some(alias) = alias_part {
+                out.push_str(alias);
+            }
+            out.push_str("]]");
+            count += 1;
+        } else {
+            out.push_str("[[");
+            out.push_str(inner);
+            out.push_str("]]");
+        }
+        rest = &after_open[end + 2..];
+    }
+    out.push_str(rest);
+
+    // Pass 2: rewrite `[label](target)` Markdown links
+    let pass1 = out;
+    let mut final_out = String::with_capacity(pass1.len());
+    let mut mrest = pass1.as_str();
+    while let Some(mid) = mrest.find("](") {
+        final_out.push_str(&mrest[..mid + 2]);
+        let after_open = &mrest[mid + 2..];
+        let Some(end) = after_open.find(')') else {
+            mrest = after_open;
+            break;
+        };
+        let target = &after_open[..end];
+        if target.contains('\n') {
+            mrest = after_open;
+            continue;
+        }
+        if let Some(updated_target) =
+            rewrite_single_link_target(target, old_rel, new_rel, is_dir, false)
+        {
+            final_out.push_str(&updated_target);
+            count += 1;
+        } else {
+            final_out.push_str(target);
+        }
+        final_out.push(')');
+        mrest = &after_open[end + 1..];
+    }
+    final_out.push_str(mrest);
+
+    (final_out, count)
+}
+
+/// Move a Vault file or directory safely into `<vault_root>/.trash/<timestamp>-<name>`
+/// instead of permanently deleting it.
+#[cfg(not(target_family = "wasm"))]
+pub fn move_to_vault_trash(vault_root: &Path, target_rel: &str) -> Result<PathBuf, String> {
+    let source = vault_root.join(target_rel);
+    if !source.exists() {
+        return Ok(source);
+    }
+    let trash_dir = vault_root.join(".trash");
+    std::fs::create_dir_all(&trash_dir)
+        .map_err(|err| format!(".trash フォルダを作成できませんでした: {err}"))?;
+    let base_name = source
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("deleted");
+    let stamp = current_note_timestamp_stem();
+    let mut index = 1usize;
+    let dest = loop {
+        let candidate_name = if index == 1 {
+            format!("{stamp}-{base_name}")
+        } else {
+            format!("{stamp}-{index}-{base_name}")
+        };
+        let candidate = trash_dir.join(candidate_name);
+        if !candidate.exists() {
+            break candidate;
+        }
+        index += 1;
+    };
+    std::fs::rename(&source, &dest)
+        .map_err(|err| format!(".trash へ移動できませんでした: {err}"))?;
+    Ok(dest)
+}
+
 /// Format today's UTC date as `YYYY-MM-DD` for Daily Notes (pure Rust, zero extra dependencies).
 pub fn today_iso_date() -> String {
     let secs = SystemTime::now()
@@ -1104,6 +1306,43 @@ mod tests {
         assert_eq!(roots.len(), 2);
         assert_eq!(roots[0], v2);
         assert_eq!(roots[1], v1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rewrite_markdown_links_updates_wiki_and_md_links_on_rename() {
+        let md = "\
+See [[design#Arch|アーキテクチャ]] and [[notes/design]].
+Also [spec](./notes/design.md#sec1) and [ext](https://example.com/notes/design.md).
+";
+        let (updated, count) =
+            rewrite_markdown_links_for_rename(md, "notes/design.md", "notes/spec-v2.md", false);
+        assert_eq!(count, 3);
+        assert!(updated.contains("[[spec-v2#Arch|アーキテクチャ]]"));
+        assert!(updated.contains("[[notes/spec-v2]]"));
+        assert!(updated.contains("[spec](./notes/spec-v2.md#sec1)"));
+        assert!(updated.contains("[ext](https://example.com/notes/design.md)"));
+
+        let dir_md = "Link [[docs/guide|Guide]] and [doc](docs/guide.md).";
+        let (dir_updated, dir_count) =
+            rewrite_markdown_links_for_rename(dir_md, "docs", "manual", true);
+        assert_eq!(dir_count, 2);
+        assert_eq!(dir_updated, "Link [[manual/guide|Guide]] and [doc](manual/guide.md).");
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn move_to_vault_trash_preserves_deleted_file_inside_dot_trash() {
+        let base = std::env::temp_dir().join(format!("sorane-ws-trash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("notes")).unwrap();
+        let src = base.join("notes/memo.md");
+        std::fs::write(&src, "# Recoverable\n").unwrap();
+
+        let trashed = move_to_vault_trash(&base, "notes/memo.md").unwrap();
+        assert!(!src.exists());
+        assert!(trashed.starts_with(base.join(".trash")));
+        assert_eq!(std::fs::read_to_string(&trashed).unwrap(), "# Recoverable\n");
         let _ = std::fs::remove_dir_all(&base);
     }
 }
