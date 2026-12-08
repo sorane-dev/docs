@@ -181,3 +181,60 @@ milestones:
   - { period: Q2, label: "β版リリース" }
   - { period: Q4, label: "本番 GA" }
 ```
+
+## 8. プロトコル図（`ascii-art`）・状態遷移（`state-table`）・gRPC 契約（`protobuf`）・テストベクタ（`test-vectors`）
+
+IETF RFC 互換の ASCII 図を Pure-Rust SVG へ自動昇格し、状態遷移表（到達性検証付き）・Protobuf 契約・署名テストベクタまで 1 つの Markdown 正本で記述できます。
+
+```ascii-art
++-------------+   HTTPS POST   +-------------+   COSE Sign   +-------------+
+|   Browser   | -------------> |  Intake API | ------------> | Audit Vault |
++-------------+                +-------------+               +-------------+
+```
+
+```state-table
+initial: Draft
+states: [Draft, Submitted, Verified, Completed, Rejected]
+events: [submit, verify_ok, verify_ng, finalize]
+transitions:
+  - { from: Draft, event: submit, to: Submitted, action: "受付番号採番 (REQ-002)" }
+  - { from: Submitted, event: verify_ok, to: Verified, action: "COSE 署名検証成功 (REQ-004)" }
+  - { from: Submitted, event: verify_ng, to: Rejected, action: "エラー通知返却" }
+  - { from: Verified, event: finalize, to: Completed, action: "監査ログ確定" }
+```
+
+```protobuf
+syntax = "proto3";
+package sorane.intake.v1;
+
+service IntakeService {
+  rpc SubmitApplication(SubmitApplicationRequest) returns (ReceiptResponse);
+}
+
+message SubmitApplicationRequest {
+  string applicant_name = 1; // 申請者名 (REQ-001)
+  string email = 2;          // 連絡先メール (REQ-001)
+}
+
+message ReceiptResponse {
+  string receipt_id = 1;     // 受付番号 (REQ-002)
+  bytes cose_signature = 2;  // COSE_Sign1 署名 (REQ-004)
+}
+```
+
+```test-vectors
+suite: Intake COSE_Sign1 Verification
+algorithm: Ed25519 / SHA-256
+vectors:
+  - id: TV-001
+    description: "正常な申請ペイロードに対する署名検証 (REQ-004)"
+    input: "a101275820736f72616e652d696e74616b652d7631"
+    key: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    expected: "VALID (RCPT-2026-0001)"
+  - id: TV-002
+    description: "ペイロード 1bit 改ざん時の拒否検証 (REQ-004)"
+    input: "a101275820736f72616e652d696e74616b652d7632"
+    key: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    expected: "REJECT (ERR_INVALID_SIGNATURE)"
+```
+
