@@ -205,10 +205,9 @@ pub(crate) fn execute_foi_redaction_pipeline(
     }
 
     let opts = RedactionOptions {
-        strip_metadata: true,
-        draw_black_box: true,
         redact_form_xobjects: req.redact_form_xobjects,
         redact_images: req.redact_images,
+        ..RedactionOptions::foi_default()
     };
 
     let (mut redacted, report) = redact_boxes_with_decoder(

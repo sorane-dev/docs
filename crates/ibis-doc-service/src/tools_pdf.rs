@@ -405,6 +405,7 @@ fn redact(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
         draw_black_box,
         redact_form_xobjects,
         redact_images,
+        ..RedactionOptions::foi_default()
     };
 
     let original_bytes =
