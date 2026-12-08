@@ -577,10 +577,7 @@ pub fn read_parquet_bytes(data: &[u8]) -> Result<QTable, String> {
     let mut remaining = max_bytes;
     scan_columns(&reader, &[], 0, None, Some(&[]), Some((max_bytes / 16, max_bytes)), false, |columns, row| {
         if let Some(row) = row {
-            let size = row.iter().map(|value| 16 + match value {
-                CellValue::Text(text) => text.len(),
-                _ => 0,
-            }).sum::<usize>();
+            let size = super::sql_source::approximate_row_bytes(&row);
             remaining = remaining.checked_sub(size).ok_or(over_limit)?;
             table.rows.push(row);
         } else {
@@ -729,17 +726,10 @@ fn scan_columns(
     Ok(())
 }
 
-/// What `stream_parquet` gives its caller: the columns once, then the rows one by one.
-#[cfg(not(target_family = "wasm"))]
-pub(super) enum RowEvent<'a> {
-    Columns(&'a [QColumn]),
-    Row(Vec<CellValue>),
-}
-
 /// Reads a whole Parquet file row by row without holding the table (the SQL query's large inputs, GitHub issue #263): the columns first, then each
 /// row to `on_event`. There is no limit on the number of rows here (the caller decides what it keeps).
 #[cfg(not(target_family = "wasm"))]
-pub(super) fn stream_parquet(path: &Path, on_event: &mut dyn FnMut(RowEvent) -> Result<(), String>) -> Result<(), String> {
+pub(super) fn stream_parquet(path: &Path, on_event: &mut dyn FnMut(super::RowEvent) -> Result<(), String>) -> Result<(), String> {
     let reader = open(path)?;
     let schema = reader.metadata().file_metadata().schema();
     let fields = schema.get_fields().to_vec();
@@ -754,7 +744,7 @@ pub(super) fn stream_parquet(path: &Path, on_event: &mut dyn FnMut(RowEvent) -> 
     if columns.is_empty() || columns.len() > 16_384 {
         return Err("The Parquet file has no columns or too many".into());
     }
-    on_event(RowEvent::Columns(&columns))?;
+    on_event(super::RowEvent::Columns(&columns))?;
     let projection = Type::group_type_builder(schema.name()).with_fields(fields).build().map_err(|e| e.to_string())?;
     for row in reader.get_row_iter(Some(projection)).map_err(|e| e.to_string())? {
         let mut values = Vec::with_capacity(columns.len());
@@ -762,7 +752,7 @@ pub(super) fn stream_parquet(path: &Path, on_event: &mut dyn FnMut(RowEvent) -> 
             let (value, _) = cell(field).map_err(|e| format!("{name}: {e}"))?;
             values.push(value);
         }
-        on_event(RowEvent::Row(values))?;
+        on_event(super::RowEvent::Row(values))?;
     }
     Ok(())
 }

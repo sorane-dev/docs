@@ -490,8 +490,15 @@ pub const MAX_MEMORY_INPUT_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_MEMORY_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
 /// What a table takes in memory, roughly: 16 bytes a cell and the length of each text.
+pub(super) fn approximate_row_bytes(row: &[CellValue]) -> usize {
+    row.iter().map(|cell| 16 + match cell {
+        CellValue::Text(text) => text.len(),
+        _ => 0,
+    }).sum()
+}
+
 fn approximate_bytes(table: &QTable) -> usize {
-    table.rows.iter().map(|row| row.iter().map(|c| 16 + if let CellValue::Text(t) = c { t.len() } else { 0 }).sum::<usize>()).sum()
+    table.rows.iter().map(|row| approximate_row_bytes(row)).sum()
 }
 
 /// `run_sql` over tables only, on a database that is in memory and has no file or folder (the browser version has no temporary folder; the whole
