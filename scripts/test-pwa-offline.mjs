@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Headless check: the service worker registers, the shell loads offline, and the update banner reloads on request.
+// Headless check: open, edit, and save offline, then verify that updates wait for the save.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile, writeFile, stat } from 'node:fs/promises';
@@ -60,7 +60,7 @@ const origin = process.env.IBIS_PWA_TEST_URL ?? started.origin;
 const browser = await chromium.launch({
   executablePath: chromePath(),
   headless: true,
-  args: ['--disable-gpu-sandbox'],
+  args: ['--disable-webgpu', '--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--disable-gpu-sandbox'],
 });
 const originalSw = await readFile(swPath, 'utf8');
 try {
@@ -68,7 +68,7 @@ try {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto(origin + '/', { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await page.goto(origin + '/?start=1', { waitUntil: 'domcontentloaded', timeout: 60_000 });
   const pageErrors = [];
   page.on('console', (msg) => {
     if (msg.type() === 'error') pageErrors.push(msg.text());
@@ -85,13 +85,58 @@ try {
   assert.ok(cacheCount >= 1, 'a versioned app-shell cache must exist');
 
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  const fixtureName = 'pwa-offline-smoke.md';
+  const original = '# Offline fixture\n\nOriginal text.\n';
+  const edited = '# Offline fixture\n\nEdited offline.\n';
+  const pending = edited.trimEnd() + '\n\nPending change.';
+  await page.evaluate(async ({ name, original }) => {
+    const directory = await navigator.storage.getDirectory();
+    const file = await directory.getFileHandle(name, { create: true });
+    const writable = await file.createWritable();
+    await writable.write(original);
+    await writable.close();
+  }, { name: fixtureName, original });
+  // Use Chrome's actual file handle and a launch event without a desktop picker.
+  await page.addInitScript(async (name) => {
+    Object.defineProperty(window, 'launchQueue', { value: {
+      setConsumer: async (consume) => {
+        const directory = await navigator.storage.getDirectory();
+        consume({ files: [await directory.getFileHandle(name)] });
+      },
+    } });
+  }, fixtureName);
   await context.setOffline(true);
   await page.reload({ waitUntil: 'load', timeout: 60_000 });
-  const title = await page.title();
-  assert.match(title, /soraneDocs/, `offline reload should keep the app shell, got ${title}`);
-  const offlineText = await page.locator('#status-text, h1').first().textContent();
-  assert.ok(offlineText && offlineText.length > 0, 'the shell or the offline page must render');
   await page.waitForSelector('#pwa-offline-banner', { timeout: 60_000 });
+  await page.waitForFunction((name) => document.title.includes(name), fixtureName, { timeout: 120_000 });
+  await page.waitForFunction(() => !document.getElementById('status'));
+  const replaceMarkdown = (replacement) => page.evaluate(async (text) => {
+    const api = await import('/pkg/ibis_office_app.js');
+    const document = JSON.parse(api.live_read_active_source());
+    return JSON.parse(api.live_replace_active_source(document.content, text));
+  }, replacement);
+  const editedDocument = await replaceMarkdown(edited);
+  assert.equal(editedDocument.ok, true, JSON.stringify(editedDocument));
+
+  // Save while offline and check the original handle so an accidental OOXML
+  // package written under an .md filename cannot pass this smoke test.
+  await page.locator('canvas').first().click({ position: { x: 400, y: 300 } });
+  await page.keyboard.press('ControlOrMeta+s');
+  const saveDeadline = Date.now() + 10_000;
+  let saved;
+  do {
+    saved = await page.evaluate(async (name) => {
+      const directory = await navigator.storage.getDirectory();
+      const file = await directory.getFileHandle(name);
+      return (await file.getFile()).text();
+    }, fixtureName);
+    if (saved.trimEnd() === edited.trimEnd()) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  } while (Date.now() < saveDeadline);
+  assert.equal(saved.trimEnd(), edited.trimEnd(), 'the original file must contain the edited Markdown');
+
+  const pendingDocument = await replaceMarkdown(pending);
+  assert.equal(pendingDocument.ok, true, JSON.stringify(pendingDocument));
   await context.setOffline(false);
 
   const bumped = originalSw.replace(/"revision":"[0-9a-f]{16}"/, (m) => m.replace(/[0-9a-f]{16}/, 'ffffffffffffffff'));
@@ -102,13 +147,33 @@ try {
     await reg?.update();
   });
   await page.waitForSelector('#pwa-update-banner button', { timeout: 60_000 });
+  await page.click('#pwa-update-banner button');
+  const warning = page.locator('#pwa-update-banner [role="status"]');
+  await warning.waitFor({ state: 'visible' });
+  assert.match(await warning.textContent(), /Save your changes|変更を保存/);
+
+  await page.locator('canvas').first().click({ position: { x: 400, y: 300 } });
+  await page.keyboard.press('ControlOrMeta+s');
+  // A second edit may still be in flight when the shortcut returns.
+  await page.evaluate(async () => {
+    const api = await import('/pkg/ibis_office_app.js');
+    const deadline = Date.now() + 10_000;
+    while (api.has_unsaved_documents()) {
+      if (Date.now() > deadline) throw new Error('The document is still unsaved after Ctrl+S');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  });
   const reloaded = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 60_000 });
   await page.click('#pwa-update-banner button');
   await reloaded;
-  const after = await page.title();
-  assert.match(after, /soraneDocs/);
+  await page.waitForFunction((name) => document.title.includes(name), fixtureName, { timeout: 120_000 });
+  const reopened = await page.evaluate(async () => {
+    const api = await import('/pkg/ibis_office_app.js');
+    return JSON.parse(api.live_read_active_source()).content;
+  });
+  assert.equal(reopened.trimEnd(), pending);
   assert.deepEqual(errors.filter((e) => !/service worker|Failed to load|net::ERR/i.test(e)), []);
-  console.log('PASS: service worker registers, serves the shell offline, and reloads when a new version is accepted');
+  console.log('PASS: Markdown opens and saves offline, and PWA updates wait for unsaved changes');
 } finally {
   await writeFile(swPath, originalSw);
   await browser.close();

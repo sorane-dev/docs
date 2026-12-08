@@ -252,7 +252,8 @@ impl BaseEditor {
     }
 
     /// The document as the host would store it under `name`: a workbook named .csv / .tsv / .tab is the sheet shown as text (UTF-8 with a BOM,
-    /// CRLF; the values as they show, as the desktop's csv save), else the file's own format.
+    /// CRLF; the values as they show, as the desktop's csv save). Markdown uses the format's text writer.
+    /// Other files use their own package format.
     pub fn host_bytes_named(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Result<Vec<u8>, String> {
         self.commit_pending_edit(window, cx);
         if let Some(why) = crate::format::with_format!(self, save_refused(self)) {
@@ -267,6 +268,15 @@ impl BaseEditor {
             return Ok(if format == "csv" { ibis_formats::csv::sheet_to_csv(self.presentation(), index) } else { ibis_formats::csv::sheet_to_tsv(self.presentation(), index) });
         }
         let source = self.source.clone().ok_or_else(|| text("_shell.this-file-cannot-be-saved-yet").to_string())?;
+        if let Some(name) = name.filter(|name| {
+            std::path::Path::new(name).extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+            })
+        }) {
+            return crate::format::with_format!(self, source_bytes_for_name(self, name, &source))
+                .ok_or_else(|| text("_shell.this-file-cannot-be-saved-yet").to_string())?
+                .map(|output| output.bytes);
+        }
         let bytes = source.save(&self.presentation_for_save(), ibis_formats::SaveOptions::default()).map_err(|e| e.to_string())?;
         // A signed file that was edited is stored without the signatures; the bar goes with them.
         let (bytes, removed) = self.without_signatures(bytes, false);
