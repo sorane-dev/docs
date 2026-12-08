@@ -6,6 +6,8 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -80,6 +82,66 @@ class BuildingConfirmationTest(unittest.TestCase):
                 ws_root = ET.fromstring(zf.read("xl/worksheets/sheet1.xml"))
             self.assertIsNotNone(ws_root.find(f"{{{SS_NS}}}mergeCells"))
             self.assertIsNotNone(ws_root.find(f"{{{SS_NS}}}dataValidations"))
+
+    def test_extract_cli_ignores_phonetic_annotations(self):
+        template = FIXTURE_DIR / "work-notification-template.xlsx"
+        mapping = SCRIPT_DIR / "work_notification_mapping.json"
+        ss = f"{{{SS_NS}}}"
+        rel_ns = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+        types_ns = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+        with tempfile.TemporaryDirectory() as tmp:
+            filled = Path(tmp) / "filled.xlsx"
+            annotated = Path(tmp) / "annotated.xlsx"
+            prefill_xlsx(template, self.building, self.work_mapping, filled)
+            ws = "xl/worksheets/sheet1.xml"
+            rels = "xl/_rels/workbook.xml.rels"
+            types = "[Content_Types].xml"
+            with zipfile.ZipFile(filled) as zin, zipfile.ZipFile(annotated, "w") as zout:
+                sheet = ET.fromstring(zin.read(ws))
+                person = sheet.find(f".//{ss}c[@r='D4']")
+                person.remove(person.find(f"{ss}is"))
+                person.set("t", "s")
+                ET.SubElement(person, f"{ss}v").text = "0"
+                strings = ET.Element(f"{ss}sst")
+                item = ET.SubElement(strings, f"{ss}si")
+                for text in ("試験", " 太郎"):
+                    run = ET.SubElement(item, f"{ss}r")
+                    t = ET.SubElement(run, f"{ss}t")
+                    t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                    t.text = text
+                ruby = ET.SubElement(item, f"{ss}rPh", {"sb": "0", "eb": "2"})
+                ET.SubElement(ruby, f"{ss}t").text = "シケン"
+
+                address = sheet.find(f".//{ss}c[@r='D5']/{ss}is")
+                address.find(f"{ss}t").text = "架空市"
+                ruby = ET.SubElement(address, f"{ss}rPh", {"sb": "0", "eb": "3"})
+                ET.SubElement(ruby, f"{ss}t").text = "カクウシ"
+
+                relationships = ET.fromstring(zin.read(rels))
+                ET.SubElement(relationships, f"{rel_ns}Relationship", {
+                    "Id": "rIdPhoneticFixture",
+                    "Target": "sharedStrings.xml",
+                    "Type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings",
+                })
+                content_types = ET.fromstring(zin.read(types))
+                ET.SubElement(content_types, f"{types_ns}Override", {
+                    "PartName": "/xl/sharedStrings.xml",
+                    "ContentType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml",
+                })
+                replacements = {ws: sheet, rels: relationships, types: content_types}
+                for name in zin.namelist():
+                    data = ET.tostring(replacements[name]) if name in replacements else zin.read(name)
+                    zout.writestr(name, data)
+                zout.writestr("xl/sharedStrings.xml", ET.tostring(strings))
+
+            result = subprocess.run(
+                [sys.executable, SCRIPT_DIR / "pilot.py", "extract-xlsx", annotated, mapping],
+                check=True, capture_output=True, text=True, encoding="utf-8",
+            )
+            extracted = json.loads(result.stdout)
+            self.assertEqual(extracted["applicant"], {"name": "試験 太郎", "address": "架空市"})
+            self.assertEqual(extracted["building"]["primaryUseCode"], "08010")
+            self.assertEqual(extracted["building"]["totalFloorAreaM2"], 118.25)
 
     def test_energy_spec_xlsx_roundtrip(self):
         template = FIXTURE_DIR / "energy-spec-template.xlsx"
