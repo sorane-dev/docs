@@ -447,6 +447,15 @@ pub fn open_markdown_with_design_system_dirs(
     base_dir: Option<&std::path::Path>,
     system_design_systems_dir: Option<&std::path::Path>,
 ) -> Result<Opened, Error> {
+    open_markdown_flow(data, base_dir, system_design_systems_dir, MarkdownTarget::Document)
+}
+
+fn open_markdown_flow(
+    data: Vec<u8>,
+    base_dir: Option<&std::path::Path>,
+    system_design_systems_dir: Option<&std::path::Path>,
+    target: MarkdownTarget,
+) -> Result<Opened, Error> {
     let raw_text = std::str::from_utf8(&data).map_err(|_| Error::new("Markdown ファイルが UTF-8 ではありません"))?;
     let raw_text = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text);
     let handout_buf = tech_slides::prepare_markdown_for_handout_docx(raw_text);
@@ -470,6 +479,7 @@ pub fn open_markdown_with_design_system_dirs(
         Some(&baseline_pres),
         base_dir,
         system_design_systems_dir,
+        target,
     )?;
 
     let page_size = doc.page.size;
@@ -546,6 +556,7 @@ pub fn reparse_markdown_document_with_source_map(
         baseline_pres.or(Some(&fallback_baseline)),
         base_dir,
         None,
+        MarkdownTarget::Document,
     )?;
     Ok((doc, source_map))
 }
@@ -557,6 +568,7 @@ pub fn parse_markdown_fragment_blocks(
     media: &mut Vec<Media>,
 ) -> Result<Vec<Block>, Error> {
     let mut ctx = ParseContext {
+        target: MarkdownTarget::Document,
         section_default_direction: doc.page.direction,
         next_id: doc.new_id().max(10),
         next_shape_id: doc.new_shape_id().max(10),
@@ -1576,7 +1588,14 @@ fn export_workbook_markdown_with_positions(
 // Parser implementation
 // ============================================================================
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MarkdownTarget {
+    Document,
+    Presentation,
+}
+
 struct ParseContext<'a> {
+    target: MarkdownTarget,
     section_default_direction: CellDirection,
     next_id: u32,
     next_shape_id: u64,
@@ -1817,6 +1836,7 @@ fn parse_markdown_into(
     baseline_pres: Option<&Presentation>,
     base_dir: Option<&std::path::Path>,
     system_design_systems_dir: Option<&std::path::Path>,
+    target: MarkdownTarget,
 ) -> Result<(MarkdownSourceMap, Option<crate::design_system::DesignSystemTheme>), Error> {
     let original_text = text;
     let text = shape_text::strip(metafile_preview::strip(text));
@@ -1826,6 +1846,7 @@ fn parse_markdown_into(
     let mut body_text = frontmatter.as_ref().map_or(text, |frame| frame.body);
 
     let mut ctx = ParseContext {
+        target,
         section_default_direction: doc.page.direction,
         next_id: doc.new_id().max(10),
         next_shape_id: doc.new_shape_id().max(10),
@@ -6032,7 +6053,7 @@ fn build_fenced_block(
         "d2" => build_d2_block(content, ctx),
         "bpmn" | "bpmn-yaml" => build_bpmn_block(first, fence_info, content, ctx),
         kind if design_spec::is_spec(kind) => build_design_spec_block(fence_info, content, ctx),
-        kind if spec_blocks::is_docx_spec_table_block(kind) => {
+        kind if ctx.target == MarkdownTarget::Document && spec_blocks::is_docx_spec_table_block(kind) => {
             if let Some(tbl) = spec_blocks::render_docx_spec_table(kind, content) {
                 build_table_block(tbl.headers, tbl.alignments, tbl.rows, ctx, 0)
             } else {
@@ -11223,7 +11244,8 @@ pub fn open_markdown_presentation_with_in_memory_assets(
         // Marp describes the outgoing boundary. A PPTX transition belongs to
         // the slide entering across that boundary.
         let incoming_transition = std::mem::replace(&mut outgoing_transition, next_transition);
-        let parsed = open_markdown_with_base_dir(body.into_bytes(), base_dir)?;
+        // The slide layout needs the original fences for diagrams, animations and native shapes.
+        let parsed = open_markdown_flow(body.into_bytes(), base_dir, None, MarkdownTarget::Presentation)?;
         let Some(flow) = parsed.presentation.flow.as_ref() else {
             continue;
         };
