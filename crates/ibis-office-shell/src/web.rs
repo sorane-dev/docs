@@ -239,7 +239,7 @@ extern "C" {
     /// shows 名前を付けて保存, or falls back to a download. Resolves to the
     /// saved name, or `null` when cancelled.
     #[wasm_bindgen(catch, js_name = ibisOfficeSaveLocal)]
-    fn save_local_js(name: &str, mime: &str, bytes: &[u8], save_as: bool, original: &JsValue) -> Result<js_sys::Promise, JsValue>;
+    fn save_local_js(name: &str, mime: &str, bytes: &[u8], save_as: bool, original: &JsValue, destination: &js_sys::Object) -> Result<js_sys::Promise, JsValue>;
     #[wasm_bindgen(catch, js_name = ibisOfficeSaveTrackedCsv)]
     fn save_tracked_csv_js(handle: &JsValue, original: &[u8], bytes: &[u8]) -> Result<js_sys::Promise, JsValue>;
 }
@@ -279,12 +279,14 @@ pub fn mime_for_file_name(name: &str) -> &'static str {
 
 /// Save the open document in the browser (in place when a file handle is kept).
 /// `None` means the user cancelled the picker.
-pub async fn save_local(name: &str, mime: &str, bytes: &[u8], save_as: bool, original: &JsValue) -> Result<Option<String>, String> {
-    let value = wasm_bindgen_futures::JsFuture::from(save_local_js(name, mime, bytes, save_as, original).map_err(describe)?).await.map_err(describe)?;
+pub async fn save_local(name: &str, mime: &str, bytes: &[u8], save_as: bool, original: &JsValue) -> Result<Option<(String, JsValue)>, String> {
+    let destination = js_sys::Object::new();
+    let value = wasm_bindgen_futures::JsFuture::from(save_local_js(name, mime, bytes, save_as, original, &destination).map_err(describe)?).await.map_err(describe)?;
     if value.is_null() || value.is_undefined() {
         return Ok(None);
     }
-    Ok(Some(value.as_string().unwrap_or_else(|| name.to_string())))
+    let handle = js_sys::Reflect::get(&destination, &JsValue::from_str("handle")).map_err(describe)?;
+    Ok(Some((value.as_string().unwrap_or_else(|| name.to_string()), handle)))
 }
 
 pub async fn save_tracked_csv(handle: &JsValue, original: &[u8], bytes: &[u8]) -> Result<(), String> {

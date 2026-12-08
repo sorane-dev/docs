@@ -11,8 +11,6 @@ import {
   pickLocalFile,
   saveLocalFile,
   writeTrackedCsv,
-  setCurrentHandle,
-  getCurrentHandle,
   FILE_HANDLER_GROUPS,
   OPEN_EXTENSIONS,
 } from '../../www/local-file.js';
@@ -49,7 +47,7 @@ test('DocuWorks files are selectable in both Web file pickers', () => {
 test('CAD and GIS files are selectable in both Web file pickers', async () => {
   let pickerOptions;
   const path = 'survey.geojson';
-  const picked = await pickLocalFile({ remember: false }, {
+  const picked = await pickLocalFile({}, {
     showOpenFilePicker: async (options) => {
       pickerOptions = options;
       return [{ getFile: async () => ({ name: path, arrayBuffer: async () => new ArrayBuffer(0) }) }];
@@ -66,7 +64,7 @@ test('CAD and GIS files are selectable in both Web file pickers', async () => {
 
 test('HDF5 containers are selectable in both Web file pickers', async () => {
   let pickerOptions;
-  await pickLocalFile({ remember: false }, {
+  await pickLocalFile({}, {
     showOpenFilePicker: async (options) => {
       pickerOptions = options;
       return [{ getFile: async () => ({ name: 'scene.h5', arrayBuffer: async () => new ArrayBuffer(0) }) }];
@@ -93,7 +91,7 @@ test('OASYS documents are selectable in both Web file pickers', () => {
 
 test('OpenDocument text, Lawtext, DICOM, Access, and structured preview formats are selectable in Web pickers', async () => {
   let pickerOptions;
-  await pickLocalFile({ remember: false }, {
+  await pickLocalFile({}, {
     showOpenFilePicker: async (options) => {
       pickerOptions = options;
       return [{ getFile: async () => ({ name: 'sample.odt', arrayBuffer: async () => new ArrayBuffer(0) }) }];
@@ -133,13 +131,10 @@ test('save in place uses the kept handle when permission is granted', async () =
       abort: async () => {},
     }),
   };
-  setCurrentHandle(handle);
-  const result = await saveLocalFile('note.docx', 'application/octet-stream', new Uint8Array([1, 2, 3]), false, {});
-  assert.deepEqual(result, { name: 'note.docx', method: 'inplace' });
+  const result = await saveLocalFile('note.docx', 'application/octet-stream', new Uint8Array([1, 2, 3]), false, {}, handle);
+  assert.deepEqual(result, { name: 'note.docx', method: 'inplace', handle });
   assert.equal(writes.length, 1);
   assert.deepEqual([...writes[0]], [1, 2, 3]);
-  setCurrentHandle(null);
-  assert.equal(getCurrentHandle(), null);
 });
 
 test('save as uses the save picker when File System Access is available', async () => {
@@ -158,13 +153,11 @@ test('save as uses the save picker when File System Access is available', async 
       return handle;
     },
   };
-  setCurrentHandle(null);
   const result = await saveLocalFile('memo.md', 'text/markdown', new Uint8Array([9]), true, api);
   assert.equal(result.method, 'picker');
   assert.equal(result.name, 'memo.md');
   assert.equal(created.length, 1);
-  assert.equal(getCurrentHandle()?.name, 'memo.md');
-  setCurrentHandle(null);
+  assert.equal(result.handle?.name, 'memo.md');
 });
 
 test('Safari-style fallback downloads when no file picker exists', async () => {
@@ -178,7 +171,6 @@ test('Safari-style fallback downloads when no file picker exists', async () => {
       body: { appendChild() {} },
     },
   };
-  setCurrentHandle(null);
   const result = await saveLocalFile('out.docx', 'application/octet-stream', new Uint8Array([4]), false, api);
   assert.equal(result.method, 'download');
   assert.equal(clicks.length, 1);
@@ -189,7 +181,6 @@ test('a cancelled save picker returns null', async () => {
   const err = new Error('cancelled');
   err.name = 'AbortError';
   const api = { showSaveFilePicker: async () => { throw err; } };
-  setCurrentHandle(null);
   assert.equal(await saveLocalFile('a.docx', 'application/octet-stream', new Uint8Array([1]), true, api), null);
 });
 
@@ -207,39 +198,33 @@ test('the startup file and subsequent OS launches each reach the editor once', a
   };
   const written = [];
   const api = { launchQueue: { setConsumer: (consumer) => { deliver = consumer; } } };
-  try {
-    const startup = installLaunchQueue((file) => { opened.push(file.name); }, api);
-    deliver({ files: [handle] });
-    assert.equal((await startup).handle, handle);
-    assert.deepEqual(opened, []);
+  const startup = installLaunchQueue((file) => { opened.push(file.name); }, api);
+  deliver({ files: [handle] });
+  assert.equal((await startup).handle, handle);
+  assert.deepEqual(opened, []);
 
-    deliver({ files: [handle] });
-    await new Promise(setImmediate);
-    assert.deepEqual(opened, ['note.md']);
-    assert.deepEqual(
-      await saveLocalFile('note.md', 'text/markdown', new Uint8Array([42]), false, {}),
-      { name: 'note.md', method: 'inplace' },
-    );
-    assert.deepEqual(written, [[42]]);
-  } finally {
-    setCurrentHandle(null);
-  }
+  deliver({ files: [handle] });
+  await new Promise(setImmediate);
+  assert.deepEqual(opened, ['note.md']);
+  assert.deepEqual(
+    await saveLocalFile('note.md', 'text/markdown', new Uint8Array([42]), false, {}, handle),
+    { name: 'note.md', method: 'inplace', handle },
+  );
+  assert.deepEqual(written, [[42]]);
+
 });
 
 test('a file delivered after startup without a file is opened once', async () => {
   let deliver;
   const opened = [];
   const api = { launchQueue: { setConsumer: (consumer) => { deliver = consumer; } } };
-  try {
-    assert.equal(await installLaunchQueue((file) => { opened.push(file.name); }, api), null);
-    deliver({
-      files: [{ getFile: async () => ({ name: 'late.docx', arrayBuffer: async () => new ArrayBuffer(0) }) }],
-    });
-    await new Promise(setImmediate);
-    assert.deepEqual(opened, ['late.docx']);
-  } finally {
-    setCurrentHandle(null);
-  }
+  assert.equal(await installLaunchQueue((file) => { opened.push(file.name); }, api), null);
+  deliver({
+    files: [{ getFile: async () => ({ name: 'late.docx', arrayBuffer: async () => new ArrayBuffer(0) }) }],
+  });
+  await new Promise(setImmediate);
+  assert.deepEqual(opened, ['late.docx']);
+
 });
 
 test('PWA file association gives each selected file its own editor window', () => {
@@ -256,17 +241,14 @@ test('the startup deadline only waits for delivery, not for reading a local file
   const opened = [];
   const handle = { getFile: async () => ({ name: 'large.pptx', arrayBuffer: () => read }) };
   const api = { launchQueue: { setConsumer: (consumer) => consumer({ files: [handle] }) } };
-  try {
-    const startup = installLaunchQueue((file) => { opened.push(file.name); }, api);
-    const deadline = new Promise((resolve) => setTimeout(() => resolve('still reading'), 250));
-    const first = await Promise.race([startup, deadline]);
-    finishReading(new ArrayBuffer(0));
-    assert.equal(first, 'still reading');
-    assert.equal((await startup).handle, handle);
-    assert.deepEqual(opened, []);
-  } finally {
-    setCurrentHandle(null);
-  }
+  const startup = installLaunchQueue((file) => { opened.push(file.name); }, api);
+  const deadline = new Promise((resolve) => setTimeout(() => resolve('still reading'), 250));
+  const first = await Promise.race([startup, deadline]);
+  finishReading(new ArrayBuffer(0));
+  assert.equal(first, 'still reading');
+  assert.equal((await startup).handle, handle);
+  assert.deepEqual(opened, []);
+
 });
 
 test('tracked CSV commits only the document handle with unchanged original bytes', async () => {
@@ -274,7 +256,6 @@ test('tracked CSV commits only the document handle with unchanged original bytes
   const edited = new Uint8Array([0xef, 0xbb, 0xbf, 50, 13, 10]);
   let disk = original;
   let pending;
-  const wrongHandle = { name: 'sample.csv', createWritable: async () => assert.fail('unrelated handle') };
   const handle = {
     name: 'sample.csv',
     getFile: async () => new Blob([disk]),
@@ -287,14 +268,10 @@ test('tracked CSV commits only the document handle with unchanged original bytes
       };
     },
   };
-  setCurrentHandle(wrongHandle);
-  try {
-    assert.equal(await writeTrackedCsv(handle, original, edited), true);
-    assert.deepEqual(disk, edited);
-    assert.equal(await writeTrackedCsv(handle, original, original), false);
-  } finally {
-    setCurrentHandle(null);
-  }
+  assert.equal(await writeTrackedCsv(handle, original, edited), true);
+  assert.deepEqual(disk, edited);
+  assert.equal(await writeTrackedCsv(handle, original, original), false);
+
 });
 
 test('tracked CSV aborts when the file changes before close', async () => {
@@ -324,4 +301,21 @@ test('CSV Save As refuses an alias of the original before writing', async () => 
     }, original),
     /Cannot save a copy over the original CSV/,
   );
+});
+
+test('same-named documents retain independent save destinations', async () => {
+  const written = [[], []];
+  const handles = written.map((writes) => ({
+    name: 'sample.docx',
+    createWritable: async () => ({
+      write: async (bytes) => { writes.push([...bytes]); },
+      close: async () => {},
+    }),
+  }));
+  for (const index of [1, 0]) {
+    const result = await saveLocalFile('sample.docx', 'application/octet-stream',
+      new Uint8Array([index]), false, {}, handles[index]);
+    assert.equal(result.handle, handles[index]);
+  }
+  assert.deepEqual(written, [[[0]], [[1]]]);
 });

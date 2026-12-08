@@ -346,6 +346,73 @@ try {
   await generate.click();
   assert.deepEqual(await pageRotations(await savePdf(tools.locator('output button'))), [90, 90]);
   console.log('PASS: PDF pages merge, split and rotate in the offline browser');
+  const workspace = await context.newPage();
+  try {
+    await workspace.goto(origin + '/?start=1&fd=0', { waitUntil: 'domcontentloaded' });
+    await workspace.waitForFunction(() => !document.getElementById('status'), null, { timeout: 120_000 });
+    const docx = [...await readFile(new URL('../www/samples/sorane-welcome.docx', import.meta.url))];
+    const filename = 'same-name.docx';
+    const openCopy = (folder) => workspace.evaluate(async ({ folder, filename, docx }) => {
+      const api = await import('/pkg/ibis_office_app.js');
+      const deadline = Date.now() + 15_000;
+      while (!api.local_file_ready()) {
+        if (Date.now() > deadline) throw new Error('Workspace did not become ready');
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      const root = await navigator.storage.getDirectory();
+      const directory = await root.getDirectoryHandle(folder, { create: true });
+      const file = await directory.getFileHandle(filename, { create: true });
+      const writable = await file.createWritable();
+      await writable.write(new Uint8Array(docx));
+      await writable.close();
+      api.open_local_file(filename, new Uint8Array(docx), file);
+    }, { folder, filename, docx });
+    await workspace.evaluate(() => {
+      const save = window.ibisOfficeSaveLocal;
+      window.bindingSaves = [];
+      window.ibisOfficeSaveLocal = async (...args) => {
+        const result = await save(...args);
+        window.bindingSaves.push(result);
+        return result;
+      };
+    });
+    const edit = async (text) => {
+      await workspace.waitForFunction((name) => document.title.includes(name), filename);
+      await workspace.locator('canvas').first().click({ position: { x: 500, y: 360 } });
+      await workspace.keyboard.press('ControlOrMeta+End');
+      await workspace.keyboard.insertText(text);
+    };
+    const contents = async (folder) => {
+      const saved = await workspace.evaluate(async ({ folder, filename }) => {
+        const root = await navigator.storage.getDirectory();
+        const directory = await root.getDirectoryHandle(folder);
+        const file = await directory.getFileHandle(filename);
+        return [...new Uint8Array(await (await file.getFile()).arrayBuffer())];
+      }, { folder, filename });
+      return new TextDecoder().decode(unzipSync(new Uint8Array(saved))['word/document.xml']);
+    };
+    await openCopy('first');
+    await edit('FirstTabMarker');
+    await workspace.waitForFunction(() => document.title.includes('●'));
+    await openCopy('second');
+    // The title is the same for both documents. Let the second load start before editing.
+    await workspace.waitForFunction((name) => document.title.includes(name) && !document.title.includes('●'), filename);
+    await edit('SecondTabMarker');
+    await workspace.keyboard.press('ControlOrMeta+s');
+    await workspace.waitForFunction(() => window.bindingSaves.length === 1);
+    assert.match(await contents('second'), /SecondTabMarker/);
+    assert.doesNotMatch(await contents('first'), /FirstTabMarker|SecondTabMarker/);
+
+    await workspace.keyboard.press('Control+PageUp');
+    await workspace.keyboard.press('ControlOrMeta+s');
+    await workspace.waitForFunction(() => window.bindingSaves.length === 2);
+    assert.match(await contents('first'), /FirstTabMarker/);
+    assert.doesNotMatch(await contents('first'), /SecondTabMarker/);
+    assert.doesNotMatch(await contents('second'), /FirstTabMarker/);
+    console.log('PASS: same-named tabs save to their own local files');
+  } finally {
+    await workspace.close();
+  }
 } finally {
   await writeFile(swPath, originalSw);
   await browser.close();

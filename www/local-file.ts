@@ -12,6 +12,7 @@ export type PickedLocalFile = {
 export type SaveLocalResult = {
   name: string;
   method: 'inplace' | 'picker' | 'download';
+  handle?: FileSystemFileHandle;
 };
 
 // Keep these lists in sync with `crates/ibis-formats/src/format_registry.rs`
@@ -199,16 +200,6 @@ export function hasFileSystemAccess(api: {
   return typeof api.showOpenFilePicker === 'function' && typeof api.showSaveFilePicker === 'function';
 }
 
-let currentHandle: FileSystemFileHandle | null = null;
-
-export function getCurrentHandle(): FileSystemFileHandle | null {
-  return currentHandle;
-}
-
-export function setCurrentHandle(handle: FileSystemFileHandle | null): void {
-  currentHandle = handle;
-}
-
 export function acceptAttribute(): string {
   return OPEN_EXTENSIONS.map((ext) => `.${ext}`).join(',');
 }
@@ -228,10 +219,9 @@ function isAbort(error: unknown): boolean {
 }
 
 export async function pickLocalFile(
-  options: { remember?: boolean; accept?: string } = {},
+  options: { accept?: string } = {},
   api: PickerWindow = window,
 ): Promise<PickedLocalFile | null> {
-  const remember = options.remember !== false;
   if (!options.accept && typeof api.showOpenFilePicker === 'function') {
     try {
       const [handle] = await api.showOpenFilePicker({
@@ -240,18 +230,16 @@ export async function pickLocalFile(
         types: OPEN_FILE_GROUPS,
         excludeAcceptAllOption: false,
       });
-      const picked = await fileFromHandle(handle);
-      if (remember) setCurrentHandle(handle);
-      return picked;
+      return await fileFromHandle(handle);
     } catch (error) {
       if (isAbort(error)) return null;
       // Fall through to the input picker when the API is present but refused.
     }
   }
-  return pickWithInput(options.accept ?? acceptAttribute(), remember, api.document);
+  return pickWithInput(options.accept ?? acceptAttribute(), api.document);
 }
 
-function pickWithInput(accept: string, remember: boolean, doc: Document | undefined): Promise<PickedLocalFile | null> {
+function pickWithInput(accept: string, doc: Document | undefined): Promise<PickedLocalFile | null> {
   const documentRef = doc ?? document;
   return new Promise((resolve, reject) => {
     const input = documentRef.createElement('input');
@@ -263,7 +251,6 @@ function pickWithInput(accept: string, remember: boolean, doc: Document | undefi
         resolve(null);
         return;
       }
-      if (remember) setCurrentHandle(null);
       file.arrayBuffer().then((buffer) => resolve({ name: file.name, bytes: new Uint8Array(buffer) }), reject);
     });
     input.addEventListener('cancel', () => resolve(null));
@@ -362,12 +349,12 @@ export async function saveLocalFile(
 ): Promise<SaveLocalResult | null> {
   const copy = bytes.slice();
   const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
-  const target = currentHandle;
-  // CSV in-place writes go through the handle attached to the document.
-  if (!saveAs && target && !/\.(csv|tsv|tab)$/i.test(target.name) && !['csv', 'tsv', 'tab'].includes(ext)) {
+  const tabularText = ['csv', 'tsv', 'tab'].includes(ext) || /\.(csv|tsv|tab)$/i.test(original?.name ?? '');
+  // Delimited text needs a byte-checked write through writeTrackedCsv.
+  if (!saveAs && original && !tabularText) {
     try {
-      await writeHandle(target, copy);
-      return { name: target.name || name, method: 'inplace' };
+      await writeHandle(original, copy);
+      return { name: original.name || name, method: 'inplace', handle: original };
     } catch (error) {
       if (isAbort(error)) return null;
       // Permission or a missing file: try a picker or a download next.
@@ -387,13 +374,12 @@ export async function saveLocalFile(
       if (isAbort(error)) return null;
     }
     if (handle) {
-      if (original && await original.isSameEntry(handle)) {
+      if (tabularText && original && await original.isSameEntry(handle)) {
         throw new Error('Cannot save a copy over the original CSV. Use Save instead.');
       }
       try {
         await writeHandle(handle, copy);
-        setCurrentHandle(handle);
-        return { name: handle.name || name, method: 'picker' };
+        return { name: handle.name || name, method: 'picker', handle };
       } catch (error) {
         if (isAbort(error)) return null;
       }
@@ -444,9 +430,7 @@ export function installLaunchQueue(
           return;
         }
         try {
-          const picked = await fileFromHandle(handle);
-          setCurrentHandle(handle);
-          finish(picked);
+          finish(await fileFromHandle(handle));
         } catch {
           finish(null);
         }

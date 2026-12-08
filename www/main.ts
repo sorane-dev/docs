@@ -58,7 +58,6 @@ import {
   pickLocalFile,
   saveLocalFile,
   writeTrackedCsv,
-  setCurrentHandle,
   type PickedLocalFile,
 } from './local-file.js';
 import {
@@ -163,7 +162,7 @@ declare global {
     ibisOfficeDownloadHtml: (name: string, bytes: Uint8Array) => void;
     /** Called from Rust for 保存 / 名前を付けて保存: in-place File System Access, a save picker, or a download. */
     ibisOfficeSaveTrackedCsv: typeof writeTrackedCsv;
-    ibisOfficeSaveLocal: (name: string, mime: string, bytes: Uint8Array, saveAs: boolean, original?: FileSystemFileHandle) => Promise<string | null>;
+    ibisOfficeSaveLocal: (name: string, mime: string, bytes: Uint8Array, saveAs: boolean, original?: FileSystemFileHandle, destination?: { handle?: FileSystemFileHandle }) => Promise<string | null>;
     /** Optional hook installed by sorane-github-vault.js to commit saves directly to GitHub. */
     soraneSaveToGitHub?: (name: string, bytes: Uint8Array) => Promise<{ handled: boolean; name: string | null }>;
     /** Optional hook installed by sorane-google-vault.js to save directly to Google Drive. */
@@ -1194,26 +1193,27 @@ window.ibisOfficeEmbedAction = embedAction;
 window.soraneSuggestNoteFileName = suggestNoteFileNameFromContent;
 window.ibisOfficeSaveFile = saveFile;
 window.ibisOfficeSaveTrackedCsv = writeTrackedCsv;
-window.ibisOfficeSaveLocal = async (name, mime, bytes, saveAs, original) => {
+window.ibisOfficeSaveLocal = async (name, mime, bytes, saveAs, original, destination) => {
   const suggestedName = suggestNoteFileNameFromContent(name, bytes);
-  if (!saveAs && window.soraneSaveToGitHub) {
+  if (!saveAs && !original && window.soraneSaveToGitHub) {
     const githubResult = await window.soraneSaveToGitHub(suggestedName, bytes);
     if (githubResult.handled) {
       return githubResult.name;
     }
   }
-  if (!saveAs && window.soraneSaveToGoogleDrive) {
+  if (!saveAs && !original && window.soraneSaveToGoogleDrive) {
     const googleResult = await window.soraneSaveToGoogleDrive(suggestedName, bytes);
     if (googleResult.handled) {
       return googleResult.name;
     }
   }
   const result = await saveLocalFile(suggestedName, mime, bytes, saveAs, window, original);
-  return result ? result.name : null;
+  if (destination && result?.handle) destination.handle = result.handle;
+  return result?.name ?? null;
 };
 
 async function pickDocumentFile(): Promise<PickedFile | null> {
-  const picked = await pickLocalFile({ remember: true });
+  const picked = await pickLocalFile();
   if (!picked) return null;
   window.dispatchEvent(new CustomEvent('sorane:github-file-opened', { detail: null }));
   window.dispatchEvent(new CustomEvent('sorane:google-file-opened', { detail: null }));
@@ -1340,13 +1340,11 @@ function installLocalFileDrop(): void {
         const file = await handle.getFile();
         if (![...OPEN_EXTENSIONS].includes(extensionOf(file.name) as typeof OPEN_EXTENSIONS[number])) return;
         const picked = { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), handle };
-        setCurrentHandle(handle);
         openLocalPicked(picked);
         return;
       }
       const file = item.getAsFile();
       if (!file || ![...OPEN_EXTENSIONS].includes(extensionOf(file.name) as typeof OPEN_EXTENSIONS[number])) return;
-      setCurrentHandle(null);
       openLocalPicked({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
     })();
   });

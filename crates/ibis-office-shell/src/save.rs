@@ -304,13 +304,13 @@ impl BaseEditor {
             self.set_status(crate::i18n::text("structured-preview.read-only").to_string(), cx);
             return;
         }
-        if self.web.csv_saving { return; }
+        if self.web.local_file_saving { return; }
         let save_as = save_as || self.web.requires_new_xlsx
             || self.structured_source.as_ref().is_some_and(|source|
                 source.document_preview.is_some()
                     && source.active_mode == crate::structured_code_view::StructuredViewMode::Table);
-        let handle = self.web.csv_handle.clone();
-        if !save_as && !handle.is_undefined() && !handle.is_null() {
+        let handle = self.web.local_file_handle.clone();
+        if !save_as && self.current_csv_format.is_some() && !handle.is_undefined() && !handle.is_null() {
             self.save_web_tracked_csv(handle, window, cx, then);
             return;
         }
@@ -323,15 +323,36 @@ impl BaseEditor {
                 return;
             }
         };
+        let csv = self.host_text_format(Some(&name)).map(|format| (format, self.current_slide));
+        let file_id = self.file_id;
+        let revision = self.document.revision();
+        self.web.local_file_saving = true;
         cx.spawn_in(window, async move |this, cx| {
             let result = crate::web::save_local(&name, &mime, &bytes, save_as, &handle).await;
             this.update_in(cx, |this, window, cx| {
+                if this.file_id != file_id { return; }
+                this.web.local_file_saving = false;
                 match result {
-                    Ok(Some(saved_name)) => {
-                        if save_as { this.web.csv_handle = wasm_bindgen::JsValue::UNDEFINED; }
+                    Ok(Some((saved_name, saved_handle))) => {
+                        let same_revision = this.document.revision() == revision;
+                        this.web.local_file_handle = saved_handle;
+                        if let Some((csv, slide)) = csv {
+                            let writable = !this.web.local_file_handle.is_undefined() && !this.web.local_file_handle.is_null();
+                            this.current_csv_format = None;
+                            this.current_csv_original = None;
+                            this.current_csv_slide = None;
+                            if writable && same_revision && let Ok((text, encoding)) = ibis_formats::csv::decode_with_choice(&bytes, ibis_formats::csv::TextEncoding::Auto) {
+                                let delimiter = if csv == "tsv" { '\t' } else { ',' };
+                                this.current_csv_format = Some(ibis_formats::csv::original_csv_format(&text, encoding, delimiter));
+                                this.current_csv_original = Some(bytes.into());
+                                this.current_csv_slide = Some(slide);
+                                this.document.begin_csv_edit_tracking();
+                            }
+                        }
                         if !saved_name.is_empty() {
                             this.file_name = Some(saved_name.into());
                         }
+                        if !same_revision { return; }
                         this.document.mark_clean();
                         this.cleanup_active_autorecover_file();
                         this.set_status(crate::i18n::text("_shell.saved").to_string(), cx);
@@ -365,14 +386,14 @@ impl BaseEditor {
                 return;
             }
         };
-        self.web.csv_saving = true;
+        self.web.local_file_saving = true;
         let file_id = self.file_id;
         let revision = self.document.revision();
         cx.spawn_in(window, async move |this, cx| {
             let result = crate::web::save_tracked_csv(&handle, &original, &bytes).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.file_id != file_id { return; }
-                this.web.csv_saving = false;
+                this.web.local_file_saving = false;
                 match result {
                     Ok(()) if this.document.revision() == revision => {
                         this.current_csv_original = Some(bytes.into());

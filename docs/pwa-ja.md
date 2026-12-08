@@ -15,7 +15,7 @@ soraneDocs（docs.sorane.dev）はインストール可能なウェブアプリ�
 
 ## ローカルファイルへの上書き保存
 
-Chromium 系（Chrome / Edge）では File System Access API を使います。`ファイル > 開く`、ファイルのドロップ、インストールしたアプリからの起動で得た `FileSystemFileHandle` を覚え、保存（⌘S / Ctrl+S）はそのファイルへ上書きします。権限がなければその場で尋ねます。名前を付けて保存は `showSaveFilePicker` です。
+Chromium 系（Chrome / Edge）では File System Access API を使います。`ファイル > 開く`、ファイルのドロップ、インストールしたアプリからの起動で得た `FileSystemFileHandle` を文書ごとに覚え、保存（⌘S / Ctrl+S）はその文書のファイルへ上書きします。別のフォルダーにある同名の文書も、各タブからそれぞれのファイルへ保存できます。権限がなければその場で尋ねます。名前を付けて保存は `showSaveFilePicker` です。
 
 Safari と Firefox にはこの API が無いので、これまでどおりダウンロード保存にします。書き出し（HTML や PDF など）も、これまでどおりダウンロードです。
 

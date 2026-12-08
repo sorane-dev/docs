@@ -364,8 +364,8 @@ pub(crate) struct WebEditorState {
     /// Imports from XML or a report ZIP must save to a new XLSX.
     pub(crate) requires_new_xlsx: bool,
     pub(crate) open_generation: u64,
-    pub(crate) csv_handle: wasm_bindgen::JsValue,
-    pub(crate) csv_saving: bool,
+    pub(crate) local_file_handle: wasm_bindgen::JsValue,
+    pub(crate) local_file_saving: bool,
     /// Opened through the device file picker, rather than a URL or a vault.
     device_file: bool,
     /// Exact input for comparison while this law has no edits.
@@ -1718,8 +1718,8 @@ impl BaseEditor {
             self.web.law_source = None;
             self.web.requires_new_xlsx = false;
             self.web.device_file = false;
-            self.web.csv_handle = wasm_bindgen::JsValue::UNDEFINED;
-            self.web.csv_saving = false;
+            self.web.local_file_handle = wasm_bindgen::JsValue::UNDEFINED;
+            self.web.local_file_saving = false;
         }
         #[cfg(any(target_os = "android", target_os = "ios", target_family = "wasm"))]
         {
@@ -2337,8 +2337,8 @@ impl BaseEditor {
                     this.set_production_image_view(production_image, exposure);
                     this.image_provenance = image_provenance;
                     this.set_opened_source(std::sync::Arc::new(opened.source), production_image);
-                    if this.current_csv_format.is_some() {
-                        this.web.csv_handle = handle;
+                    if !is_tmpl && opened_import.is_none() {
+                        this.web.local_file_handle = handle;
                     }
                     // (A presentation opens without the speaker notes, as a new one does.)
                     with_format!(this, file_opened(this));
