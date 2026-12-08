@@ -6006,9 +6006,10 @@ impl BaseEditor {
             #[cfg(target_family = "wasm")]
             let password_dialog_open = false;
             #[cfg(not(target_family = "wasm"))]
-            let pdf_redaction_open = self.pdf_redaction_dialog_is_open() || self.distribution_dialog_is_open();
+            let distribution_open = self.distribution_dialog_is_open();
             #[cfg(target_family = "wasm")]
-            let pdf_redaction_open = false;
+            let distribution_open = false;
+            let pdf_redaction_open = self.pdf_redaction_dialog_is_open() || distribution_open;
             if self.settings.is_some() || password_dialog_open || self.font_setup_is_open() || self.classification_dialog_is_open() || pdf_redaction_open || ocr_setup_open || card_scan_open {
                 let _ = self.render_sidebar(window, cx);
             }

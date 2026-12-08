@@ -2758,3 +2758,22 @@ file.xml2rfc-exported	xml2rfc v3 XML を書き出しました
 file.spec-diagnose	仕様書・国際標準を診断
 file.spec-diagnose-ok	仕様・標準診断: 問題なし（0 件）
 file.spec-diagnose-found	仕様・標準診断: {count} 件の指摘 — {first}
+file.pdf-batch-redact	一括 PDF 墨塗り（フォルダ）…
+shell.pdf-redact.law-profile	法令・条例プロファイル（クリックで根拠条項を切替）
+shell.pdf-redact.reason-cycle-hint	候補右端の根拠条項をクリックすると個別切替できます
+shell.pdf-redact.save-draft	案を保存…
+shell.pdf-redact.load-draft	案を読込…
+shell.pdf-redact.draft-saved	墨塗り編集案（.sorane-redact.json）を保存しました: {name}（{count} 件）
+shell.pdf-redact.draft-loaded	墨塗り編集案を読み込みました: {name}（{count} 件）
+shell.pdf-redact.draft-hash-mismatch	注意: 元の PDF が保存時と異なる可能性があります（SHA-256 不一致）。墨塗り位置を確認してから確定してください。
+shell.pdf-redact.review-preview	決裁用プレビュー PDF を保存…
+shell.pdf-redact.review-saved	決裁確認用の半透明赤枠プレビュー PDF を保存しました: {name}（元の文字は透けて読めます・非公開）
+shell.pdf-redact.readiness-check	開示前検品
+shell.pdf-redact.readiness-pass	開示前検品に合格しました（{pages} ページ・単一リビジョン・メタデータ/注釈/ActualText/残留 PII ゼロ）。
+shell.pdf-redact.readiness-fail	開示前検品で未合格項目があります（不合格: {failed} / 残留 PII 候補: {pii} 件）。墨塗り確定後に再検品してください。
+shell.pdf-redact.opt-schedule	不開示箇所一覧表（.csv / .xlsx）を同時出力する
+shell.pdf-redact.wasm-local-note	ブラウザ内で完結処理（PDF データはサーバへ一切送信されません）
+shell.pdf-redact.batch-title	一括 PDF 墨塗り（フォルダ）
+shell.pdf-redact.batch-choose-dir	一括墨塗りする PDF フォルダを選択
+shell.pdf-redact.batch-empty	選択したフォルダに墨塗り対象の PDF ファイルが見つかりませんでした。
+shell.pdf-redact.batch-done	一括墨塗りが完了しました: {dir}（{ok}/{total} ファイル成功・漏洩ゼロ検証 {verified} 件・開示前検品合格 {ready} 件・計 {boxes} 箇所）

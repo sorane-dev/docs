@@ -198,7 +198,6 @@ pub mod asr_setup;
 pub mod resource_list;
 pub mod font_setup_dialog;
 pub mod classification_dialog;
-#[cfg(not(target_family = "wasm"))]
 pub mod pdf_redaction_dialog;
 #[cfg(not(target_family = "wasm"))]
 pub mod distribution_dialog;

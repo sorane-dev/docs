@@ -2760,3 +2760,22 @@ file.xml2rfc-exported	Exported xml2rfc v3 XML
 file.spec-diagnose	Diagnose Spec / Standards
 file.spec-diagnose-ok	Spec & Standards Diagnostics: 0 issues
 file.spec-diagnose-found	Spec & Standards Diagnostics: {count} issue(s) — {first}
+file.pdf-batch-redact	Batch FOI PDF Redaction (Folder)…
+shell.pdf-redact.law-profile	Statutory / Ordinance Profile (click to switch reason codes)
+shell.pdf-redact.reason-cycle-hint	Click a candidate's reason badge to cycle statutory codes per box
+shell.pdf-redact.save-draft	Save Draft…
+shell.pdf-redact.load-draft	Load Draft…
+shell.pdf-redact.draft-saved	Saved redaction draft (.sorane-redact.json): {name} ({count} item(s))
+shell.pdf-redact.draft-loaded	Loaded redaction draft: {name} ({count} item(s))
+shell.pdf-redact.draft-hash-mismatch	Warning: source PDF SHA-256 differs from when this draft was saved. Verify box positions before final export.
+shell.pdf-redact.review-preview	Export Approval Review PDF…
+shell.pdf-redact.review-saved	Saved translucent crimson review preview PDF: {name} (original text stays readable — DO NOT DISCLOSE)
+shell.pdf-redact.readiness-check	FOI Readiness Check
+shell.pdf-redact.readiness-pass	FOI readiness check passed ({pages} page(s): single revision, zero metadata/annotations/ActualText/residual PII).
+shell.pdf-redact.readiness-fail	FOI readiness check found issues (failed: {failed} / residual PII candidates: {pii}). Finalize redaction and re-check.
+shell.pdf-redact.opt-schedule	Export official Non-Disclosure Schedule (.csv / .xlsx)
+shell.pdf-redact.wasm-local-note	100% browser-local WASM processing (PDF bytes are never uploaded to any server)
+shell.pdf-redact.batch-title	Batch FOI PDF Redaction (Folder)
+shell.pdf-redact.batch-choose-dir	Choose folder containing PDFs to batch-redact
+shell.pdf-redact.batch-empty	No source PDF files found in the selected folder.
+shell.pdf-redact.batch-done	Batch redaction finished: {dir} ({ok}/{total} succeeded, {verified} zero-leak verified, {ready} FOI-ready, {boxes} box(es))
