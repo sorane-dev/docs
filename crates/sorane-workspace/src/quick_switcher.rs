@@ -17,7 +17,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::model::{LeftPanelKind, RightPanelKind, badge_for_path_and_kind, fuzzy_score};
-use crate::session::resolve_new_note_path;
 use crate::workspace::SoraneWorkspace;
 
 const MAX_RESULTS: usize = 30;
@@ -136,7 +135,7 @@ const ALL_COMMANDS: &[(WorkspaceCommand, &str, &str, Option<&str>)] = &[
         WorkspaceCommand::OpenDailyNote,
         "デイリーノートを開く (Daily Note)",
         "今日の日付の Markdown ノートを作成または開く",
-        None,
+        Some("⌥⌘D"),
     ),
     (
         WorkspaceCommand::NewMarkdownNote,
@@ -418,24 +417,29 @@ impl SoraneWorkspace {
         if !query.is_empty()
             && !has_exact_note
             && let Some(vault) = self.vault.as_ref()
-            && let Some(full_path) = resolve_new_note_path(vault.root(), &query)
-            && !full_path.exists()
+            && let Some((rel_label, full_path)) =
+                crate::session::resolve_new_markdown_note_in_dir(vault.root(), "", &query)
         {
-            let rel_label = full_path
-                .strip_prefix(vault.root())
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|_| query.clone());
-            results.push(SwitcherCandidate {
-                label: format!("新規ノートを作成: {rel_label}"),
-                subtitle: "Vault に新しい Markdown ノートを作成して開く".to_owned(),
-                badge: "NEW",
-                shortcut: Some("Enter"),
-                is_open: false,
-                action: SwitcherAction::CreateNote {
-                    rel_label,
-                    full_path,
-                },
-            });
+            #[cfg(target_family = "wasm")]
+            let already_exists = vault
+                .files()
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(&rel_label));
+            #[cfg(not(target_family = "wasm"))]
+            let already_exists = full_path.exists();
+            if !already_exists {
+                results.push(SwitcherCandidate {
+                    label: format!("新規ノートを作成: {rel_label}"),
+                    subtitle: "Vault に新しい Markdown ノートを作成して開く".to_owned(),
+                    badge: "NEW",
+                    shortcut: Some("Enter"),
+                    is_open: false,
+                    action: SwitcherAction::CreateNote {
+                        rel_label,
+                        full_path,
+                    },
+                });
+            }
         }
 
         results
@@ -472,26 +476,18 @@ impl SoraneWorkspace {
                 cx.notify();
             }
             WorkspaceCommand::ShowVaultPanel => {
-                self.left_sidebar_open = true;
-                self.left_panel = LeftPanelKind::Vault;
-                cx.notify();
+                self.set_left_panel(LeftPanelKind::Vault, window, cx);
             }
             WorkspaceCommand::ShowSearchPanel => {
-                self.left_sidebar_open = true;
-                self.left_panel = LeftPanelKind::Search;
+                self.set_left_panel(LeftPanelKind::Search, window, cx);
                 self.vault_filter.update(cx, |s, cx| s.focus(window, cx));
-                cx.notify();
             }
             WorkspaceCommand::ShowTagsPanel => {
-                self.left_sidebar_open = true;
-                self.left_panel = LeftPanelKind::Tags;
-                cx.notify();
+                self.set_left_panel(LeftPanelKind::Tags, window, cx);
             }
             WorkspaceCommand::ShowGitPanel => {
-                self.left_sidebar_open = true;
-                self.left_panel = LeftPanelKind::Git;
+                self.set_left_panel(LeftPanelKind::Git, window, cx);
                 self.refresh_git_snapshot(window, cx);
-                cx.notify();
             }
             WorkspaceCommand::ToggleRightSidebar => {
                 self.right_sidebar_open = !self.right_sidebar_open;

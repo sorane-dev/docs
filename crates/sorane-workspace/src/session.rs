@@ -243,6 +243,47 @@ pub(crate) fn load_vault_session_from(store_file: &Path, root: &Path) -> Option<
     Some(session)
 }
 
+/// Return existing recently opened Vault directories from the workspace session store.
+pub fn recent_vault_roots() -> Vec<PathBuf> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let Some(path) = store_path() else {
+            return Vec::new();
+        };
+        recent_vault_roots_from(&path)
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        Vec::new()
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn recent_vault_roots_from(store_file: &Path) -> Vec<PathBuf> {
+    let store = load_store(store_file);
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    if let Some(last) = store.last_vault
+        && last.is_dir()
+    {
+        let key = vault_key(&last);
+        if seen.insert(key) {
+            out.push(last);
+        }
+    }
+    for session in store.by_vault.values() {
+        if let Some(root) = session.vault_root.as_ref()
+            && root.is_dir()
+        {
+            let key = vault_key(root);
+            if seen.insert(key) {
+                out.push(root.clone());
+            }
+        }
+    }
+    out
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn prune_missing_paths(session: &mut WorkspaceSession) {
     if session
@@ -427,6 +468,52 @@ pub fn next_numbered_markdown_relative(
             return candidate;
         }
         index += 1;
+    }
+}
+
+/// Resolve a user-typed rename target for `old_rel` inside `vault_root`.
+/// - If `raw_new` contains `/` or `\`, it is resolved relative to `vault_root` (allows moving across folders).
+/// - Otherwise, it renames within the same parent folder as `old_rel`.
+/// - For Markdown files (`!is_dir` and `old_rel` ends with `.md`/`.markdown`), `.md` is preserved
+///   automatically if the user omits it.
+pub fn resolve_rename_target_in_vault(
+    vault_root: &Path,
+    old_rel: &str,
+    raw_new: &str,
+    is_dir: bool,
+) -> Option<(String, PathBuf)> {
+    let normalized = raw_new.replace('\\', "/");
+    let trimmed = normalized.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let has_slash = trimmed.contains('/');
+    let parent_dir = if has_slash {
+        ""
+    } else {
+        old_rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("")
+    };
+    if is_dir {
+        resolve_new_folder_in_dir(vault_root, parent_dir, trimmed)
+    } else {
+        let old_lower = old_rel.to_ascii_lowercase();
+        let was_markdown = old_lower.ends_with(".md") || old_lower.ends_with(".markdown");
+        if was_markdown {
+            resolve_new_markdown_note_in_dir(vault_root, parent_dir, trimmed)
+        } else {
+            let mut parts = Vec::new();
+            let parent_trimmed = parent_dir.trim().trim_matches('/');
+            if !parent_trimmed.is_empty() {
+                parts.extend(sanitize_vault_relative_segments(parent_trimmed)?);
+            }
+            parts.extend(sanitize_vault_relative_segments(trimmed)?);
+            let rel = parts.join("/");
+            let mut full = vault_root.to_path_buf();
+            for part in &parts {
+                full.push(part);
+            }
+            Some((rel, full))
+        }
     }
 }
 
@@ -942,5 +1029,81 @@ mod tests {
             next_numbered_markdown_relative(&existing, "fresh", "2026-12-08-0430"),
             "fresh/2026-12-08-0430.md"
         );
+    }
+
+    #[test]
+    fn resolve_rename_target_in_vault_handles_rename_and_move() {
+        let root = Path::new("/vault");
+        assert_eq!(
+            resolve_rename_target_in_vault(root, "notes/old.md", "new-title", false),
+            Some(("notes/new-title.md".to_string(), root.join("notes").join("new-title.md")))
+        );
+        assert_eq!(
+            resolve_rename_target_in_vault(root, "notes/old.md", "archive/moved", false),
+            Some(("archive/moved.md".to_string(), root.join("archive").join("moved.md")))
+        );
+        assert_eq!(
+            resolve_rename_target_in_vault(root, "assets/data.csv", "table.csv", false),
+            Some(("assets/table.csv".to_string(), root.join("assets").join("table.csv")))
+        );
+        assert_eq!(
+            resolve_rename_target_in_vault(root, "notes/sub", "renamed", true),
+            Some(("notes/renamed".to_string(), root.join("notes").join("renamed")))
+        );
+        assert_eq!(
+            resolve_rename_target_in_vault(root, "notes/old.md", "../outside.md", false),
+            None
+        );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn recent_vault_roots_from_lists_existing_dirs_deduped() {
+        let base = std::env::temp_dir().join(format!("sorane-ws-recent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let v1 = base.join("vault-a");
+        let v2 = base.join("vault-b");
+        std::fs::create_dir_all(&v1).unwrap();
+        std::fs::create_dir_all(&v2).unwrap();
+        let store_file = base.join("session.json");
+        save_session_to(
+            &store_file,
+            &WorkspaceSession {
+                vault_root: Some(v1.clone()),
+                #[cfg(target_os = "macos")]
+                vault_bookmark: None,
+                left_sidebar_open: true,
+                left_panel: LeftPanelKind::Vault,
+                left_sidebar_width: DEFAULT_LEFT_SIDEBAR_WIDTH,
+                right_sidebar_open: false,
+                right_panel: RightPanelKind::Backlinks,
+                right_sidebar_width: DEFAULT_RIGHT_SIDEBAR_WIDTH,
+                split_ratio: None,
+                active_pane_index: 0,
+                panes: Vec::new(),
+            },
+        );
+        save_session_to(
+            &store_file,
+            &WorkspaceSession {
+                vault_root: Some(v2.clone()),
+                #[cfg(target_os = "macos")]
+                vault_bookmark: None,
+                left_sidebar_open: true,
+                left_panel: LeftPanelKind::Vault,
+                left_sidebar_width: DEFAULT_LEFT_SIDEBAR_WIDTH,
+                right_sidebar_open: false,
+                right_panel: RightPanelKind::Backlinks,
+                right_sidebar_width: DEFAULT_RIGHT_SIDEBAR_WIDTH,
+                split_ratio: None,
+                active_pane_index: 0,
+                panes: Vec::new(),
+            },
+        );
+        let roots = recent_vault_roots_from(&store_file);
+        assert_eq!(roots.len(), 2);
+        assert_eq!(roots[0], v2);
+        assert_eq!(roots[1], v1);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
