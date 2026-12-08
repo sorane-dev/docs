@@ -128,12 +128,18 @@ try {
     saved = await page.evaluate(async (name) => {
       const directory = await navigator.storage.getDirectory();
       const file = await directory.getFileHandle(name);
-      return (await file.getFile()).text();
+      try {
+        return await (await file.getFile()).text();
+      } catch (error) {
+        if (error.name !== 'NotReadableError') throw error;
+        // Chrome can invalidate a File snapshot while the save replaces it.
+        return null;
+      }
     }, fixtureName);
-    if (saved.trimEnd() === edited.trimEnd()) break;
+    if (saved?.trimEnd() === edited.trimEnd()) break;
     await new Promise((resolve) => setTimeout(resolve, 100));
   } while (Date.now() < saveDeadline);
-  assert.equal(saved.trimEnd(), edited.trimEnd(), 'the original file must contain the edited Markdown');
+  assert.equal(saved?.trimEnd(), edited.trimEnd(), 'the original file must contain the edited Markdown');
 
   const pendingDocument = await replaceMarkdown(pending);
   assert.equal(pendingDocument.ok, true, JSON.stringify(pendingDocument));
@@ -167,11 +173,19 @@ try {
   await page.click('#pwa-update-banner button');
   await reloaded;
   await page.waitForFunction((name) => document.title.includes(name), fixtureName, { timeout: 120_000 });
-  const reopened = await page.evaluate(async () => {
+  const reopened = await page.evaluate(async (expected) => {
     const api = await import('/pkg/ibis_office_app.js');
-    return JSON.parse(api.live_read_active_source()).content;
-  });
-  assert.equal(reopened.trimEnd(), pending);
+    const deadline = Date.now() + 10_000;
+    let text;
+    do {
+      try { text = JSON.parse(api.live_read_active_source()).content; }
+      catch { /* The editor is still loading. */ }
+      if (text?.trimEnd() === expected) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    } while (Date.now() < deadline);
+    return text?.trimEnd();
+  }, pending);
+  assert.equal(reopened, pending, 'the updated app must reopen the most recently saved version');
   assert.deepEqual(errors.filter((e) => !/service worker|Failed to load|net::ERR/i.test(e)), []);
   console.log('PASS: Markdown opens and saves offline, and PWA updates wait for unsaved changes');
 } finally {
