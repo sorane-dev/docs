@@ -312,7 +312,7 @@ if (!params.has('host')) {
     dialog.append(searchInput);
 
     const repoList = document.createElement('div');
-    repoList.style.cssText = 'display:flex;flex-direction:column;gap:6px;max-height:190px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;padding:8px';
+    repoList.style.cssText = 'display:flex;flex-direction:column;gap:6px;max-height:240px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;padding:8px';
     dialog.append(repoList);
 
     const manualForm = document.createElement('form');
@@ -517,8 +517,20 @@ if (!params.has('host')) {
     let allRepos: GitHubRepoSummary[] = [];
     function renderRepos(filterText: string) {
       repoList.innerHTML = '';
-      const q = filterText.trim().toLowerCase();
-      const filtered = allRepos.filter((r) => !q || r.fullName.toLowerCase().includes(q));
+      const tokens = filterText.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const filtered = allRepos.filter((r) => {
+        if (!tokens.length) return true;
+        const hay = r.fullName.toLowerCase();
+        return tokens.every((tok) => hay.includes(tok));
+      });
+      if (allRepos.length > 0) {
+        const countLine = document.createElement('div');
+        countLine.style.cssText = 'font-size:11px;color:#64748b;padding:0 2px 2px';
+        countLine.textContent = tokens.length
+          ? `${filtered.length} / ${allRepos.length} 件を表示`
+          : `全 ${allRepos.length} 件（更新順）`;
+        repoList.append(countLine);
+      }
       if (!filtered.length) {
         const empty = document.createElement('div');
         empty.style.cssText = 'color:#64748b;font-size:12px;padding:6px';

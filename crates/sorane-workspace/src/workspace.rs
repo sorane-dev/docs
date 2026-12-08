@@ -166,6 +166,8 @@ pub struct SoraneWorkspace {
     // GitHub App Vault integration (Device Flow + GIT_ASKPASS sync)
     github_session: Option<GitHubSession>,
     github_catalog: Option<RepoCatalog>,
+    github_repo_filter: Entity<InputState>,
+    _github_repo_filter_sub: Subscription,
     github_device_flow: Option<DeviceCodeResponse>,
     github_busy: bool,
     github_status: Option<(String, bool)>,
@@ -272,6 +274,31 @@ impl SoraneWorkspace {
         });
 
         let saved_github_session = github::load_session();
+        let github_repo_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("リポジトリを検索 (owner/repo)…"));
+        let github_repo_filter_sub =
+            cx.subscribe_in(&github_repo_filter, window, |this, ed, event: &InputEvent, window, cx| {
+                match event {
+                    InputEvent::Change => {
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if this.github_busy {
+                            return;
+                        }
+                        let query = ed.read(cx).value().trim().to_owned();
+                        if let Some(repo) = this
+                            .github_catalog
+                            .as_ref()
+                            .and_then(|cat| github::filter_repos(&cat.repos, &query).into_iter().next())
+                            .cloned()
+                        {
+                            this.connect_github_repo(repo, window, cx);
+                        }
+                    }
+                    _ => {}
+                }
+            });
         let base_view = crate::base_view::BaseViewUiState::new(window, cx);
         let base_search_sub = cx.subscribe(&base_view.search_input, |_this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -337,6 +364,8 @@ impl SoraneWorkspace {
             quick_switcher: None,
             github_session: saved_github_session,
             github_catalog: None,
+            github_repo_filter,
+            _github_repo_filter_sub: github_repo_filter_sub,
             github_device_flow: None,
             github_busy: false,
             github_status: None,

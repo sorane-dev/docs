@@ -155,38 +155,71 @@ impl SoraneWorkspace {
                 }
 
                 if !catalog.repos.is_empty() {
-                    card = card.child(
-                        div()
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.muted_foreground)
-                            .child("接続するリポジトリを選択"),
-                    );
-                    for (idx, repo) in catalog.repos.iter().take(8).enumerate() {
-                        let repo_clone = repo.clone();
-                        let label = format!(
-                            "{}{}",
-                            repo.full_name,
-                            if repo.private { " (Private)" } else { "" }
-                        );
-                        card = card.child(
+                    let repo_query = self.github_repo_filter.read(cx).value().trim().to_owned();
+                    let filtered = github::filter_repos(&catalog.repos, &repo_query);
+                    let total = catalog.repos.len();
+                    let heading = if repo_query.is_empty() {
+                        format!("接続するリポジトリを選択 ({total} 件)")
+                    } else {
+                        format!("接続するリポジトリを選択 ({} / {total} 件)", filtered.len())
+                    };
+                    card = card
+                        .child(
                             div()
-                                .id(SharedString::from(format!("ws-gh-repo:{idx}")))
-                                .cursor_pointer()
-                                .rounded(px(4.))
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.muted_foreground)
+                                .child(heading),
+                        )
+                        .child(Input::new(&self.github_repo_filter).xsmall());
+
+                    let mut repo_list = v_flex()
+                        .id("ws-gh-repo-list")
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .gap(px(1.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(theme.border)
+                        .p(px(2.));
+
+                    if filtered.is_empty() {
+                        repo_list = repo_list.child(
+                            div()
                                 .px_2()
-                                .py(px(4.))
+                                .py(px(6.))
                                 .text_xs()
-                                .truncate()
-                                .hover(|h| h.bg(theme.secondary))
-                                .child(label)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if !this.github_busy {
-                                        this.connect_github_repo(repo_clone.clone(), window, cx);
-                                    }
-                                })),
+                                .text_color(theme.muted_foreground)
+                                .child("一致するリポジトリがありません"),
                         );
+                    } else {
+                        for (idx, repo) in filtered.into_iter().enumerate() {
+                            let repo_clone = repo.clone();
+                            let label = format!(
+                                "{}{}",
+                                repo.full_name,
+                                if repo.private { " (Private)" } else { "" }
+                            );
+                            repo_list = repo_list.child(
+                                div()
+                                    .id(SharedString::from(format!("ws-gh-repo:{idx}:{}", repo.full_name)))
+                                    .cursor_pointer()
+                                    .rounded(px(4.))
+                                    .px_2()
+                                    .py(px(4.))
+                                    .text_xs()
+                                    .truncate()
+                                    .hover(|h| h.bg(theme.secondary))
+                                    .child(label)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if !this.github_busy {
+                                            this.connect_github_repo(repo_clone.clone(), window, cx);
+                                        }
+                                    })),
+                            );
+                        }
                     }
+                    card = card.child(repo_list);
                 }
             }
         }
