@@ -13,7 +13,7 @@
 //! editor (format.rs).
 
 // The crates below the shell, under the names the shell's code uses (as in ibis-office-app).
-pub(crate) use ibis_office_base::clock;
+pub use ibis_office_base::clock;
 pub(crate) use ibis_office_render as render;
 
 /// The version the app shows (version.txt, given by build.rs for the platform built for).

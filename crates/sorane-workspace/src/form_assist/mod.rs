@@ -302,17 +302,7 @@ async fn build_wasm_prepared_submission(
 }
 
 fn current_unix_timestamp() -> i64 {
-    #[cfg(not(target_family = "wasm"))]
-    {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(1_700_000_000)
-    }
-    #[cfg(target_family = "wasm")]
-    {
-        1_700_000_000
-    }
+    (ibis_office_shell::clock::unix_millis() / 1000) as i64
 }
 
 fn is_markdown_path(path: Option<&std::path::Path>) -> bool {

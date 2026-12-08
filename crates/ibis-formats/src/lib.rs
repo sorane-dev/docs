@@ -126,6 +126,7 @@ pub mod school_record_delivery;
 pub mod base_view;
 pub mod binding_ir;
 pub mod building_confirmation;
+mod clock;
 pub mod form_assist;
 pub mod procedure_template;
 pub mod verifier_batch;

@@ -9587,6 +9587,7 @@ dependencies = [
  "ibis-test-support",
  "image",
  "j2k-rs",
+ "js-sys",
  "json5",
  "jxl-oxide",
  "krilla",
