@@ -68,6 +68,21 @@ enum PathOpenSource {
     Session,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InlineCreateKind {
+    Note,
+    Folder,
+}
+
+pub(crate) struct InlineVaultCreate {
+    pub(crate) kind: InlineCreateKind,
+    /// Target directory relative to Vault root (`""` for Vault root, `"notes/sub"` for subdirectory).
+    pub(crate) parent_dir: String,
+    pub(crate) input: Entity<InputState>,
+    pub(crate) error: Option<SharedString>,
+    pub(crate) _sub: Subscription,
+}
+
 pub struct SoraneWorkspace {
     #[cfg(target_os = "macos")]
     restored_file_access: Vec<crate::macos_bookmark::Access>,
@@ -115,6 +130,8 @@ pub struct SoraneWorkspace {
     pub(crate) vault_filter: Entity<InputState>,
     _vault_filter_sub: Subscription,
     collapsed_dirs: BTreeSet<String>,
+    pub(crate) created_empty_dirs: BTreeSet<String>,
+    pub(crate) inline_vault_create: Option<InlineVaultCreate>,
     selected_tag: Option<String>,
     cached_search_query: String,
     cached_search_hits: Vec<ContentSearchHit>,
@@ -169,16 +186,55 @@ impl SoraneWorkspace {
         let focus = initial_editor.read(cx).focus_handle.clone();
         focus.focus(window, cx);
 
-        let vault_filter = cx.new(|cx| InputState::new(window, cx).placeholder("フィルタ / 検索…"));
-        let vault_filter_sub = cx.subscribe(&vault_filter, |this, ed, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                if this.left_panel == LeftPanelKind::Search {
-                    let query = ed.read(cx).value().trim().to_owned();
-                    this.refresh_content_search(&query);
+        let vault_filter = cx.new(|cx| InputState::new(window, cx).placeholder("フィルタ / 新規メモ名…"));
+        let vault_filter_sub =
+            cx.subscribe_in(&vault_filter, window, |this, ed, event: &InputEvent, window, cx| {
+                match event {
+                    InputEvent::Change => {
+                        if this.left_panel == LeftPanelKind::Search {
+                            let query = ed.read(cx).value().trim().to_owned();
+                            this.refresh_content_search(&query);
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { secondary, .. } => {
+                        if this.left_panel != LeftPanelKind::Vault {
+                            return;
+                        }
+                        let raw_query = ed.read(cx).value().trim().to_owned();
+                        if raw_query.is_empty() {
+                            return;
+                        }
+                        let lower = raw_query.to_lowercase();
+                        let Some(vault) = this.vault.clone() else {
+                            return;
+                        };
+                        if let Some(rel) = vault
+                            .files()
+                            .iter()
+                            .find(|p| vault.matches_query(p, &lower))
+                            .cloned()
+                        {
+                            let full_path = vault.root().join(&rel);
+                            if *secondary {
+                                this.open_path_in_split_pane(full_path, window, cx);
+                            } else {
+                                this.open_path_in_active_pane(full_path, window, cx);
+                            }
+                        } else if let Some((rel, full_path)) =
+                            crate::session::resolve_new_markdown_note_in_dir(
+                                vault.root(),
+                                "",
+                                &raw_query,
+                            )
+                        {
+                            this.vault_filter.update(cx, |s, cx| s.set_value("", window, cx));
+                            this.create_and_open_vault_note(full_path, &rel, *secondary, window, cx);
+                        }
+                    }
+                    _ => {}
                 }
-                cx.notify();
-            }
-        });
+            });
 
         let binary_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("検索 / hex:50 4B / 0x100")
@@ -243,6 +299,8 @@ impl SoraneWorkspace {
             vault_filter,
             _vault_filter_sub: vault_filter_sub,
             collapsed_dirs: BTreeSet::new(),
+            created_empty_dirs: BTreeSet::new(),
+            inline_vault_create: None,
             selected_tag: None,
             cached_search_query: String::new(),
             cached_search_hits: Vec::new(),
@@ -1038,25 +1096,227 @@ impl SoraneWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !full_path.exists() {
-            if let Some(parent) = full_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
+        let stem = full_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(rel_label);
+        let initial_content = format!("# {stem}\n\n");
+
+        #[cfg(target_family = "wasm")]
+        {
+            let rel_path = self
+                .vault
+                .as_ref()
+                .and_then(|v| full_path.strip_prefix(v.root()).ok())
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|| rel_label.to_owned());
+            if let Some((parent_rel, _)) = rel_path.rsplit_once('/') {
+                crate::session::expand_ancestor_dirs(&mut self.collapsed_dirs, parent_rel);
             }
-            let stem = full_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or(rel_label);
-            if let Err(err) = std::fs::write(&full_path, format!("# {stem}\n\n")) {
-                self.vault_status = Some(format!("ノートを作成できません: {err}").into());
-                cx.notify();
-                return;
+            let already_exists = self
+                .vault
+                .as_ref()
+                .is_some_and(|v| v.files().iter().any(|f| f.eq_ignore_ascii_case(&rel_path)));
+            if !already_exists {
+                self.hydrate_web_vault_file(rel_path.clone(), initial_content.clone(), cx);
             }
-            self.refresh_vault_folder(window, cx);
+            self.vault_status = None;
+            let file_name = full_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&rel_path)
+                .to_owned();
+            if open_in_split {
+                self.open_path_in_split_pane(full_path, window, cx);
+            } else if already_exists {
+                self.open_path_in_active_pane(full_path, window, cx);
+            } else {
+                self.open_web_bytes_tab_with_path(
+                    Some(full_path),
+                    file_name,
+                    initial_content.into_bytes(),
+                    window,
+                    cx,
+                );
+            }
+            return;
         }
-        if open_in_split {
-            self.open_path_in_split_pane(full_path, window, cx);
-        } else {
-            self.open_path_in_active_pane(full_path, window, cx);
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if let Some(vault) = self.vault.as_ref()
+                && let Ok(rel) = full_path.strip_prefix(vault.root())
+                && let Some(parent_rel) = rel.parent().and_then(|p| p.to_str())
+            {
+                let parent_slash = parent_rel.replace('\\', "/");
+                crate::session::expand_ancestor_dirs(&mut self.collapsed_dirs, &parent_slash);
+            }
+            if !full_path.exists() {
+                if let Some(parent) = full_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if let Err(err) = std::fs::write(&full_path, initial_content) {
+                    self.vault_status = Some(format!("ノートを作成できません: {err}").into());
+                    cx.notify();
+                    return;
+                }
+                self.vault_status = None;
+                self.refresh_vault_folder(window, cx);
+            }
+            if open_in_split {
+                self.open_path_in_split_pane(full_path, window, cx);
+            } else {
+                self.open_path_in_active_pane(full_path, window, cx);
+            }
+        }
+    }
+
+    pub(crate) fn start_inline_vault_create(
+        &mut self,
+        kind: InlineCreateKind,
+        parent_dir: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.vault.is_none() {
+            self.pick_vault_folder(window, cx);
+            return;
+        }
+        let parent_dir = parent_dir.into();
+        self.left_sidebar_open = true;
+        self.left_panel = LeftPanelKind::Vault;
+        self.vault_status = None;
+        if !self.vault_filter.read(cx).value().is_empty() {
+            self.vault_filter.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        if !parent_dir.is_empty() {
+            crate::session::expand_ancestor_dirs(&mut self.collapsed_dirs, &parent_dir);
+        }
+        let placeholder = match kind {
+            InlineCreateKind::Note => "メモ名（空欄Enterで自動命名）",
+            InlineCreateKind::Folder => "フォルダ名（Enter で作成）",
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::Change => {
+                    if let Some(create) = this.inline_vault_create.as_mut()
+                        && create.error.is_some()
+                    {
+                        create.error = None;
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { secondary, .. } => {
+                    this.commit_inline_vault_create(*secondary, window, cx);
+                }
+                _ => {}
+            }
+        });
+        input.update(cx, |state, cx| state.focus(window, cx));
+        self.inline_vault_create = Some(InlineVaultCreate {
+            kind,
+            parent_dir,
+            input,
+            error: None,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_inline_vault_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inline_vault_create.take().is_some() {
+            self.focus_active_editor(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn commit_inline_vault_create(
+        &mut self,
+        open_in_split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((kind, parent_dir, raw_name)) = self.inline_vault_create.as_ref().map(|c| {
+            (
+                c.kind,
+                c.parent_dir.clone(),
+                c.input.read(cx).value().trim().to_owned(),
+            )
+        }) else {
+            return;
+        };
+        let Some(vault) = self.vault.clone() else {
+            self.inline_vault_create = None;
+            cx.notify();
+            return;
+        };
+
+        match kind {
+            InlineCreateKind::Note => {
+                if raw_name.is_empty() {
+                    self.inline_vault_create = None;
+                    self.new_markdown_note_in_dir(&parent_dir, open_in_split, window, cx);
+                    return;
+                }
+                let Some((rel, full_path)) = crate::session::resolve_new_markdown_note_in_dir(
+                    vault.root(),
+                    &parent_dir,
+                    &raw_name,
+                ) else {
+                    if let Some(create) = self.inline_vault_create.as_mut() {
+                        create.error =
+                            Some("ファイル名を確認してください（.. や .始まりは不可）".into());
+                    }
+                    cx.notify();
+                    return;
+                };
+                #[cfg(target_family = "wasm")]
+                let exists = vault
+                    .files()
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(&rel));
+                #[cfg(not(target_family = "wasm"))]
+                let exists = full_path.exists();
+                if exists {
+                    if let Some(create) = self.inline_vault_create.as_mut() {
+                        create.error = Some("同名のファイルが既に存在します".into());
+                    }
+                    cx.notify();
+                    return;
+                }
+                self.inline_vault_create = None;
+                self.create_and_open_vault_note(full_path, &rel, open_in_split, window, cx);
+            }
+            InlineCreateKind::Folder => {
+                let Some((rel, full_path)) = crate::session::resolve_new_folder_in_dir(
+                    vault.root(),
+                    &parent_dir,
+                    &raw_name,
+                ) else {
+                    if let Some(create) = self.inline_vault_create.as_mut() {
+                        create.error =
+                            Some("フォルダ名を入力してください（.. や .始まりは不可）".into());
+                    }
+                    cx.notify();
+                    return;
+                };
+                #[cfg(not(target_family = "wasm"))]
+                if let Err(err) = std::fs::create_dir_all(&full_path) {
+                    if let Some(create) = self.inline_vault_create.as_mut() {
+                        create.error = Some(format!("フォルダを作成できません: {err}").into());
+                    }
+                    cx.notify();
+                    return;
+                }
+                #[cfg(target_family = "wasm")]
+                let _ = full_path;
+                self.created_empty_dirs.insert(rel.clone());
+                crate::session::expand_ancestor_dirs(&mut self.collapsed_dirs, &rel);
+                self.inline_vault_create = None;
+                self.vault_status = None;
+                cx.notify();
+            }
         }
     }
 
@@ -1337,6 +1597,8 @@ impl SoraneWorkspace {
             existing_contents,
         )));
         self.collapsed_dirs.clear();
+        self.created_empty_dirs.clear();
+        self.inline_vault_create = None;
         self.selected_tag = None;
         self.cached_search_hits.clear();
         self.cached_search_query.clear();
@@ -1456,9 +1718,49 @@ impl SoraneWorkspace {
     }
 
     pub(crate) fn new_markdown_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_markdown_note_in_dir("", false, window, cx);
+    }
+
+    pub(crate) fn new_markdown_note_in_dir(
+        &mut self,
+        parent_dir: &str,
+        open_in_split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let stem = crate::session::current_note_timestamp_stem();
         #[cfg(target_family = "wasm")]
         {
+            if let Some(vault) = self.vault.clone() {
+                let rel_path = crate::session::next_numbered_markdown_relative(
+                    vault.files(),
+                    parent_dir,
+                    &stem,
+                );
+                if let Some((dir_part, _)) = rel_path.rsplit_once('/') {
+                    crate::session::expand_ancestor_dirs(&mut self.collapsed_dirs, dir_part);
+                }
+                let full_path = vault.root().join(&rel_path);
+                let file_name = full_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&rel_path)
+                    .to_owned();
+                self.hydrate_web_vault_file(rel_path, "# \n\n".to_owned(), cx);
+                self.vault_status = None;
+                if open_in_split {
+                    self.open_path_in_split_pane(full_path, window, cx);
+                } else {
+                    self.open_web_bytes_tab_with_path(
+                        Some(full_path),
+                        file_name,
+                        b"# \n\n".to_vec(),
+                        window,
+                        cx,
+                    );
+                }
+                return;
+            }
             self.open_web_bytes_tab(
                 format!("{stem}.md"),
                 b"# \n\n".to_vec(),
@@ -1469,10 +1771,24 @@ impl SoraneWorkspace {
         }
         #[cfg(not(target_family = "wasm"))]
         if let Some(vault) = self.vault.clone() {
-            let note_path = crate::session::next_numbered_markdown_path(vault.root(), &stem);
+            let trimmed_parent = parent_dir.trim().trim_matches('/');
+            let target_dir = if trimmed_parent.is_empty() {
+                vault.root().to_path_buf()
+            } else {
+                crate::session::expand_ancestor_dirs(&mut self.collapsed_dirs, trimmed_parent);
+                let dir = vault.root().join(trimmed_parent);
+                let _ = std::fs::create_dir_all(&dir);
+                dir
+            };
+            let note_path = crate::session::next_numbered_markdown_path(&target_dir, &stem);
             if std::fs::write(&note_path, "# \n\n").is_ok() {
+                self.vault_status = None;
                 self.refresh_vault_folder(window, cx);
-                self.open_path_in_active_pane(note_path.clone(), window, cx);
+                if open_in_split {
+                    self.open_path_in_split_pane(note_path.clone(), window, cx);
+                } else {
+                    self.open_path_in_active_pane(note_path.clone(), window, cx);
+                }
                 if let Some(tab) = self
                     .pane(self.active_pane)
                     .and_then(|p| p.active())
@@ -1647,6 +1963,8 @@ impl SoraneWorkspace {
                     let new_root = folder.root().to_path_buf();
                     ws.vault = Some(Arc::new(folder));
                     ws.collapsed_dirs.clear();
+                    ws.created_empty_dirs.clear();
+                    ws.inline_vault_create = None;
                     ws.selected_tag = None;
                     ws.cached_search_hits.clear();
                     ws.cached_search_query.clear();

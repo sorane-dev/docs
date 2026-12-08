@@ -214,6 +214,80 @@ impl SoraneWorkspace {
         )
     }
 
+    fn render_inline_create_row(
+        &self,
+        create: &InlineVaultCreate,
+        depth: usize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        let icon = match create.kind {
+            InlineCreateKind::Note => "✎",
+            InlineCreateKind::Folder => "📁",
+        };
+        let mut box_el = v_flex()
+            .id("ws-inline-create-row")
+            .pl(px(6. + (depth as f32) * 12.))
+            .pr_1()
+            .py(px(3.))
+            .gap(px(3.))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.cancel_inline_vault_create(window, cx);
+                }
+            }))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .rounded(px(4.))
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.accent)
+                    .px(px(4.))
+                    .py(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted_foreground)
+                            .flex_shrink_0()
+                            .child(icon),
+                    )
+                    .child(div().flex_1().min_w_0().child(Input::new(&create.input).xsmall()))
+                    .child(
+                        Button::new("ws-inline-create-commit")
+                            .ghost()
+                            .xsmall()
+                            .label("↵")
+                            .tooltip("作成 (Enter)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.commit_inline_vault_create(false, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("ws-inline-create-cancel")
+                            .ghost()
+                            .xsmall()
+                            .label("×")
+                            .tooltip("キャンセル (Esc)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cancel_inline_vault_create(window, cx);
+                            })),
+                    ),
+            );
+        if let Some(err) = &create.error {
+            box_el = box_el.child(
+                div()
+                    .px_1()
+                    .text_size(px(10.5))
+                    .text_color(theme.danger)
+                    .child(err.clone()),
+            );
+        }
+        box_el
+    }
+
     pub(super) fn render_left_sidebar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.left_sidebar_open {
             return None;
@@ -221,7 +295,8 @@ impl SoraneWorkspace {
         let theme = cx.theme().clone();
         let width = clamp_left_sidebar_width(self.left_sidebar_width);
         let active_rel = self.active_vault_relative(cx);
-        let query = self.vault_filter.read(cx).value().trim().to_lowercase();
+        let raw_query = self.vault_filter.read(cx).value().trim().to_owned();
+        let query = raw_query.to_lowercase();
 
         let header_title = match self.left_panel {
             LeftPanelKind::Vault => self
@@ -267,7 +342,43 @@ impl SoraneWorkspace {
             }
             (Some(vault), LeftPanelKind::Vault) => {
                 if query.is_empty() {
-                    let rows = build_vault_tree_rows(vault.files(), &self.collapsed_dirs);
+                    if let Some(create) = self.inline_vault_create.as_ref()
+                        && create.parent_dir.is_empty()
+                    {
+                        list = list.child(self.render_inline_create_row(create, 0, cx));
+                    }
+                    let rows = build_vault_tree_rows_with_dirs(
+                        vault.files(),
+                        &self.created_empty_dirs,
+                        &self.collapsed_dirs,
+                    );
+                    if rows.is_empty() && self.inline_vault_create.is_none() {
+                        list = list.child(
+                            v_flex()
+                                .p_3()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child("まだメモがありません。下のボタンから新しい Markdown メモを作成できます。"),
+                                )
+                                .child(
+                                    Button::new("ws-vault-first-note")
+                                        .small()
+                                        .primary()
+                                        .label("+ 最初のメモを作成")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.start_inline_vault_create(
+                                                InlineCreateKind::Note,
+                                                "",
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                ),
+                        );
+                    }
                     for row in rows.into_iter().take(TREE_ROW_LIMIT) {
                         match row {
                             VaultTreeRow::Dir {
@@ -278,18 +389,53 @@ impl SoraneWorkspace {
                             } => {
                                 let marker = if collapsed { "▸" } else { "▾" };
                                 let key = path.clone();
+                                let dir_for_new = path.clone();
                                 list = list.child(
-                                    div()
+                                    h_flex()
                                         .id(SharedString::from(format!("ws-dir:{path}")))
                                         .cursor_pointer()
                                         .rounded(px(4.))
                                         .pl(px(6. + (depth as f32) * 12.))
-                                        .pr_2()
+                                        .pr_1()
                                         .py(px(3.))
+                                        .gap_1()
+                                        .items_center()
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
                                         .hover(|h| h.bg(theme.secondary).text_color(theme.foreground))
-                                        .child(div().truncate().child(format!("{marker} {name}")))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(format!("{marker} {name}")),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("ws-dir-new-note:{path}")))
+                                                .px(px(4.))
+                                                .rounded(px(3.))
+                                                .text_size(px(11.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.muted_foreground)
+                                                .hover(|h| h.bg(theme.background).text_color(theme.foreground))
+                                                .tooltip(|window, cx| {
+                                                    gpui_kit::component::tooltip::Tooltip::new(
+                                                        "このフォルダに新しいメモを作成",
+                                                    )
+                                                    .build(window, cx)
+                                                })
+                                                .child("+")
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.start_inline_vault_create(
+                                                        InlineCreateKind::Note,
+                                                        dir_for_new.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if !this.collapsed_dirs.remove(&key) {
                                                 this.collapsed_dirs.insert(key.clone());
@@ -297,6 +443,15 @@ impl SoraneWorkspace {
                                             cx.notify();
                                         })),
                                 );
+                                if let Some(create) = self.inline_vault_create.as_ref()
+                                    && create.parent_dir == path
+                                {
+                                    list = list.child(self.render_inline_create_row(
+                                        create,
+                                        depth + 1,
+                                        cx,
+                                    ));
+                                }
                             }
                             VaultTreeRow::File { path, name, depth } => {
                                 let is_active = active_rel.as_deref() == Some(path.as_str());
@@ -344,12 +499,14 @@ impl SoraneWorkspace {
                         }
                     }
                 } else {
+                    let mut match_count = 0usize;
                     for rel in vault
                         .files()
                         .iter()
                         .filter(|p| vault.matches_query(p, &query))
                         .take(TREE_ROW_LIMIT)
                     {
+                        match_count += 1;
                         let is_active = active_rel.as_deref() == Some(rel.as_str());
                         let full_path = vault.root().join(rel);
                         list = list.child(
@@ -365,6 +522,49 @@ impl SoraneWorkspace {
                                 .child(div().truncate().child(rel.clone()))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_path_in_active_pane(full_path.clone(), window, cx);
+                                })),
+                        );
+                    }
+                    if let Some((new_rel, new_full_path)) =
+                        crate::session::resolve_new_markdown_note_in_dir(
+                            vault.root(),
+                            "",
+                            &raw_query,
+                        )
+                        && !vault
+                            .files()
+                            .iter()
+                            .any(|f| f.eq_ignore_ascii_case(&new_rel))
+                    {
+                        let create_label = if match_count == 0 {
+                            format!("+ \"{new_rel}\" を新規作成 (Enter)")
+                        } else {
+                            format!("+ \"{new_rel}\" を新規作成")
+                        };
+                        list = list.child(
+                            div()
+                                .id("ws-filter-create-note")
+                                .cursor_pointer()
+                                .mt_1()
+                                .rounded(px(4.))
+                                .px_2()
+                                .py(px(5.))
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.accent_foreground)
+                                .bg(theme.accent)
+                                .hover(|h| h.opacity(0.9))
+                                .child(div().truncate().child(create_label))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.vault_filter
+                                        .update(cx, |s, cx| s.set_value("", window, cx));
+                                    this.create_and_open_vault_note(
+                                        new_full_path.clone(),
+                                        &new_rel,
+                                        false,
+                                        window,
+                                        cx,
+                                    );
                                 })),
                         );
                     }
@@ -900,11 +1100,47 @@ impl SoraneWorkspace {
                                         .truncate()
                                         .child(header_title),
                                 )
+                                .when(
+                                    self.left_panel == LeftPanelKind::Vault && self.vault.is_some(),
+                                    |bar| {
+                                        bar.child(
+                                            Button::new("ws-vault-header-new-note")
+                                                .ghost()
+                                                .xsmall()
+                                                .label("+")
+                                                .tooltip("新しい Markdown メモを作成")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.start_inline_vault_create(
+                                                        InlineCreateKind::Note,
+                                                        "",
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("ws-vault-header-new-folder")
+                                                .ghost()
+                                                .xsmall()
+                                                .label("📁")
+                                                .tooltip("新しいフォルダを作成")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.start_inline_vault_create(
+                                                        InlineCreateKind::Folder,
+                                                        "",
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                    },
+                                )
                                 .child(
                                     Button::new("ws-vault-refresh")
                                         .ghost()
                                         .xsmall()
                                         .label("↻")
+                                        .tooltip("再読み込み")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             if this.left_panel == LeftPanelKind::Git {
                                                 this.refresh_git_snapshot(window, cx);
@@ -918,6 +1154,7 @@ impl SoraneWorkspace {
                                         .ghost()
                                         .xsmall()
                                         .label("×")
+                                        .tooltip("サイドバーを閉じる")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.left_sidebar_open = false;
                                             cx.notify();
@@ -935,13 +1172,35 @@ impl SoraneWorkspace {
                                         .px_2()
                                         .pb(px(6.))
                                         .gap_1()
+                                        .flex_wrap()
                                         .child(
                                             Button::new("ws-vault-new-note")
+                                                .primary()
+                                                .xsmall()
+                                                .label("+ 新しいメモ")
+                                                .tooltip("Vault に新しい Markdown メモを作成")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.start_inline_vault_create(
+                                                        InlineCreateKind::Note,
+                                                        "",
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("ws-vault-new-folder")
                                                 .ghost()
                                                 .xsmall()
-                                                .label("+ ノート")
+                                                .label("+ フォルダ")
+                                                .tooltip("Vault に新しいフォルダを作成")
                                                 .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.new_markdown_note(window, cx);
+                                                    this.start_inline_vault_create(
+                                                        InlineCreateKind::Folder,
+                                                        "",
+                                                        window,
+                                                        cx,
+                                                    );
                                                 })),
                                         )
                                         .child(

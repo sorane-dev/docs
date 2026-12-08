@@ -481,8 +481,23 @@ struct DirNode {
 }
 
 pub fn build_vault_tree_rows(files: &[String], collapsed: &BTreeSet<String>) -> Vec<VaultTreeRow> {
+    let empty_dirs = BTreeSet::new();
+    build_vault_tree_rows_with_dirs(files, &empty_dirs, collapsed)
+}
+
+pub fn build_vault_tree_rows_with_dirs(
+    files: &[String],
+    extra_dirs: &BTreeSet<String>,
+    collapsed: &BTreeSet<String>,
+) -> Vec<VaultTreeRow> {
     let mut root = DirNode::default();
     let mut has_root_index = false;
+    for dir_path in extra_dirs {
+        let mut node = &mut root;
+        for dir in dir_path.split('/').filter(|part| !part.is_empty()) {
+            node = node.dirs.entry(dir.to_owned()).or_default();
+        }
+    }
     for path in files {
         if path == "index.md" {
             has_root_index = true;
@@ -803,5 +818,28 @@ mod tests {
         // Unpinning moves it right after pinned tabs (index 0 here since none left).
         assert_eq!(pane.toggle_pin(0), Some(0));
         assert!(!pane.tabs[0].pinned);
+    }
+
+    #[test]
+    fn vault_tree_rows_with_dirs_includes_empty_folders() {
+        let files = vec!["notes/a.md".to_owned()];
+        let extra_dirs: BTreeSet<String> = ["drafts/2026".to_owned(), "notes".to_owned()]
+            .into_iter()
+            .collect();
+        let collapsed = BTreeSet::new();
+
+        let rows = build_vault_tree_rows_with_dirs(&files, &extra_dirs, &collapsed);
+        assert!(rows.iter().any(|r| matches!(
+            r,
+            VaultTreeRow::Dir { path, depth: 0, .. } if path == "drafts"
+        )));
+        assert!(rows.iter().any(|r| matches!(
+            r,
+            VaultTreeRow::Dir { path, depth: 1, .. } if path == "drafts/2026"
+        )));
+        assert!(rows.iter().any(|r| matches!(
+            r,
+            VaultTreeRow::File { path, depth: 1, .. } if path == "notes/a.md"
+        )));
     }
 }

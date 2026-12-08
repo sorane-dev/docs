@@ -6,6 +6,7 @@
 
 #[cfg(not(target_family = "wasm"))]
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -302,6 +303,131 @@ pub fn resolve_new_note_path(vault_root: &Path, raw_name: &str) -> Option<PathBu
         return None;
     }
     Some(vault_root.join(clean))
+}
+
+fn sanitize_vault_relative_segments(raw: &str) -> Option<Vec<String>> {
+    let normalized = raw.replace('\\', "/");
+    let trimmed = normalized.trim().trim_start_matches('/').trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for segment in trimmed.split('/') {
+        let part = segment.trim();
+        if part.is_empty() || part == "." || part == ".." || part.starts_with('.') {
+            return None;
+        }
+        if part.contains(':') || part.contains('*') || part.contains('?') || part.contains('"')
+            || part.contains('<') || part.contains('>') || part.contains('|')
+        {
+            return None;
+        }
+        parts.push(part.to_owned());
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts)
+}
+
+/// Resolve a user-typed Markdown note name inside `parent_dir` (relative to `vault_root`, or `""` for root).
+/// Always appends `.md` unless the name already ends with `.md` or `.markdown` (case-insensitive),
+/// so titles containing dots (e.g. `"v1.2 仕様"`) still become Markdown files.
+/// Returns `(vault_relative_slash_path, full_path)`.
+pub fn resolve_new_markdown_note_in_dir(
+    vault_root: &Path,
+    parent_dir: &str,
+    raw_name: &str,
+) -> Option<(String, PathBuf)> {
+    let mut parts = Vec::new();
+    let parent_trimmed = parent_dir.trim().trim_matches('/');
+    if !parent_trimmed.is_empty() {
+        parts.extend(sanitize_vault_relative_segments(parent_trimmed)?);
+    }
+    let mut note_parts = sanitize_vault_relative_segments(raw_name)?;
+    if let Some(last) = note_parts.last_mut() {
+        let lower = last.to_ascii_lowercase();
+        if !lower.ends_with(".md") && !lower.ends_with(".markdown") {
+            last.push_str(".md");
+        }
+    }
+    parts.extend(note_parts);
+    let rel = parts.join("/");
+    let mut full = vault_root.to_path_buf();
+    for part in &parts {
+        full.push(part);
+    }
+    Some((rel, full))
+}
+
+/// Resolve a user-typed folder name inside `parent_dir` (relative to `vault_root`, or `""` for root).
+/// Returns `(vault_relative_slash_path, full_path)`.
+pub fn resolve_new_folder_in_dir(
+    vault_root: &Path,
+    parent_dir: &str,
+    raw_name: &str,
+) -> Option<(String, PathBuf)> {
+    let mut parts = Vec::new();
+    let parent_trimmed = parent_dir.trim().trim_matches('/');
+    if !parent_trimmed.is_empty() {
+        parts.extend(sanitize_vault_relative_segments(parent_trimmed)?);
+    }
+    parts.extend(sanitize_vault_relative_segments(raw_name)?);
+    let rel = parts.join("/");
+    let mut full = vault_root.to_path_buf();
+    for part in &parts {
+        full.push(part);
+    }
+    Some((rel, full))
+}
+
+/// Expand `rel_dir` and all of its ancestor directories in `collapsed`.
+pub fn expand_ancestor_dirs(collapsed: &mut BTreeSet<String>, rel_dir: &str) {
+    let trimmed = rel_dir.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        return;
+    }
+    let mut acc = String::new();
+    for segment in trimmed.split('/') {
+        if segment.is_empty() {
+            continue;
+        }
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(segment);
+        collapsed.remove(&acc);
+    }
+}
+
+/// Pick the first non-existent `<parent>/<stem>.md`, `<parent>/<stem> 2.md`, ... relative path
+/// against an in-memory file list (used for Web/WASM Vaults without `std::fs`).
+pub fn next_numbered_markdown_relative(
+    existing_files: &[String],
+    parent_dir: &str,
+    stem: &str,
+) -> String {
+    let prefix = parent_dir.trim().trim_matches('/');
+    let mut index = 1usize;
+    loop {
+        let name = if index == 1 {
+            format!("{stem}.md")
+        } else {
+            format!("{stem} {index}.md")
+        };
+        let candidate = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if !existing_files
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&candidate))
+        {
+            return candidate;
+        }
+        index += 1;
+    }
 }
 
 /// Format today's UTC date as `YYYY-MM-DD` for Daily Notes (pure Rust, zero extra dependencies).
@@ -743,6 +869,78 @@ mod tests {
         assert_eq!(
             sanitize_note_filename_stem(&long, 80).unwrap().chars().count(),
             80
+        );
+    }
+
+    #[test]
+    fn resolve_new_markdown_note_in_dir_appends_md_and_guards_paths() {
+        let root = Path::new("/vault");
+        assert_eq!(
+            resolve_new_markdown_note_in_dir(root, "", "会議メモ"),
+            Some(("会議メモ.md".to_string(), root.join("会議メモ.md")))
+        );
+        assert_eq!(
+            resolve_new_markdown_note_in_dir(root, "", "v1.2 設計"),
+            Some(("v1.2 設計.md".to_string(), root.join("v1.2 設計.md")))
+        );
+        assert_eq!(
+            resolve_new_markdown_note_in_dir(root, "", "readme.MD"),
+            Some(("readme.MD".to_string(), root.join("readme.MD")))
+        );
+        assert_eq!(
+            resolve_new_markdown_note_in_dir(root, "notes/2026", "sub\\議事録"),
+            Some((
+                "notes/2026/sub/議事録.md".to_string(),
+                root.join("notes").join("2026").join("sub").join("議事録.md"),
+            ))
+        );
+        assert_eq!(resolve_new_markdown_note_in_dir(root, "", "../escape"), None);
+        assert_eq!(resolve_new_markdown_note_in_dir(root, "", ".hidden"), None);
+        assert_eq!(resolve_new_markdown_note_in_dir(root, "", "   "), None);
+        assert_eq!(resolve_new_markdown_note_in_dir(root, "..", "note"), None);
+    }
+
+    #[test]
+    fn resolve_new_folder_and_expand_ancestors() {
+        let root = Path::new("/vault");
+        assert_eq!(
+            resolve_new_folder_in_dir(root, "projects", "2026/q4"),
+            Some((
+                "projects/2026/q4".to_string(),
+                root.join("projects").join("2026").join("q4"),
+            ))
+        );
+        assert_eq!(resolve_new_folder_in_dir(root, "", ".git"), None);
+        assert_eq!(resolve_new_folder_in_dir(root, "", "a/../b"), None);
+
+        let mut collapsed: BTreeSet<String> = ["projects", "projects/2026", "other"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        expand_ancestor_dirs(&mut collapsed, "projects/2026/q4");
+        assert!(!collapsed.contains("projects"));
+        assert!(!collapsed.contains("projects/2026"));
+        assert!(collapsed.contains("other"));
+    }
+
+    #[test]
+    fn next_numbered_markdown_relative_avoids_collisions() {
+        let existing = vec![
+            "2026-12-08-0430.md".to_string(),
+            "notes/2026-12-08-0430.md".to_string(),
+            "notes/2026-12-08-0430 2.md".to_string(),
+        ];
+        assert_eq!(
+            next_numbered_markdown_relative(&existing, "", "2026-12-08-0430"),
+            "2026-12-08-0430 2.md"
+        );
+        assert_eq!(
+            next_numbered_markdown_relative(&existing, "notes", "2026-12-08-0430"),
+            "notes/2026-12-08-0430 3.md"
+        );
+        assert_eq!(
+            next_numbered_markdown_relative(&existing, "fresh", "2026-12-08-0430"),
+            "fresh/2026-12-08-0430.md"
         );
     }
 }
