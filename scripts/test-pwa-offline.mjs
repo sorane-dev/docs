@@ -6,6 +6,7 @@ import { readFile, writeFile, stat } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { chromium } from 'playwright-core';
+import { unzipSync } from 'fflate';
 
 const root = new URL('../www/', import.meta.url);
 const types = {
@@ -85,26 +86,31 @@ try {
   assert.ok(cacheCount >= 1, 'a versioned app-shell cache must exist');
 
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  const installLaunchFixture = async (target, name, contents, launchDelay = 0) => {
+    await page.evaluate(async ({ name, contents }) => {
+      const directory = await navigator.storage.getDirectory();
+      const file = await directory.getFileHandle(name, { create: true });
+      const writable = await file.createWritable();
+      await writable.write(typeof contents === 'string' ? contents : new Uint8Array(contents));
+      await writable.close();
+    }, { name, contents });
+    // Use Chrome's actual file handle and a launch event without a desktop picker.
+    await target.addInitScript(({ name, launchDelay }) => {
+      Object.defineProperty(window, 'launchQueue', { value: {
+        setConsumer: async (consume) => {
+          const directory = await navigator.storage.getDirectory();
+          const file = await directory.getFileHandle(name);
+          if (launchDelay) await new Promise((resolve) => setTimeout(resolve, launchDelay));
+          consume({ files: [file] });
+        },
+      } });
+    }, { name, launchDelay });
+  };
   const fixtureName = 'pwa-offline-smoke.md';
   const original = '# Offline fixture\n\nOriginal text.\n';
   const edited = '# Offline fixture\n\nEdited offline.\n';
   const pending = edited.trimEnd() + '\n\nPending change.';
-  await page.evaluate(async ({ name, original }) => {
-    const directory = await navigator.storage.getDirectory();
-    const file = await directory.getFileHandle(name, { create: true });
-    const writable = await file.createWritable();
-    await writable.write(original);
-    await writable.close();
-  }, { name: fixtureName, original });
-  // Use Chrome's actual file handle and a launch event without a desktop picker.
-  await page.addInitScript(async (name) => {
-    Object.defineProperty(window, 'launchQueue', { value: {
-      setConsumer: async (consume) => {
-        const directory = await navigator.storage.getDirectory();
-        consume({ files: [await directory.getFileHandle(name)] });
-      },
-    } });
-  }, fixtureName);
+  await installLaunchFixture(page, fixtureName, original);
   await context.setOffline(true);
   await page.reload({ waitUntil: 'load', timeout: 60_000 });
   await page.waitForSelector('#pwa-offline-banner', { timeout: 60_000 });
@@ -188,6 +194,51 @@ try {
   assert.equal(reopened, pending, 'the updated app must reopen the most recently saved version');
   assert.deepEqual(errors.filter((e) => !/service worker|Failed to load|net::ERR/i.test(e)), []);
   console.log('PASS: Markdown opens and saves offline, and PWA updates wait for unsaved changes');
+
+  await context.setOffline(true);
+  for (const [path, part] of [
+    ['../www/samples/sorane-welcome.docx', 'word/document.xml'],
+    ['../test/web/fixtures/html-export.xlsx', 'xl/workbook.xml'],
+    ['../test/web/fixtures/html-export.pptx', 'ppt/presentation.xml'],
+  ]) {
+    const name = path.split('/').at(-1);
+    const documentPage = await context.newPage();
+    try {
+      const bytes = await readFile(new URL(path, import.meta.url));
+      // Chromium may deliver a launch after the initial-file deadline.
+      await installLaunchFixture(documentPage, name, [...bytes], name.endsWith('.xlsx') ? 350 : 0);
+      await documentPage.goto(origin + '/?start=1&fd=0', { waitUntil: 'domcontentloaded' });
+      await documentPage.waitForFunction((name) => document.title.includes(name), name, { timeout: 120_000 });
+      await documentPage.waitForFunction(() => !document.getElementById('status'));
+      await documentPage.locator('canvas').first().click({ position: { x: 400, y: 370 } });
+      await documentPage.evaluate(() => {
+        const save = window.ibisOfficeSaveLocal;
+        window.ibisOfficeSaveLocal = async (...args) => {
+          const result = await save(...args);
+          window.pwaSaveResult = { name: result, saveAs: args[3] };
+          return result;
+        };
+      });
+      if (name.endsWith('.docx')) {
+        await documentPage.keyboard.press('ControlOrMeta+End');
+        await documentPage.keyboard.insertText('OfflineDocxMarker');
+      }
+      await documentPage.keyboard.press('ControlOrMeta+s');
+      await documentPage.waitForFunction(() => Boolean(window.pwaSaveResult), null, { timeout: 15_000 });
+      assert.deepEqual(await documentPage.evaluate(() => window.pwaSaveResult), { name, saveAs: false });
+      const saved = await documentPage.evaluate(async (name) => {
+        const directory = await navigator.storage.getDirectory();
+        const file = await directory.getFileHandle(name);
+        return [...new Uint8Array(await (await file.getFile()).arrayBuffer())];
+      }, name);
+      const parts = unzipSync(new Uint8Array(saved));
+      assert.ok(parts[part]?.byteLength, `${name} saved an invalid package`);
+      if (name.endsWith('.docx')) assert.match(new TextDecoder().decode(parts[part]), /OfflineDocxMarker/);
+      console.log(`PASS: ${name} opens and saves offline`);
+    } finally {
+      await documentPage.close();
+    }
+  }
 } finally {
   await writeFile(swPath, originalSw);
   await browser.close();

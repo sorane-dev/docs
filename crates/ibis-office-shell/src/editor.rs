@@ -2246,10 +2246,13 @@ impl BaseEditor {
                     Ok((opened, None))
                 }
                 Err(err) => Err(err),
-                // Editable XLSX links need the original package for Save As. Keep the
-                // existing startup path for the viewer and other linked formats.
+                // Editable Office documents need their original package for Save.
+                // View-only links and other formats can take the lightweight startup path.
                 Ok(None) if initial && !production_image && !crate::embed::show_download()
-                    && (crate::embed::is_view_only() || !extension.is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"))) => {
+                    && (crate::embed::is_view_only() || !extension.is_some_and(|ext| {
+                        ["docx", "docm", "xlsx", "xlsm", "pptx", "pptm"]
+                            .iter().any(|format| ext.eq_ignore_ascii_case(format))
+                    })) => {
                     let result = ibis_formats::read(&data).map_err(|e| e.to_string());
                     if result.as_ref().is_ok_and(crate::web::math_font::needed) {
                         crate::web::math_font::load(cx).await;

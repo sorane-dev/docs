@@ -673,7 +673,13 @@ const hostLoader = installHostLoader(window, location.search);
 let hostSession: HostSession | null = null;
 let editorStarted = false;
 
-const launchedFile = hostLoader ? Promise.resolve(null) : installLaunchQueue(openLocalPicked);
+const launchedFile = hostLoader ? Promise.resolve(null) : installLaunchQueue((file) => {
+  // A browser permission prompt can deliver a file after the startup deadline
+  // while the Wasm editor is still initializing.
+  void waitForEditor(() => editorStarted && local_file_ready(), 'The editor did not become ready in time')
+    .then(() => openLocalPicked(file))
+    .catch((error) => console.warn('ibisOffice: could not open the launched file', error));
+});
 void registerServiceWorker({
   japanese: (document.documentElement.lang || navigator.language).toLowerCase().startsWith('ja'),
   hasUnsavedChanges: () => editorStarted && has_unsaved_documents(),
