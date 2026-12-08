@@ -2525,6 +2525,60 @@ mod web {
         }
     }
 
+    fn pdf_tool_pages(bytes: &[u8]) -> Result<Vec<ibis_pdf::scene::PageInfo>, JsValue> {
+        let mut pdf = ibis_pdf::PdfContainer::from_bytes(bytes)
+            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        if pdf.is_encrypted() {
+            return Err(JsValue::from_str("Encrypted PDFs are not supported by page tools."));
+        }
+        ibis_pdf::scene::collect_pages(&mut pdf)
+            .map_err(|error| JsValue::from_str(&error.to_string()))
+    }
+
+    #[wasm_bindgen]
+    pub fn pdf_page_rotations(bytes: &[u8]) -> Result<Vec<u16>, JsValue> {
+        Ok(pdf_tool_pages(bytes)?.into_iter().map(|page| page.rotate).collect())
+    }
+
+    #[wasm_bindgen]
+    pub fn pdf_merge_files(files: js_sys::Array) -> Result<Vec<u8>, JsValue> {
+        let files: Vec<Vec<u8>> = files.iter().map(|file| js_sys::Uint8Array::new(&file).to_vec()).collect();
+        if files.len() < 2 {
+            return Err(JsValue::from_str("Select at least two PDFs."));
+        }
+        for file in &files {
+            pdf_tool_pages(file)?;
+        }
+        let inputs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+        ibis_pdf::page_ops::merge_pdfs(&inputs)
+            .map_err(|error| JsValue::from_str(&error.to_string()))
+    }
+
+    /// Extract the listed pages, or rotate them in a copy of the entire PDF.
+    /// A missing rotation extracts pages in the requested order.
+    #[wasm_bindgen]
+    pub fn pdf_transform_pages(bytes: &[u8], pages: &[u32], rotation: Option<i32>) -> Result<Vec<u8>, JsValue> {
+        use ibis_pdf::page_ops::PageTransformSpec;
+        let count = pdf_tool_pages(bytes)?.len();
+        if pages.is_empty() || pages.iter().any(|&page| page == 0 || page as usize > count) {
+            return Err(JsValue::from_str("Select page numbers within the PDF."));
+        }
+        let specs: Vec<PageTransformSpec> = if let Some(degrees) = rotation {
+            let selected: std::collections::HashSet<_> = pages.iter().copied().collect();
+            (1..=count).map(|page| PageTransformSpec {
+                page_1based: page,
+                rotate_delta_deg: if selected.contains(&(page as u32)) { degrees } else { 0 },
+            }).collect()
+        } else {
+            pages.iter().map(|&page| PageTransformSpec {
+                page_1based: page as usize,
+                rotate_delta_deg: 0,
+            }).collect()
+        };
+        ibis_pdf::page_ops::transform_pages(bytes, &specs, false)
+            .map_err(|error| JsValue::from_str(&error.to_string()))
+    }
+
     /// Whether the workspace or standalone editor can accept local files.
     #[wasm_bindgen]
     pub fn local_file_ready() -> bool {

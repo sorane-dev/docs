@@ -51,6 +51,21 @@ async function listen(dir) {
   return { server, origin: `http://127.0.0.1:${port}` };
 }
 
+function onePagePdf(rotation) {
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 160] /Rotate ${rotation} /Resources <<>> >>`,
+  ];
+  let source = '%PDF-1.4\n';
+  const offsets = ['0000000000 65535 f \n'];
+  for (const [i, object] of objects.entries()) {
+    offsets.push(`${String(source.length).padStart(10, '0')} 00000 n \n`);
+    source += `${i + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  return Buffer.from(source + `xref\n0 ${offsets.length}\n${offsets.join('')}trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${source.length}\n%%EOF\n`);
+}
+
 const swPath = new URL('../www/sw.js', import.meta.url);
 await stat(swPath).catch(() => {
   throw new Error('www/sw.js is missing; run scripts/build-pwa-sw.mjs after a web build');
@@ -297,6 +312,40 @@ try {
   } finally {
     await csvPage.close();
   }
+  await page.evaluate(() => window.ibisOfficeStartAction('pdf-page-tools'));
+  const tools = page.locator('#pdf-page-tools');
+  await tools.waitFor({ state: 'visible' });
+  const pdfFile = (name, buffer) => ({ name, mimeType: 'application/pdf', buffer });
+  const pdfInput = tools.locator('input[type=file]');
+  const operation = tools.locator('select').first();
+  const generate = tools.locator('button[type=submit]');
+  const savePdf = async (button) => {
+    const [download] = await Promise.all([page.waitForEvent('download'), button.click()]);
+    return readFile(await download.path());
+  };
+  const pageRotations = async (bytes) => page.evaluate(async (data) => {
+    const api = await import('/pkg/ibis_office_app.js');
+    return [...api.pdf_page_rotations(new Uint8Array(data))];
+  }, [...bytes]);
+  await pdfInput.setInputFiles([pdfFile('first.pdf', onePagePdf(0)), pdfFile('second.pdf', onePagePdf(90))]);
+  await tools.locator('ol li').first().locator('button').last().click();
+  await generate.click();
+  const merged = await savePdf(tools.locator('output button'));
+  assert.deepEqual(await pageRotations(merged), [90, 0]);
+
+  await operation.selectOption('split');
+  await pdfInput.setInputFiles(pdfFile('merged.pdf', merged));
+  await tools.locator('textarea').fill('1\n2');
+  await generate.click();
+  assert.deepEqual(await pageRotations(await savePdf(tools.locator('output button').first())), [90]);
+  assert.deepEqual(await pageRotations(await savePdf(tools.locator('output button').last())), [0]);
+
+  await operation.selectOption('rotate');
+  await pdfInput.setInputFiles(pdfFile('merged.pdf', merged));
+  await tools.locator('textarea').fill('2');
+  await generate.click();
+  assert.deepEqual(await pageRotations(await savePdf(tools.locator('output button'))), [90, 90]);
+  console.log('PASS: PDF pages merge, split and rotate in the offline browser');
 } finally {
   await writeFile(swPath, originalSw);
   await browser.close();

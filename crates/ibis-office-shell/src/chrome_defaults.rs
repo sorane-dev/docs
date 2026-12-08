@@ -237,6 +237,9 @@ fn file_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
         #[cfg(not(target_family = "wasm"))]
         item("file.signature-inspect", "verified_user").disabled(!editor.has_document || editor.source.is_none()).on(|this, window, cx| this.inspect_document_signatures(window, cx)).into(),
         item("file.classification", "label").disabled(!editor.has_document).on(|this, window, cx| this.open_classification_dialog(window, cx)).into(),
+        #[cfg(target_family = "wasm")]
+        item("file.pdf-pages", "picture_as_pdf").disabled(crate::host::is_connected())
+            .on(|_, _, _| crate::web::trigger_start_action("pdf-page-tools")).into(),
         #[cfg(not(target_family = "wasm"))]
         item("file.pdf-redact", "visibility_off").disabled(!editor.has_document || editor.presentation().pdf_bytes.is_none()).on(|this, window, cx| this.open_pdf_redaction_dialog(window, cx)).into(),
         #[cfg(not(target_family = "wasm"))]

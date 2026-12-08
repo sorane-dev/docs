@@ -2690,6 +2690,7 @@ shell.classification.applied-renamed	Applied classification label "{label}" and 
 shell.classification.cleared	Cleared classification label
 shell.classification.pdf-saved	Saved labeled PDF: {name}
 shell.classification.error-empty	Select at least one tag or enter a distribution scope or purpose.
+file.pdf-pages	PDF Page Tools…
 file.pdf-redact	FOI PDF Redaction…
 shell.pdf-redact.title	FOI PDF Redaction
 shell.pdf-redact.intro	Irreversibly removes text glyphs, annotations, Form XObject text, and image pixels under selected regions, verifies zero residual leaks, and exports a redacted copy (the original PDF is untouched).

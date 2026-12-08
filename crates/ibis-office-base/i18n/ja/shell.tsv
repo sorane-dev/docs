@@ -2688,6 +2688,7 @@ shell.classification.applied-renamed	分類ラベル「{label}」を適用し、
 shell.classification.cleared	分類ラベルを解除しました
 shell.classification.pdf-saved	ラベル付き PDF を保存しました: {name}
 shell.classification.error-empty	少なくとも 1 つのタグまたは配布範囲・目的を入力してください。
+file.pdf-pages	PDF ページ操作…
 file.pdf-redact	情報公開用の墨塗り（PDF）…
 shell.pdf-redact.title	情報公開用の PDF 墨塗り
 shell.pdf-redact.intro	選択した箇所の文字データ・注釈・Form XObject・画像ピクセルを不可逆に除去して黒塗りし、漏洩ゼロ検証を行った開示用コピーを保存します（元の PDF は変更されません）。

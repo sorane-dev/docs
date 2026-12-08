@@ -23,6 +23,9 @@ import init, {
   provide_language_table,
   local_file_ready,
   has_unsaved_documents,
+  pdf_page_rotations,
+  pdf_merge_files,
+  pdf_transform_pages,
   open_local_file,
   open_workspace_ifc,
   set_web_vault_tree,
@@ -47,6 +50,7 @@ import { BRAND_NAME } from './brand.js';
 import { formatTimestampNoteName, suggestNoteFileNameFromContent } from './note-naming.js';
 import { loadWasm } from './wasm-loader.js';
 import { registerServiceWorker } from './pwa-register.js';
+import { showPdfPageTools } from './pdf-page-tools.js';
 import {
   OPEN_EXTENSIONS,
   handleFromDropItem,
@@ -1058,6 +1062,12 @@ const WEB_STARTER_TEMPLATES: Record<string, { ext: string; content: string }> = 
 };
 
 window.ibisOfficeStartAction = (action: string) => {
+  if (action === 'pdf-page-tools') {
+    if (!hostLoader && window.self === window.top) {
+      showPdfPageTools({ pdf_page_rotations, pdf_merge_files, pdf_transform_pages }, ja);
+    }
+    return;
+  }
   if (action === 'clear-recents' || action.startsWith('open-recent:') || action.startsWith('remove-recent:')) {
     void handleRecentAction(action);
     return;
