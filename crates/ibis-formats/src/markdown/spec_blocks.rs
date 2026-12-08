@@ -53,6 +53,25 @@ pub(super) fn is_docx_spec_table_block(lang: &str) -> bool {
     )
 }
 
+/// Fences that the slide auto layout renders natively (diagrams, timelines, trees) from the
+/// raw code paragraph. In a slide chunk they must stay code blocks instead of DOCX tables.
+pub(super) fn is_slide_native_tech_block(lang: &str) -> bool {
+    matches!(
+        lang,
+        "adr"
+            | "roadmap"
+            | "gantt"
+            | "incident"
+            | "postmortem"
+            | "api"
+            | "http"
+            | "arch"
+            | "c4"
+            | "tree"
+            | "filetree"
+    )
+}
+
 /// Converts a structured specification / tech-design fence into a native DOCX `SpecTable`.
 pub(super) fn render_docx_spec_table(lang: &str, content: &str) -> Option<SpecTable> {
     match lang {
