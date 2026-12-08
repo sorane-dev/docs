@@ -80,7 +80,7 @@ lewton = "0.10"
 serde-saphyr = "2.2"
 unicode-segmentation = "1.13.3"
 ovba = { version = "0.7", optional = true }
-ibis-pdf.workspace = true
+ibis-pdf = { workspace = true, features = ["interpret"] }
 hdf5-pure = { version = "0.47.0", default-features = false, features = ["std", "checksum"], optional = true }
 laz = { version = "0.14.0", default-features = false, optional = true }
 

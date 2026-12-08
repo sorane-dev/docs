@@ -109,6 +109,7 @@ pub mod classification_taxonomy;
 pub mod classification_stamp;
 mod pdf_banner_render;
 pub mod pdf_redaction;
+pub mod foi_workflow;
 pub mod distribution;
 pub mod key_handoff;
 pub mod c2pa_inspect;
