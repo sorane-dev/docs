@@ -294,7 +294,8 @@ try {
   const editFromViewerMenu = async id => {
     await tap(viewerTouch, id, 362, 24);
     await viewer.waitForTimeout(650);
-    await tap(viewerTouch, id + 1, 277, 262);
+    // Edit is the 7th row (Open, Export PDF, AI, Full screen, Search menus, All menus, Edit) once a document is open.
+    await tap(viewerTouch, id + 1, 277, 354);
     await viewer.waitForFunction(() => document.querySelector('textarea')?.inputMode === 'text');
   };
   await tap(viewerTouch, 99, 120, 150);
@@ -312,7 +313,7 @@ try {
   await viewer.keyboard.insertText('Mode switch test');
   await viewer.waitForFunction(() => document.querySelector('textarea')?.value.includes('Mode switch test'));
 
-  await tap(viewerTouch, 103, 350, 24); // Viewing (in editing top bar)
+  await tap(viewerTouch, 103, 27, 24); // Viewing (the check button at the left of the editing top bar)
   await viewer.waitForFunction(() => document.querySelector('textarea')?.inputMode === 'none');
   await tap(viewerTouch, 104, 120, 112);
   assert.equal(await viewerMirror.getAttribute('inputmode'), 'none', 'returning to viewing must suppress the keyboard');
