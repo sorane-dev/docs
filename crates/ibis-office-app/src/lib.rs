@@ -2535,6 +2535,19 @@ mod web {
         .unwrap_or(false)
     }
 
+    /// Whether reloading the page would discard changes in any open document.
+    #[wasm_bindgen]
+    pub fn has_unsaved_documents() -> bool {
+        with_app(|cx| {
+            with_workspace(cx, |workspace, _, cx| workspace.has_unsaved_documents(cx))
+                .or_else(|| {
+                    crate::shell::host_editor::with_editor(cx, |editor, _, _| editor.is_dirty())
+                })
+                .unwrap_or(false)
+        })
+        .unwrap_or(false)
+    }
+
     /// Open a local file in the running editor (a second launch, a drop, or
     /// File System Access after startup).
     #[wasm_bindgen]

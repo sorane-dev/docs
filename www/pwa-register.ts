@@ -11,6 +11,7 @@ export type RegisterOptions = {
   document?: Document;
   japanese?: boolean;
   reload?: () => void;
+  hasUnsavedChanges?: () => boolean;
 };
 
 export function bannerText(kind: 'update' | 'offline', japanese: boolean): string {
@@ -31,25 +32,26 @@ function ensureBanner(doc: Document, id: string, className: string): HTMLElement
   return el;
 }
 
-export function showUpdateBanner(
-  registration: { waiting: ServiceWorker | null },
-  options: RegisterOptions = {},
-  onAccept?: () => void,
+function showUpdateBanner(
+  options: RegisterOptions,
+  onAccept: (showUnsaved: () => void) => void,
 ): void {
-  const waiting = registration.waiting;
-  if (!waiting) return;
   const doc = options.document ?? document;
   const japanese = options.japanese ?? (doc.documentElement.lang || '').toLowerCase().startsWith('ja');
   const banner = ensureBanner(doc, BANNER_ID, 'pwa-banner pwa-banner-update');
   banner.replaceChildren();
+  const message = doc.createElement('span');
+  message.setAttribute('role', 'status');
+  message.hidden = true;
+  const showUnsaved = () => {
+    message.textContent = japanese ? '再読み込みする前に変更を保存してください。' : 'Save your changes before reloading.';
+    message.hidden = false;
+  };
   const button = doc.createElement('button');
   button.type = 'button';
   button.textContent = bannerText('update', japanese);
-  button.addEventListener('click', () => {
-    onAccept?.();
-    waiting.postMessage({ type: 'SKIP_WAITING' });
-  });
-  banner.appendChild(button);
+  button.addEventListener('click', () => onAccept(showUnsaved));
+  banner.append(message, button);
   banner.hidden = false;
 }
 
@@ -75,22 +77,42 @@ export async function registerServiceWorker(options: RegisterOptions = {}): Prom
   const reload = options.reload ?? (() => window.location.reload());
   // Reload only after the user accepts a waiting worker. The first claim()
   // also fires controllerchange and must not bounce the page.
-  let awaitingReload = false;
+  let reloadAfterActivation: (() => void) | undefined;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!awaitingReload) return;
-    awaitingReload = false;
-    reload();
+    const accepted = reloadAfterActivation;
+    reloadAfterActivation = undefined;
+    accepted?.();
   });
-  const accept = () => { awaitingReload = true; };
+  const offerUpdate = () => {
+    const waiting = registration.waiting;
+    if (!waiting) return;
+    showUpdateBanner(options, (showUnsaved) => {
+      const reloadIfSaved = () => {
+        if (options.hasUnsavedChanges?.()) {
+          showUnsaved();
+          return;
+        }
+        reload();
+      };
+      if (waiting.state === 'activated') {
+        reloadIfSaved();
+      } else if (options.hasUnsavedChanges?.()) {
+        showUnsaved();
+      } else if (!reloadAfterActivation) {
+        reloadAfterActivation = reloadIfSaved;
+        waiting.postMessage({ type: 'SKIP_WAITING' });
+      }
+    });
+  };
   const watchInstalling = (worker: ServiceWorker | null) => {
     if (!worker) return;
     worker.addEventListener('statechange', () => {
       if (worker.state === 'installed' && navigator.serviceWorker.controller) {
-        showUpdateBanner(registration, options, accept);
+        offerUpdate();
       }
     });
   };
-  if (registration.waiting) showUpdateBanner(registration, options, accept);
+  offerUpdate();
   watchInstalling(registration.installing);
   registration.addEventListener('updatefound', () => {
     watchInstalling(registration.installing);

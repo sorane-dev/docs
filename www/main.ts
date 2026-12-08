@@ -22,6 +22,7 @@ import init, {
   language_code,
   provide_language_table,
   local_file_ready,
+  has_unsaved_documents,
   open_local_file,
   open_workspace_ifc,
   set_web_vault_tree,
@@ -670,9 +671,13 @@ async function initialFile(): Promise<PickedFile | null> {
 /** Set when the page was started for a host (`?host=1`): `window.IbisOffice` is published here, before anything is awaited. */
 const hostLoader = installHostLoader(window, location.search);
 let hostSession: HostSession | null = null;
+let editorStarted = false;
 
 const launchedFile = hostLoader ? Promise.resolve(null) : installLaunchQueue(openLocalPicked);
-void registerServiceWorker({ japanese: (document.documentElement.lang || navigator.language).toLowerCase().startsWith('ja') }).catch((error) => {
+void registerServiceWorker({
+  japanese: (document.documentElement.lang || navigator.language).toLowerCase().startsWith('ja'),
+  hasUnsavedChanges: () => editorStarted && has_unsaved_documents(),
+}).catch((error) => {
   console.warn('ibisOffice: service worker was not registered', error);
 });
 
@@ -1556,6 +1561,7 @@ if (!('gpu' in navigator)) {
     } else {
       await run(base, file?.name, file?.bytes);
     }
+    editorStarted = true;
     installLocalFileDrop();
     if (topLevel && !hostLoader) {
       installSlideThemeSwitcher(ja);

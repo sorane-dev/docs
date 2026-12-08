@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { registerServiceWorker } from '../../www/pwa-register.js';
 import {
   cacheName,
   isImmutableAsset,
@@ -48,4 +49,60 @@ test('skipWaiting runs only when the page asks', () => {
   assert.equal(shouldSkipWaiting({ type: 'SKIP_WAITING' }), true);
   assert.equal(shouldSkipWaiting('install'), false);
   assert.equal(shouldSkipWaiting(undefined), false);
+});
+
+test('PWA update waits for saved documents before activation and reload', async (t) => {
+  class Element extends EventTarget {
+    children = [];
+    append(...children) { this.children.push(...children); }
+    appendChild(child) { this.append(child); }
+    replaceChildren() { this.children = []; }
+    setAttribute() {}
+  }
+  const body = new Element();
+  const document = {
+    body,
+    documentElement: { lang: 'en' },
+    getElementById: (id) => body.children.find((element) => element.id === id),
+    createElement: () => new Element(),
+  };
+  const messages = [];
+  const waiting = { state: 'installed', postMessage: (message) => { messages.push(message); } };
+  const registration = Object.assign(new EventTarget(), { waiting, update: async () => {} });
+  const serviceWorker = Object.assign(new EventTarget(), { register: async () => registration });
+  const navigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: true, serviceWorker } });
+  globalThis.window = new EventTarget();
+  t.after(() => {
+    Object.defineProperty(globalThis, 'navigator', navigator);
+    delete globalThis.window;
+  });
+  let dirty = true;
+  let reloads = 0;
+  await registerServiceWorker({
+    document,
+    scriptUrl: '/sw.js',
+    reload: () => { reloads += 1; },
+    hasUnsavedChanges: () => dirty,
+  });
+  const [message, button] = document.getElementById('pwa-update-banner').children;
+  const clickUpdate = () => button.dispatchEvent(new Event('click'));
+  clickUpdate();
+  assert.deepEqual(messages, []);
+  assert.match(message.textContent, /Save your changes/);
+
+  dirty = false;
+  clickUpdate();
+  assert.deepEqual(messages, [{ type: 'SKIP_WAITING' }]);
+  assert.equal(reloads, 0);
+
+  // An edit made during activation must still prevent the reload.
+  dirty = true;
+  waiting.state = 'activated';
+  serviceWorker.dispatchEvent(new Event('controllerchange'));
+  assert.equal(reloads, 0);
+  dirty = false;
+  clickUpdate();
+  assert.equal(reloads, 1);
+  assert.equal(messages.length, 1);
 });
