@@ -238,19 +238,8 @@ pub const NOT_IN_THE_BROWSER: &[&str] = &[
     "file.export.png",
     "file.export.gif",
     "file.export.svg",
-    "file.export.odp",
     "pptx.export-slide-png",
     "pptx.export-all-slides-png",
-    "pptx.export-ppsx",
-    "pptx.export-potx",
-    "pptx.export-thmx",
-    "xlsx.export-csv",
-    "xlsx.export-csv-sjis",
-    "xlsx.export-tsv",
-    "xlsx.export-xls",
-    "xlsx.export-ods",
-    "xlsx.export-xltx",
-    "xlsx.export-without-macros",
 ];
 
 /// Whether the item `id` is not usable in this build: in the browser build, one of [`NOT_IN_THE_BROWSER`].

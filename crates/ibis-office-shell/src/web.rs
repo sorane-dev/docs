@@ -264,6 +264,7 @@ pub fn mime_for_file_name(name: &str) -> &'static str {
         "pptx" | "pptm" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "ppsx" | "ppsm" => "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
         "potx" | "potm" => "application/vnd.openxmlformats-officedocument.presentationml.template",
+        "thmx" => "application/vnd.ms-officetheme",
         "md" | "markdown" => "text/markdown",
         "lawtext" | "txt" => "text/plain; charset=utf-8",
         "xml" | "mspdi" => "application/xml; charset=utf-8",
