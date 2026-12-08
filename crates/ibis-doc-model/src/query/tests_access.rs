@@ -260,8 +260,9 @@ fn issue320_access_is_desktop_only() {
     assert!(holders[0].contains("macos") && holders[0].contains("windows") && holders[0].contains("linux") && !holders[0].contains("wasm"), "{}", holders[0]);
     let query = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/query.rs")).unwrap();
     // The reader is built on the desktop OSes only (the same set as the jetdb dependency above), never on the web.
-    let cfg = "#[cfg(any(target_os = \"macos\", target_os = \"windows\", target_os = \"linux\"))]";
-    assert!(query.contains(&format!("{cfg}\nmod access_source;")) || query.contains(&format!("{cfg}\r\nmod access_source;")));
+    let cfg = r#"#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]"#;
+    let (before_module, _) = query.split_once("\nmod access_source;").expect("Access module declaration");
+    assert_eq!(before_module.lines().next_back(), Some(cfg));
 }
 
 /// T15 on a file Access has open: the path is given by `IBIS_ACCESS_OPEN_FILE` (the Windows check `scripts/corpus/access_open_check_win.ps1` holds the file with DAO and runs this); it reads, or says why not.
