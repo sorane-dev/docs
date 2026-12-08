@@ -38,6 +38,8 @@ Run the built-in MCP tools (via `ibis-mcp` or the AI Assistant) before handing o
 - **`app_export_standards_xml2rfc`**: Export an IETF draft Markdown manuscript directly to submission-ready `xml2rfc v3` XML.
 - **`app_get_standards_ballot_xlsx` / `app_export_standards_ballot_xlsx`**: Round-trip ISO/IEC Ballot Commenting Template `.xlsx` files to/from structured JSON.
 - **`app_get_faq_lint` / `app_apply_faq_sync`**: Lint `sorane-faq/0.1` Vaults, sync bidirectionally with municipal standard `.xlsx`, or export `soraneSites` JSON-LD / search JSON / handbook Markdown bundles.
+- **`app_export_ietf_rfc_markdown`**: Import existing IETF RFC `.txt` or `xml2rfc v3` `.xml` documents into soraneDocs Markdown with auto-upgraded `ascii-art` SVG diagrams (and optional one-step `.docx` rendering).
+- **`app_get_vault_impact`**: Run Vault-wide cross-file impact analysis across `REQ-*`, `ADR-*`, `SCR-*`, `FAQ-*`, and standard citations (`[[RFC*]]`, `[[ISO*]]`, `[[ITU*]]`) to inspect change blast radius, unresolved citations, and orphan definitions.
 
 Open the manuscript in Split view to verify labels, tables, and diagrams. For DOCX or PPTX handoff, reopen the exported document and verify previews.
 

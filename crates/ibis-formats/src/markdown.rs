@@ -53,6 +53,7 @@ mod dynamic_slides;
 pub mod faq_dataset;
 mod spec_blocks;
 pub mod standards;
+pub mod vault_impact;
 mod tech_slides;
 pub use spec_blocks::{
     SpecDiagnostic, SpecDiagnosticsReport, diagnose_markdown_specification,

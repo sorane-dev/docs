@@ -1360,3 +1360,680 @@ pub fn export_ietf_xml2rfc_v3(markdown: &str) -> Result<String, Error> {
     xml.push_str("</rfc>\n");
     Ok(xml)
 }
+
+// ---------------------------------------------------------------------------
+// IETF RFC (.txt / xml2rfc v3 .xml) -> soraneDocs Rich Markdown importer
+// ---------------------------------------------------------------------------
+
+/// Result of importing an IETF RFC or Internet-Draft (`.txt` or `xml2rfc v3` `.xml`)
+/// into soraneDocs Rich Markdown with auto-upgraded `ascii-art` SVG diagrams and
+/// structured `references` blocks.
+#[derive(Debug, Clone, Serialize)]
+pub struct RfcImportResult {
+    pub markdown: String,
+    pub source_format: String,
+    pub title: String,
+    pub docname: Option<String>,
+    pub diagrams_upgraded: usize,
+    pub references_imported: usize,
+    pub sections_imported: usize,
+}
+
+fn looks_like_ascii_diagram(block: &str) -> bool {
+    let lines: Vec<&str> = block.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.len() < 2 {
+        return false;
+    }
+    let has_box_rule = lines
+        .iter()
+        .any(|l| l.contains("+---") || l.contains("+-+-") || l.contains("+==="));
+    let has_pipe_and_arrow = lines.iter().any(|l| l.contains('|'))
+        && lines
+            .iter()
+            .any(|l| l.contains("-->") || l.contains("<--") || l.contains("---") || l.contains("+-"));
+    let has_bit_ruler = lines
+        .iter()
+        .any(|l| l.contains("0 1 2 3 4 5 6 7") || (l.contains("0") && l.contains("1") && l.contains("2") && l.contains("3") && has_box_rule));
+    has_box_rule || has_pipe_and_arrow || has_bit_ruler
+}
+
+fn dedent_block(lines: &[&str]) -> String {
+    let min_indent = lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.bytes().take_while(|&b| b == b' ').count())
+        .min()
+        .unwrap_or(0);
+    lines
+        .iter()
+        .map(|l| {
+            if l.len() >= min_indent && l.as_bytes()[..min_indent].iter().all(|&b| b == b' ') {
+                l[min_indent..].trim_end()
+            } else {
+                l.trim_end()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn convert_rfc_bracket_citations(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'[' && (i == 0 || bytes[i - 1] != b'[') {
+            if let Some(rel_end) = text[i + 1..].find(']') {
+                let candidate = &text[i + 1..i + 1 + rel_end];
+                let after = i + 1 + rel_end + 1;
+                let followed_by_paren_or_bracket = bytes
+                    .get(after)
+                    .is_some_and(|&b| b == b'(' || b == b']');
+                let is_ref = !followed_by_paren_or_bracket
+                    && candidate.len() >= 3
+                    && candidate.len() <= 32
+                    && (candidate.starts_with("RFC")
+                        || candidate.starts_with("BCP")
+                        || candidate.starts_with("STD")
+                        || candidate.starts_with("ISO")
+                        || candidate.starts_with("IEC")
+                        || candidate.starts_with("ITU")
+                        || candidate.starts_with("I-D."))
+                    && candidate
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_');
+                if is_ref {
+                    out.push_str("[[");
+                    out.push_str(candidate);
+                    out.push_str("]]");
+                    i = after;
+                    continue;
+                }
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn render_xml_inline(node: roxmltree::Node<'_, '_>, out: &mut String) {
+    for child in node.children() {
+        if child.is_text() {
+            if let Some(t) = child.text() {
+                out.push_str(t);
+            }
+        } else if child.is_element() {
+            match child.tag_name().name() {
+                "bcp14" => {
+                    if let Some(t) = child.text() {
+                        out.push_str(t.trim());
+                    }
+                }
+                "xref" => {
+                    if let Some(target) = child.attribute("target") {
+                        out.push_str("[[");
+                        out.push_str(target.trim());
+                        out.push_str("]]");
+                    } else if let Some(t) = child.text() {
+                        out.push_str(t);
+                    }
+                }
+                "tt" => {
+                    out.push('`');
+                    render_xml_inline(child, out);
+                    out.push('`');
+                }
+                "strong" => {
+                    out.push_str("**");
+                    render_xml_inline(child, out);
+                    out.push_str("**");
+                }
+                "em" => {
+                    out.push('*');
+                    render_xml_inline(child, out);
+                    out.push('*');
+                }
+                "eref" => {
+                    let target = child.attribute("target").unwrap_or("");
+                    let mut label = String::new();
+                    render_xml_inline(child, &mut label);
+                    let label = label.trim();
+                    if label.is_empty() {
+                        out.push_str(target);
+                    } else {
+                        out.push_str(&format!("[{label}]({target})"));
+                    }
+                }
+                _ => render_xml_inline(child, out),
+            }
+        }
+    }
+}
+
+fn normalize_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn render_xml_section(
+    node: roxmltree::Node<'_, '_>,
+    depth: usize,
+    out: &mut String,
+    diagrams_upgraded: &mut usize,
+    sections_imported: &mut usize,
+) {
+    *sections_imported += 1;
+    let heading_name = node
+        .children()
+        .find(|c| c.is_element() && c.tag_name().name() == "name")
+        .map(|n| normalize_ws(&n.text().unwrap_or_default()))
+        .or_else(|| node.attribute("title").map(normalize_ws))
+        .unwrap_or_else(|| "Section".to_owned());
+    let hashes = "#".repeat(depth.clamp(1, 6));
+    out.push_str(&format!("{hashes} {heading_name}\n\n"));
+
+    for child in node.children().filter(|c| c.is_element()) {
+        match child.tag_name().name() {
+            "name" => {}
+            "t" => {
+                let mut para = String::new();
+                render_xml_inline(child, &mut para);
+                let clean = normalize_ws(&para);
+                if !clean.is_empty() {
+                    out.push_str(&clean);
+                    out.push_str("\n\n");
+                }
+            }
+            "figure" => {
+                let caption = child
+                    .children()
+                    .find(|c| c.is_element() && c.tag_name().name() == "name")
+                    .and_then(|n| n.text())
+                    .map(normalize_ws);
+                for inner in child.children().filter(|c| c.is_element()) {
+                    if inner.tag_name().name() == "artwork" || inner.tag_name().name() == "sourcecode" {
+                        let raw = inner.text().unwrap_or("").trim_matches('\n');
+                        if !raw.trim().is_empty() {
+                            if inner.tag_name().name() == "artwork" && looks_like_ascii_diagram(raw) {
+                                *diagrams_upgraded += 1;
+                                out.push_str("```ascii-art\n");
+                            } else {
+                                let lang = inner.attribute("type").unwrap_or("");
+                                out.push_str(&format!("```{lang}\n"));
+                            }
+                            out.push_str(raw);
+                            out.push_str("\n```\n\n");
+                        }
+                    }
+                }
+                if let Some(cap) = caption.filter(|c| !c.is_empty()) {
+                    out.push_str(&format!("*{cap}*\n\n"));
+                }
+            }
+            "artwork" => {
+                let raw = child.text().unwrap_or("").trim_matches('\n');
+                if !raw.trim().is_empty() {
+                    if looks_like_ascii_diagram(raw) {
+                        *diagrams_upgraded += 1;
+                        out.push_str("```ascii-art\n");
+                    } else {
+                        out.push_str("```\n");
+                    }
+                    out.push_str(raw);
+                    out.push_str("\n```\n\n");
+                }
+            }
+            "sourcecode" => {
+                let raw = child.text().unwrap_or("").trim_matches('\n');
+                let lang = child.attribute("type").unwrap_or("");
+                if !raw.trim().is_empty() {
+                    out.push_str(&format!("```{lang}\n{raw}\n```\n\n"));
+                }
+            }
+            "ul" => {
+                for li in child
+                    .children()
+                    .filter(|c| c.is_element() && c.tag_name().name() == "li")
+                {
+                    let mut item = String::new();
+                    render_xml_inline(li, &mut item);
+                    let clean = normalize_ws(&item);
+                    if !clean.is_empty() {
+                        out.push_str(&format!("- {clean}\n"));
+                    }
+                }
+                out.push('\n');
+            }
+            "ol" => {
+                for (idx, li) in child
+                    .children()
+                    .filter(|c| c.is_element() && c.tag_name().name() == "li")
+                    .enumerate()
+                {
+                    let mut item = String::new();
+                    render_xml_inline(li, &mut item);
+                    let clean = normalize_ws(&item);
+                    if !clean.is_empty() {
+                        out.push_str(&format!("{}. {clean}\n", idx + 1));
+                    }
+                }
+                out.push('\n');
+            }
+            "section" => {
+                render_xml_section(child, depth + 1, out, diagrams_upgraded, sections_imported);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Import an IETF `xml2rfc v3` `.xml` file into soraneDocs Rich Markdown.
+/// ASCII diagrams and packet headers inside `<artwork>` are automatically upgraded
+/// to ```` ```ascii-art ```` fences so soraneDocs renders them as crisp SVG.
+pub fn import_ietf_rfc_xml(xml: &str) -> Result<RfcImportResult, Error> {
+    let doc = roxmltree::Document::parse(xml)
+        .map_err(|e| Error::xml("xml2rfc", e))?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "rfc" {
+        return Err(Error::new(format!(
+            "expected <rfc> root element, found <{}>",
+            root.tag_name().name()
+        )));
+    }
+
+    let docname = root.attribute("docName").map(str::to_owned).or_else(|| {
+        root.attribute("number")
+            .map(|n| format!("rfc{}", n.trim()))
+    });
+
+    let front = root
+        .children()
+        .find(|c| c.is_element() && c.tag_name().name() == "front");
+    let title = front
+        .and_then(|f| {
+            f.children()
+                .find(|c| c.is_element() && c.tag_name().name() == "title")
+        })
+        .and_then(|t| t.text())
+        .map(normalize_ws)
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| docname.clone().unwrap_or_else(|| "IETF Specification".to_owned()));
+
+    let authors: Vec<String> = front
+        .into_iter()
+        .flat_map(|f| f.children())
+        .filter(|c| c.is_element() && c.tag_name().name() == "author")
+        .filter_map(|a| {
+            a.attribute("fullname")
+                .or_else(|| a.attribute("surname"))
+                .map(str::to_owned)
+        })
+        .collect();
+
+    let date_str = front
+        .and_then(|f| {
+            f.children()
+                .find(|c| c.is_element() && c.tag_name().name() == "date")
+        })
+        .and_then(|d| d.attribute("year"))
+        .map(str::to_owned);
+
+    let mut md = String::new();
+    md.push_str("---\n");
+    md.push_str(&format!("title: \"{}\"\n", title.replace('"', "\\\"")));
+    md.push_str("standard_body: IETF\n");
+    if let Some(ref dn) = docname {
+        md.push_str(&format!("docname: {dn}\n"));
+    }
+    if !authors.is_empty() {
+        md.push_str(&format!("author: \"{}\"\n", authors.join(", ").replace('"', "\\\"")));
+    }
+    if let Some(ref yr) = date_str {
+        md.push_str(&format!("date: \"{yr}\"\n"));
+    }
+    md.push_str("---\n\n");
+
+    // Abstract
+    if let Some(abs) = front.and_then(|f| {
+        f.children()
+            .find(|c| c.is_element() && c.tag_name().name() == "abstract")
+    }) {
+        let mut abs_paras = Vec::new();
+        for t in abs
+            .children()
+            .filter(|c| c.is_element() && c.tag_name().name() == "t")
+        {
+            let mut buf = String::new();
+            render_xml_inline(t, &mut buf);
+            let clean = normalize_ws(&buf);
+            if !clean.is_empty() {
+                abs_paras.push(clean);
+            }
+        }
+        if !abs_paras.is_empty() {
+            md.push_str("## Abstract\n\n");
+            for p in abs_paras {
+                md.push_str(&p);
+                md.push_str("\n\n");
+            }
+        }
+    }
+
+    let mut diagrams_upgraded = 0usize;
+    let mut sections_imported = 0usize;
+
+    if let Some(middle) = root
+        .children()
+        .find(|c| c.is_element() && c.tag_name().name() == "middle")
+    {
+        for sec in middle
+            .children()
+            .filter(|c| c.is_element() && c.tag_name().name() == "section")
+        {
+            render_xml_section(sec, 1, &mut md, &mut diagrams_upgraded, &mut sections_imported);
+        }
+    }
+
+    // Back references
+    let mut collected_refs: Vec<(String, String, String, Option<String>)> = Vec::new();
+    if let Some(back) = root
+        .children()
+        .find(|c| c.is_element() && c.tag_name().name() == "back")
+    {
+        for node in back.descendants().filter(|n| n.is_element() && n.tag_name().name() == "references") {
+            let sec_name = node
+                .children()
+                .find(|c| c.is_element() && c.tag_name().name() == "name")
+                .and_then(|n| n.text())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let kind = if sec_name.contains("informative") {
+                "informative"
+            } else {
+                "normative"
+            };
+            for r in node
+                .children()
+                .filter(|c| c.is_element() && c.tag_name().name() == "reference")
+            {
+                let anchor = r.attribute("anchor").unwrap_or("").trim().to_owned();
+                if anchor.is_empty() {
+                    continue;
+                }
+                let r_title = r
+                    .descendants()
+                    .find(|n| n.is_element() && n.tag_name().name() == "title")
+                    .and_then(|t| t.text())
+                    .map(normalize_ws)
+                    .unwrap_or_else(|| anchor.clone());
+                let target = r.attribute("target").map(str::to_owned);
+                collected_refs.push((anchor, kind.to_owned(), r_title, target));
+            }
+        }
+    }
+
+    let references_imported = collected_refs.len();
+    if !collected_refs.is_empty() {
+        md.push_str("# References\n\n```references\n");
+        for (id, kind, r_title, target) in collected_refs {
+            md.push_str(&format!("- id: {id}\n  kind: {kind}\n  title: \"{}\"\n", r_title.replace('"', "\\\"")));
+            if let Some(u) = target {
+                md.push_str(&format!("  url: {u}\n"));
+            }
+        }
+        md.push_str("```\n");
+    }
+
+    Ok(RfcImportResult {
+        markdown: md,
+        source_format: "xml2rfc".to_owned(),
+        title,
+        docname,
+        diagrams_upgraded,
+        references_imported,
+        sections_imported,
+    })
+}
+
+fn is_rfc_page_furniture(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains("[Page ") && trimmed.ends_with(']') {
+        return true;
+    }
+    if (trimmed.starts_with("RFC ") || trimmed.starts_with("Internet-Draft"))
+        && trimmed.contains("  ")
+        && trimmed.len() >= 40
+    {
+        return true;
+    }
+    false
+}
+
+fn parse_rfc_txt_heading(line: &str) -> Option<(usize, String)> {
+    if line.starts_with(' ') || line.starts_with('\t') {
+        return None;
+    }
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.ends_with('.') && trimmed.contains("...") {
+        return None;
+    }
+    if matches!(
+        trimmed,
+        "Abstract"
+            | "Status of This Memo"
+            | "Copyright Notice"
+            | "Table of Contents"
+            | "References"
+            | "Normative References"
+            | "Informative References"
+            | "Security Considerations"
+            | "IANA Considerations"
+    ) {
+        return Some((1, trimmed.to_owned()));
+    }
+    // Numbered section: "1.  Introduction", "2.1.  Packet Format", "Appendix A.  Examples"
+    if let Some(rest) = trimmed.strip_prefix("Appendix ") {
+        if rest.contains('.') {
+            return Some((1, trimmed.to_owned()));
+        }
+    }
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let num = parts.next()?;
+    let title = parts.next()?.trim();
+    if title.is_empty() || title.contains("...") {
+        return None;
+    }
+    let clean_num = num.trim_end_matches('.');
+    if !clean_num.is_empty()
+        && clean_num
+            .split('.')
+            .all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()))
+    {
+        let depth = clean_num.split('.').count().clamp(1, 6);
+        return Some((depth, format!("{num} {title}")));
+    }
+    None
+}
+
+/// Import a classic plain-text IETF RFC (`.txt`) into soraneDocs Rich Markdown.
+/// Strips form-feed page headers/footers, upgrades ASCII packet/box diagrams into
+/// ```` ```ascii-art ```` fences (rendered as SVG), converts `[RFCxxxx]` to `[[RFCxxxx]]`,
+/// and extracts reference entries into a structured ```` ```references ```` block.
+pub fn import_ietf_rfc_txt(text: &str) -> RfcImportResult {
+    import_ietf_rfc_txt_owned(text)
+}
+
+fn import_ietf_rfc_txt_owned(text: &str) -> RfcImportResult {
+    let normalized = text.replace("\r\n", "\n").replace('\x0c', "\n");
+    let lines: Vec<&str> = normalized
+        .lines()
+        .filter(|l| !is_rfc_page_furniture(l))
+        .collect();
+
+    let mut docname: Option<String> = None;
+    let mut title = String::new();
+    let mut header_end = 0usize;
+
+    for (idx, line) in lines.iter().enumerate().take(40) {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Request for Comments:") {
+            let num = rest.split_whitespace().next().unwrap_or("").trim();
+            if !num.is_empty() {
+                docname = Some(format!("rfc{num}"));
+            }
+        }
+        if t.starts_with("draft-") && docname.is_none() {
+            docname = Some(t.split_whitespace().next().unwrap_or(t).to_owned());
+        }
+        if parse_rfc_txt_heading(line).is_some() {
+            header_end = idx;
+            break;
+        }
+    }
+
+    // Heuristic: centered non-metadata line in header is the RFC title
+    for line in &lines[..header_end.min(lines.len())] {
+        let leading = line.bytes().take_while(|&b| b == b' ').count();
+        let t = line.trim();
+        if leading >= 6
+            && !t.is_empty()
+            && !t.contains(':')
+            && !t.starts_with("draft-")
+            && title.is_empty()
+        {
+            title = t.to_owned();
+        }
+    }
+    if title.is_empty() {
+        title = docname
+            .clone()
+            .unwrap_or_else(|| "IETF RFC Document".to_owned());
+    }
+
+    let mut md = String::new();
+    md.push_str("---\n");
+    md.push_str(&format!("title: \"{}\"\n", title.replace('"', "\\\"")));
+    md.push_str("standard_body: IETF\n");
+    if let Some(ref dn) = docname {
+        md.push_str(&format!("docname: {dn}\n"));
+    }
+    md.push_str("---\n\n");
+
+    let mut diagrams_upgraded = 0usize;
+    let mut sections_imported = 0usize;
+    let mut refs: Vec<(String, String, String)> = Vec::new();
+    let mut current_ref_kind: Option<&'static str> = None;
+    let mut skip_toc = false;
+
+    let mut i = header_end;
+    while i < lines.len() {
+        let line = lines[i];
+        if let Some((depth, heading)) = parse_rfc_txt_heading(line) {
+            let lower = heading.to_ascii_lowercase();
+            skip_toc = lower.contains("table of contents");
+            if lower.contains("normative references") {
+                current_ref_kind = Some("normative");
+                i += 1;
+                continue;
+            } else if lower.contains("informative references") {
+                current_ref_kind = Some("informative");
+                i += 1;
+                continue;
+            } else if lower == "references" || lower.ends_with(" references") {
+                current_ref_kind = Some("normative");
+                i += 1;
+                continue;
+            } else {
+                current_ref_kind = None;
+            }
+            if !skip_toc {
+                sections_imported += 1;
+                md.push_str(&format!("{} {heading}\n\n", "#".repeat(depth)));
+            }
+            i += 1;
+            continue;
+        }
+        if skip_toc || line.trim().is_empty() {
+            i += 1;
+            continue;
+        }
+
+        // Collect a contiguous non-empty block
+        let start = i;
+        while i < lines.len() && !lines[i].trim().is_empty() && parse_rfc_txt_heading(lines[i]).is_none() {
+            i += 1;
+        }
+        let block_lines = &lines[start..i];
+
+        if let Some(kind) = current_ref_kind {
+            let joined = normalize_ws(&block_lines.join(" "));
+            if let Some(rest) = joined.strip_prefix('[') {
+                if let Some((id, desc)) = rest.split_once(']') {
+                    let clean_id = id.trim().to_owned();
+                    let ref_title = desc
+                        .split('"')
+                        .nth(1)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| desc.trim())
+                        .to_owned();
+                    if !clean_id.is_empty() {
+                        refs.push((clean_id, kind.to_owned(), ref_title));
+                    }
+                }
+            }
+            continue;
+        }
+
+        let dedented = dedent_block(block_lines);
+        if looks_like_ascii_diagram(&dedented) {
+            diagrams_upgraded += 1;
+            md.push_str("```ascii-art\n");
+            md.push_str(&dedented);
+            md.push_str("\n```\n\n");
+        } else {
+            let para = convert_rfc_bracket_citations(&normalize_ws(&block_lines.join(" ")));
+            if !para.is_empty() {
+                md.push_str(&para);
+                md.push_str("\n\n");
+            }
+        }
+    }
+
+    let references_imported = refs.len();
+    if !refs.is_empty() {
+        md.push_str("# References\n\n```references\n");
+        for (id, kind, r_title) in refs {
+            md.push_str(&format!(
+                "- id: {id}\n  kind: {kind}\n  title: \"{}\"\n",
+                r_title.replace('"', "\\\"")
+            ));
+        }
+        md.push_str("```\n");
+    }
+
+    RfcImportResult {
+        markdown: md,
+        source_format: "rfc-txt".to_owned(),
+        title,
+        docname,
+        diagrams_upgraded,
+        references_imported,
+        sections_imported,
+    }
+}
+
+/// Auto-detect and import either an `xml2rfc v3` (`.xml`) or classic IETF RFC (`.txt`)
+/// into soraneDocs Rich Markdown.
+pub fn import_ietf_rfc(input: &str) -> Result<RfcImportResult, Error> {
+    let trimmed = input.trim_start_matches('\u{feff}').trim_start();
+    if trimmed.starts_with("<?xml") || trimmed.starts_with("<rfc") {
+        import_ietf_rfc_xml(trimmed)
+    } else {
+        Ok(import_ietf_rfc_txt_owned(input))
+    }
+}

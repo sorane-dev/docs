@@ -237,6 +237,8 @@ LIMIT 20
 - `app_export_standards_xml2rfc`: IETF Internet-Draft / RFC 向け Markdown から提出用 `xml2rfc v3` XML（`<bcp14>`・72 桁 ASCII `bitfield` `<artwork>`・Normative/Informative `<references>`）を生成します。
 - `app_get_standards_ballot_xlsx` / `app_export_standards_ballot_xlsx`: ISO/IEC Ballot Commenting Template（`.xlsx`）と構造化 `BallotComment` JSON の双方向変換（`ge`/`te`/`ed` 種別フィルタ対応）を行います。
 - `app_get_faq_lint` / `app_apply_faq_sync`: `sorane-faq/0.1` 自治体 FAQ Vault の品質検証（有効期限・必須メタデータ・ID 重複）、自治体標準 Excel（`.xlsx`）との ID ベース双方向同期、および `soraneSites` 向け Schema.org `FAQPage` JSON-LD・検索インデックス JSON・ハンドブック Markdown の一括書き出しを行います。
+- `app_export_ietf_rfc_markdown`: 既存の IETF RFC（`.txt`）または `xml2rfc v3`（`.xml`）を読み込み、ASCII パケットヘッダ・ボックス図を `ascii-art`（SVG 自動描画）へ昇格した soraneDocs Markdown（任意で `.docx` も同時生成）へ変換します。
+- `app_get_vault_impact`: Markdown Vault 全体を再帰スキャンし、`REQ-*`・`ADR-*`・`SCR-*`・`FAQ-*`・`RFC*`・`ISO*`/`IEC*`・`ITU*` の定義箇所・参照箇所・未解決参照・孤立定義および指定 `focus_id` の変更影響範囲を解析します。
 
 ## ibisOffice で開いている文書
 

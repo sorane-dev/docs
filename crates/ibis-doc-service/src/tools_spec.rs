@@ -15,8 +15,9 @@ use ibis_formats::markdown::faq_dataset::{
 };
 use ibis_formats::markdown::standards::{
     BallotComment, diagnose_standards_document, export_ietf_xml2rfc_v3,
-    export_iso_ballot_comments_xlsx, import_iso_ballot_comments_xlsx,
+    export_iso_ballot_comments_xlsx, import_ietf_rfc, import_iso_ballot_comments_xlsx,
 };
+use ibis_formats::markdown::vault_impact::analyze_vault_impact;
 use ibis_formats::markdown::{
     diagnose_markdown_specification, export_markdown_spec_redline_docx,
 };
@@ -397,6 +398,90 @@ fn faq_sync(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     }
 }
 
+fn export_ietf_rfc_markdown(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let input_path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("input_path")?,
+        &["txt", "xml"],
+        true,
+    )?;
+    let output_path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("output_path")?,
+        MD_EXTS,
+        false,
+    )?;
+
+    let raw = fs::read_to_string(&input_path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", input_path.display())))?;
+    let imported = import_ietf_rfc(&raw)
+        .map_err(|e| ToolError::invalid(format!("IETF RFC import failed: {e}")))?;
+
+    fs::write(&output_path, imported.markdown.as_bytes())
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", output_path.display())))?;
+
+    let mut written_docx: Option<String> = None;
+    let mut docx_bytes_len: Option<usize> = None;
+    if let Some(docx_raw) = args.opt_str("output_docx_path")? {
+        let docx_path = paths::resolve(&service.allow_dirs, docx_raw, &["docx"], false)?;
+        let opened = ibis_formats::markdown::open_markdown(imported.markdown.as_bytes().to_vec())
+            .map_err(|e| ToolError::invalid(format!("DOCX render failed: {e}")))?;
+        let docx_bytes = opened
+            .source
+            .save(&opened.presentation, ibis_formats::SaveOptions::default())
+            .map_err(|e| ToolError::invalid(format!("DOCX save failed: {e}")))?;
+        fs::write(&docx_path, &docx_bytes)
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", docx_path.display())))?;
+        docx_bytes_len = Some(docx_bytes.len());
+        written_docx = Some(docx_path.display().to_string());
+    }
+
+    Ok(json!({
+        "input_path": input_path.display().to_string(),
+        "source_format": imported.source_format,
+        "title": imported.title,
+        "docname": imported.docname,
+        "diagrams_upgraded": imported.diagrams_upgraded,
+        "references_imported": imported.references_imported,
+        "sections_imported": imported.sections_imported,
+        "written": output_path.display().to_string(),
+        "bytes": imported.markdown.len(),
+        "written_docx": written_docx,
+        "docx_bytes": docx_bytes_len,
+    }))
+}
+
+fn get_vault_impact(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let vault_raw = args.str_arg("vault_dir")?;
+    let vault_dir = paths::resolve_output_dir(&service.allow_dirs, vault_raw)?;
+    if !vault_dir.is_dir() {
+        return Err(ToolError::new("file_not_found", vault_raw.to_owned()));
+    }
+    let focus_id = args.opt_str("focus_id")?;
+
+    let mut md_paths = Vec::new();
+    collect_faq_files_recursive(&vault_dir, &mut md_paths)?;
+    md_paths.sort();
+
+    let mut files = BTreeMap::new();
+    for path in md_paths {
+        let rel = path
+            .strip_prefix(&vault_dir)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = fs::read_to_string(&path)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+        files.insert(rel, text);
+    }
+
+    let report = analyze_vault_impact(&files, focus_id);
+    Ok(json!({
+        "vault_dir": vault_dir.display().to_string(),
+        "report": report,
+    }))
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -519,6 +604,39 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: faq_sync,
+        },
+        Tool {
+            name: "app_export_ietf_rfc_markdown",
+            description: "Import a classic IETF RFC (.txt) or xml2rfc v3 (.xml) document into soraneDocs Rich Markdown with auto-upgraded ascii-art SVG diagrams, [[RFCxxxx]] links, and structured references blocks (optionally also rendering directly to .docx).",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("input_path", string("Readable IETF RFC .txt or xml2rfc v3 .xml file path.")),
+                        ("output_path", string("Destination .md / .markdown file path.")),
+                        ("output_docx_path", string("Optional destination .docx path to immediately render the imported RFC with SVG diagrams.")),
+                    ],
+                    &["input_path", "output_path"],
+                )
+            },
+            run: export_ietf_rfc_markdown,
+        },
+        Tool {
+            name: "app_get_vault_impact",
+            description: "Run Vault-wide cross-file impact analysis across Markdown specifications, international standards, and FAQ files (tracks REQ-*, ADR-*, SCR-*, FAQ-*, RFC*, ISO*/IEC*, ITU* definitions, references, unresolved citations, orphan definitions, and focus_id blast radius).",
+            access: Access::Read,
+            returns_content: true,
+            schema: &|| {
+                object(
+                    &[
+                        ("vault_dir", string("Readable Markdown Vault directory to scan recursively.")),
+                        ("focus_id", string("Optional identifier (e.g. 'REQ-001', 'ADR-012', 'FAQ-TAX-001', 'RFC9052') to compute direct and co-occurring change impact.")),
+                    ],
+                    &["vault_dir"],
+                )
+            },
+            run: get_vault_impact,
         },
     ]
 }
@@ -673,5 +791,197 @@ mod tests {
         assert!(web_out.join("faq-schema.jsonld").exists());
         assert!(web_out.join("faq-search.json").exists());
         assert!(web_out.join("faq-handbook.md").exists());
+    }
+
+    #[test]
+    fn rfc_import_and_vault_impact_mcp_tools_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let allow = vec![dir.path().canonicalize().unwrap()];
+        let mut svc = Service::new(&allow, false, Limits::default());
+
+        // 1. Classic IETF RFC .txt -> Rich Markdown + SVG-upgraded DOCX
+        let rfc_txt = dir.path().join("rfc9999.txt");
+        fs::write(
+            &rfc_txt,
+            concat!(
+                "Network Working Group                                          A. Author\n",
+                "Request for Comments: 9999                                   Sorane Labs\n",
+                "Category: Standards Track                                  December 2026\n",
+                "\n",
+                "                      Sample Signed Packet Protocol\n",
+                "\n",
+                "Abstract\n",
+                "\n",
+                "   This document defines a signed packet format using [RFC9052].\n",
+                "\n",
+                "1.  Introduction\n",
+                "\n",
+                "   Senders MUST transmit the header below:\n",
+                "\n",
+                "    0                   1                   2                   3\n",
+                "    0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1\n",
+                "   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n",
+                "   |Version| Flags |                    Length                     |\n",
+                "   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+\n",
+                "\n",
+                "RFC 9999              Sample Signed Packet Protocol        December 2026\n",
+                "\x0c",
+                "   The flow is depicted below:\n",
+                "\n",
+                "   +--------+     Packet     +--------+\n",
+                "   | Client | -------------> | Server |\n",
+                "   +--------+                +--------+\n",
+                "\n",
+                "Author                     Standards Track                      [Page 1]\n",
+                "\n",
+                "2.  Normative References\n",
+                "\n",
+                "   [RFC9052]  Schaad, J., \"CBOR Object Signing and Encryption (COSE)\",\n",
+                "              STD 96, RFC 9052, August 2022.\n",
+            ),
+        )
+        .unwrap();
+
+        let out_md = dir.path().join("rfc9999.md");
+        let out_docx = dir.path().join("rfc9999.docx");
+        let res_txt = svc
+            .call(
+                "app_export_ietf_rfc_markdown",
+                &json!({
+                    "input_path": rfc_txt.display().to_string(),
+                    "output_path": out_md.display().to_string(),
+                    "output_docx_path": out_docx.display().to_string(),
+                }),
+            )
+            .expect("RFC .txt import succeeds");
+        assert_eq!(res_txt["source_format"], "rfc-txt");
+        assert_eq!(res_txt["docname"], "rfc9999");
+        assert_eq!(res_txt["diagrams_upgraded"], 2);
+        assert_eq!(res_txt["references_imported"], 1);
+        assert!(out_docx.exists());
+        assert!(res_txt["docx_bytes"].as_u64().unwrap() > 4000);
+        let imported_md = fs::read_to_string(&out_md).unwrap();
+        assert!(imported_md.contains("[[RFC9052]]"));
+        assert!(imported_md.contains("```ascii-art"));
+        assert!(imported_md.contains("```references"));
+        assert!(!imported_md.contains("[Page 1]"));
+
+        // 2. xml2rfc v3 .xml -> Rich Markdown round-trip
+        let rfc_xml = dir.path().join("rfc9999.xml");
+        fs::write(
+            &rfc_xml,
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<rfc version="3" docName="draft-sorane-packet-00">
+  <front>
+    <title>Sample Signed Packet Protocol</title>
+    <author fullname="Alice Author"/>
+    <date year="2026"/>
+    <abstract><t>Uses <xref target="RFC9052"/>.</t></abstract>
+  </front>
+  <middle>
+    <section>
+      <name>Packet Flow</name>
+      <t>Endpoints <bcp14>MUST</bcp14> verify tags per <xref target="RFC9052"/>.</t>
+      <figure>
+        <name>Flow</name>
+        <artwork><![CDATA[
++--------+  TLS  +--------+
+| Sender | ----> | Verify |
++--------+       +--------+
+]]></artwork>
+      </figure>
+    </section>
+  </middle>
+  <back>
+    <references>
+      <name>Normative References</name>
+      <reference anchor="RFC9052" target="https://www.rfc-editor.org/rfc/rfc9052">
+        <front><title>CBOR Object Signing and Encryption (COSE)</title></front>
+      </reference>
+    </references>
+  </back>
+</rfc>"#,
+        )
+        .unwrap();
+        let out_xml_md = dir.path().join("rfc9999-from-xml.md");
+        let res_xml = svc
+            .call(
+                "app_export_ietf_rfc_markdown",
+                &json!({
+                    "input_path": rfc_xml.display().to_string(),
+                    "output_path": out_xml_md.display().to_string(),
+                }),
+            )
+            .expect("RFC .xml import succeeds");
+        assert_eq!(res_xml["source_format"], "xml2rfc");
+        assert_eq!(res_xml["diagrams_upgraded"], 1);
+        assert_eq!(res_xml["references_imported"], 1);
+        let xml_md = fs::read_to_string(&out_xml_md).unwrap();
+        assert!(xml_md.contains("MUST"));
+        assert!(xml_md.contains("[[RFC9052]]"));
+        assert!(xml_md.contains("```ascii-art"));
+
+        // 3. Vault-wide cross-file impact analysis (REQ / ADR / SCR / FAQ / RFC)
+        let vault = dir.path().join("eng-vault");
+        fs::create_dir_all(vault.join("faq")).unwrap();
+        fs::write(
+            vault.join("requirements.md"),
+            "# Requirements\n\n| ID | Summary |\n| --- | --- |\n| REQ-001 | Verify COSE signature [[RFC9052]] |\n| REQ-999 | Unused orphan requirement |\n\n```references\n- id: RFC9052\n  kind: normative\n  title: COSE\n```\n",
+        )
+        .unwrap();
+        fs::write(
+            vault.join("ui-design.md"),
+            "# UI Design\n\n```ui-spec\nscreen_id: SCR-001\nitems:\n  - { id: F-01, label: Name, req: REQ-001 }\n```\n\n```adr\nid: ADR-012\ntitle: Use COSE for REQ-001 and [[RFC9052]]\n```\n\n```gherkin\n@REQ_001\nScenario: Valid signature\n```\n",
+        )
+        .unwrap();
+        fs::write(
+            vault.join("faq/FAQ-001.md"),
+            "---\nschema: sorane-faq/0.1\nfaq_id: FAQ-001\nquestion: How is SCR-001 protected?\n---\n\nProtected under REQ-001 and [[RFC9999]].\n",
+        )
+        .unwrap();
+
+        let impact = svc
+            .call(
+                "app_get_vault_impact",
+                &json!({
+                    "vault_dir": vault.display().to_string(),
+                    "focus_id": "REQ-001",
+                }),
+            )
+            .expect("app_get_vault_impact succeeds");
+        let report = &impact["report"];
+        assert_eq!(report["file_count"], 3);
+        assert!(
+            report["unresolved_references"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "RFC9999"),
+            "RFC9999 should be flagged as unresolved"
+        );
+        assert!(
+            report["orphan_definitions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "REQ-999"),
+            "REQ-999 should be flagged as orphan"
+        );
+        let focus = &report["focus_impact"];
+        assert_eq!(focus["focus_id"], "REQ-001");
+        assert_eq!(focus["impacted_files"].as_array().unwrap().len(), 3);
+        assert!(
+            focus["related_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "ADR-012")
+        );
+        assert!(
+            focus["summary_markdown"]
+                .as_str()
+                .unwrap()
+                .contains("### Impact Analysis: `REQ-001`")
+        );
     }
 }

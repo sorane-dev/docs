@@ -226,6 +226,8 @@ The tools do not correspond one to one to the menu commands: they cover reading 
 - `app_export_standards_xml2rfc`: Export an IETF Internet-Draft / RFC Markdown manuscript to submission-ready `xml2rfc v3` XML (`<bcp14>`, 72-column ASCII `bitfield` `<artwork>`, normative/informative `<references>`).
 - `app_get_standards_ballot_xlsx` / `app_export_standards_ballot_xlsx`: Round-trip ISO/IEC Ballot Commenting Template (`.xlsx`) workbooks to and from structured `BallotComment` JSON records (with optional `ge`/`te`/`ed` type filtering).
 - `app_get_faq_lint` / `app_apply_faq_sync`: Lint `sorane-faq/0.1` municipal FAQ Vaults or Excel sheets, synchronize bidirectionally with municipal standard `.xlsx` workbooks via ID-keyed merge, and export `soraneSites` bundles (Schema.org `FAQPage` JSON-LD, search index JSON, handbook Markdown).
+- `app_export_ietf_rfc_markdown`: Import a classic IETF RFC (`.txt`) or `xml2rfc v3` (`.xml`) into soraneDocs Rich Markdown with auto-upgraded `ascii-art` SVG diagrams, `[[RFCxxxx]]` links, and structured `references` blocks (optionally rendering directly to `.docx`).
+- `app_get_vault_impact`: Recursively scan a Markdown Vault to map cross-file definitions and references for `REQ-*`, `ADR-*`, `SCR-*`, `FAQ-*`, `RFC*`, `ISO*`/`IEC*`, and `ITU*`, flagging unresolved citations, orphan definitions, and `focus_id` change blast radius.
 
 ## Documents open in ibisOffice
 
