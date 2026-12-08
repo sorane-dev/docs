@@ -228,6 +228,9 @@ The tools do not correspond one to one to the menu commands: they cover reading 
 - `app_get_faq_lint` / `app_apply_faq_sync`: Lint `sorane-faq/0.1` municipal FAQ Vaults or Excel sheets, synchronize bidirectionally with municipal standard `.xlsx` workbooks via ID-keyed merge, and export `soraneSites` bundles (Schema.org `FAQPage` JSON-LD, search index JSON, handbook Markdown).
 - `app_export_ietf_rfc_markdown`: Import a classic IETF RFC (`.txt`) or `xml2rfc v3` (`.xml`) into soraneDocs Rich Markdown with auto-upgraded `ascii-art` SVG diagrams, `[[RFCxxxx]]` links, and structured `references` blocks (optionally rendering directly to `.docx`).
 - `app_get_vault_impact`: Recursively scan a Markdown Vault to map cross-file definitions and references for `REQ-*`, `ADR-*`, `SCR-*`, `FAQ-*`, `RFC*`, `ISO*`/`IEC*`, and `ITU*`, flagging unresolved citations, orphan definitions, and `focus_id` change blast radius.
+- `app_export_academic_markdown`: Resolve Pandoc citations (`[@key1; @key2, p. 42]`) against BibTeX (`.bib` or inline `bibtex`) in IEEE, APA, or Japan SIST 02 format, auto-number Quarto/`pandoc-crossref` anchors (`{#fig:id}`, `{#tbl:id}`, `{#eq:id}`, `@fig:id`), and optionally render `.docx`.
+- `app_export_policy_shinkyu_docx` / `app_get_policy_lint`: Export a Japanese two-column "現行｜改定案" (Shinkyu Taishouhyou) `.docx` comparing two policy/contract Markdown revisions, and lint clause numbering (`第N条` / `Article N`), dangling clause references, and unresolved `{{placeholder}}` variables.
+- `app_export_reproducible_report`: Evaluate ```` ```sql source="./data.csv" render="table|chart" ```` fences against CSV/TSV/JSONL data to expand live GFM tables and editable Office charts into Markdown and `.docx`.
 
 ## Documents open in ibisOffice
 

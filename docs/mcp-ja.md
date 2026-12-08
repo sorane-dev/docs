@@ -239,6 +239,9 @@ LIMIT 20
 - `app_get_faq_lint` / `app_apply_faq_sync`: `sorane-faq/0.1` 自治体 FAQ Vault の品質検証（有効期限・必須メタデータ・ID 重複）、自治体標準 Excel（`.xlsx`）との ID ベース双方向同期、および `soraneSites` 向け Schema.org `FAQPage` JSON-LD・検索インデックス JSON・ハンドブック Markdown の一括書き出しを行います。
 - `app_export_ietf_rfc_markdown`: 既存の IETF RFC（`.txt`）または `xml2rfc v3`（`.xml`）を読み込み、ASCII パケットヘッダ・ボックス図を `ascii-art`（SVG 自動描画）へ昇格した soraneDocs Markdown（任意で `.docx` も同時生成）へ変換します。
 - `app_get_vault_impact`: Markdown Vault 全体を再帰スキャンし、`REQ-*`・`ADR-*`・`SCR-*`・`FAQ-*`・`RFC*`・`ISO*`/`IEC*`・`ITU*` の定義箇所・参照箇所・未解決参照・孤立定義および指定 `focus_id` の変更影響範囲を解析します。
+- `app_export_academic_markdown`: Pandoc 引用（`[@key1; @key2, p. 42]`）を BibTeX（`.bib` / インライン `bibtex`）から IEEE / APA / 日本 SIST 02 形式で解決し、Quarto / `pandoc-crossref` 相互参照（`{#fig:id}`・`{#tbl:id}`・`{#eq:id}`・`@fig:id`）を自動連番化します（任意で `.docx` 同時出力）。
+- `app_export_policy_shinkyu_docx` / `app_get_policy_lint`: 規程・契約書 Markdown の 2 列「現行｜改定案」新旧対照表 `.docx` 生成、および条文番号（`第N条` / `Article N`）の重複・飛び番・未定義参照・未置換 `{{variable}}` 検査を行います。
+- `app_export_reproducible_report`: Markdown 内の ```` ```sql source="./data.csv" render="table|chart" ```` を評価し、最新 CSV / TSV / JSONL から GFM 表・ネイティブ Office グラフ付き `.docx` を生成します。
 
 ## ibisOffice で開いている文書
 

@@ -8,11 +8,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use ibis_formats::markdown::academic::{CitationStyle, process_academic_markdown};
 use ibis_formats::markdown::faq_dataset::{
     FaqRecord, export_faq_dataset_xlsx, export_faq_handbook_markdown, export_faq_schema_org_jsonld,
     export_faq_search_index_json, import_faq_dataset_xlsx, lint_faq_dataset, merge_faq_records,
     parse_faq_markdown, serialize_faq_markdown,
 };
+use ibis_formats::markdown::legal_policy::{export_markdown_shinkyu_docx, lint_policy_clauses};
+use ibis_formats::markdown::reproducible::render_reproducible_markdown;
 use ibis_formats::markdown::standards::{
     BallotComment, diagnose_standards_document, export_ietf_xml2rfc_v3,
     export_iso_ballot_comments_xlsx, import_ietf_rfc, import_iso_ballot_comments_xlsx,
@@ -482,6 +485,160 @@ fn get_vault_impact(service: &mut Service, args: &Value) -> Result<Value, ToolEr
     }))
 }
 
+fn export_academic_markdown(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let input_path =
+        paths::resolve(&service.allow_dirs, args.str_arg("input_path")?, MD_EXTS, true)?;
+    let output_path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("output_path")?,
+        MD_EXTS,
+        false,
+    )?;
+    let ext_bib = if let Some(bib_raw) = args.opt_str("bibtex_path")? {
+        let bib_path = paths::resolve(&service.allow_dirs, bib_raw, &["bib"], true)?;
+        Some(
+            fs::read_to_string(&bib_path)
+                .map_err(|e| ToolError::invalid(format!("{}: {e}", bib_path.display())))?,
+        )
+    } else {
+        None
+    };
+    let style = args.opt_str("citation_style")?.map(CitationStyle::parse);
+    let md = fs::read_to_string(&input_path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", input_path.display())))?;
+
+    let processed = process_academic_markdown(&md, ext_bib.as_deref(), style);
+    fs::write(&output_path, processed.markdown.as_bytes())
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", output_path.display())))?;
+
+    let mut written_docx: Option<String> = None;
+    let mut docx_bytes_len: Option<usize> = None;
+    if let Some(docx_raw) = args.opt_str("output_docx_path")? {
+        let docx_path = paths::resolve(&service.allow_dirs, docx_raw, &["docx"], false)?;
+        let opened = ibis_formats::markdown::open_markdown(processed.markdown.as_bytes().to_vec())
+            .map_err(|e| ToolError::invalid(format!("DOCX render failed: {e}")))?;
+        let docx_bytes = opened
+            .source
+            .save(&opened.presentation, ibis_formats::SaveOptions::default())
+            .map_err(|e| ToolError::invalid(format!("DOCX save failed: {e}")))?;
+        fs::write(&docx_path, &docx_bytes)
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", docx_path.display())))?;
+        docx_bytes_len = Some(docx_bytes.len());
+        written_docx = Some(docx_path.display().to_string());
+    }
+
+    Ok(json!({
+        "input_path": input_path.display().to_string(),
+        "written": output_path.display().to_string(),
+        "style": processed.style,
+        "citations_resolved": processed.citations_resolved,
+        "crossrefs_resolved": processed.crossrefs_resolved,
+        "bib_entries_loaded": processed.bib_entries_loaded,
+        "unresolved_citations": processed.unresolved_citations,
+        "unresolved_crossrefs": processed.unresolved_crossrefs,
+        "written_docx": written_docx,
+        "docx_bytes": docx_bytes_len,
+    }))
+}
+
+fn export_policy_shinkyu_docx(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let before_path =
+        paths::resolve(&service.allow_dirs, args.str_arg("before_path")?, MD_EXTS, true)?;
+    let after_path =
+        paths::resolve(&service.allow_dirs, args.str_arg("after_path")?, MD_EXTS, true)?;
+    let output_path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("output_path")?,
+        &["docx"],
+        false,
+    )?;
+    let title = args.opt_str("title")?.unwrap_or("新旧対照表");
+    let before_md = fs::read_to_string(&before_path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", before_path.display())))?;
+    let after_md = fs::read_to_string(&after_path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", after_path.display())))?;
+
+    let (docx_bytes, summary) = export_markdown_shinkyu_docx(&before_md, &after_md, title)
+        .map_err(|e| ToolError::invalid(format!("Shinkyu DOCX export failed: {e}")))?;
+    fs::write(&output_path, &docx_bytes)
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", output_path.display())))?;
+
+    Ok(json!({
+        "before_path": before_path.display().to_string(),
+        "after_path": after_path.display().to_string(),
+        "written": output_path.display().to_string(),
+        "bytes": docx_bytes.len(),
+        "changed_sections": summary.changed_sections,
+        "unchanged_sections": summary.unchanged_sections,
+    }))
+}
+
+fn get_policy_lint(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let (md, source) = if let Some(p) = args.opt_str("path")? {
+        let real = paths::resolve(&service.allow_dirs, p, MD_EXTS, true)?;
+        let text = fs::read_to_string(&real)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", real.display())))?;
+        (text, real.display().to_string())
+    } else if let Some(raw) = args.opt_str("markdown")? {
+        (raw.to_owned(), "<inline>".to_owned())
+    } else {
+        return Err(ToolError::invalid(
+            "either 'path' or 'markdown' must be provided",
+        ));
+    };
+
+    let report = lint_policy_clauses(&md);
+    Ok(json!({
+        "source": source,
+        "report": report,
+    }))
+}
+
+fn export_reproducible_report(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let input_path =
+        paths::resolve(&service.allow_dirs, args.str_arg("input_path")?, MD_EXTS, true)?;
+    let output_path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("output_path")?,
+        MD_EXTS,
+        false,
+    )?;
+    let md = fs::read_to_string(&input_path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", input_path.display())))?;
+    let preloaded = BTreeMap::new();
+    let rendered = render_reproducible_markdown(&md, input_path.parent(), &preloaded);
+
+    fs::write(&output_path, rendered.markdown.as_bytes())
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", output_path.display())))?;
+
+    let mut written_docx: Option<String> = None;
+    let mut docx_bytes_len: Option<usize> = None;
+    if let Some(docx_raw) = args.opt_str("output_docx_path")? {
+        let docx_path = paths::resolve(&service.allow_dirs, docx_raw, &["docx"], false)?;
+        let opened = ibis_formats::markdown::open_markdown(rendered.markdown.as_bytes().to_vec())
+            .map_err(|e| ToolError::invalid(format!("DOCX render failed: {e}")))?;
+        let docx_bytes = opened
+            .source
+            .save(&opened.presentation, ibis_formats::SaveOptions::default())
+            .map_err(|e| ToolError::invalid(format!("DOCX save failed: {e}")))?;
+        fs::write(&docx_path, &docx_bytes)
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", docx_path.display())))?;
+        docx_bytes_len = Some(docx_bytes.len());
+        written_docx = Some(docx_path.display().to_string());
+    }
+
+    Ok(json!({
+        "input_path": input_path.display().to_string(),
+        "written": output_path.display().to_string(),
+        "queries_executed": rendered.queries_executed,
+        "tables_rendered": rendered.tables_rendered,
+        "charts_rendered": rendered.charts_rendered,
+        "warnings": rendered.warnings,
+        "written_docx": written_docx,
+        "docx_bytes": docx_bytes_len,
+    }))
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -637,6 +794,76 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: get_vault_impact,
+        },
+        Tool {
+            name: "app_export_academic_markdown",
+            description: "Resolve Pandoc citations ([@key1; @key2, p. 42]) against BibTeX (.bib or inline ```bibtex) in IEEE, APA, or Japan SIST 02 style, auto-number Quarto/pandoc-crossref anchors ({#fig:id}, {#tbl:id}, {#eq:id}, {#sec:id}), and optionally export directly to .docx.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("input_path", string("Readable .md / .markdown manuscript path.")),
+                        ("output_path", string("Destination .md / .markdown path with resolved citations and cross-references.")),
+                        ("bibtex_path", string("Optional external BibTeX (.bib) file path.")),
+                        ("citation_style", json!({"enum": ["ieee", "apa", "sist02"], "description": "Citation format (default: frontmatter citation_style or ieee)."})),
+                        ("output_docx_path", string("Optional destination .docx path to immediately render the academic manuscript.")),
+                    ],
+                    &["input_path", "output_path"],
+                )
+            },
+            run: export_academic_markdown,
+        },
+        Tool {
+            name: "app_export_policy_shinkyu_docx",
+            description: "Generate a Japanese two-column side-by-side Shinkyu Taishouhyou (現行｜改定案) .docx comparing two revisions of a policy, regulation, or contract Markdown document.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("before_path", string("Readable path to the current/older policy .md document.")),
+                        ("after_path", string("Readable path to the revised policy .md document.")),
+                        ("output_path", string("Destination .docx path for the two-column Shinkyu table.")),
+                        ("title", string("Optional document title (default: '新旧対照表').")),
+                    ],
+                    &["before_path", "after_path", "output_path"],
+                )
+            },
+            run: export_policy_shinkyu_docx,
+        },
+        Tool {
+            name: "app_get_policy_lint",
+            description: "Lint a legal, corporate policy, or terms-of-service Markdown document for clause numbering gaps/duplicates (第N条 / Article N), dangling clause cross-references, and unresolved {{placeholder}} variables.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable .md / .markdown policy path (mutually exclusive with markdown).")),
+                        ("markdown", string("Inline Markdown text to lint when path is omitted.")),
+                    ],
+                    &[],
+                )
+            },
+            run: get_policy_lint,
+        },
+        Tool {
+            name: "app_export_reproducible_report",
+            description: "Evaluate ```sql source=\"...\" render=\"table|chart\" fences against CSV, TSV, or JSONL data files, expanding live query results into GFM tables and native Office ```chart blocks (and optionally rendering directly to .docx).",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("input_path", string("Readable .md / .markdown report template path.")),
+                        ("output_path", string("Destination .md / .markdown path with live data expanded.")),
+                        ("output_docx_path", string("Optional destination .docx path with native tables and editable charts.")),
+                    ],
+                    &["input_path", "output_path"],
+                )
+            },
+            run: export_reproducible_report,
         },
     ]
 }
@@ -1009,5 +1236,144 @@ mod tests {
                 .unwrap()
                 .contains("### Impact Analysis: `REQ-001`")
         );
+    }
+
+    #[test]
+    fn academic_policy_and_reproducible_mcp_tools_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let allow = vec![dir.path().canonicalize().unwrap()];
+        let mut svc = Service::new(&allow, false, Limits::default());
+
+        // 1. Academic: Pandoc citations + BibTeX (SIST 02) + Quarto cross-references + DOCX
+        let bib_path = dir.path().join("refs.bib");
+        fs::write(
+            &bib_path,
+            r#"@article{knuth1984,
+  author = {Knuth, Donald E.},
+  title = {Literate Programming},
+  journal = {The Computer Journal},
+  year = {1984},
+  pages = {97--111}
+}
+@misc{rfc9052,
+  author = {Schaad, Jim},
+  title = {CBOR Object Signing and Encryption (COSE)},
+  year = {2022},
+  url = {https://www.rfc-editor.org/rfc/rfc9052}
+}"#,
+        )
+        .unwrap();
+        let paper_md = dir.path().join("paper.md");
+        fs::write(
+            &paper_md,
+            "# 再現可能文書の設計\n\n文芸的プログラミング [@knuth1984, p. 99] と電子署名 [@rfc9052] を組み合わせる。\n詳細は @fig:arch および @tbl:perf を参照。\n\nシステム構成図 {#fig:arch}\n\n性能比較表 {#tbl:perf}\n",
+        )
+        .unwrap();
+        let paper_out = dir.path().join("paper-resolved.md");
+        let paper_docx = dir.path().join("paper.docx");
+        let acad = svc
+            .call(
+                "app_export_academic_markdown",
+                &json!({
+                    "input_path": paper_md.display().to_string(),
+                    "output_path": paper_out.display().to_string(),
+                    "bibtex_path": bib_path.display().to_string(),
+                    "citation_style": "sist02",
+                    "output_docx_path": paper_docx.display().to_string(),
+                }),
+            )
+            .expect("app_export_academic_markdown succeeds");
+        assert_eq!(acad["citations_resolved"], 2);
+        assert_eq!(acad["crossrefs_resolved"], 2);
+        assert_eq!(acad["bib_entries_loaded"], 2);
+        assert!(paper_docx.exists());
+        let resolved_paper = fs::read_to_string(&paper_out).unwrap();
+        assert!(resolved_paper.contains("1), p. 99"));
+        assert!(resolved_paper.contains("図 1"));
+        assert!(resolved_paper.contains("表 1"));
+        assert!(resolved_paper.contains("## 参考文献"));
+
+        // 2. Legal / Policy: Clause Linter + Two-column Shinkyu DOCX
+        let policy_v1 = dir.path().join("policy-v1.md");
+        let policy_v2 = dir.path().join("policy-v2.md");
+        fs::write(
+            &policy_v1,
+            "# 情報セキュリティ規程\n\n## 第1条（目的）\n本規程は、{{company_name}} の情報資産を保護する。\n\n## 第3条（監査）\n第1条および第9条に基づき年1回監査を行う。\n",
+        )
+        .unwrap();
+        fs::write(
+            &policy_v2,
+            "# 情報セキュリティ規程\n\n## 第1条（目的）\n本規程は、ソラネ株式会社の情報資産を保護する。\n\n## 第2条（監査）\n第1条に基づき半期に1回監査を行う。\n",
+        )
+        .unwrap();
+
+        let lint = svc
+            .call(
+                "app_get_policy_lint",
+                &json!({ "path": policy_v1.display().to_string() }),
+            )
+            .expect("app_get_policy_lint succeeds");
+        assert_eq!(lint["report"]["unresolved_clause_refs"], json!([9]));
+        assert_eq!(lint["report"]["unresolved_placeholders"], json!(["company_name"]));
+        assert!(lint["report"]["issues"].as_array().unwrap().len() >= 3);
+
+        let shinkyu_docx = dir.path().join("policy-shinkyu.docx");
+        let shinkyu = svc
+            .call(
+                "app_export_policy_shinkyu_docx",
+                &json!({
+                    "before_path": policy_v1.display().to_string(),
+                    "after_path": policy_v2.display().to_string(),
+                    "output_path": shinkyu_docx.display().to_string(),
+                    "title": "情報セキュリティ規程 新旧対照表",
+                }),
+            )
+            .expect("app_export_policy_shinkyu_docx succeeds");
+        assert!(shinkyu["changed_sections"].as_u64().unwrap() >= 2);
+        assert!(shinkyu["bytes"].as_u64().unwrap() > 4000);
+        assert!(shinkyu_docx.exists());
+
+        // 3. Reproducible Data Report: Live SQL over CSV -> Table + Native Chart + DOCX
+        let sales_csv = dir.path().join("monthly.csv");
+        fs::write(
+            &sales_csv,
+            "dept,quarter,amount\nDX,Q1,120\nDX,Q2,180\nSRE,Q1,90\nSRE,Q2,110\n",
+        )
+        .unwrap();
+        let report_md = dir.path().join("monthly-report.md");
+        fs::write(
+            &report_md,
+            concat!(
+                "# 四半期実績レポート\n\n",
+                "```sql source=\"./monthly.csv\" render=\"table\" title=\"部門別合計\"\n",
+                "SELECT dept, SUM(amount) AS total FROM monthly GROUP BY dept ORDER BY total DESC\n",
+                "```\n\n",
+                "```sql source=\"./monthly.csv\" render=\"chart\" chart_type=\"bar\" title=\"部門別売上推移\"\n",
+                "SELECT dept, SUM(amount) AS total FROM monthly GROUP BY dept ORDER BY total DESC\n",
+                "```\n",
+            ),
+        )
+        .unwrap();
+        let report_out = dir.path().join("monthly-report-rendered.md");
+        let report_docx = dir.path().join("monthly-report.docx");
+        let rep = svc
+            .call(
+                "app_export_reproducible_report",
+                &json!({
+                    "input_path": report_md.display().to_string(),
+                    "output_path": report_out.display().to_string(),
+                    "output_docx_path": report_docx.display().to_string(),
+                }),
+            )
+            .expect("app_export_reproducible_report succeeds");
+        assert_eq!(rep["queries_executed"], 2);
+        assert_eq!(rep["tables_rendered"], 1);
+        assert_eq!(rep["charts_rendered"], 1);
+        assert!(report_docx.exists());
+        assert!(rep["docx_bytes"].as_u64().unwrap() > 4000);
+        let rendered_text = fs::read_to_string(&report_out).unwrap();
+        assert!(rendered_text.contains("| DX | 300 |"));
+        assert!(rendered_text.contains("| SRE | 200 |"));
+        assert!(rendered_text.contains("```chart"));
     }
 }
