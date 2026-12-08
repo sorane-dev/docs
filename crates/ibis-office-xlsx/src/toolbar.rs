@@ -2905,7 +2905,7 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
             Err(back) => from_table = back,
         }
     }
-    // The browser version: SQL over CSV files, run on a database in memory (GitHub issue #263).
+    // The browser version: SQL over browser-selected files in a database in memory (GitHub issue #263).
     #[cfg(target_family = "wasm")]
     {
         let mut sql: MenuEntry = MenuItem::tr("xlsx.query-from-sql").icon("table_chart").on(|this, window, cx| this.open_sql_query_panel(None, window, cx)).into();

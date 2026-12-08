@@ -72,8 +72,10 @@ pub use db_workbook::{DbBackend, DbTableBinding, DbWorkbookBinding, append_acces
 #[cfg(all(feature = "report-profiling", all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux"))))]
 pub mod report_profile;
 mod book;
-#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
 mod parquet_source;
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
+pub use parquet_source::read_parquet_bytes;
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod csv_stream_source;
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
