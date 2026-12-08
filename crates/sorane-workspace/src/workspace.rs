@@ -1577,6 +1577,15 @@ impl SoraneWorkspace {
     }
 
     #[cfg(target_family = "wasm")]
+    pub fn has_unsaved_documents(&self, cx: &App) -> bool {
+        self.panes
+            .iter()
+            .flat_map(|pane| pane.tabs.iter())
+            .filter_map(|tab| tab.state.resident())
+            .any(|editor| editor.read(cx).is_dirty())
+    }
+
+    #[cfg(target_family = "wasm")]
     pub fn set_web_vault_tree(
         &mut self,
         label: String,
@@ -2237,15 +2246,6 @@ impl WorkspaceEditorHost for SoraneWorkspace {
                     .flat_map(|p| p.tabs.iter())
                     .find_map(|t| t.state.resident().cloned())
             })
-    }
-
-    #[cfg(target_family = "wasm")]
-    pub fn has_unsaved_documents(&self, cx: &App) -> bool {
-        self.panes
-            .iter()
-            .flat_map(|pane| pane.tabs.iter())
-            .filter_map(|tab| tab.state.resident())
-            .any(|editor| editor.read(cx).is_dirty())
     }
 
     fn all_editors(&self, _cx: &App) -> Vec<Entity<BaseEditor>> {
