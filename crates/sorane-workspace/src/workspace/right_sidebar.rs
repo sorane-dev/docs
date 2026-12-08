@@ -51,11 +51,9 @@ impl SoraneWorkspace {
                                     .text_color(theme.muted_foreground)
                                     .hover(|h| h.bg(theme.accent).text_color(theme.accent_foreground))
                                     .child(format!("#{tag}"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.left_sidebar_open = true;
-                                        this.left_panel = LeftPanelKind::Tags;
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         this.selected_tag = Some(tag_for_click.clone());
-                                        cx.notify();
+                                        this.set_left_panel(LeftPanelKind::Tags, window, cx);
                                     })),
                             );
                         }

@@ -168,6 +168,9 @@ pub struct SoraneWorkspace {
     github_catalog: Option<RepoCatalog>,
     github_repo_filter: Entity<InputState>,
     _github_repo_filter_sub: Subscription,
+    github_commit_message: Entity<InputState>,
+    _github_commit_message_sub: Subscription,
+    github_repo_picker_open: bool,
     github_device_flow: Option<DeviceCodeResponse>,
     github_busy: bool,
     github_status: Option<(String, bool)>,
@@ -299,6 +302,14 @@ impl SoraneWorkspace {
                     _ => {}
                 }
             });
+        let github_commit_message =
+            cx.new(|cx| InputState::new(window, cx).placeholder("コミットメッセージ（省略可）"));
+        let github_commit_message_sub =
+            cx.subscribe_in(&github_commit_message, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) && !this.github_busy {
+                    this.github_push_current_vault(window, cx);
+                }
+            });
         let base_view = crate::base_view::BaseViewUiState::new(window, cx);
         let base_search_sub = cx.subscribe(&base_view.search_input, |_this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -366,6 +377,9 @@ impl SoraneWorkspace {
             github_catalog: None,
             github_repo_filter,
             _github_repo_filter_sub: github_repo_filter_sub,
+            github_commit_message,
+            _github_commit_message_sub: github_commit_message_sub,
+            github_repo_picker_open: false,
             github_device_flow: None,
             github_busy: false,
             github_status: None,

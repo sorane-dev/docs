@@ -648,7 +648,34 @@ impl SoraneWorkspace {
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .when_some(vault_label, |row, label| row.child(label))
+                    .when_some(vault_label, |row, label| {
+                        row.child(
+                            div()
+                                .id("ws-status-vault")
+                                .cursor_pointer()
+                                .px_1()
+                                .rounded(px(3.))
+                                .hover(|h| h.bg(theme.secondary).text_color(theme.foreground))
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        "Vault ツリーを開く / 切り替え",
+                                    )
+                                    .build(window, cx)
+                                })
+                                .child(label)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.left_sidebar_open && this.left_panel == LeftPanelKind::Vault {
+                                        this.vault_switcher_open = !this.vault_switcher_open;
+                                        if this.vault_switcher_open {
+                                            this.recent_vaults = crate::session::recent_vault_roots();
+                                        }
+                                        cx.notify();
+                                    } else {
+                                        this.set_left_panel(LeftPanelKind::Vault, window, cx);
+                                    }
+                                })),
+                        )
+                    })
                     .when_some(git_label, |row, label| {
                         row.child(
                             div()
@@ -659,10 +686,8 @@ impl SoraneWorkspace {
                                 .hover(|h| h.bg(theme.secondary).text_color(theme.foreground))
                                 .child(label)
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.left_sidebar_open = true;
-                                    this.left_panel = LeftPanelKind::Git;
+                                    this.set_left_panel(LeftPanelKind::Git, window, cx);
                                     this.refresh_git_snapshot(window, cx);
-                                    cx.notify();
                                 })),
                         )
                     })

@@ -90,29 +90,50 @@ impl SoraneWorkspace {
         };
 
         if has_open_git_vault {
-            card = card.child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        Button::new("ws-gh-pull")
-                            .xsmall()
-                            .disabled(self.github_busy)
-                            .label("Pull")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.github_pull_current_vault(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("ws-gh-push")
-                            .xsmall()
-                            .primary()
-                            .disabled(self.github_busy)
-                            .label("Commit & Push")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.github_push_current_vault(window, cx);
-                            })),
-                    ),
-            );
+            card = card
+                .child(Input::new(&self.github_commit_message).xsmall())
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .flex_wrap()
+                        .child(
+                            Button::new("ws-gh-pull")
+                                .xsmall()
+                                .disabled(self.github_busy)
+                                .label("Pull")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.github_pull_current_vault(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("ws-gh-push")
+                                .xsmall()
+                                .primary()
+                                .disabled(self.github_busy)
+                                .label("Commit & Push")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.github_push_current_vault(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("ws-gh-switch-repo")
+                                .ghost()
+                                .xsmall()
+                                .label(if self.github_repo_picker_open {
+                                    "一覧を閉じる ▴"
+                                } else {
+                                    "別リポジトリ ▾"
+                                })
+                                .tooltip("別の GitHub リポジトリへ切り替え")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.github_repo_picker_open = !this.github_repo_picker_open;
+                                    if this.github_repo_picker_open && this.github_catalog.is_none() {
+                                        this.refresh_github_catalog(window, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                );
         }
 
         if let Some(catalog) = &self.github_catalog {
@@ -140,7 +161,7 @@ impl SoraneWorkspace {
                 );
             }
 
-            if !has_open_git_vault {
+            if !has_open_git_vault || self.github_repo_picker_open {
                 if !catalog.has_sorane_docs_repo {
                     card = card.child(
                         Button::new("ws-gh-create-soranedocs")
@@ -642,9 +663,11 @@ impl SoraneWorkspace {
                                     let dir_for_new = path.clone();
                                     let dir_for_rename = path.clone();
                                     let dir_for_delete = path.clone();
+                                    let dir_group = SharedString::from(format!("ws-dir-grp:{path}"));
                                     list = list.child(
                                         h_flex()
                                             .id(SharedString::from(format!("ws-dir:{path}")))
+                                            .group(dir_group.clone())
                                             .cursor_pointer()
                                             .rounded(px(4.))
                                             .pl(px(6. + (depth as f32) * 12.))
@@ -663,79 +686,87 @@ impl SoraneWorkspace {
                                                     .child(format!("{marker} {name}")),
                                             )
                                             .child(
-                                                div()
-                                                    .id(SharedString::from(format!("ws-dir-new-note:{path}")))
-                                                    .px(px(4.))
-                                                    .rounded(px(3.))
-                                                    .text_size(px(11.))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(theme.muted_foreground)
-                                                    .hover(|h| h.bg(theme.background).text_color(theme.foreground))
-                                                    .tooltip(|window, cx| {
-                                                        gpui_kit::component::tooltip::Tooltip::new(
-                                                            "このフォルダに新しいメモを作成",
-                                                        )
-                                                        .build(window, cx)
-                                                    })
-                                                    .child("+")
-                                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                                        cx.stop_propagation();
-                                                        this.start_inline_vault_create(
-                                                            InlineCreateKind::Note,
-                                                            dir_for_new.clone(),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    })),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(SharedString::from(format!("ws-dir-rename:{path}")))
-                                                    .px(px(3.))
-                                                    .rounded(px(3.))
-                                                    .text_size(px(10.))
-                                                    .text_color(theme.muted_foreground)
-                                                    .hover(|h| h.bg(theme.background).text_color(theme.foreground))
-                                                    .tooltip(|window, cx| {
-                                                        gpui_kit::component::tooltip::Tooltip::new(
-                                                            "フォルダ名を変更",
-                                                        )
-                                                        .build(window, cx)
-                                                    })
-                                                    .child("✎")
-                                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                                        cx.stop_propagation();
-                                                        this.start_inline_vault_rename(
-                                                            dir_for_rename.clone(),
-                                                            true,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    })),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(SharedString::from(format!("ws-dir-delete:{path}")))
-                                                    .px(px(3.))
-                                                    .rounded(px(3.))
-                                                    .text_size(px(10.))
-                                                    .text_color(theme.muted_foreground)
-                                                    .hover(|h| h.bg(theme.background).text_color(theme.danger))
-                                                    .tooltip(|window, cx| {
-                                                        gpui_kit::component::tooltip::Tooltip::new(
-                                                            "フォルダを削除",
-                                                        )
-                                                        .build(window, cx)
-                                                    })
-                                                    .child("×")
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        this.request_vault_delete(
-                                                            dir_for_delete.clone(),
-                                                            true,
-                                                            cx,
-                                                        );
-                                                    })),
+                                                h_flex()
+                                                    .hidden()
+                                                    .group_hover(dir_group, |s| s.flex())
+                                                    .flex_shrink_0()
+                                                    .items_center()
+                                                    .gap(px(1.))
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!("ws-dir-new-note:{path}")))
+                                                            .px(px(4.))
+                                                            .rounded(px(3.))
+                                                            .text_size(px(11.))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(theme.muted_foreground)
+                                                            .hover(|h| h.bg(theme.background).text_color(theme.foreground))
+                                                            .tooltip(|window, cx| {
+                                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                                    "このフォルダに新しいメモを作成",
+                                                                )
+                                                                .build(window, cx)
+                                                            })
+                                                            .child("+")
+                                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                                cx.stop_propagation();
+                                                                this.start_inline_vault_create(
+                                                                    InlineCreateKind::Note,
+                                                                    dir_for_new.clone(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!("ws-dir-rename:{path}")))
+                                                            .px(px(3.))
+                                                            .rounded(px(3.))
+                                                            .text_size(px(10.))
+                                                            .text_color(theme.muted_foreground)
+                                                            .hover(|h| h.bg(theme.background).text_color(theme.foreground))
+                                                            .tooltip(|window, cx| {
+                                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                                    "フォルダ名を変更",
+                                                                )
+                                                                .build(window, cx)
+                                                            })
+                                                            .child("✎")
+                                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                                cx.stop_propagation();
+                                                                this.start_inline_vault_rename(
+                                                                    dir_for_rename.clone(),
+                                                                    true,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!("ws-dir-delete:{path}")))
+                                                            .px(px(3.))
+                                                            .rounded(px(3.))
+                                                            .text_size(px(10.))
+                                                            .text_color(theme.muted_foreground)
+                                                            .hover(|h| h.bg(theme.background).text_color(theme.danger))
+                                                            .tooltip(|window, cx| {
+                                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                                    "フォルダを削除",
+                                                                )
+                                                                .build(window, cx)
+                                                            })
+                                                            .child("×")
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                this.request_vault_delete(
+                                                                    dir_for_delete.clone(),
+                                                                    true,
+                                                                    cx,
+                                                                );
+                                                            })),
+                                                    ),
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if !this.collapsed_dirs.remove(&key) {
@@ -773,9 +804,11 @@ impl SoraneWorkspace {
                                     let split_path = full_path.clone();
                                     let file_for_rename = path.clone();
                                     let file_for_delete = path.clone();
+                                    let file_group = SharedString::from(format!("ws-file-grp:{path}"));
                                     list = list.child(
                                         h_flex()
                                             .id(SharedString::from(format!("ws-file:{path}")))
+                                            .group(file_group.clone())
                                             .cursor_pointer()
                                             .rounded(px(4.))
                                             .pl(px(14. + (depth as f32) * 12.))
@@ -794,85 +827,93 @@ impl SoraneWorkspace {
                                             })
                                             .child(div().flex_1().min_w_0().text_xs().truncate().child(name))
                                             .child(
-                                                div()
-                                                    .id(SharedString::from(format!("ws-file-rename:{path}")))
-                                                    .px(px(3.))
-                                                    .rounded(px(3.))
-                                                    .text_size(px(10.))
-                                                    .text_color(if is_active {
-                                                        theme.accent_foreground
-                                                    } else {
-                                                        theme.muted_foreground
-                                                    })
-                                                    .hover(|h| h.bg(theme.background).text_color(theme.foreground))
-                                                    .tooltip(|window, cx| {
-                                                        gpui_kit::component::tooltip::Tooltip::new(
-                                                            "名前を変更 / 移動",
-                                                        )
-                                                        .build(window, cx)
-                                                    })
-                                                    .child("✎")
-                                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                                        cx.stop_propagation();
-                                                        this.start_inline_vault_rename(
-                                                            file_for_rename.clone(),
-                                                            false,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    })),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(SharedString::from(format!("ws-file-delete:{path}")))
-                                                    .px(px(3.))
-                                                    .rounded(px(3.))
-                                                    .text_size(px(10.))
-                                                    .text_color(if is_active {
-                                                        theme.accent_foreground
-                                                    } else {
-                                                        theme.muted_foreground
-                                                    })
-                                                    .hover(|h| h.bg(theme.background).text_color(theme.danger))
-                                                    .tooltip(|window, cx| {
-                                                        gpui_kit::component::tooltip::Tooltip::new(
-                                                            "削除",
-                                                        )
-                                                        .build(window, cx)
-                                                    })
-                                                    .child("×")
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        this.request_vault_delete(
-                                                            file_for_delete.clone(),
-                                                            false,
-                                                            cx,
-                                                        );
-                                                    })),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(SharedString::from(format!("ws-file-split:{path}")))
-                                                    .px(px(3.))
-                                                    .rounded(px(3.))
-                                                    .text_size(px(10.))
-                                                    .text_color(if is_active {
-                                                        theme.accent_foreground
-                                                    } else {
-                                                        theme.muted_foreground
-                                                    })
-                                                    .hover(|h| h.bg(theme.background).text_color(theme.foreground))
-                                                    .tooltip(|window, cx| {
-                                                        gpui_kit::component::tooltip::Tooltip::new(
-                                                            "分割ペインで開く",
-                                                        )
-                                                        .build(window, cx)
-                                                    })
-                                                    .child("◫")
-                                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                                        cx.stop_propagation();
-                                                        this.open_path_in_split_pane(split_path.clone(), window, cx);
-                                                    })),
+                                                h_flex()
+                                                    .hidden()
+                                                    .group_hover(file_group, |s| s.flex())
+                                                    .flex_shrink_0()
+                                                    .items_center()
+                                                    .gap(px(1.))
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!("ws-file-rename:{path}")))
+                                                            .px(px(3.))
+                                                            .rounded(px(3.))
+                                                            .text_size(px(10.))
+                                                            .text_color(if is_active {
+                                                                theme.accent_foreground
+                                                            } else {
+                                                                theme.muted_foreground
+                                                            })
+                                                            .hover(|h| h.bg(theme.background).text_color(theme.foreground))
+                                                            .tooltip(|window, cx| {
+                                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                                    "名前を変更 / 移動",
+                                                                )
+                                                                .build(window, cx)
+                                                            })
+                                                            .child("✎")
+                                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                                cx.stop_propagation();
+                                                                this.start_inline_vault_rename(
+                                                                    file_for_rename.clone(),
+                                                                    false,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!("ws-file-delete:{path}")))
+                                                            .px(px(3.))
+                                                            .rounded(px(3.))
+                                                            .text_size(px(10.))
+                                                            .text_color(if is_active {
+                                                                theme.accent_foreground
+                                                            } else {
+                                                                theme.muted_foreground
+                                                            })
+                                                            .hover(|h| h.bg(theme.background).text_color(theme.danger))
+                                                            .tooltip(|window, cx| {
+                                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                                    "削除",
+                                                                )
+                                                                .build(window, cx)
+                                                            })
+                                                            .child("×")
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                this.request_vault_delete(
+                                                                    file_for_delete.clone(),
+                                                                    false,
+                                                                    cx,
+                                                                );
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!("ws-file-split:{path}")))
+                                                            .px(px(3.))
+                                                            .rounded(px(3.))
+                                                            .text_size(px(10.))
+                                                            .text_color(if is_active {
+                                                                theme.accent_foreground
+                                                            } else {
+                                                                theme.muted_foreground
+                                                            })
+                                                            .hover(|h| h.bg(theme.background).text_color(theme.foreground))
+                                                            .tooltip(|window, cx| {
+                                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                                    "分割ペインで開く",
+                                                                )
+                                                                .build(window, cx)
+                                                            })
+                                                            .child("◫")
+                                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                                cx.stop_propagation();
+                                                                this.open_path_in_split_pane(split_path.clone(), window, cx);
+                                                            })),
+                                                    ),
                                             )
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.open_path_in_active_pane(full_path.clone(), window, cx);
@@ -1014,9 +1055,9 @@ impl SoraneWorkspace {
                                         Button::new("ws-vault-cloud-sync")
                                             .xsmall()
                                             .label("GitHub でクラウド同期…")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.left_panel = LeftPanelKind::Git;
-                                                cx.notify();
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.set_left_panel(LeftPanelKind::Git, window, cx);
+                                                this.refresh_git_snapshot(window, cx);
                                             })),
                                     )
                                     .when(cfg!(not(target_family = "wasm")), |row| {
@@ -1139,7 +1180,8 @@ impl SoraneWorkspace {
                                 .child("該当するノートがありません"),
                         );
                     } else {
-                        for (idx, rel) in filtered.into_iter().take(TREE_ROW_LIMIT).enumerate() {
+                        let total_filtered = filtered.len();
+                        for (idx, rel) in filtered.into_iter().take(self.vault_tree_limit).enumerate() {
                             let is_active = active_rel.as_deref() == Some(rel.as_str());
                             let full_path = vault.root().join(&rel);
                             let split_path = full_path.clone();
@@ -1189,6 +1231,21 @@ impl SoraneWorkspace {
                                     })),
                             );
                         }
+                        if total_filtered > self.vault_tree_limit {
+                            let remaining = total_filtered - self.vault_tree_limit;
+                            list = list.child(
+                                div().px_2().py_1().child(
+                                    Button::new("ws-tag-files-load-more")
+                                        .ghost()
+                                        .xsmall()
+                                        .label(format!("さらに表示（残り {remaining} 件）"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.vault_tree_limit += TREE_ROW_LIMIT;
+                                            cx.notify();
+                                        })),
+                                ),
+                            );
+                        }
                     }
                 } else {
                     let tags: Vec<(String, usize)> = vault
@@ -1205,7 +1262,8 @@ impl SoraneWorkspace {
                                 .child("タグ（#tag または Frontmatter の tags）が見つかりません。"),
                         );
                     } else {
-                        for (idx, (tag, count)) in tags.into_iter().take(TREE_ROW_LIMIT).enumerate() {
+                        let total_tags = tags.len();
+                        for (idx, (tag, count)) in tags.into_iter().take(self.vault_tree_limit).enumerate() {
                             let chosen = tag.clone();
                             list = list.child(
                                 h_flex()
@@ -1237,8 +1295,24 @@ impl SoraneWorkspace {
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.selected_tag = Some(chosen.clone());
+                                        this.vault_tree_limit = TREE_ROW_LIMIT;
                                         cx.notify();
                                     })),
+                            );
+                        }
+                        if total_tags > self.vault_tree_limit {
+                            let remaining = total_tags - self.vault_tree_limit;
+                            list = list.child(
+                                div().px_2().py_1().child(
+                                    Button::new("ws-tags-load-more")
+                                        .ghost()
+                                        .xsmall()
+                                        .label(format!("さらに表示（残り {remaining} 件）"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.vault_tree_limit += TREE_ROW_LIMIT;
+                                            cx.notify();
+                                        })),
+                                ),
                             );
                         }
                     }
@@ -1628,7 +1702,47 @@ impl SoraneWorkspace {
                                 ),
                         )
                         .when(self.left_panel != LeftPanelKind::Git, |col| {
-                            col.child(div().p_2().child(Input::new(&self.vault_filter).small()))
+                            let has_query = !raw_query.is_empty();
+                            col.child(
+                                h_flex()
+                                    .p_2()
+                                    .gap_1()
+                                    .items_center()
+                                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                                        if event.keystroke.key == "escape"
+                                            && !this.vault_filter.read(cx).value().is_empty()
+                                        {
+                                            cx.stop_propagation();
+                                            this.vault_filter
+                                                .update(cx, |s, cx| s.set_value("", window, cx));
+                                            this.vault_tree_limit = TREE_ROW_LIMIT;
+                                            if this.left_panel == LeftPanelKind::Search {
+                                                this.refresh_content_search("");
+                                            }
+                                            this.focus_active_editor(window, cx);
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(div().flex_1().min_w_0().child(Input::new(&self.vault_filter).small()))
+                                    .when(has_query, |row| {
+                                        row.child(
+                                            Button::new("ws-vault-filter-clear")
+                                                .ghost()
+                                                .xsmall()
+                                                .label("×")
+                                                .tooltip("検索をクリア (Esc)")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.vault_filter
+                                                        .update(cx, |s, cx| s.set_value("", window, cx));
+                                                    this.vault_tree_limit = TREE_ROW_LIMIT;
+                                                    if this.left_panel == LeftPanelKind::Search {
+                                                        this.refresh_content_search("");
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                        )
+                                    }),
+                            )
                         })
                         .when(
                             self.left_panel == LeftPanelKind::Vault && self.vault.is_some(),

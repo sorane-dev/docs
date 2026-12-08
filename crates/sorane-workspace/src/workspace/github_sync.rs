@@ -286,6 +286,7 @@ impl SoraneWorkspace {
             return;
         };
         let target = github::default_clone_target(&repo.repo);
+        self.github_repo_picker_open = false;
         self.github_busy = true;
         self.github_status = Some((
             format!("{} を {} へ同期しています…", repo.full_name, target.display()),
@@ -374,6 +375,12 @@ impl SoraneWorkspace {
         ) else {
             return;
         };
+        let custom_msg = self.github_commit_message.read(cx).value().trim().to_owned();
+        let commit_message = if custom_msg.is_empty() {
+            "Update documents via soraneDocs Desktop".to_string()
+        } else {
+            custom_msg
+        };
         self.github_busy = true;
         self.github_status = Some(("変更をコミットして GitHub へ Push しています…".to_string(), false));
         cx.notify();
@@ -386,7 +393,7 @@ impl SoraneWorkspace {
                         &session.access_token,
                         &root,
                         &session.login,
-                        "Update documents via soraneDocs Desktop",
+                        &commit_message,
                     )
                 })
                 .await;
@@ -395,6 +402,8 @@ impl SoraneWorkspace {
                 match res {
                     Ok(msg) => {
                         ws.github_status = Some((msg, false));
+                        ws.github_commit_message
+                            .update(cx, |s, cx| s.set_value("", window, cx));
                         ws.refresh_git_snapshot(window, cx);
                     }
                     Err(err) => {
