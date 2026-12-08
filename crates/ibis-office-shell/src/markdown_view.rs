@@ -12,9 +12,11 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ibis_doc_model::{Block, FlowDocument, FlowParagraph, FlowRunKind, Link, Numbering};
 
+use crate::assistant_document_links::DocumentLink;
 use crate::palette::rgb;
 
 /// The size a body paragraph of the model has (10.5 pt, `sz1050` of what the reader makes): the panel's text size stands for it, and everything else is in proportion.
@@ -34,7 +36,7 @@ pub struct Span {
     pub code: Option<String>,
     /// The background of the span (a code span's, a highlight).
     pub shade: Option<u32>,
-    /// The address of a link (`http`, `https` and `mailto` only).
+    /// An external or in-app document link.
     pub link: Option<String>,
 }
 
@@ -163,10 +165,9 @@ fn plan_paragraph(p: &FlowParagraph, numbering: &Numbering, counters: &mut Count
             sized = true;
         }
         let code = ibis_formats::markdown::is_code_font(style.font.as_deref()).then(|| style.font.clone().unwrap_or_default());
-        let link = match &run.link {
-            Some(Link::Url(url)) if is_safe_url(url) => Some(url.clone()),
-            _ => None,
-        };
+        let link = run.link.as_ref().and_then(Link::external_url)
+            .filter(|url| is_external_url(url) || DocumentLink::parse(url).is_some())
+            .map(str::to_owned);
         let span = Span {
             range: start..para.text.len(),
             bold: style.bold,
@@ -224,27 +225,34 @@ fn plan_paragraph(p: &FlowParagraph, numbering: &Numbering, counters: &mut Count
     para
 }
 
-/// Only the addresses a person can follow from a reply: the web and mail (nothing that starts a program or opens a file).
-fn is_safe_url(url: &str) -> bool {
+fn is_external_url(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")
 }
 
 /// A reply drawn as Markdown: `base_px` is the size of a body paragraph. Text the reader cannot read is drawn as it is.
 pub fn markdown_view(text: &str, id: &str, base_px: f32, border: Hsla) -> AnyElement {
+    markdown_view_with_links(text, id, base_px, border, None)
+}
+
+pub(crate) type DocumentLinkHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+pub(crate) fn markdown_view_with_links(
+    text: &str, id: &str, base_px: f32, border: Hsla, open_document: Option<&DocumentLinkHandler>,
+) -> AnyElement {
     match plan_of(text) {
-        Some(plan) => draw_blocks(&plan.blocks, id, base_px, border),
+        Some(plan) => draw_blocks(&plan.blocks, id, base_px, border, open_document),
         None => div().child(text.to_string()).into_any_element(),
     }
 }
 
-fn draw_blocks(blocks: &[PlanBlock], id: &str, base_px: f32, border: Hsla) -> AnyElement {
+fn draw_blocks(blocks: &[PlanBlock], id: &str, base_px: f32, border: Hsla, open_document: Option<&DocumentLinkHandler>) -> AnyElement {
     let mut column = v_flex().gap(px(base_px * 0.35)).w_full();
     for (n, block) in blocks.iter().enumerate() {
         let id = format!("{id}-{n}");
         column = column.child(match block {
-            PlanBlock::Para(p) => draw_paragraph(p, &id, base_px, border),
-            PlanBlock::Table(rows) => draw_table(rows, &id, base_px, border),
+            PlanBlock::Para(p) => draw_paragraph(p, &id, base_px, border, open_document),
+            PlanBlock::Table(rows) => draw_table(rows, &id, base_px, border, open_document),
         });
     }
     column.into_any_element()
@@ -252,7 +260,7 @@ fn draw_blocks(blocks: &[PlanBlock], id: &str, base_px: f32, border: Hsla) -> An
 
 /// A table with its rules in `border` (the theme's border colour, which shows in the light and the dark). Every cell of a row is as high as the row (`items_stretch`), so the rule at the left of a cell runs the whole
 /// height of the row even when another cell of the row wraps to more lines.
-fn draw_table(rows: &[Vec<Vec<PlanBlock>>], id: &str, base_px: f32, border: Hsla) -> AnyElement {
+fn draw_table(rows: &[Vec<Vec<PlanBlock>>], id: &str, base_px: f32, border: Hsla, open_document: Option<&DocumentLinkHandler>) -> AnyElement {
     let line = border;
     let mut table = v_flex().w_full().border_1().border_color(line);
     for (r, row) in rows.iter().enumerate() {
@@ -261,7 +269,7 @@ fn draw_table(rows: &[Vec<Vec<PlanBlock>>], id: &str, base_px: f32, border: Hsla
             line_row = line_row.border_t_1().border_color(line);
         }
         for (c, cell) in row.iter().enumerate() {
-            let mut holder = div().flex_1().min_w(px(base_px * 3.)).px(px(base_px * 0.4)).py(px(base_px * 0.2)).child(draw_blocks(cell, &format!("{id}-{r}-{c}"), base_px, border));
+            let mut holder = div().flex_1().min_w(px(base_px * 3.)).px(px(base_px * 0.4)).py(px(base_px * 0.2)).child(draw_blocks(cell, &format!("{id}-{r}-{c}"), base_px, border, open_document));
             if c > 0 {
                 holder = holder.border_l_1().border_color(line);
             }
@@ -272,7 +280,7 @@ fn draw_table(rows: &[Vec<Vec<PlanBlock>>], id: &str, base_px: f32, border: Hsla
     table.into_any_element()
 }
 
-fn draw_paragraph(p: &PlanPara, id: &str, base_px: f32, border: Hsla) -> AnyElement {
+fn draw_paragraph(p: &PlanPara, id: &str, base_px: f32, border: Hsla, open_document: Option<&DocumentLinkHandler>) -> AnyElement {
     let k = base_px / BODY_PT;
     let size = px(p.size_pt * k);
     let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
@@ -297,7 +305,9 @@ fn draw_paragraph(p: &PlanPara, id: &str, base_px: f32, border: Hsla) -> AnyElem
         } else if span.code.is_some() {
             style.background_color = Some(rgb(0xe3e5e8).into());
         }
-        if let Some(url) = &span.link {
+        if let Some(url) = &span.link
+            && (open_document.is_some() || is_external_url(url))
+        {
             style.color = Some(rgb(LINK_COLOR).into());
             style.underline = Some(UnderlineStyle { thickness: px(1.), color: Some(rgb(LINK_COLOR).into()), wavy: false });
             links.push((span.range.clone(), url.clone()));
@@ -311,12 +321,27 @@ fn draw_paragraph(p: &PlanPara, id: &str, base_px: f32, border: Hsla) -> AnyElem
     let body: AnyElement = if links.is_empty() {
         styled.into_any_element()
     } else {
-        let ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
-        let urls: Vec<String> = links.into_iter().map(|(_, u)| u).collect();
-        InteractiveText::new(SharedString::from(format!("{id}-text")), styled)
-            .on_click(ranges, move |at, _, cx| {
-                if let Some(url) = urls.get(at) {
+        let layout = styled.layout().clone();
+        let whole_link = links.len() == 1 && links[0].0 == (0..p.text.len());
+        let open_document = open_document.cloned();
+        // A touch tap sends the press and release in one frame. The container's
+        // click handler tracks both events, and the text layout locates the link.
+        div().id(SharedString::from(format!("{id}-text")))
+            .when(whole_link, |text| text.cursor_pointer())
+            .child(styled)
+            .on_click(move |event, window, cx| {
+                let down = match event {
+                    ClickEvent::Mouse(mouse) => mouse.down.position,
+                    _ => event.position(),
+                };
+                let (Ok(start), Ok(end)) = (layout.index_for_position(down), layout.index_for_position(event.position())) else { return };
+                let Some((_, url)) = links.iter().find(|(range, _)| range.contains(&start) && range.contains(&end)) else { return };
+                window.prevent_default();
+                cx.stop_propagation();
+                if is_external_url(url) {
                     crate::links::open_external_url(url, cx);
+                } else if let Some(open) = &open_document {
+                    open(url, window, cx);
                 }
             })
             .into_any_element()

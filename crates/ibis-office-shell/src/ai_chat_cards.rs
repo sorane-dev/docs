@@ -133,13 +133,14 @@ pub(crate) fn render_chat_message_body(
     base_px: f32,
     fg: Hsla,
     border: Hsla,
+    open_document: Option<&crate::markdown_view::DocumentLinkHandler>,
 ) -> AnyElement {
     if *kind == UiMessageKind::Assistant {
         div()
             .w_full()
             .min_w_0()
             .text_color(fg)
-            .child(crate::markdown_view::markdown_view(text, id, base_px, border))
+            .child(crate::markdown_view::markdown_view_with_links(text, id, base_px, border, open_document))
             .into_any_element()
     } else {
         div()

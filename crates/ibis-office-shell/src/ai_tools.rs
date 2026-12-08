@@ -1140,7 +1140,7 @@ pub fn launcher_tool_definitions() -> Vec<ToolDefinition> {
             kind: "function",
             function: ToolFunctionDef {
                 name: "list_vault_and_samples".into(),
-                description: "List available documents in the user's connected Vault (Google Drive / GitHub / local folder) and built-in soraneDocs sample documents (including Ichitaro .jtd on Web and built-in help/samples/*).".into(),
+                description: "List available documents in the user's connected Vault (Google Drive / GitHub / local folder) and built-in soraneDocs sample documents (including Ichitaro .jtd on Web and built-in help/samples/*). In launcher replies, use a result's link field verbatim as a Markdown link destination.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {}
@@ -1151,7 +1151,7 @@ pub fn launcher_tool_definitions() -> Vec<ToolDefinition> {
             kind: "function",
             function: ToolFunctionDef {
                 name: "search_vault".into(),
-                description: "Search the user's Vault filenames and hydrated text content for a keyword.".into(),
+                description: "Search the user's Vault filenames and hydrated text content for a keyword. In launcher replies, use a result's link field verbatim as a Markdown link destination.".into(),
                 parameters: json!({
                     "type": "object",
                     "required": ["query"],

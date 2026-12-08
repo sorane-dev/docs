@@ -203,6 +203,10 @@ start.open-file	ファイルを開く
 start.github-open	GitHub から開く
 start.samples-open	サンプルを開く
 start.samples-hide	サンプルを閉じる
+start.chat-samples	サンプル
+start.chat-vault	Vault の文書
+start.chat-vault-empty	開ける Vault の文書がありません。フォルダーを開くか、クラウド連携から文書のある場所を選んでください。
+start.chat-link-unavailable	リンク先の文書を開けません。サンプルまたは現在の Vault の一覧を開き直してください。
 start.new-sheet	新規作成
 start.new-memo	メモ
 start.new-word	Word

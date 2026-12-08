@@ -9997,6 +9997,7 @@ dependencies = [
  "moxcms",
  "notify",
  "objc",
+ "percent-encoding",
  "pollster 0.4.0",
  "pulldown-cmark",
  "reqwest",

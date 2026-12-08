@@ -291,10 +291,12 @@ try {
   const viewerCdp = await viewer.context().newCDPSession(viewer);
   const viewerTouch = (type, touchPoints) => viewerCdp.send('Input.dispatchTouchEvent', { type, touchPoints });
   const viewerMirror = viewer.locator('textarea');
-  const editFromViewerMenu = async id => {
-    await tap(viewerTouch, id, 362, 24);
+  const editFromViewer = async id => {
+    await tap(viewerTouch, id, 362, 24); // Open the viewing overflow menu.
     await viewer.waitForTimeout(650);
-    await tap(viewerTouch, id + 1, 277, 262);
+    await tap(viewerTouch, id + 1, 277, 354); // Edit below the command search and menu entries.
+    await viewer.waitForTimeout(550);
+    await tap(viewerTouch, id + 2, 120, 145); // Focus the paragraph under the title.
     await viewer.waitForFunction(() => document.querySelector('textarea')?.inputMode === 'text');
   };
   await tap(viewerTouch, 99, 120, 150);
@@ -306,20 +308,16 @@ try {
   await (await viewerChooser).setFiles('www/samples/sorane-welcome.docx');
   await viewer.waitForTimeout(1000);
 
-  await editFromViewerMenu(111);
-  await tap(viewerTouch, 102, 120, 112);
-  await viewer.waitForFunction(() => document.querySelector('textarea')?.inputMode === 'text');
+  await editFromViewer(111);
   await viewer.keyboard.insertText('Mode switch test');
   await viewer.waitForFunction(() => document.querySelector('textarea')?.value.includes('Mode switch test'));
 
-  await tap(viewerTouch, 103, 350, 24); // Viewing (in editing top bar)
+  await tap(viewerTouch, 103, 27, 24); // Done in the editing top bar.
   await viewer.waitForFunction(() => document.querySelector('textarea')?.inputMode === 'none');
-  await tap(viewerTouch, 104, 120, 112);
+  await tap(viewerTouch, 104, 120, 145);
   assert.equal(await viewerMirror.getAttribute('inputmode'), 'none', 'returning to viewing must suppress the keyboard');
 
-  await editFromViewerMenu(113);
-  await tap(viewerTouch, 106, 120, 112);
-  await viewer.waitForFunction(() => document.querySelector('textarea')?.inputMode === 'text');
+  await editFromViewer(115);
   await viewer.waitForFunction(() => document.querySelector('textarea')?.value.includes('Mode switch test'), null, { timeout: 5000 });
   assert((await viewerMirror.inputValue()).includes('Mode switch test'), 'edits must survive a round trip through viewing mode');
   assert.deepEqual(failures, [], 'switching phone modes must not panic');

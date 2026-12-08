@@ -741,6 +741,10 @@ start.open-file	Open a file
 start.github-open	Open from GitHub
 start.samples-open	Open a sample
 start.samples-hide	Hide samples
+start.chat-samples	Samples
+start.chat-vault	Vault documents
+start.chat-vault-empty	No Vault documents are available. Open a folder or choose a location in Cloud connections.
+start.chat-link-unavailable	This document link is unavailable. Open the sample list or current Vault list again.
 start.new-sheet	New
 start.new-memo	Note
 start.new-word	Word
