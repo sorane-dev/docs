@@ -239,7 +239,316 @@ pub struct DesignTokens {
     pub classification: Option<ClassificationLabelTokens>,
 }
 
-/// Slide layout declaration entry (`layouts.yaml`, format definition and loading only in this increment).
+/// Cover-page decorative accent style for templated DOCX documents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverAccentStyle {
+    /// DS-671.1-inspired vertical white-to-primary gradient graphic with organic dither at bottom.
+    #[default]
+    BottomGradientDither,
+    /// Full-width solid brand bar along the top of the cover page (GOV.UK / Material style).
+    TopSolidBar,
+    /// Vertical primary accent stripe on the left side of the cover header block (USWDS / Carbon style).
+    LeftAccentStripe,
+    /// Clean horizontal accent rule below the cover metadata block (Academic / Minimal style).
+    MinimalRule,
+    /// No cover accent graphic.
+    None,
+}
+
+/// Chapter heading (H1) decorative layout style for templated DOCX documents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChapterHeadingStyle {
+    /// DS-671.1-inspired oversized chapter numeral stacked above the bold chapter title.
+    #[default]
+    OversizedNumeralStack,
+    /// Bold chapter title underlined with a solid primary accent rule (GOV.UK / USWDS style).
+    BottomRule,
+    /// Bold chapter title with a vertical primary accent bar on the left (Carbon style).
+    LeftAccentBar,
+    /// Clean typographic chapter heading without extra borders.
+    Plain,
+}
+
+/// Section heading (H2) rule style for templated DOCX documents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SectionRuleStyle {
+    /// DS-671.1 signature dotted primary rule above H2.
+    #[default]
+    TopDotted,
+    /// Solid primary rule above H2.
+    TopSolid,
+    /// Subtle solid rule below H2.
+    BottomThin,
+    /// No border rule on H2.
+    None,
+}
+
+/// Visual styling preset for Markdown tables in templated DOCX documents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TableVisualStyle {
+    /// Subtle primary-tinted header with bold primary text and 1.5pt primary bottom accent line.
+    #[default]
+    TintHeaderAccentBottom,
+    /// High-contrast solid primary header with white bold text (GOV.UK / Carbon style).
+    SolidHeader,
+    /// Clean booktabs-style horizontal rules only without vertical borders (Academic / Editorial style).
+    MinimalHorizontal,
+}
+
+/// Declarative DOCX document template profile in `styles.yaml` (`document:` section).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct DocumentProfileConfig {
+    #[serde(default)]
+    pub cover_accent: Option<CoverAccentStyle>,
+    #[serde(default)]
+    pub chapter_heading: Option<ChapterHeadingStyle>,
+    #[serde(default)]
+    pub section_rule: Option<SectionRuleStyle>,
+    #[serde(default)]
+    pub table_style: Option<TableVisualStyle>,
+    #[serde(default)]
+    pub toc_title: Option<String>,
+    #[serde(default)]
+    pub footer_page_prefix: Option<String>,
+    #[serde(default)]
+    pub margin_top_mm: Option<f64>,
+    #[serde(default)]
+    pub margin_bottom_mm: Option<f64>,
+    #[serde(default)]
+    pub margin_left_mm: Option<f64>,
+    #[serde(default)]
+    pub margin_right_mm: Option<f64>,
+    #[serde(default)]
+    pub body_size_pt: Option<f64>,
+    #[serde(default)]
+    pub line_height: Option<f64>,
+}
+
+/// Resolved DOCX document template profile combining built-in preset defaults and `styles.yaml` overrides.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentTemplateProfile {
+    pub cover_accent: CoverAccentStyle,
+    pub chapter_heading: ChapterHeadingStyle,
+    pub section_rule: SectionRuleStyle,
+    pub table_style: TableVisualStyle,
+    pub toc_title: String,
+    pub footer_page_prefix: String,
+    pub margin_top_emu: Emu,
+    pub margin_bottom_emu: Emu,
+    pub margin_left_emu: Emu,
+    pub margin_right_emu: Emu,
+    pub body_size_hp: u32,
+    pub line_height_240: u32,
+}
+
+impl Default for DocumentTemplateProfile {
+    fn default() -> Self {
+        Self::for_preset("dads")
+    }
+}
+
+impl DocumentTemplateProfile {
+    /// Built-in document template profile tailored to each design system preset.
+    pub fn for_preset(name: &str) -> Self {
+        let mm = |v: f64| -> Emu { (v * EMU_PER_MM).round() as Emu };
+        match name.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "dads" | "digital-agency" => Self {
+                cover_accent: CoverAccentStyle::BottomGradientDither,
+                chapter_heading: ChapterHeadingStyle::OversizedNumeralStack,
+                section_rule: SectionRuleStyle::TopDotted,
+                table_style: TableVisualStyle::TintHeaderAccentBottom,
+                toc_title: "CONTENTS".to_string(),
+                footer_page_prefix: "page ".to_string(),
+                margin_top_emu: mm(22.0),
+                margin_bottom_emu: mm(22.0),
+                margin_left_emu: mm(18.0),
+                margin_right_emu: mm(18.0),
+                body_size_hp: 950,
+                line_height_240: 360,
+            },
+            "gov-uk" | "govuk" => Self {
+                cover_accent: CoverAccentStyle::TopSolidBar,
+                chapter_heading: ChapterHeadingStyle::BottomRule,
+                section_rule: SectionRuleStyle::BottomThin,
+                table_style: TableVisualStyle::SolidHeader,
+                toc_title: "Contents".to_string(),
+                footer_page_prefix: "Page ".to_string(),
+                margin_top_emu: mm(22.0),
+                margin_bottom_emu: mm(22.0),
+                margin_left_emu: mm(20.0),
+                margin_right_emu: mm(20.0),
+                body_size_hp: 1050,
+                line_height_240: 348,
+            },
+            "uswds" => Self {
+                cover_accent: CoverAccentStyle::LeftAccentStripe,
+                chapter_heading: ChapterHeadingStyle::BottomRule,
+                section_rule: SectionRuleStyle::TopSolid,
+                table_style: TableVisualStyle::TintHeaderAccentBottom,
+                toc_title: "Contents".to_string(),
+                footer_page_prefix: "Page ".to_string(),
+                margin_top_emu: mm(22.0),
+                margin_bottom_emu: mm(22.0),
+                margin_left_emu: mm(20.0),
+                margin_right_emu: mm(20.0),
+                body_size_hp: 1000,
+                line_height_240: 348,
+            },
+            "carbon" => Self {
+                cover_accent: CoverAccentStyle::LeftAccentStripe,
+                chapter_heading: ChapterHeadingStyle::LeftAccentBar,
+                section_rule: SectionRuleStyle::TopSolid,
+                table_style: TableVisualStyle::SolidHeader,
+                toc_title: "Contents".to_string(),
+                footer_page_prefix: String::new(),
+                margin_top_emu: mm(20.0),
+                margin_bottom_emu: mm(20.0),
+                margin_left_emu: mm(18.0),
+                margin_right_emu: mm(18.0),
+                body_size_hp: 950,
+                line_height_240: 348,
+            },
+            "material" | "m3" => Self {
+                cover_accent: CoverAccentStyle::TopSolidBar,
+                chapter_heading: ChapterHeadingStyle::Plain,
+                section_rule: SectionRuleStyle::BottomThin,
+                table_style: TableVisualStyle::TintHeaderAccentBottom,
+                toc_title: "Contents".to_string(),
+                footer_page_prefix: String::new(),
+                margin_top_emu: mm(22.0),
+                margin_bottom_emu: mm(22.0),
+                margin_left_emu: mm(20.0),
+                margin_right_emu: mm(20.0),
+                body_size_hp: 1000,
+                line_height_240: 348,
+            },
+            "academic" | "editorial" => Self {
+                cover_accent: CoverAccentStyle::MinimalRule,
+                chapter_heading: ChapterHeadingStyle::BottomRule,
+                section_rule: SectionRuleStyle::None,
+                table_style: TableVisualStyle::MinimalHorizontal,
+                toc_title: "Table of Contents".to_string(),
+                footer_page_prefix: String::new(),
+                margin_top_emu: mm(25.0),
+                margin_bottom_emu: mm(25.0),
+                margin_left_emu: mm(22.0),
+                margin_right_emu: mm(22.0),
+                body_size_hp: 1050,
+                line_height_240: 360,
+            },
+            _ => Self {
+                cover_accent: CoverAccentStyle::MinimalRule,
+                chapter_heading: ChapterHeadingStyle::BottomRule,
+                section_rule: SectionRuleStyle::TopSolid,
+                table_style: TableVisualStyle::TintHeaderAccentBottom,
+                toc_title: "CONTENTS".to_string(),
+                footer_page_prefix: "page ".to_string(),
+                margin_top_emu: mm(22.0),
+                margin_bottom_emu: mm(22.0),
+                margin_left_emu: mm(18.0),
+                margin_right_emu: mm(18.0),
+                body_size_hp: 1000,
+                line_height_240: 360,
+            },
+        }
+    }
+
+    /// Overlay declarative overrides from `styles.yaml`.
+    pub fn apply_override(&mut self, cfg: &DocumentProfileConfig) {
+        if let Some(v) = cfg.cover_accent {
+            self.cover_accent = v;
+        }
+        if let Some(v) = cfg.chapter_heading {
+            self.chapter_heading = v;
+        }
+        if let Some(v) = cfg.section_rule {
+            self.section_rule = v;
+        }
+        if let Some(v) = cfg.table_style {
+            self.table_style = v;
+        }
+        if let Some(v) = cfg.toc_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            self.toc_title = v.to_string();
+        }
+        if let Some(v) = &cfg.footer_page_prefix {
+            self.footer_page_prefix = v.clone();
+        }
+        if let Some(v) = cfg.margin_top_mm.filter(|&m| m >= 5.0 && m <= 60.0) {
+            self.margin_top_emu = (v * EMU_PER_MM).round() as Emu;
+        }
+        if let Some(v) = cfg.margin_bottom_mm.filter(|&m| m >= 5.0 && m <= 60.0) {
+            self.margin_bottom_emu = (v * EMU_PER_MM).round() as Emu;
+        }
+        if let Some(v) = cfg.margin_left_mm.filter(|&m| m >= 5.0 && m <= 60.0) {
+            self.margin_left_emu = (v * EMU_PER_MM).round() as Emu;
+        }
+        if let Some(v) = cfg.margin_right_mm.filter(|&m| m >= 5.0 && m <= 60.0) {
+            self.margin_right_emu = (v * EMU_PER_MM).round() as Emu;
+        }
+        if let Some(v) = cfg.body_size_pt.filter(|&p| p >= 6.0 && p <= 24.0) {
+            self.body_size_hp = (v * 100.0).round() as u32;
+        }
+        if let Some(v) = cfg.line_height.filter(|&l| l >= 1.0 && l <= 3.0) {
+            self.line_height_240 = (v * 240.0).round() as u32;
+        }
+    }
+}
+
+/// Declarative PPTX presentation template profile in `layouts.yaml` (`presentation:` section).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct PresentationProfileConfig {
+    #[serde(default)]
+    pub show_doc_number_badge: Option<bool>,
+    #[serde(default)]
+    pub show_normative_badge: Option<bool>,
+    #[serde(default)]
+    pub show_draft_badge: Option<bool>,
+    #[serde(default)]
+    pub footer_doc_title: Option<bool>,
+}
+
+/// Resolved PPTX presentation template profile combining defaults and `layouts.yaml` overrides.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresentationTemplateProfile {
+    pub show_doc_number_badge: bool,
+    pub show_normative_badge: bool,
+    pub show_draft_badge: bool,
+    pub footer_doc_title: bool,
+}
+
+impl Default for PresentationTemplateProfile {
+    fn default() -> Self {
+        Self {
+            show_doc_number_badge: true,
+            show_normative_badge: true,
+            show_draft_badge: true,
+            footer_doc_title: true,
+        }
+    }
+}
+
+impl PresentationTemplateProfile {
+    pub fn apply_override(&mut self, cfg: &PresentationProfileConfig) {
+        if let Some(v) = cfg.show_doc_number_badge {
+            self.show_doc_number_badge = v;
+        }
+        if let Some(v) = cfg.show_normative_badge {
+            self.show_normative_badge = v;
+        }
+        if let Some(v) = cfg.show_draft_badge {
+            self.show_draft_badge = v;
+        }
+        if let Some(v) = cfg.footer_doc_title {
+            self.footer_doc_title = v;
+        }
+    }
+}
+
+/// Slide layout declaration entry (`layouts.yaml`).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct LayoutEntry {
     pub name: String,
@@ -251,14 +560,16 @@ pub struct LayoutEntry {
     pub description: Option<String>,
 }
 
-/// `layouts.yaml` schema (loaded and validated; slide-layout mapping is deferred to a later increment).
+/// `layouts.yaml` schema (supports slide layout declarations and optional `presentation:` template profile).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct LayoutsConfig {
     #[serde(default)]
     pub layouts: Vec<LayoutEntry>,
+    #[serde(default)]
+    pub presentation: Option<PresentationProfileConfig>,
 }
 
-/// DOCX style mapping entry (`styles.yaml`, format definition and loading only in this increment).
+/// DOCX style mapping entry (`styles.yaml`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct StyleMappingEntry {
     #[serde(default)]
@@ -269,11 +580,13 @@ pub struct StyleMappingEntry {
     pub description: Option<String>,
 }
 
-/// `styles.yaml` schema (loaded and validated; DOCX style remapping is deferred to a later increment).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+/// `styles.yaml` schema (supports DOCX style mappings and optional `document:` template profile).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct StylesConfig {
     #[serde(default)]
     pub styles: BTreeMap<String, StyleMappingEntry>,
+    #[serde(default)]
+    pub document: Option<DocumentProfileConfig>,
 }
 
 /// A resolved, loaded design system directory.
@@ -283,9 +596,9 @@ pub struct DesignSystem {
     pub root: PathBuf,
     pub scope: DesignSystemScope,
     pub tokens: DesignTokens,
-    /// Loaded from `layouts.yaml` if present (format-only in this increment).
+    /// Loaded from `layouts.yaml` if present.
     pub layouts: Option<LayoutsConfig>,
-    /// Loaded from `styles.yaml` if present (format-only in this increment).
+    /// Loaded from `styles.yaml` if present.
     pub styles: Option<StylesConfig>,
     /// Path to optional `base.pptx` if present (not applied as a generation base in this increment).
     pub base_pptx: Option<PathBuf>,
@@ -326,6 +639,10 @@ pub struct DesignSystemTheme {
     pub heading_after: Option<Emu>,
     pub slide_size: Option<EmuSize>,
     pub classification: Option<ClassificationThemeStyle>,
+    /// Resolved DOCX document template profile (built-in preset + optional `styles.yaml` overrides).
+    pub document_profile: Option<DocumentTemplateProfile>,
+    /// Resolved PPTX presentation template profile (defaults + optional `layouts.yaml` overrides).
+    pub presentation_profile: Option<PresentationTemplateProfile>,
 }
 
 // ============================================================================
@@ -650,7 +967,19 @@ pub fn load_from_dir(name: &str, root: &Path, scope: DesignSystemScope) -> Resul
 impl DesignSystem {
     /// Computes the OOXML theme, DOCX style, PPTX typography, and chart colour mapping for this design system.
     pub fn theme(&self) -> Result<DesignSystemTheme, Error> {
-        self.tokens.to_theme()
+        let mut theme = self.tokens.to_theme()?;
+        let mut doc_profile = DocumentTemplateProfile::for_preset(&self.name);
+        if let Some(cfg) = self.styles.as_ref().and_then(|s| s.document.as_ref()) {
+            doc_profile.apply_override(cfg);
+        }
+        theme.document_profile = Some(doc_profile);
+
+        let mut pres_profile = PresentationTemplateProfile::default();
+        if let Some(cfg) = self.layouts.as_ref().and_then(|l| l.presentation.as_ref()) {
+            pres_profile.apply_override(cfg);
+        }
+        theme.presentation_profile = Some(pres_profile);
+        Ok(theme)
     }
 }
 
@@ -1102,6 +1431,8 @@ impl DesignTokens {
             heading_after,
             slide_size,
             classification,
+            document_profile: None,
+            presentation_profile: None,
         })
     }
 }

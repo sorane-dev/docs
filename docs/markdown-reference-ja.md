@@ -477,15 +477,15 @@ design_system: dads-excerpt
 | ファイル | 役割 | 現行の対応 |
 | :--- | :--- | :--- |
 | `tokens.yaml` | 配色（テーマ色・グラフ色列）、書体、文字サイズ体系、余白、任意の `slide_size` | 必須。読み込み、DOCX と PPTX のテーマ・書式へ適用します。 |
-| `layouts.yaml` | スライドレイアウト名の宣言 | 任意。書式定義と読み込み・検証のみ（レイアウトへの割り当ては対象外）。 |
-| `styles.yaml` | DOCX スタイル対応の宣言 | 任意。書式定義と読み込み・検証のみ（スタイル再対応付けは対象外）。 |
+| `layouts.yaml` | スライドレイアウト名・PPTX テンプレート設定（`presentation:`） | 任意。読み込み・検証し、`presentation:` のバッジ／フッター設定を PPTX に適用します。 |
+| `styles.yaml` | DOCX スタイル対応・文書テンプレート設定（`document:`） | 任意。読み込み・検証し、`document:` の表紙・見出し罫線・表・目次・フッター設定を DOCX に適用します。 |
 | `base.pptx` / `base.docx` | テンプレート母体ファイル | 任意。配置を許容します（生成ベースとしての適用は対象外）。 |
 
 デジタル庁デザインシステム（DADS、`digital-go-jp/design-tokens` / `@digital-go-jp/design-tokens` v2.1.0、MIT）からの取り込みでは、Style Dictionary による解決済みの CSS カスタムプロパティ（`tokens.css` / `tokens-simple.css`）を入力形式として採用しています。参照解決済みの単一ファイルを追加依存なしで直接読み込めるためです。
 
-#### デジタル庁ガイドライン文書テンプレート（DS-671.1 準拠）
+#### デザインシステム準拠の文書・スライドテンプレート（DADS / GOV.UK / USWDS / Carbon / Academic / カスタム）
 
-フロントマターに `doc_template: ds-guideline`（または `design_system: dads` に `ds_number` / `normative_status` を併記）を指定すると、デジタル庁「DS-671.1 ユーザビリティ導入ガイドブック」を参考にした表紙・DS 番号・`Normative` / `Informative` バッジ・ドラフト／機密性ラベル・目次・青い点線付き節見出し・フッター（`page {page}`）を自動生成します。Markdown / Word（`.docx`）の雛形と全キー一覧は [テンプレートガイド](templates/README.md) を参照してください。
+フロントマターに `doc_template: ds-guideline` / `guideline`（または任意の `design_system` に `ds_number` / `doc_number` / `normative_status` / `status: draft` を併記）を指定すると、各デザインシステムに応じた表紙・文書番号・`Normative` / `Informative` バッジ・ドラフト／機密性ラベル・目次・見出し罫線・表・フッターを DOCX と PPTX の両方に自動適用します。雛形・組み込みプロファイル一覧・`styles.yaml` / `layouts.yaml` での上書き方法は [テンプレートガイド](templates/README.md) を参照してください。
 
 ### 形式指定と OKF のタグ
 

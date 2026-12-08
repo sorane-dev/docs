@@ -95,3 +95,49 @@ soraneDocs の既存の機密性・配布管理メタデータとそのまま連
 - **ヘッダー・フッター（2ページ目以降、`title_page` で表紙は非表示）**:
   - ヘッダー: 機密性バッジ・`[DRAFT]`・DS 番号＋文書名
   - フッター: 左に DS 番号＋文書名、右端に `page {page}`
+
+## 他デザインシステム・PPTX・カスタム `styles.yaml` / `layouts.yaml` への共通対応
+
+同じ YAML フロントマター（`doc_number` / `ds_number`, `normative_status`, `status: draft`, `sensitivity` 等）は **すべての組み込みデザインシステム** と **PPTX スライド出力**、さらにプロジェクト独自の `DesignSystems/<name>/` にも共通で適用されます。
+
+### 組み込みデザインシステム既定プロファイル
+
+`design_system` を切り替えるだけで、配色・フォントに加えて表紙装飾・見出し罫線・表スタイル・目次見出し・フッター表記も切り替わります（`doc_template: guideline` または `doc_number` / `normative_status` の指定で自動有効化）。
+
+| `design_system` | 表紙装飾 (`cover_accent`) | 章見出し (`chapter_heading`) | 節罫線 (`section_rule`) | 表 (`table_style`) |
+| :--- | :--- | :--- | :--- | :--- |
+| `dads`（デジタル庁） | 下部ブルーグラデーション | 48pt 章番号＋タイトル | 上部点線 | 淡色ヘッダー＋強調下線 |
+| `gov-uk` | 上部カラーバー | 下部太実線 | 下部細線 | ベタ塗り白抜きヘッダー |
+| `uswds` | 左縦アクセント帯 | 下部太実線 | 上部実線 | 淡色ヘッダー＋強調下線 |
+| `carbon` | 左縦アクセント帯 | 左アクセントバー | 上部実線 | ベタ塗り白抜きヘッダー |
+| `material` | 上部カラーバー | 装飾なし | 下部細線 | 淡色ヘッダー＋強調下線 |
+| `academic` / `editorial` | 下部水平線 | 下部太実線 | なし | 水平線のみ（booktabs 風） |
+
+### PPTX スライドとのシングルソース連携
+
+同じ Markdown 原稿を `--export pptx` で変換すると、表紙スライド左上に **文書番号**・**Normative/Informative**・**DRAFT** のピルバッジが自動配置され、本文スライドのフッターにも文書番号＋タイトルが自動表示されます（既存の右上機密性バッジとも重ならずに共存します）。
+
+### カスタムデザインシステム（`styles.yaml` / `layouts.yaml`）での宣言的上書き
+
+`DesignSystems/<name>/styles.yaml` の `document:` セクションと `layouts.yaml` の `presentation:` セクションで、Rust コードを変更せずに組織独自の雛形ルールを定義できます。
+
+```yaml
+# DesignSystems/<name>/styles.yaml
+document:
+  cover_accent: top_solid_bar          # bottom_gradient_dither | top_solid_bar | left_accent_stripe | minimal_rule | none
+  chapter_heading: left_accent_bar     # oversized_numeral_stack | bottom_rule | left_accent_bar | plain
+  section_rule: top_dotted             # top_dotted | top_solid | bottom_thin | none
+  table_style: solid_header            # tint_header_accent_bottom | solid_header | minimal_horizontal
+  toc_title: "目次"
+  footer_page_prefix: "p."
+```
+
+```yaml
+# DesignSystems/<name>/layouts.yaml
+presentation:
+  show_doc_number_badge: true
+  show_normative_badge: true
+  show_draft_badge: true
+  footer_doc_title: true
+```
+

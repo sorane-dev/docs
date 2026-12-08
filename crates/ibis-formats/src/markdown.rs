@@ -32,7 +32,7 @@
 //!   - Inline Data URI images `![alt](data:image/png;base64,...){width=... height=...}`
 
 mod browser_html;
-mod dads_guideline;
+mod document_template;
 mod diagrams;
 mod design_spec;
 mod marp;
@@ -1872,7 +1872,7 @@ fn parse_markdown_into(
     };
 
     let mut resolved_design_system = None;
-    let mut resolved_dads_guideline = None;
+    let mut resolved_doc_meta = None;
     let mut resolved_sensitivity: Option<crate::sensitivity::SensitivityLabel> = None;
     if let Some(frame) = frontmatter {
         if frame.damaged {
@@ -1881,7 +1881,7 @@ fn parse_markdown_into(
             roundtrip::store_profile(frame.metadata.trim_end_matches(['\r', '\n']).to_owned(), &mut doc.properties);
         } else {
             let ds_name = extract_design_system_name(frame.metadata);
-            let dads_spec = dads_guideline::parse_frontmatter(frame.metadata, ds_name.as_deref());
+            let doc_meta = document_template::parse_frontmatter(frame.metadata, ds_name.as_deref());
             if let Some(ds_name) = ds_name {
                 let theme = match crate::design_system::load(&ds_name, base_dir, system_design_systems_dir) {
                     Ok(ds) => ds.theme()?,
@@ -1892,13 +1892,13 @@ fn parse_markdown_into(
                 };
                 theme.apply_to_flow_styles(&mut ctx.styles);
                 resolved_design_system = Some(theme);
-            } else if dads_spec.is_some() {
-                let theme = slide_layout::builtin_design_system_theme("dads");
+            } else if let Some(ref meta) = doc_meta {
+                let theme = slide_layout::builtin_design_system_theme(meta.default_design_system);
                 theme.apply_to_flow_styles(&mut ctx.styles);
                 resolved_design_system = Some(theme);
             }
             apply_frontmatter(frame.metadata, doc, &mut ctx);
-            if let Some(spec) = dads_spec {
+            if let Some(meta) = doc_meta {
                 let mut fm_class = crate::sensitivity::parse_frontmatter_classification(frame.metadata);
                 if let Some(ref mut label) = fm_class.label {
                     let taxonomy = crate::sensitivity::ClassificationTaxonomy::resolve_for_dir(
@@ -1908,8 +1908,10 @@ fn parse_markdown_into(
                     label.resolve_with_taxonomy(&taxonomy);
                 }
                 resolved_sensitivity = fm_class.label;
-                dads_guideline::apply_page_and_styles(&spec, doc, &mut ctx.styles);
-                resolved_dads_guideline = Some(spec);
+                let theme = resolved_design_system
+                    .get_or_insert_with(|| slide_layout::builtin_design_system_theme(meta.default_design_system));
+                document_template::apply_page_and_styles(&meta, theme, doc, &mut ctx.styles);
+                resolved_doc_meta = Some(meta);
             }
         }
     }
@@ -2127,9 +2129,12 @@ fn parse_markdown_into(
     // If a TOC placeholder was inserted, populate its entries from the document headings.
     populate_toc_blocks(doc);
 
-    if let Some(ref spec) = resolved_dads_guideline {
-        dads_guideline::apply_postprocess(
-            spec,
+    if let Some(ref meta) = resolved_doc_meta
+        && let Some(ref theme) = resolved_design_system
+    {
+        document_template::apply_postprocess(
+            meta,
+            theme,
             resolved_sensitivity.as_ref(),
             doc,
             media,
@@ -11264,6 +11269,13 @@ pub fn open_markdown_presentation_with_in_memory_assets(
         .show_on_cover
         .or_else(|| ds_class.and_then(|c| c.show_on_cover))
         .unwrap_or(true);
+    let doc_meta = frontmatter.and_then(|fm| {
+        document_template::parse_presentation_meta(fm, builtin_ds_name.as_deref())
+    });
+    let pres_profile = ds_theme
+        .as_ref()
+        .and_then(|t| t.presentation_profile.clone())
+        .unwrap_or_default();
 
     let mut directives = marp::Directives::new(frontmatter.unwrap_or_default());
     let mut outgoing_transition = None;
@@ -11455,13 +11467,46 @@ pub fn open_markdown_presentation_with_in_memory_assets(
                     fresh_shape_id(),
                 ));
             }
-            if !suppress_chrome && let Some(footer_text) = &footer {
-                opened.presentation.slides[idx].shapes.push(slide_layout::footer_shape(
-                    footer_text,
-                    slide_size,
+            if !suppress_chrome {
+                if let Some(footer_text) = &footer {
+                    opened.presentation.slides[idx].shapes.push(slide_layout::footer_shape(
+                        footer_text,
+                        slide_size,
+                        &palette,
+                        fresh_shape_id(),
+                    ));
+                } else if pres_profile.footer_doc_title
+                    && let Some(ref meta) = doc_meta
+                {
+                    let doc_footer = meta.running_doc_title();
+                    if !doc_footer.is_empty() {
+                        opened.presentation.slides[idx].shapes.push(slide_layout::footer_shape(
+                            &doc_footer,
+                            slide_size,
+                            &palette,
+                            fresh_shape_id(),
+                        ));
+                    }
+                }
+            }
+            if let Some(ref meta) = doc_meta
+                && meta.has_slide_badges()
+            {
+                let is_cover_slide = idx == 0;
+                for (badge_id, badge_shape) in slide_layout::document_meta_badge_shapes(
+                    meta,
+                    &pres_profile,
                     &palette,
-                    fresh_shape_id(),
-                ));
+                    slide_size,
+                    is_cover_slide,
+                    &mut fresh_shape_id,
+                ) {
+                    opened.presentation.slides[idx].shapes.push(badge_shape);
+                    opened.presentation.slides[idx].shape_names.insert(
+                        badge_id,
+                        slide_layout::DOCUMENT_META_BADGE_SHAPE_NAME.to_string(),
+                    );
+                }
             }
             if let Some(ref label) = fm_class.label
                 && effective_placement.renders_visual()

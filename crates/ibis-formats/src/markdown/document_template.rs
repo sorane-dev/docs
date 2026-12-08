@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) masanork
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
-//! Digital Agency Design System (DADS) DS-671.1-inspired guideline document
-//! layout, cover page, badge bar (Normative / Informative, Draft, Sensitivity),
-//! section typography, and running header/footer generation for Markdown → DOCX/PDF.
+//! Design-system-driven document template foundation for Markdown → DOCX & PPTX.
+//!
+//! Provides:
+//! - [`DocumentMeta`]: format-agnostic metadata IR (document/DS number, series,
+//!   title, subtitle, date, organization, Normative/Informative conformance, draft
+//!   stage & label) shared across DOCX and PPTX generators.
+//! - Theme- and profile-driven DOCX rendering (cover page with pluggable
+//!   [`CoverAccentStyle`], badge bar, sensitivity handling card, TOC, chapter &
+//!   section headings, table styles, running header & right-aligned page footer).
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -15,28 +21,23 @@ use ibis_doc_model::{
     TabChange, TabLeader, TabStop, Watermark,
 };
 
+use crate::design_system::{
+    ChapterHeadingStyle, CoverAccentStyle, DesignSystemTheme, DocumentTemplateProfile,
+    SectionRuleStyle, TableVisualStyle,
+};
 use crate::sensitivity::SensitivityLabel;
 
 const EMU_PER_PT: i64 = 12_700;
-const EMU_PER_MM: f64 = 36_000.0;
 
-// Digital Agency Design System (DS-671.1 / DADS v2.1.0) palette
-const DADS_BLUE: Rgb = Rgb(0x0017C1);
-const DADS_BLUE_SECONDARY: Rgb = Rgb(0x3345CD);
-const DADS_BLUE_TINT: Rgb = Rgb(0xE8EEFF);
-const DADS_BLUE_BORDER: Rgb = Rgb(0xC5D7FB);
-const DADS_TEXT: Rgb = Rgb(0x1A1A1C);
-const DADS_MUTED: Rgb = Rgb(0x616164);
-const DADS_TABLE_STRIPE: Rgb = Rgb(0xF8FAFC);
-const DADS_TABLE_BORDER: Rgb = Rgb(0xD8D8DB);
-const DADS_TOC_RULE: Rgb = Rgb(0x94A3B8);
+// Neutral UI & Draft badge colours shared across design systems
+const TABLE_STRIPE: Rgb = Rgb(0xF8FAFC);
+const TABLE_BORDER: Rgb = Rgb(0xD8D8DB);
+const TOC_RULE: Rgb = Rgb(0x94A3B8);
+pub(super) const DRAFT_BG: Rgb = Rgb(0xFFF7ED);
+pub(super) const DRAFT_BORDER: Rgb = Rgb(0xC2410C);
+pub(super) const DRAFT_TEXT: Rgb = Rgb(0x9A3412);
 
-// Draft badge palette (high-contrast amber)
-const DRAFT_BG: Rgb = Rgb(0xFFF7ED);
-const DRAFT_BORDER: Rgb = Rgb(0xC2410C);
-const DRAFT_TEXT: Rgb = Rgb(0x9A3412);
-
-/// Normative / Informative conformance classification shown on DS guideline covers.
+/// Normative / Informative conformance classification shown on guideline covers & slides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NormativeStatus {
     Normative,
@@ -60,9 +61,9 @@ impl NormativeStatus {
     }
 }
 
-/// Parsed frontmatter configuration for DS-671.1-style DADS guideline documents.
+/// Format-agnostic document metadata IR parsed from YAML frontmatter and shared by DOCX & PPTX.
 #[derive(Clone, Debug)]
-pub(super) struct DadsGuidelineSpec {
+pub(super) struct DocumentMeta {
     pub(super) ds_number: Option<String>,
     pub(super) series: Option<String>,
     pub(super) title: Option<String>,
@@ -75,6 +76,7 @@ pub(super) struct DadsGuidelineSpec {
     pub(super) version: Option<String>,
     pub(super) draft_watermark: bool,
     pub(super) cover: bool,
+    pub(super) default_design_system: &'static str,
     pub(super) has_explicit_page_size: bool,
     pub(super) has_explicit_margins: bool,
     pub(super) has_explicit_header: bool,
@@ -82,8 +84,8 @@ pub(super) struct DadsGuidelineSpec {
     pub(super) has_explicit_watermark: bool,
 }
 
-impl DadsGuidelineSpec {
-    /// Formatted draft badge text (e.g. `"DRAFT"` or `"DRAFT (v0.3)"`).
+impl DocumentMeta {
+    /// Formatted draft badge text (e.g. `"DRAFT"` or `"DRAFT  v0.3"`).
     pub(super) fn effective_draft_badge(&self) -> Option<String> {
         if !self.is_draft {
             return None;
@@ -99,7 +101,7 @@ impl DadsGuidelineSpec {
     }
 
     /// Running footer/header document identifier (e.g. `"DS-671.1  ユーザビリティ導入ガイドブック"`).
-    fn running_doc_title(&self) -> String {
+    pub(super) fn running_doc_title(&self) -> String {
         match (self.ds_number.as_deref(), self.title.as_deref()) {
             (Some(ds), Some(t)) => format!("{ds}  {t}"),
             (Some(ds), None) => ds.to_string(),
@@ -107,6 +109,73 @@ impl DadsGuidelineSpec {
             (None, None) => String::new(),
         }
     }
+
+    /// Whether any cover/slide badge metadata is present (useful for PPTX badge rendering).
+    pub(super) fn has_slide_badges(&self) -> bool {
+        self.ds_number.is_some() || self.normative_status.is_some() || self.is_draft
+    }
+}
+
+/// Concrete palette & font set resolved from [`DesignSystemTheme`].
+struct ResolvedStyle<'a> {
+    primary: Rgb,
+    secondary: Rgb,
+    text: Rgb,
+    muted: Rgb,
+    tint: Rgb,
+    border_accent: Rgb,
+    heading_font: String,
+    body_font: String,
+    east_asian_font: String,
+    profile: &'a DocumentTemplateProfile,
+}
+
+impl<'a> ResolvedStyle<'a> {
+    fn from_theme(theme: &DesignSystemTheme, profile: &'a DocumentTemplateProfile) -> Self {
+        let primary = theme.primary;
+        let secondary = theme.secondary;
+        let text = theme.text;
+        let muted = blend_rgb(text, Rgb::WHITE, 40);
+        let tint = if theme.surface_subtle == Rgb::WHITE {
+            blend_rgb(primary, Rgb::WHITE, 90)
+        } else {
+            theme.surface_subtle
+        };
+        let border_accent = blend_rgb(primary, Rgb::WHITE, 75);
+        let body_font = theme
+            .body_font
+            .clone()
+            .unwrap_or_else(|| "Noto Sans JP".to_string());
+        let heading_font = theme
+            .heading_font
+            .clone()
+            .unwrap_or_else(|| body_font.clone());
+        let east_asian_font = theme
+            .east_asian_font
+            .clone()
+            .unwrap_or_else(|| "Noto Sans JP".to_string());
+
+        Self {
+            primary,
+            secondary,
+            text,
+            muted,
+            tint,
+            border_accent,
+            heading_font,
+            body_font,
+            east_asian_font,
+            profile,
+        }
+    }
+}
+
+fn blend_rgb(a: Rgb, b: Rgb, pct_b: u32) -> Rgb {
+    let pct_a = 100u32.saturating_sub(pct_b);
+    let mix = |ca: u8, cb: u8| -> u8 {
+        ((u32::from(ca) * pct_a + u32::from(cb) * pct_b + 50) / 100).min(255) as u8
+    };
+    Rgb::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }
 
 fn unquote(s: &str) -> String {
@@ -129,7 +198,7 @@ fn parse_bool_str(s: &str) -> bool {
     )
 }
 
-fn is_ds_guideline_template_name(name: &str) -> bool {
+fn is_dads_template_alias(name: &str) -> bool {
     matches!(
         name.trim().to_ascii_lowercase().replace('_', "-").as_str(),
         "ds-guideline"
@@ -141,21 +210,21 @@ fn is_ds_guideline_template_name(name: &str) -> bool {
     )
 }
 
-fn is_dads_design_system_name(name: &str) -> bool {
+fn is_generic_template_alias(name: &str) -> bool {
     matches!(
         name.trim().to_ascii_lowercase().replace('_', "-").as_str(),
-        "dads" | "digital-agency"
+        "guideline" | "guidebook" | "standard" | "spec" | "specification" | "report" | "design-system"
     )
 }
 
-/// Parse top-level frontmatter key-value pairs for DS-671.1 guideline styling.
+/// Parse top-level YAML frontmatter into a shared [`DocumentMeta`].
 ///
-/// Activates when:
-/// - `doc_template` / `document_template` / `template` is `"ds-guideline"` (or alias), OR
-/// - `design_system` is `"dads"` / `"digital-agency"` AND at least one DS guideline
-///   metadata key (`ds_number`, `doc_number`, `normative_status`, `conformance`, `normative`,
-///   `document_series`, `series`) is present.
-pub(super) fn parse_frontmatter(fm: &str, ds_name: Option<&str>) -> Option<DadsGuidelineSpec> {
+/// Activates templated rendering when:
+/// - `doc_template` / `document_template` / `template` selects a guideline/spec/report template, OR
+/// - `design_system` is specified AND at least one structured document metadata field
+///   (`ds_number`, `doc_number`, `document_id`, `normative_status`, `conformance`, `normative`,
+///   `series`, `document_series`, `draft`, or draft `status`) is present.
+pub(super) fn parse_frontmatter(fm: &str, ds_name: Option<&str>) -> Option<DocumentMeta> {
     let mut map: BTreeMap<String, String> = BTreeMap::new();
     for raw_line in fm.lines() {
         let trimmed = raw_line.trim();
@@ -174,11 +243,15 @@ pub(super) fn parse_frontmatter(fm: &str, ds_name: Option<&str>) -> Option<DadsG
         }
     }
 
-    let explicit_template = map
+    let raw_template = map
         .get("doc_template")
         .or_else(|| map.get("document_template"))
         .or_else(|| map.get("template"))
-        .is_some_and(|v| is_ds_guideline_template_name(v));
+        .map(String::as_str);
+
+    let is_dads_alias = raw_template.is_some_and(is_dads_template_alias);
+    let is_generic_alias = raw_template.is_some_and(is_generic_template_alias);
+    let explicit_template = is_dads_alias || is_generic_alias;
 
     let ds_number = map
         .get("ds_number")
@@ -199,10 +272,28 @@ pub(super) fn parse_frontmatter(fm: &str, ds_name: Option<&str>) -> Option<DadsG
         .or_else(|| map.get("位置づけ"))
         .and_then(|v| NormativeStatus::parse(v));
 
-    let dads_with_ds_meta = ds_name.is_some_and(is_dads_design_system_name)
-        && (ds_number.is_some() || normative_status.is_some() || series.is_some());
+    let status_is_draft = map
+        .get("status")
+        .or_else(|| map.get("stage"))
+        .or_else(|| map.get("ステータス"))
+        .is_some_and(|s| {
+            let low = s.trim().to_ascii_lowercase();
+            low.contains("draft")
+                || low.contains("wip")
+                || low.contains("review")
+                || low.contains("ドラフト")
+                || low.contains("素案")
+                || low.contains("案")
+                || low.contains("作業中")
+                || low.contains("検討中")
+        });
+    let flag_is_draft = map.get("draft").is_some_and(|v| parse_bool_str(v));
+    let is_draft = flag_is_draft || status_is_draft;
 
-    if !explicit_template && !dads_with_ds_meta {
+    let has_structured_meta =
+        ds_number.is_some() || normative_status.is_some() || series.is_some() || is_draft;
+
+    if !explicit_template && !(ds_name.is_some() && has_structured_meta) {
         return None;
     }
 
@@ -231,25 +322,6 @@ pub(super) fn parse_frontmatter(fm: &str, ds_name: Option<&str>) -> Option<DadsG
         .or_else(|| map.get("版"))
         .or_else(|| map.get("バージョン"))
         .cloned();
-
-    let status_is_draft = map
-        .get("status")
-        .or_else(|| map.get("stage"))
-        .or_else(|| map.get("ステータス"))
-        .is_some_and(|s| {
-            let low = s.trim().to_ascii_lowercase();
-            low.contains("draft")
-                || low.contains("wip")
-                || low.contains("review")
-                || low.contains("ドラフト")
-                || low.contains("素案")
-                || low.contains("案")
-                || low.contains("作業中")
-                || low.contains("検討中")
-        });
-    let flag_is_draft = map.get("draft").is_some_and(|v| parse_bool_str(v));
-    let is_draft = flag_is_draft || status_is_draft;
-
     let draft_label = map
         .get("draft_label")
         .or_else(|| map.get("status_label"))
@@ -273,7 +345,7 @@ pub(super) fn parse_frontmatter(fm: &str, ds_name: Option<&str>) -> Option<DadsG
     let has_explicit_footer = map.contains_key("footer");
     let has_explicit_watermark = map.contains_key("watermark");
 
-    Some(DadsGuidelineSpec {
+    Some(DocumentMeta {
         ds_number,
         series,
         title,
@@ -286,6 +358,7 @@ pub(super) fn parse_frontmatter(fm: &str, ds_name: Option<&str>) -> Option<DadsG
         version,
         draft_watermark,
         cover,
+        default_design_system: if is_dads_alias { "dads" } else { "dads" },
         has_explicit_page_size,
         has_explicit_margins,
         has_explicit_header,
@@ -294,31 +367,45 @@ pub(super) fn parse_frontmatter(fm: &str, ds_name: Option<&str>) -> Option<DadsG
     })
 }
 
-/// Apply DS-671.1 page geometry, typography, dotted H2 top border, and optional draft watermark.
+/// Parse metadata for PPTX slides without requiring `doc_template` (any frontmatter with
+/// `doc_number` / `ds_number` / `normative_status` / `draft` / `status: draft` works).
+pub(super) fn parse_presentation_meta(fm: &str, ds_name: Option<&str>) -> Option<DocumentMeta> {
+    if let Some(meta) = parse_frontmatter(fm, ds_name) {
+        return Some(meta);
+    }
+    parse_frontmatter(fm, Some("default"))
+}
+
+/// Apply page geometry, typography, heading rules, and optional draft watermark from
+/// [`DesignSystemTheme`] + [`DocumentTemplateProfile`].
 pub(super) fn apply_page_and_styles(
-    spec: &DadsGuidelineSpec,
+    meta: &DocumentMeta,
+    theme: &DesignSystemTheme,
     doc: &mut FlowDocument,
     styles: &mut FlowStyles,
 ) {
-    // A4 portrait with generous, balanced margins matching DS-671.1 (~18mm sides, ~22mm top/bottom)
-    if !spec.has_explicit_page_size {
-        doc.page.size = EmuSize::new(11_906 * 635, 16_838 * 635);
+    let default_profile = DocumentTemplateProfile::default();
+    let profile = theme.document_profile.as_ref().unwrap_or(&default_profile);
+    let rs = ResolvedStyle::from_theme(theme, profile);
+
+    if !meta.has_explicit_page_size {
+        doc.page.size = EmuSize::new(11_906 * 635, 16_838 * 635); // A4 portrait
     }
-    if !spec.has_explicit_margins {
-        doc.page.top = (22.0 * EMU_PER_MM).round() as Emu;
-        doc.page.bottom = (22.0 * EMU_PER_MM).round() as Emu;
-        doc.page.left = (18.0 * EMU_PER_MM).round() as Emu;
-        doc.page.right = (18.0 * EMU_PER_MM).round() as Emu;
+    if !meta.has_explicit_margins {
+        doc.page.top = profile.margin_top_emu;
+        doc.page.bottom = profile.margin_bottom_emu;
+        doc.page.left = profile.margin_left_emu;
+        doc.page.right = profile.margin_right_emu;
     }
 
-    // Body text: Noto Sans JP 9.5pt, 1.5x line height, crisp dark ink
-    let body_hp = 950u32;
-    styles.defaults_run.font = Some("Noto Sans JP".to_string());
-    styles.defaults_run.h_ansi_font = Some("Noto Sans JP".to_string());
-    styles.defaults_run.east_asian_font = Some("Noto Sans JP".to_string());
+    // Body defaults
+    let body_hp = profile.body_size_hp;
+    styles.defaults_run.font = Some(rs.body_font.clone());
+    styles.defaults_run.h_ansi_font = Some(rs.body_font.clone());
+    styles.defaults_run.east_asian_font = Some(rs.east_asian_font.clone());
     styles.defaults_run.size = Some(body_hp);
     styles.defaults_run.cs_size = Some(body_hp);
-    styles.defaults_run.color = Some(DADS_TEXT);
+    styles.defaults_run.color = Some(rs.text);
 
     if let Some(normal_id) = styles
         .default_paragraph
@@ -326,45 +413,86 @@ pub(super) fn apply_page_and_styles(
         .or_else(|| styles.paragraph_style_named("Normal").map(str::to_string))
         && let Some(st) = styles.styles.get_mut(&normal_id)
     {
-        st.run.font = Some("Noto Sans JP".to_string());
-        st.run.h_ansi_font = Some("Noto Sans JP".to_string());
-        st.run.east_asian_font = Some("Noto Sans JP".to_string());
+        st.run.font = Some(rs.body_font.clone());
+        st.run.h_ansi_font = Some(rs.body_font.clone());
+        st.run.east_asian_font = Some(rs.east_asian_font.clone());
         st.run.size = Some(body_hp);
         st.run.cs_size = Some(body_hp);
-        st.run.color = Some(DADS_TEXT);
+        st.run.color = Some(rs.text);
         st.run.theme_color = None;
-        st.para.line = Some(LineHeight::Auto(360)); // 1.5x
+        st.para.line = Some(LineHeight::Auto(profile.line_height_240));
         st.para.after = Some(6 * EMU_PER_PT);
     }
 
-    let normal_id = styles.default_paragraph.clone();
-    let heading_specs: [(u8, u32, Rgb, i64, i64, Option<FlowBorder>); 6] = [
-        // H1: Chapter title
-        (1, 2000, DADS_BLUE, 18, 10, None),
-        // H2: Section heading with DS-671.1 signature blue dotted top rule
-        (
-            2,
-            1400,
-            DADS_BLUE,
-            16,
-            8,
+    let h1_border: (Option<FlowBorder>, Option<FlowBorder>) = match profile.chapter_heading {
+        ChapterHeadingStyle::BottomRule => (
             Some(FlowBorder {
-                width: (1.5 * EMU_PER_PT as f64) as Emu,
-                color: DADS_BLUE,
-                style: BorderStyle::Dotted,
+                width: (2.0 * EMU_PER_PT as f64) as Emu,
+                color: rs.primary,
+                style: BorderStyle::Single,
+                space: 6 * EMU_PER_PT,
+                art: None,
+            }),
+            None,
+        ),
+        ChapterHeadingStyle::LeftAccentBar => (
+            None,
+            Some(FlowBorder {
+                width: (4.0 * EMU_PER_PT as f64) as Emu,
+                color: rs.primary,
+                style: BorderStyle::Single,
                 space: 8 * EMU_PER_PT,
                 art: None,
             }),
         ),
-        // H3: Subsection heading
-        (3, 1150, DADS_BLUE, 12, 5, None),
-        // H4: Minor heading
-        (4, 1050, DADS_BLUE_SECONDARY, 8, 4, None),
-        (5, 1000, DADS_BLUE_SECONDARY, 6, 3, None),
-        (6, 950, DADS_MUTED, 6, 3, None),
+        ChapterHeadingStyle::OversizedNumeralStack | ChapterHeadingStyle::Plain => (None, None),
+    };
+
+    let (h2_top_border, h2_bottom_border) = match profile.section_rule {
+        SectionRuleStyle::TopDotted => (
+            Some(FlowBorder {
+                width: (1.5 * EMU_PER_PT as f64) as Emu,
+                color: rs.primary,
+                style: BorderStyle::Dotted,
+                space: 8 * EMU_PER_PT,
+                art: None,
+            }),
+            None,
+        ),
+        SectionRuleStyle::TopSolid => (
+            Some(FlowBorder {
+                width: (1.0 * EMU_PER_PT as f64) as Emu,
+                color: rs.primary,
+                style: BorderStyle::Single,
+                space: 8 * EMU_PER_PT,
+                art: None,
+            }),
+            None,
+        ),
+        SectionRuleStyle::BottomThin => (
+            None,
+            Some(FlowBorder {
+                width: (0.75 * EMU_PER_PT as f64) as Emu,
+                color: rs.border_accent,
+                style: BorderStyle::Single,
+                space: 4 * EMU_PER_PT,
+                art: None,
+            }),
+        ),
+        SectionRuleStyle::None => (None, None),
+    };
+
+    let normal_id = styles.default_paragraph.clone();
+    let heading_specs: [(u8, u32, Rgb, i64, i64); 6] = [
+        (1, 2000, rs.primary, 18, 10),
+        (2, 1400, rs.primary, 16, 8),
+        (3, 1150, rs.primary, 12, 5),
+        (4, 1050, rs.secondary, 8, 4),
+        (5, 1000, rs.secondary, 6, 3),
+        (6, 950, rs.muted, 6, 3),
     ];
 
-    for (level, size_hp, color, before_pt, after_pt, top_border) in heading_specs {
+    for (level, size_hp, color, before_pt, after_pt) in heading_specs {
         let name = format!("heading {level}");
         let id = styles
             .paragraph_style_named(&name)
@@ -387,25 +515,42 @@ pub(super) fn apply_page_and_styles(
         entry.para.after = Some(after_pt * EMU_PER_PT);
         entry.para.keep_next = Some(true);
         entry.para.keep_lines = Some(true);
-        if let Some(border) = top_border {
-            entry.para.borders[0] = Some(Some(border));
+        entry.para.align = Some(FlowAlign::Left);
+        if level == 1 {
+            if let Some(b) = h1_border.0 {
+                entry.para.borders[2] = Some(Some(b));
+            }
+            if let Some(b) = h1_border.1 {
+                entry.para.borders[3] = Some(Some(b));
+                entry.para.left = Some(4 * EMU_PER_PT);
+            }
+        } else if level == 2 {
+            if let Some(b) = h2_top_border {
+                entry.para.borders[0] = Some(Some(b));
+            }
+            if let Some(b) = h2_bottom_border {
+                entry.para.borders[2] = Some(Some(b));
+            }
         }
         entry.run.bold = Some(true);
         entry.run.size = Some(size_hp);
         entry.run.cs_size = Some(size_hp);
         entry.run.color = Some(color);
         entry.run.theme_color = None;
-        entry.run.font = Some("Noto Sans JP".to_string());
-        entry.run.h_ansi_font = Some("Noto Sans JP".to_string());
-        entry.run.east_asian_font = Some("Noto Sans JP".to_string());
+        entry.run.font = Some(rs.heading_font.clone());
+        entry.run.h_ansi_font = Some(rs.heading_font.clone());
+        entry.run.east_asian_font = Some(rs.east_asian_font.clone());
     }
 
     // Automatic subtle DRAFT watermark when in draft stage and user didn't specify one
-    if spec.is_draft && spec.draft_watermark && !spec.has_explicit_watermark && doc.watermark.is_none()
+    if meta.is_draft
+        && meta.draft_watermark
+        && !meta.has_explicit_watermark
+        && doc.watermark.is_none()
     {
         doc.watermark = Some(Watermark {
             text: "DRAFT".to_string(),
-            font: "Noto Sans JP".to_string(),
+            font: rs.heading_font,
             color: Rgb(0xD8DCE6),
             semitransparent: true,
             rotation: -45,
@@ -414,20 +559,24 @@ pub(super) fn apply_page_and_styles(
     }
 }
 
-/// Apply post-parse DS-671.1 layout enhancements:
-/// - Style body tables with DADS blue-tint header & subtle zebra striping
-/// - Style TOC entries with `CONTENTS` header and chapter dividers
-/// - Format chapter H1 headings (`"1 概要"` → large chapter numeral + title + page break)
-/// - Prepend cover page (DS number, series, title, subtitle, date, org, Normative/Informative,
-///   Draft, Sensitivity badges & handling card, bottom blue gradient graphic)
-/// - Set DS-671.1 running header and `page {page}` footer (suppressed on cover via `title_page`)
+/// Apply post-parse design-system document layout:
+/// - Style body tables according to [`TableVisualStyle`]
+/// - Style TOC entries with configurable `toc_title` and chapter dividers
+/// - Format chapter H1 headings according to [`ChapterHeadingStyle`]
+/// - Prepend cover page with [`CoverAccentStyle`], badges, and handling notice card
+/// - Set running header and right-aligned running footer (suppressed on cover via `title_page`)
 pub(super) fn apply_postprocess(
-    spec: &DadsGuidelineSpec,
+    meta: &DocumentMeta,
+    theme: &DesignSystemTheme,
     sensitivity: Option<&SensitivityLabel>,
     doc: &mut FlowDocument,
     media: &mut Vec<Media>,
     next_media_id: &mut u64,
 ) {
+    let default_profile = DocumentTemplateProfile::default();
+    let profile = theme.document_profile.as_ref().unwrap_or(&default_profile);
+    let rs = ResolvedStyle::from_theme(theme, profile);
+
     let mut next_id = doc.new_id().max(1000);
     let mut fresh_id = || {
         let id = next_id;
@@ -435,25 +584,26 @@ pub(super) fn apply_postprocess(
         id
     };
 
-    // 1. Style GFM tables in body with DADS palette
+    // 1. Style GFM tables in body according to TableVisualStyle
     for block in &mut doc.body {
         if let Block::Table(table) = block {
-            style_dads_table(table, &doc.styles);
+            style_table(table, &rs, &doc.styles);
         }
     }
 
     // 2. Style TOC blocks if `::: toc` was expanded
-    style_toc_section(doc, &mut fresh_id);
+    style_toc_section(doc, &rs, &mut fresh_id);
 
-    // 3. Format H1 chapter headings (page break before chapters after the first, large numeral split)
-    format_chapter_headings(doc, spec.cover);
+    // 3. Format H1 chapter headings
+    format_chapter_headings(doc, &rs, meta.cover);
 
     let content_width = (doc.page.size.width - doc.page.left - doc.page.right).max(1_000_000);
 
     // 4. Prepend cover page
-    if spec.cover {
+    if meta.cover {
         let cover_blocks = build_cover_blocks(
-            spec,
+            meta,
+            &rs,
             sensitivity,
             content_width,
             &doc.styles,
@@ -463,7 +613,6 @@ pub(super) fn apply_postprocess(
         );
         doc.body.splice(0..0, cover_blocks);
         doc.title_page = true;
-        // Keep cover page header & footer clean
         doc.header_first.clear();
         doc.footer_first.clear();
         doc.linked[2] = false;
@@ -471,57 +620,87 @@ pub(super) fn apply_postprocess(
     }
 
     // 5. Running header (pages 2+)
-    if !spec.has_explicit_header {
-        let header_p = build_running_header(spec, sensitivity, &doc.styles, &mut fresh_id);
-        if let Some(p) = header_p {
-            doc.header = vec![Block::Paragraph(p)];
+    if !meta.has_explicit_header {
+        if let Some(header_p) = build_running_header(meta, &rs, sensitivity, &doc.styles, &mut fresh_id) {
+            doc.header = vec![Block::Paragraph(header_p)];
             doc.linked[0] = false;
         }
     }
 
-    // 6. Running footer (pages 2+): left doc title, right `page {page}`
-    if !spec.has_explicit_footer {
-        let footer_p = build_running_footer(spec, content_width, &doc.styles, &mut fresh_id);
+    // 6. Running footer (pages 2+): left doc title, right `<prefix>{page}`
+    if !meta.has_explicit_footer {
+        let footer_p = build_running_footer(meta, &rs, content_width, &doc.styles, &mut fresh_id);
         doc.footer = vec![Block::Paragraph(footer_p)];
         doc.linked[1] = false;
     }
 }
 
-fn style_dads_table(table: &mut FlowTable, styles: &FlowStyles) {
+fn style_table(table: &mut FlowTable, rs: &ResolvedStyle<'_>, styles: &FlowStyles) {
     let thin_border = FlowBorder {
         width: (0.5 * EMU_PER_PT as f64) as Emu,
-        color: DADS_TABLE_BORDER,
+        color: TABLE_BORDER,
         style: BorderStyle::Single,
         space: 0,
         art: None,
     };
     let header_bottom = FlowBorder {
         width: (1.5 * EMU_PER_PT as f64) as Emu,
-        color: DADS_BLUE,
+        color: rs.primary,
         style: BorderStyle::Single,
         space: 0,
         art: None,
     };
     let header_edge = FlowBorder {
         width: (0.5 * EMU_PER_PT as f64) as Emu,
-        color: DADS_BLUE_BORDER,
+        color: rs.border_accent,
+        style: BorderStyle::Single,
+        space: 0,
+        art: None,
+    };
+    let booktabs_top = FlowBorder {
+        width: (1.25 * EMU_PER_PT as f64) as Emu,
+        color: rs.text,
+        style: BorderStyle::Single,
+        space: 0,
+        art: None,
+    };
+    let booktabs_mid = FlowBorder {
+        width: (0.75 * EMU_PER_PT as f64) as Emu,
+        color: rs.text,
         style: BorderStyle::Single,
         space: 0,
         art: None,
     };
 
-    table.borders = [
-        Some(Some(thin_border)),
-        Some(Some(thin_border)),
-        Some(Some(thin_border)),
-        Some(Some(thin_border)),
-        Some(Some(thin_border)),
-        Some(Some(thin_border)),
-    ];
+    match rs.profile.table_style {
+        TableVisualStyle::MinimalHorizontal => {
+            table.borders = [
+                Some(Some(booktabs_top)),
+                Some(None),
+                Some(Some(booktabs_top)),
+                Some(None),
+                Some(Some(thin_border)),
+                Some(None),
+            ];
+        }
+        TableVisualStyle::TintHeaderAccentBottom | TableVisualStyle::SolidHeader => {
+            table.borders = [
+                Some(Some(thin_border)),
+                Some(Some(thin_border)),
+                Some(Some(thin_border)),
+                Some(Some(thin_border)),
+                Some(Some(thin_border)),
+                Some(Some(thin_border)),
+            ];
+        }
+    }
 
+    let row_count = table.rows.len();
     for (r_idx, row) in table.rows.iter_mut().enumerate() {
         let is_header = row.header || r_idx == 0;
+        let is_last = r_idx + 1 == row_count;
         let is_stripe = !is_header && r_idx % 2 == 0;
+
         for cell in &mut row.cells {
             cell.margins = [
                 5 * EMU_PER_PT,
@@ -529,40 +708,86 @@ fn style_dads_table(table: &mut FlowTable, styles: &FlowStyles) {
                 5 * EMU_PER_PT,
                 7 * EMU_PER_PT,
             ];
-            if is_header {
-                cell.shading = Some(DADS_BLUE_TINT);
-                cell.borders = [
-                    Some(header_edge),
-                    Some(header_edge),
-                    Some(header_bottom),
-                    Some(header_edge),
-                ];
-                cell.own_borders = [
-                    Some(Some(header_edge)),
-                    Some(Some(header_edge)),
-                    Some(Some(header_bottom)),
-                    Some(Some(header_edge)),
-                ];
-            } else {
-                if is_stripe {
-                    cell.shading = Some(DADS_TABLE_STRIPE);
+
+            match rs.profile.table_style {
+                TableVisualStyle::TintHeaderAccentBottom => {
+                    if is_header {
+                        cell.shading = Some(rs.tint);
+                        cell.borders = [
+                            Some(header_edge),
+                            Some(header_edge),
+                            Some(header_bottom),
+                            Some(header_edge),
+                        ];
+                        cell.own_borders = [
+                            Some(Some(header_edge)),
+                            Some(Some(header_edge)),
+                            Some(Some(header_bottom)),
+                            Some(Some(header_edge)),
+                        ];
+                    } else {
+                        if is_stripe {
+                            cell.shading = Some(TABLE_STRIPE);
+                        }
+                        cell.borders = [Some(thin_border); 4];
+                    }
                 }
-                cell.borders = [
-                    Some(thin_border),
-                    Some(thin_border),
-                    Some(thin_border),
-                    Some(thin_border),
-                ];
+                TableVisualStyle::SolidHeader => {
+                    if is_header {
+                        cell.shading = Some(rs.primary);
+                        cell.borders = [Some(header_bottom); 4];
+                        cell.own_borders = [Some(Some(header_bottom)); 4];
+                    } else {
+                        if is_stripe {
+                            cell.shading = Some(TABLE_STRIPE);
+                        }
+                        cell.borders = [Some(thin_border); 4];
+                    }
+                }
+                TableVisualStyle::MinimalHorizontal => {
+                    cell.shading = None;
+                    if is_header {
+                        cell.borders = [Some(booktabs_top), None, Some(booktabs_mid), None];
+                        cell.own_borders = [
+                            Some(Some(booktabs_top)),
+                            Some(None),
+                            Some(Some(booktabs_mid)),
+                            Some(None),
+                        ];
+                    } else if is_last {
+                        cell.borders = [None, None, Some(booktabs_top), None];
+                        cell.own_borders = [
+                            Some(None),
+                            Some(None),
+                            Some(Some(booktabs_top)),
+                            Some(None),
+                        ];
+                    } else {
+                        cell.borders = [None, None, Some(thin_border), None];
+                        cell.own_borders = [
+                            Some(None),
+                            Some(None),
+                            Some(Some(thin_border)),
+                            Some(None),
+                        ];
+                    }
+                }
             }
+
             for blk in &mut cell.blocks {
                 if let Block::Paragraph(p) = blk {
                     p.direct.before = Some(0);
                     p.direct.after = Some(0);
-                    p.direct.line = Some(LineHeight::Auto(312)); // 1.3x inside tables
+                    p.direct.line = Some(LineHeight::Auto(312));
                     if is_header {
+                        let hdr_color = match rs.profile.table_style {
+                            TableVisualStyle::SolidHeader => Rgb::WHITE,
+                            TableVisualStyle::TintHeaderAccentBottom => rs.primary,
+                            TableVisualStyle::MinimalHorizontal => rs.text,
+                        };
                         for run in &mut p.runs {
                             run.format.bold = Some(true);
-                            run.format.color = Some(DADS_BLUE);
+                            run.format.color = Some(hdr_color);
                         }
                     }
                     p.resolve(styles);
@@ -572,7 +797,11 @@ fn style_dads_table(table: &mut FlowTable, styles: &FlowStyles) {
     }
 }
 
-fn style_toc_section(doc: &mut FlowDocument, fresh_id: &mut impl FnMut() -> u32) {
+fn style_toc_section(
+    doc: &mut FlowDocument,
+    rs: &ResolvedStyle<'_>,
+    fresh_id: &mut impl FnMut() -> u32,
+) {
     let Some(start_idx) = doc.body.iter().position(|b| {
         matches!(
             b,
@@ -600,7 +829,7 @@ fn style_toc_section(doc: &mut FlowDocument, fresh_id: &mut impl FnMut() -> u32)
                 p.direct.after = Some(4 * EMU_PER_PT);
                 p.direct.borders[0] = Some(Some(FlowBorder {
                     width: (0.75 * EMU_PER_PT as f64) as Emu,
-                    color: DADS_TOC_RULE,
+                    color: TOC_RULE,
                     style: BorderStyle::Single,
                     space: 6 * EMU_PER_PT,
                     art: None,
@@ -608,37 +837,36 @@ fn style_toc_section(doc: &mut FlowDocument, fresh_id: &mut impl FnMut() -> u32)
                 for run in &mut p.runs {
                     run.format.bold = Some(true);
                     run.format.size = Some(1100);
-                    run.format.color = Some(DADS_BLUE);
+                    run.format.color = Some(rs.primary);
                 }
             } else {
                 p.direct.before = Some(1 * EMU_PER_PT);
                 p.direct.after = Some(2 * EMU_PER_PT);
                 for run in &mut p.runs {
                     run.format.size = Some(900);
-                    run.format.color = Some(DADS_TEXT);
+                    run.format.color = Some(rs.text);
                 }
             }
             p.resolve(&doc.styles);
         }
     }
 
-    // Insert "CONTENTS" heading right before the TOC entries
     let mut contents_p = FlowParagraph {
         id: fresh_id(),
         style: doc.styles.default_paragraph.clone(),
         direct: ParaFormat {
+            align: Some(FlowAlign::Left),
             before: Some(4 * EMU_PER_PT),
             after: Some(12 * EMU_PER_PT),
             keep_next: Some(true),
             ..ParaFormat::default()
         },
-        runs: vec![styled_text_run("CONTENTS", 1500, true, DADS_BLUE)],
+        runs: vec![styled_run(&rs.profile.toc_title, 1500, true, rs.primary, rs, true)],
         ..FlowParagraph::default()
     };
     contents_p.resolve(&doc.styles);
     doc.body.insert(start_idx, Block::Paragraph(contents_p));
 
-    // Add a page break right after the TOC so chapter 1 starts cleanly on the next page
     let after_toc = end_idx + 2;
     let next_is_h1 = doc.body.get(after_toc).is_some_and(is_heading_1);
     if !next_is_h1 {
@@ -662,7 +890,6 @@ fn is_heading_1(block: &Block) -> bool {
     })
 }
 
-/// Split `"1 概要"` or `"1. 概要"` into `Some(("1", "概要"))` for DS-671.1 large chapter numerals.
 fn split_chapter_heading(text: &str) -> Option<(&str, &str)> {
     let trimmed = text.trim();
     let num_end = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
@@ -682,33 +909,31 @@ fn split_chapter_heading(text: &str) -> Option<(&str, &str)> {
     Some((num, title))
 }
 
-fn format_chapter_headings(doc: &mut FlowDocument, has_cover: bool) {
+fn format_chapter_headings(doc: &mut FlowDocument, rs: &ResolvedStyle<'_>, has_cover: bool) {
     let mut seen_h1 = 0usize;
     let mut seen_non_empty_before_h1 = false;
 
     for block in &mut doc.body {
         if is_heading_1(block) {
             if let Block::Paragraph(p) = block {
-                // Start every chapter on a new page (except the very first block right after cover
-                // which already ends with a page break).
                 if seen_h1 > 0 || (seen_non_empty_before_h1 && !has_cover) || seen_non_empty_before_h1
                 {
                     p.direct.page_break_before = Some(true);
                 }
 
-                // Format "1 概要" / "1. 概要" into DS-671.1 oversized blue chapter numeral + title
-                let full_text = p.text();
-                if let Some((num, title)) = split_chapter_heading(&full_text) {
-                    let num_owned = num.to_string();
-                    let title_owned = title.to_string();
-                    let mut num_run = styled_text_run(&num_owned, 4800, false, DADS_BLUE);
-                    num_run.format.bold = Some(false);
-                    let br_run = FlowRun::new(FlowRunKind::LineBreak, FlowRunStyle::default());
-                    let title_run = styled_text_run(&title_owned, 2000, true, DADS_BLUE);
-                    p.runs = vec![num_run, br_run, title_run];
-                    p.direct.line = Some(LineHeight::Auto(276)); // 1.15x tight chapter lockup
-                    p.direct.before = Some(0);
-                    p.direct.after = Some(16 * EMU_PER_PT);
+                if rs.profile.chapter_heading == ChapterHeadingStyle::OversizedNumeralStack {
+                    let full_text = p.text();
+                    if let Some((num, title)) = split_chapter_heading(&full_text) {
+                        let num_owned = num.to_string();
+                        let title_owned = title.to_string();
+                        let num_run = styled_run(&num_owned, 4800, false, rs.primary, rs, true);
+                        let br_run = FlowRun::new(FlowRunKind::LineBreak, FlowRunStyle::default());
+                        let title_run = styled_run(&title_owned, 2000, true, rs.primary, rs, true);
+                        p.runs = vec![num_run, br_run, title_run];
+                        p.direct.line = Some(LineHeight::Auto(276));
+                        p.direct.before = Some(0);
+                        p.direct.after = Some(16 * EMU_PER_PT);
+                    }
                 }
                 p.resolve(&doc.styles);
             }
@@ -719,15 +944,24 @@ fn format_chapter_headings(doc: &mut FlowDocument, has_cover: bool) {
     }
 }
 
-fn styled_text_run(text: &str, size_hp: u32, bold: bool, color: Rgb) -> FlowRun {
-    let mut r = FlowRun::new(
-        FlowRunKind::Text(text.to_string()),
-        FlowRunStyle::default(),
-    );
+fn styled_run(
+    text: &str,
+    size_hp: u32,
+    bold: bool,
+    color: Rgb,
+    rs: &ResolvedStyle<'_>,
+    use_heading_font: bool,
+) -> FlowRun {
+    let font = if use_heading_font {
+        &rs.heading_font
+    } else {
+        &rs.body_font
+    };
+    let mut r = FlowRun::new(FlowRunKind::Text(text.to_string()), FlowRunStyle::default());
     r.format = RunFormat {
-        font: Some("Noto Sans JP".to_string()),
-        h_ansi_font: Some("Noto Sans JP".to_string()),
-        east_asian_font: Some("Noto Sans JP".to_string()),
+        font: Some(font.clone()),
+        h_ansi_font: Some(font.clone()),
+        east_asian_font: Some(rs.east_asian_font.clone()),
         size: Some(size_hp),
         cs_size: Some(size_hp),
         bold: Some(bold),
@@ -738,7 +972,8 @@ fn styled_text_run(text: &str, size_hp: u32, bold: bool, color: Rgb) -> FlowRun 
 }
 
 fn build_cover_blocks(
-    spec: &DadsGuidelineSpec,
+    meta: &DocumentMeta,
+    rs: &ResolvedStyle<'_>,
     sensitivity: Option<&SensitivityLabel>,
     content_width: Emu,
     styles: &FlowStyles,
@@ -759,17 +994,42 @@ fn build_cover_blocks(
             || !l.tags.is_empty()
     });
 
-    // 1. DS number + series line (e.g. "DS-671.1   デジタル社会推進実践ガイドブック")
-    if spec.ds_number.is_some() || spec.series.is_some() {
+    // Optional top solid brand bar (GOV.UK / Material style)
+    if rs.profile.cover_accent == CoverAccentStyle::TopSolidBar {
+        blocks.push(Block::Table(build_top_solid_bar(
+            rs.primary,
+            content_width,
+            styles,
+            fresh_id,
+        )));
+        let mut sp = FlowParagraph {
+            id: fresh_id(),
+            style: default_style.clone(),
+            direct: ParaFormat {
+                before: Some(0),
+                after: Some(14 * EMU_PER_PT),
+                line: Some(LineHeight::Exact(4 * EMU_PER_PT)),
+                ..ParaFormat::default()
+            },
+            ..FlowParagraph::default()
+        };
+        sp.resolve(styles);
+        blocks.push(Block::Paragraph(sp));
+    }
+
+    // Build header text paragraphs (DS number + series, title, subtitle, date & org)
+    let mut header_blocks: Vec<Block> = Vec::new();
+
+    if meta.ds_number.is_some() || meta.series.is_some() {
         let mut runs = Vec::new();
-        if let Some(ds) = &spec.ds_number {
-            runs.push(styled_text_run(ds, 2200, true, DADS_BLUE));
+        if let Some(ds) = &meta.ds_number {
+            runs.push(styled_run(ds, 2200, true, rs.primary, rs, true));
         }
-        if let Some(series) = &spec.series {
+        if let Some(series) = &meta.series {
             if !runs.is_empty() {
-                runs.push(styled_text_run("   ", 1150, false, DADS_BLUE));
+                runs.push(styled_run("   ", 1150, false, rs.primary, rs, true));
             }
-            runs.push(styled_text_run(series, 1150, true, DADS_BLUE));
+            runs.push(styled_run(series, 1150, true, rs.primary, rs, true));
         }
         let mut p = FlowParagraph {
             id: fresh_id(),
@@ -785,11 +1045,10 @@ fn build_cover_blocks(
             ..FlowParagraph::default()
         };
         p.resolve(styles);
-        blocks.push(Block::Paragraph(p));
+        header_blocks.push(Block::Paragraph(p));
     }
 
-    // 2. Main Japanese title (28pt Bold DADS Blue, 24pt when handling card is shown)
-    if let Some(title) = &spec.title {
+    if let Some(title) = &meta.title {
         let title_hp = if has_handling_card { 2400 } else { 2800 };
         let mut p = FlowParagraph {
             id: fresh_id(),
@@ -798,18 +1057,17 @@ fn build_cover_blocks(
                 align: Some(FlowAlign::Left),
                 before: Some(2 * EMU_PER_PT),
                 after: Some(if has_handling_card { 6 } else { 8 } * EMU_PER_PT),
-                line: Some(LineHeight::Auto(288)), // 1.2x
+                line: Some(LineHeight::Auto(288)),
                 ..ParaFormat::default()
             },
-            runs: vec![styled_text_run(title, title_hp, true, DADS_BLUE)],
+            runs: vec![styled_run(title, title_hp, true, rs.primary, rs, true)],
             ..FlowParagraph::default()
         };
         p.resolve(styles);
-        blocks.push(Block::Paragraph(p));
+        header_blocks.push(Block::Paragraph(p));
     }
 
-    // 3. English subtitle (19pt Bold DADS Blue, 16pt when handling card is shown)
-    if let Some(subtitle) = &spec.subtitle {
+    if let Some(subtitle) = &meta.subtitle {
         let sub_hp = if has_handling_card { 1600 } else { 1900 };
         let mut p = FlowParagraph {
             id: fresh_id(),
@@ -821,24 +1079,23 @@ fn build_cover_blocks(
                 line: Some(LineHeight::Auto(264)),
                 ..ParaFormat::default()
             },
-            runs: vec![styled_text_run(subtitle, sub_hp, true, DADS_BLUE)],
+            runs: vec![styled_run(subtitle, sub_hp, true, rs.primary, rs, true)],
             ..FlowParagraph::default()
         };
         p.resolve(styles);
-        blocks.push(Block::Paragraph(p));
+        header_blocks.push(Block::Paragraph(p));
     }
 
-    // 4. Published date & organization (11pt Bold DADS Blue)
-    if spec.date.is_some() || spec.organization.is_some() {
+    if meta.date.is_some() || meta.organization.is_some() {
         let mut runs = Vec::new();
-        if let Some(date) = &spec.date {
-            runs.push(styled_text_run(date, 1100, true, DADS_BLUE));
+        if let Some(date) = &meta.date {
+            runs.push(styled_run(date, 1100, true, rs.primary, rs, false));
         }
-        if let Some(org) = &spec.organization {
+        if let Some(org) = &meta.organization {
             if !runs.is_empty() {
                 runs.push(FlowRun::new(FlowRunKind::LineBreak, FlowRunStyle::default()));
             }
-            runs.push(styled_text_run(org, 1100, true, DADS_BLUE));
+            runs.push(styled_run(org, 1100, true, rs.primary, rs, false));
         }
         let mut p = FlowParagraph {
             id: fresh_id(),
@@ -854,30 +1111,55 @@ fn build_cover_blocks(
             ..FlowParagraph::default()
         };
         p.resolve(styles);
-        blocks.push(Block::Paragraph(p));
+        header_blocks.push(Block::Paragraph(p));
     }
 
-    // 5. Badge bar: Normative/Informative + Draft + Sensitivity badges side by side
+    // Wrap cover header in a left-stripe container for USWDS / Carbon styles
+    if rs.profile.cover_accent == CoverAccentStyle::LeftAccentStripe && !header_blocks.is_empty() {
+        blocks.push(Block::Table(wrap_with_left_accent_stripe(
+            header_blocks,
+            rs.primary,
+            content_width,
+            fresh_id,
+        )));
+        let mut sp = FlowParagraph {
+            id: fresh_id(),
+            style: default_style.clone(),
+            direct: ParaFormat {
+                before: Some(0),
+                after: Some(10 * EMU_PER_PT),
+                line: Some(LineHeight::Exact(4 * EMU_PER_PT)),
+                ..ParaFormat::default()
+            },
+            ..FlowParagraph::default()
+        };
+        sp.resolve(styles);
+        blocks.push(Block::Paragraph(sp));
+    } else {
+        blocks.extend(header_blocks);
+    }
+
+    // Badge bar: Normative/Informative + Draft + Sensitivity
     let mut badges: Vec<(String, Rgb, Rgb, Rgb, Emu)> = Vec::new();
-    if let Some(ns) = spec.normative_status {
+    if let Some(ns) = meta.normative_status {
         match ns {
             NormativeStatus::Informative => badges.push((
                 ns.label().to_string(),
                 Rgb::WHITE,
-                DADS_BLUE,
-                DADS_BLUE,
+                rs.primary,
+                rs.primary,
                 (1.0 * EMU_PER_PT as f64) as Emu,
             )),
             NormativeStatus::Normative => badges.push((
                 ns.label().to_string(),
-                DADS_BLUE,
-                DADS_BLUE,
+                rs.primary,
+                rs.primary,
                 Rgb::WHITE,
                 (1.0 * EMU_PER_PT as f64) as Emu,
             )),
         }
     }
-    if let Some(draft_text) = spec.effective_draft_badge() {
+    if let Some(draft_text) = meta.effective_draft_badge() {
         badges.push((
             draft_text,
             DRAFT_BG,
@@ -898,11 +1180,11 @@ fn build_cover_blocks(
     }
 
     if !badges.is_empty() {
-        let badge_table = build_cover_badge_table(&badges, styles, fresh_id);
+        let badge_table = build_cover_badge_table(&badges, rs, styles, fresh_id);
         blocks.push(Block::Table(badge_table));
     }
 
-    // 6. Handling / classification notice card (when sensitivity details or draft metadata exist)
+    // Handling / classification notice card
     if let Some(label) = sensitivity.filter(|_| has_handling_card) {
         let mut spacer = FlowParagraph {
             id: fresh_id(),
@@ -918,71 +1200,192 @@ fn build_cover_blocks(
         spacer.resolve(styles);
         blocks.push(Block::Paragraph(spacer));
 
-        let card = build_handling_notice_card(label, content_width, styles, fresh_id);
+        let card = build_handling_notice_card(label, rs, content_width, styles, fresh_id);
         blocks.push(Block::Table(card));
     }
 
-    // 7. Bottom DS-671.1 blue gradient graphic
-    // Adjust height dynamically so the cover always fits cleanly on Page 1.
-    let gradient_height_mm = if has_handling_card { 38.0 } else { 88.0 };
-    let spacer_pt = if has_handling_card { 12 } else { 64 };
-    let mut grad_spacer = FlowParagraph {
-        id: fresh_id(),
-        style: default_style.clone(),
-        direct: ParaFormat {
-            before: Some(spacer_pt * EMU_PER_PT),
-            after: Some(0),
-            line: Some(LineHeight::Exact(4 * EMU_PER_PT)),
-            ..ParaFormat::default()
-        },
-        ..FlowParagraph::default()
-    };
-    grad_spacer.resolve(styles);
-    blocks.push(Block::Paragraph(grad_spacer));
-
-    let png_bytes = generate_dads_cover_gradient_png(640, 320);
-    let media_id = MediaId(*next_media_id);
-    *next_media_id += 1;
-    media.push(Media {
-        id: media_id,
-        format: MediaFormat::Png,
-        data: png_bytes.into(),
-    });
-    let grad_size = EmuSize::new(content_width, (gradient_height_mm * EMU_PER_MM).round() as Emu);
-    let mut grad_p = FlowParagraph {
-        id: fresh_id(),
-        style: default_style.clone(),
-        direct: ParaFormat {
-            before: Some(0),
-            after: Some(0),
-            align: Some(FlowAlign::Center),
-            ..ParaFormat::default()
-        },
-        runs: vec![
-            FlowRun::new(
-                FlowRunKind::Picture {
-                    media: media_id,
-                    size: grad_size,
-                    look: PictureLook::default(),
+    // Cover bottom/closing accent + page break
+    match rs.profile.cover_accent {
+        CoverAccentStyle::BottomGradientDither => {
+            let gradient_height_mm = if has_handling_card { 38.0 } else { 88.0 };
+            let spacer_pt = if has_handling_card { 12 } else { 64 };
+            let mut grad_spacer = FlowParagraph {
+                id: fresh_id(),
+                style: default_style.clone(),
+                direct: ParaFormat {
+                    before: Some(spacer_pt * EMU_PER_PT),
+                    after: Some(0),
+                    line: Some(LineHeight::Exact(4 * EMU_PER_PT)),
+                    ..ParaFormat::default()
                 },
-                FlowRunStyle::default(),
-            ),
-            FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default()),
-        ],
-        ..FlowParagraph::default()
-    };
-    grad_p.resolve(styles);
-    blocks.push(Block::Paragraph(grad_p));
+                ..FlowParagraph::default()
+            };
+            grad_spacer.resolve(styles);
+            blocks.push(Block::Paragraph(grad_spacer));
+
+            let png_bytes = generate_cover_gradient_png(640, 320, rs.primary);
+            let media_id = MediaId(*next_media_id);
+            *next_media_id += 1;
+            media.push(Media {
+                id: media_id,
+                format: MediaFormat::Png,
+                data: png_bytes.into(),
+            });
+            let grad_size = EmuSize::new(
+                content_width,
+                (gradient_height_mm * 36_000.0f64).round() as Emu,
+            );
+            let mut grad_p = FlowParagraph {
+                id: fresh_id(),
+                style: default_style,
+                direct: ParaFormat {
+                    before: Some(0),
+                    after: Some(0),
+                    align: Some(FlowAlign::Center),
+                    ..ParaFormat::default()
+                },
+                runs: vec![
+                    FlowRun::new(
+                        FlowRunKind::Picture {
+                            media: media_id,
+                            size: grad_size,
+                            look: PictureLook::default(),
+                        },
+                        FlowRunStyle::default(),
+                    ),
+                    FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default()),
+                ],
+                ..FlowParagraph::default()
+            };
+            grad_p.resolve(styles);
+            blocks.push(Block::Paragraph(grad_p));
+        }
+        CoverAccentStyle::MinimalRule => {
+            let mut rule_p = FlowParagraph {
+                id: fresh_id(),
+                style: default_style,
+                direct: ParaFormat {
+                    before: Some(24 * EMU_PER_PT),
+                    after: Some(0),
+                    borders: [
+                        Some(Some(FlowBorder {
+                            width: (1.5 * EMU_PER_PT as f64) as Emu,
+                            color: rs.primary,
+                            style: BorderStyle::Single,
+                            space: 4 * EMU_PER_PT,
+                            art: None,
+                        })),
+                        None,
+                        None,
+                        None,
+                    ],
+                    ..ParaFormat::default()
+                },
+                runs: vec![FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default())],
+                ..FlowParagraph::default()
+            };
+            rule_p.resolve(styles);
+            blocks.push(Block::Paragraph(rule_p));
+        }
+        CoverAccentStyle::TopSolidBar | CoverAccentStyle::LeftAccentStripe | CoverAccentStyle::None => {
+            let mut pb = FlowParagraph {
+                id: fresh_id(),
+                style: default_style,
+                runs: vec![FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default())],
+                ..FlowParagraph::default()
+            };
+            pb.resolve(styles);
+            blocks.push(Block::Paragraph(pb));
+        }
+    }
 
     blocks
 }
 
-fn build_cover_badge_table(
-    badges: &[(String, Rgb, Rgb, Rgb, Emu)],
+fn build_top_solid_bar(
+    color: Rgb,
+    content_width: Emu,
     styles: &FlowStyles,
     fresh_id: &mut impl FnMut() -> u32,
 ) -> FlowTable {
-    let gap_width = (4.0 * EMU_PER_MM).round() as Emu;
+    let mut p = FlowParagraph {
+        id: fresh_id(),
+        style: styles.default_paragraph.clone(),
+        direct: ParaFormat {
+            before: Some(0),
+            after: Some(0),
+            line: Some(LineHeight::Exact(6 * EMU_PER_PT)),
+            ..ParaFormat::default()
+        },
+        ..FlowParagraph::default()
+    };
+    p.resolve(styles);
+    FlowTable {
+        id: fresh_id(),
+        columns: vec![content_width],
+        rows: vec![FlowRow {
+            id: fresh_id(),
+            cells: vec![FlowCell {
+                blocks: vec![Block::Paragraph(p)],
+                shading: Some(color),
+                borders: [None; 4],
+                own_borders: [Some(None); 4],
+                margins: [2 * EMU_PER_PT, 0, 2 * EMU_PER_PT, 0],
+                ..FlowCell::default()
+            }],
+            cant_split: true,
+            ..FlowRow::default()
+        }],
+        indent: 0,
+        align: FlowAlign::Left,
+        borders: [Some(None); 6],
+        ..FlowTable::default()
+    }
+}
+
+fn wrap_with_left_accent_stripe(
+    inner_blocks: Vec<Block>,
+    color: Rgb,
+    content_width: Emu,
+    fresh_id: &mut impl FnMut() -> u32,
+) -> FlowTable {
+    let left_stripe = FlowBorder {
+        width: (4.5 * EMU_PER_PT as f64) as Emu,
+        color,
+        style: BorderStyle::Single,
+        space: 0,
+        art: None,
+    };
+    FlowTable {
+        id: fresh_id(),
+        columns: vec![content_width],
+        rows: vec![FlowRow {
+            id: fresh_id(),
+            cells: vec![FlowCell {
+                blocks: inner_blocks,
+                shading: None,
+                borders: [None, None, None, Some(left_stripe)],
+                own_borders: [Some(None), Some(None), Some(None), Some(Some(left_stripe))],
+                margins: [4 * EMU_PER_PT, 6 * EMU_PER_PT, 4 * EMU_PER_PT, 14 * EMU_PER_PT],
+                ..FlowCell::default()
+            }],
+            cant_split: true,
+            ..FlowRow::default()
+        }],
+        indent: 0,
+        align: FlowAlign::Left,
+        borders: [Some(None); 6],
+        ..FlowTable::default()
+    }
+}
+
+fn build_cover_badge_table(
+    badges: &[(String, Rgb, Rgb, Rgb, Emu)],
+    rs: &ResolvedStyle<'_>,
+    styles: &FlowStyles,
+    fresh_id: &mut impl FnMut() -> u32,
+) -> FlowTable {
+    let gap_width = (4.0f64 * 36_000.0f64).round() as Emu;
     let mut columns = Vec::new();
     let mut cells = Vec::new();
 
@@ -1009,13 +1412,12 @@ fn build_cover_badge_table(
             });
         }
 
-        // Estimate badge cell width cleanly based on text display width
         let visual_units: usize = text
             .chars()
             .map(|c| if c.is_ascii() { 1 } else { 2 })
             .sum();
         let width_mm = ((visual_units as f64) * 2.5 + 14.0).clamp(34.0, 82.0);
-        let col_w = (width_mm * EMU_PER_MM).round() as Emu;
+        let col_w = (width_mm * 36_000.0).round() as Emu;
         columns.push(col_w);
 
         let border = FlowBorder {
@@ -1035,7 +1437,7 @@ fn build_cover_badge_table(
                 line: Some(LineHeight::Auto(264)),
                 ..ParaFormat::default()
             },
-            runs: vec![styled_text_run(text, 1200, true, *fg)],
+            runs: vec![styled_run(text, 1200, true, *fg, rs, true)],
             ..FlowParagraph::default()
         };
         p.resolve(styles);
@@ -1073,6 +1475,7 @@ fn build_cover_badge_table(
 
 fn build_handling_notice_card(
     label: &SensitivityLabel,
+    rs: &ResolvedStyle<'_>,
     content_width: Emu,
     styles: &FlowStyles,
     fresh_id: &mut impl FnMut() -> u32,
@@ -1086,14 +1489,15 @@ fn build_handling_notice_card(
             id: fresh_id(),
             style: default_style.clone(),
             direct: ParaFormat {
+                align: Some(FlowAlign::Left),
                 before: Some(1 * EMU_PER_PT),
                 after: Some(2 * EMU_PER_PT),
                 line: Some(LineHeight::Auto(300)),
                 ..ParaFormat::default()
             },
             runs: vec![
-                styled_text_run(&format!("{key}: "), 850, true, DADS_TEXT),
-                styled_text_run(value, 850, false, DADS_TEXT),
+                styled_run(&format!("{key}: "), 850, true, rs.text, rs, false),
+                styled_run(value, 850, false, rs.text, rs, false),
             ],
             ..FlowParagraph::default()
         };
@@ -1132,7 +1536,7 @@ fn build_handling_notice_card(
     };
     let subtle_edge = FlowBorder {
         width: (0.5 * EMU_PER_PT as f64) as Emu,
-        color: DADS_TABLE_BORDER,
+        color: TABLE_BORDER,
         style: BorderStyle::Single,
         space: 0,
         art: None,
@@ -1140,7 +1544,7 @@ fn build_handling_notice_card(
 
     let cell = FlowCell {
         blocks: card_blocks,
-        shading: Some(DADS_TABLE_STRIPE),
+        shading: Some(TABLE_STRIPE),
         borders: [
             Some(subtle_edge),
             Some(subtle_edge),
@@ -1179,7 +1583,8 @@ fn build_handling_notice_card(
 }
 
 fn build_running_header(
-    spec: &DadsGuidelineSpec,
+    meta: &DocumentMeta,
+    rs: &ResolvedStyle<'_>,
     sensitivity: Option<&SensitivityLabel>,
     styles: &FlowStyles,
     fresh_id: &mut impl FnMut() -> u32,
@@ -1188,32 +1593,36 @@ fn build_running_header(
 
     if let Some(label) = sensitivity {
         let color = label.badge_colors().bg;
-        runs.push(styled_text_run(
+        runs.push(styled_run(
             &format!("[{}]", label.format_badge_text()),
             850,
             true,
             color,
+            rs,
+            false,
         ));
     }
 
-    if let Some(draft_badge) = spec.effective_draft_badge() {
+    if let Some(draft_badge) = meta.effective_draft_badge() {
         if !runs.is_empty() {
-            runs.push(styled_text_run("  ", 850, false, DADS_MUTED));
+            runs.push(styled_run("  ", 850, false, rs.muted, rs, false));
         }
-        runs.push(styled_text_run(
+        runs.push(styled_run(
             &format!("[{draft_badge}]"),
             850,
             true,
             DRAFT_TEXT,
+            rs,
+            false,
         ));
     }
 
-    let doc_id = spec.running_doc_title();
+    let doc_id = meta.running_doc_title();
     if !doc_id.is_empty() {
         if !runs.is_empty() {
-            runs.push(styled_text_run("  |  ", 800, false, DADS_MUTED));
+            runs.push(styled_run("  |  ", 800, false, rs.muted, rs, false));
         }
-        runs.push(styled_text_run(&doc_id, 800, false, DADS_MUTED));
+        runs.push(styled_run(&doc_id, 800, false, rs.muted, rs, false));
     }
 
     if runs.is_empty() {
@@ -1241,27 +1650,37 @@ fn build_running_header(
 }
 
 fn build_running_footer(
-    spec: &DadsGuidelineSpec,
+    meta: &DocumentMeta,
+    rs: &ResolvedStyle<'_>,
     content_width: Emu,
     styles: &FlowStyles,
     fresh_id: &mut impl FnMut() -> u32,
 ) -> FlowParagraph {
     let mut runs = Vec::new();
-    let left_label = spec.running_doc_title();
+    let left_label = meta.running_doc_title();
     if !left_label.is_empty() {
-        runs.push(styled_text_run(&left_label, 800, false, DADS_MUTED));
+        runs.push(styled_run(&left_label, 800, false, rs.muted, rs, false));
     }
     runs.push(FlowRun::new(FlowRunKind::Tab, FlowRunStyle::default()));
-    runs.push(styled_text_run("page ", 850, false, DADS_TEXT));
+    if !rs.profile.footer_page_prefix.is_empty() {
+        runs.push(styled_run(
+            &rs.profile.footer_page_prefix,
+            850,
+            false,
+            rs.text,
+            rs,
+            false,
+        ));
+    }
     let mut page_run = FlowRun::new(FlowRunKind::PageNumber, FlowRunStyle::default());
     page_run.format = RunFormat {
-        font: Some("Noto Sans JP".to_string()),
-        h_ansi_font: Some("Noto Sans JP".to_string()),
-        east_asian_font: Some("Noto Sans JP".to_string()),
+        font: Some(rs.body_font.clone()),
+        h_ansi_font: Some(rs.body_font.clone()),
+        east_asian_font: Some(rs.east_asian_font.clone()),
         size: Some(850),
         cs_size: Some(850),
         bold: Some(true),
-        color: Some(DADS_TEXT),
+        color: Some(rs.text),
         ..RunFormat::default()
     };
     runs.push(page_run);
@@ -1294,26 +1713,22 @@ fn build_running_footer(
     p
 }
 
-/// Generate a DS-671.1-inspired vertical gradient PNG (pure white at top fading smoothly
-/// with subtle organic grain into Digital Agency Blue `#0017C1` at the bottom).
-fn generate_dads_cover_gradient_png(width: u32, height: u32) -> Vec<u8> {
+/// Generate a vertical white-to-`target` gradient PNG with subtle deterministic grain.
+fn generate_cover_gradient_png(width: u32, height: u32, target: Rgb) -> Vec<u8> {
     let mut img = image::RgbaImage::new(width, height);
-    let target_r = 0.0f32;
-    let target_g = 23.0f32;
-    let target_b = 193.0f32;
+    let target_r = f32::from(target.r());
+    let target_g = f32::from(target.g());
+    let target_b = f32::from(target.b());
 
     for y in 0..height {
-        // Ease-in quadratic curve so the top stays bright white and bottom saturates to #0017C1
         let t = (y as f32) / (height.saturating_sub(1).max(1) as f32);
         let base_alpha = t * t;
         for x in 0..width {
-            // Deterministic hash noise for subtle DS-671.1 risograph-like dither texture
             let mut h = x
                 .wrapping_mul(374_761_393)
                 .wrapping_add(y.wrapping_mul(668_265_263));
             h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
             let noise = ((h ^ (h >> 16)) & 0xFF) as f32 / 255.0 - 0.5;
-            // Attenuate grain near pure white top and pure blue bottom
             let grain_env = 4.0 * base_alpha * (1.0 - base_alpha);
             let blend = (base_alpha + noise * 0.14 * grain_env).clamp(0.0, 1.0);
 

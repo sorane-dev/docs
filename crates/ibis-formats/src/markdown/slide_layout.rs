@@ -495,6 +495,8 @@ pub(super) fn builtin_design_system_theme(name: &str) -> DesignSystemTheme {
         heading_after: Some(76_200),    // 6 pt
         slide_size: None,
         classification: None,
+        document_profile: Some(crate::design_system::DocumentTemplateProfile::for_preset(name)),
+        presentation_profile: Some(crate::design_system::PresentationTemplateProfile::default()),
     }
 }
 
@@ -2523,6 +2525,125 @@ pub(crate) fn classification_badge_shape(
     );
     pill.text = Some(body);
     Shape::new(id, frame, ShapeKind::Auto(pill))
+}
+
+pub(crate) const DOCUMENT_META_BADGE_SHAPE_NAME: &str = "sorane:document-meta-badge";
+
+/// Top-left pill badges on PPTX cover/content slides rendering shared [`DocumentMeta`]
+/// (`doc_number`, `Normative`/`Informative`, `DRAFT`) with the active design system palette.
+pub(super) fn document_meta_badge_shapes(
+    meta: &super::document_template::DocumentMeta,
+    profile: &crate::design_system::PresentationTemplateProfile,
+    palette: &SlidePalette,
+    slide_size: EmuSize,
+    is_cover_slide: bool,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Vec<(ShapeId, Shape)> {
+    let mut specs: Vec<(String, Rgb, Rgb, Rgb)> = Vec::new();
+    if is_cover_slide {
+        if profile.show_doc_number_badge
+            && let Some(num) = meta.ds_number.as_deref()
+        {
+            specs.push((
+                num.to_string(),
+                palette.surface_subtle,
+                palette.primary,
+                palette.primary,
+            ));
+        }
+        if profile.show_normative_badge
+            && let Some(ns) = meta.normative_status
+        {
+            match ns {
+                super::document_template::NormativeStatus::Normative => specs.push((
+                    ns.label().to_string(),
+                    palette.primary,
+                    palette.primary,
+                    Rgb::WHITE,
+                )),
+                super::document_template::NormativeStatus::Informative => specs.push((
+                    ns.label().to_string(),
+                    Rgb::WHITE,
+                    palette.primary,
+                    palette.primary,
+                )),
+            }
+        }
+        if profile.show_draft_badge
+            && let Some(draft_text) = meta.effective_draft_badge()
+        {
+            specs.push((
+                draft_text,
+                super::document_template::DRAFT_BG,
+                super::document_template::DRAFT_BORDER,
+                super::document_template::DRAFT_TEXT,
+            ));
+        }
+    } else if profile.show_draft_badge
+        && let Some(draft_text) = meta.effective_draft_badge()
+    {
+        specs.push((
+            draft_text,
+            super::document_template::DRAFT_BG,
+            super::document_template::DRAFT_BORDER,
+            super::document_template::DRAFT_TEXT,
+        ));
+    }
+
+    if specs.is_empty() {
+        return Vec::new();
+    }
+
+    let font = palette.heading_font.as_deref().or(palette.body_font.as_deref());
+    let badge_h = 270_000i64;
+    let gap = 110_000i64;
+    let mut cursor_x = MARGIN_X;
+    let max_x = STANDARD_W - MARGIN_X - 2_200_000; // leave space on right for classification badge
+    let mut out = Vec::with_capacity(specs.len());
+
+    for (text, bg, border, fg) in specs {
+        let units = visual_text_units(&text).max(3.5);
+        let badge_w = ((units * 86_000.0) as i64 + 300_000).clamp(880_000, 3_400_000);
+        if cursor_x + badge_w > max_x && !out.is_empty() {
+            break;
+        }
+        let id = fresh_shape_id();
+        let frame = scale_rect(EmuRect::new(cursor_x, 72_000, badge_w, badge_h), slide_size);
+        let body = TextBody {
+            paragraphs: vec![Paragraph {
+                align: Some(TextAlign::Center),
+                runs: vec![Run {
+                    text,
+                    style: RunStyle {
+                        font_size: Some(950),
+                        bold: Some(true),
+                        font: font.map(str::to_string),
+                        color: Some(fg),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            anchor: VerticalAnchor::Middle,
+            insets: Insets {
+                left: 60_000,
+                right: 60_000,
+                top: 18_000,
+                bottom: 18_000,
+            },
+            ..TextBody::default()
+        };
+        let mut pill = AutoShape::new(
+            Geometry::RoundRect { radius: 48_000 },
+            Fill::Solid(Color::opaque(bg)),
+            Some(solid_stroke(border, 9_525)),
+        );
+        pill.text = Some(body);
+        out.push((id, Shape::new(id, frame, ShapeKind::Auto(pill))));
+        cursor_x += badge_w + gap;
+    }
+
+    out
 }
 
 /// Compact classification header or footer bar displaying scope, purpose, and handling notice.
