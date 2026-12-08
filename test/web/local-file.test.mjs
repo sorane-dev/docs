@@ -5,6 +5,7 @@ import {
   acceptAttribute,
   downloadBytes,
   hasFileSystemAccess,
+  installLaunchQueue,
   mimeForFileName,
   pickLocalFile,
   saveLocalFile,
@@ -188,4 +189,53 @@ test('a cancelled save picker returns null', async () => {
   const api = { showSaveFilePicker: async () => { throw err; } };
   setCurrentHandle(null);
   assert.equal(await saveLocalFile('a.docx', 'application/octet-stream', new Uint8Array([1]), true, api), null);
+});
+
+test('the startup file and subsequent OS launches each reach the editor once', async () => {
+  let deliver;
+  const opened = [];
+  const handle = {
+    name: 'note.md',
+    getFile: async () => ({ name: 'note.md', arrayBuffer: async () => new ArrayBuffer(0) }),
+    queryPermission: async () => 'granted',
+    createWritable: async () => ({
+      write: async (bytes) => { written.push([...bytes]); },
+      close: async () => {},
+    }),
+  };
+  const written = [];
+  const api = { launchQueue: { setConsumer: (consumer) => { deliver = consumer; } } };
+  try {
+    const startup = installLaunchQueue((file) => { opened.push(file.name); }, api);
+    deliver({ files: [handle] });
+    assert.equal((await startup).handle, handle);
+    assert.deepEqual(opened, []);
+
+    deliver({ files: [handle] });
+    await new Promise(setImmediate);
+    assert.deepEqual(opened, ['note.md']);
+    assert.deepEqual(
+      await saveLocalFile('note.md', 'text/markdown', new Uint8Array([42]), false, {}),
+      { name: 'note.md', method: 'inplace' },
+    );
+    assert.deepEqual(written, [[42]]);
+  } finally {
+    setCurrentHandle(null);
+  }
+});
+
+test('a file delivered after startup without a file is opened once', async () => {
+  let deliver;
+  const opened = [];
+  const api = { launchQueue: { setConsumer: (consumer) => { deliver = consumer; } } };
+  try {
+    assert.equal(await installLaunchQueue((file) => { opened.push(file.name); }, api), null);
+    deliver({
+      files: [{ getFile: async () => ({ name: 'late.docx', arrayBuffer: async () => new ArrayBuffer(0) }) }],
+    });
+    await new Promise(setImmediate);
+    assert.deepEqual(opened, ['late.docx']);
+  } finally {
+    setCurrentHandle(null);
+  }
 });

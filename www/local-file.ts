@@ -398,9 +398,7 @@ export function installLaunchQueue(
         try {
           const picked = await fileFromHandle(handle);
           setCurrentHandle(handle);
-          const already = resolved;
           finish(picked);
-          if (already) onFile(picked);
         } catch {
           finish(null);
         }
