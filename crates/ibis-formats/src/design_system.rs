@@ -105,12 +105,41 @@ pub struct ColorTokens {
     pub link: Option<String>,
     #[serde(default)]
     pub visited_link: Option<String>,
+    /// Optional semantic status colours for callouts, alerts, and status badges.
+    #[serde(default)]
+    pub info: Option<String>,
+    #[serde(default)]
+    pub success: Option<String>,
+    #[serde(default)]
+    pub warning: Option<String>,
+    #[serde(default)]
+    pub danger: Option<String>,
     /// Ordered accent palette mapped to OOXML `accent1`..`accent6`.
     #[serde(default)]
     pub accents: Vec<String>,
     /// Optional chart series colour sequence override (falls back to `accents`).
     #[serde(default)]
     pub chart: Vec<String>,
+}
+
+/// Resolved semantic status colours (info / success / warning / danger) derived from design tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SemanticColors {
+    pub info: Rgb,
+    pub success: Rgb,
+    pub warning: Rgb,
+    pub danger: Rgb,
+}
+
+impl SemanticColors {
+    pub fn from_primary(primary: Rgb) -> Self {
+        Self {
+            info: primary,
+            success: Rgb(0x197A4B),
+            warning: Rgb(0xB45309),
+            danger: Rgb(0xC62828),
+        }
+    }
 }
 
 /// Typography size scale (values in points; YAML also accepts `pt`, `px`, `rem` strings).
@@ -709,6 +738,7 @@ pub struct DesignSystemTheme {
     pub text: Rgb,
     pub surface: Rgb,
     pub surface_subtle: Rgb,
+    pub semantic: SemanticColors,
     pub body_font: Option<String>,
     pub heading_font: Option<String>,
     pub east_asian_font: Option<String>,
@@ -1490,6 +1520,21 @@ impl DesignTokens {
             None => None,
         };
 
+        let parse_opt_sem = |field: &str, raw: &Option<String>, fallback: Rgb| -> Result<Rgb, Error> {
+            match raw.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(hex) => parse_hex_color(hex)
+                    .ok_or_else(|| Error::new(format!("tokens.yaml の色 '{field}' が不正です: '{hex}'"))),
+                None => Ok(fallback),
+            }
+        };
+        let default_sem = SemanticColors::from_primary(primary);
+        let semantic = SemanticColors {
+            info: parse_opt_sem("colors.info", &self.colors.info, default_sem.info)?,
+            success: parse_opt_sem("colors.success", &self.colors.success, default_sem.success)?,
+            warning: parse_opt_sem("colors.warning", &self.colors.warning, default_sem.warning)?,
+            danger: parse_opt_sem("colors.danger", &self.colors.danger, default_sem.danger)?,
+        };
+
         Ok(DesignSystemTheme {
             theme_colors,
             theme_fonts,
@@ -1499,6 +1544,7 @@ impl DesignTokens {
             text,
             surface,
             surface_subtle,
+            semantic,
             body_font,
             heading_font,
             east_asian_font,
@@ -1972,6 +2018,7 @@ pub fn import_dads_css(css: &str) -> Result<DesignTokens, Error> {
             visited_link,
             accents,
             chart,
+            ..ColorTokens::default()
         },
         typography: TypographyTokens {
             font_family,
@@ -2167,6 +2214,264 @@ fn fmt_num(v: f64) -> String {
         let s = format!("{v:.2}");
         s.trim_end_matches('0').trim_end_matches('.').to_string()
     }
+}
+
+// ============================================================================
+// W3C Design Tokens Community Group (DTCG `.tokens.json`) importer
+// ============================================================================
+
+/// Import a W3C Design Tokens Community Group (DTCG) `.tokens.json` document into [`DesignTokens`].
+///
+/// Supports:
+/// - Nested token groups with `$type` inheritance
+/// - Alias references (`"{color.brand.primary}"`) with cycle detection
+/// - Both string values (`"#0017C1"`, `"16px"`) and DTCG structured objects
+///   (`{ "hex": "#0017C1" }`, `{ "value": 16, "unit": "px" }`)
+pub fn import_dtcg_json(json: &str) -> Result<DesignTokens, Error> {
+    let root: serde_json::Value = serde_json::from_str(json)
+        .map_err(|e| Error::new(format!("DTCG JSON の解析に失敗しました: {e}")))?;
+    let Some(obj) = root.as_object() else {
+        return Err(Error::new("DTCG JSON のルートはオブジェクトである必要があります"));
+    };
+
+    // Flatten leaf tokens into `dot.path -> (effective_type, raw_value)`
+    let mut flat: BTreeMap<String, (Option<String>, serde_json::Value)> = BTreeMap::new();
+    collect_dtcg_tokens(obj, "", None, &mut flat);
+
+    if flat.is_empty() {
+        return Err(Error::new(
+            "DTCG JSON から `$value` を持つトークンが見つかりませんでした",
+        ));
+    }
+
+    let resolve_val = |key: &str| -> Option<(Option<String>, serde_json::Value)> {
+        let mut cur_key = key.to_string();
+        let mut seen = HashSet::new();
+        for _ in 0..16 {
+            if !seen.insert(cur_key.clone()) {
+                return None;
+            }
+            let (ty, val) = flat.get(&cur_key)?;
+            if let Some(s) = val.as_str()
+                && let Some(inner) = s.trim().strip_prefix('{').and_then(|r| r.strip_suffix('}'))
+            {
+                cur_key = inner.trim().to_string();
+                continue;
+            }
+            return Some((ty.clone(), val.clone()));
+        }
+        None
+    };
+
+    let mut tokens = DesignTokens {
+        name: obj
+            .get("$name")
+            .or_else(|| obj.get("name"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        source: Some(TokenSourceMeta {
+            note: Some("Imported from W3C DTCG .tokens.json".to_string()),
+            ..TokenSourceMeta::default()
+        }),
+        ..DesignTokens::default()
+    };
+
+    let mut accent_candidates: Vec<String> = Vec::new();
+    for path in flat.keys() {
+        let Some((ty, val)) = resolve_val(path) else {
+            continue;
+        };
+        let low = path.to_ascii_lowercase().replace(['-', ' '], "_");
+        let is_color = ty.as_deref() == Some("color") || low.contains("color");
+        let is_font = ty.as_deref() == Some("fontFamily") || low.contains("font_family") || low.ends_with(".font");
+        let is_dim = matches!(ty.as_deref(), Some("dimension" | "fontSize"))
+            || low.contains("font_size")
+            || low.contains("spacing");
+
+        if is_color && let Some(hex) = dtcg_extract_color(&val) {
+            if tokens.colors.primary.is_none()
+                && (low.ends_with("primary") || low.contains("brand_primary") || low.contains("color.primary"))
+            {
+                tokens.colors.primary = Some(hex);
+            } else if tokens.colors.secondary.is_none()
+                && (low.ends_with("secondary") || low.contains("brand_secondary"))
+            {
+                tokens.colors.secondary = Some(hex);
+            } else if tokens.colors.surface_subtle.is_none()
+                && (low.contains("surface_subtle") || low.contains("bg_subtle") || low.contains("background_subtle"))
+            {
+                tokens.colors.surface_subtle = Some(hex);
+            } else if tokens.colors.surface.is_none()
+                && (low.ends_with("surface") || low.ends_with("background") || low.ends_with("bg"))
+            {
+                tokens.colors.surface = Some(hex);
+            } else if tokens.colors.text_muted.is_none()
+                && (low.contains("text_muted") || low.contains("text_secondary") || low.contains("muted"))
+            {
+                tokens.colors.text_muted = Some(hex);
+            } else if tokens.colors.text.is_none()
+                && (low.ends_with(".text") || low.ends_with("text_primary") || low.ends_with("foreground"))
+            {
+                tokens.colors.text = Some(hex);
+            } else if tokens.colors.info.is_none() && low.contains("info") {
+                tokens.colors.info = Some(hex);
+            } else if tokens.colors.success.is_none() && low.contains("success") {
+                tokens.colors.success = Some(hex);
+            } else if tokens.colors.warning.is_none() && low.contains("warning") {
+                tokens.colors.warning = Some(hex);
+            } else if tokens.colors.danger.is_none()
+                && (low.contains("danger") || low.contains("error"))
+            {
+                tokens.colors.danger = Some(hex);
+            } else if low.contains("accent") {
+                accent_candidates.push(hex);
+            }
+            continue;
+        }
+
+        if is_font && let Some(font_name) = dtcg_extract_font_family(&val) {
+            if tokens.typography.heading_font_family.is_none()
+                && (low.contains("heading") || low.contains("display"))
+            {
+                tokens.typography.heading_font_family = Some(font_name);
+            } else if tokens.typography.mono_font_family.is_none()
+                && (low.contains("mono") || low.contains("code"))
+            {
+                tokens.typography.mono_font_family = Some(font_name);
+            } else if tokens.typography.font_family.is_none() {
+                tokens.typography.font_family = Some(font_name);
+            }
+            continue;
+        }
+
+        if is_dim && let Some(pt) = dtcg_extract_pt(&val) {
+            if low.contains("body") && tokens.typography.sizes.body.is_none() {
+                tokens.typography.sizes.body = Some(pt);
+            } else if low.ends_with("h1") && tokens.typography.sizes.h1.is_none() {
+                tokens.typography.sizes.h1 = Some(pt);
+            } else if low.ends_with("h2") && tokens.typography.sizes.h2.is_none() {
+                tokens.typography.sizes.h2 = Some(pt);
+            } else if low.ends_with("h3") && tokens.typography.sizes.h3.is_none() {
+                tokens.typography.sizes.h3 = Some(pt);
+            } else if low.contains("spacing") {
+                tokens.spacing.scale.insert(path.clone(), pt);
+            }
+            continue;
+        }
+
+        if (low.contains("line_height") || low.contains("lineheight"))
+            && tokens.typography.line_height.is_none()
+            && let Some(n) = val.as_f64().filter(|&x| (1.0..=3.0).contains(&x))
+        {
+            tokens.typography.line_height = Some(n);
+        }
+    }
+
+    if !accent_candidates.is_empty() {
+        tokens.colors.accents = accent_candidates;
+    }
+
+    Ok(tokens)
+}
+
+fn collect_dtcg_tokens(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    prefix: &str,
+    inherited_type: Option<&str>,
+    out: &mut BTreeMap<String, (Option<String>, serde_json::Value)>,
+) {
+    let group_type = obj
+        .get("$type")
+        .and_then(|v| v.as_str())
+        .or(inherited_type);
+
+    if let Some(val) = obj.get("$value") {
+        if !prefix.is_empty() {
+            out.insert(
+                prefix.to_string(),
+                (group_type.map(str::to_string), val.clone()),
+            );
+        }
+        return;
+    }
+
+    for (k, v) in obj {
+        if k.starts_with('$') {
+            continue;
+        }
+        if let Some(child) = v.as_object() {
+            let next_prefix = if prefix.is_empty() {
+                k.clone()
+            } else {
+                format!("{prefix}.{k}")
+            };
+            collect_dtcg_tokens(child, &next_prefix, group_type, out);
+        }
+    }
+}
+
+fn dtcg_extract_color(val: &serde_json::Value) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        let trimmed = s.trim();
+        if parse_hex_color(trimmed).is_some() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(obj) = val.as_object()
+        && let Some(hex) = obj.get("hex").and_then(|v| v.as_str())
+        && parse_hex_color(hex.trim()).is_some()
+    {
+        return Some(hex.trim().to_string());
+    }
+    None
+}
+
+fn dtcg_extract_font_family(val: &serde_json::Value) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        let first = s.split(',').next()?.trim().trim_matches(['"', '\'']);
+        return (!first.is_empty()).then(|| first.to_string());
+    }
+    if let Some(arr) = val.as_array()
+        && let Some(first) = arr.first().and_then(|v| v.as_str())
+    {
+        let trimmed = first.trim().trim_matches(['"', '\'']);
+        return (!trimmed.is_empty()).then(|| trimmed.to_string());
+    }
+    None
+}
+
+fn dtcg_extract_pt(val: &serde_json::Value) -> Option<f64> {
+    if let Some(n) = val.as_f64() {
+        return Some(n);
+    }
+    if let Some(s) = val.as_str() {
+        let trimmed = s.trim();
+        if let Some(v) = trimmed.strip_suffix("pt") {
+            return v.trim().parse::<f64>().ok();
+        }
+        if let Some(v) = trimmed.strip_suffix("px") {
+            return v.trim().parse::<f64>().ok().map(|n| n * 0.75);
+        }
+        if let Some(v) = trimmed.strip_suffix("rem") {
+            return v.trim().parse::<f64>().ok().map(|n| n * 12.0);
+        }
+        if let Some(v) = trimmed.strip_suffix("mm") {
+            return v.trim().parse::<f64>().ok().map(|n| n * 72.0 / 25.4);
+        }
+        return trimmed.parse::<f64>().ok();
+    }
+    if let Some(obj) = val.as_object()
+        && let Some(n) = obj.get("value").and_then(|v| v.as_f64())
+    {
+        let unit = obj.get("unit").and_then(|v| v.as_str()).unwrap_or("pt");
+        return match unit {
+            "px" => Some(n * 0.75),
+            "rem" => Some(n * 12.0),
+            "mm" => Some(n * 72.0 / 25.4),
+            _ => Some(n),
+        };
+    }
+    None
 }
 
 #[cfg(test)]

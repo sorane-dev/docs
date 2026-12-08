@@ -151,4 +151,12 @@ presentation:
 - **DOCX → Markdown 往復変換**: 自動生成した表紙ブロックと `CONTENTS` 見出しには内部ブックマークマーカーを付与しており、DOCX から Markdown へ書き戻す際に重複展開されず元のフロントマターと `::: toc`・本文のみが復元されます。
 - **XLSX（表計算）への横展開**: `type: workbook` の Markdown に `design_system`・`ds_number` / `doc_number`・`status: draft`・`sensitivity` を記述すると、シートのヘッダー行配色・フォント・テーマ色および印刷ヘッダー／フッター（文書番号・タイトル・`[DRAFT]`・機密性ラベル・`page &P / &N`）が自動で適用されます。
 
+### 準拠チェック（Lint）・既存 DOCX リスタイル・W3C DTCG・PDF/UA 検査
+
+- **準拠チェック（`ibis_formats::design_system_lint`）**: WCAG 2.1 AA コントラスト比（`DS-WCAG-001`/`002`）、ドラフト時の機密区分未指定（`DS-GOV-001`）、`normative_status` 欠落（`DS-GOV-002`）、発行日／組織欠落（`DS-GOV-003`）、見出し階層飛び（`DS-STR-001`）、画像 Alt Text 欠落（`DS-A11Y-001`）、規定外フォント（`DS-FONT-001`）を自動診断します。
+- **既存 `.docx` 一括リスタイル（`restyle_docx_with_design_system`）**: 既存の Word 文書に対して任意のデザインシステム（テーマ配色・フォント・見出し罫線・表スタイル・セマンティックコールアウト色）を非破壊で再適用できます。
+- **W3C Design Tokens (DTCG) インポーター（`import_dtcg_json`）**: DADS CSS（`tokens.css`）に加え、W3C DTCG `.tokens.json`（`$type` 継承・`{alias}` 参照・セマンティックカラー `info`/`success`/`warning`/`danger` 対応）から直接 `DesignTokens` を生成できます。
+- **PDF/UA アクセシビリティ検査（`ibis_pdf::pdfua::inspect`）**: 書き出した PDF について `/Lang`・`/MarkInfo`・`/StructTreeRoot`・`/DisplayDocTitle`・文書タイトル・XMP `pdfuaid:part` の充足状況を検査できます。
+
+
 

@@ -60,6 +60,7 @@ pub use spec_blocks::{
     export_markdown_spec_redline_docx, inline_external_spec_sources,
 };
 pub use tech_slides::{SlidePatchAction, patch_markdown_slide};
+pub(crate) use document_template::restyle_flow_document_with_theme;
 pub mod roundtrip;
 
 /// The HTML of a text as a reader sees it: whitespace does not matter outside `<pre>` (a soft line break is a space), and between tags.

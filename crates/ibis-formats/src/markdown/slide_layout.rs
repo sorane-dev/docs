@@ -66,7 +66,7 @@ pub(super) struct SlidePalette {
 }
 
 /// Returns true if `name` matches one of the built-in theme / design-system presets.
-pub(super) fn is_builtin_theme_name(name: &str) -> bool {
+pub(crate) fn is_builtin_theme_name(name: &str) -> bool {
     matches!(
         name.trim().to_ascii_lowercase().as_str(),
         "modern"
@@ -460,7 +460,7 @@ pub(super) fn builtin_theme_fonts(name: &str) -> ThemeFonts {
 /// `design_system: dads` (and `gov-uk`, `uswds`, `carbon`, `material`, `nord`, `academic`)
 /// works identically in both Word documents (`.docx`) and PowerPoint decks (`.pptx`)
 /// without requiring an external folder on disk.
-pub(super) fn builtin_design_system_theme(name: &str) -> DesignSystemTheme {
+pub(crate) fn builtin_design_system_theme(name: &str) -> DesignSystemTheme {
     let palette = SlidePalette::resolve(None, Some(name), &[], None, None);
     let theme_colors = palette.to_ooxml_theme_colors();
     let theme_fonts = builtin_theme_fonts(name);
@@ -481,6 +481,7 @@ pub(super) fn builtin_design_system_theme(name: &str) -> DesignSystemTheme {
         text: if palette.is_dark { Rgb(0x1A1A1C) } else { palette.text },
         surface: if palette.is_dark { Rgb::WHITE } else { palette.surface },
         surface_subtle: if palette.is_dark { Rgb(0xF1F5F9) } else { palette.surface_subtle },
+        semantic: crate::design_system::SemanticColors::from_primary(palette.primary),
         body_font: theme_fonts.minor.latin.clone(),
         heading_font: theme_fonts.major.latin.clone(),
         east_asian_font: theme_fonts.minor.east_asian.clone(),

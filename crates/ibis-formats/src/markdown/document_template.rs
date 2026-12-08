@@ -594,9 +594,12 @@ pub(super) fn apply_postprocess(
     // 1. Style GFM tables in body according to TableVisualStyle
     for block in &mut doc.body {
         if let Block::Table(table) = block {
-            style_table(table, &rs, &doc.styles);
+            style_table(table, &rs, &doc.styles, true);
         }
     }
+
+    // 1b. Harmonize GitHub Alert / callout accents with the theme's semantic palette
+    apply_semantic_callout_colors(doc, theme);
 
     // 2. Style TOC blocks if `::: toc` was expanded
     style_toc_section(doc, &rs, &mut fresh_id);
@@ -642,7 +645,12 @@ pub(super) fn apply_postprocess(
     }
 }
 
-fn style_table(table: &mut FlowTable, rs: &ResolvedStyle<'_>, styles: &FlowStyles) {
+fn style_table(
+    table: &mut FlowTable,
+    rs: &ResolvedStyle<'_>,
+    styles: &FlowStyles,
+    update_table_borders: bool,
+) {
     let thin_border = FlowBorder {
         width: (0.5 * EMU_PER_PT as f64) as Emu,
         color: TABLE_BORDER,
@@ -679,26 +687,28 @@ fn style_table(table: &mut FlowTable, rs: &ResolvedStyle<'_>, styles: &FlowStyle
         art: None,
     };
 
-    match rs.profile.table_style {
-        TableVisualStyle::MinimalHorizontal => {
-            table.borders = [
-                Some(Some(booktabs_top)),
-                Some(None),
-                Some(Some(booktabs_top)),
-                Some(None),
-                Some(Some(thin_border)),
-                Some(None),
-            ];
-        }
-        TableVisualStyle::TintHeaderAccentBottom | TableVisualStyle::SolidHeader => {
-            table.borders = [
-                Some(Some(thin_border)),
-                Some(Some(thin_border)),
-                Some(Some(thin_border)),
-                Some(Some(thin_border)),
-                Some(Some(thin_border)),
-                Some(Some(thin_border)),
-            ];
+    if update_table_borders {
+        match rs.profile.table_style {
+            TableVisualStyle::MinimalHorizontal => {
+                table.borders = [
+                    Some(Some(booktabs_top)),
+                    Some(None),
+                    Some(Some(booktabs_top)),
+                    Some(None),
+                    Some(Some(thin_border)),
+                    Some(None),
+                ];
+            }
+            TableVisualStyle::TintHeaderAccentBottom | TableVisualStyle::SolidHeader => {
+                table.borders = [
+                    Some(Some(thin_border)),
+                    Some(Some(thin_border)),
+                    Some(Some(thin_border)),
+                    Some(Some(thin_border)),
+                    Some(Some(thin_border)),
+                    Some(Some(thin_border)),
+                ];
+            }
         }
     }
 
@@ -1978,4 +1988,107 @@ pub(super) fn apply_workbook_sheet_theme(
         }
     }
 }
+
+/// Harmonize default GitHub-alert callout left borders & tints with [`DesignSystemTheme::semantic`].
+fn apply_semantic_callout_colors(doc: &mut FlowDocument, theme: &DesignSystemTheme) {
+    let remap = |accent: Rgb| -> Option<(Rgb, Rgb)> {
+        let target = match accent.0 {
+            0x0969DA => theme.semantic.info,    // NOTE
+            0x1A7F37 => theme.semantic.success, // TIP
+            0x9A6700 => theme.semantic.warning, // WARNING
+            0xCF222E => theme.semantic.danger,  // CAUTION
+            _ => return None,
+        };
+        Some((target, blend_rgb(target, Rgb::WHITE, 91)))
+    };
+
+    for block in &mut doc.body {
+        if let Block::Paragraph(p) = block
+            && let Some(mut left_border) = p.direct.borders[3].flatten()
+            && let Some((new_accent, new_bg)) = remap(left_border.color)
+        {
+            left_border.color = new_accent;
+            p.direct.borders[3] = Some(Some(left_border));
+            if p.direct.shading.flatten().is_some() {
+                p.direct.shading = Some(Some(new_bg));
+            }
+            for run in &mut p.runs {
+                if run.format.color.is_some_and(|c| c.0 == 0x0969DA || c.0 == 0x1A7F37 || c.0 == 0x9A6700 || c.0 == 0xCF222E) {
+                    run.format.color = Some(new_accent);
+                }
+            }
+            p.resolve(&doc.styles);
+        }
+    }
+}
+
+/// Non-destructively restyle an existing [`FlowDocument`] (e.g. a legacy `.docx`) with a
+/// [`DesignSystemTheme`] and its resolved [`DocumentTemplateProfile`].
+///
+/// Returns `(tables_restyled, runs_reset)`.
+pub(crate) fn restyle_flow_document_with_theme(
+    doc: &mut FlowDocument,
+    theme: &DesignSystemTheme,
+    reset_direct_run_formatting: bool,
+) -> (usize, usize) {
+    let default_profile = DocumentTemplateProfile::default();
+    let profile = theme.document_profile.as_ref().unwrap_or(&default_profile);
+    let rs = ResolvedStyle::from_theme(theme, profile);
+
+    let mut styles = (*doc.styles).clone();
+    theme.apply_to_flow_styles(&mut styles);
+
+    // Apply profile heading rules & typography onto the existing style sheet
+    let synthetic_meta = DocumentMeta {
+        ds_number: None,
+        series: None,
+        title: None,
+        subtitle: None,
+        date: None,
+        organization: None,
+        normative_status: None,
+        is_draft: false,
+        draft_label: None,
+        version: None,
+        draft_watermark: false,
+        cover: false,
+        default_design_system: "dads",
+        has_explicit_page_size: true,
+        has_explicit_margins: true,
+        has_explicit_header: true,
+        has_explicit_footer: true,
+        has_explicit_watermark: true,
+    };
+    apply_page_and_styles(&synthetic_meta, theme, doc, &mut styles);
+    doc.styles = std::sync::Arc::new(styles);
+
+    let mut tables_restyled = 0usize;
+    let mut runs_reset = 0usize;
+    for block in &mut doc.body {
+        match block {
+            Block::Table(table) => {
+                style_table(table, &rs, &doc.styles, false);
+                tables_restyled += 1;
+            }
+            Block::Paragraph(p) => {
+                if reset_direct_run_formatting {
+                    for run in &mut p.runs {
+                        if run.format.font.take().is_some()
+                            || run.format.h_ansi_font.take().is_some()
+                            || run.format.east_asian_font.take().is_some()
+                            || run.format.color.take().is_some()
+                        {
+                            runs_reset += 1;
+                        }
+                    }
+                }
+                p.resolve(&doc.styles);
+            }
+        }
+    }
+
+    apply_semantic_callout_colors(doc, theme);
+    (tables_restyled, runs_reset)
+}
+
 

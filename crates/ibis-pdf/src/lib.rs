@@ -15,6 +15,7 @@ pub mod crypt;
 #[cfg(feature = "interpret")]
 pub mod interpret;
 pub mod pdfa;
+pub mod pdfua;
 pub mod page_ops;
 pub mod redaction;
 #[cfg(feature = "interpret")]

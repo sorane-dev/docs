@@ -543,3 +543,145 @@ sensitivity: confidential
     assert!(reopened.workbook.is_some());
 }
 
+#[test]
+fn design_system_lint_catches_wcag_governance_and_heading_skip_issues() {
+    use ibis_formats::design_system_lint::{lint_markdown_document, wcag_contrast_ratio};
+
+    // High contrast DADS blue on white passes WCAG AA (>= 4.5)
+    assert!(wcag_contrast_ratio(Rgb(0x0017C1), Rgb::WHITE) >= 8.0);
+    // Low contrast light gray on white fails WCAG AA (< 4.5)
+    assert!(wcag_contrast_ratio(Rgb(0xCCCCCC), Rgb::WHITE) < 2.0);
+
+    // Draft guideline missing sensitivity, normative_status, date/org, and skipping H1 -> H3
+    let bad_md = r#"---
+design_system: dads
+ds_number: DS-888.1
+title: ガバナンス検査テスト
+status: draft
+---
+
+# 1 章見出し
+
+### 1.0.1 階層が飛んだ見出し
+
+本文です。
+"#;
+    let report = lint_markdown_document(bad_md, None, None).expect("lint markdown");
+    let codes: Vec<&str> = report.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(codes.contains(&"DS-GOV-001"), "missing DS-GOV-001 (draft without sensitivity): {codes:?}");
+    assert!(codes.contains(&"DS-GOV-002"), "missing DS-GOV-002 (missing normative_status): {codes:?}");
+    assert!(codes.contains(&"DS-GOV-003"), "missing DS-GOV-003 (missing date/org): {codes:?}");
+    assert!(codes.contains(&"DS-STR-001"), "missing DS-STR-001 (H1 -> H3 skip): {codes:?}");
+
+    // Compliant public template has zero errors and zero governance warnings
+    let good_md = include_str!("../../../docs/templates/dads-ds-guideline.md");
+    let good_report = lint_markdown_document(good_md, None, None).expect("lint public template");
+    assert!(good_report.is_compliant(), "public template should have 0 errors: {:?}", good_report.diagnostics);
+    assert_eq!(good_report.warnings, 0, "public template should have 0 warnings: {:?}", good_report.diagnostics);
+}
+
+#[test]
+fn restyle_existing_docx_applies_design_system_theme_and_table_styles() {
+    use ibis_formats::design_system_lint::{RestyleOptions, restyle_docx_with_design_system};
+
+    // Create a plain unstyled DOCX without any design system
+    let plain_md = "# 既存文書\n\n## セクション\n\n| 項目 | 値 |\n| --- | --- |\n| A | 1 |\n";
+    let opened = open_markdown(plain_md.as_bytes().to_vec()).expect("open plain md");
+    let plain_docx = opened
+        .source
+        .save(&opened.presentation, Default::default())
+        .expect("save plain docx");
+
+    // Restyle onto DADS
+    let (restyled_bytes, report) = restyle_docx_with_design_system(
+        &plain_docx,
+        "dads",
+        None,
+        None,
+        &RestyleOptions {
+            reset_direct_run_formatting: true,
+        },
+    )
+    .expect("restyle docx onto dads");
+
+    assert_eq!(report.design_system, "dads");
+    assert_eq!(report.tables_restyled, 1);
+
+    let reread = ibis_formats::read(&restyled_bytes).expect("read restyled docx");
+    assert_eq!(
+        reread
+            .theme_colors
+            .iter()
+            .find(|(k, _)| k == "accent1")
+            .map(|(_, c)| *c),
+        Some(Rgb(0x0017C1)),
+        "restyled DOCX should adopt DADS primary accent1"
+    );
+    let flow = reread.flow.as_ref().expect("flow");
+    let h2 = flow
+        .styles
+        .styles
+        .values()
+        .find(|s| s.name.eq_ignore_ascii_case("heading 2"))
+        .expect("Heading 2");
+    assert_eq!(
+        h2.para.borders[0].flatten().map(|b| b.style),
+        Some(BorderStyle::Dotted),
+        "restyled DOCX H2 should gain DADS dotted top border"
+    );
+}
+
+#[test]
+fn imports_w3c_dtcg_tokens_json_with_aliases_and_semantic_colors() {
+    let dtcg = r##"{
+  "$name": "civic-dtcg",
+  "color": {
+    "$type": "color",
+    "primitive": {
+      "blue900": { "$value": "#0017C1" },
+      "green700": { "$value": "#197A4B" },
+      "amber700": { "$value": "#B45309" },
+      "red700": { "$value": "#C62828" }
+    },
+    "brand": {
+      "primary": { "$value": "{color.primitive.blue900}" },
+      "secondary": { "$value": "#3345CD" }
+    },
+    "surface": { "$value": "#FFFFFF" },
+    "text": { "$value": "#1A1A1C" },
+    "semantic": {
+      "info": { "$value": "{color.primitive.blue900}" },
+      "success": { "$value": "{color.primitive.green700}" },
+      "warning": { "$value": "{color.primitive.amber700}" },
+      "danger": { "$value": "{color.primitive.red700}" }
+    }
+  },
+  "typography": {
+    "fontFamily": {
+      "$type": "fontFamily",
+      "body": { "$value": ["Noto Sans JP", "sans-serif"] },
+      "heading": { "$value": "Noto Sans JP" }
+    },
+    "fontSize": {
+      "$type": "dimension",
+      "body": { "$value": { "value": 10.5, "unit": "pt" } },
+      "h1": { "$value": "24pt" }
+    },
+    "lineHeight": { "$value": 1.5 }
+  }
+}"##;
+
+    let tokens = ibis_formats::design_system::import_dtcg_json(dtcg).expect("import DTCG JSON");
+    assert_eq!(tokens.name.as_deref(), Some("civic-dtcg"));
+    let theme = tokens.to_theme().expect("resolve DTCG theme");
+    assert_eq!(theme.primary, Rgb(0x0017C1));
+    assert_eq!(theme.secondary, Rgb(0x3345CD));
+    assert_eq!(theme.semantic.success, Rgb(0x197A4B));
+    assert_eq!(theme.semantic.warning, Rgb(0xB45309));
+    assert_eq!(theme.semantic.danger, Rgb(0xC62828));
+    assert_eq!(theme.body_font.as_deref(), Some("Noto Sans JP"));
+    assert_eq!(theme.body_size_hp, 1050);
+    assert_eq!(theme.heading_sizes_hp[0], 2400);
+}
+
+
