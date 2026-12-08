@@ -42,6 +42,7 @@ profile: sorane-okf/0.1
 | 改版履歴・承認欄 | `rev-history`（`revision-history`）。版数・日付・作成者・変更内容・承認枠をネイティブ表出力 |
 | 責任分担・SLO・脅威モデル | `raci`、`slo`（`sla`）、`stride`（`threat-model`） |
 | 技術設計カード（DOCX/PPTX 共通） | `adr`、`roadmap`、`incident`、`api`、`arch`、`tree`（DOCX 出力時はネイティブ仕様表として組版） |
+| 国際標準化（ISO/IETF/ITU-T） | `terms`（ISO 10241-1 用語）、`references`（規範/参考引用）、`itu-header`（ITU-T 寄書表紙）、`iana`（IANA 登録表）、`conformance`（ICS/PICS）。`standard_profile: iso-iec \| ietf-rfc \| itu-t` で規範 Linter・`xml2rfc v3` 出力に対応 |
 | 業務フローと担当・分岐 | `bpmn-yaml` で業務フローを書く。既存の BPMN 2.0 XML には `bpmn` |
 | HTTP API の入出力 | `openapi operation=submitApplication` で操作一件を表示 |
 | データの構造と必須条件 | `json-schema` でプロパティや制約を表示 |

@@ -50,6 +50,7 @@ pub(crate) mod slide_layout;
 mod dynamic_slides;
 pub mod faq_dataset;
 mod spec_blocks;
+pub mod standards;
 mod tech_slides;
 pub use spec_blocks::{
     SpecDiagnostic, SpecDiagnosticsReport, diagnose_markdown_specification,
@@ -6034,6 +6035,13 @@ fn build_fenced_block(
         kind if design_spec::is_spec(kind) => build_design_spec_block(fence_info, content, ctx),
         kind if spec_blocks::is_docx_spec_table_block(kind) => {
             if let Some(tbl) = spec_blocks::render_docx_spec_table(kind, content) {
+                build_table_block(tbl.headers, tbl.alignments, tbl.rows, ctx, 0)
+            } else {
+                build_styled_code_block(content, fence_info, ctx)
+            }
+        }
+        kind if standards::is_standards_table_block(kind) => {
+            if let Some(tbl) = standards::render_standards_docx_table(kind, content) {
                 build_table_block(tbl.headers, tbl.alignments, tbl.rows, ctx, 0)
             } else {
                 build_styled_code_block(content, fence_info, ctx)
@@ -18324,6 +18332,110 @@ decision: ibis-formatsで直接生成する
                 .unwrap_or_else(|e| panic!("save {rel} docx: {e:?}"));
             assert!(docx.len() > 8_000, "{rel} saved docx unexpectedly small");
         }
+    }
+
+    #[test]
+    fn markdown_international_standards_s1_s2_s3_end_to_end() {
+        use standards::*;
+        let vault = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/samples/standards-vault");
+
+        // --- Phase S1: All 3 SDO sample drafts pass diagnose_standards_document with 0 warnings & export clean DOCX ---
+        for (file, expected_profile, min_tables) in [
+            ("iso-wd-document-provenance.md", "iso-iec", 3usize),
+            ("draft-sorane-cose-doc-00.md", "ietf-rfc", 2usize),
+            ("itu-t-sg17-contribution.md", "itu-t", 2usize),
+        ] {
+            let text = std::fs::read_to_string(vault.join(file)).expect("read std sample");
+            let report = diagnose_standards_document(&text);
+            assert_eq!(report.profile, expected_profile);
+            assert!(
+                report.diagnostics.is_empty(),
+                "{file} must have 0 standards diagnostics, got: {:?}",
+                report.diagnostics
+            );
+            let opened = open_markdown(text.into_bytes()).expect("open std sample as docx");
+            let flow = opened.presentation.flow.as_deref().expect("flow");
+            let tables = flow.body.iter().filter(|b| matches!(b, Block::Table(_))).count();
+            assert!(tables >= min_tables, "{file} expected >={min_tables} tables, got {tables}");
+            let docx = opened
+                .source
+                .save(&opened.presentation, crate::SaveOptions::default())
+                .expect("save std docx");
+            assert!(docx.len() > 6_000);
+        }
+
+        // SDO Normative Linter negative tests (ISO MUST violation, shall inside NOTE, undefined ref, undefined ABNF rule)
+        let bad_iso = "\
+---
+standard_profile: iso-iec
+---
+# Bad Draft
+
+## 1 Scope
+Systems MUST follow [[RFC9999]].
+NOTE Implementations shall not do this.
+
+```abnf
+msg = missing-rule 1*DIGIT
+```
+";
+        let bad_rep = diagnose_standards_document(bad_iso);
+        assert!(bad_rep.diagnostics.iter().any(|d| d.kind == "iso_forbids_must"));
+        assert!(bad_rep.diagnostics.iter().any(|d| d.kind == "iso_shall_in_note_or_example"));
+        assert!(bad_rep.diagnostics.iter().any(|d| d.kind == "undefined_reference"));
+        assert!(bad_rep.diagnostics.iter().any(|d| d.kind == "abnf_undefined_rule"));
+
+        // --- Phase S2: ISO/IEC Ballot Commenting Template XLSX <-> Vault sync ---
+        let comments = vec![
+            BallotComment {
+                comment_id: "JP-001".to_owned(),
+                mb_nc: "JP".to_owned(),
+                line_number: "42".to_owned(),
+                clause: "4".to_owned(),
+                element: "Paragraph 1".to_owned(),
+                comment_type: "te".to_owned(),
+                comment: "Clarify offline trust anchor caching.".to_owned(),
+                proposed_change: "Add optional caching clause.".to_owned(),
+                disposition: "Pending".to_owned(),
+                observations: String::new(),
+            },
+            BallotComment {
+                comment_id: "US-001".to_owned(),
+                mb_nc: "US".to_owned(),
+                line_number: "18".to_owned(),
+                clause: "2".to_owned(),
+                element: "Table 1".to_owned(),
+                comment_type: "ed".to_owned(),
+                comment: "Update RFC 9052 year.".to_owned(),
+                proposed_change: "Change to 2022.".to_owned(),
+                disposition: "Pending".to_owned(),
+                observations: String::new(),
+            },
+        ];
+        let xlsx = export_iso_ballot_comments_xlsx(&comments, Some("te")).expect("export te xlsx");
+        let mut imported = import_iso_ballot_comments_xlsx(&xlsx).expect("import te xlsx");
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].comment_id, "JP-001");
+        imported[0].disposition = "Accepted".to_owned();
+        imported[0].observations = "Added ICS-02 optional caching requirement.".to_owned();
+        let merged = merge_ballot_comments(&comments, &imported);
+        assert_eq!(merged.updated_ids, vec!["JP-001"]);
+        assert_eq!(merged.merged.len(), 2);
+
+        // --- Phase S3: IETF xml2rfc v3 XML Exporter (with <bcp14>, <xref>, ASCII bitfield, split references) ---
+        let ietf_md = std::fs::read_to_string(vault.join("draft-sorane-cose-doc-00.md"))
+            .expect("read ietf draft");
+        let rfc_xml = export_ietf_xml2rfc_v3(&ietf_md).expect("export xml2rfc v3");
+        assert!(rfc_xml.contains("<rfc "), "missing <rfc> root");
+        assert!(rfc_xml.contains("version=\"3\""), "expected xml2rfc v3");
+        assert!(rfc_xml.contains("<bcp14>MUST</bcp14>"), "expected <bcp14>MUST</bcp14>");
+        assert!(rfc_xml.contains("<xref target=\"RFC2119\"/>"), "expected <xref target=\"RFC2119\"/>");
+        assert!(rfc_xml.contains("<artwork type=\"ascii-art\">"), "expected ASCII bitfield artwork");
+        assert!(rfc_xml.contains("PayloadLen"), "expected bitfield field in ASCII artwork");
+        assert!(rfc_xml.contains("<sourcecode type=\"cddl\">"), "expected CDDL sourcecode");
+        assert!(rfc_xml.contains("Normative References"), "expected Normative References");
+        assert!(rfc_xml.contains("Informative References"), "expected Informative References");
     }
 
     #[test]
