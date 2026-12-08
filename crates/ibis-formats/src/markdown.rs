@@ -53,10 +53,12 @@ mod dynamic_slides;
 pub mod academic;
 pub mod faq_dataset;
 pub mod legal_policy;
+pub mod oss_manual;
 pub mod reproducible;
 mod spec_blocks;
 pub mod standards;
 pub mod vault_impact;
+pub mod vault_tasks;
 mod tech_slides;
 pub use spec_blocks::{
     SpecDiagnostic, SpecDiagnosticsReport, diagnose_markdown_specification,

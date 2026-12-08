@@ -40,6 +40,10 @@ Run the built-in MCP tools (via `ibis-mcp` or the AI Assistant) before handing o
 - **`app_get_faq_lint` / `app_apply_faq_sync`**: Lint `sorane-faq/0.1` Vaults, sync bidirectionally with municipal standard `.xlsx`, or export `soraneSites` JSON-LD / search JSON / handbook Markdown bundles.
 - **`app_export_ietf_rfc_markdown`**: Import existing IETF RFC `.txt` or `xml2rfc v3` `.xml` documents into soraneDocs Markdown with auto-upgraded `ascii-art` SVG diagrams (and optional one-step `.docx` rendering).
 - **`app_get_vault_impact`**: Run Vault-wide cross-file impact analysis across `REQ-*`, `ADR-*`, `SCR-*`, `FAQ-*`, and standard citations (`[[RFC*]]`, `[[ISO*]]`, `[[ITU*]]`) to inspect change blast radius, unresolved citations, and orphan definitions.
+- **`app_export_academic_markdown`**: Resolve Pandoc citations (`[@key1; @key2, p. 42]`) against BibTeX (`.bib`) in IEEE, APA, or Japan SIST 02 format, auto-number Quarto/`pandoc-crossref` anchors (`{#fig:id}`, `{#tbl:id}`, `{#eq:id}`), and optionally export `.docx`.
+- **`app_export_policy_shinkyu_docx` / `app_get_policy_lint`**: Export Japanese two-column "現行｜改定案" (Shinkyu Taishouhyou) `.docx` tables and lint clause numbering (`第N条` / `Article N`), clause references, and unresolved `{{placeholder}}` variables.
+- **`app_export_reproducible_report`**: Evaluate ```` ```sql source="./data.csv" render="table|chart" ```` fences against CSV/TSV/JSONL data to generate live GFM tables and editable Office charts in `.docx`.
+- **`app_export_changelog_report` / `app_export_manual_profile` / `app_export_vault_tasks_xlsx`**: Export Keep a Changelog release notes to `.docx`, normalize Docusaurus/VitePress/Zenn containers & `<kbd>` keycaps with `instructor`/`student` profiles, and aggregate Vault meeting-minutes action items into an `.xlsx` tracker.
 
 Open the manuscript in Split view to verify labels, tables, and diagrams. For DOCX or PPTX handoff, reopen the exported document and verify previews.
 

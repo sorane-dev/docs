@@ -15,12 +15,14 @@ use ibis_formats::markdown::faq_dataset::{
     parse_faq_markdown, serialize_faq_markdown,
 };
 use ibis_formats::markdown::legal_policy::{export_markdown_shinkyu_docx, lint_policy_clauses};
+use ibis_formats::markdown::oss_manual::{export_changelog_docx, normalize_markdown_dialects};
 use ibis_formats::markdown::reproducible::render_reproducible_markdown;
 use ibis_formats::markdown::standards::{
     BallotComment, diagnose_standards_document, export_ietf_xml2rfc_v3,
     export_iso_ballot_comments_xlsx, import_ietf_rfc, import_iso_ballot_comments_xlsx,
 };
 use ibis_formats::markdown::vault_impact::analyze_vault_impact;
+use ibis_formats::markdown::vault_tasks::{collect_vault_tasks, export_vault_tasks_xlsx};
 use ibis_formats::markdown::{
     diagnose_markdown_specification, export_markdown_spec_redline_docx,
 };
@@ -639,6 +641,121 @@ fn export_reproducible_report(service: &mut Service, args: &Value) -> Result<Val
     }))
 }
 
+fn export_changelog_report(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let input_path =
+        paths::resolve(&service.allow_dirs, args.str_arg("input_path")?, MD_EXTS, true)?;
+    let output_docx = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("output_docx_path")?,
+        &["docx"],
+        false,
+    )?;
+    let title = args.opt_str("title")?.unwrap_or("Release Notes");
+    let md = fs::read_to_string(&input_path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", input_path.display())))?;
+
+    let (docx_bytes, summary) = export_changelog_docx(&md, title)
+        .map_err(|e| ToolError::invalid(format!("Changelog DOCX export failed: {e}")))?;
+    fs::write(&output_docx, &docx_bytes)
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", output_docx.display())))?;
+
+    Ok(json!({
+        "input_path": input_path.display().to_string(),
+        "written_docx": output_docx.display().to_string(),
+        "docx_bytes": docx_bytes.len(),
+        "versions": summary.versions,
+        "entry_count": summary.entries.len(),
+    }))
+}
+
+fn export_manual_profile(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let input_path =
+        paths::resolve(&service.allow_dirs, args.str_arg("input_path")?, MD_EXTS, true)?;
+    let output_path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("output_path")?,
+        MD_EXTS,
+        false,
+    )?;
+    let profile = args.opt_str("profile")?;
+    let md = fs::read_to_string(&input_path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", input_path.display())))?;
+    let res = normalize_markdown_dialects(&md, profile);
+    fs::write(&output_path, res.markdown.as_bytes())
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", output_path.display())))?;
+
+    let mut written_docx: Option<String> = None;
+    let mut docx_bytes_len: Option<usize> = None;
+    if let Some(docx_raw) = args.opt_str("output_docx_path")? {
+        let docx_path = paths::resolve(&service.allow_dirs, docx_raw, &["docx"], false)?;
+        let opened = ibis_formats::markdown::open_markdown(res.markdown.as_bytes().to_vec())
+            .map_err(|e| ToolError::invalid(format!("DOCX render failed: {e}")))?;
+        let docx_bytes = opened
+            .source
+            .save(&opened.presentation, ibis_formats::SaveOptions::default())
+            .map_err(|e| ToolError::invalid(format!("DOCX save failed: {e}")))?;
+        fs::write(&docx_path, &docx_bytes)
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", docx_path.display())))?;
+        docx_bytes_len = Some(docx_bytes.len());
+        written_docx = Some(docx_path.display().to_string());
+    }
+
+    Ok(json!({
+        "input_path": input_path.display().to_string(),
+        "written": output_path.display().to_string(),
+        "profile": res.profile,
+        "containers_converted": res.containers_converted,
+        "keycaps_converted": res.keycaps_converted,
+        "training_blocks_processed": res.training_blocks_processed,
+        "written_docx": written_docx,
+        "docx_bytes": docx_bytes_len,
+    }))
+}
+
+fn export_vault_tasks_tool(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let vault_raw = args.str_arg("vault_dir")?;
+    let vault_dir = paths::resolve_output_dir(&service.allow_dirs, vault_raw)?;
+    if !vault_dir.is_dir() {
+        return Err(ToolError::new("file_not_found", vault_raw.to_owned()));
+    }
+    let output_xlsx = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("output_xlsx_path")?,
+        &["xlsx"],
+        false,
+    )?;
+    let today = args.opt_str("today")?.unwrap_or("2026-12-08");
+
+    let mut md_paths = Vec::new();
+    collect_faq_files_recursive(&vault_dir, &mut md_paths)?;
+    md_paths.sort();
+
+    let mut files = BTreeMap::new();
+    for path in md_paths {
+        let rel = path
+            .strip_prefix(&vault_dir)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = fs::read_to_string(&path)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+        files.insert(rel, text);
+    }
+
+    let report = collect_vault_tasks(&files, today);
+    let xlsx_bytes = export_vault_tasks_xlsx(&report)
+        .map_err(|e| ToolError::invalid(format!("Vault tasks XLSX export failed: {e}")))?;
+    fs::write(&output_xlsx, &xlsx_bytes)
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", output_xlsx.display())))?;
+
+    Ok(json!({
+        "vault_dir": vault_dir.display().to_string(),
+        "written_xlsx": output_xlsx.display().to_string(),
+        "bytes": xlsx_bytes.len(),
+        "report": report,
+    }))
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -864,6 +981,58 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: export_reproducible_report,
+        },
+        Tool {
+            name: "app_export_changelog_report",
+            description: "Parse a Keep a Changelog (CHANGELOG.md) document and export customer-ready structured release notes as a native Word (.docx) file.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("input_path", string("Readable CHANGELOG.md path.")),
+                        ("output_docx_path", string("Destination .docx path for formatted release notes.")),
+                        ("title", string("Optional document title (default: 'Release Notes').")),
+                    ],
+                    &["input_path", "output_docx_path"],
+                )
+            },
+            run: export_changelog_report,
+        },
+        Tool {
+            name: "app_export_manual_profile",
+            description: "Normalize Docusaurus/VitePress/Zenn alert containers and <kbd> keycaps, and filter single-source training manuals into 'instructor' (with answers/notes) or 'student' (masked answer boxes) editions in Markdown and optional .docx.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("input_path", string("Readable manual or training .md path.")),
+                        ("output_path", string("Destination normalized .md path.")),
+                        ("profile", json!({"enum": ["instructor", "student"], "description": "Output edition profile (default: instructor)."})),
+                        ("output_docx_path", string("Optional destination .docx path.")),
+                    ],
+                    &["input_path", "output_path"],
+                )
+            },
+            run: export_manual_profile,
+        },
+        Tool {
+            name: "app_export_vault_tasks_xlsx",
+            description: "Aggregate meeting-minutes and project action items (- [ ] / - [x] with @assignee, due dates, and #tags) across a Markdown Vault, detect overdue tasks, and export a structured Excel (.xlsx) tracker.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("vault_dir", string("Readable Markdown Vault directory to scan recursively.")),
+                        ("output_xlsx_path", string("Destination .xlsx path for the action-item tracker.")),
+                        ("today", string("Reference ISO date YYYY-MM-DD for overdue checks (default: '2026-12-08').")),
+                    ],
+                    &["vault_dir", "output_xlsx_path"],
+                )
+            },
+            run: export_vault_tasks_tool,
         },
     ]
 }
@@ -1375,5 +1544,110 @@ mod tests {
         assert!(rendered_text.contains("| DX | 300 |"));
         assert!(rendered_text.contains("| SRE | 200 |"));
         assert!(rendered_text.contains("```chart"));
+    }
+
+    #[test]
+    fn oss_manual_and_vault_tasks_mcp_tools_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let allow = vec![dir.path().canonicalize().unwrap()];
+        let mut svc = Service::new(&allow, false, Limits::default());
+
+        // 1. Keep a Changelog -> Release Notes DOCX
+        let changelog_md = dir.path().join("CHANGELOG.md");
+        fs::write(
+            &changelog_md,
+            "# Changelog\n\n## [1.2.0] - 2026-12-08\n### Added\n- Pure-Rust BibTeX & Quarto crossref engine\n### Security\n- Enforce COSE Ed25519 signature check\n",
+        )
+        .unwrap();
+        let release_docx = dir.path().join("release-notes.docx");
+        let chg = svc
+            .call(
+                "app_export_changelog_report",
+                &json!({
+                    "input_path": changelog_md.display().to_string(),
+                    "output_docx_path": release_docx.display().to_string(),
+                    "title": "soraneDocs v1.2.0 リリースノート",
+                }),
+            )
+            .expect("app_export_changelog_report succeeds");
+        assert_eq!(chg["versions"], 1);
+        assert_eq!(chg["entry_count"], 2);
+        assert!(release_docx.exists());
+        assert!(chg["docx_bytes"].as_u64().unwrap() > 4000);
+
+        // 2. OSS Dialects + <kbd> + Instructor/Student Training Profiles
+        let manual_md = dir.path().join("training.md");
+        fs::write(
+            &manual_md,
+            concat!(
+                "# 操作演習マニュアル\n\n",
+                "保存するには <kbd>Ctrl</kbd>+<kbd>S</kbd> を押します。\n\n",
+                ":::message alert\n",
+                "本番環境へ直接反映しないでください。\n",
+                ":::\n\n",
+                ":::answer\n",
+                "正解: COSE_Sign1 で署名検証を行う。\n",
+                ":::\n\n",
+                ":::instructor-only\n",
+                "時間配分: ここで 5 分質疑を取る。\n",
+                ":::\n",
+            ),
+        )
+        .unwrap();
+        let student_md = dir.path().join("training-student.md");
+        let student_docx = dir.path().join("training-student.docx");
+        let stu = svc
+            .call(
+                "app_export_manual_profile",
+                &json!({
+                    "input_path": manual_md.display().to_string(),
+                    "output_path": student_md.display().to_string(),
+                    "profile": "student",
+                    "output_docx_path": student_docx.display().to_string(),
+                }),
+            )
+            .expect("student manual profile succeeds");
+        assert_eq!(stu["profile"], "student");
+        assert_eq!(stu["containers_converted"], 1);
+        assert_eq!(stu["keycaps_converted"], 2);
+        assert_eq!(stu["training_blocks_processed"], 2);
+        assert!(student_docx.exists());
+        let stu_text = fs::read_to_string(&student_md).unwrap();
+        assert!(stu_text.contains("`[Ctrl]`+`[S]`"));
+        assert!(stu_text.contains("> [!CAUTION]"));
+        assert!(stu_text.contains("[ 解答欄 ]"));
+        assert!(!stu_text.contains("COSE_Sign1 で署名検証"));
+        assert!(!stu_text.contains("5 分質疑"));
+
+        // 3. Vault-wide meeting minutes tasks -> Excel tracker
+        let minutes_vault = dir.path().join("minutes-vault");
+        fs::create_dir_all(&minutes_vault).unwrap();
+        fs::write(
+            minutes_vault.join("2026-12-01-kickoff.md"),
+            "# キックオフ議事録\n\n- [ ] @tanaka 📅 2026-12-05 セキュリティ要件レビュー #high #security\n- [x] @sato 2026-12-02 初期環境構築 #infra\n",
+        )
+        .unwrap();
+        fs::write(
+            minutes_vault.join("2026-12-08-weekly.md"),
+            "# 定例議事録\n\n- [ ] @tanaka due:2026-12-20 本番リリース手順書作成 #ops\n",
+        )
+        .unwrap();
+        let tasks_xlsx = dir.path().join("action-items.xlsx");
+        let tsk = svc
+            .call(
+                "app_export_vault_tasks_xlsx",
+                &json!({
+                    "vault_dir": minutes_vault.display().to_string(),
+                    "output_xlsx_path": tasks_xlsx.display().to_string(),
+                    "today": "2026-12-08",
+                }),
+            )
+            .expect("app_export_vault_tasks_xlsx succeeds");
+        assert!(tasks_xlsx.exists());
+        assert_eq!(tsk["report"]["total_tasks"], 3);
+        assert_eq!(tsk["report"]["open_tasks"], 2);
+        assert_eq!(tsk["report"]["completed_tasks"], 1);
+        assert_eq!(tsk["report"]["overdue_tasks"], 1);
+        assert_eq!(tsk["report"]["tasks_by_assignee"]["tanaka"], 2);
     }
 }

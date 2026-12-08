@@ -231,6 +231,9 @@ The tools do not correspond one to one to the menu commands: they cover reading 
 - `app_export_academic_markdown`: Resolve Pandoc citations (`[@key1; @key2, p. 42]`) against BibTeX (`.bib` or inline `bibtex`) in IEEE, APA, or Japan SIST 02 format, auto-number Quarto/`pandoc-crossref` anchors (`{#fig:id}`, `{#tbl:id}`, `{#eq:id}`, `@fig:id`), and optionally render `.docx`.
 - `app_export_policy_shinkyu_docx` / `app_get_policy_lint`: Export a Japanese two-column "現行｜改定案" (Shinkyu Taishouhyou) `.docx` comparing two policy/contract Markdown revisions, and lint clause numbering (`第N条` / `Article N`), dangling clause references, and unresolved `{{placeholder}}` variables.
 - `app_export_reproducible_report`: Evaluate ```` ```sql source="./data.csv" render="table|chart" ```` fences against CSV/TSV/JSONL data to expand live GFM tables and editable Office charts into Markdown and `.docx`.
+- `app_export_changelog_report`: Parse a Keep a Changelog (`CHANGELOG.md`) manuscript and export customer-ready structured release notes as `.docx`.
+- `app_export_manual_profile`: Normalize Docusaurus/VitePress/Zenn alert containers and `<kbd>` keycaps, and filter single-source training manuals (`:::answer` / `:::instructor-only`) into `instructor` or `student` editions in Markdown and `.docx`.
+- `app_export_vault_tasks_xlsx`: Aggregate meeting-minutes and project tasks (`- [ ] @assignee due:YYYY-MM-DD #tag`) across a Markdown Vault, detect overdue items, and export an Excel (`.xlsx`) tracker.
 
 ## Documents open in ibisOffice
 

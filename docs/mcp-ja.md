@@ -242,6 +242,9 @@ LIMIT 20
 - `app_export_academic_markdown`: Pandoc 引用（`[@key1; @key2, p. 42]`）を BibTeX（`.bib` / インライン `bibtex`）から IEEE / APA / 日本 SIST 02 形式で解決し、Quarto / `pandoc-crossref` 相互参照（`{#fig:id}`・`{#tbl:id}`・`{#eq:id}`・`@fig:id`）を自動連番化します（任意で `.docx` 同時出力）。
 - `app_export_policy_shinkyu_docx` / `app_get_policy_lint`: 規程・契約書 Markdown の 2 列「現行｜改定案」新旧対照表 `.docx` 生成、および条文番号（`第N条` / `Article N`）の重複・飛び番・未定義参照・未置換 `{{variable}}` 検査を行います。
 - `app_export_reproducible_report`: Markdown 内の ```` ```sql source="./data.csv" render="table|chart" ```` を評価し、最新 CSV / TSV / JSONL から GFM 表・ネイティブ Office グラフ付き `.docx` を生成します。
+- `app_export_changelog_report`: Keep a Changelog（`CHANGELOG.md`）を解析し、顧客提出用の構造化リリースノート `.docx` を生成します。
+- `app_export_manual_profile`: Docusaurus / VitePress / Zenn コンテナ記法と `<kbd>` キートップ表記を正規化し、`:::answer` / `:::instructor-only` を講師版（`instructor`）と受講者版（`student`・解答マスク）へ 1 ソースから出し分けます。
+- `app_export_vault_tasks_xlsx`: Vault 全体の議事録・仕様書からアクションアイテム（`- [ ] @担当者 期日 #タグ`）を集約し、期限超過判定付きの進捗管理 `.xlsx` を出力します。
 
 ## ibisOffice で開いている文書
 
