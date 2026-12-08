@@ -153,10 +153,12 @@ presentation:
 
 ### 準拠チェック（Lint）・既存 DOCX リスタイル・W3C DTCG・PDF/UA 検査
 
-- **準拠チェック（`ibis_formats::design_system_lint`）**: WCAG 2.1 AA コントラスト比（`DS-WCAG-001`/`002`）、ドラフト時の機密区分未指定（`DS-GOV-001`）、`normative_status` 欠落（`DS-GOV-002`）、発行日／組織欠落（`DS-GOV-003`）、見出し階層飛び（`DS-STR-001`）、画像 Alt Text 欠落（`DS-A11Y-001`）、規定外フォント（`DS-FONT-001`）を自動診断します。
+- **準拠チェック（`ibis_formats::design_system_lint`）**: WCAG 2.1 AA コントラスト比（`DS-WCAG-001`〜`003`: 本文・小見出し・セマンティック色）、見出し階層（`DS-STR-001`/`002`）、画像 Alt Text 欠落・ファイル名/番号のみ Alt（`DS-A11Y-001`/`002`）、曖昧リンク文言・生 URL（`DS-A11Y-003`）、下線なしリンク（`DS-A11Y-004`）、表の見出し行欠落・セル結合（`DS-A11Y-005`）、空行スペーサー（`DS-A11Y-006`）、`title`/`lang` 未指定（`DS-A11Y-007`/`008`）、ガバナンス項目（`DS-GOV-001`〜`003`）、規定外フォント（`DS-FONT-001`）を自動診断します。
+- **WCAG 2.1 AA / DS-671-2 準拠の DOCX 自動生成**: データ表への `<w:tblHeader/>`・`<w:cantSplit/>` 自動付与、表紙装飾グラフィックの `a1611:decorative` 指定とロゴ代替テキスト付与、取扱注意カード・左帯・上部バーの非テーブル化（空段落スペーサー排除）、コールアウト／バッジ／H6 の 4.5:1 コントラスト自動補正、`lang` / `title` の文書プロパティ伝播を行います。なお弱視利用者向けにドラフト透かしを抑止したい場合はフロントマターに `draft_watermark: false` を指定してください。
 - **既存 `.docx` 一括リスタイル（`restyle_docx_with_design_system`）**: 既存の Word 文書に対して任意のデザインシステム（テーマ配色・フォント・見出し罫線・表スタイル・セマンティックコールアウト色）を非破壊で再適用できます。
 - **W3C Design Tokens (DTCG) インポーター（`import_dtcg_json`）**: DADS CSS（`tokens.css`）に加え、W3C DTCG `.tokens.json`（`$type` 継承・`{alias}` 参照・セマンティックカラー `info`/`success`/`warning`/`danger` 対応）から直接 `DesignTokens` を生成できます。
 - **PDF/UA アクセシビリティ検査（`ibis_pdf::pdfua::inspect`）**: 書き出した PDF について `/Lang`・`/MarkInfo`・`/StructTreeRoot`・`/DisplayDocTitle`・文書タイトル・XMP `pdfuaid:part` の充足状況を検査できます。
+
 
 
 

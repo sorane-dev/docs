@@ -684,4 +684,136 @@ fn imports_w3c_dtcg_tokens_json_with_aliases_and_semantic_colors() {
     assert_eq!(theme.heading_sizes_hp[0], 2400);
 }
 
+#[test]
+fn wcag_and_ds671_accessibility_defaults_and_lint_rules() {
+    // 1. Cover semantics (no 1x1 layout tables for handling card, decorative flag on cover art,
+    //    tblHeader + cantSplit on data tables, >= 4.5:1 warning callout contrast, lang/title propagation)
+    let md = r#"---
+design_system: dads
+doc_template: ds-guideline
+ds_number: DS-671.2
+title: ウェブアクセシビリティ導入ガイドブック
+organization: デジタル庁
+date: 2026年6月1日
+lang: ja-JP
+normative_status: Informative
+sensitivity: internal
+distribution_scope: 庁内関係者限定
+handling_notice: 外部共有前に公開版へ差し替えてください
+---
+
+# 1 アクセシビリティの基本
+
+> [!WARNING]
+> コントラスト比 4.5:1 以上を満たすこと。
+
+| 項目 | 基準 |
+| :--- | :--- |
+| コントラスト | WCAG 2.1 AA (4.5:1) |
+| 代替テキスト | すべての非装飾画像に必須 |
+"#;
+    let opened = open_markdown(md.as_bytes().to_vec()).expect("open accessible dads doc");
+    let flow = opened.presentation.flow.as_ref().expect("flow");
+
+    // Document title & language propagated (WCAG 2.4.2 / 3.1.1)
+    assert_eq!(
+        flow.properties.title.as_deref(),
+        Some("ウェブアクセシビリティ導入ガイドブック")
+    );
+    assert_eq!(
+        flow.theme_font_lang
+            .as_ref()
+            .and_then(|l| l.east_asia.as_deref()),
+        Some("ja-JP")
+    );
+
+    // Cover gradient graphic is marked decorative (a1611:decorative) and handling notice is paragraphs (not a 1x1 table)
+    let mut in_cover = false;
+    let mut cover_tables = 0usize;
+    let mut cover_decorative_pics = 0usize;
+    let mut body_tables_checked = 0usize;
+    let mut warning_callout_checked = false;
+
+    for block in &flow.body {
+        match block {
+            Block::Paragraph(p) => {
+                if p.bookmarks.iter().any(|b| b == "_sorane_cover_start") {
+                    in_cover = true;
+                }
+                if in_cover {
+                    for run in &p.runs {
+                        if let ibis_doc_model::FlowRunKind::Picture { look, .. } = &run.kind
+                            && look.decorative
+                        {
+                            cover_decorative_pics += 1;
+                        }
+                    }
+                } else if let Some(bg) = p.direct.shading.flatten()
+                    && (p.text().contains("WARNING") || p.text().contains("コントラスト比"))
+                {
+                    for run in &p.runs {
+                        if matches!(run.kind, ibis_doc_model::FlowRunKind::Text(ref s) if !s.trim().is_empty()) {
+                            let fg = run.format.color.unwrap_or(run.style.color);
+                            let ratio =
+                                ibis_formats::design_system_lint::wcag_contrast_ratio(fg, bg);
+                            assert!(
+                                ratio >= 4.5,
+                                "warning callout text (#{:06X}) on bg (#{:06X}) must satisfy WCAG AA 4.5:1, got {:.2}:1",
+                                fg.0,
+                                bg.0,
+                                ratio
+                            );
+                            warning_callout_checked = true;
+                        }
+                    }
+                }
+                if p.bookmarks.iter().any(|b| b == "_sorane_cover_end") {
+                    in_cover = false;
+                }
+            }
+            Block::Table(t) => {
+                if in_cover {
+                    cover_tables += 1;
+                } else {
+                    assert!(
+                        t.rows[0].header,
+                        "data table header row must set w:tblHeader (WCAG 1.3.1)"
+                    );
+                    assert!(
+                        t.rows.iter().all(|r| r.cant_split),
+                        "data table rows must set w:cantSplit"
+                    );
+                    body_tables_checked += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(cover_decorative_pics, 1, "cover gradient graphic must be flagged decorative");
+    assert_eq!(
+        cover_tables, 1,
+        "only the horizontal badge bar should use a table; handling card must be paragraphs"
+    );
+    assert_eq!(body_tables_checked, 1);
+    assert!(warning_callout_checked, "warning callout contrast must be verified");
+
+    // 2. Expanded WCAG 2.1 AA / DS-671-2 lint diagnostics
+    let bad_md = r#"---
+design_system: dads
+ds_number: DS-999
+---
+
+## 1.1 H1なしで開始
+
+詳細は [こちら](https://example.go.jp/guide) を参照してください。
+"#;
+    let report = ibis_formats::design_system_lint::lint_markdown_document(bad_md, None, None)
+        .expect("lint bad markdown");
+    let codes: Vec<&str> = report.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(codes.contains(&"DS-STR-002"), "expected H2-without-H1 warning: {codes:?}");
+    assert!(codes.contains(&"DS-A11Y-003"), "expected ambiguous link text warning: {codes:?}");
+    assert!(codes.contains(&"DS-A11Y-007"), "expected missing title warning: {codes:?}");
+    assert!(codes.contains(&"DS-A11Y-008"), "expected missing lang info: {codes:?}");
+}
+
+
 
