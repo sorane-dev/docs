@@ -695,6 +695,26 @@ impl SoraneWorkspace {
                         format!("2 ペイン · {total_tabs} タブ")
                     } else {
                         format!("{total_tabs} タブ")
+                    })
+                    .when_some(self.vault_notice.clone(), |row, notice| {
+                        row.child(
+                            div()
+                                .id("ws-status-notice")
+                                .cursor_pointer()
+                                .px_1()
+                                .rounded(px(3.))
+                                .bg(theme.secondary)
+                                .text_color(theme.foreground)
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new("クリックで閉じる")
+                                        .build(window, cx)
+                                })
+                                .child(notice)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.vault_notice = None;
+                                    cx.notify();
+                                })),
+                        )
                     }),
             )
             .child(

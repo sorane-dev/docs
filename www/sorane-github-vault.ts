@@ -44,6 +44,8 @@ declare global {
   interface Window {
     soraneRecordRecent?: (input: RecentOpenInput) => Promise<void>;
     soraneSaveToGitHub?: (name: string, bytes: Uint8Array) => Promise<{ handled: boolean; name: string | null }>;
+    soranePersistWebVaultFile?: (relPath: string, bytes: Uint8Array) => void;
+    soraneSilentVaultSave?: (name: string, bytes: Uint8Array) => void;
     soraneSuggestNoteFileName?: (rawName: string, bytes: Uint8Array) => string;
     ibisOfficeAiModels?: (copilotToken?: string) => Promise<string>;
     ibisOfficeAiStream?: (body: string, csrf: string, onLine: (line: string) => void, copilotToken?: string) => Promise<void>;
@@ -770,6 +772,40 @@ if (!params.has('host')) {
   }
 
   window.soraneSaveToGitHub = saveToGitHub;
+
+  window.soranePersistWebVaultFile = (relPath: string, bytes: Uint8Array) => {
+    const cleanPath = (relPath || '').trim().replace(/^\/+/, '');
+    if (!cleanPath) return;
+    if (session.loggedIn && session.vault) {
+      const headers: Record<string, string> = {
+        'X-Commit-Message': `Update ${cleanPath}`,
+      };
+      if (openedRepoFile?.path === cleanPath && openedRepoFile.etag) {
+        headers['If-Match'] = openedRepoFile.etag;
+      }
+      void fetch(`/api/github/file?path=${encodeURIComponent(cleanPath)}`, {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers,
+        body: bytes as unknown as BodyInit,
+      })
+        .then(async (res) => {
+          const data = (await res.json().catch(() => ({}))) as { sha?: string };
+          if (res.ok && data.sha) {
+            const savedName = cleanPath.split('/').pop() || cleanPath;
+            if (!openedRepoFile || openedRepoFile.path === cleanPath) {
+              openedRepoFile = { path: cleanPath, name: savedName, etag: `"${data.sha}"` };
+            }
+            void refreshRepoTree();
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+    if (typeof window.soraneSilentVaultSave === 'function') {
+      window.soraneSilentVaultSave(cleanPath, bytes);
+    }
+  };
 
   // Keep supporting ibisoffice:download if dispatched by embed/export callers.
   window.addEventListener('ibisoffice:download', (event: Event) => {

@@ -25,6 +25,7 @@ const MAX_RESULTS: usize = 30;
 pub(crate) enum PaletteMode {
     Files,
     Commands,
+    InsertLink,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +39,7 @@ pub(crate) enum WorkspaceCommand {
     NavigateForward,
     NewMarkdownNote,
     OpenDailyNote,
+    InsertWikiLink,
     OpenVaultFolder,
     RefreshVault,
     ToggleLeftSidebar,
@@ -63,6 +65,7 @@ pub(crate) enum SwitcherAction {
     OpenFile(PathBuf),
     CreateNote { rel_label: String, full_path: PathBuf },
     RunCommand(WorkspaceCommand),
+    CopyInsertText(String),
 }
 
 #[derive(Clone, Debug)]
@@ -142,6 +145,12 @@ const ALL_COMMANDS: &[(WorkspaceCommand, &str, &str, Option<&str>)] = &[
         "新規 Markdown ノートを作成 (New Note)",
         "Vault に新しい .md ファイルを作成（Marp・表・Lawtext は内容から自動認識）",
         Some("⌥⌘N"),
+    ),
+    (
+        WorkspaceCommand::InsertWikiLink,
+        "[[Wikiリンク]] / #タグ を検索してコピー (Insert Link / Tag)",
+        "Vault 内のノートへの [[Wikiリンク]] や #タグ を曖昧検索してクリップボードへコピー",
+        Some("⌥⌘L"),
     ),
     (
         WorkspaceCommand::OpenVaultFolder,
@@ -256,6 +265,10 @@ impl SoraneWorkspace {
         self.open_palette(PaletteMode::Commands, window, cx);
     }
 
+    pub(crate) fn open_link_inserter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(PaletteMode::InsertLink, window, cx);
+    }
+
     fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(existing) = self.quick_switcher.as_ref()
             && existing.mode == mode
@@ -268,6 +281,9 @@ impl SoraneWorkspace {
                 "ファイル名で検索・新規作成… (Enter: 開く / ⌘Enter: 分割 / >: コマンド)"
             }
             PaletteMode::Commands => "コマンドを検索… (Enter: 実行 / Esc: 閉じる)",
+            PaletteMode::InsertLink => {
+                "[[Wikiリンク]] または #タグ を検索… (Enter: コピー / Esc: 閉じる)"
+            }
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let sub = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
@@ -331,6 +347,92 @@ impl SoraneWorkspace {
             }
             cmds.sort_by(|a, b| b.0.cmp(&a.0));
             return cmds.into_iter().take(MAX_RESULTS).map(|(_, c)| c).collect();
+        }
+
+        if mode == PaletteMode::InsertLink {
+            let mut items: Vec<(i32, SwitcherCandidate)> = Vec::new();
+            let Some(vault) = self.vault.as_ref() else {
+                return Vec::new();
+            };
+            let tag_only = query.starts_with('#');
+            let tag_query = query.strip_prefix('#').unwrap_or(&query);
+
+            if !tag_only {
+                let mut stem_counts: std::collections::HashMap<String, usize> =
+                    std::collections::HashMap::new();
+                for rel in vault.files() {
+                    let lower = rel.to_ascii_lowercase();
+                    if lower.ends_with(".md") || lower.ends_with(".markdown") {
+                        let stem = std::path::Path::new(rel)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(rel)
+                            .to_ascii_lowercase();
+                        *stem_counts.entry(stem).or_insert(0) += 1;
+                    }
+                }
+                for rel in vault.files() {
+                    let lower = rel.to_ascii_lowercase();
+                    if !(lower.ends_with(".md") || lower.ends_with(".markdown")) {
+                        continue;
+                    }
+                    let Some(score) = fuzzy_score(rel, &query) else {
+                        continue;
+                    };
+                    let stem = std::path::Path::new(rel)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(rel);
+                    let target = if stem_counts
+                        .get(&stem.to_ascii_lowercase())
+                        .copied()
+                        .unwrap_or(0)
+                        <= 1
+                    {
+                        stem.to_owned()
+                    } else {
+                        rel.strip_suffix(".md")
+                            .or_else(|| rel.strip_suffix(".markdown"))
+                            .unwrap_or(rel)
+                            .to_owned()
+                    };
+                    let snippet = format!("[[{target}]]");
+                    items.push((
+                        score + 10,
+                        SwitcherCandidate {
+                            label: snippet.clone(),
+                            subtitle: rel.clone(),
+                            badge: "LINK",
+                            shortcut: Some("Copy"),
+                            is_open: false,
+                            action: SwitcherAction::CopyInsertText(snippet),
+                        },
+                    ));
+                }
+            }
+
+            for (tag, count) in vault.all_tags() {
+                let hash_tag = format!("#{tag}");
+                let Some(score) = fuzzy_score(&hash_tag, tag_query)
+                    .or_else(|| fuzzy_score(&tag, tag_query))
+                else {
+                    continue;
+                };
+                items.push((
+                    if tag_only { score + 100 } else { score },
+                    SwitcherCandidate {
+                        label: hash_tag.clone(),
+                        subtitle: format!("{count} 件のノートで使用中"),
+                        badge: "TAG",
+                        shortcut: Some("Copy"),
+                        is_open: false,
+                        action: SwitcherAction::CopyInsertText(hash_tag),
+                    },
+                ));
+            }
+
+            items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.label.cmp(&b.1.label)));
+            return items.into_iter().take(MAX_RESULTS).map(|(_, c)| c).collect();
         }
 
         let mut items: Vec<(i32, SwitcherCandidate)> = Vec::new();
@@ -469,6 +571,7 @@ impl SoraneWorkspace {
             }
             WorkspaceCommand::NewMarkdownNote => self.new_markdown_note(window, cx),
             WorkspaceCommand::OpenDailyNote => self.open_daily_note(window, cx),
+            WorkspaceCommand::InsertWikiLink => self.open_link_inserter(window, cx),
             WorkspaceCommand::OpenVaultFolder => self.pick_vault_folder(window, cx),
             WorkspaceCommand::RefreshVault => self.refresh_vault_folder(window, cx),
             WorkspaceCommand::ToggleLeftSidebar => {
@@ -556,6 +659,13 @@ impl SoraneWorkspace {
             SwitcherAction::RunCommand(cmd) => {
                 self.execute_workspace_command(cmd, window, cx);
             }
+            SwitcherAction::CopyInsertText(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                self.vault_notice =
+                    Some(format!("コピーしました: {text}（⌘V / Ctrl+V で貼り付け）").into());
+                self.focus_active_editor(window, cx);
+                cx.notify();
+            }
         }
     }
 
@@ -627,6 +737,10 @@ impl SoraneWorkspace {
                     .text_color(theme.muted_foreground)
                     .child(match qs.mode {
                         PaletteMode::Commands => "一致するコマンドがありません",
+                        PaletteMode::InsertLink if self.vault.is_none() => {
+                            "フォルダ（Vault）を開くと [[Wikiリンク]] や #タグ を検索できます"
+                        }
+                        PaletteMode::InsertLink => "一致するノートまたはタグがありません",
                         PaletteMode::Files if self.vault.is_none() => {
                             "フォルダ（Vault）を開くとファイルを検索できます（> でコマンド検索）"
                         }
@@ -638,7 +752,10 @@ impl SoraneWorkspace {
                 let is_sel = idx == selected;
                 let primary_action = item.action.clone();
                 let split_action = item.action.clone();
-                let can_split = !matches!(item.action, SwitcherAction::RunCommand(_));
+                let can_split = !matches!(
+                    item.action,
+                    SwitcherAction::RunCommand(_) | SwitcherAction::CopyInsertText(_)
+                );
                 list = list.child(
                     h_flex()
                         .id(SharedString::from(format!("qs-row-{idx}")))

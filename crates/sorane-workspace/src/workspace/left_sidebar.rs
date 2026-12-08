@@ -425,11 +425,22 @@ impl SoraneWorkspace {
             .rsplit_once('/')
             .map(|(_, n)| n)
             .unwrap_or(&pending.target_rel);
+        #[cfg(not(target_family = "wasm"))]
+        let prompt = if pending.is_dir {
+            format!("フォルダ「{display_name}」を .trash へ移動しますか？")
+        } else {
+            format!("「{display_name}」を .trash へ移動しますか？")
+        };
+        #[cfg(target_family = "wasm")]
         let prompt = if pending.is_dir {
             format!("フォルダ「{display_name}」と中身を削除しますか？")
         } else {
             format!("「{display_name}」を削除しますか？")
         };
+        #[cfg(not(target_family = "wasm"))]
+        let confirm_label = ".trashへ移動";
+        #[cfg(target_family = "wasm")]
+        let confirm_label = "削除";
         v_flex()
             .pl(px(10. + (depth as f32) * 12.))
             .pr_1()
@@ -453,7 +464,7 @@ impl SoraneWorkspace {
                         Button::new("ws-vault-delete-confirm")
                             .danger()
                             .xsmall()
-                            .label("削除")
+                            .label(confirm_label)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.confirm_vault_delete(window, cx);
                             })),

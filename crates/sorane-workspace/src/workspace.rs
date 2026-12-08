@@ -155,6 +155,7 @@ pub struct SoraneWorkspace {
     cached_search_query: String,
     cached_search_hits: Vec<ContentSearchHit>,
     vault_status: Option<SharedString>,
+    pub(crate) vault_notice: Option<SharedString>,
     pub(crate) form_assist: crate::form_assist::FormAssistState,
     pub(crate) compare: crate::compare::CompareState,
     pub(crate) base_view: crate::base_view::BaseViewUiState,
@@ -368,6 +369,7 @@ impl SoraneWorkspace {
             cached_search_query: String::new(),
             cached_search_hits: Vec::new(),
             vault_status: None,
+            vault_notice: None,
             form_assist: crate::form_assist::FormAssistState::new(window, cx),
             compare: crate::compare::CompareState::default(),
             base_view,
@@ -1334,6 +1336,7 @@ impl SoraneWorkspace {
                 .is_some_and(|v| v.files().iter().any(|f| f.eq_ignore_ascii_case(&rel_path)));
             if !already_exists {
                 self.hydrate_web_vault_file(rel_path.clone(), initial_content.clone(), cx);
+                ibis_office_shell::web::persist_web_vault_file(&rel_path, initial_content.as_bytes());
             }
             self.vault_status = None;
             let file_name = full_path
@@ -1659,7 +1662,7 @@ impl SoraneWorkspace {
         }
 
         #[cfg(not(target_family = "wasm"))]
-        {
+        let rewritten_links: usize = {
             if let Some(parent) = new_full.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
@@ -1670,11 +1673,46 @@ impl SoraneWorkspace {
                 cx.notify();
                 return;
             }
-        }
+            let old_prefix = format!("{old_rel}/");
+            let mut total_rewritten: usize = 0;
+            for rel in vault.files() {
+                let actual_rel = if is_dir {
+                    if let Some(rest) = rel.strip_prefix(&old_prefix) {
+                        format!("{new_rel}/{rest}")
+                    } else {
+                        rel.clone()
+                    }
+                } else if rel == &old_rel {
+                    new_rel.clone()
+                } else {
+                    rel.clone()
+                };
+                let lower = actual_rel.to_ascii_lowercase();
+                if !(lower.ends_with(".md") || lower.ends_with(".markdown")) {
+                    continue;
+                }
+                let path = vault.root().join(&actual_rel);
+                if let Ok(content) = std::fs::read_to_string(&path) {
+                    let (updated, count) = crate::session::rewrite_markdown_links_for_rename(
+                        &content, &old_rel, &new_rel, is_dir,
+                    );
+                    if count > 0 && std::fs::write(&path, updated).is_ok() {
+                        total_rewritten += count;
+                    }
+                }
+            }
+            total_rewritten
+        };
         #[cfg(target_family = "wasm")]
-        {
-            self.vault = Some(Arc::new(vault.with_renamed_entry(&old_rel, &new_rel, is_dir)));
-        }
+        let rewritten_links: usize = {
+            let (updated_vault, changed_files, count) =
+                vault.with_renamed_entry(&old_rel, &new_rel, is_dir);
+            self.vault = Some(Arc::new(updated_vault));
+            for (rel_path, content) in changed_files {
+                ibis_office_shell::web::persist_web_vault_file(&rel_path, content.as_bytes());
+            }
+            count
+        };
 
         // Retarget any open tabs affected by the rename.
         let old_dir_prefix = format!("{old_rel}/");
@@ -1742,6 +1780,11 @@ impl SoraneWorkspace {
         }
         self.inline_vault_rename = None;
         self.vault_status = None;
+        self.vault_notice = if rewritten_links > 0 {
+            Some(format!("名前変更完了（リンク {rewritten_links} 件を自動更新）").into())
+        } else {
+            None
+        };
         self.refresh_vault_folder(window, cx);
         self.save_workspace_session(cx);
         cx.notify();
@@ -1781,22 +1824,12 @@ impl SoraneWorkspace {
 
         #[cfg(not(target_family = "wasm"))]
         {
-            let res = if is_dir {
-                if full_path.exists() {
-                    std::fs::remove_dir_all(&full_path)
-                } else {
-                    Ok(())
-                }
-            } else if full_path.exists() {
-                std::fs::remove_file(&full_path)
-            } else {
-                Ok(())
-            };
-            if let Err(err) = res {
-                self.vault_status = Some(format!("削除できませんでした: {err}").into());
+            if let Err(err) = crate::session::move_to_vault_trash(vault.root(), &target_rel) {
+                self.vault_status = Some(format!(".trash へ移動できませんでした: {err}").into());
                 cx.notify();
                 return;
             }
+            self.vault_notice = Some(format!(".trash へ移動しました: {target_rel}").into());
         }
         #[cfg(target_family = "wasm")]
         {
@@ -2376,7 +2409,8 @@ impl SoraneWorkspace {
                     .and_then(|n| n.to_str())
                     .unwrap_or(&rel_path)
                     .to_owned();
-                self.hydrate_web_vault_file(rel_path, "# \n\n".to_owned(), cx);
+                self.hydrate_web_vault_file(rel_path.clone(), "# \n\n".to_owned(), cx);
+                ibis_office_shell::web::persist_web_vault_file(&rel_path, b"# \n\n");
                 self.vault_status = None;
                 if open_in_split {
                     self.open_path_in_split_pane(full_path, window, cx);
@@ -3047,6 +3081,9 @@ impl Render for SoraneWorkspace {
             }))
             .on_action(cx.listener(|this, _: &OpenDailyNote, window, cx| {
                 this.open_daily_note(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &InsertWikiLink, window, cx| {
+                this.open_link_inserter(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleBaseView, window, cx| {
                 if this.vault.is_none() {
