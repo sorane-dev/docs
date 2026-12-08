@@ -322,3 +322,224 @@ draft: true
         );
     }
 }
+
+#[test]
+fn docx_roundtrip_strips_generated_cover_and_toc_chrome() {
+    let md = include_str!("../../../docs/templates/dads-ds-guideline.md");
+    let opened = open_markdown(md.as_bytes().to_vec()).expect("open public DADS markdown");
+    let docx_bytes = opened
+        .source
+        .save(&opened.presentation, Default::default())
+        .expect("save docx");
+    let reopened = ibis_formats::read(&docx_bytes).expect("read saved docx");
+    let exported_md =
+        ibis_formats::markdown::export_presentation_to_markdown(&reopened).expect("export md");
+
+    // Frontmatter and TOC directive are preserved, while synthetic cover/CONTENTS chrome is omitted
+    assert!(exported_md.contains("doc_template: ds-guideline"), "{exported_md}");
+    assert!(exported_md.contains("ds_number: DS-000.0"), "{exported_md}");
+    assert!(exported_md.contains("::: toc"), "TOC directive should roundtrip:\n{exported_md}");
+    assert!(
+        !exported_md.contains("\nCONTENTS\n"),
+        "synthetic CONTENTS heading should be stripped on roundtrip:\n{exported_md}"
+    );
+    assert!(
+        !exported_md.contains("Practice Guidebook Template\n\n2026年"),
+        "synthetic cover page paragraphs should not duplicate into body:\n{exported_md}"
+    );
+    assert!(exported_md.contains("標準ガイドラインにおける本文書の位置づけ"));
+}
+
+#[test]
+fn custom_design_system_cover_logo_and_background_embed_in_docx_and_pptx() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ds_dir = tmp.path().join("DesignSystems/logo-brand");
+    std::fs::create_dir_all(&ds_dir).unwrap();
+
+    // Synthesize tiny valid PNG assets (no external fixtures required)
+    let mut logo_img = image::RgbaImage::from_pixel(64, 24, image::Rgba([0, 23, 193, 255]));
+    logo_img.save(ds_dir.join("logo.png")).unwrap();
+    let bg_img = image::RgbaImage::from_pixel(128, 48, image::Rgba([232, 241, 254, 255]));
+    bg_img.save(ds_dir.join("cover-bg.png")).unwrap();
+    let _ = &mut logo_img;
+
+    std::fs::write(
+        ds_dir.join("tokens.yaml"),
+        "name: \"logo-brand\"\ncolors:\n  primary: \"#0017C1\"\n  text: \"#1A1A1C\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ds_dir.join("styles.yaml"),
+        "document:\n  cover_logo: logo.png\n  cover_logo_height_mm: 14\n  cover_background: cover-bg.png\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ds_dir.join("layouts.yaml"),
+        "presentation:\n  cover_logo: logo.png\n",
+    )
+    .unwrap();
+
+    let md = "---\ndesign_system: logo-brand\ndoc_template: guideline\ndoc_number: LB-01\ntitle: ロゴ付き文書\n---\n\n# 1 はじめに\n\n本文です。\n";
+
+    // DOCX embeds both logo.png and cover-bg.png (2 media items)
+    let docx =
+        open_markdown_with_design_system_dirs(md.as_bytes().to_vec(), Some(tmp.path()), None)
+            .expect("open docx with logo/background");
+    assert!(
+        docx.presentation.media.len() >= 2,
+        "expected logo + background media in DOCX, got {}",
+        docx.presentation.media.len()
+    );
+
+    // PPTX embeds logo.png on cover slide with sorane:cover-logo shape name
+    let pptx = open_markdown_presentation_with_design_system_dirs(
+        md.as_bytes().to_vec(),
+        Some(tmp.path()),
+        None,
+    )
+    .expect("open pptx with cover logo");
+    assert!(
+        pptx.presentation.slides[0]
+            .shape_names
+            .values()
+            .any(|n| n == "sorane:cover-logo"),
+        "PPTX cover slide should contain sorane:cover-logo shape"
+    );
+
+    // Path traversal outside design system folder must be rejected
+    std::fs::write(
+        ds_dir.join("styles.yaml"),
+        "document:\n  cover_logo: ../escape.png\n",
+    )
+    .unwrap();
+    let err = open_markdown_with_design_system_dirs(md.as_bytes().to_vec(), Some(tmp.path()), None);
+    assert!(err.is_err(), "path traversal in cover_logo must fail");
+}
+
+#[test]
+fn base_docx_and_base_pptx_inherit_from_design_system_folder() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ds_dir = tmp.path().join("DesignSystems/base-inherit");
+    std::fs::create_dir_all(&ds_dir).unwrap();
+
+    std::fs::write(
+        ds_dir.join("tokens.yaml"),
+        "name: \"base-inherit\"\ncolors:\n  primary: \"#1D4ED8\"\n  text: \"#111827\"\n",
+    )
+    .unwrap();
+
+    // Create a synthetic base.docx carrying a distinctive document property
+    let mut base_doc = open_markdown(b"# Base\n".to_vec()).unwrap();
+    if let Some(flow) = base_doc.presentation.flow.as_mut() {
+        let f = std::sync::Arc::make_mut(flow);
+        f.properties.company = Some("Inherited Base Corp".to_string());
+    }
+    let base_docx_bytes = base_doc
+        .source
+        .save(&base_doc.presentation, Default::default())
+        .unwrap();
+    std::fs::write(ds_dir.join("base.docx"), &base_docx_bytes).unwrap();
+
+    // Create a synthetic base.pptx with custom 4:3 slide dimensions
+    let mut base_pres = open_markdown_presentation(b"# Base\n".to_vec()).unwrap();
+    base_pres.presentation.slide_size = ibis_doc_model::EmuSize::new(9_144_000, 6_858_000);
+    let base_pptx_bytes = base_pres
+        .source
+        .save(&base_pres.presentation, Default::default())
+        .unwrap();
+    std::fs::write(ds_dir.join("base.pptx"), &base_pptx_bytes).unwrap();
+
+    let md = "---\ndesign_system: base-inherit\ndoc_number: BI-01\ntitle: 母体継承テスト\n---\n\n# 1 本編\n\n本文です。\n";
+
+    let opened_docx =
+        open_markdown_with_design_system_dirs(md.as_bytes().to_vec(), Some(tmp.path()), None)
+            .expect("open docx inheriting base.docx");
+    let flow = opened_docx.presentation.flow.as_ref().unwrap();
+    assert_eq!(
+        flow.properties.company.as_deref(),
+        Some("Inherited Base Corp"),
+        "base.docx document properties should be inherited"
+    );
+
+    let opened_pptx = open_markdown_presentation_with_design_system_dirs(
+        md.as_bytes().to_vec(),
+        Some(tmp.path()),
+        None,
+    )
+    .expect("open pptx inheriting base.pptx");
+    assert_eq!(
+        opened_pptx.presentation.slide_size,
+        ibis_doc_model::EmuSize::new(9_144_000, 6_858_000),
+        "base.pptx slide size should be inherited"
+    );
+    assert_eq!(opened_pptx.presentation.slides.len(), 1);
+}
+
+#[test]
+fn workbook_xlsx_applies_design_system_theme_and_document_meta_print_headers() {
+    let md = r#"---
+type: workbook
+design_system: dads
+ds_number: DS-671.1
+title: ユーザビリティ評価チェックリスト
+status: draft
+version: v0.2
+sensitivity: confidential
+---
+
+| 項目ID | 評価観点 | 判定 |
+| :--- | :--- | :---: |
+| UX-01 | ラベルが平易で一貫している | 適合 |
+| UX-02 | キーボードのみで操作完結できる | 要改善 |
+"#;
+
+    let opened = ibis_formats::markdown::open_markdown_workbook(md.as_bytes().to_vec())
+        .expect("open themed markdown workbook");
+    assert_eq!(
+        opened
+            .presentation
+            .theme_colors
+            .iter()
+            .find(|(k, _)| k == "accent1")
+            .map(|(_, c)| *c),
+        Some(Rgb(0x0017C1)),
+        "workbook should inherit DADS primary accent1"
+    );
+
+    let sheet = ibis_doc_model::sheet_calc::sheet_of_slide(&opened.presentation.slides[0])
+        .expect("first worksheet");
+    // Header style (index 1) styled with DADS blue primary text and tinted fill
+    let hdr_style = &sheet.styles[1];
+    assert!(hdr_style.bold);
+    assert_eq!(hdr_style.color, Rgb(0x0017C1));
+    assert!(hdr_style.fill.is_some(), "header cell should have tinted fill");
+
+    // Print header/footer populated from DocumentMeta + SensitivityLabel
+    let odd_hdr = sheet
+        .print
+        .header_footer
+        .odd_header
+        .as_deref()
+        .expect("odd_header populated");
+    assert!(odd_hdr.contains("DS-671.1  ユーザビリティ評価チェックリスト"), "{odd_hdr}");
+    assert!(odd_hdr.contains("DRAFT  v0.2"), "{odd_hdr}");
+    assert!(odd_hdr.contains("confidential"), "{odd_hdr}");
+
+    let odd_ftr = sheet
+        .print
+        .header_footer
+        .odd_footer
+        .as_deref()
+        .expect("odd_footer populated");
+    assert!(odd_ftr.contains("&P / &N"), "{odd_ftr}");
+
+    // Save to XLSX and reload cleanly
+    let xlsx_bytes = opened
+        .source
+        .save(&opened.presentation, Default::default())
+        .expect("save themed xlsx");
+    assert!(xlsx_bytes.starts_with(b"PK\x03\x04"));
+    let reopened = ibis_formats::read(&xlsx_bytes).expect("reopen themed xlsx");
+    assert!(reopened.workbook.is_some());
+}
+

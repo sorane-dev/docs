@@ -130,6 +130,9 @@ document:
   table_style: solid_header            # tint_header_accent_bottom | solid_header | minimal_horizontal
   toc_title: "目次"
   footer_page_prefix: "p."
+  cover_logo: "logo.png"               # デザインシステムディレクトリ内の相対パス（PNG/JPEG）
+  cover_logo_height_mm: 12             # ロゴ表示高さ（mm）
+  cover_background: "cover-bg.png"     # 表紙下部グラフィックを任意画像で差し替え
 ```
 
 ```yaml
@@ -139,5 +142,13 @@ presentation:
   show_normative_badge: true
   show_draft_badge: true
   footer_doc_title: true
+  cover_logo: "logo.png"               # PPTX 表紙スライド右下にロゴを自動配置
 ```
+
+### 母体テンプレート継承（`base.docx` / `base.pptx`）・XLSX 連携・往復変換
+
+- **`base.docx` / `base.pptx` 母体継承**: `DesignSystems/<name>/` に `base.docx` または `base.pptx` を配置すると、既存のスタイル・スライドマスター・文書プロパティ・用紙サイズをそのまま継承して Markdown 本文・スライドを差し込みます。
+- **DOCX → Markdown 往復変換**: 自動生成した表紙ブロックと `CONTENTS` 見出しには内部ブックマークマーカーを付与しており、DOCX から Markdown へ書き戻す際に重複展開されず元のフロントマターと `::: toc`・本文のみが復元されます。
+- **XLSX（表計算）への横展開**: `type: workbook` の Markdown に `design_system`・`ds_number` / `doc_number`・`status: draft`・`sensitivity` を記述すると、シートのヘッダー行配色・フォント・テーマ色および印刷ヘッダー／フッター（文書番号・タイトル・`[DRAFT]`・機密性ラベル・`page &P / &N`）が自動で適用されます。
+
 

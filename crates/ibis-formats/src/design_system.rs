@@ -326,6 +326,15 @@ pub struct DocumentProfileConfig {
     pub body_size_pt: Option<f64>,
     #[serde(default)]
     pub line_height: Option<f64>,
+    /// Optional relative path (inside the design system directory) to a cover logo image (PNG/JPEG).
+    #[serde(default)]
+    pub cover_logo: Option<String>,
+    /// Optional cover logo display height in millimetres (default 12mm).
+    #[serde(default)]
+    pub cover_logo_height_mm: Option<f64>,
+    /// Optional relative path (inside the design system directory) to a custom cover bottom/accent graphic (PNG/JPEG).
+    #[serde(default)]
+    pub cover_background: Option<String>,
 }
 
 /// Resolved DOCX document template profile combining built-in preset defaults and `styles.yaml` overrides.
@@ -343,6 +352,9 @@ pub struct DocumentTemplateProfile {
     pub margin_right_emu: Emu,
     pub body_size_hp: u32,
     pub line_height_240: u32,
+    pub cover_logo: Option<PathBuf>,
+    pub cover_logo_height_emu: Emu,
+    pub cover_background: Option<PathBuf>,
 }
 
 impl Default for DocumentTemplateProfile {
@@ -355,6 +367,7 @@ impl DocumentTemplateProfile {
     /// Built-in document template profile tailored to each design system preset.
     pub fn for_preset(name: &str) -> Self {
         let mm = |v: f64| -> Emu { (v * EMU_PER_MM).round() as Emu };
+        let default_logo_h = mm(12.0);
         match name.trim().to_ascii_lowercase().replace('_', "-").as_str() {
             "dads" | "digital-agency" => Self {
                 cover_accent: CoverAccentStyle::BottomGradientDither,
@@ -369,6 +382,9 @@ impl DocumentTemplateProfile {
                 margin_right_emu: mm(18.0),
                 body_size_hp: 950,
                 line_height_240: 360,
+                cover_logo: None,
+                cover_logo_height_emu: default_logo_h,
+                cover_background: None,
             },
             "gov-uk" | "govuk" => Self {
                 cover_accent: CoverAccentStyle::TopSolidBar,
@@ -383,6 +399,9 @@ impl DocumentTemplateProfile {
                 margin_right_emu: mm(20.0),
                 body_size_hp: 1050,
                 line_height_240: 348,
+                cover_logo: None,
+                cover_logo_height_emu: default_logo_h,
+                cover_background: None,
             },
             "uswds" => Self {
                 cover_accent: CoverAccentStyle::LeftAccentStripe,
@@ -397,6 +416,9 @@ impl DocumentTemplateProfile {
                 margin_right_emu: mm(20.0),
                 body_size_hp: 1000,
                 line_height_240: 348,
+                cover_logo: None,
+                cover_logo_height_emu: default_logo_h,
+                cover_background: None,
             },
             "carbon" => Self {
                 cover_accent: CoverAccentStyle::LeftAccentStripe,
@@ -411,6 +433,9 @@ impl DocumentTemplateProfile {
                 margin_right_emu: mm(18.0),
                 body_size_hp: 950,
                 line_height_240: 348,
+                cover_logo: None,
+                cover_logo_height_emu: default_logo_h,
+                cover_background: None,
             },
             "material" | "m3" => Self {
                 cover_accent: CoverAccentStyle::TopSolidBar,
@@ -425,6 +450,9 @@ impl DocumentTemplateProfile {
                 margin_right_emu: mm(20.0),
                 body_size_hp: 1000,
                 line_height_240: 348,
+                cover_logo: None,
+                cover_logo_height_emu: default_logo_h,
+                cover_background: None,
             },
             "academic" | "editorial" => Self {
                 cover_accent: CoverAccentStyle::MinimalRule,
@@ -439,6 +467,9 @@ impl DocumentTemplateProfile {
                 margin_right_emu: mm(22.0),
                 body_size_hp: 1050,
                 line_height_240: 360,
+                cover_logo: None,
+                cover_logo_height_emu: default_logo_h,
+                cover_background: None,
             },
             _ => Self {
                 cover_accent: CoverAccentStyle::MinimalRule,
@@ -453,12 +484,19 @@ impl DocumentTemplateProfile {
                 margin_right_emu: mm(18.0),
                 body_size_hp: 1000,
                 line_height_240: 360,
+                cover_logo: None,
+                cover_logo_height_emu: default_logo_h,
+                cover_background: None,
             },
         }
     }
 
-    /// Overlay declarative overrides from `styles.yaml`.
-    pub fn apply_override(&mut self, cfg: &DocumentProfileConfig) {
+    /// Overlay declarative overrides from `styles.yaml`, resolving relative asset paths against `root`.
+    pub fn apply_override_with_root(
+        &mut self,
+        cfg: &DocumentProfileConfig,
+        root: &Path,
+    ) -> Result<(), Error> {
         if let Some(v) = cfg.cover_accent {
             self.cover_accent = v;
         }
@@ -495,6 +533,20 @@ impl DocumentTemplateProfile {
         if let Some(v) = cfg.line_height.filter(|&l| l >= 1.0 && l <= 3.0) {
             self.line_height_240 = (v * 240.0).round() as u32;
         }
+        if let Some(h) = cfg.cover_logo_height_mm.filter(|&mm| mm >= 4.0 && mm <= 40.0) {
+            self.cover_logo_height_emu = (h * EMU_PER_MM).round() as Emu;
+        }
+        if let Some(rel) = cfg.cover_logo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            self.cover_logo = Some(resolve_design_system_asset(root, rel, "styles.yaml:document.cover_logo")?);
+        }
+        if let Some(rel) = cfg.cover_background.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            self.cover_background = Some(resolve_design_system_asset(
+                root,
+                rel,
+                "styles.yaml:document.cover_background",
+            )?);
+        }
+        Ok(())
     }
 }
 
@@ -509,6 +561,9 @@ pub struct PresentationProfileConfig {
     pub show_draft_badge: Option<bool>,
     #[serde(default)]
     pub footer_doc_title: Option<bool>,
+    /// Optional relative path (inside the design system directory) to a cover logo image (PNG/JPEG).
+    #[serde(default)]
+    pub cover_logo: Option<String>,
 }
 
 /// Resolved PPTX presentation template profile combining defaults and `layouts.yaml` overrides.
@@ -518,6 +573,7 @@ pub struct PresentationTemplateProfile {
     pub show_normative_badge: bool,
     pub show_draft_badge: bool,
     pub footer_doc_title: bool,
+    pub cover_logo: Option<PathBuf>,
 }
 
 impl Default for PresentationTemplateProfile {
@@ -527,12 +583,17 @@ impl Default for PresentationTemplateProfile {
             show_normative_badge: true,
             show_draft_badge: true,
             footer_doc_title: true,
+            cover_logo: None,
         }
     }
 }
 
 impl PresentationTemplateProfile {
-    pub fn apply_override(&mut self, cfg: &PresentationProfileConfig) {
+    pub fn apply_override_with_root(
+        &mut self,
+        cfg: &PresentationProfileConfig,
+        root: &Path,
+    ) -> Result<(), Error> {
         if let Some(v) = cfg.show_doc_number_badge {
             self.show_doc_number_badge = v;
         }
@@ -545,7 +606,35 @@ impl PresentationTemplateProfile {
         if let Some(v) = cfg.footer_doc_title {
             self.footer_doc_title = v;
         }
+        if let Some(rel) = cfg.cover_logo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            self.cover_logo = Some(resolve_design_system_asset(
+                root,
+                rel,
+                "layouts.yaml:presentation.cover_logo",
+            )?);
+        }
+        Ok(())
     }
+}
+
+fn resolve_design_system_asset(root: &Path, rel: &str, field: &str) -> Result<PathBuf, Error> {
+    let p = Path::new(rel);
+    if p.is_absolute()
+        || p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir))
+    {
+        return Err(Error::new(format!(
+            "{field} のパスはデザインシステムディレクトリ内の相対パスで指定してください: '{rel}'"
+        )));
+    }
+    let full = root.join(p);
+    if !full.is_file() {
+        return Err(Error::new(format!(
+            "{field} で指定されたアセットが見つかりません: {}",
+            full.display()
+        )));
+    }
+    Ok(full)
 }
 
 /// Slide layout declaration entry (`layouts.yaml`).
@@ -970,13 +1059,13 @@ impl DesignSystem {
         let mut theme = self.tokens.to_theme()?;
         let mut doc_profile = DocumentTemplateProfile::for_preset(&self.name);
         if let Some(cfg) = self.styles.as_ref().and_then(|s| s.document.as_ref()) {
-            doc_profile.apply_override(cfg);
+            doc_profile.apply_override_with_root(cfg, &self.root)?;
         }
         theme.document_profile = Some(doc_profile);
 
         let mut pres_profile = PresentationTemplateProfile::default();
         if let Some(cfg) = self.layouts.as_ref().and_then(|l| l.presentation.as_ref()) {
-            pres_profile.apply_override(cfg);
+            pres_profile.apply_override_with_root(cfg, &self.root)?;
         }
         theme.presentation_profile = Some(pres_profile);
         Ok(theme)

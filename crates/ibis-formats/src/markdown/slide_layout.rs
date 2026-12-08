@@ -2646,6 +2646,62 @@ pub(super) fn document_meta_badge_shapes(
     out
 }
 
+pub(crate) const COVER_LOGO_SHAPE_NAME: &str = "sorane:cover-logo";
+
+/// Bottom-right organization logo on PPTX cover slide declared via `layouts.yaml` (`presentation.cover_logo`).
+pub(super) fn cover_logo_shape(
+    logo_path: &std::path::Path,
+    slide_size: EmuSize,
+    media_list: &mut Vec<ibis_doc_model::Media>,
+    id: ShapeId,
+) -> Option<Shape> {
+    let (format, bytes, px_w, px_h) = super::document_template::load_image_asset(logo_path)?;
+    let next_media_id = media_list.iter().map(|m| m.id.0).max().unwrap_or(0) + 1;
+    let media_id = ibis_doc_model::MediaId(next_media_id);
+    media_list.push(ibis_doc_model::Media {
+        id: media_id,
+        format,
+        data: bytes.into(),
+    });
+    let logo_h = 460_000i64;
+    let logo_w = (((logo_h as f64) * (px_w as f64) / (px_h.max(1) as f64)).round() as i64)
+        .clamp(320_000, 2_400_000);
+    let frame = scale_rect(
+        EmuRect::new(
+            STANDARD_W - MARGIN_X - logo_w,
+            STANDARD_H - 320_000 - logo_h,
+            logo_w,
+            logo_h,
+        ),
+        slide_size,
+    );
+    Some(Shape::new(
+        id,
+        frame,
+        ShapeKind::Picture(Picture {
+            media: media_id,
+            crop: ibis_doc_model::Crop::default(),
+            stroke: None,
+            corner: 0,
+            duotone: None,
+            clear: None,
+            luminance: None,
+            clip: None,
+            shadow: None,
+            reflection: None,
+            soft_edge: None,
+            alt_text: ibis_doc_model::AltText::default(),
+            decorative: true,
+            name: COVER_LOGO_SHAPE_NAME.to_string(),
+            geometry: None,
+            effects: ibis_doc_model::BlipEffects::default(),
+            tile: None,
+            artistic_effect: None,
+            fill_rect: None,
+        }),
+    ))
+}
+
 /// Compact classification header or footer bar displaying scope, purpose, and handling notice.
 pub(crate) fn classification_banner_shape(
     text: &str,

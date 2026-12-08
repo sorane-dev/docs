@@ -479,7 +479,7 @@ design_system: dads-excerpt
 | `tokens.yaml` | 配色（テーマ色・グラフ色列）、書体、文字サイズ体系、余白、任意の `slide_size` | 必須。読み込み、DOCX と PPTX のテーマ・書式へ適用します。 |
 | `layouts.yaml` | スライドレイアウト名・PPTX テンプレート設定（`presentation:`） | 任意。読み込み・検証し、`presentation:` のバッジ／フッター設定を PPTX に適用します。 |
 | `styles.yaml` | DOCX スタイル対応・文書テンプレート設定（`document:`） | 任意。読み込み・検証し、`document:` の表紙・見出し罫線・表・目次・フッター設定を DOCX に適用します。 |
-| `base.pptx` / `base.docx` | テンプレート母体ファイル | 任意。配置を許容します（生成ベースとしての適用は対象外）。 |
+| `base.pptx` / `base.docx` | テンプレート母体ファイル | 任意。配置すると既存スタイル・スライドマスター・文書プロパティを継承して本文・スライドを生成します。 |
 
 デジタル庁デザインシステム（DADS、`digital-go-jp/design-tokens` / `@digital-go-jp/design-tokens` v2.1.0、MIT）からの取り込みでは、Style Dictionary による解決済みの CSS カスタムプロパティ（`tokens.css` / `tokens-simple.css`）を入力形式として採用しています。参照解決済みの単一ファイルを追加依存なしで直接読み込めるためです。
 

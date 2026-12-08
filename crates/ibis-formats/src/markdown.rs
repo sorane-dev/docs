@@ -464,7 +464,17 @@ fn open_markdown_flow(
     let handout_buf = tech_slides::prepare_markdown_for_handout_docx(raw_text);
     let text = handout_buf.as_deref().unwrap_or(raw_text);
 
-    let mut opened = crate::save::open(crate::blank::blank_file(crate::Kind::Document)?)?;
+    let base_docx_bytes = roundtrip::document_frontmatter(text.trim_start_matches(['\n', '\r']))
+        .filter(|frame| !frame.damaged)
+        .and_then(|frame| extract_design_system_name(frame.metadata))
+        .and_then(|ds_name| crate::design_system::load(&ds_name, base_dir, system_design_systems_dir).ok())
+        .and_then(|ds| ds.base_docx)
+        .and_then(|path| std::fs::read(path).ok());
+    let base_bytes = match base_docx_bytes {
+        Some(bytes) => bytes,
+        None => crate::blank::blank_file(crate::Kind::Document)?,
+    };
+    let mut opened = crate::save::open(base_bytes)?;
     let baseline_pres = opened.presentation.clone();
     let mut doc = (**opened
         .presentation
@@ -649,14 +659,51 @@ pub fn import_markdown_to_xlsx_bytes(data: &[u8]) -> Result<Vec<u8>, Error> {
 
 /// Open a Markdown document's GFM tables as an Excel workbook (`.xlsx` model).
 pub fn open_markdown_workbook(data: Vec<u8>) -> Result<Opened, Error> {
+    open_markdown_workbook_with_design_system_dirs(data, None, None)
+}
+
+/// Open a Markdown document's GFM tables as an Excel workbook, resolving optional
+/// `design_system`, `DocumentMeta`, and `sensitivity` metadata from YAML frontmatter.
+pub fn open_markdown_workbook_with_design_system_dirs(
+    data: Vec<u8>,
+    base_dir: Option<&std::path::Path>,
+    system_design_systems_dir: Option<&std::path::Path>,
+) -> Result<Opened, Error> {
     use ibis_doc_model::sheet_ops::valid_sheet_name;
 
     let text = std::str::from_utf8(&data).map_err(|_| Error::new("Markdown ファイルが UTF-8 ではありません"))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let text = match roundtrip::frontmatter(text.trim_start()) {
-        Some((_, body)) => body.trim_start_matches(['\r', '\n']),
-        None => text,
+    let (frontmatter, text) = match roundtrip::frontmatter(text.trim_start()) {
+        Some((fm, body)) => (Some(fm), body.trim_start_matches(['\r', '\n'])),
+        None => (None, text),
     };
+
+    // Resolve optional design_system theme, DocumentMeta, and SensitivityLabel from frontmatter
+    let ds_name = frontmatter.and_then(extract_design_system_name);
+    let ds_theme = match ds_name.as_deref() {
+        Some(name) => match crate::design_system::load(name, base_dir, system_design_systems_dir) {
+            Ok(ds) => Some(ds.theme()?),
+            Err(_) if slide_layout::is_builtin_theme_name(name) => {
+                Some(slide_layout::builtin_design_system_theme(name))
+            }
+            Err(err) => return Err(err),
+        },
+        None => None,
+    };
+    let doc_meta = frontmatter.and_then(|fm| {
+        document_template::parse_presentation_meta(fm, ds_name.as_deref())
+    });
+    let mut fm_class = frontmatter
+        .map(crate::sensitivity::parse_frontmatter_classification)
+        .unwrap_or_default();
+    if let Some(ref mut label) = fm_class.label {
+        let taxonomy = crate::sensitivity::ClassificationTaxonomy::resolve_for_dir(
+            base_dir,
+            label.profile.as_deref(),
+        );
+        label.resolve_with_taxonomy(&taxonomy);
+    }
+
     let date1904 = text.lines().next().is_some_and(|line| line == XLSX_1904_MARKER);
     let (defined_names, text) = parse_markdown_defined_names(text)?;
     let sections = markdown_workbook_sections(text)?;
@@ -673,6 +720,13 @@ pub fn open_markdown_workbook(data: Vec<u8>) -> Result<Opened, Error> {
     };
     let mut opened = crate::save::open(blank)?;
     let presentation = &mut opened.presentation;
+    if let Some(ref theme) = ds_theme {
+        presentation.theme_colors = theme.theme_colors.clone();
+        presentation.theme_fonts = Some(theme.theme_fonts.clone());
+    }
+    if let Some(ref label) = fm_class.label {
+        label.apply_to_doc_properties(&mut presentation.properties);
+    }
     let template = presentation.slides.first().and_then(ibis_doc_model::sheet_calc::sheet_of_slide)
         .ok_or_else(|| Error::new("白紙のシートが見つかりません"))?.clone();
 
@@ -687,6 +741,12 @@ pub fn open_markdown_workbook(data: Vec<u8>) -> Result<Opened, Error> {
             }
             content.styles.push(ibis_doc_model::CellStyle { bold: true, ..base });
         }
+        document_template::apply_workbook_sheet_theme(
+            &mut content,
+            ds_theme.as_ref(),
+            doc_meta.as_ref(),
+            fm_class.label.as_ref(),
+        );
         let origin = match marker.as_ref().and_then(|marker| marker.origin.as_deref()) {
             Some(origin) => ibis_doc_model::ai_sheet::parse_cell_ref(origin)
                 .ok_or_else(|| Error::new(format!("xlsx-sheet の開始セルが不正です: {origin}")))?,
@@ -8401,6 +8461,33 @@ fn export_markdown_with_positions<'a>(
     while i < doc.body.len() {
         let block = &doc.body[i];
 
+        // Skip auto-generated cover page chrome delimited by `_sorane_cover_start`..`_sorane_cover_end`.
+        if let Block::Paragraph(p) = block
+            && p.bookmarks.iter().any(|b| b == document_template::COVER_START_BOOKMARK)
+        {
+            if let Some(end_rel) = doc.body[i..].iter().position(|b| {
+                matches!(
+                    b,
+                    Block::Paragraph(ep)
+                        if ep.bookmarks.iter().any(|bm| bm == document_template::COVER_END_BOOKMARK)
+                )
+            }) {
+                i += end_rel + 1;
+                continue;
+            }
+        }
+
+        // Skip auto-generated TOC heading (`CONTENTS`) and trailing page break chrome.
+        if let Block::Paragraph(p) = block
+            && p.bookmarks.iter().any(|b| {
+                b == document_template::TOC_HEADING_BOOKMARK
+                    || b == document_template::TOC_BREAK_BOOKMARK
+            })
+        {
+            i += 1;
+            continue;
+        }
+
         // A bibliography result can span several paragraphs. Only consume
         // a complete field so a malformed document cannot hide later text.
         if let Block::Paragraph(paragraph) = block
@@ -11158,12 +11245,16 @@ pub fn open_markdown_presentation_with_in_memory_assets(
     let (frontmatter, body) = roundtrip::frontmatter(raw_text.trim_start())
         .map_or((None, raw_text), |(metadata, body)| (Some(metadata), body));
     let mut builtin_ds_name: Option<String> = None;
+    let mut base_pptx_path: Option<std::path::PathBuf> = None;
     let ds_theme = if let Some(brand_yaml) = in_memory_brand_yaml {
         Some(crate::design_system::DesignSystem::from_single_yaml("brand.yaml", brand_yaml)?.theme()?)
     } else {
         match frontmatter.and_then(extract_design_system_name) {
             Some(ds_name) => match crate::design_system::load(&ds_name, base_dir, system_design_systems_dir) {
-                Ok(ds) => Some(ds.theme()?),
+                Ok(ds) => {
+                    base_pptx_path = ds.base_pptx.clone();
+                    Some(ds.theme()?)
+                }
                 Err(_) if slide_layout::is_builtin_theme_name(&ds_name) => {
                     builtin_ds_name = Some(ds_name);
                     None
@@ -11178,8 +11269,18 @@ pub fn open_markdown_presentation_with_in_memory_assets(
         .map_or_else(Vec::new, |metadata| marp::heading_dividers(metadata, body));
     let mut slide_chunks = split_markdown_slides(raw_text, is_marp, &heading_dividers);
     tech_slides::expand_agenda_directives(&mut slide_chunks);
-    let blank = crate::blank::blank_file(crate::Kind::Presentation)?;
+    let base_pptx_bytes = base_pptx_path
+        .as_deref()
+        .and_then(|path| std::fs::read(path).ok());
+    let has_base_pptx = base_pptx_bytes.is_some();
+    let blank = match base_pptx_bytes {
+        Some(bytes) => bytes,
+        None => crate::blank::blank_file(crate::Kind::Presentation)?,
+    };
     let mut opened = crate::save::open(blank)?;
+    if has_base_pptx && opened.presentation.slides.len() > slide_chunks.len() {
+        opened.presentation.slides.truncate(slide_chunks.len());
+    }
     if let Some(theme) = &ds_theme {
         opened.presentation.theme_colors = theme.theme_colors.clone();
         opened.presentation.theme_fonts = Some(theme.theme_fonts.clone());
@@ -11505,6 +11606,23 @@ pub fn open_markdown_presentation_with_in_memory_assets(
                     opened.presentation.slides[idx].shape_names.insert(
                         badge_id,
                         slide_layout::DOCUMENT_META_BADGE_SHAPE_NAME.to_string(),
+                    );
+                }
+            }
+            if idx == 0
+                && let Some(logo_path) = pres_profile.cover_logo.as_deref()
+            {
+                let logo_id = fresh_shape_id();
+                if let Some(logo_shape) = slide_layout::cover_logo_shape(
+                    logo_path,
+                    slide_size,
+                    &mut opened.presentation.media,
+                    logo_id,
+                ) {
+                    opened.presentation.slides[idx].shapes.push(logo_shape);
+                    opened.presentation.slides[idx].shape_names.insert(
+                        logo_id,
+                        slide_layout::COVER_LOGO_SHAPE_NAME.to_string(),
                     );
                 }
             }

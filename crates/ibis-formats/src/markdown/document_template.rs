@@ -37,6 +37,13 @@ pub(super) const DRAFT_BG: Rgb = Rgb(0xFFF7ED);
 pub(super) const DRAFT_BORDER: Rgb = Rgb(0xC2410C);
 pub(super) const DRAFT_TEXT: Rgb = Rgb(0x9A3412);
 
+/// Bookmark markers delimiting auto-generated cover/TOC chrome so DOCX → Markdown
+/// round-trip export cleanly omits synthetic template blocks without duplicating them.
+pub(super) const COVER_START_BOOKMARK: &str = "_sorane_cover_start";
+pub(super) const COVER_END_BOOKMARK: &str = "_sorane_cover_end";
+pub(super) const TOC_HEADING_BOOKMARK: &str = "_sorane_toc_heading";
+pub(super) const TOC_BREAK_BOOKMARK: &str = "_sorane_toc_break";
+
 /// Normative / Informative conformance classification shown on guideline covers & slides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NormativeStatus {
@@ -862,6 +869,7 @@ fn style_toc_section(
             ..ParaFormat::default()
         },
         runs: vec![styled_run(&rs.profile.toc_title, 1500, true, rs.primary, rs, true)],
+        bookmarks: vec![TOC_HEADING_BOOKMARK.to_string()],
         ..FlowParagraph::default()
     };
     contents_p.resolve(&doc.styles);
@@ -874,6 +882,7 @@ fn style_toc_section(
             id: fresh_id(),
             style: doc.styles.default_paragraph.clone(),
             runs: vec![FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default())],
+            bookmarks: vec![TOC_BREAK_BOOKMARK.to_string()],
             ..FlowParagraph::default()
         };
         pb.resolve(&doc.styles);
@@ -1015,6 +1024,43 @@ fn build_cover_blocks(
         };
         sp.resolve(styles);
         blocks.push(Block::Paragraph(sp));
+    }
+
+    // Optional organization logo declared in `styles.yaml` (`document.cover_logo`)
+    if let Some(logo_path) = rs.profile.cover_logo.as_deref()
+        && let Some((format, bytes, px_w, px_h)) = load_image_asset(logo_path)
+    {
+        let logo_h = rs.profile.cover_logo_height_emu;
+        let logo_w = (((logo_h as f64) * (px_w as f64) / (px_h.max(1) as f64)).round() as Emu)
+            .clamp(logo_h / 2, content_width * 60 / 100);
+        let media_id = MediaId(*next_media_id);
+        *next_media_id += 1;
+        media.push(Media {
+            id: media_id,
+            format,
+            data: bytes.into(),
+        });
+        let mut logo_p = FlowParagraph {
+            id: fresh_id(),
+            style: default_style.clone(),
+            direct: ParaFormat {
+                align: Some(FlowAlign::Left),
+                before: Some(0),
+                after: Some(12 * EMU_PER_PT),
+                ..ParaFormat::default()
+            },
+            runs: vec![FlowRun::new(
+                FlowRunKind::Picture {
+                    media: media_id,
+                    size: EmuSize::new(logo_w, logo_h),
+                    look: PictureLook::default(),
+                },
+                FlowRunStyle::default(),
+            )],
+            ..FlowParagraph::default()
+        };
+        logo_p.resolve(styles);
+        blocks.push(Block::Paragraph(logo_p));
     }
 
     // Build header text paragraphs (DS number + series, title, subtitle, date & org)
@@ -1204,99 +1250,182 @@ fn build_cover_blocks(
         blocks.push(Block::Table(card));
     }
 
-    // Cover bottom/closing accent + page break
-    match rs.profile.cover_accent {
-        CoverAccentStyle::BottomGradientDither => {
-            let gradient_height_mm = if has_handling_card { 38.0 } else { 88.0 };
-            let spacer_pt = if has_handling_card { 12 } else { 64 };
-            let mut grad_spacer = FlowParagraph {
-                id: fresh_id(),
-                style: default_style.clone(),
-                direct: ParaFormat {
-                    before: Some(spacer_pt * EMU_PER_PT),
-                    after: Some(0),
-                    line: Some(LineHeight::Exact(4 * EMU_PER_PT)),
-                    ..ParaFormat::default()
-                },
-                ..FlowParagraph::default()
-            };
-            grad_spacer.resolve(styles);
-            blocks.push(Block::Paragraph(grad_spacer));
+    // Cover bottom/closing accent + page break (custom `cover_background` overrides built-in accent)
+    if let Some(bg_path) = rs.profile.cover_background.as_deref()
+        && let Some((format, bytes, _px_w, _px_h)) = load_image_asset(bg_path)
+    {
+        let bg_height_mm = if has_handling_card { 38.0 } else { 88.0 };
+        let spacer_pt = if has_handling_card { 12 } else { 48 };
+        let mut bg_spacer = FlowParagraph {
+            id: fresh_id(),
+            style: default_style.clone(),
+            direct: ParaFormat {
+                before: Some(spacer_pt * EMU_PER_PT),
+                after: Some(0),
+                line: Some(LineHeight::Exact(4 * EMU_PER_PT)),
+                ..ParaFormat::default()
+            },
+            ..FlowParagraph::default()
+        };
+        bg_spacer.resolve(styles);
+        blocks.push(Block::Paragraph(bg_spacer));
 
-            let png_bytes = generate_cover_gradient_png(640, 320, rs.primary);
-            let media_id = MediaId(*next_media_id);
-            *next_media_id += 1;
-            media.push(Media {
-                id: media_id,
-                format: MediaFormat::Png,
-                data: png_bytes.into(),
-            });
-            let grad_size = EmuSize::new(
-                content_width,
-                (gradient_height_mm * 36_000.0f64).round() as Emu,
-            );
-            let mut grad_p = FlowParagraph {
+        let media_id = MediaId(*next_media_id);
+        *next_media_id += 1;
+        media.push(Media {
+            id: media_id,
+            format,
+            data: bytes.into(),
+        });
+        let bg_size = EmuSize::new(content_width, (bg_height_mm * 36_000.0f64).round() as Emu);
+        let mut bg_p = FlowParagraph {
+            id: fresh_id(),
+            style: default_style.clone(),
+            direct: ParaFormat {
+                before: Some(0),
+                after: Some(0),
+                align: Some(FlowAlign::Center),
+                ..ParaFormat::default()
+            },
+            runs: vec![
+                FlowRun::new(
+                    FlowRunKind::Picture {
+                        media: media_id,
+                        size: bg_size,
+                        look: PictureLook::default(),
+                    },
+                    FlowRunStyle::default(),
+                ),
+                FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default()),
+            ],
+            ..FlowParagraph::default()
+        };
+        bg_p.resolve(styles);
+        blocks.push(Block::Paragraph(bg_p));
+    } else {
+        match rs.profile.cover_accent {
+            CoverAccentStyle::BottomGradientDither => {
+                let gradient_height_mm = if has_handling_card { 38.0 } else { 88.0 };
+                let spacer_pt = if has_handling_card { 12 } else { 64 };
+                let mut grad_spacer = FlowParagraph {
+                    id: fresh_id(),
+                    style: default_style.clone(),
+                    direct: ParaFormat {
+                        before: Some(spacer_pt * EMU_PER_PT),
+                        after: Some(0),
+                        line: Some(LineHeight::Exact(4 * EMU_PER_PT)),
+                        ..ParaFormat::default()
+                    },
+                    ..FlowParagraph::default()
+                };
+                grad_spacer.resolve(styles);
+                blocks.push(Block::Paragraph(grad_spacer));
+
+                let png_bytes = generate_cover_gradient_png(640, 320, rs.primary);
+                let media_id = MediaId(*next_media_id);
+                *next_media_id += 1;
+                media.push(Media {
+                    id: media_id,
+                    format: MediaFormat::Png,
+                    data: png_bytes.into(),
+                });
+                let grad_size = EmuSize::new(
+                    content_width,
+                    (gradient_height_mm * 36_000.0f64).round() as Emu,
+                );
+                let mut grad_p = FlowParagraph {
+                    id: fresh_id(),
+                    style: default_style.clone(),
+                    direct: ParaFormat {
+                        before: Some(0),
+                        after: Some(0),
+                        align: Some(FlowAlign::Center),
+                        ..ParaFormat::default()
+                    },
+                    runs: vec![
+                        FlowRun::new(
+                            FlowRunKind::Picture {
+                                media: media_id,
+                                size: grad_size,
+                                look: PictureLook::default(),
+                            },
+                            FlowRunStyle::default(),
+                        ),
+                        FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default()),
+                    ],
+                    ..FlowParagraph::default()
+                };
+                grad_p.resolve(styles);
+                blocks.push(Block::Paragraph(grad_p));
+            }
+            CoverAccentStyle::MinimalRule => {
+                let mut rule_p = FlowParagraph {
+                    id: fresh_id(),
+                    style: default_style.clone(),
+                    direct: ParaFormat {
+                        before: Some(24 * EMU_PER_PT),
+                        after: Some(0),
+                        borders: [
+                            Some(Some(FlowBorder {
+                                width: (1.5 * EMU_PER_PT as f64) as Emu,
+                                color: rs.primary,
+                                style: BorderStyle::Single,
+                                space: 4 * EMU_PER_PT,
+                                art: None,
+                            })),
+                            None,
+                            None,
+                            None,
+                        ],
+                        ..ParaFormat::default()
+                    },
+                    runs: vec![FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default())],
+                    ..FlowParagraph::default()
+                };
+                rule_p.resolve(styles);
+                blocks.push(Block::Paragraph(rule_p));
+            }
+            CoverAccentStyle::TopSolidBar
+            | CoverAccentStyle::LeftAccentStripe
+            | CoverAccentStyle::None => {
+                let mut pb = FlowParagraph {
+                    id: fresh_id(),
+                    style: default_style.clone(),
+                    runs: vec![FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default())],
+                    ..FlowParagraph::default()
+                };
+                pb.resolve(styles);
+                blocks.push(Block::Paragraph(pb));
+            }
+        }
+    }
+
+    // Stamp roundtrip cover start/end bookmark markers so DOCX → Markdown export
+    // can cleanly strip auto-generated cover chrome without duplicating it.
+    match blocks.first_mut() {
+        Some(Block::Paragraph(p)) => {
+            p.bookmarks.push(COVER_START_BOOKMARK.to_string());
+        }
+        Some(_) => {
+            let mut anchor = FlowParagraph {
                 id: fresh_id(),
                 style: default_style,
                 direct: ParaFormat {
                     before: Some(0),
                     after: Some(0),
-                    align: Some(FlowAlign::Center),
+                    line: Some(LineHeight::Exact(EMU_PER_PT)),
                     ..ParaFormat::default()
                 },
-                runs: vec![
-                    FlowRun::new(
-                        FlowRunKind::Picture {
-                            media: media_id,
-                            size: grad_size,
-                            look: PictureLook::default(),
-                        },
-                        FlowRunStyle::default(),
-                    ),
-                    FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default()),
-                ],
+                bookmarks: vec![COVER_START_BOOKMARK.to_string()],
                 ..FlowParagraph::default()
             };
-            grad_p.resolve(styles);
-            blocks.push(Block::Paragraph(grad_p));
+            anchor.resolve(styles);
+            blocks.insert(0, Block::Paragraph(anchor));
         }
-        CoverAccentStyle::MinimalRule => {
-            let mut rule_p = FlowParagraph {
-                id: fresh_id(),
-                style: default_style,
-                direct: ParaFormat {
-                    before: Some(24 * EMU_PER_PT),
-                    after: Some(0),
-                    borders: [
-                        Some(Some(FlowBorder {
-                            width: (1.5 * EMU_PER_PT as f64) as Emu,
-                            color: rs.primary,
-                            style: BorderStyle::Single,
-                            space: 4 * EMU_PER_PT,
-                            art: None,
-                        })),
-                        None,
-                        None,
-                        None,
-                    ],
-                    ..ParaFormat::default()
-                },
-                runs: vec![FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default())],
-                ..FlowParagraph::default()
-            };
-            rule_p.resolve(styles);
-            blocks.push(Block::Paragraph(rule_p));
-        }
-        CoverAccentStyle::TopSolidBar | CoverAccentStyle::LeftAccentStripe | CoverAccentStyle::None => {
-            let mut pb = FlowParagraph {
-                id: fresh_id(),
-                style: default_style,
-                runs: vec![FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default())],
-                ..FlowParagraph::default()
-            };
-            pb.resolve(styles);
-            blocks.push(Block::Paragraph(pb));
-        }
+        None => {}
+    }
+    if let Some(Block::Paragraph(last_p)) = blocks.last_mut() {
+        last_p.bookmarks.push(COVER_END_BOOKMARK.to_string());
     }
 
     blocks
@@ -1743,3 +1872,110 @@ fn generate_cover_gradient_png(width: u32, height: u32, target: Rgb) -> Vec<u8> 
     let _ = image::DynamicImage::ImageRgba8(img).write_to(&mut buf, image::ImageFormat::Png);
     buf.into_inner()
 }
+
+/// Load a PNG/JPEG image asset from disk and inspect its pixel dimensions.
+pub(super) fn load_image_asset(path: &std::path::Path) -> Option<(MediaFormat, Vec<u8>, u32, u32)> {
+    let bytes = std::fs::read(path).ok()?;
+    let format = match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => MediaFormat::Jpeg,
+        Some("png") => MediaFormat::Png,
+        _ => {
+            if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+                MediaFormat::Png
+            } else if bytes.starts_with(&[0xFF, 0xD8]) {
+                MediaFormat::Jpeg
+            } else {
+                return None;
+            }
+        }
+    };
+    let (w, h) = image::image_dimensions(path)
+        .or_else(|_| {
+            image::load_from_memory(&bytes).map(|im| (im.width(), im.height()))
+        })
+        .unwrap_or((320, 100));
+    Some((format, bytes, w.max(1), h.max(1)))
+}
+
+/// Apply a [`DesignSystemTheme`] and optional [`DocumentMeta`] / [`SensitivityLabel`]
+/// to an Excel worksheet's base & header styles and print header/footer.
+pub(super) fn apply_workbook_sheet_theme(
+    content: &mut ibis_doc_model::Sheet,
+    theme: Option<&DesignSystemTheme>,
+    meta: Option<&DocumentMeta>,
+    sensitivity: Option<&SensitivityLabel>,
+) {
+    if let Some(theme) = theme {
+        let body_font = theme.body_font.clone().or_else(|| theme.east_asian_font.clone());
+        let heading_font = theme
+            .heading_font
+            .clone()
+            .or_else(|| body_font.clone());
+        let header_bg = if theme.surface_subtle == Rgb::WHITE {
+            blend_rgb(theme.primary, Rgb::WHITE, 88)
+        } else {
+            theme.surface_subtle
+        };
+
+        if let Some(base) = content.styles.get_mut(0) {
+            if let Some(f) = &body_font {
+                base.font = Some(f.clone());
+            }
+            base.color = theme.text;
+        }
+        if let Some(hdr) = content.styles.get_mut(1) {
+            if let Some(f) = &heading_font {
+                hdr.font = Some(f.clone());
+            }
+            hdr.bold = true;
+            hdr.color = theme.primary;
+            hdr.fill = Some(header_bg);
+            hdr.bottom = Some(ibis_doc_model::Border {
+                line: ibis_doc_model::BorderLine::Medium,
+                color: theme.primary,
+            });
+        }
+    }
+
+    // Populate Excel print header/footer when DocumentMeta or SensitivityLabel is present
+    let mut right_tags: Vec<String> = Vec::new();
+    if let Some(label) = sensitivity {
+        right_tags.push(format!("[{}]", label.format_badge_text()));
+    }
+    if let Some(draft) = meta.and_then(DocumentMeta::effective_draft_badge) {
+        right_tags.push(format!("[{draft}]"));
+    }
+    let left_title = meta
+        .map(DocumentMeta::running_doc_title)
+        .filter(|s| !s.is_empty());
+
+    if left_title.is_some() || !right_tags.is_empty() {
+        let mut header = String::new();
+        if let Some(ref title) = left_title {
+            header.push_str("&L");
+            header.push_str(title);
+        }
+        if !right_tags.is_empty() {
+            header.push_str("&R");
+            header.push_str(&right_tags.join(" "));
+        }
+        if content.print.header_footer.odd_header.is_none() {
+            content.print.header_footer.odd_header = Some(header);
+        }
+        if content.print.header_footer.odd_footer.is_none() {
+            let mut footer = String::new();
+            if let Some(ref title) = left_title {
+                footer.push_str("&L");
+                footer.push_str(title);
+            }
+            footer.push_str("&Rpage &P / &N");
+            content.print.header_footer.odd_footer = Some(footer);
+        }
+    }
+}
+
