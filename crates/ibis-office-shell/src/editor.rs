@@ -811,6 +811,7 @@ pub struct BaseEditor {
     pub(crate) mobile_sheet: Option<crate::mobile_menu_sheet::MobileMenuSheet>,
     /// Optional toggle on tablet-sized mobile OS viewports to show the classic desktop menu bar.
     pub(crate) mobile_desktop_menu_bar: bool,
+    pub(crate) speech: crate::speech::SpeechState,
     /// A Standard-encrypted document remains read-only until saved as a copy.
     pub standard_read_only: bool,
     pub(crate) structured_preview: bool,
@@ -1226,6 +1227,7 @@ impl BaseEditor {
             mobile_last_tap: None,
             mobile_sheet: None,
             mobile_desktop_menu_bar: false,
+            speech: crate::speech::SpeechState::default(),
             vsdx_viewer,
             visio_draft: false,
             resumable_visio: Default::default(),
@@ -1396,6 +1398,7 @@ impl BaseEditor {
             self.commit_pending_edit(window, cx);
             self.close_menu(cx);
             self.mobile_sheet = None;
+            self.stop_voice_command_search(cx);
             window.dismiss_virtual_keyboard();
         } else {
             self.mobile_viewer_menu_open = false;
@@ -1403,6 +1406,7 @@ impl BaseEditor {
             self.mobile_page_picker_open = false;
             self.mobile_sheet = None;
             self.mobile_last_tap = None;
+            self.stop_read_aloud(cx);
         }
         self.phone_view_only = viewing;
         let model_read_only = viewing || self.read_only || self.standard_read_only || self.structured_preview || self.is_jtd_read_only();
@@ -5954,6 +5958,7 @@ impl BaseEditor {
         // open documents, but it has hosts).
         self.host_sync_dirty();
         self.sync_context_menus(cx);
+        self.poll_speech_events(window, cx);
         #[cfg(not(target_family = "wasm"))]
         self.advance_window_switcher(window, cx);
         // The mock's layout (shell/chrome.rs): the title row, the menu bar

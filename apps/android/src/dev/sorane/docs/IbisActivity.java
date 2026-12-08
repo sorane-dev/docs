@@ -26,6 +26,11 @@ import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.util.AtomicFile;
 import android.system.Os;
 import android.text.InputType;
@@ -85,6 +90,7 @@ public class IbisActivity extends NativeActivity {
     private static final int REQ_OPEN_DOCUMENT = 1001;
     private static final int REQ_CREATE_DOCUMENT = 1002;
     private static final int REQ_RECORD_AUDIO = 1003;
+    private static final int REQ_SPEECH_RECORD_AUDIO = 1004;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ImeBridgeView imeView;
@@ -98,6 +104,14 @@ public class IbisActivity extends NativeActivity {
     private volatile GeminiLiveSession liveSession = null;
     private final LocalAssistant localAssistant = new LocalAssistant(this);
     private volatile PendingLiveStart pendingLiveStart = null;
+    private SpeechRecognizer speechRecognizer = null;
+    private TextToSpeech textToSpeech = null;
+    private volatile boolean ttsReady = false;
+    private volatile String pendingSpeechLang = null;
+    private volatile String pendingTtsText = null;
+    private volatile String pendingTtsLang = "ja-JP";
+    private volatile float pendingTtsRate = 1.0f;
+    private long ttsUtteranceSeq = 0;
 
     public static native void nativeOnFilePicked(long requestId, String path);
     public static native void nativeOnSavePathPicked(long requestId, String path);
@@ -113,6 +127,7 @@ public class IbisActivity extends NativeActivity {
     public static native void nativeOnBack();
     public static native boolean nativeOnImeKey(int keyCode, int unicode);
     public static native void nativeOnGeminiLiveEvent(String eventJson);
+    public static native void nativeOnSpeechEvent(String eventJson);
 
     public static native void nativeOnLocalAssistantResult(long id, boolean success, String text);
 
@@ -797,6 +812,219 @@ public class IbisActivity extends NativeActivity {
                     emitGeminiLiveError("マイク権限が許可されませんでした。");
                 }
             }
+        } else if (requestCode == REQ_SPEECH_RECORD_AUDIO) {
+            String lang = pendingSpeechLang;
+            pendingSpeechLang = null;
+            if (lang != null) {
+                if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                    launchSpeechRecognizer(lang);
+                } else {
+                    emitSpeechEvent("stt_error", "permission_denied");
+                    emitSpeechEvent("stt_end", null);
+                }
+            }
+        }
+    }
+
+    public int speechCapabilities() {
+        int bits = 2; // Android TextToSpeech is standard on platform devices.
+        try {
+            if (SpeechRecognizer.isRecognitionAvailable(this)) {
+                bits |= 1;
+            }
+        } catch (Throwable ignored) {
+        }
+        return bits;
+    }
+
+    public boolean speechStartListen(String lang) {
+        final String targetLang = (lang != null && !lang.isEmpty()) ? lang : "ja-JP";
+        try {
+            if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                return false;
+            }
+        } catch (Throwable ignored) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingSpeechLang = targetLang;
+            runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_SPEECH_RECORD_AUDIO));
+            return true;
+        }
+        launchSpeechRecognizer(targetLang);
+        return true;
+    }
+
+    private void launchSpeechRecognizer(String lang) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            try {
+                if (speechRecognizer != null) {
+                    speechRecognizer.destroy();
+                    speechRecognizer = null;
+                }
+                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
+                speechRecognizer.setRecognitionListener(new RecognitionListener() {
+                    @Override public void onReadyForSpeech(Bundle params) {}
+                    @Override public void onBeginningOfSpeech() {}
+                    @Override public void onRmsChanged(float rmsdB) {}
+                    @Override public void onBufferReceived(byte[] buffer) {}
+                    @Override public void onEndOfSpeech() {}
+                    @Override public void onEvent(int eventType, Bundle params) {}
+
+                    @Override
+                    public void onError(int error) {
+                        if (error != SpeechRecognizer.ERROR_CLIENT) {
+                            emitSpeechEvent("stt_error", "android_error_" + error);
+                        }
+                        emitSpeechEvent("stt_end", null);
+                    }
+
+                    @Override
+                    public void onPartialResults(Bundle partialResults) {
+                        if (partialResults == null) return;
+                        java.util.ArrayList<String> list = partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                        if (list != null && !list.isEmpty() && list.get(0) != null && !list.get(0).trim().isEmpty()) {
+                            emitSpeechEvent("stt_interim", list.get(0).trim());
+                        }
+                    }
+
+                    @Override
+                    public void onResults(Bundle results) {
+                        if (results != null) {
+                            java.util.ArrayList<String> list = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                            if (list != null && !list.isEmpty() && list.get(0) != null && !list.get(0).trim().isEmpty()) {
+                                emitSpeechEvent("stt_final", list.get(0).trim());
+                            }
+                        }
+                        emitSpeechEvent("stt_end", null);
+                    }
+                });
+                Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
+                intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+                intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+                speechRecognizer.startListening(intent);
+            } catch (Throwable err) {
+                emitSpeechEvent("stt_error", err.getMessage());
+                emitSpeechEvent("stt_end", null);
+            }
+        });
+    }
+
+    public void speechStopListen() {
+        pendingSpeechLang = null;
+        runOnUiThread(() -> {
+            if (speechRecognizer != null) {
+                try {
+                    speechRecognizer.stopListening();
+                    speechRecognizer.cancel();
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    public boolean speechSpeak(String text, String lang, float rate) {
+        if (text == null || text.trim().isEmpty()) {
+            return false;
+        }
+        final String trimmed = text.trim();
+        final String targetLang = (lang != null && !lang.isEmpty()) ? lang : "ja-JP";
+        final float clampedRate = Math.max(0.5f, Math.min(2.0f, rate));
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            if (textToSpeech == null) {
+                pendingTtsText = trimmed;
+                pendingTtsLang = targetLang;
+                pendingTtsRate = clampedRate;
+                textToSpeech = new TextToSpeech(this, status -> {
+                    if (status == TextToSpeech.SUCCESS) {
+                        ttsReady = true;
+                        installTtsListener();
+                        String queued = pendingTtsText;
+                        pendingTtsText = null;
+                        if (queued != null) {
+                            speakNowOnUiThread(queued, pendingTtsLang, pendingTtsRate);
+                        }
+                    } else {
+                        ttsReady = false;
+                        pendingTtsText = null;
+                        emitSpeechEvent("tts_error", "tts_init_failed");
+                    }
+                });
+            } else if (!ttsReady) {
+                pendingTtsText = trimmed;
+                pendingTtsLang = targetLang;
+                pendingTtsRate = clampedRate;
+            } else {
+                speakNowOnUiThread(trimmed, targetLang, clampedRate);
+            }
+        });
+        return true;
+    }
+
+    private void installTtsListener() {
+        if (textToSpeech == null) return;
+        textToSpeech.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            @Override
+            public void onStart(String utteranceId) {
+                emitSpeechEvent("tts_start", null);
+            }
+
+            @Override
+            public void onDone(String utteranceId) {
+                emitSpeechEvent("tts_end", null);
+            }
+
+            @Override
+            public void onError(String utteranceId) {
+                emitSpeechEvent("tts_error", "tts_error");
+            }
+        });
+    }
+
+    private void speakNowOnUiThread(String text, String lang, float rate) {
+        if (textToSpeech == null || !ttsReady) return;
+        try {
+            textToSpeech.setLanguage(Locale.forLanguageTag(lang));
+            textToSpeech.setSpeechRate(rate);
+            String utteranceId = "sorane-tts-" + (++ttsUtteranceSeq);
+            textToSpeech.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId);
+        } catch (Throwable err) {
+            emitSpeechEvent("tts_error", err.getMessage());
+        }
+    }
+
+    public void speechStopSpeak() {
+        pendingTtsText = null;
+        runOnUiThread(() -> {
+            if (textToSpeech != null) {
+                try {
+                    textToSpeech.stop();
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private static void emitSpeechEvent(String type, String payload) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("type", type);
+            if ("stt_interim".equals(type) || "stt_final".equals(type)) {
+                obj.put("text", payload != null ? payload : "");
+            } else if ("stt_error".equals(type) || "tts_error".equals(type)) {
+                obj.put("error", payload != null ? payload : "unknown");
+            }
+            nativeOnSpeechEvent(obj.toString());
+        } catch (Throwable ignored) {
         }
     }
 
@@ -804,6 +1032,22 @@ public class IbisActivity extends NativeActivity {
     protected void onDestroy() {
         localAssistant.close();
         stopGeminiLive();
+        if (speechRecognizer != null) {
+            try {
+                speechRecognizer.destroy();
+            } catch (Throwable ignored) {
+            }
+            speechRecognizer = null;
+        }
+        if (textToSpeech != null) {
+            try {
+                textToSpeech.stop();
+                textToSpeech.shutdown();
+            } catch (Throwable ignored) {
+            }
+            textToSpeech = null;
+            ttsReady = false;
+        }
         super.onDestroy();
     }
 

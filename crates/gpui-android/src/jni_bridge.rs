@@ -72,6 +72,7 @@ struct BridgeState {
     open_paths: Mutex<VecDeque<String>>,
     ime_queue: Mutex<VecDeque<ImeBridgeEvent>>,
     gemini_live_queue: Mutex<VecDeque<String>>,
+    speech_queue: Mutex<VecDeque<String>>,
     local_assistant_waiters: Mutex<HashMap<i64, oneshot::Sender<Result<String, String>>>>,
 }
 
@@ -159,6 +160,11 @@ pub fn init(app: &AndroidApp) {
                     fn_ptr: native_on_gemini_live_event as *mut std::ffi::c_void,
                 },
                 NativeMethod {
+                    name: "nativeOnSpeechEvent".into(),
+                    sig: "(Ljava/lang/String;)V".into(),
+                    fn_ptr: native_on_speech_event as *mut std::ffi::c_void,
+                },
+                NativeMethod {
                     name: "nativeOnLocalAssistantResult".into(),
                     sig: "(JZLjava/lang/String;)V".into(),
                     fn_ptr: native_on_local_assistant_result as *mut std::ffi::c_void,
@@ -183,6 +189,7 @@ pub fn init(app: &AndroidApp) {
         open_paths: Mutex::new(VecDeque::new()),
         ime_queue: Mutex::new(VecDeque::new()),
         gemini_live_queue: Mutex::new(VecDeque::new()),
+        speech_queue: Mutex::new(VecDeque::new()),
         local_assistant_waiters: Mutex::new(HashMap::new()),
     });
     let _ = BRIDGE.set(state);
@@ -841,6 +848,74 @@ extern "system" fn native_on_gemini_live_event(mut env: JNIEnv<'_>, _class: JCla
         && let Some(state) = BRIDGE.get()
     {
         state.gemini_live_queue.lock().push_back(raw.into());
+        state.waker.wake();
+    }
+}
+
+pub fn speech_capabilities() -> (bool, bool) {
+    let bits = with_env(|env, activity| {
+        let val = env.call_method(activity, "speechCapabilities", "()I", &[])?;
+        val.i()
+    })
+    .unwrap_or(0);
+    ((bits & 1) != 0, (bits & 2) != 0)
+}
+
+pub fn speech_start_listen(lang: &str) -> bool {
+    with_env(|env, activity| {
+        let j_lang = env.new_string(lang)?;
+        let val = env.call_method(
+            activity,
+            "speechStartListen",
+            "(Ljava/lang/String;)Z",
+            &[JValue::Object(&j_lang)],
+        )?;
+        val.z()
+    })
+    .unwrap_or(false)
+}
+
+pub fn speech_stop_listen() {
+    let _ = with_env(|env, activity| {
+        env.call_method(activity, "speechStopListen", "()V", &[])?;
+        Ok(())
+    });
+}
+
+pub fn speech_speak(text: &str, lang: &str, rate: f32) -> bool {
+    with_env(|env, activity| {
+        let j_text = env.new_string(text)?;
+        let j_lang = env.new_string(lang)?;
+        let val = env.call_method(
+            activity,
+            "speechSpeak",
+            "(Ljava/lang/String;Ljava/lang/String;F)Z",
+            &[JValue::Object(&j_text), JValue::Object(&j_lang), JValue::Float(rate)],
+        )?;
+        val.z()
+    })
+    .unwrap_or(false)
+}
+
+pub fn speech_stop_speak() {
+    let _ = with_env(|env, activity| {
+        env.call_method(activity, "speechStopSpeak", "()V", &[])?;
+        Ok(())
+    });
+}
+
+pub fn drain_speech_events() -> Vec<String> {
+    let Some(state) = BRIDGE.get() else {
+        return Vec::new();
+    };
+    state.speech_queue.lock().drain(..).collect()
+}
+
+extern "system" fn native_on_speech_event(mut env: JNIEnv<'_>, _class: JClass<'_>, event_json: JString<'_>) {
+    if let Ok(raw) = env.get_string(&event_json)
+        && let Some(state) = BRIDGE.get()
+    {
+        state.speech_queue.lock().push_back(raw.into());
         state.waker.wake();
     }
 }
