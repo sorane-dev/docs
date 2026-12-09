@@ -12,6 +12,10 @@ Drag to orbit, scroll to zoom, press C to toggle the X section plane, use [ and 
 to move it, R to reset, or P to export a PNG. In the browser, click the canvas to give it
 keyboard focus.
 
+This standalone tool provides repeatable measurements for GPU composition, selection
+and capture. The app's IFC previews are implemented separately in
+[`crates/ibis-wgpu-viewport`](../../crates/ibis-wgpu-viewport) and the Web workspace.
+
 Run the following commands from this directory.
 
 ## Native
