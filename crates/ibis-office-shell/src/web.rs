@@ -90,6 +90,16 @@ pub fn persist_web_vault_file(rel_path: &str, bytes: &[u8]) {
     silent_vault_save(rel_path, bytes);
 }
 
+pub fn delete_web_vault_file(rel_path: &str) {
+    use wasm_bindgen::JsCast as _;
+    if let Ok(fun) =
+        js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("soraneDeleteWebVaultFile"))
+        && let Ok(fun) = fun.dyn_into::<js_sys::Function>()
+    {
+        let _ = fun.call1(&JsValue::NULL, &JsValue::from_str(rel_path));
+    }
+}
+
 pub fn local_storage_get(key: &str) -> Option<String> {
     let storage = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("localStorage")).ok()?;
     if storage.is_null() || storage.is_undefined() {

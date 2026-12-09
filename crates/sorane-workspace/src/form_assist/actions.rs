@@ -28,7 +28,37 @@ impl SoraneWorkspace {
 
         #[cfg(target_family = "wasm")]
         {
-            self.open_web_bytes_tab_with_path(None, draft.filename, draft.markdown.into_bytes(), window, cx);
+            if let Some(vault) = self.vault.clone() {
+                let rel_path = draft.filename.clone();
+                let full_path = vault.root().join(&rel_path);
+                self.hydrate_web_vault_file(rel_path.clone(), draft.markdown.clone(), cx);
+                if vault.is_connected_web_vault() {
+                    ibis_office_shell::web::persist_web_vault_file(
+                        &rel_path,
+                        draft.markdown.as_bytes(),
+                    );
+                }
+                let target_pane = match self.layout.other_pane(self.active_pane) {
+                    Some(other) => other,
+                    None => self.split_pane(window, cx),
+                };
+                self.open_web_bytes_tab_in_pane(
+                    target_pane,
+                    Some(full_path),
+                    draft.filename,
+                    draft.markdown.into_bytes(),
+                    window,
+                    cx,
+                );
+            } else {
+                self.open_web_bytes_tab_with_path(
+                    None,
+                    draft.filename,
+                    draft.markdown.into_bytes(),
+                    window,
+                    cx,
+                );
+            }
             self.toggle_markdown_source_for_active_pane(window, cx);
         }
         #[cfg(not(target_family = "wasm"))]
@@ -524,6 +554,26 @@ impl SoraneWorkspace {
                         .filter(|s| !s.is_empty())
                         .unwrap_or("form");
                     let out_name = format!("{stem}-filled.pdf");
+                    let virtual_path = if let Some(vault) = self.vault.clone() {
+                        let rel_dir = active_editor
+                            .read(cx)
+                            .file_name
+                            .as_deref()
+                            .and_then(|_| self.active_tab_path())
+                            .and_then(|p| vault.relative_path_for(&p))
+                            .and_then(|rel| rel.rsplit_once('/').map(|(d, _)| d.to_owned()));
+                        let out_rel = match rel_dir {
+                            Some(d) if !d.is_empty() => format!("{d}/{out_name}"),
+                            _ => out_name.clone(),
+                        };
+                        self.hydrate_web_vault_bytes(out_rel.clone(), filled.clone(), cx);
+                        if vault.is_connected_web_vault() {
+                            ibis_office_shell::web::persist_web_vault_file(&out_rel, &filled);
+                        }
+                        Some(vault.root().join(&out_rel))
+                    } else {
+                        None
+                    };
                     let _ = active_editor.update(cx, |ed, cx| {
                         ed.browser_export(
                             out_name.clone(),
@@ -533,7 +583,7 @@ impl SoraneWorkspace {
                             cx,
                         );
                     });
-                    self.open_web_bytes_tab(out_name.clone(), filled, window, cx);
+                    self.open_web_bytes_tab_with_path(virtual_path, out_name.clone(), filled, window, cx);
                     self.form_assist.status_message = Some((
                         format!("{applied_count} 項目を記入した PDF を書き出しました: {out_name}"),
                         false,
@@ -593,7 +643,7 @@ impl SoraneWorkspace {
             #[cfg(not(target_family = "wasm"))]
             let bytes = std::fs::read(vault.root().join(&cred.path)).ok();
             #[cfg(target_family = "wasm")]
-            let bytes = vault.content_for(&cred.path).map(|s| s.as_bytes().to_vec());
+            let bytes = vault.bytes_for(&cred.path);
             if let Some(bytes) = bytes {
                 loaded.push((cred.path.clone(), ext, bytes));
             }

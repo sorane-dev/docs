@@ -452,8 +452,29 @@ impl SoraneWorkspace {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = window;
-            self.vault_status = Some("Web 版は GitHub リポジトリ設定画面から「最新ヘルプを転記・更新」を実行してください。".into());
+            let Some(mut folder) = self.vault.as_ref().map(|v| (**v).clone()) else {
+                self.vault_status = Some("Vault が開かれていません。".into());
+                cx.notify();
+                return;
+            };
+            let is_connected = folder.is_connected_web_vault();
+            let locale = current_help_locale();
+            let files = sorane_github::help_files(locale);
+            for help in &files {
+                folder = folder.with_hydrated_file(help.path.to_owned(), help.content.to_owned());
+                if is_connected {
+                    ibis_office_shell::web::persist_web_vault_file(
+                        help.path,
+                        help.content.as_bytes(),
+                    );
+                }
+            }
+            let help_index = folder.root().join("help/index.md");
+            self.vault = Some(Arc::new(folder));
+            self.vault_status = Some(
+                format!("最新ヘルプ（{} ファイル）を help/ に転記しました。", files.len()).into(),
+            );
+            self.open_path_in_active_pane(help_index, window, cx);
             cx.notify();
         }
     }

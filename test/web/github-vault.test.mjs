@@ -1002,3 +1002,90 @@ test('expired GitHub accessToken automatically refreshes via refresh_token and u
   }
 });
 
+test('DELETE /api/github/file resolves blob SHA, deletes on GitHub, and handles missing files idempotently', async () => {
+  const sealed = await sealSession(
+    {
+      accessToken: 'ghu_tok',
+      login: 'masanork',
+      vault: { owner: 'sorane-dev', repo: 'vault', branch: 'main', rootPath: '' },
+      iat: Date.now(),
+    },
+    TEST_ENV.GITHUB_SESSION_SECRET,
+  );
+
+  // Reject path traversal
+  const badPathRes = await dispatchGitHubVault(
+    new Request('https://docs.sorane.dev/api/github/file?path=../secret.md', {
+      method: 'DELETE',
+      headers: { Cookie: `sorane_gh_session=${sealed}` },
+    }),
+    TEST_ENV,
+  );
+  assert.equal(badPathRes.status, 400);
+
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  let exists = true;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    const method = (init.method || 'GET').toUpperCase();
+    calls.push({ url, method, body: init.body ? JSON.parse(String(init.body)) : null });
+    if (method === 'GET' && url.includes('/repos/sorane-dev/vault/contents/notes/old.md')) {
+      if (!exists) {
+        return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+      }
+      return new Response(JSON.stringify({ sha: 'blob_sha_123' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (method === 'DELETE' && url.includes('/repos/sorane-dev/vault/contents/notes/old.md')) {
+      return new Response(
+        JSON.stringify({
+          commit: { sha: 'commit_del_456', html_url: 'https://github.com/sorane-dev/vault/commit/commit_del_456' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  };
+  try {
+    const res = await dispatchGitHubVault(
+      new Request('https://docs.sorane.dev/api/github/file?path=notes/old.md', {
+        method: 'DELETE',
+        headers: {
+          Cookie: `sorane_gh_session=${sealed}`,
+          'X-Commit-Message': 'Move notes/old.md to .trash',
+        },
+      }),
+      TEST_ENV,
+    );
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.deleted, true);
+    assert.equal(data.commitSha, 'commit_del_456');
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].method, 'DELETE');
+    assert.equal(calls[1].body.sha, 'blob_sha_123');
+    assert.equal(calls[1].body.branch, 'main');
+    assert.equal(calls[1].body.message, 'Move notes/old.md to .trash');
+
+    // Second delete when already 404 returns idempotent { ok: true, deleted: false }
+    exists = false;
+    const resMissing = await dispatchGitHubVault(
+      new Request('https://docs.sorane.dev/api/github/file?path=notes/old.md', {
+        method: 'DELETE',
+        headers: { Cookie: `sorane_gh_session=${sealed}` },
+      }),
+      TEST_ENV,
+    );
+    assert.equal(resMissing.status, 200);
+    const missingBody = await resMissing.json();
+    assert.deepEqual(missingBody, { ok: true, deleted: false });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+

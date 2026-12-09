@@ -824,9 +824,8 @@ impl BaseEditor {
         Ok(())
     }
 
-    /// Update tracked file metadata after an in-place rename on disk (e.g., H1 auto-rename)
+    /// Update tracked file metadata after an in-place rename (e.g., H1 auto-rename)
     /// without clearing `is_dirty()`.
-    #[cfg(not(target_family = "wasm"))]
     pub fn retarget_renamed_path(&mut self, new_path: std::path::PathBuf) {
         let name: SharedString = new_path
             .file_name()
@@ -835,8 +834,11 @@ impl BaseEditor {
             .into();
         self.file_name = Some(name);
         self.set_file_path(Some(new_path.clone()));
-        self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&new_path);
-        self.watch.asked = None;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&new_path);
+            self.watch.asked = None;
+        }
     }
 
     #[cfg(not(target_family = "wasm"))]
