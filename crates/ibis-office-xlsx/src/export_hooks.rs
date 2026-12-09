@@ -6,31 +6,31 @@
 //! when it starts (`register`, from `ibis_office_app::register_hooks`), as for the drawing crate's `shape_view::format_hooks`
 //! (tasks/doc/crate-split-plan.md, 18).
 
-#[cfg(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"))]
+#[cfg(any(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"), target_family = "wasm"))]
 use crate::render::shape_view::Resources;
-#[cfg(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"))]
+#[cfg(any(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"), target_family = "wasm"))]
 use ibis_doc_model::{EmuRect, Presentation, Slide};
 
 /// The pages a worksheet prints on (as spans of the slide, EMU) and the scale it prints at (the app's `export.rs`, `preview_pages`).
-#[cfg(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"))]
+#[cfg(any(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"), target_family = "wasm"))]
 pub(crate) type PreviewPages = fn(&Presentation, &Slide, &Resources) -> (f64, Vec<EmuRect>);
 
-#[cfg(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"))]
+#[cfg(any(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"), target_family = "wasm"))]
 static PREVIEW_PAGES: std::sync::OnceLock<PreviewPages> = std::sync::OnceLock::new();
 
 /// Hand over the exporter's page breaks. The first call counts; a later one is ignored.
-#[cfg(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"))]
+#[cfg(any(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"), target_family = "wasm"))]
 pub fn register(preview_pages: PreviewPages) {
     let _ = PREVIEW_PAGES.set(preview_pages);
 }
 
-#[cfg(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"))]
+#[cfg(any(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"), target_family = "wasm"))]
 type Pages = std::rc::Rc<(f64, Vec<EmuRect>)>;
 
 /// What the pages depend on: the sheets' cells (the content's id: not the sheet's allocation, which a view change as the zoom or the view's kind makes new), their columns and rows, the
 /// styles and merges the text is measured by, what is printed and where (the print area, the paper, the margins, the scale and the manual breaks), the slide's size, the workbook's print
 /// titles and default style, and what the text is measured with.
-#[cfg(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"))]
+#[cfg(any(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"), target_family = "wasm"))]
 #[derive(PartialEq)]
 struct PagesKey {
     sheets: Vec<u64>,
@@ -40,7 +40,7 @@ struct PagesKey {
 }
 
 /// A number that is the same for the same pages: what of a sheet decides where its pages break and what is on them.
-#[cfg(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"))]
+#[cfg(any(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"), target_family = "wasm"))]
 fn sheet_fingerprint(sheet: &ibis_doc_model::Sheet) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -56,7 +56,7 @@ fn sheet_fingerprint(sheet: &ibis_doc_model::Sheet) -> u64 {
     h.finish()
 }
 
-#[cfg(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"))]
+#[cfg(any(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"), target_family = "wasm"))]
 thread_local! {
     /// The last pages worked out (a few: a workbook's sheets).
     static PAGES: std::cell::RefCell<Vec<(PagesKey, Pages)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -64,7 +64,7 @@ thread_local! {
 
 /// The pages of the slide's sheets, worked out again only when something they depend on changed (a frame, a scroll, a zoom and a move of the cell do not change them): a sheet of
 /// 600 000 cells has about a thousand pages, and the preview used to work them out twice in every frame (#104).
-#[cfg(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"))]
+#[cfg(any(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"), target_family = "wasm"))]
 pub fn preview_pages(presentation: &Presentation, slide: &Slide, resources: &Resources) -> Pages {
     let f = PREVIEW_PAGES
         .get()

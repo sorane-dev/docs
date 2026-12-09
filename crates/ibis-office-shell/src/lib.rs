@@ -287,7 +287,7 @@ pub mod save;
 pub mod signature;
 pub mod signature_trust;
 pub mod pii_check;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
 pub mod submission_copy;
 pub mod dicom_dialog;
 pub mod save_location;

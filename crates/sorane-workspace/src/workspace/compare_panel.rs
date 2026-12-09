@@ -174,30 +174,48 @@ impl SoraneWorkspace {
         cx.notify();
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn pick_compare_local_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            extensions: ["lawtext", "xml", "md", "markdown", "txt"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-            multiple: false,
-            prompt: Some("比較する旧版ファイルを選択".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = this.update(cx, |ws, cx| {
-                ws.set_compare_baseline(crate::compare::CompareBaseline::LocalFile { path }, cx);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                extensions: ["lawtext", "xml", "md", "markdown", "txt"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                multiple: false,
+                prompt: Some("比較する旧版ファイルを選択".into()),
             });
-        })
-        .detach();
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else {
+                    return;
+                };
+                let Some(path) = paths.into_iter().next() else {
+                    return;
+                };
+                let _ = this.update(cx, |ws, cx| {
+                    ws.set_compare_baseline(crate::compare::CompareBaseline::LocalFile { path }, cx);
+                });
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Some((label, bytes))) = ibis_office_shell::web::pick_file().await else {
+                    return;
+                };
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                let _ = this.update(cx, |ws, cx| {
+                    ws.set_compare_baseline(
+                        crate::compare::CompareBaseline::Memory { label, text },
+                        cx,
+                    );
+                });
+            })
+            .detach();
+        }
     }
 
     fn open_comparison_in_pane(
@@ -403,18 +421,15 @@ impl SoraneWorkspace {
                     })),
             );
         }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            source_row = source_row.child(
-                Button::new("ws-cmp-pick-file")
-                    .ghost()
-                    .xsmall()
-                    .label("ファイル選択…")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.pick_compare_local_file(window, cx);
-                    })),
-            );
-        }
+        source_row = source_row.child(
+            Button::new("ws-cmp-pick-file")
+                .ghost()
+                .xsmall()
+                .label("ファイル選択…")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.pick_compare_local_file(window, cx);
+                })),
+        );
 
         root = root.child(
             v_flex()

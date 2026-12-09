@@ -89,6 +89,26 @@ impl BaseEditor {
         let made: PdfFuture = crate::app_hooks::web_pdf(job, file_name, extra);
         self.web_pdf_deliver(purpose, stem, made, window, cx);
     }
+
+    /// Build and deliver (export or print) a vector PDF from already-prepared document `bytes` (e.g. mail-merge output).
+    pub fn web_pdf_from_bytes(&mut self, purpose: Purpose, stem: String, ext: &str, bytes: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
+        let printing = purpose == Purpose::Print;
+        if !printing && !crate::host::export_allowed("pdf") {
+            self.set_status(text("shell.host.export-not-allowed").to_string(), cx);
+            return;
+        }
+        let job = crate::format::PdfJob {
+            bytes,
+            slides: None,
+            format: "pdf",
+            args: None,
+        };
+        let extra = with_format!(self, export_args(self));
+        let file_name = format!("{stem}.{ext}");
+        crate::web::local_fonts_start();
+        let made: PdfFuture = crate::app_hooks::web_pdf(job, file_name, extra);
+        self.web_pdf_deliver(purpose, stem, made, window, cx);
+    }
 }
 
 impl BaseEditor {

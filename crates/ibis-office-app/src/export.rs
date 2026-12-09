@@ -713,7 +713,10 @@ fn page_spans(edges: &[i64], breaks: &[i64], start: i64, end: i64, room: f64, ti
 /// The pages a worksheet prints on (as spans of the slide, EMU), for the
 /// page break preview and the page layout view: the cut lines are where it
 /// breaks; and the scale it prints at (cells are drawn at that scale on paper).
-#[cfg(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"))]
+#[cfg(any(
+    all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"),
+    target_family = "wasm",
+))]
 pub(crate) fn preview_pages(presentation: &Presentation, slide: &Slide, resources: &Resources) -> (f64, Vec<EmuRect>) {
     // Excel breaks the pages of its preview where it prints them: on the printer's columns and rows (`windows_print_geometry`), not on the screen's (a 72-pixel column of 游ゴシック 11 prints
     // 8 to the A4 page, where the screen's widths would take 9). The pages are worked out on the printed layout of a copy and put back where the same columns and rows are on the screen.
