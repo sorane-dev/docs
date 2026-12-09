@@ -36,6 +36,7 @@ pub const DPX_NEEDS_COLOR: &str = "DPX preview requires an explicit Rec.709 colo
 enum Format {
     Raster(ImageFormat),
     Jpeg2000,
+    JpegXl,
     Photoshop,
     Tiff,
     OpenExr,
@@ -56,6 +57,7 @@ fn format(ext: &str) -> Option<Format> {
         "tga" => Some(Format::Raster(ImageFormat::Tga)),
         "tif" | "tiff" => Some(Format::Tiff),
         "jp2" | "j2k" | "j2c" => Some(Format::Jpeg2000),
+        "jxl" => Some(Format::JpegXl),
         _ => None,
     }
 }
@@ -128,6 +130,10 @@ pub fn open_with_dpx_color(
         Format::Raster(format) => (encode_png(decode_raster(bytes, format, 4)?)?, None),
         Format::Jpeg2000 => (encode_png(decode_jpeg2000(bytes)?)?, None),
         #[cfg(all(not(target_family = "wasm"), feature = "pro-image"))]
+        Format::JpegXl => (encode_png(decode_jpegxl(bytes)?)?, None),
+        #[cfg(not(all(not(target_family = "wasm"), feature = "pro-image")))]
+        Format::JpegXl => return Err("JPEG XL preview is unavailable in this build".into()),
+        #[cfg(all(not(target_family = "wasm"), feature = "pro-image"))]
         Format::Photoshop => (encode_png(decode_psd(bytes)?)?, None),
         #[cfg(not(all(not(target_family = "wasm"), feature = "pro-image")))]
         Format::Photoshop => return Err("PSD preview is unavailable in this build".into()),
@@ -147,6 +153,50 @@ pub fn open_browser_heic_preview(png: &[u8]) -> Result<crate::Opened, String> {
         return Err("HEIC preview exceeds the preview file size limit".into());
     }
     open_preview_png(png)
+}
+
+#[cfg(target_family = "wasm")]
+pub fn open_browser_raster_preview(png: &[u8]) -> Result<crate::Opened, String> {
+    if png.len() > MAX_INPUT_BYTES {
+        return Err("Image preview exceeds the preview file size limit".into());
+    }
+    open_preview_png(png)
+}
+
+#[cfg(target_family = "wasm")]
+pub fn open_browser_exr_preview(raw_rgba32f: &[u8]) -> Result<(crate::Opened, ExrExposure), String> {
+    if raw_rgba32f.len() < 8 {
+        return Err("Incomplete OpenEXR worker buffer".into());
+    }
+    let width = u32::from_le_bytes(raw_rgba32f[0..4].try_into().unwrap());
+    let height = u32::from_le_bytes(raw_rgba32f[4..8].try_into().unwrap());
+    if width == 0
+        || height == 0
+        || width > 8192
+        || height > 8192
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+    {
+        return Err("OpenEXR image or display window exceeds the preview limits".into());
+    }
+    let sample_count = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or("OpenEXR buffer overflow")?;
+    let expected_bytes = 8usize
+        .checked_add(sample_count.checked_mul(4).ok_or("OpenEXR buffer overflow")?)
+        .ok_or("OpenEXR buffer overflow")?;
+    if raw_rgba32f.len() != expected_bytes {
+        return Err("Invalid OpenEXR sample buffer size".into());
+    }
+    let mut samples = Vec::with_capacity(sample_count);
+    for chunk in raw_rgba32f[8..].chunks_exact(4) {
+        samples.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    let img = image::Rgba32FImage::from_raw(width, height, samples)
+        .ok_or_else(|| "Invalid OpenEXR Rgba32F buffer".to_string())?;
+    let exposure = ExrExposure(img);
+    let png = exposure.preview_png(0)?;
+    open_preview_png(&png).map(|opened| (opened, exposure))
 }
 
 pub fn validate_heic_still(bytes: &[u8]) -> Result<(), String> {
@@ -175,6 +225,21 @@ pub fn validate_heic_still(bytes: &[u8]) -> Result<(), String> {
 #[cfg(target_family = "wasm")]
 pub fn is_heic_extension(extension: &str) -> bool {
     matches!(format(extension), Some(Format::Heic))
+}
+
+#[cfg(target_family = "wasm")]
+pub fn is_psd_extension(extension: &str) -> bool {
+    matches!(format(extension), Some(Format::Photoshop))
+}
+
+#[cfg(target_family = "wasm")]
+pub fn is_exr_extension(extension: &str) -> bool {
+    matches!(format(extension), Some(Format::OpenExr))
+}
+
+#[cfg(target_family = "wasm")]
+pub fn is_jxl_extension(extension: &str) -> bool {
+    matches!(format(extension), Some(Format::JpegXl))
 }
 
 fn encode_png(image: DynamicImage) -> Result<Vec<u8>, String> {
@@ -423,6 +488,64 @@ fn decode_jpeg2000(bytes: &[u8]) -> Result<DynamicImage, String> {
         _ => return Err("Unsupported JPEG 2000 preview color space".into()),
     }
     .ok_or_else(|| "Invalid JPEG 2000 pixel buffer".into())
+}
+
+#[cfg(all(not(target_family = "wasm"), feature = "pro-image"))]
+fn decode_jpegxl(bytes: &[u8]) -> Result<DynamicImage, String> {
+    let image = jxl_oxide::JxlImage::builder()
+        .read(Cursor::new(bytes))
+        .map_err(|e| format!("Invalid JPEG XL header: {e}"))?;
+    let width = image.width();
+    let height = image.height();
+    if width == 0
+        || height == 0
+        || width > 8192
+        || height > 8192
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+    {
+        return Err("JPEG XL dimensions exceed the preview limits".into());
+    }
+    let render = image
+        .render_frame(0)
+        .map_err(|e| format!("JPEG XL decode failed: {e}"))?;
+    let fb = render.image_all_channels();
+    let w = fb.width() as u32;
+    let h = fb.height() as u32;
+    let ch = fb.channels();
+    let buf = fb.buf();
+    let px_count = (w as usize)
+        .checked_mul(h as usize)
+        .ok_or("JPEG XL dimensions overflow")?;
+    let to_u8 = |v: f32| -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
+    match ch {
+        1 if buf.len() >= px_count => {
+            let gray: Vec<u8> = buf.iter().take(px_count).map(|&v| to_u8(v)).collect();
+            image::GrayImage::from_raw(w, h, gray).map(DynamicImage::ImageLuma8)
+        }
+        2 if buf.len() >= px_count * 2 => {
+            let mut ga = Vec::with_capacity(px_count * 2);
+            for px in buf.chunks_exact(2).take(px_count) {
+                ga.extend_from_slice(&[to_u8(px[0]), to_u8(px[1])]);
+            }
+            image::GrayAlphaImage::from_raw(w, h, ga).map(DynamicImage::ImageLumaA8)
+        }
+        3 if buf.len() >= px_count * 3 => {
+            let mut rgb = Vec::with_capacity(px_count * 3);
+            for px in buf.chunks_exact(3).take(px_count) {
+                rgb.extend_from_slice(&[to_u8(px[0]), to_u8(px[1]), to_u8(px[2])]);
+            }
+            image::RgbImage::from_raw(w, h, rgb).map(DynamicImage::ImageRgb8)
+        }
+        4 if buf.len() >= px_count * 4 => {
+            let mut rgba = Vec::with_capacity(px_count * 4);
+            for px in buf.chunks_exact(4).take(px_count) {
+                rgba.extend_from_slice(&[to_u8(px[0]), to_u8(px[1]), to_u8(px[2]), to_u8(px[3])]);
+            }
+            image::RgbaImage::from_raw(w, h, rgba).map(DynamicImage::ImageRgba8)
+        }
+        other => return Err(format!("Unsupported JPEG XL channel count: {other}")),
+    }
+    .ok_or_else(|| "Invalid JPEG XL pixel buffer".into())
 }
 
 #[cfg(test)]

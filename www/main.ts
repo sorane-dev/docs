@@ -157,6 +157,8 @@ declare global {
     /** Record a file in the local recent-files history (no contents). */
     soraneRecordRecent?: (input: RecentOpenInput) => Promise<void>;
     ibisOfficeDecodeHeic: (bytes: Uint8Array) => Promise<Uint8Array>;
+    /** On-demand codec Web Worker bridge (`psd`, `exr`, `jxl`, `dicom-jxl`, `jpegls`, `7z`). */
+    ibisOfficeCodecRun: (op: string, bytes: Uint8Array) => Promise<Uint8Array>;
     /** NDLOCR-Lite v2 IndexedDB model store and dedicated Web Worker bridges. */
     ibisOfficeOcrModelsInstalled: () => Promise<string[]>;
     ibisOfficeOcrCheckQuota: (requiredBytes: number) => Promise<void>;
@@ -1326,6 +1328,20 @@ window.ibisOfficeOcrRecognizeRgba = async (width, height, rgba) => {
   return ocrWorkerPool.call<string>(
     'recognize',
     { width, height, rgba: copy },
+    { transfer: [copy.buffer] },
+  );
+};
+
+const codecWorkerPool = new WorkerPoolClient({
+  createWorker: () => new Worker(new URL('./codec-worker.js', import.meta.url), { type: 'module' }),
+  idleTtlMs: 60_000,
+});
+window.ibisOfficeCodecRun = async (op, bytes) => {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return codecWorkerPool.call<Uint8Array>(
+    op,
+    { bytes: copy },
     { transfer: [copy.buffer] },
   );
 };

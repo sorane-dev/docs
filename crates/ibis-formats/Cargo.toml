@@ -26,7 +26,7 @@ point-cloud = ["dep:laz"]
 archive-7z = ["dep:sevenz-rust2"]
 archive-lzh = ["dep:delharc"]
 vba = ["dep:ovba"]
-pro-image = ["dep:exr", "dep:ag-psd", "dep:ibis-heic-web", "image/exr"]
+pro-image = ["dep:exr", "dep:ag-psd", "dep:ibis-heic-web", "dep:jxl-oxide", "image/exr"]
 dicom-native = [
     "dep:dicom-object",
     "dep:dicom-core",

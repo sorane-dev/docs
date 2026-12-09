@@ -349,6 +349,23 @@ pub fn open_lzh(data: &[u8]) -> Result<Opened, Error> {
     crate::markdown::open_markdown(md.into_bytes())
 }
 
+pub fn open_transcoded_7z_zip(zip_bytes: &[u8]) -> Result<Opened, Error> {
+    let entries = extract_zip(zip_bytes)?;
+    let mut md = format!(
+        "# 7z Archive ({} files)\n\n| File | Size (bytes) |\n| --- | ---: |\n",
+        entries.len()
+    );
+    for entry in &entries {
+        md.push_str(&format!(
+            "| `{}` | {} |\n",
+            entry.path.replace('|', "\\|"),
+            entry.bytes.len()
+        ));
+    }
+    append_entry_previews(&mut md, &entries);
+    crate::markdown::open_markdown(md.into_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

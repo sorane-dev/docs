@@ -23,7 +23,7 @@ export const OPEN_EXTENSIONS = [
   'pptx', 'pptm', 'ppsx', 'ppsm', 'potx', 'potm', 'ppt', 'pps', 'pot',
   'odt', 'ott', 'odp', 'otp', 'ods', 'ots',
   'md', 'markdown', 'lawtext', 'dcm', 'dicom',
-  'tif', 'tiff', 'cin', 'dpx', 'exr', 'psd', 'tga', 'jp2', 'j2k', 'j2c', 'heic', 'heif',
+  'tif', 'tiff', 'cin', 'dpx', 'exr', 'psd', 'tga', 'jp2', 'j2k', 'j2c', 'jxl', 'heic', 'heif',
   'vsdx', 'epub', 'pdf', 'jtd', 'jtt', 'jttc', 'oas', 'oa2',
   'hwp', 'hwpx', 'uot', 'wpd', 'wp6',
   'cer', 'crt', 'der', 'pem', 'crl', 'ocsp', 'orq', 'ors', 'p7b', 'p7c', 'p7s',
@@ -31,7 +31,7 @@ export const OPEN_EXTENSIONS = [
   'sigstore', 'intoto', 'jwk', 'jwks', 'pub', 'asc', 'pgp', 'gpg', 'sig',
   'json', 'xml', 'bpmn', 'xbrl', 'mspdi', 'sd-jwt', 'mdoc', 'ofd', 'xps', 'oxps', 'xdw', 'xbd',
   'dxf', 'sfc', 'p21', 'p2z', 'sfz', 'jww', 'ifc', 'gml', 'citygml',
-  'geojson', 'las', 'laz', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'zip',
+  'geojson', 'las', 'laz', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'zip', 'lzh', '7z',
   'h5', 'hdf5', 'he5',
   'mdb', 'accdb', 'mde', 'accde',
   'jsonld', 'jsonl', 'ndjson', 'yaml', 'yml', 'toml', 'ipynb', 'rdf', 'owl', 'ttl', 'nt', 'nq', 'trig', 'parquet', 'arrow', 'ipc', 'feather', 'sql',
@@ -146,7 +146,7 @@ const OPEN_FILE_GROUPS = [
     description: 'Structured Data, Medical & Production Images',
     accept: {
       'application/json': ['.json', '.jsonld', '.jsonl', '.ndjson', '.ipynb', '.sd-jwt'],
-      'application/octet-stream': ['.yaml', '.yml', '.toml', '.parquet', '.arrow', '.ipc', '.feather', '.sql', '.mdb', '.accdb', '.mde', '.accde', '.dcm', '.dicom', '.mdoc', '.heic', '.heif', '.cin', '.dpx', '.exr', '.psd', '.tga', '.jp2', '.j2k', '.j2c'],
+      'application/octet-stream': ['.yaml', '.yml', '.toml', '.parquet', '.arrow', '.ipc', '.feather', '.sql', '.mdb', '.accdb', '.mde', '.accde', '.dcm', '.dicom', '.mdoc', '.heic', '.heif', '.cin', '.dpx', '.exr', '.psd', '.tga', '.jp2', '.j2k', '.j2c', '.jxl', '.lzh', '.7z'],
     },
   },
 ];

@@ -26,6 +26,8 @@ pub fn is_mac() -> bool {
 extern "C" {
     #[wasm_bindgen(catch, js_name = ibisOfficeDecodeHeic)]
     fn decode_heic_js(bytes: &[u8]) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeCodecRun)]
+    fn codec_run_js(op: &str, bytes: &[u8]) -> Result<js_sys::Promise, JsValue>;
 }
 
 pub(crate) async fn open_heic(bytes: &[u8]) -> Result<ibis_formats::Opened, String> {
@@ -37,6 +39,56 @@ pub(crate) async fn open_heic(bytes: &[u8]) -> Result<ibis_formats::Opened, Stri
         .await
         .map_err(describe)?;
     ibis_formats::production_image::open_browser_heic_preview(&js_sys::Uint8Array::new(&png).to_vec())
+}
+
+pub(crate) async fn codec_run(op: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let describe = |error: JsValue| {
+        error
+            .as_string()
+            .or_else(|| {
+                js_sys::Reflect::get(&error, &JsValue::from_str("message"))
+                    .ok()
+                    .and_then(|v| v.as_string())
+            })
+            .unwrap_or_else(|| format!("Codec worker ({op}) failed"))
+    };
+    let out = wasm_bindgen_futures::JsFuture::from(codec_run_js(op, bytes).map_err(describe)?)
+        .await
+        .map_err(describe)?;
+    Ok(js_sys::Uint8Array::new(&out).to_vec())
+}
+
+pub(crate) async fn open_psd(bytes: &[u8]) -> Result<ibis_formats::Opened, String> {
+    let png = codec_run("psd", bytes).await?;
+    ibis_formats::production_image::open_browser_raster_preview(&png)
+}
+
+pub(crate) async fn open_exr(
+    bytes: &[u8],
+) -> Result<(ibis_formats::Opened, ibis_formats::production_image::ExrExposure), String> {
+    let raw_rgba32f = codec_run("exr", bytes).await?;
+    ibis_formats::production_image::open_browser_exr_preview(&raw_rgba32f)
+}
+
+pub(crate) async fn open_jxl(bytes: &[u8]) -> Result<ibis_formats::Opened, String> {
+    let png = codec_run("jxl", bytes).await?;
+    ibis_formats::production_image::open_browser_raster_preview(&png)
+}
+
+pub(crate) async fn open_7z(bytes: &[u8]) -> Result<ibis_formats::Opened, String> {
+    let zip_bytes = codec_run("7z", bytes).await?;
+    ibis_formats::archive::open_transcoded_7z_zip(&zip_bytes).map_err(|e| e.to_string())
+}
+
+pub(crate) async fn decode_dicom_external_frame(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let Some((kind, frame)) = ibis_formats::dicom::extract_external_codec_frame(bytes) else {
+        return Ok(None);
+    };
+    let op = match kind {
+        ibis_formats::dicom::ExternalCodecKind::JpegLs => "jpegls",
+        ibis_formats::dicom::ExternalCodecKind::JpegXl => "dicom-jxl",
+    };
+    codec_run(op, &frame).await.map(Some)
 }
 
 #[wasm_bindgen]

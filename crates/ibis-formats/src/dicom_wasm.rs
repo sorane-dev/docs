@@ -455,9 +455,72 @@ fn extract_encapsulated_frame(value: &[u8], endian: Endian) -> Option<Vec<u8>> {
     if frame.is_empty() { None } else { Some(frame) }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalCodecKind {
+    JpegLs,
+    JpegXl,
+}
+
+/// Inspect a DICOM Part 10 buffer on WASM; when its `TransferSyntaxUID` uses
+/// JPEG-LS (`1.2.840.10008.1.2.4.80`/`.81`) or JPEG XL (`1.2.840.10008.1.2.4.110`/`.111`/`.112`),
+/// extract the raw/encapsulated pixel bitstream so `www/codec-worker.ts` can decode it off-thread.
+pub fn extract_external_codec_frame(data: &[u8]) -> Option<(ExternalCodecKind, Vec<u8>)> {
+    if !is_dicom(data) {
+        return None;
+    }
+    let mut pos = 132usize;
+    let mut ts_uid = "1.2.840.10008.1.2.1".to_string();
+    while pos < data.len() {
+        let Ok(Some((el, next_pos))) = parse_next_element(data, pos, Endian::Little, VrMode::Explicit) else {
+            break;
+        };
+        if el.tag.group() != 0x0002 {
+            break;
+        }
+        if el.tag == Tag(0x0002, 0x0010)
+            && let Some(s) = element_str(&el)
+        {
+            ts_uid = s;
+        }
+        pos = next_pos;
+    }
+    let kind = if is_jpegls_ts(&ts_uid) {
+        ExternalCodecKind::JpegLs
+    } else if is_jxl_ts(&ts_uid) {
+        ExternalCodecKind::JpegXl
+    } else {
+        return None;
+    };
+    let (endian, vr_mode) = match ts_uid.as_str() {
+        "1.2.840.10008.1.2" => (Endian::Little, VrMode::Implicit),
+        "1.2.840.10008.1.2.2" => (Endian::Big, VrMode::Explicit),
+        _ => (Endian::Little, VrMode::Explicit),
+    };
+    while pos < data.len() {
+        let Ok(Some((el, next_pos))) = parse_next_element(data, pos, endian, vr_mode) else {
+            break;
+        };
+        if el.tag == Tag(0x7FE0, 0x0010) {
+            let frame = extract_encapsulated_frame(el.value, endian)
+                .unwrap_or_else(|| el.value.to_vec());
+            return (!frame.is_empty()).then_some((kind, frame));
+        }
+        pos = next_pos;
+    }
+    None
+}
+
 pub fn anonymize_and_extract(
     data: &[u8],
     profile: &DicomAnonymizationProfile,
+) -> Result<DicomNonDiagnosticAsset, Error> {
+    anonymize_and_extract_with_decoded_png(data, profile, None)
+}
+
+pub fn anonymize_and_extract_with_decoded_png(
+    data: &[u8],
+    profile: &DicomAnonymizationProfile,
+    decoded_frame_png: Option<&[u8]>,
 ) -> Result<DicomNonDiagnosticAsset, Error> {
     if !is_dicom(data) {
         return Err(Error::new("DICOM Part 10 ヘッダ (DICM) が見つかりません"));
@@ -552,7 +615,14 @@ pub fn anonymize_and_extract(
         warnings.push(crate::words::text("medical.dicom.warning.burned-in"));
     }
 
-    let png_bytes = extract_preview_png(&kept_dataset, &ts_uid, endian, &profile.roi_masks, &mut warnings);
+    let png_bytes = extract_preview_png(
+        &kept_dataset,
+        &ts_uid,
+        endian,
+        &profile.roi_masks,
+        decoded_frame_png,
+        &mut warnings,
+    );
 
     let meta_body_len: usize = meta_elements.iter().map(|e| e.raw_slice.len()).sum();
     let dataset_len: usize = kept_dataset.iter().map(|e| e.raw_slice.len()).sum();
@@ -770,13 +840,39 @@ fn is_jpeg_ts(ts_uid: &str) -> bool {
     matches!(ts_uid, "1.2.840.10008.1.2.4.50" | "1.2.840.10008.1.2.4.51")
 }
 
+fn is_jpegls_ts(ts_uid: &str) -> bool {
+    matches!(ts_uid, "1.2.840.10008.1.2.4.80" | "1.2.840.10008.1.2.4.81")
+}
+
+fn is_jxl_ts(ts_uid: &str) -> bool {
+    matches!(
+        ts_uid,
+        "1.2.840.10008.1.2.4.110" | "1.2.840.10008.1.2.4.111" | "1.2.840.10008.1.2.4.112"
+    )
+}
+
 fn extract_preview_png(
     elements: &[RawElement<'_>],
     ts_uid: &str,
     endian: Endian,
     roi_masks: &[RedactionRect],
+    decoded_frame_png: Option<&[u8]>,
     warnings: &mut Vec<String>,
 ) -> Option<Vec<u8>> {
+    if let Some(png_bytes) = decoded_frame_png {
+        if let Ok(img) = image::load_from_memory_with_format(png_bytes, image::ImageFormat::Png) {
+            let rgba_img = img.to_rgba8();
+            let (w, h) = rgba_img.dimensions();
+            if w > 0 && h > 0 && u64::from(w) * u64::from(h) <= MAX_PREVIEW_PIXELS {
+                let mut rgba = rgba_img.into_raw();
+                apply_roi_masks(&mut rgba, w, h, roi_masks);
+                return encode_rgba_png(w, h, &rgba);
+            }
+            warnings.push(crate::words::text("medical.dicom.warning.size"));
+            return None;
+        }
+    }
+
     let find_el = |tag: Tag| elements.iter().find(|el| el.tag == tag);
     let pixel_el = find_el(Tag(0x7FE0, 0x0010))?;
 
@@ -923,10 +1019,21 @@ fn apply_roi_masks(rgba: &mut [u8], width: u32, height: u32, masks: &[RedactionR
 }
 
 pub fn input_to_markdown(data: &[u8]) -> Result<Option<String>, Error> {
+    input_to_markdown_with_decoded_png(data, None)
+}
+
+pub fn input_to_markdown_with_decoded_png(
+    data: &[u8],
+    decoded_frame_png: Option<&[u8]>,
+) -> Result<Option<String>, Error> {
     if !is_dicom(data) {
         return Ok(None);
     }
-    let asset = anonymize_and_extract(data, &DicomAnonymizationProfile::default())?;
+    let asset = anonymize_and_extract_with_decoded_png(
+        data,
+        &DicomAnonymizationProfile::default(),
+        decoded_frame_png,
+    )?;
     Ok(Some(format_asset_markdown(&asset)))
 }
 
@@ -1191,5 +1298,34 @@ mod tests {
         assert!(tags[2].always_stripped);
         assert_eq!(tags[3].tag, Tag(0x7FE0, 0x0010));
         assert_eq!(tags[3].value, "(binary)");
+    }
+
+    #[test]
+    fn wasm_dicom_extracts_external_jpegls_frame_and_applies_roi_masks() {
+        let mut dcm = vec![0u8; 128];
+        dcm.extend_from_slice(b"DICM");
+        push_explicit_el(&mut dcm, 0x0002, 0x0010, b"UI", b"1.2.840.10008.1.2.4.80");
+        push_explicit_el(&mut dcm, 0x0008, 0x0060, b"CS", b"MR");
+        push_explicit_el(&mut dcm, 0x0010, 0x0010, b"PN", b"SATO^ICHIRO");
+        push_explicit_el(&mut dcm, 0x7FE0, 0x0010, b"OB", b"FAKE_JLS_PAYLOAD");
+
+        let (kind, frame) = extract_external_codec_frame(&dcm).expect("external codec frame");
+        assert_eq!(kind, ExternalCodecKind::JpegLs);
+        assert_eq!(frame, b"FAKE_JLS_PAYLOAD");
+
+        let worker_png =
+            encode_rgba_png(2, 2, &[200, 200, 200, 255].repeat(4)).expect("worker png");
+        let profile = DicomAnonymizationProfile {
+            roi_masks: vec![RedactionRect { x: 0, y: 0, width: 1, height: 1 }],
+            ..Default::default()
+        };
+        let asset =
+            anonymize_and_extract_with_decoded_png(&dcm, &profile, Some(&worker_png)).unwrap();
+        let out_png = asset.png_bytes.expect("masked png");
+        let rgba = image::load_from_memory_with_format(&out_png, image::ImageFormat::Png)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(rgba.get_pixel(0, 0).0, [0, 0, 0, 255]);
+        assert_eq!(rgba.get_pixel(1, 1).0, [200, 200, 200, 255]);
     }
 }

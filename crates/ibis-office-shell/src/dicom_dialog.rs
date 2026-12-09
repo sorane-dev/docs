@@ -124,6 +124,8 @@ pub struct DicomDialogState {
     scroll: ScrollHandle,
     /// The picture takes the keys (Del, Backspace delete the chosen rectangle).
     focus: FocusHandle,
+    #[cfg(target_family = "wasm")]
+    decoded_frame_png: Option<Vec<u8>>,
 }
 
 impl DicomDialogState {
@@ -216,8 +218,51 @@ impl BaseEditor {
             self.show_alert(dialog_title(), text("dicom.insert.not-dicom").to_string().into(), cx);
             return;
         }
+        #[cfg(target_family = "wasm")]
+        if ibis_formats::dicom::extract_external_codec_frame(&bytes).is_some() {
+            let name = name.to_string();
+            cx.spawn_in(window, async move |this, cx| {
+                let decoded = crate::web::decode_dicom_external_frame(&bytes).await;
+                this.update_in(cx, |this, window, cx| match decoded {
+                    Ok(decoded_png) => {
+                        this.open_dicom_dialog_inner(&name, bytes, decoded_png, window, cx);
+                    }
+                    Err(reason) => {
+                        this.show_alert(
+                            dialog_title(),
+                            format("dicom.insert.no-image", &[("reason", &reason)]).into(),
+                            cx,
+                        );
+                    }
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
+        self.open_dicom_dialog_inner(name, bytes, None, window, cx);
+    }
+
+    fn open_dicom_dialog_inner(
+        &mut self,
+        name: &str,
+        bytes: Vec<u8>,
+        decoded_frame_png: Option<Vec<u8>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(not(target_family = "wasm"))]
+        let _ = &decoded_frame_png;
         // The picture as it is (no rectangles): what the left side shows. It is not kept as a file.
-        let asset = match ibis_formats::dicom::anonymize_and_extract(&bytes, &DicomAnonymizationProfile::default()) {
+        #[cfg(not(target_family = "wasm"))]
+        let asset_res = ibis_formats::dicom::anonymize_and_extract(&bytes, &DicomAnonymizationProfile::default());
+        #[cfg(target_family = "wasm")]
+        let asset_res = ibis_formats::dicom::anonymize_and_extract_with_decoded_png(
+            &bytes,
+            &DicomAnonymizationProfile::default(),
+            decoded_frame_png.as_deref(),
+        );
+        let asset = match asset_res {
             Ok(asset) => asset,
             Err(error) => {
                 self.show_alert(dialog_title(), format("dicom.insert.read-failed", &[("error", &error.to_string())]).into(), cx);
@@ -254,6 +299,8 @@ impl BaseEditor {
             zoom: 1.,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
+            #[cfg(target_family = "wasm")]
+            decoded_frame_png,
         });
         self.sidebar_open = true;
         cx.notify();
@@ -708,7 +755,15 @@ impl BaseEditor {
         let state = self.dicom_dialog.as_ref().ok_or_else(String::new)?;
         let tags = self.dicom_tags();
         let profile = DicomAnonymizationProfile { extra_strip_tags: tags, strip_dates: state.strip_dates, roi_masks: state.rects.clone() };
+        #[cfg(not(target_family = "wasm"))]
         let asset = ibis_formats::dicom::anonymize_and_extract(&state.data, &profile).map_err(|e| e.to_string())?;
+        #[cfg(target_family = "wasm")]
+        let asset = ibis_formats::dicom::anonymize_and_extract_with_decoded_png(
+            &state.data,
+            &profile,
+            state.decoded_frame_png.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
         asset.png_bytes.ok_or_else(|| asset.warnings.join("\n"))
     }
 
