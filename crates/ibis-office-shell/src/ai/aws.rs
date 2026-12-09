@@ -2,16 +2,17 @@
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 //! AIアシスタント (#229, #231) the parts of Amazon Bedrock that are not the app's own to choose: the signing of a request (AWS Signature Version 4), the
-//! credentials a connection that says 「Bedrock」 uses (the environment's, or a profile of the credentials file), and the reading of Bedrock's
-//! answer (the `vnd.amazon.eventstream` binary frames of `converse-stream`).
+//! credentials a connection that says 「Bedrock」 uses (the environment's, or a profile of the credentials/config files, STS `AssumeRole`, and IAM Identity
+//! Center SSO with OIDC refresh/device authorization), and the reading of Bedrock's answer (the `vnd.amazon.eventstream` binary frames of `converse-stream`).
 //!
-//! Nothing here reads a variable or a file until a connection is used ([`resolve_credentials`] is what the use calls, with the system's environment
-//! and files: [`SystemSource`]); what it returns is kept in memory for that request and is never written. Based in part on the approach of
-//! masanork's fork (https://github.com/masanork/ibis-office; the contributor agreed to the CLA: Bedrock with SigV4, `AWS_PROFILE` and
-//! `CLAUDE_CODE_USE_BEDROCK`), written here for the app's own HTTP (curl's configuration on its standard input, `client.rs`).
-//!
-//! Not here yet: the profile of AWS IAM Identity Center (SSO: its token cache and the GetRoleCredentials call) and the wiring of a Bedrock service into
-//! the connection dialog and `chat.rs`. A profile with static keys, the environment's keys and a session token work.
+//! Nothing here reads a variable or a file until a connection is used ([`resolve_credentials`] / [`resolve_for_profile`] is what the use calls, with the system's
+//! environment and files: [`SystemSource`]); what it returns is kept in memory for that request and is never written (except refreshed/signed-in SSO OIDC cache
+//! tokens written back to `~/.aws/sso/cache` with owner-only permissions). Based in part on the approach of masanork's fork
+//! (https://github.com/masanork/ibis-office; the contributor agreed to the CLA: Bedrock with SigV4, `AWS_PROFILE` and `CLAUDE_CODE_USE_BEDROCK`).
+
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
@@ -30,7 +31,12 @@ pub struct AwsCredentials {
 impl std::fmt::Debug for AwsCredentials {
     /// The secrets are not in a log or an error.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "AwsCredentials {{ access_key: {}, secret_key: ***, session_token: {} }}", self.access_key, if self.session_token.is_some() { "***" } else { "none" })
+        write!(
+            f,
+            "AwsCredentials {{ access_key: {}, secret_key: ***, session_token: {} }}",
+            self.access_key,
+            if self.session_token.is_some() { "***" } else { "none" }
+        )
     }
 }
 
@@ -93,10 +99,31 @@ pub trait AwsSource {
     fn var(&self, name: &str) -> Option<String>;
     /// The text of the file `.aws/<name>` of the user's folder.
     fn aws_file(&self, name: &str) -> Option<String>;
+    /// Persist a cache file under `.aws/` (only `sso/cache/*.json` on [`SystemSource`]).
+    fn write_aws_file(&self, _name: &str, _content: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// Read an arbitrary path (used for `web_identity_token_file`).
+    fn read_path(&self, _path: &str) -> Option<String> {
+        None
+    }
 }
 
 /// The system's environment and the user's `.aws` folder.
 pub struct SystemSource;
+
+#[cfg(not(target_family = "wasm"))]
+fn aws_home_dir() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()));
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()));
+    home.map(std::path::PathBuf::from)
+}
 
 impl AwsSource for SystemSource {
     fn var(&self, name: &str) -> Option<String> {
@@ -104,8 +131,97 @@ impl AwsSource for SystemSource {
     }
 
     fn aws_file(&self, name: &str) -> Option<String> {
-        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
-        std::fs::read_to_string(std::path::Path::new(&home).join(".aws").join(name)).ok()
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = name;
+            None
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if name == "config"
+                && let Some(path) = self.var("AWS_CONFIG_FILE")
+            {
+                return std::fs::read_to_string(path).ok();
+            }
+            if name == "credentials"
+                && let Some(path) = self.var("AWS_SHARED_CREDENTIALS_FILE")
+            {
+                return std::fs::read_to_string(path).ok();
+            }
+            let home = aws_home_dir()?;
+            std::fs::read_to_string(home.join(".aws").join(name)).ok()
+        }
+    }
+
+    fn read_path(&self, path: &str) -> Option<String> {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = path;
+            None
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            std::fs::read_to_string(path).ok()
+        }
+    }
+
+    fn write_aws_file(&self, name: &str, content: &str) -> Result<(), String> {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (name, content);
+            Err("writing AWS cache files is unavailable in the browser".into())
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            use std::io::Write as _;
+
+            static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+            let Some(leaf) = name.strip_prefix("sso/cache/") else {
+                return Err("only sso/cache/*.json may be written".into());
+            };
+            if leaf.is_empty()
+                || !leaf.ends_with(".json")
+                || leaf.contains('/')
+                || leaf.contains('\\')
+                || leaf.contains("..")
+            {
+                return Err("invalid AWS SSO cache filename".into());
+            }
+            let home = aws_home_dir().ok_or_else(|| "HOME/USERPROFILE is not set".to_string())?;
+            let dir = home.join(".aws").join("sso").join("cache");
+            std::fs::create_dir_all(&dir).map_err(|e| format!("failed to create SSO cache dir: {e}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+            }
+            let target = dir.join(leaf);
+            let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let tmp = dir.join(format!(".tmp-{}-{seq}", std::process::id()));
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                opts.mode(0o600);
+            }
+            let write_res = (|| -> std::io::Result<()> {
+                let mut file = opts.open(&tmp)?;
+                file.write_all(content.as_bytes())?;
+                file.flush()?;
+                Ok(())
+            })();
+            if let Err(err) = write_res {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("failed to write SSO cache file: {err}"));
+            }
+            if let Err(err) = std::fs::rename(&tmp, &target) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("failed to finalize SSO cache file: {err}"));
+            }
+            Ok(())
+        }
     }
 }
 
@@ -120,24 +236,60 @@ pub enum CredentialsError {
     Network(String),
 }
 
-/// The value of `key` in the section `[profile]` of a credentials file (`[default]` or `[name]`).
+fn ini_section_matches(header: &str, target: &str) -> bool {
+    let header = header.trim();
+    if header == target {
+        return true;
+    }
+    if let Some(rest) = header.strip_prefix("profile")
+        && rest.starts_with(char::is_whitespace)
+        && rest.trim() == target
+    {
+        return true;
+    }
+    if let Some(target_session) = target.strip_prefix("sso-session ")
+        && let Some(rest) = header.strip_prefix("sso-session")
+        && rest.starts_with(char::is_whitespace)
+        && rest.trim() == target_session.trim()
+    {
+        return true;
+    }
+    false
+}
+
+/// The value of `key` in the section `[profile]` of a credentials/config file (`[default]`, `[name]`, `[profile name]`, `[sso-session name]`).
+/// Ignores indented sub-properties under nested blocks (e.g. `s3 =\n  max_concurrent_requests = ...`).
 fn ini_value(text: &str, profile: &str, key: &str) -> Option<String> {
     let mut inside = false;
-    for line in text.lines() {
-        let line = line.trim();
+    let mut in_nested_block = false;
+    for raw_line in text.lines() {
+        let is_indented = raw_line.starts_with(' ') || raw_line.starts_with('\t');
+        let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
+        if !is_indented {
+            in_nested_block = false;
+        }
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            let name = name.trim();
-            // `[default]` or `[profile work]` in the config file, `[work]` in the credentials file, `[sso-session x]` named whole.
-            inside = name == profile || name.strip_prefix("profile ").is_some_and(|n| n.trim() == profile);
+            in_nested_block = false;
+            inside = ini_section_matches(name, profile);
             continue;
         }
         if inside {
+            if is_indented && in_nested_block {
+                continue;
+            }
             if let Some((k, v)) = line.split_once('=') {
-                if k.trim() == key {
-                    return Some(v.trim().to_string());
+                let k = k.trim();
+                let v = v.trim();
+                if v.is_empty() && !is_indented {
+                    in_nested_block = true;
+                } else if !is_indented {
+                    in_nested_block = false;
+                }
+                if k == key && !v.is_empty() {
+                    return Some(v.to_string());
                 }
             }
         }
@@ -145,23 +297,140 @@ fn ini_value(text: &str, profile: &str, key: &str) -> Option<String> {
     None
 }
 
+fn profile_value_config_first(source: &dyn AwsSource, profile: &str, key: &str) -> Option<String> {
+    source
+        .aws_file("config")
+        .and_then(|file| ini_value(&file, profile, key))
+        .or_else(|| source.aws_file("credentials").and_then(|file| ini_value(&file, profile, key)))
+}
+
+fn profile_value_creds_first(source: &dyn AwsSource, profile: &str, key: &str) -> Option<String> {
+    source
+        .aws_file("credentials")
+        .and_then(|file| ini_value(&file, profile, key))
+        .or_else(|| source.aws_file("config").and_then(|file| ini_value(&file, profile, key)))
+}
+
+/// List configured AWS profile names from `config` and `credentials` (`default` first if present, remaining sorted alphabetically).
+pub fn list_profiles(source: &dyn AwsSource) -> Vec<String> {
+    let mut profiles = BTreeSet::new();
+    if let Some(config) = source.aws_file("config") {
+        for raw_line in config.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                let header = name.trim();
+                if header == "default" {
+                    profiles.insert("default".to_string());
+                } else if let Some(rest) = header.strip_prefix("profile")
+                    && rest.starts_with(char::is_whitespace)
+                {
+                    let profile = rest.trim();
+                    if !profile.is_empty() {
+                        profiles.insert(profile.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(creds) = source.aws_file("credentials") {
+        for raw_line in creds.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                let header = name.trim();
+                if !header.is_empty() {
+                    profiles.insert(header.to_string());
+                }
+            }
+        }
+    }
+    let has_default = profiles.remove("default");
+    let mut out = Vec::with_capacity(profiles.len() + usize::from(has_default));
+    if has_default {
+        out.push("default".to_string());
+    }
+    out.extend(profiles);
+    out
+}
+
+/// Region configured directly on `profile` (or inherited via `source_profile` up to depth 8).
+pub fn profile_region(source: &dyn AwsSource, profile: &str) -> Option<String> {
+    fn inner(source: &dyn AwsSource, profile: &str, depth: usize) -> Option<String> {
+        if depth > 8 || profile.trim().is_empty() {
+            return None;
+        }
+        if let Some(region) = profile_value_config_first(source, profile, "region") {
+            return Some(region);
+        }
+        if let Some(src) = profile_value_config_first(source, profile, "source_profile") {
+            return inner(source, &src, depth + 1);
+        }
+        None
+    }
+    inner(source, profile.trim(), 0)
+}
+
+/// Partition domain suffix for standard AWS vs China regions.
+pub(crate) fn partition_suffix(region: &str) -> &'static str {
+    if region.starts_with("cn-") {
+        "amazonaws.com.cn"
+    } else {
+        "amazonaws.com"
+    }
+}
+
+/// Resolve the AWS region from explicit input, environment variables, or the selected/default profile (`None` if none set).
+pub fn resolve_profile_region(typed: Option<&str>, profile: Option<&str>, source: &dyn AwsSource) -> Option<String> {
+    if let Some(typed) = typed.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(typed.to_string());
+    }
+    if let Some(region) = source.var("AWS_REGION").or_else(|| source.var("AWS_DEFAULT_REGION")) {
+        return Some(region);
+    }
+    let effective_profile = profile
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| source.var("AWS_PROFILE"))
+        .or_else(|| source.var("AWS_DEFAULT_PROFILE"))
+        .unwrap_or_else(|| "default".to_string());
+    profile_region(source, &effective_profile)
+}
+
+/// The region a Bedrock connection signs for: `typed`, else `AWS_REGION` / `AWS_DEFAULT_REGION`, else the named/environment profile's `region`, else `us-east-1`.
+pub fn region_for_profile(typed: &str, profile: &str, source: &dyn AwsSource) -> String {
+    resolve_profile_region(Some(typed), Some(profile), source).unwrap_or_else(|| "us-east-1".to_string())
+}
+
 /// The credentials a connection is used with, read now: the keys of the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`), else those of the
-/// profile `AWS_PROFILE` (`default` when none) in the credentials file. Kept nowhere.
+/// profile `AWS_PROFILE` (`default` when none) in the credentials/config file. Kept nowhere.
 pub fn resolve_credentials(source: &dyn AwsSource) -> Result<AwsCredentials, CredentialsError> {
     if let (Some(access_key), Some(secret_key)) = (source.var("AWS_ACCESS_KEY_ID"), source.var("AWS_SECRET_ACCESS_KEY")) {
         return Ok(AwsCredentials { access_key, secret_key, session_token: source.var("AWS_SESSION_TOKEN") });
     }
-    let profile = source.var("AWS_PROFILE").unwrap_or_else(|| "default".to_string());
-    if let Some(file) = source.aws_file("credentials") {
-        if let (Some(access_key), Some(secret_key)) = (ini_value(&file, &profile, "aws_access_key_id"), ini_value(&file, &profile, "aws_secret_access_key")) {
-            return Ok(AwsCredentials { access_key, secret_key, session_token: ini_value(&file, &profile, "aws_session_token") });
-        }
+    let profile = source
+        .var("AWS_PROFILE")
+        .or_else(|| source.var("AWS_DEFAULT_PROFILE"))
+        .unwrap_or_else(|| "default".to_string());
+    if let (Some(access_key), Some(secret_key)) = (
+        profile_value_creds_first(source, &profile, "aws_access_key_id"),
+        profile_value_creds_first(source, &profile, "aws_secret_access_key"),
+    ) {
+        return Ok(AwsCredentials {
+            access_key,
+            secret_key,
+            session_token: profile_value_creds_first(source, &profile, "aws_session_token"),
+        });
     }
     Err(CredentialsError::NotFound(profile))
 }
 
-/// The UTC time of `secs` since 1970 as `YYYYMMDDTHHMMSSZ` (what the signature's date is).
-pub fn amz_date(secs: u64) -> String {
+fn civil_from_unix(secs: u64) -> (i64, i64, i64, u64, u64, u64) {
     let days = (secs / 86_400) as i64;
     let rest = secs % 86_400;
     // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
@@ -175,7 +444,100 @@ pub fn amz_date(secs: u64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if month <= 2 { year + 1 } else { year };
-    format!("{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z", rest / 3600, rest % 3600 / 60, rest % 60)
+    (year, month, day, rest / 3600, rest % 3600 / 60, rest % 60)
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// The UTC time of `secs` since 1970 as `YYYYMMDDTHHMMSSZ` (what the signature's date is).
+pub fn amz_date(secs: u64) -> String {
+    let (year, month, day, hour, min, sec) = civil_from_unix(secs);
+    format!("{year:04}{month:02}{day:02}T{hour:02}{min:02}{sec:02}Z")
+}
+
+/// Format `secs` since 1970 as RFC 3339 UTC (`YYYY-MM-DDTHH:MM:SSZ`).
+pub fn format_rfc3339_utc(secs: u64) -> String {
+    let (year, month, day, hour, min, sec) = civil_from_unix(secs);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+/// Parse an RFC 3339 timestamp (`Z`, `UTC`, or `+/-HH:MM` / `+/-HHMM`, with optional fractional seconds) into Unix seconds.
+pub fn parse_rfc3339_utc(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    let b = s.as_bytes();
+    if b.len() < 20 {
+        return None;
+    }
+    let parse_digits = |slice: &[u8]| -> Option<i64> {
+        if slice.is_empty() || !slice.iter().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        std::str::from_utf8(slice).ok()?.parse().ok()
+    };
+    if b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let year = parse_digits(&b[0..4])?;
+    let month = parse_digits(&b[5..7])?;
+    let day = parse_digits(&b[8..10])?;
+    let hour = parse_digits(&b[11..13])?;
+    let min = parse_digits(&b[14..16])?;
+    let sec = parse_digits(&b[17..19])?;
+    if !(1..=12).contains(&month) || !(1..=days_in_month(year, month)).contains(&day) || !(0..24).contains(&hour) || !(0..60).contains(&min) || !(0..60).contains(&sec) {
+        return None;
+    }
+    let mut rest = &s[19..];
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let frac_len = after_dot.bytes().take_while(|c| c.is_ascii_digit()).count();
+        if frac_len == 0 {
+            return None;
+        }
+        rest = &after_dot[frac_len..];
+    }
+    let offset_secs: i64 = if rest.eq_ignore_ascii_case("Z") || rest.eq_ignore_ascii_case("UTC") {
+        0
+    } else if let Some(sign) = rest.bytes().next().filter(|c| *c == b'+' || *c == b'-') {
+        let tz = &rest[1..].as_bytes();
+        let (oh, om) = if tz.len() == 5 && tz[2] == b':' {
+            (parse_digits(&tz[0..2])?, parse_digits(&tz[3..5])?)
+        } else if tz.len() == 4 {
+            (parse_digits(&tz[0..2])?, parse_digits(&tz[2..4])?)
+        } else {
+            return None;
+        };
+        if !(0..24).contains(&oh) || !(0..60).contains(&om) {
+            return None;
+        }
+        let mag = oh * 3600 + om * 60;
+        if sign == b'+' { mag } else { -mag }
+    } else {
+        return None;
+    };
+    let days = days_from_civil(year, month, day);
+    let unix = days * 86_400 + hour * 3600 + min * 60 + sec - offset_secs;
+    u64::try_from(unix).ok()
 }
 
 /// A path segment percent-encoded (the model's id has a `:`).
@@ -186,44 +548,297 @@ pub fn encode_segment(segment: &str) -> String {
 /// How the SSO portal is asked (`GET url` with these headers): the status and the body, or why it did not answer.
 pub type PortalGet<'a> = &'a dyn Fn(&str, &[(String, String)]) -> Result<(u32, String), String>;
 
-/// The credentials of a profile that signs in through IAM Identity Center (SSO): the access token the AWS CLI's `aws sso login` cached in `~/.aws/sso/cache`, and the
-/// role credentials the portal gives for it (`GET /federation/credentials`). The portal is `https://portal.sso.<sso_region>.amazonaws.com`, or the address of
-/// `AWS_ENDPOINT_URL_SSO` (the setting AWS's own tools have for it). Nothing is written: the token is not refreshed here; an expired one is told so.
-pub fn resolve_sso(source: &dyn AwsSource, profile: &str, get: PortalGet) -> Result<AwsCredentials, CredentialsError> {
-    let not_found = || CredentialsError::NotFound(profile.to_string());
-    let config = source.aws_file("config").ok_or_else(not_found)?;
-    let (session, start_url, region) = match ini_value(&config, profile, "sso_session") {
+/// Generic HTTP request hook (`method`, `url`, `headers`, `body`) -> `(status, response_body)`.
+pub type HttpCall<'a> = &'a dyn Fn(&str, &str, &[(String, String)], Option<&[u8]>) -> Result<(u32, String), String>;
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn http_client(timeout: Duration) -> Result<reqwest::blocking::Client, String> {
+    let connect = timeout.min(Duration::from_secs(15)).max(Duration::from_secs(1));
+    reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(connect)
+        .timeout(timeout)
+        .build()
+        .map_err(|err| format!("HTTPS クライアントを作成できませんでした: {err}"))
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn http_exchange(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<(u32, String), String> {
+    let client = http_client(timeout)?;
+    let parsed_method = reqwest::Method::from_bytes(method.as_bytes())
+        .map_err(|err| format!("invalid HTTP method {method}: {err}"))?;
+    let mut builder = client.request(parsed_method, url);
+    for (name, value) in headers {
+        builder = builder.header(name.as_str(), value.as_str());
+    }
+    if let Some(bytes) = body {
+        builder = builder.body(bytes.to_vec());
+    }
+    let response = builder.send().map_err(|err| err.to_string())?;
+    let status = response.status().as_u16() as u32;
+    let text = response.text().map_err(|err| err.to_string())?;
+    Ok((status, text))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn map_reqwest_error(err: reqwest::Error) -> super::client::TestError {
+    let summary = if err.is_timeout() {
+        "shell.ai.error.timeout"
+    } else if err.is_connect() {
+        "shell.ai.error.unreachable"
+    } else {
+        "shell.ai.error.network"
+    };
+    super::client::TestError {
+        models: Vec::new(),
+        summary,
+        detail: err.to_string(),
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn send_request(request: &super::client::Request) -> Result<super::client::Answer, super::client::TestError> {
+    let timeout = Duration::from_secs((request.max_seconds as u64).max(1));
+    let client = http_client(timeout).map_err(|detail| super::client::TestError {
+        models: Vec::new(),
+        summary: "shell.ai.error.network",
+        detail,
+    })?;
+    let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|err| super::client::TestError {
+        models: Vec::new(),
+        summary: "shell.ai.error.network",
+        detail: err.to_string(),
+    })?;
+    let mut builder = client.request(method, &request.url);
+    for (name, value) in &request.headers {
+        builder = builder.header(name.as_str(), value.as_str());
+    }
+    if let Some(body) = &request.body {
+        builder = builder.body(body.clone());
+    }
+    let response = builder.send().map_err(map_reqwest_error)?;
+    let status = response.status().as_u16() as u32;
+    let body = response.text().map_err(map_reqwest_error)?;
+    Ok(super::client::Answer { status, body })
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn open_stream(request: &super::client::Request) -> Result<reqwest::blocking::Response, super::client::TestError> {
+    let timeout = Duration::from_secs((request.max_seconds as u64).max(1));
+    let client = http_client(timeout).map_err(|detail| super::client::TestError {
+        models: Vec::new(),
+        summary: "shell.ai.error.network",
+        detail,
+    })?;
+    let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|err| super::client::TestError {
+        models: Vec::new(),
+        summary: "shell.ai.error.network",
+        detail: err.to_string(),
+    })?;
+    let mut builder = client.request(method, &request.url);
+    for (name, value) in &request.headers {
+        builder = builder.header(name.as_str(), value.as_str());
+    }
+    if let Some(body) = &request.body {
+        builder = builder.body(body.clone());
+    }
+    builder.send().map_err(map_reqwest_error)
+}
+
+fn canonical_host(base: &super::connection::CheckedUrl) -> String {
+    if base.url.starts_with("https://") {
+        base.host_port.strip_suffix(":443").unwrap_or(&base.host_port).to_string()
+    } else if base.url.starts_with("http://") {
+        base.host_port.strip_suffix(":80").unwrap_or(&base.host_port).to_string()
+    } else {
+        base.host_port.clone()
+    }
+}
+
+fn sso_session_details(source: &dyn AwsSource, profile: &str) -> Option<(String, String, String, bool)> {
+    let config = source.aws_file("config")?;
+    match ini_value(&config, profile, "sso_session") {
         Some(session) => {
             let section = format!("sso-session {session}");
-            (session, ini_value(&config, &section, "sso_start_url"), ini_value(&config, &section, "sso_region"))
+            let start_url = ini_value(&config, &section, "sso_start_url")?;
+            let region = ini_value(&config, &section, "sso_region")?;
+            Some((session, start_url, region, true))
         }
         None => {
-            let url = ini_value(&config, profile, "sso_start_url").ok_or_else(not_found)?;
-            (url.clone(), Some(url), ini_value(&config, profile, "sso_region"))
+            let url = ini_value(&config, profile, "sso_start_url")?;
+            let region = ini_value(&config, profile, "sso_region")?;
+            Some((url.clone(), url, region, false))
         }
-    };
-    let (account, role) = (ini_value(&config, profile, "sso_account_id").ok_or_else(not_found)?, ini_value(&config, profile, "sso_role_name").ok_or_else(not_found)?);
-    let (start_url, region) = (start_url.ok_or_else(not_found)?, region.ok_or_else(not_found)?);
-    let _ = start_url;
+    }
+}
+
+fn sso_cache_rel_path(session_key: &str) -> String {
     use sha1::{Digest as _, Sha1};
-    let key: String = Sha1::digest(session.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-    let cache = source.aws_file(&format!("sso/cache/{key}.json")).ok_or(CredentialsError::SsoLoginNeeded(profile.to_string()))?;
-    let token = serde_json::from_str::<serde_json::Value>(&cache).ok().and_then(|v| v.get("accessToken").and_then(|t| t.as_str()).map(str::to_string)).ok_or(CredentialsError::SsoLoginNeeded(profile.to_string()))?;
-    let base = source.var("AWS_ENDPOINT_URL_SSO").unwrap_or_else(|| format!("https://portal.sso.{region}.amazonaws.com"));
-    let url = format!("{}/federation/credentials?account_id={}&role_name={}", base.trim_end_matches('/'), encode_segment(&account), encode_segment(&role));
-    let (status, body) = get(&url, &[("x-amz-sso_bearer_token".to_string(), token)]).map_err(CredentialsError::Network)?;
+    let key: String = Sha1::digest(session_key.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    format!("sso/cache/{key}.json")
+}
+
+fn sso_oidc_base(source: &dyn AwsSource, sso_region: &str) -> String {
+    source
+        .var("AWS_ENDPOINT_URL_SSO_OIDC")
+        .unwrap_or_else(|| format!("https://oidc.{sso_region}.{}", partition_suffix(sso_region)))
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn sso_portal_base(source: &dyn AwsSource, sso_region: &str) -> String {
+    source
+        .var("AWS_ENDPOINT_URL_SSO")
+        .unwrap_or_else(|| format!("https://portal.sso.{sso_region}.{}", partition_suffix(sso_region)))
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn refresh_sso_token(
+    source: &dyn AwsSource,
+    profile: &str,
+    sso_region: &str,
+    cache_rel: &str,
+    cache_json: &mut serde_json::Value,
+    http: HttpCall,
+    now_secs: u64,
+) -> Result<String, CredentialsError> {
+    if let Some(reg_exp) = cache_json.get("registrationExpiresAt").and_then(|v| v.as_str())
+        && parse_rfc3339_utc(reg_exp).is_some_and(|exp| exp <= now_secs)
+    {
+        return Err(CredentialsError::SsoLoginNeeded(profile.to_string()));
+    }
+    let (Some(client_id), Some(client_secret), Some(refresh_token)) = (
+        cache_json.get("clientId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string),
+        cache_json.get("clientSecret").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string),
+        cache_json.get("refreshToken").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string),
+    ) else {
+        return Err(CredentialsError::SsoLoginNeeded(profile.to_string()));
+    };
+    let url = format!("{}/token", sso_oidc_base(source, sso_region));
+    let req_body = serde_json::json!({
+        "clientId": client_id,
+        "clientSecret": client_secret,
+        "grantType": "refresh_token",
+        "refreshToken": refresh_token,
+    })
+    .to_string();
+    let headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+    let (status, resp_body) = http("POST", &url, &headers, Some(req_body.as_bytes()))
+        .map_err(|_| CredentialsError::SsoLoginNeeded(profile.to_string()))?;
+    if !(200..300).contains(&status) {
+        return Err(CredentialsError::SsoLoginNeeded(profile.to_string()));
+    }
+    let resp: serde_json::Value = serde_json::from_str(&resp_body)
+        .map_err(|_| CredentialsError::SsoLoginNeeded(profile.to_string()))?;
+    let Some(new_access) = resp.get("accessToken").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string) else {
+        return Err(CredentialsError::SsoLoginNeeded(profile.to_string()));
+    };
+    let expires_in = resp.get("expiresIn").and_then(|v| v.as_u64()).unwrap_or(28_800);
+    if let Some(obj) = cache_json.as_object_mut() {
+        obj.insert("accessToken".into(), serde_json::Value::String(new_access.clone()));
+        obj.insert("expiresAt".into(), serde_json::Value::String(format_rfc3339_utc(now_secs.saturating_add(expires_in))));
+        if let Some(new_refresh) = resp.get("refreshToken").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            obj.insert("refreshToken".into(), serde_json::Value::String(new_refresh.to_string()));
+        }
+    }
+    if let Ok(serialized) = serde_json::to_string_pretty(cache_json) {
+        let _ = source.write_aws_file(cache_rel, &serialized);
+    }
+    Ok(new_access)
+}
+
+fn resolve_sso_internal(
+    source: &dyn AwsSource,
+    profile: &str,
+    http: HttpCall,
+    now_secs: u64,
+    allow_refresh: bool,
+) -> Result<AwsCredentials, CredentialsError> {
+    let not_found = || CredentialsError::NotFound(profile.to_string());
+    let (session, _start_url, sso_region, _) = sso_session_details(source, profile).ok_or_else(not_found)?;
+    let (account, role) = (
+        profile_value_config_first(source, profile, "sso_account_id").ok_or_else(not_found)?,
+        profile_value_config_first(source, profile, "sso_role_name").ok_or_else(not_found)?,
+    );
+    let cache_rel = sso_cache_rel_path(&session);
+    let cache_raw = source
+        .aws_file(&cache_rel)
+        .ok_or_else(|| CredentialsError::SsoLoginNeeded(profile.to_string()))?;
+    let mut cache_json = serde_json::from_str::<serde_json::Value>(&cache_raw)
+        .map_err(|_| CredentialsError::SsoLoginNeeded(profile.to_string()))?;
+
+    let cached_token = cache_json
+        .get("accessToken")
+        .and_then(|t| t.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let token_valid = cached_token.is_some()
+        && match cache_json.get("expiresAt").and_then(|e| e.as_str()) {
+            None => true,
+            Some(exp) => parse_rfc3339_utc(exp).is_some_and(|exp_secs| exp_secs > now_secs.saturating_add(60)),
+        };
+
+    let mut refreshed = false;
+    let mut token = if token_valid {
+        cached_token.expect("checked above")
+    } else if allow_refresh {
+        refreshed = true;
+        refresh_sso_token(source, profile, &sso_region, &cache_rel, &mut cache_json, http, now_secs)?
+    } else {
+        return Err(CredentialsError::SsoLoginNeeded(profile.to_string()));
+    };
+
+    let portal_url = format!(
+        "{}/federation/credentials?account_id={}&role_name={}",
+        sso_portal_base(source, &sso_region),
+        encode_segment(&account),
+        encode_segment(&role)
+    );
+    let mut response = http("GET", &portal_url, &[("x-amz-sso_bearer_token".to_string(), token.clone())], None)
+        .map_err(CredentialsError::Network)?;
+    if (response.0 == 401 || response.0 == 403) && allow_refresh && !refreshed {
+        token = refresh_sso_token(source, profile, &sso_region, &cache_rel, &mut cache_json, http, now_secs)?;
+        response = http("GET", &portal_url, &[("x-amz-sso_bearer_token".to_string(), token)], None)
+            .map_err(CredentialsError::Network)?;
+    }
+    let (status, body) = response;
     if status == 401 || status == 403 {
         return Err(CredentialsError::SsoLoginNeeded(profile.to_string()));
     }
     if !(200..300).contains(&status) {
         return Err(CredentialsError::Network(format!("HTTP {status}")));
     }
-    let value: serde_json::Value = serde_json::from_str(&body).map_err(|_| CredentialsError::Network("the portal's answer is not JSON".to_string()))?;
+    let value: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|_| CredentialsError::Network("the portal's answer is not JSON".to_string()))?;
     let field = |name: &str| value.pointer(&format!("/roleCredentials/{name}")).and_then(|v| v.as_str()).map(str::to_string);
     match (field("accessKeyId"), field("secretAccessKey")) {
-        (Some(access_key), Some(secret_key)) => Ok(AwsCredentials { access_key, secret_key, session_token: field("sessionToken") }),
+        (Some(access_key), Some(secret_key)) => Ok(AwsCredentials {
+            access_key,
+            secret_key,
+            session_token: field("sessionToken"),
+        }),
         _ => Err(CredentialsError::Network("the portal gave no credentials".to_string())),
     }
+}
+
+/// The credentials of a profile that signs in through IAM Identity Center (SSO): the access token cached in `~/.aws/sso/cache`, and the
+/// role credentials the portal gives for it (`GET /federation/credentials`).
+pub fn resolve_sso(source: &dyn AwsSource, profile: &str, get: PortalGet) -> Result<AwsCredentials, CredentialsError> {
+    let http = |method: &str, url: &str, headers: &[(String, String)], _body: Option<&[u8]>| -> Result<(u32, String), String> {
+        if method == "GET" {
+            get(url, headers)
+        } else {
+            Err("POST not supported by PortalGet".into())
+        }
+    };
+    resolve_sso_internal(source, profile, &http, crate::clock::unix_millis() / 1000, false)
 }
 
 /// The credentials a Bedrock connection is used with: the static keys (environment, profile), else the profile's SSO login.
@@ -233,6 +848,454 @@ pub fn resolve_all(source: &dyn AwsSource, get: PortalGet) -> Result<AwsCredenti
         Err(CredentialsError::NotFound(profile)) => resolve_sso(source, &profile, get),
         Err(other) => Err(other),
     }
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
+fn xml_tag(body: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = body.find(&open)? + open.len();
+    let end = start + body[start..].find(&close)?;
+    let value = xml_unescape(body[start..end].trim());
+    (!value.is_empty()).then_some(value)
+}
+
+fn parse_sts_credentials(body: &str, root: &str, result_name: &str) -> Result<AwsCredentials, CredentialsError> {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(body) {
+        let base = format!("/{root}/{result_name}/Credentials");
+        let get = |k: &str| {
+            value
+                .pointer(&format!("{base}/{k}"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        if let (Some(access_key), Some(secret_key)) = (get("AccessKeyId"), get("SecretAccessKey")) {
+            return Ok(AwsCredentials {
+                access_key,
+                secret_key,
+                session_token: get("SessionToken"),
+            });
+        }
+    }
+    if let (Some(access_key), Some(secret_key)) = (xml_tag(body, "AccessKeyId"), xml_tag(body, "SecretAccessKey")) {
+        return Ok(AwsCredentials {
+            access_key,
+            secret_key,
+            session_token: xml_tag(body, "SessionToken"),
+        });
+    }
+    Err(CredentialsError::Network("STS returned no credentials".into()))
+}
+
+fn parse_sts_error(status: u32, body: &str) -> String {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(body) {
+        if let Some(msg) = value
+            .pointer("/Error/Message")
+            .or_else(|| value.get("message"))
+            .or_else(|| value.get("Message"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            return format!("STS HTTP {status}: {msg}");
+        }
+    }
+    if let Some(msg) = xml_tag(body, "Message") {
+        return format!("STS HTTP {status}: {msg}");
+    }
+    format!("STS HTTP {status}")
+}
+
+fn sts_endpoint_parts(source: &dyn AwsSource, profile: &str) -> Result<(String, String, String, String), CredentialsError> {
+    let sts_region = profile_region(source, profile)
+        .or_else(|| source.var("AWS_REGION"))
+        .or_else(|| source.var("AWS_DEFAULT_REGION"));
+    let (raw_url, signing_region) = if let Some(endpoint) = source.var("AWS_ENDPOINT_URL_STS") {
+        (endpoint, sts_region.unwrap_or_else(|| "us-east-1".to_string()))
+    } else if let Some(region) = sts_region {
+        (format!("https://sts.{region}.{}/", partition_suffix(&region)), region)
+    } else {
+        ("https://sts.amazonaws.com/".to_string(), "us-east-1".to_string())
+    };
+    let checked = super::connection::check_base_url(&raw_url)
+        .map_err(|_| CredentialsError::Network("invalid STS endpoint URL".into()))?;
+    let host = canonical_host(&checked);
+    let after_scheme = checked.url.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+    let tail = after_scheme
+        .strip_prefix(&checked.host_port)
+        .unwrap_or("");
+    let path = if tail.is_empty() { "/" } else { tail };
+    let post_url = if tail.is_empty() { format!("{}/", checked.url) } else { checked.url.clone() };
+    Ok((post_url, host, path.to_string(), signing_region))
+}
+
+fn assume_role_with_profile(
+    source: &dyn AwsSource,
+    profile: &str,
+    role_arn: &str,
+    http: HttpCall,
+    now_secs: u64,
+    depth: usize,
+) -> Result<AwsCredentials, CredentialsError> {
+    if profile_value_config_first(source, profile, "mfa_serial").is_some() {
+        return Err(CredentialsError::NotFound(format!("{profile} (mfa_serial is not supported)")));
+    }
+    let session_name = profile_value_config_first(source, profile, "role_session_name")
+        .unwrap_or_else(|| "soraneDocs".to_string());
+    let (post_url, sts_host, sts_path, signing_region) = sts_endpoint_parts(source, profile)?;
+
+    if let Some(token_file) = profile_value_config_first(source, profile, "web_identity_token_file") {
+        let token = source
+            .read_path(&token_file)
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| CredentialsError::NotFound(format!("{profile} (web_identity_token_file unreadable)")))?;
+        let mut body = format!(
+            "Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleArn={}&RoleSessionName={}&WebIdentityToken={}",
+            encode_segment(role_arn),
+            encode_segment(&session_name),
+            encode_segment(&token)
+        );
+        if let Some(duration) = profile_value_config_first(source, profile, "duration_seconds") {
+            body.push_str(&format!("&DurationSeconds={}", encode_segment(&duration)));
+        }
+        let headers = vec![
+            ("Content-Type".to_string(), "application/x-www-form-urlencoded".to_string()),
+            ("Accept".to_string(), "application/json".to_string()),
+        ];
+        let (status, resp_body) = http("POST", &post_url, &headers, Some(body.as_bytes()))
+            .map_err(CredentialsError::Network)?;
+        if !(200..300).contains(&status) {
+            return Err(CredentialsError::Network(parse_sts_error(status, &resp_body)));
+        }
+        return parse_sts_credentials(&resp_body, "AssumeRoleWithWebIdentityResponse", "AssumeRoleWithWebIdentityResult");
+    }
+
+    let Some(source_profile) = profile_value_config_first(source, profile, "source_profile") else {
+        return Err(CredentialsError::NotFound(format!(
+            "{profile} (role_arn requires source_profile or web_identity_token_file)"
+        )));
+    };
+    let source_creds = resolve_named_profile(source, &source_profile, http, now_secs, depth + 1)?;
+    let mut body = format!(
+        "Action=AssumeRole&Version=2011-06-15&RoleArn={}&RoleSessionName={}",
+        encode_segment(role_arn),
+        encode_segment(&session_name)
+    );
+    if let Some(external_id) = profile_value_config_first(source, profile, "external_id") {
+        body.push_str(&format!("&ExternalId={}", encode_segment(&external_id)));
+    }
+    if let Some(duration) = profile_value_config_first(source, profile, "duration_seconds") {
+        body.push_str(&format!("&DurationSeconds={}", encode_segment(&duration)));
+    }
+    let signed = sign_v4(
+        "POST",
+        &sts_host,
+        &sts_path,
+        "",
+        &[("content-type", "application/x-www-form-urlencoded")],
+        body.as_bytes(),
+        &signing_region,
+        "sts",
+        &source_creds,
+        &amz_date(now_secs),
+    );
+    let mut headers = vec![
+        ("Content-Type".to_string(), "application/x-www-form-urlencoded".to_string()),
+        ("Accept".to_string(), "application/json".to_string()),
+    ];
+    headers.extend(signed);
+    let (status, resp_body) = http("POST", &post_url, &headers, Some(body.as_bytes()))
+        .map_err(CredentialsError::Network)?;
+    if !(200..300).contains(&status) {
+        return Err(CredentialsError::Network(parse_sts_error(status, &resp_body)));
+    }
+    parse_sts_credentials(&resp_body, "AssumeRoleResponse", "AssumeRoleResult")
+}
+
+fn resolve_named_profile(
+    source: &dyn AwsSource,
+    profile: &str,
+    http: HttpCall,
+    now_secs: u64,
+    depth: usize,
+) -> Result<AwsCredentials, CredentialsError> {
+    if depth > 8 {
+        return Err(CredentialsError::NotFound(format!("{profile} (circular source_profile)")));
+    }
+    if let (Some(access_key), Some(secret_key)) = (
+        profile_value_creds_first(source, profile, "aws_access_key_id"),
+        profile_value_creds_first(source, profile, "aws_secret_access_key"),
+    ) {
+        return Ok(AwsCredentials {
+            access_key,
+            secret_key,
+            session_token: profile_value_creds_first(source, profile, "aws_session_token"),
+        });
+    }
+    if let Some(role_arn) = profile_value_config_first(source, profile, "role_arn") {
+        return assume_role_with_profile(source, profile, &role_arn, http, now_secs, depth);
+    }
+    match resolve_sso_internal(source, profile, http, now_secs, true) {
+        Ok(creds) => return Ok(creds),
+        Err(CredentialsError::NotFound(_)) => {}
+        Err(other) => return Err(other),
+    }
+    if profile_value_config_first(source, profile, "credential_process").is_some() {
+        return Err(CredentialsError::NotFound(format!(
+            "{profile} (credential_process is not supported without external commands)"
+        )));
+    }
+    Err(CredentialsError::NotFound(profile.to_string()))
+}
+
+/// Resolve AWS credentials for an explicit profile (ignoring ambient static env keys when `explicit_profile` is non-empty),
+/// supporting env/static keys, STS `AssumeRole` / `AssumeRoleWithWebIdentity`, and IAM Identity Center SSO (with OIDC refresh).
+pub fn resolve_for_profile(
+    source: &dyn AwsSource,
+    explicit_profile: Option<&str>,
+    http: HttpCall,
+    now_secs: u64,
+) -> Result<AwsCredentials, CredentialsError> {
+    let explicit = explicit_profile.map(str::trim).filter(|s| !s.is_empty());
+    if explicit.is_none()
+        && let (Some(access_key), Some(secret_key)) = (source.var("AWS_ACCESS_KEY_ID"), source.var("AWS_SECRET_ACCESS_KEY"))
+    {
+        return Ok(AwsCredentials {
+            access_key,
+            secret_key,
+            session_token: source.var("AWS_SESSION_TOKEN"),
+        });
+    }
+    let profile = explicit
+        .map(str::to_string)
+        .or_else(|| source.var("AWS_PROFILE"))
+        .or_else(|| source.var("AWS_DEFAULT_PROFILE"))
+        .unwrap_or_else(|| "default".to_string());
+    resolve_named_profile(source, &profile, http, now_secs, 0)
+}
+
+/// SSO settings of a profile (resolved through `source_profile` if the profile assumes a role from an SSO profile).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SsoProfileInfo {
+    pub profile: String,
+    pub session_key: String,
+    pub start_url: String,
+    pub sso_region: String,
+    pub uses_sso_session: bool,
+}
+
+/// Return IAM Identity Center SSO configuration for `profile` (or `AWS_PROFILE` / `default` when empty), following `source_profile` chains.
+pub fn sso_profile_info(source: &dyn AwsSource, profile: &str) -> Option<SsoProfileInfo> {
+    fn inner(source: &dyn AwsSource, profile: &str, depth: usize) -> Option<SsoProfileInfo> {
+        if depth > 8 || profile.is_empty() {
+            return None;
+        }
+        if let Some((session_key, start_url, sso_region, uses_sso_session)) = sso_session_details(source, profile) {
+            return Some(SsoProfileInfo {
+                profile: profile.to_string(),
+                session_key,
+                start_url,
+                sso_region,
+                uses_sso_session,
+            });
+        }
+        if let Some(src) = profile_value_config_first(source, profile, "source_profile") {
+            return inner(source, &src, depth + 1);
+        }
+        None
+    }
+    let trimmed = profile.trim();
+    let effective = if trimmed.is_empty() {
+        source
+            .var("AWS_PROFILE")
+            .or_else(|| source.var("AWS_DEFAULT_PROFILE"))
+            .unwrap_or_else(|| "default".to_string())
+    } else {
+        trimmed.to_string()
+    };
+    inner(source, &effective, 0)
+}
+
+/// State of an in-flight Pure Rust AWS SSO OIDC device authorization flow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SsoDeviceAuth {
+    pub info: SsoProfileInfo,
+    pub client_id: String,
+    pub client_secret: String,
+    pub registration_expires_at: Option<u64>,
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+/// Outcome of polling AWS SSO OIDC `CreateToken`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SsoTokenPoll {
+    Pending,
+    SlowDown,
+    Complete {
+        access_token: String,
+        expires_in: u64,
+        refresh_token: Option<String>,
+    },
+}
+
+/// Register an SSO OIDC public client and start device authorization.
+pub fn start_sso_device_auth(source: &dyn AwsSource, info: &SsoProfileInfo, http: HttpCall) -> Result<SsoDeviceAuth, String> {
+    let base = sso_oidc_base(source, &info.sso_region);
+    let headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+    let reg_body = if info.uses_sso_session {
+        serde_json::json!({
+            "clientName": "soraneDocs",
+            "clientType": "public",
+            "scopes": ["sso:account:access"],
+            "grantTypes": ["urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],
+        })
+    } else {
+        serde_json::json!({
+            "clientName": "soraneDocs",
+            "clientType": "public",
+        })
+    }
+    .to_string();
+    let (status, body) = http("POST", &format!("{base}/client/register"), &headers, Some(reg_body.as_bytes()))?;
+    if !(200..300).contains(&status) {
+        return Err(format!("AWS SSO クライアント登録に失敗しました (HTTP {status})"));
+    }
+    let reg: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|_| "AWS SSO クライアント登録の応答を読み取れませんでした。".to_string())?;
+    let client_id = reg
+        .get("clientId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "AWS SSO クライアント ID が返りませんでした。".to_string())?
+        .to_string();
+    let client_secret = reg
+        .get("clientSecret")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "AWS SSO クライアントシークレットが返りませんでした。".to_string())?
+        .to_string();
+    let registration_expires_at = reg.get("clientSecretExpiresAt").and_then(|v| v.as_u64());
+
+    let dev_body = serde_json::json!({
+        "clientId": client_id,
+        "clientSecret": client_secret,
+        "startUrl": info.start_url,
+    })
+    .to_string();
+    let (status, body) = http("POST", &format!("{base}/device_authorization"), &headers, Some(dev_body.as_bytes()))?;
+    if !(200..300).contains(&status) {
+        return Err(format!("AWS SSO デバイス認証の開始に失敗しました (HTTP {status})"));
+    }
+    let dev: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|_| "AWS SSO デバイス認証の応答を読み取れませんでした。".to_string())?;
+    let str_field = |k: &str| dev.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
+    let device_code = str_field("deviceCode").ok_or_else(|| "deviceCode が返りませんでした。".to_string())?;
+    let user_code = str_field("userCode").ok_or_else(|| "userCode が返りませんでした。".to_string())?;
+    let verification_uri = str_field("verificationUri").ok_or_else(|| "verificationUri が返りませんでした。".to_string())?;
+    let verification_uri_complete = str_field("verificationUriComplete").unwrap_or_else(|| verification_uri.clone());
+    let expires_in = dev.get("expiresIn").and_then(|v| v.as_u64()).unwrap_or(600);
+    let interval = dev.get("interval").and_then(|v| v.as_u64()).unwrap_or(5).max(1);
+    Ok(SsoDeviceAuth {
+        info: info.clone(),
+        client_id,
+        client_secret,
+        registration_expires_at,
+        device_code,
+        user_code,
+        verification_uri,
+        verification_uri_complete,
+        expires_in,
+        interval,
+    })
+}
+
+/// Poll AWS SSO OIDC `/token` for completion of a device authorization flow.
+pub fn poll_sso_device_token(source: &dyn AwsSource, auth: &SsoDeviceAuth, http: HttpCall) -> Result<SsoTokenPoll, String> {
+    let base = sso_oidc_base(source, &auth.info.sso_region);
+    let headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+    let req_body = serde_json::json!({
+        "clientId": auth.client_id,
+        "clientSecret": auth.client_secret,
+        "grantType": "urn:ietf:params:oauth:grant-type:device_code",
+        "deviceCode": auth.device_code,
+    })
+    .to_string();
+    let (status, body) = http("POST", &format!("{base}/token"), &headers, Some(req_body.as_bytes()))?;
+    let val: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    if (200..300).contains(&status) {
+        let access_token = val
+            .get("accessToken")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "AWS SSO アクセストークンが返りませんでした。".to_string())?
+            .to_string();
+        let expires_in = val.get("expiresIn").and_then(|v| v.as_u64()).unwrap_or(28_800);
+        let refresh_token = val
+            .get("refreshToken")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        return Ok(SsoTokenPoll::Complete {
+            access_token,
+            expires_in,
+            refresh_token,
+        });
+    }
+    match val.get("error").and_then(|v| v.as_str()) {
+        Some("authorization_pending") => Ok(SsoTokenPoll::Pending),
+        Some("slow_down") => Ok(SsoTokenPoll::SlowDown),
+        Some("expired_token") => Err("認証コードの有効期限が切れました。もう一度お試しください。".into()),
+        Some("access_denied") => Err("AWS SSO の認証がキャンセルされました。".into()),
+        Some(code) => {
+            let desc = val.get("error_description").and_then(|v| v.as_str()).unwrap_or("");
+            if desc.is_empty() {
+                Err(format!("AWS SSO 認証に失敗しました ({code})"))
+            } else {
+                Err(format!("AWS SSO 認証に失敗しました ({code}: {desc})"))
+            }
+        }
+        None => Err(format!("AWS SSO トークン取得に失敗しました (HTTP {status})")),
+    }
+}
+
+/// Write AWS CLI v2-compatible SSO token cache JSON to `.aws/sso/cache/<sha1>.json`.
+pub fn save_sso_token(
+    source: &dyn AwsSource,
+    auth: &SsoDeviceAuth,
+    access_token: &str,
+    expires_in: u64,
+    refresh_token: Option<&str>,
+    now_secs: u64,
+) -> Result<(), String> {
+    let mut obj = serde_json::Map::new();
+    obj.insert("startUrl".into(), serde_json::Value::String(auth.info.start_url.clone()));
+    obj.insert("region".into(), serde_json::Value::String(auth.info.sso_region.clone()));
+    obj.insert("accessToken".into(), serde_json::Value::String(access_token.to_string()));
+    obj.insert("expiresAt".into(), serde_json::Value::String(format_rfc3339_utc(now_secs.saturating_add(expires_in))));
+    obj.insert("clientId".into(), serde_json::Value::String(auth.client_id.clone()));
+    obj.insert("clientSecret".into(), serde_json::Value::String(auth.client_secret.clone()));
+    if let Some(reg_exp) = auth.registration_expires_at {
+        obj.insert("registrationExpiresAt".into(), serde_json::Value::String(format_rfc3339_utc(reg_exp)));
+    }
+    if let Some(refresh) = refresh_token.filter(|s| !s.is_empty()) {
+        obj.insert("refreshToken".into(), serde_json::Value::String(refresh.to_string()));
+    }
+    let json = serde_json::to_string_pretty(&serde_json::Value::Object(obj))
+        .map_err(|err| format!("SSO キャッシュをシリアライズできませんでした: {err}"))?;
+    source.write_aws_file(&sso_cache_rel_path(&auth.info.session_key), &json)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -320,31 +1383,50 @@ pub fn converse_pieces(frame: &Frame) -> Vec<super::chat::Piece> {
     }
 }
 
-/// The region a Bedrock connection signs for: the one typed, else `AWS_REGION` or `AWS_DEFAULT_REGION`, else `us-east-1`.
+/// The region a Bedrock connection signs for: the one typed, else `AWS_REGION` or `AWS_DEFAULT_REGION`, else the profile's `region`, else `us-east-1`.
 pub fn region_or_default(typed: &str, source: &dyn AwsSource) -> String {
-    let typed = typed.trim();
-    if !typed.is_empty() {
-        return typed.to_string();
-    }
-    source.var("AWS_REGION").or_else(|| source.var("AWS_DEFAULT_REGION")).unwrap_or_else(|| "us-east-1".to_string())
+    region_for_profile(typed, "", source)
 }
 
-/// The signed request of one Bedrock operation (`converse-stream`, `converse`): the credentials are resolved now (the environment, the profile, the SSO login),
+/// The signed request of one Bedrock operation (`converse-stream`, `converse`): the credentials are resolved now (the environment, the profile, STS `AssumeRole`, the SSO login),
 /// the body and the headers are signed. `base` is the runtime's address (checked by the caller); `now_secs` is the time (seconds since 1970).
-pub(crate) fn bedrock_request(base: &super::connection::CheckedUrl, model: &str, operation: &str, region: &str, body: String, stream: bool, now_secs: u64, source: &dyn AwsSource) -> Result<super::client::Request, CredentialsError> {
-    // A Bedrock API key (`AWS_BEARER_TOKEN_BEDROCK`): sent as a bearer token, nothing to sign.
-    if let Some(token) = source.var("AWS_BEARER_TOKEN_BEDROCK") {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bedrock_request(
+    base: &super::connection::CheckedUrl,
+    model: &str,
+    operation: &str,
+    region: &str,
+    profile: &str,
+    body: String,
+    stream: bool,
+    now_secs: u64,
+    source: &dyn AwsSource,
+) -> Result<super::client::Request, CredentialsError> {
+    // A Bedrock API key (`AWS_BEARER_TOKEN_BEDROCK`): sent as a bearer token when no explicit profile is selected.
+    if profile.trim().is_empty()
+        && let Some(token) = source.var("AWS_BEARER_TOKEN_BEDROCK")
+    {
         let path = format!("/model/{}/{operation}", encode_segment(model));
         let headers = vec![("Content-Type".to_string(), "application/json".to_string()), ("Authorization".to_string(), format!("Bearer {token}"))];
         let prefix = base.url.trim_end_matches('/').to_string();
         return Ok(super::client::Request { method: "POST", url: format!("{prefix}{path}"), headers, body: Some(body), max_seconds: 300, stream });
     }
-    let credentials = resolve_all(source, &|url: &str, headers: &[(String, String)]| {
-        let request = super::client::Request { method: "GET", url: url.to_string(), headers: headers.to_vec(), body: None, max_seconds: 15, stream: false };
-        super::client::run(&request).map(|a| (a.status, a.body)).map_err(|e| e.detail)
-    })?;
+    let http = |method: &str, url: &str, headers: &[(String, String)], req_body: Option<&[u8]>| -> Result<(u32, String), String> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            http_exchange(method, url, headers, req_body, Duration::from_secs(20))
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (method, url, headers, req_body);
+            Err("AWS credential HTTP requests are unavailable in the browser".into())
+        }
+    };
+    let explicit = (!profile.trim().is_empty()).then_some(profile);
+    let credentials = resolve_for_profile(source, explicit, &http, now_secs)?;
     let path = format!("/model/{}/{operation}", encode_segment(model));
-    let signed = sign_v4("POST", &base.host_port, &path, "", &[("content-type", "application/json")], body.as_bytes(), region, "bedrock", &credentials, &amz_date(now_secs));
+    let host = canonical_host(base);
+    let signed = sign_v4("POST", &host, &path, "", &[("content-type", "application/json")], body.as_bytes(), region, "bedrock", &credentials, &amz_date(now_secs));
     let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
     headers.extend(signed);
     let prefix = base.url.trim_end_matches('/').to_string();
@@ -504,7 +1586,7 @@ mod tests {
         });
         let fake = FakeAi::start_bytes(answer);
         let tools = vec![ToolDef { name: "xlsx_get_cells".into(), description: "cells".into(), parameters: serde_json::json!({"type": "object", "properties": {"sheet": {"type": "string"}}}), edits: false }];
-        let target = Target { service: Service::Bedrock, base_url: fake.url(), model: "anthropic.claude-test-v1:0".into(), key: String::new(), tools: tools.clone(), region: "ap-northeast-1".into(), openai: Default::default(), host: None };
+        let target = Target { service: Service::Bedrock, base_url: fake.url(), model: "anthropic.claude-test-v1:0".into(), key: String::new(), tools: tools.clone(), region: "ap-northeast-1".into(), aws_profile: String::new(), openai: Default::default(), host: None };
         let collect = |stream: &chat::Stream| {
             let (mut text, mut calls) = (String::new(), Vec::new());
             while let Ok(item) = stream.rx.recv_timeout(std::time::Duration::from_secs(20)) {
@@ -613,7 +1695,7 @@ mod tests {
         use std::sync::Arc;
         let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let fake = FakeAi::start(Arc::new(|_: &Recorded| (200, r#"{"output":{"message":{"content":[{"text":"OK"}]}}}"#.to_string(), vec![])));
-        let target = TestTarget { service: Service::Bedrock, base_url: fake.url(), model: "m:1".into(), key: String::new(), region: "us-east-1".into(), format: Default::default(), connection_id: None, max_seconds: 8 };
+        let target = TestTarget { service: Service::Bedrock, base_url: fake.url(), model: "m:1".into(), key: String::new(), region: "us-east-1".into(), aws_profile: String::new(), format: Default::default(), connection_id: None, max_seconds: 8 };
         let (home, profile_dir) = (std::env::var_os("HOME"), std::env::var_os("USERPROFILE"));
         // SAFETY: the tests that set these variables hold ENV.
         unsafe {
@@ -672,7 +1754,7 @@ mod tests {
         ];
         for (status, body, summary, word) in cases {
             let fake = FakeAi::start(Arc::new(move |_: &Recorded| (status, body.to_string(), vec![])));
-            let target = TestTarget { service: Service::Bedrock, base_url: fake.url(), model: "m:1".into(), key: String::new(), region: "us-east-1".into(), format: Default::default(), connection_id: None, max_seconds: 8 };
+            let target = TestTarget { service: Service::Bedrock, base_url: fake.url(), model: "m:1".into(), key: String::new(), region: "us-east-1".into(), aws_profile: String::new(), format: Default::default(), connection_id: None, max_seconds: 8 };
             let error = test_connection(&target).unwrap_err();
             assert_eq!(error.summary, summary, "{status}: {}", error.detail);
             assert!(error.detail.starts_with(&format!("m:1: HTTP {status}")), "the model id asked, then the status: {}", error.detail);
@@ -701,12 +1783,326 @@ mod tests {
     fn ai229_bedrock_api_key_and_region_default() {
         let base = crate::ai::connection::check_base_url("http://127.0.0.1:1").unwrap();
         let source = Counting { vars: vec![("AWS_BEARER_TOKEN_BEDROCK", "brk-test"), ("AWS_REGION", "eu-west-1")], file: None, asked: Cell::new(0) };
-        let request = bedrock_request(&base, "m:1", "converse", "eu-west-1", "{}".into(), false, 0, &source).unwrap();
+        let request = bedrock_request(&base, "m:1", "converse", "eu-west-1", "", "{}".into(), false, 0, &source).unwrap();
         assert!(request.headers.iter().any(|(k, v)| k == "Authorization" && v == "Bearer brk-test"));
         assert!(!request.headers.iter().any(|(k, _)| k == "x-amz-date" || k == "x-amz-security-token"), "nothing is signed");
         assert!(request.url.ends_with("/model/m%3A1/converse"));
         assert_eq!(region_or_default("", &source), "eu-west-1");
         assert_eq!(region_or_default(" ap-northeast-1 ", &source), "ap-northeast-1");
         assert_eq!(region_or_default("", &Counting { vars: vec![], file: None, asked: Cell::new(0) }), "us-east-1");
+    }
+
+    struct MemAws {
+        vars: Vec<(String, String)>,
+        files: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
+        paths: std::collections::BTreeMap<String, String>,
+    }
+
+    impl MemAws {
+        fn new(vars: Vec<(&str, &str)>, files: Vec<(&str, &str)>) -> Self {
+            Self {
+                vars: vars.into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+                files: std::cell::RefCell::new(files.into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()),
+                paths: std::collections::BTreeMap::new(),
+            }
+        }
+    }
+
+    impl AwsSource for MemAws {
+        fn var(&self, name: &str) -> Option<String> {
+            self.vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+        }
+        fn aws_file(&self, name: &str) -> Option<String> {
+            self.files.borrow().get(name).cloned()
+        }
+        fn write_aws_file(&self, name: &str, content: &str) -> Result<(), String> {
+            self.files.borrow_mut().insert(name.to_string(), content.to_string());
+            Ok(())
+        }
+        fn read_path(&self, path: &str) -> Option<String> {
+            self.paths.get(path).cloned()
+        }
+    }
+
+    #[test]
+    fn list_profiles_and_nested_ini_subblocks() {
+        let config = "\
+[default]
+region = us-east-1
+s3 =
+  max_concurrent_requests = 20
+
+[profile   work]
+region = ap-northeast-1
+sso_session = corp
+
+[sso-session   corp]
+sso_start_url = https://corp.awsapps.com/start
+sso_region = us-west-2
+region = ignore-sso-session
+";
+        let creds = "\
+[work]
+aws_access_key_id = AKW
+aws_secret_access_key = SW
+
+[sandbox]
+aws_access_key_id = AKS
+aws_secret_access_key = SS
+";
+        let src = MemAws::new(vec![], vec![("config", config), ("credentials", creds)]);
+        assert_eq!(list_profiles(&src), vec!["default", "sandbox", "work"]);
+        assert_eq!(ini_value(config, "default", "region").as_deref(), Some("us-east-1"));
+        assert_eq!(ini_value(config, "default", "max_concurrent_requests"), None);
+        assert_eq!(ini_value(config, "work", "region").as_deref(), Some("ap-northeast-1"));
+        assert_eq!(ini_value(config, "sso-session corp", "sso_region").as_deref(), Some("us-west-2"));
+    }
+
+    #[test]
+    fn profile_region_inherits_source_profile_and_respects_precedence() {
+        let config = "\
+[profile base]
+region = ap-northeast-1
+
+[profile assumed]
+role_arn = arn:aws:iam::123456789012:role/Admin
+source_profile = base
+
+[profile custom]
+role_arn = arn:aws:iam::123456789012:role/Custom
+source_profile = base
+region = eu-central-1
+";
+        let src = MemAws::new(vec![("AWS_REGION", "us-west-2")], vec![("config", config)]);
+        assert_eq!(profile_region(&src, "assumed").as_deref(), Some("ap-northeast-1"));
+        assert_eq!(profile_region(&src, "custom").as_deref(), Some("eu-central-1"));
+        assert_eq!(resolve_profile_region(Some(" ca-central-1 "), Some("custom"), &src).as_deref(), Some("ca-central-1"));
+        assert_eq!(resolve_profile_region(None, Some("custom"), &src).as_deref(), Some("us-west-2"));
+        let no_env = MemAws::new(vec![], vec![("config", config)]);
+        assert_eq!(region_for_profile("", "assumed", &no_env), "ap-northeast-1");
+        assert_eq!(region_for_profile("", "missing", &no_env), "us-east-1");
+    }
+
+    #[test]
+    fn rfc3339_utc_round_trips_and_parses_offsets() {
+        assert_eq!(format_rfc3339_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_rfc3339_utc(1_709_164_800), "2024-02-29T00:00:00Z");
+        assert_eq!(parse_rfc3339_utc("2024-02-29T00:00:00Z"), Some(1_709_164_800));
+        assert_eq!(parse_rfc3339_utc("2024-02-29T09:00:00.123+09:00"), Some(1_709_164_800));
+        assert_eq!(parse_rfc3339_utc("2024-02-28T19:00:00-0500"), Some(1_709_164_800));
+        assert_eq!(parse_rfc3339_utc("2024-02-29T00:00:00UTC"), Some(1_709_164_800));
+    }
+
+    #[test]
+    fn resolve_for_profile_isolates_explicit_profile_and_rejects_mfa_or_process() {
+        let config = "\
+[profile cfgonly]
+aws_access_key_id = AKCFG
+aws_secret_access_key = SECCFG
+
+[profile mfa]
+role_arn = arn:aws:iam::123456789012:role/R
+source_profile = cfgonly
+mfa_serial = arn:aws:iam::123456789012:mfa/user
+
+[profile proc]
+credential_process = /usr/local/bin/custom-creds
+";
+        let src = MemAws::new(
+            vec![("AWS_ACCESS_KEY_ID", "AKENV"), ("AWS_SECRET_ACCESS_KEY", "SECENV")],
+            vec![("config", config)],
+        );
+        let no_http = |_: &str, _: &str, _: &[(String, String)], _: Option<&[u8]>| -> Result<(u32, String), String> {
+            Err("unexpected http".into())
+        };
+        assert_eq!(resolve_for_profile(&src, None, &no_http, 100).unwrap().access_key, "AKENV");
+        assert_eq!(resolve_for_profile(&src, Some("cfgonly"), &no_http, 100).unwrap().access_key, "AKCFG");
+        match resolve_for_profile(&src, Some("mfa"), &no_http, 100) {
+            Err(CredentialsError::NotFound(msg)) => assert!(msg.contains("mfa_serial"), "{msg}"),
+            other => panic!("expected mfa_serial NotFound, got {other:?}"),
+        }
+        match resolve_for_profile(&src, Some("proc"), &no_http, 100) {
+            Err(CredentialsError::NotFound(msg)) => assert!(msg.contains("credential_process"), "{msg}"),
+            other => panic!("expected credential_process NotFound, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sso_refresh_token_handles_expired_and_401_portal_retry() {
+        let config = "\
+[profile dev]
+sso_session = corp
+sso_account_id = 123456789012
+sso_role_name = BedrockRole
+
+[sso-session corp]
+sso_start_url = https://corp.awsapps.com/start
+sso_region = us-east-1
+";
+        let rel = sso_cache_rel_path("corp");
+        let expired_cache = serde_json::json!({
+            "accessToken": "old-tok",
+            "expiresAt": format_rfc3339_utc(100),
+            "clientId": "cid-1",
+            "clientSecret": "csec-1",
+            "refreshToken": "ref-1",
+        })
+        .to_string();
+        let src = MemAws::new(vec![], vec![("config", config), (rel.as_str(), expired_cache.as_str())]);
+        let calls = std::cell::RefCell::new(Vec::new());
+        let http = |method: &str, url: &str, headers: &[(String, String)], body: Option<&[u8]>| -> Result<(u32, String), String> {
+            calls.borrow_mut().push((method.to_string(), url.to_string(), body.map(|b| String::from_utf8_lossy(b).into_owned())));
+            if url.ends_with("/token") {
+                return Ok((200, r#"{"accessToken":"new-tok","expiresIn":3600,"refreshToken":"ref-2"}"#.to_string()));
+            }
+            let tok = headers.iter().find(|(k, _)| k == "x-amz-sso_bearer_token").map(|(_, v)| v.as_str());
+            if tok == Some("new-tok") {
+                Ok((200, r#"{"roleCredentials":{"accessKeyId":"AKNEW","secretAccessKey":"SECNEW","sessionToken":"TOKNEW"}}"#.to_string()))
+            } else {
+                Ok((401, "expired".to_string()))
+            }
+        };
+        let creds = resolve_for_profile(&src, Some("dev"), &http, 500).unwrap();
+        assert_eq!(creds.access_key, "AKNEW");
+        assert_eq!(creds.session_token.as_deref(), Some("TOKNEW"));
+        assert!(calls.borrow().iter().any(|(_, u, _)| u.ends_with("/token")));
+        let saved: serde_json::Value = serde_json::from_str(&src.aws_file(&rel).unwrap()).unwrap();
+        assert_eq!(saved["accessToken"], "new-tok");
+        assert_eq!(saved["refreshToken"], "ref-2");
+
+        // Now test a valid-looking expiry timestamp that the portal rejects with 401 -> refresh & retry.
+        let unrevoked = serde_json::json!({
+            "accessToken": "stale-tok",
+            "expiresAt": format_rfc3339_utc(9999),
+            "clientId": "cid-1",
+            "clientSecret": "csec-1",
+            "refreshToken": "ref-2",
+        })
+        .to_string();
+        src.write_aws_file(&rel, &unrevoked).unwrap();
+        calls.borrow_mut().clear();
+        let creds2 = resolve_for_profile(&src, Some("dev"), &http, 500).unwrap();
+        assert_eq!(creds2.access_key, "AKNEW");
+        assert_eq!(calls.borrow().len(), 3, "portal 401 -> token refresh -> portal 200");
+    }
+
+    #[test]
+    fn sts_assume_role_xml_web_identity_and_cycle_guard() {
+        let config = "\
+[profile sso-base]
+sso_account_id = 111122223333
+sso_role_name = BaseRole
+sso_start_url = https://org.awsapps.com/start
+sso_region = us-east-1
+
+[profile assume-sso]
+role_arn = arn:aws:iam::999988887777:role/TargetRole
+source_profile = sso-base
+external_id = ext-42
+region = ap-northeast-1
+
+[profile webid]
+role_arn = arn:aws:iam::999988887777:role/WebRole
+web_identity_token_file = /tmp/web-token
+region = us-east-1
+
+[profile cycle-a]
+role_arn = arn:aws:iam::1:role/A
+source_profile = cycle-b
+
+[profile cycle-b]
+role_arn = arn:aws:iam::1:role/B
+source_profile = cycle-a
+";
+        let cache_rel = sso_cache_rel_path("https://org.awsapps.com/start");
+        let cache = serde_json::json!({"accessToken":"sso-tok","expiresAt":"2999-01-01T00:00:00Z"}).to_string();
+        let mut src = MemAws::new(vec![], vec![("config", config), (&cache_rel, &cache)]);
+        src.paths.insert("/tmp/web-token".into(), "oidc-jwt-token\n".into());
+
+        let http = |method: &str, url: &str, headers: &[(String, String)], body: Option<&[u8]>| -> Result<(u32, String), String> {
+            let body_str = body.map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+            if method == "GET" && url.contains("/federation/credentials") {
+                return Ok((200, r#"{"roleCredentials":{"accessKeyId":"AKSSO","secretAccessKey":"SECSSO","sessionToken":"TOKSSO"}}"#.to_string()));
+            }
+            if body_str.contains("Action=AssumeRole&") {
+                assert!(headers.iter().any(|(k, v)| k == "Authorization" && v.contains("AKSSO")));
+                assert!(body_str.contains("ExternalId=ext-42"));
+                return Ok((200, "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>AKROLE</AccessKeyId><SecretAccessKey>SECROLE</SecretAccessKey><SessionToken>TOKROLE</SessionToken></Credentials></AssumeRoleResult></AssumeRoleResponse>".into()));
+            }
+            if body_str.contains("Action=AssumeRoleWithWebIdentity") {
+                assert!(body_str.contains("WebIdentityToken=oidc-jwt-token"));
+                return Ok((200, r#"{"AssumeRoleWithWebIdentityResponse":{"AssumeRoleWithWebIdentityResult":{"Credentials":{"AccessKeyId":"AKWEB","SecretAccessKey":"SECWEB","SessionToken":"TOKWEB"}}}}"#.into()));
+            }
+            Err(format!("unexpected call {method} {url}"))
+        };
+
+        let creds = resolve_for_profile(&src, Some("assume-sso"), &http, 500).unwrap();
+        assert_eq!((creds.access_key.as_str(), creds.session_token.as_deref()), ("AKROLE", Some("TOKROLE")));
+
+        let web_creds = resolve_for_profile(&src, Some("webid"), &http, 500).unwrap();
+        assert_eq!((web_creds.access_key.as_str(), web_creds.session_token.as_deref()), ("AKWEB", Some("TOKWEB")));
+
+        match resolve_for_profile(&src, Some("cycle-a"), &http, 500) {
+            Err(CredentialsError::NotFound(msg)) => assert!(msg.contains("circular"), "{msg}"),
+            other => panic!("expected cycle guard error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sso_device_auth_flow_polls_and_saves_cache_file() {
+        let config = "\
+[profile my-sso]
+sso_session = corp
+sso_account_id = 123456789012
+sso_role_name = ReadWrite
+
+[sso-session corp]
+sso_start_url = https://corp.awsapps.com/start
+sso_region = ap-northeast-1
+";
+        let src = MemAws::new(vec![], vec![("config", config)]);
+        let info = sso_profile_info(&src, "my-sso").unwrap();
+        assert_eq!(info.sso_region, "ap-northeast-1");
+        assert!(info.uses_sso_session);
+
+        let poll_count = std::cell::Cell::new(0usize);
+        let http = |method: &str, url: &str, _headers: &[(String, String)], body: Option<&[u8]>| -> Result<(u32, String), String> {
+            assert_eq!(method, "POST");
+            if url.ends_with("/client/register") {
+                return Ok((200, r#"{"clientId":"cid","clientSecret":"csec","clientSecretExpiresAt":2000000000}"#.into()));
+            }
+            if url.ends_with("/device_authorization") {
+                return Ok((200, r#"{"deviceCode":"dev-1","userCode":"ABCD-EFGH","verificationUri":"https://device.sso.ap-northeast-1.amazonaws.com/","verificationUriComplete":"https://device.sso.ap-northeast-1.amazonaws.com/?user_code=ABCD-EFGH","expiresIn":600,"interval":5}"#.into()));
+            }
+            if url.ends_with("/token") {
+                let b = String::from_utf8_lossy(body.unwrap_or_default());
+                assert!(b.contains("device-code") || b.contains("device_code"));
+                let n = poll_count.get();
+                poll_count.set(n + 1);
+                return match n {
+                    0 => Ok((400, r#"{"error":"authorization_pending"}"#.into())),
+                    1 => Ok((400, r#"{"error":"slow_down"}"#.into())),
+                    _ => Ok((200, r#"{"accessToken":"final-tok","expiresIn":28800,"refreshToken":"final-ref"}"#.into())),
+                };
+            }
+            Err(url.to_string())
+        };
+
+        let auth = start_sso_device_auth(&src, &info, &http).unwrap();
+        assert_eq!(auth.user_code, "ABCD-EFGH");
+        assert_eq!(poll_sso_device_token(&src, &auth, &http).unwrap(), SsoTokenPoll::Pending);
+        assert_eq!(poll_sso_device_token(&src, &auth, &http).unwrap(), SsoTokenPoll::SlowDown);
+        match poll_sso_device_token(&src, &auth, &http).unwrap() {
+            SsoTokenPoll::Complete { access_token, expires_in, refresh_token } => {
+                save_sso_token(&src, &auth, &access_token, expires_in, refresh_token.as_deref(), 1_700_000_000).unwrap();
+            }
+            other => panic!("expected Complete, got {other:?}"),
+        }
+        let cache: serde_json::Value = serde_json::from_str(&src.aws_file(&sso_cache_rel_path("corp")).unwrap()).unwrap();
+        assert_eq!(cache["startUrl"], "https://corp.awsapps.com/start");
+        assert_eq!(cache["region"], "ap-northeast-1");
+        assert_eq!(cache["accessToken"], "final-tok");
+        assert_eq!(cache["refreshToken"], "final-ref");
+        assert_eq!(cache["clientId"], "cid");
     }
 }

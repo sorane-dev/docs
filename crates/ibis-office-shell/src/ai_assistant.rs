@@ -313,6 +313,22 @@ pub struct AiAssistantState {
     copilot_device_polling: bool,
     #[cfg(not(target_family = "wasm"))]
     copilot_device_generation: u64,
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    bedrock_profile: String,
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    bedrock_profiles: Vec<String>,
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    bedrock_sso_info: Option<crate::ai::aws::SsoProfileInfo>,
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    bedrock_region_input: Entity<InputState>,
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    bedrock_model_input: Entity<InputState>,
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    bedrock_sso_flow: Option<crate::ai::aws::SsoDeviceAuth>,
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    bedrock_sso_polling: bool,
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    bedrock_sso_generation: u64,
     pub show_tool_logs: bool,
     pub messages: Vec<UiMessage>,
     pub history: Vec<ChatMessage>,
@@ -1578,6 +1594,25 @@ impl BaseEditor {
                     .placeholder("github_pat_... (Copilot Requests: Read-only)")
                     .masked(true)
             });
+            #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+            let bedrock_cfg = crate::ai_client::BedrockProfileConfig::load_saved();
+            #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+            let (bedrock_profiles, bedrock_sso_info) = (
+                crate::ai::aws::list_profiles(&crate::ai::aws::SystemSource),
+                crate::ai::aws::sso_profile_info(&crate::ai::aws::SystemSource, &bedrock_cfg.profile),
+            );
+            #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+            let bedrock_region_input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(bedrock_cfg.region.clone())
+                    .placeholder("ap-northeast-1 (省略時はプロファイル設定)")
+            });
+            #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+            let bedrock_model_input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(bedrock_cfg.model.clone())
+                    .placeholder("us.anthropic.claude-sonnet-4-5-20250929-v1:0")
+            });
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let agent_name_input = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -1664,6 +1699,22 @@ impl BaseEditor {
                 copilot_device_polling: false,
                 #[cfg(not(target_family = "wasm"))]
                 copilot_device_generation: 0,
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                bedrock_profile: bedrock_cfg.profile,
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                bedrock_profiles,
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                bedrock_sso_info,
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                bedrock_region_input,
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                bedrock_model_input,
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                bedrock_sso_flow: None,
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                bedrock_sso_polling: false,
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                bedrock_sso_generation: 0,
                 #[cfg(not(target_family = "wasm"))]
                 show_tool_logs: self.assistant_output.is_some(),
                 #[cfg(target_family = "wasm")]
@@ -3550,6 +3601,187 @@ impl BaseEditor {
         cfg.save();
         crate::ai_client::save_copilot_token(&p.copilot_token_input.read(cx).value());
         self.connect_ai_assistant(cx);
+    }
+
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    fn select_ai_bedrock_profile(&mut self, profile: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.ai_assistant.as_mut() else {
+            return;
+        };
+        panel.bedrock_sso_generation = panel.bedrock_sso_generation.wrapping_add(1);
+        panel.bedrock_sso_polling = false;
+        panel.bedrock_sso_flow = None;
+        let prev_detected = crate::ai::aws::resolve_profile_region(
+            None,
+            Some(&panel.bedrock_profile),
+            &crate::ai::aws::SystemSource,
+        );
+        panel.bedrock_profile = profile.clone();
+        panel.bedrock_sso_info =
+            crate::ai::aws::sso_profile_info(&crate::ai::aws::SystemSource, &profile);
+        let region_input = panel.bedrock_region_input.clone();
+        let current_region = region_input.read(cx).value().trim().to_string();
+        if (current_region.is_empty() || prev_detected.as_deref() == Some(current_region.as_str()))
+            && let Some(detected) = crate::ai::aws::resolve_profile_region(
+                None,
+                Some(&profile),
+                &crate::ai::aws::SystemSource,
+            )
+        {
+            region_input.update(cx, |state, cx| state.set_value(detected, window, cx));
+        }
+        cx.notify();
+    }
+
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    fn save_ai_bedrock_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = self.ai_assistant.as_ref() else {
+            return;
+        };
+        let cfg = crate::ai_client::BedrockProfileConfig {
+            profile: p.bedrock_profile.clone(),
+            region: p.bedrock_region_input.read(cx).value().trim().to_string(),
+            model: p.bedrock_model_input.read(cx).value().trim().to_string(),
+        };
+        cfg.save();
+        self.connect_ai_assistant_to(ConnectionChoice::BedrockProfile, cx);
+    }
+
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    fn start_aws_sso_device_sign_in(&mut self, cx: &mut Context<Self>) {
+        use crate::ai::aws::SsoTokenPoll;
+        use std::time::{Duration, Instant};
+
+        let Some(panel) = self.ai_assistant.as_mut() else { return };
+        if panel.connecting || panel.bedrock_sso_polling || panel.check_prompt_available().is_err() {
+            return;
+        }
+        let Some(info) = panel.bedrock_sso_info.clone() else { return };
+        panel.bedrock_sso_generation = panel.bedrock_sso_generation.wrapping_add(1);
+        let panel_id = panel.prompt_input.entity_id();
+        let generation = panel.bedrock_sso_generation;
+        let is_current = move |panel: &AiAssistantState| {
+            panel.bedrock_sso_polling
+                && panel.prompt_input.entity_id() == panel_id
+                && panel.bedrock_sso_generation == generation
+        };
+        panel.bedrock_sso_polling = true;
+        panel.bedrock_sso_flow = None;
+        panel.connection_error = None;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result: Result<Option<(crate::ai::aws::SsoDeviceAuth, String, u64, Option<String>)>, String> = async {
+                let info_start = info.clone();
+                let auth = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let http = |method: &str, url: &str, headers: &[(String, String)], body: Option<&[u8]>| {
+                            crate::ai::aws::http_exchange(method, url, headers, body, Duration::from_secs(20))
+                        };
+                        crate::ai::aws::start_sso_device_auth(&crate::ai::aws::SystemSource, &info_start, &http)
+                    })
+                    .await?;
+                let shown = this
+                    .update(cx, |editor, cx| {
+                        let Some(panel) = editor.ai_assistant.as_mut().filter(|panel| is_current(panel)) else {
+                            return false;
+                        };
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(auth.user_code.clone()));
+                        cx.open_url(&auth.verification_uri_complete);
+                        panel.bedrock_sso_flow = Some(auth.clone());
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !shown {
+                    return Ok(None);
+                }
+
+                let expired = "認証コードの有効期限が切れました。もう一度お試しください。";
+                let mut interval = Duration::from_secs(auth.interval.max(5));
+                let deadline = Instant::now() + Duration::from_secs(auth.expires_in.min(900));
+                loop {
+                    cx.background_executor()
+                        .timer(interval.min(deadline.saturating_duration_since(Instant::now())))
+                        .await;
+                    let active = this
+                        .read_with(cx, |editor, _| {
+                            editor.ai_assistant.as_ref().is_some_and(&is_current)
+                        })
+                        .unwrap_or(false);
+                    if !active {
+                        return Ok(None);
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(expired.to_string());
+                    }
+                    let auth_poll = auth.clone();
+                    let poll = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let http = |method: &str, url: &str, headers: &[(String, String)], body: Option<&[u8]>| {
+                                crate::ai::aws::http_exchange(method, url, headers, body, Duration::from_secs(20))
+                            };
+                            crate::ai::aws::poll_sso_device_token(&crate::ai::aws::SystemSource, &auth_poll, &http)
+                        })
+                        .await?;
+                    match poll {
+                        SsoTokenPoll::Pending => {}
+                        SsoTokenPoll::SlowDown => interval += Duration::from_secs(5),
+                        SsoTokenPoll::Complete { access_token, expires_in, refresh_token } => {
+                            return Ok(Some((auth, access_token, expires_in, refresh_token)));
+                        }
+                    }
+                }
+            }
+            .await;
+
+            let saved = match result {
+                Ok(Some((auth, access_token, expires_in, refresh_token))) => {
+                    cx.background_executor()
+                        .spawn(async move {
+                            crate::ai::aws::save_sso_token(
+                                &crate::ai::aws::SystemSource,
+                                &auth,
+                                &access_token,
+                                expires_in,
+                                refresh_token.as_deref(),
+                                crate::clock::unix_millis() / 1000,
+                            )
+                        })
+                        .await
+                        .map(|()| true)
+                }
+                Ok(None) => Ok(false),
+                Err(err) => Err(err),
+            };
+
+            let _ = this.update(cx, |editor, cx| {
+                let Some(panel) = editor.ai_assistant.as_mut().filter(|panel| is_current(panel)) else {
+                    return;
+                };
+                panel.bedrock_sso_polling = false;
+                panel.bedrock_sso_flow = None;
+                match saved {
+                    Ok(true) => editor.connect_ai_assistant_to(ConnectionChoice::BedrockProfile, cx),
+                    Ok(false) => {}
+                    Err(error) => panel.connection_error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    fn cancel_aws_sso_device_sign_in(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = self.ai_assistant.as_mut() {
+            panel.bedrock_sso_generation = panel.bedrock_sso_generation.wrapping_add(1);
+            panel.bedrock_sso_polling = false;
+            panel.bedrock_sso_flow = None;
+        }
+        cx.notify();
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -7779,6 +8011,10 @@ impl BaseEditor {
         let api_key_input = panel.api_key_input.clone();
         #[cfg(not(target_os = "android"))]
         let copilot_token_input = panel.copilot_token_input.clone();
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+        let bedrock_region_input = panel.bedrock_region_input.clone();
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+        let bedrock_model_input = panel.bedrock_model_input.clone();
         #[cfg(target_family = "wasm")]
         let browser_models = panel.browser_models.clone();
         #[cfg(target_family = "wasm")]
@@ -8420,18 +8656,138 @@ impl BaseEditor {
                             .child(Input::new(&base_url_input).small())
                             .child(Input::new(&model_input).small())
                             .child(Input::new(&api_key_input).small())
+                    .child(
+                        Button::new("ai-assistant-save-settings")
+                            .outline()
+                            .small()
+                            .disabled(disabled)
+                            .label("保存して接続")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_ai_assistant_settings(cx);
+                            })),
+                    )
+                },
+            )
+            .when(choice == ConnectionChoice::BedrockProfile, |settings| {
+                let selected_profile = panel.bedrock_profile.clone();
+                let mut profile_options = vec![
+                    crate::chrome::DropdownItem::new("自動（AWS_PROFILE / default）")
+                        .checked(selected_profile.is_empty())
+                        .on_select(std::rc::Rc::new(|editor, window, cx| {
+                            editor.select_ai_bedrock_profile(String::new(), window, cx);
+                        })),
+                ];
+                let mut known_profiles = panel.bedrock_profiles.clone();
+                if !selected_profile.is_empty() && !known_profiles.iter().any(|p| p == &selected_profile) {
+                    known_profiles.insert(0, selected_profile.clone());
+                }
+                for name in known_profiles {
+                    let is_selected = name == selected_profile;
+                    let target_name = name.clone();
+                    profile_options.push(
+                        crate::chrome::DropdownItem::new(name)
+                            .checked(is_selected)
+                            .on_select(std::rc::Rc::new(move |editor, window, cx| {
+                                editor.select_ai_bedrock_profile(target_name.clone(), window, cx);
+                            })),
+                    );
+                }
+                let profile_label = if selected_profile.is_empty() {
+                    "自動（AWS_PROFILE / default）".to_string()
+                } else {
+                    selected_profile
+                };
+                let sso_info = panel.bedrock_sso_info.clone();
+                let sso_flow = panel.bedrock_sso_flow.clone();
+                let sso_polling = panel.bedrock_sso_polling;
+                let mut sec = settings
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Amazon Bedrock（AWS プロファイル）設定"),
+                    )
+                    .child(
+                        crate::chrome::Dropdown::new(
+                            "ai-assistant-bedrock-profile",
+                            profile_label,
+                            profile_options,
+                            &cx.weak_entity(),
+                        )
+                        .searchable(false)
+                        .fill_width()
+                        .disabled(disabled),
+                    )
+                    .child(Input::new(&bedrock_region_input).small())
+                    .child(Input::new(&bedrock_model_input).small())
+                    .child(
+                        Button::new("ai-assistant-save-bedrock")
+                            .outline()
+                            .small()
+                            .disabled(disabled)
+                            .label("保存して接続")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_ai_bedrock_settings(cx);
+                            })),
+                    );
+                if sso_info.is_some() {
+                    sec = sec.child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child("AWS SSO 認証"));
+                    if let Some(flow) = sso_flow {
+                        let verify_url = flow.verification_uri_complete.clone();
+                        sec = sec
                             .child(
-                                Button::new("ai-assistant-save-settings")
-                                    .outline()
-                                    .small()
-                                    .disabled(disabled)
-                                    .label("保存して接続")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_ai_assistant_settings(cx);
-                                    })),
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(format!("認証コード（コピー済み）: {}", flow.user_code)),
                             )
-                    },
-                )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("ブラウザで AWS SSO を承認すると自動で接続します。"),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("ai-bedrock-open-sso-url")
+                                            .primary()
+                                            .xsmall()
+                                            .label("認証ページを開く")
+                                            .on_click(cx.listener(move |_, _, _, cx| {
+                                                cx.open_url(&verify_url);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("ai-bedrock-cancel-sso")
+                                            .ghost()
+                                            .xsmall()
+                                            .label("キャンセル")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.cancel_aws_sso_device_sign_in(cx);
+                                            })),
+                                    ),
+                            );
+                    } else {
+                        sec = sec.child(
+                            Button::new("ai-bedrock-sso-signin")
+                                .primary()
+                                .small()
+                                .disabled(disabled || sso_polling)
+                                .label(if sso_polling {
+                                    "コード取得中…"
+                                } else {
+                                    "AWS SSO にサインイン"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.start_aws_sso_device_sign_in(cx);
+                                })),
+                        );
+                    }
+                }
+                sec
+            })
         });
         #[cfg(target_family = "wasm")]
         let settings_box = show_settings.then(|| {

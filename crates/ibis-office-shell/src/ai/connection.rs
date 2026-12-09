@@ -299,7 +299,7 @@ pub fn uses_responses(connection: &Connection) -> bool {
 
 /// The address of Bedrock's runtime in a region.
 pub fn bedrock_url(region: &str) -> String {
-    format!("https://bedrock-runtime.{region}.amazonaws.com")
+    format!("https://bedrock-runtime.{region}.{}", super::aws::partition_suffix(region))
 }
 
 /// Whether the variable is set to something (its value is not read: the setting page only says whether it is there).
@@ -348,6 +348,8 @@ pub struct Connection {
     pub status: Status,
     /// Bedrock's region (what the signature names); empty for the other services.
     pub region: String,
+    /// Named AWS profile for Bedrock (`""` = automatic `AWS_PROFILE` / `default`).
+    pub aws_profile: String,
     /// How an OpenAI-compatible connection talks (the other services have their own way).
     pub api_format: ApiFormat,
     /// The reasoning effort asked for (`REASONING_EFFORTS`), or empty.
@@ -710,7 +712,18 @@ fn read(id: &str) -> Option<Connection> {
         None => Service::from_id(&get("service")?)?,
     };
     let base_url = service.fixed_url().map(str::to_string).or_else(|| get("base-url")).unwrap_or_default();
-    Some(Connection { id: id.to_string(), name: get("name").unwrap_or_default(), service, base_url, env, status: Status::from_id(&get("status").unwrap_or_default()), region: get("region").unwrap_or_default(), api_format: ApiFormat::from_id(&get("api-format").unwrap_or_default()), reasoning: get("reasoning").unwrap_or_default() })
+    Some(Connection {
+        id: id.to_string(),
+        name: get("name").unwrap_or_default(),
+        service,
+        base_url,
+        env,
+        status: Status::from_id(&get("status").unwrap_or_default()),
+        region: get("region").unwrap_or_default(),
+        aws_profile: if service == Service::Bedrock { get("aws-profile").unwrap_or_default() } else { String::new() },
+        api_format: ApiFormat::from_id(&get("api-format").unwrap_or_default()),
+        reasoning: get("reasoning").unwrap_or_default(),
+    })
 }
 
 /// The connections the user made, in the order of the list.
@@ -744,8 +757,15 @@ pub fn save(connection: &Connection) {
     set("service", connection.service.id());
     if connection.service == Service::Bedrock {
         set("region", &connection.region);
+        let profile = connection.aws_profile.trim();
+        if profile.is_empty() {
+            crate::settings::remove(&field_key(id, "aws-profile"));
+        } else {
+            set("aws-profile", profile);
+        }
     } else {
         crate::settings::remove(&field_key(id, "region"));
+        crate::settings::remove(&field_key(id, "aws-profile"));
     }
     set("api-format", connection.api_format.id());
     set("reasoning", &connection.reasoning);
@@ -780,7 +800,7 @@ pub fn set_status(id: &str, status: Status) {
 /// Take a connection and its key away. The selected connection moves to the first one left (or none).
 pub fn delete(id: &str) {
     delete_key(id);
-    for field in ["name", "service", "base-url", "model", "last-model", "env", "status", "region", "api-format", "reasoning", "learned-format", "unusable-models", "quota-zero-models"] {
+    for field in ["name", "service", "base-url", "model", "last-model", "env", "status", "region", "aws-profile", "api-format", "reasoning", "learned-format", "unusable-models", "quota-zero-models"] {
         crate::settings::remove(&field_key(id, field));
     }
     let mut left: Vec<String> = Vec::new();
@@ -909,7 +929,7 @@ pub fn migrate_legacy_key() {
         return;
     }
     let name = unique_name(service.default_name(), None);
-    save(&Connection { id: id.clone(), name, service, base_url: url, env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    save(&Connection { id: id.clone(), name, service, base_url: url, env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     set_last_model(&id, &model);
     save_key(&id, key.trim());
 }
@@ -1005,11 +1025,11 @@ pub(crate) mod tests {
     fn a_connection_is_kept_listed_edited_and_deleted_with_its_key() {
         let _env = isolated("keeps");
         let id = new_id();
-        save(&Connection { id: id.clone(), name: "OpenAI".into(), service: Service::OpenAi, base_url: Service::OpenAi.fixed_url().unwrap().into(), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+        save(&Connection { id: id.clone(), name: "OpenAI".into(), service: Service::OpenAi, base_url: Service::OpenAi.fixed_url().unwrap().into(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
         assert_eq!(save_key(&id, "sk-test-123"), KeyPlace::Saved);
         let second = new_id();
         assert_ne!(second, id);
-        save(&Connection { id: second.clone(), name: "ローカル".into(), service: Service::Compat, base_url: "http://localhost:11434/v1".into(), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+        save(&Connection { id: second.clone(), name: "ローカル".into(), service: Service::Compat, base_url: "http://localhost:11434/v1".into(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
         let all = list();
         assert_eq!(all.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["OpenAI", "ローカル"]);
         assert_eq!(all[1].host(), "localhost:11434");
@@ -1072,8 +1092,8 @@ app.ai.connection.c7.model=gemini-flash-latest
     fn the_model_is_the_last_chosen_one_kept_for_the_connection() {
         let _env = isolated("last-model");
         let (a, b) = (new_id(), "c9".to_string());
-        save(&Connection { id: a.clone(), name: "A".into(), service: Service::OpenAi, base_url: String::new(), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
-        save(&Connection { id: b.clone(), name: "B".into(), service: Service::Claude, base_url: String::new(), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+        save(&Connection { id: a.clone(), name: "A".into(), service: Service::OpenAi, base_url: String::new(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
+        save(&Connection { id: b.clone(), name: "B".into(), service: Service::Claude, base_url: String::new(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
         assert_eq!(last_model(&a), "");
         set_last_model(&a, "gpt-x");
         set_last_model(&b, "claude-y");
@@ -1102,7 +1122,7 @@ app.ai.connection.c7.model=gemini-flash-latest
     fn ai229_dialog_name_dedup() {
         let _env = isolated("dedup");
         assert_eq!(unique_name("OpenAI", None), "OpenAI");
-        save(&Connection { id: "c1".into(), name: "OpenAI".into(), service: Service::OpenAi, base_url: String::new(), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+        save(&Connection { id: "c1".into(), name: "OpenAI".into(), service: Service::OpenAi, base_url: String::new(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
         assert_eq!(unique_name("OpenAI", None), "OpenAI 2");
         assert_eq!(unique_name("OpenAI", Some("c1")), "OpenAI", "the connection being edited does not clash with itself");
     }
@@ -1111,7 +1131,7 @@ app.ai.connection.c7.model=gemini-flash-latest
     #[test]
     fn ai229_connection_persists_across_restart() {
         let _env = isolated("persist");
-        save(&Connection { id: "c1".into(), name: "env".into(), service: Service::Claude, base_url: String::new(), env: Some(EnvVar::AnthropicApiKey), status: Status::Connected, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+        save(&Connection { id: "c1".into(), name: "env".into(), service: Service::Claude, base_url: String::new(), env: Some(EnvVar::AnthropicApiKey), status: Status::Connected, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
         let read_again = list();
         assert_eq!(read_again.len(), 1);
         assert_eq!(read_again[0].env, Some(EnvVar::AnthropicApiKey));
@@ -1125,7 +1145,7 @@ app.ai.connection.c7.model=gemini-flash-latest
     fn ai229_key_not_in_settings_files() {
         let _env = isolated("key-files");
         let marker = "sk-test-MARKER-8f3a1c";
-        save(&Connection { id: "c1".into(), name: "OpenAI".into(), service: Service::OpenAi, base_url: String::new(), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+        save(&Connection { id: "c1".into(), name: "OpenAI".into(), service: Service::OpenAi, base_url: String::new(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
         assert_eq!(save_key("c1", marker), KeyPlace::Saved);
         assert_eq!(load_key("c1").as_deref(), Some(marker));
         let dir = std::path::PathBuf::from(std::env::var_os("IBIS_SETTINGS_DIR").unwrap());
@@ -1225,8 +1245,8 @@ app.ai.connection.c7.model=gemini-flash-latest
             std::env::set_var("OPENAI_API_KEY", "sk-env-OPENAI-2");
             std::env::set_var("IBIS_AI_API_KEY", "sk-env-IBIS-3");
         }
-        let claude = Connection { id: "c1".into(), name: "env claude".into(), service: Service::Claude, base_url: Service::Claude.fixed_url().unwrap().into(), env: Some(EnvVar::AnthropicApiKey), status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() };
-        let kept = Connection { id: "c2".into(), name: "OpenAI".into(), service: Service::OpenAi, base_url: Service::OpenAi.fixed_url().unwrap().into(), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() };
+        let claude = Connection { id: "c1".into(), name: "env claude".into(), service: Service::Claude, base_url: Service::Claude.fixed_url().unwrap().into(), env: Some(EnvVar::AnthropicApiKey), status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() };
+        let kept = Connection { id: "c2".into(), name: "OpenAI".into(), service: Service::OpenAi, base_url: Service::OpenAi.fixed_url().unwrap().into(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() };
         save(&claude);
         save(&kept);
         save_key("c2", "sk-vault-KEPT");
@@ -1244,7 +1264,7 @@ app.ai.connection.c7.model=gemini-flash-latest
         let credentials = credentials_of(&claude).unwrap();
         assert_eq!((credentials.key.as_str(), credentials.model.as_str()), ("sk-ant-ENVKEY-1", "claude-env-model"));
         assert_eq!(env_value_reads(), before + 2, "read when it was used: the key and the model");
-        let target = chat::Target { service: Service::Claude, base_url: fake.url(), model: credentials.model, key: credentials.key, tools: Vec::new(), region: String::new(), openai: Default::default(), host: None };
+        let target = chat::Target { service: Service::Claude, base_url: fake.url(), model: credentials.model, key: credentials.key, tools: Vec::new(), region: String::new(), aws_profile: String::new(), openai: Default::default(), host: None };
         let stream = chat::start(&target, &[ChatMsg::user("hi")]).unwrap();
         while let Ok(item) = stream.rx.recv_timeout(std::time::Duration::from_secs(20)) {
             if matches!(item, Item::Done(_) | Item::Error(_)) {
@@ -1275,7 +1295,7 @@ app.ai.connection.c7.model=gemini-flash-latest
     #[test]
     fn a_model_the_service_refused_is_remembered_and_not_offered() {
         let _env = isolated("unusable-model");
-        let c = Connection { id: "g1".into(), name: "Gemini".into(), service: Service::Gemini, base_url: Service::Gemini.fixed_url().unwrap().into(), env: None, status: Status::Untested, region: String::new(), api_format: ApiFormat::Auto, reasoning: String::new() };
+        let c = Connection { id: "g1".into(), name: "Gemini".into(), service: Service::Gemini, base_url: Service::Gemini.fixed_url().unwrap().into(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: ApiFormat::Auto, reasoning: String::new() };
         save(&c);
         crate::ai::models::set_for_tests("g1", crate::ai::models::Models::Ready(vec!["agent-x".into(), "gemini-ok".into()]));
         set_last_model("g1", "agent-x");
@@ -1290,7 +1310,7 @@ app.ai.connection.c7.model=gemini-flash-latest
     #[test]
     fn ai229_api_format_and_reasoning_are_kept() {
         let _env = isolated("api-format");
-        let mut c = Connection { id: "c1".into(), name: "OpenAI".into(), service: Service::OpenAi, base_url: Service::OpenAi.fixed_url().unwrap().into(), env: None, status: Status::Untested, region: String::new(), api_format: ApiFormat::Auto, reasoning: "high".into() };
+        let mut c = Connection { id: "c1".into(), name: "OpenAI".into(), service: Service::OpenAi, base_url: Service::OpenAi.fixed_url().unwrap().into(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: ApiFormat::Auto, reasoning: "high".into() };
         save(&c);
         let read = find("c1").unwrap();
         assert_eq!((read.api_format, read.reasoning.as_str()), (ApiFormat::Auto, "high"));
@@ -1313,7 +1333,7 @@ app.ai.connection.c7.model=gemini-flash-latest
         let _env = isolated("seal-round");
         let marker = "sk-test-SEALED-91bd";
         for id in ["c1", "c2"] {
-            save(&Connection { id: id.into(), name: id.into(), service: Service::OpenAi, base_url: String::new(), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+            save(&Connection { id: id.into(), name: id.into(), service: Service::OpenAi, base_url: String::new(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
             assert_eq!(save_key(id, marker), KeyPlace::Saved);
         }
         let (a, b) = (crate::settings::get("ai.key-sealed.c1").unwrap(), crate::settings::get("ai.key-sealed.c2").unwrap());
@@ -1340,7 +1360,7 @@ app.ai.connection.c7.model=gemini-flash-latest
     #[test]
     fn a_lost_seal_is_said_not_an_empty_key() {
         let _env = isolated("seal-lost");
-        save(&Connection { id: "c1".into(), name: "OpenAI".into(), service: Service::OpenAi, base_url: String::new(), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+        save(&Connection { id: "c1".into(), name: "OpenAI".into(), service: Service::OpenAi, base_url: String::new(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
         save_key("c1", "sk-test-LOST");
         let seal = std::path::PathBuf::from(std::env::var_os("IBIS_SETTINGS_DIR").unwrap()).join("ai-key-seal.bin");
         std::fs::remove_file(&seal).unwrap();
@@ -1363,7 +1383,7 @@ app.ai.connection.c7.model=gemini-flash-latest
     fn a_key_in_the_old_vault_is_carried_to_the_sealed_place_once() {
         let _env = isolated("old-vault");
         let id = new_id();
-        save(&Connection { id: id.clone(), name: "Old".into(), service: Service::Gemini, base_url: "https://generativelanguage.googleapis.com".into(), env: None, status: Status::Connected, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+        save(&Connection { id: id.clone(), name: "Old".into(), service: Service::Gemini, base_url: "https://generativelanguage.googleapis.com".into(), env: None, status: Status::Connected, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
         forget_key_places();
         assert_eq!(key_place(&id), KeyPlace::None, "before: the editor would say the key is not set");
         let old = std::cell::RefCell::new(std::collections::BTreeMap::from([(format!("ai.api-key.{id}"), "AIza-old-KEY".to_string())]));
@@ -1379,7 +1399,7 @@ app.ai.connection.c7.model=gemini-flash-latest
         assert_eq!(adopt_keys_from_old_vault(&|a| old.borrow().get(a).cloned(), &|_| {}), 0, "a second start carries nothing");
         // A connection that has a key of its own already is left alone.
         let other = new_id();
-        save(&Connection { id: other.clone(), name: "New".into(), service: Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+        save(&Connection { id: other.clone(), name: "New".into(), service: Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
         save_key(&other, "sk-new");
         assert_eq!(adopt_keys_from_old_vault(&|_| Some("sk-other".to_string()), &|_| {}), 0);
         assert_eq!(load_key(&other).as_deref(), Some("sk-new"));
@@ -1413,7 +1433,7 @@ app.ai.connection.c7.model=gemini-flash-latest
     #[test]
     fn a_key_saved_by_one_process_is_read_by_another() {
         let _env = isolated("two-processes");
-        save(&Connection { id: "c1".into(), name: "OpenAI".into(), service: Service::OpenAi, base_url: String::new(), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+        save(&Connection { id: "c1".into(), name: "OpenAI".into(), service: Service::OpenAi, base_url: String::new(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
         assert_eq!(save_key("c1", "sk-test-OTHER-PROCESS"), KeyPlace::Saved);
         let run = |expect: &str| {
             let output = std::process::Command::new(std::env::current_exe().unwrap())

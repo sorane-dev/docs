@@ -2,13 +2,13 @@
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-use std::io::{Read, Write};
-use std::process::{Command, Output, Stdio};
+use std::io::Read;
+use std::time::Duration;
 
 use base64::Engine as _;
-use serde::Deserialize;
 
 use super::percent_encode_component;
+use crate::ai::aws::{self, AwsCredentials, AwsSource, CredentialsError, SystemSource};
 
 pub(super) fn messages_url(region: &str) -> Result<String, String> {
     Ok(format!("{}/anthropic/v1/messages", runtime_url(region)?))
@@ -32,162 +32,135 @@ fn runtime_url(region: &str) -> Result<String, String> {
     Ok(format!("https://bedrock-runtime.{region}.{suffix}"))
 }
 
-fn aws(args: &[&str]) -> Result<Output, String> {
-    Command::new("aws")
-        .args([
-            "--no-cli-pager",
-            "--no-cli-auto-prompt",
-            "--cli-connect-timeout",
-            "10",
-            "--cli-read-timeout",
-            "20",
-        ])
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                "Bedrock の AWS プロファイル認証には AWS CLI v2 が必要です。".into()
-            } else {
-                format!("AWS CLI を起動できませんでした ({})。", error.kind())
-            }
-        })
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Credentials {
-    access_key_id: String,
-    secret_access_key: String,
-    session_token: Option<String>,
-}
-
-fn profile_credentials(region: Option<String>) -> Result<(String, Credentials), String> {
-    let region = match region {
-        Some(region) => region,
-        None => {
-            let output = aws(&["configure", "get", "region"])?;
-            if !output.status.success() {
-                return Err(
-                    "AWS_REGION または AWS プロファイルの region を設定してください。".into(),
-                );
-            }
-            String::from_utf8_lossy(&output.stdout).trim().to_string()
-        }
-    };
+fn resolve_profile_credentials(
+    profile: Option<&str>,
+    region: Option<&str>,
+    source: &dyn AwsSource,
+) -> Result<(String, AwsCredentials), String> {
+    let region = aws::resolve_profile_region(region, profile, source)
+        .ok_or_else(|| "AWS_REGION または AWS プロファイルの region を設定してください。".to_string())?;
     runtime_url(&region)?;
-    let output = aws(&[
-        "configure",
-        "export-credentials",
-        "--format",
-        "process",
-        "--region",
-        &region,
-    ])?;
-    if !output.status.success() {
-        return Err("AWS プロファイルの認証情報を取得できませんでした。SSO の場合は aws sso login --profile <プロファイル名> を実行してください。".into());
-    }
-    let credentials: Credentials = serde_json::from_slice(&output.stdout)
-        .map_err(|_| "AWS CLI の認証情報を読み取れませんでした。".to_string())?;
+    let http = |method: &str, url: &str, headers: &[(String, String)], body: Option<&[u8]>| {
+        aws::http_exchange(method, url, headers, body, Duration::from_secs(20))
+    };
+    let credentials = aws::resolve_for_profile(source, profile, &http, crate::clock::unix_millis() / 1000)
+        .map_err(|err| match err {
+            CredentialsError::SsoLoginNeeded(p) => format!(
+                "AWS SSO セッションの有効期限が切れています（プロファイル: {p}）。「AWS SSO にサインイン」または aws sso login --profile {p} を実行してください。"
+            ),
+            CredentialsError::NotFound(p) => format!(
+                "AWS プロファイル（{p}）の認証情報を取得できませんでした。~/.aws/credentials または ~/.aws/config を確認してください。"
+            ),
+            CredentialsError::Network(msg) => {
+                format!("AWS 認証情報の取得中に通信エラーが発生しました: {msg}")
+            }
+        })?;
     Ok((region, credentials))
 }
 
-pub(super) fn check_profile(region: Option<String>) -> Result<String, String> {
-    profile_credentials(region).map(|(region, _)| region)
+pub(super) fn check_profile(profile: Option<String>, region: Option<String>) -> Result<String, String> {
+    resolve_profile_credentials(profile.as_deref(), region.as_deref(), &SystemSource).map(|(region, _)| region)
 }
 
 pub(super) fn stream_profile(
+    profile: Option<String>,
     region: Option<String>,
+    model: &str,
+    payload: &[u8],
+    emit: impl FnMut(String) -> bool,
+) -> Result<(), String> {
+    let (region, credentials) = resolve_profile_credentials(profile.as_deref(), region.as_deref(), &SystemSource)?;
+    let base_url = runtime_url(&region)?;
+    stream_profile_to_base(&base_url, &region, &credentials, model, payload, emit)
+}
+
+fn format_bedrock_http_error(status: u16, body: &str) -> String {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(body)
+        && let Some(msg) = value.get("message").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+    {
+        return format!("Bedrock API エラー (HTTP {status}): {msg}");
+    }
+    let snippet: String = body.trim().chars().take(300).collect();
+    if snippet.is_empty() {
+        format!("Bedrock API エラー (HTTP {status})")
+    } else {
+        format!("Bedrock API エラー (HTTP {status}): {snippet}")
+    }
+}
+
+fn stream_profile_to_base(
+    base_url: &str,
+    region: &str,
+    credentials: &AwsCredentials,
     model: &str,
     payload: &[u8],
     mut emit: impl FnMut(String) -> bool,
 ) -> Result<(), String> {
-    let (region, credentials) = profile_credentials(region)?;
-    let url = format!(
-        "{}/model/{}/invoke-with-response-stream",
-        runtime_url(&region)?,
-        percent_encode_component(model)
-    );
+    let checked = crate::ai::connection::check_base_url(base_url)
+        .map_err(|_| "Bedrock のエンドポイント URL が無効です。".to_string())?;
+    let host = if checked.url.starts_with("https://") {
+        checked.host_port.strip_suffix(":443").unwrap_or(&checked.host_port).to_string()
+    } else if checked.url.starts_with("http://") {
+        checked.host_port.strip_suffix(":80").unwrap_or(&checked.host_port).to_string()
+    } else {
+        checked.host_port.clone()
+    };
+    let path = format!("/model/{}/invoke-with-response-stream", percent_encode_component(model));
+    let url = format!("{}{path}", checked.url.trim_end_matches('/'));
+
     let mut request: serde_json::Value = serde_json::from_slice(payload)
         .map_err(|error| format!("Bedrock のリクエストを読み取れませんでした: {error}"))?;
     let fields = request
         .as_object_mut()
-        .expect("Messages request is an object");
+        .ok_or_else(|| "Bedrock のリクエストが JSON オブジェクトではありません。".to_string())?;
     fields.remove("model");
     fields.remove("stream");
     fields.insert("anthropic_version".into(), "bedrock-2023-05-31".into());
+    let body_bytes = serde_json::to_vec(&request)
+        .map_err(|error| format!("Bedrock のリクエストを構築できませんでした: {error}"))?;
 
-    let quote = |value: &str| value.replace('\\', "\\\\").replace('"', "\\\"");
-    let mut config = format!(
-        "user = \"{}:{}\"\ndata = \"{}\"\n",
-        quote(&credentials.access_key_id),
-        quote(&credentials.secret_access_key),
-        quote(&request.to_string()),
+    let amz_date = aws::amz_date(crate::clock::unix_millis() / 1000);
+    let signed = aws::sign_v4(
+        "POST",
+        &host,
+        &path,
+        "",
+        &[
+            ("accept", "application/vnd.amazon.eventstream"),
+            ("content-type", "application/json"),
+            ("x-amzn-bedrock-accept", "application/json"),
+        ],
+        &body_bytes,
+        region,
+        "bedrock",
+        credentials,
+        &amz_date,
     );
-    if let Some(token) = &credentials.session_token {
-        config.push_str(&format!(
-            "header = \"X-Amz-Security-Token: {}\"\n",
-            quote(token)
-        ));
+
+    let client = aws::http_client(Duration::from_secs(180))?;
+    let mut builder = client
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/vnd.amazon.eventstream")
+        .header("X-Amzn-Bedrock-Accept", "application/json");
+    for (name, value) in &signed {
+        builder = builder.header(name.as_str(), value.as_str());
     }
-    let mut child = Command::new("curl")
-        .args([
-            "--disable",
-            "--silent",
-            "--show-error",
-            "--fail",
-            "--no-buffer",
-            "--proto",
-            "=https",
-            "--connect-timeout",
-            "15",
-            "--max-time",
-            "180",
-            "--aws-sigv4",
-            &format!("aws:amz:{region}:bedrock"),
-            "--header",
-            "Content-Type: application/json",
-            "--header",
-            "Accept: application/vnd.amazon.eventstream",
-            "--header",
-            "X-Amzn-Bedrock-Accept: application/json",
-            "--config",
-            "-",
-            "--globoff",
-            "--url",
-            &url,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("curl を起動できませんでした: {error}"))?;
-    let result: Result<bool, String> = (|| {
-        child
-            .stdin
-            .take()
-            .expect("piped stdin")
-            .write_all(config.as_bytes())
-            .map_err(|error| format!("Bedrock のリクエストを送信できませんでした: {error}"))?;
-        let mut reader = std::io::BufReader::new(child.stdout.take().expect("piped stdout"));
-        while let Some(event) = read_event(&mut reader)? {
-            if !emit(format!("data: {event}")) {
-                return Ok(false);
-            }
+    let response = builder
+        .body(body_bytes)
+        .send()
+        .map_err(|error| format!("Bedrock に接続できませんでした: {error}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        let err_body = response.text().unwrap_or_default();
+        return Err(format_bedrock_http_error(status.as_u16(), &err_body));
+    }
+
+    let mut reader = std::io::BufReader::new(response);
+    while let Some(event) = read_event(&mut reader)? {
+        if !emit(format!("data: {event}")) {
+            break;
         }
-        Ok(true)
-    })();
-    if !matches!(result, Ok(true)) {
-        let _ = child.kill();
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|error| error.to_string())?;
-    if result? && !output.status.success() {
-        return Err(format!(
-            "Bedrock の SigV4 リクエストに失敗しました: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
     }
     Ok(())
 }
@@ -237,9 +210,7 @@ fn read_event(reader: &mut impl Read) -> Result<Option<String>, String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn decodes_bedrock_event_frames_and_rejects_corruption() {
-        let event = r#"{"type":"message_stop"}"#;
+    fn encode_test_event(event: &str) -> Vec<u8> {
         let body = serde_json::json!({
             "bytes": base64::engine::general_purpose::STANDARD.encode(event)
         })
@@ -250,11 +221,64 @@ mod tests {
         frame.extend(crc32fast::hash(&frame).to_be_bytes());
         frame.extend(body.as_bytes());
         frame.extend(crc32fast::hash(&frame).to_be_bytes());
+        frame
+    }
+
+    #[test]
+    fn decodes_bedrock_event_frames_and_rejects_corruption() {
+        let event = r#"{"type":"message_stop"}"#;
+        let mut frame = encode_test_event(event);
         assert_eq!(
             read_event(&mut frame.as_slice()).unwrap().as_deref(),
             Some(event)
         );
         frame[12] ^= 1;
         assert!(read_event(&mut frame.as_slice()).is_err());
+    }
+
+    #[test]
+    fn stream_profile_to_base_signs_and_decodes_events() {
+        use crate::ai::client::fake::{FakeAi, Recorded};
+        use std::sync::Arc;
+
+        let mut payload_bytes = encode_test_event(r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"OK"}}"#);
+        payload_bytes.extend(encode_test_event(r#"{"type":"message_stop"}"#));
+        let fake = FakeAi::start_bytes(Arc::new(move |_: &Recorded| (200, payload_bytes.clone(), vec![])));
+        let creds = AwsCredentials {
+            access_key: "AKIDBEDROCK".into(),
+            secret_key: "SECRET-NEVER-LEAK".into(),
+            session_token: Some("SESS-TOKEN".into()),
+        };
+        let req_payload = br#"{"model":"ignored","stream":true,"max_tokens":16,"messages":[]}"#;
+        let mut events = Vec::new();
+        stream_profile_to_base(
+            &fake.url(),
+            "ap-northeast-1",
+            &creds,
+            "anthropic.claude-test:0",
+            req_payload,
+            |line| {
+                events.push(line);
+                true
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            events,
+            vec![
+                r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"OK"}}"#,
+                r#"data: {"type":"message_stop"}"#,
+            ]
+        );
+        let rec = &fake.all()[0];
+        assert_eq!(rec.path, "/model/anthropic.claude-test%3A0/invoke-with-response-stream");
+        let sent_json: serde_json::Value = serde_json::from_str(&rec.body).unwrap();
+        assert!(sent_json.get("model").is_none());
+        assert!(sent_json.get("stream").is_none());
+        assert_eq!(sent_json["anthropic_version"], "bedrock-2023-05-31");
+        assert!(rec.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("authorization") && v.contains("SignedHeaders=accept;content-type;host;x-amz-date;x-amz-security-token;x-amzn-bedrock-accept")));
+        assert!(rec.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("x-amz-security-token") && v == "SESS-TOKEN"));
+        assert!(!rec.headers.iter().any(|(_, v)| v.contains("SECRET-NEVER-LEAK")) && !rec.body.contains("SECRET-NEVER-LEAK"));
     }
 }

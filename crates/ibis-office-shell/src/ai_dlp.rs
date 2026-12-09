@@ -300,6 +300,7 @@ mod tests {
             key: String::new(),
             tools: Vec::new(),
             region: String::new(),
+            aws_profile: String::new(),
             openai: Default::default(),
             host: None,
         };

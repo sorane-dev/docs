@@ -17,11 +17,11 @@ use super::models::{self, Models};
 const HTTP: [Service; 4] = [Service::OpenAi, Service::Claude, Service::Gemini, Service::Compat];
 
 fn test_target(service: Service, url: &str, model: &str, key: &str, id: Option<&str>) -> TestTarget {
-    TestTarget { service, base_url: url.to_string(), model: model.to_string(), key: key.to_string(), region: String::new(), format: Default::default(), connection_id: id.map(str::to_string), max_seconds: 8 }
+    TestTarget { service, base_url: url.to_string(), model: model.to_string(), key: key.to_string(), region: String::new(), aws_profile: String::new(), format: Default::default(), connection_id: id.map(str::to_string), max_seconds: 8 }
 }
 
 fn send_target(service: Service, url: &str, model: &str, key: &str, id: Option<&str>) -> Target {
-    Target { service, base_url: url.to_string(), model: model.to_string(), key: key.to_string(), tools: Vec::new(), region: String::new(), openai: OpenAiOptions { connection_id: id.map(str::to_string), ..Default::default() }, host: None }
+    Target { service, base_url: url.to_string(), model: model.to_string(), key: key.to_string(), tools: Vec::new(), region: String::new(), aws_profile: String::new(), openai: OpenAiOptions { connection_id: id.map(str::to_string), ..Default::default() }, host: None }
 }
 
 /// A send: what text came and the error, if any.
@@ -75,7 +75,7 @@ fn fake_with_list(service: Service, names: &[&str]) -> FakeAi {
 }
 
 fn new_connection(service: Service, url: &str) -> Connection {
-    let connection = Connection { id: connection::new_id(), name: format!("{service:?}"), service, base_url: url.to_string(), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() };
+    let connection = Connection { id: connection::new_id(), name: format!("{service:?}"), service, base_url: url.to_string(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() };
     connection::save(&connection);
     connection
 }

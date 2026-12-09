@@ -1815,6 +1815,12 @@ shell.ai.web-unavailable	El Asistente de IA no está disponible en la versión p
 shell.ai.service.bedrock	Amazon Bedrock
 shell.ai.dialog.region	Región
 shell.ai.dialog.aws-note	Las credenciales de AWS se leen al usar la conexión, del entorno (AWS_ACCESS_KEY_ID y similares), del perfil (AWS_PROFILE) o del inicio de sesión aws sso login. No se guardan.
+shell.ai.dialog.aws-profile	Perfil de AWS
+shell.ai.dialog.aws-profile-auto	Automático (AWS_PROFILE / default)
+shell.ai.dialog.aws-sso-signin	Iniciar sesión en AWS SSO
+shell.ai.dialog.aws-sso-signing-in	Esperando confirmación en el navegador...
+shell.ai.dialog.aws-sso-code	Código de verificación (copiado): {code}
+shell.ai.dialog.aws-sso-done	Sesión iniciada en AWS SSO
 shell.ai.error.aws-credentials	No se puede conectar. No se encontraron las credenciales de AWS.
 shell.ai.error.aws-sso-login	No se puede conectar. Inicie sesión en AWS (aws sso login).
 shell.ai.error.no-model	No se puede conectar. Escriba un modelo.

@@ -17,6 +17,9 @@ pub const SETTING_MODEL: &str = "ai.model";
 pub const SETTING_API_KEY: &str = "ai.api_key";
 pub const SETTING_PROVIDER: &str = "ai.provider";
 pub const SETTING_COPILOT_TOKEN: &str = "ai.copilot_token";
+pub const SETTING_BEDROCK_PROFILE: &str = "ai.bedrock_profile";
+pub const SETTING_BEDROCK_REGION: &str = "ai.bedrock_region";
+pub const SETTING_BEDROCK_MODEL: &str = "ai.bedrock_model";
 
 pub fn load_saved_copilot_token() -> String {
     crate::settings::get(SETTING_COPILOT_TOKEN)
@@ -174,6 +177,45 @@ impl AiConfig {
         } else {
             format!("{base}/chat/completions")
         }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BedrockProfileConfig {
+    pub profile: String,
+    pub region: String,
+    pub model: String,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl BedrockProfileConfig {
+    pub fn load_saved() -> Self {
+        let get = |key| {
+            crate::settings::get(key)
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        };
+        Self {
+            profile: get(SETTING_BEDROCK_PROFILE),
+            region: get(SETTING_BEDROCK_REGION),
+            model: get(SETTING_BEDROCK_MODEL),
+        }
+    }
+
+    pub fn save(&self) {
+        let save_or_remove = |key: &str, value: &str| {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                crate::settings::remove(key);
+            } else {
+                crate::settings::set(key, trimmed);
+            }
+        };
+        save_or_remove(SETTING_BEDROCK_PROFILE, &self.profile);
+        save_or_remove(SETTING_BEDROCK_REGION, &self.region);
+        save_or_remove(SETTING_BEDROCK_MODEL, &self.model);
     }
 }
 
@@ -609,7 +651,12 @@ impl ConnectionChoice {
                 },
             });
         }
-        let (provider, config) = Provider::resolve(saved, |name| match (self, name) {
+        let bedrock_saved = if self == Self::BedrockProfile {
+            BedrockProfileConfig::load_saved()
+        } else {
+            BedrockProfileConfig::default()
+        };
+        let (provider, config) = Provider::resolve_with_bedrock(saved, &bedrock_saved, |name| match (self, name) {
             (Self::OpenAi, "IBIS_AI_PROVIDER") => Some("openai".into()),
             (Self::Claude, "IBIS_AI_PROVIDER") => Some("anthropic".into()),
             (Self::Gemini, "IBIS_AI_PROVIDER") => Some("gemini".into()),
@@ -1194,8 +1241,8 @@ impl NativeConnection {
                 self.config.model = model_id;
                 *resolved = true;
             }
-            Provider::BedrockProfile { region } => {
-                let selected_region = bedrock::check_profile(region.clone())?;
+            Provider::BedrockProfile { profile, region } => {
+                let selected_region = bedrock::check_profile(profile.clone(), region.clone())?;
                 self.config.base_url = bedrock::messages_url(&selected_region)?;
                 *region = Some(selected_region);
             }
@@ -1213,13 +1260,24 @@ enum Provider {
     OpenAiResponses,
     Anthropic,
     Bedrock,
-    BedrockProfile { region: Option<String> },
+    BedrockProfile {
+        profile: Option<String>,
+        region: Option<String>,
+    },
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl Provider {
     fn resolve(
         saved: &AiConfig,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<(Self, AiConfig), String> {
+        Self::resolve_with_bedrock(saved, &BedrockProfileConfig::default(), env)
+    }
+
+    fn resolve_with_bedrock(
+        saved: &AiConfig,
+        bedrock_saved: &BedrockProfileConfig,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<(Self, AiConfig), String> {
         let env = |name| {
@@ -1303,6 +1361,13 @@ impl Provider {
                         _ => None,
                     })
                     .or_else(|| env("ANTHROPIC_DEFAULT_MODEL"))
+                    .or_else(|| match provider {
+                        Self::Bedrock => {
+                            let saved_model = bedrock_saved.model.trim();
+                            (!saved_model.is_empty()).then(|| saved_model.to_string())
+                        }
+                        _ => None,
+                    })
                     .ok_or_else(|| {
                         "ANTHROPIC_MODEL にモデル ID を設定してください。".to_string()
                     })?;
@@ -1312,12 +1377,17 @@ impl Provider {
                     }
                     "https://api.anthropic.com/v1".into()
                 } else {
-                    let region = env("AWS_REGION").or_else(|| env("AWS_DEFAULT_REGION"));
+                    let region = (!bedrock_saved.region.trim().is_empty())
+                        .then(|| bedrock_saved.region.trim().to_string())
+                        .or_else(|| env("AWS_REGION"))
+                        .or_else(|| env("AWS_DEFAULT_REGION"));
+                    let profile = (!bedrock_saved.profile.trim().is_empty())
+                        .then(|| bedrock_saved.profile.trim().to_string());
                     if api_key.is_none() {
                         if let Some(region) = &region {
                             bedrock::messages_url(region)?;
                         }
-                        provider = Self::BedrockProfile { region };
+                        provider = Self::BedrockProfile { profile, region };
                         String::new()
                     } else {
                         let region = region.ok_or_else(|| {
@@ -1789,8 +1859,8 @@ async fn stream_chat_completion_once(
     let openai = responses || provider == Provider::OpenAi || is_copilot;
     #[cfg(any(target_os = "android", target_os = "ios"))]
     std::thread::spawn(move || {
-        if let Provider::BedrockProfile { region } = provider {
-            let result = bedrock::stream_profile(region, &model, &payload, |event| {
+        if let Provider::BedrockProfile { profile, region } = provider {
+            let result = bedrock::stream_profile(profile, region, &model, &payload, |event| {
                 tx.unbounded_send(Ok(Some(event))).is_ok()
             });
             let _ = tx.unbounded_send(result.map(|()| None));
@@ -1848,8 +1918,8 @@ async fn stream_chat_completion_once(
     });
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     std::thread::spawn(move || {
-        if let Provider::BedrockProfile { region } = provider {
-            let result = bedrock::stream_profile(region, &model, &payload, |event| {
+        if let Provider::BedrockProfile { profile, region } = provider {
+            let result = bedrock::stream_profile(profile, region, &model, &payload, |event| {
                 tx.unbounded_send(Ok(Some(event))).is_ok()
             });
             let _ = tx.unbounded_send(result.map(|()| None));
@@ -2898,7 +2968,7 @@ mod tests {
             _ => None,
         })
         .unwrap();
-        assert!(provider == Provider::BedrockProfile { region: None });
+        assert!(provider == Provider::BedrockProfile { profile: None, region: None });
         assert_eq!(config.model, "global.anthropic.test-model");
         assert!(config.api_key.is_empty());
 
@@ -2928,8 +2998,36 @@ mod tests {
             _ => None,
         })
         .unwrap();
-        assert!(provider == Provider::BedrockProfile { region: None });
+        assert!(provider == Provider::BedrockProfile { profile: None, region: None });
         assert_eq!(config.model, "global.anthropic.test-model");
+        assert!(config.api_key.is_empty());
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn bedrock_profile_config_resolves_saved_profile_region_and_model() {
+        let saved = AiConfig {
+            base_url: String::new(),
+            model: String::new(),
+            api_key: String::new(),
+        };
+        let bedrock = BedrockProfileConfig {
+            profile: "work-sso".into(),
+            region: "ap-northeast-1".into(),
+            model: "us.anthropic.claude-sonnet-4-5-20250929-v1:0".into(),
+        };
+        let (provider, config) = Provider::resolve_with_bedrock(&saved, &bedrock, |name| {
+            (name == "IBIS_AI_PROVIDER").then(|| "bedrock".into())
+        })
+        .unwrap();
+        assert!(
+            provider
+                == Provider::BedrockProfile {
+                    profile: Some("work-sso".into()),
+                    region: Some("ap-northeast-1".into()),
+                }
+        );
+        assert_eq!(config.model, "us.anthropic.claude-sonnet-4-5-20250929-v1:0");
         assert!(config.api_key.is_empty());
     }
 
