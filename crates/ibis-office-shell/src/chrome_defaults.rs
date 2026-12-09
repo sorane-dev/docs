@@ -245,9 +245,7 @@ fn file_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
         item("file.pdf-redact", "visibility_off").disabled(!editor.has_document).on(|this, window, cx| this.open_pdf_redaction_dialog(window, cx)).into(),
         #[cfg(not(target_family = "wasm"))]
         item("file.pdf-batch-redact", "visibility_off").on(|this, window, cx| this.open_pdf_batch_redaction(window, cx)).into(),
-        #[cfg(not(target_family = "wasm"))]
         item("file.export-public", "download").disabled(!editor.has_document).on(|this, window, cx| this.export_public_copy(false, window, cx)).into(),
-        #[cfg(not(target_family = "wasm"))]
         item("file.distribution-package", "send").disabled(!editor.has_document).on(|this, window, cx| this.open_distribution_dialog(window, cx)).into(),
         item("file.protect", "lock").on(|this, window, cx| this.protect_with_password(window, cx)).into(),
         item("file.language", "language").into(),

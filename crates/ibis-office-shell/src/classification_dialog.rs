@@ -979,20 +979,17 @@ impl BaseEditor {
                 .on_click(cx.listener(|e, _, w, cx| e.clear_classification_dialog(w, cx))),
             );
         }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            actions = actions.action(
-                chrome::ActionDefinition::new(
-                    "classification-export-public",
-                    text("shell.classification.export-public"),
-                    chrome::ActionButtonKind::Normal,
-                )
-                .on_click(cx.listener(|e, _, w, cx| {
-                    e.close_classification_dialog(w, cx);
-                    e.export_public_copy(false, w, cx);
-                })),
-            );
-        }
+        actions = actions.action(
+            chrome::ActionDefinition::new(
+                "classification-export-public",
+                text("shell.classification.export-public"),
+                chrome::ActionButtonKind::Normal,
+            )
+            .on_click(cx.listener(|e, _, w, cx| {
+                e.close_classification_dialog(w, cx);
+                e.export_public_copy(false, w, cx);
+            })),
+        );
         actions = actions.action(chrome::dialog_cancel_definition(cx));
 
         Some(chrome::SidebarPanel::with_footer(
