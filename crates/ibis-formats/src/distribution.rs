@@ -417,30 +417,22 @@ pub fn prepare_distribution_packages(
 
     let (signing_public_key, signing_fingerprint): (Option<String>, Option<String>) =
         if let Some(cfg) = active_signing {
-            #[cfg(not(target_family = "wasm"))]
-            {
-                let (pk, fp) = match cfg.format {
-                    DistributionSignatureFormat::Sshsig => {
-                        crate::detached_sig::export_ssh_ed25519_public_key(
-                            &cfg.seed,
-                            &cfg.signer_label,
-                        )?
-                    }
-                    DistributionSignatureFormat::OpenPgpDetached => {
-                        crate::detached_sig::export_openpgp_ed25519_public_key(
-                            &cfg.seed,
-                            &cfg.signer_label,
-                            cfg.created_unix,
-                        )?
-                    }
-                };
-                (Some(pk), Some(fp))
-            }
-            #[cfg(target_family = "wasm")]
-            {
-                let _ = cfg;
-                return Err("Ed25519 detached signing is unavailable on wasm".to_string());
-            }
+            let (pk, fp) = match cfg.format {
+                DistributionSignatureFormat::Sshsig => {
+                    crate::detached_sig::export_ssh_ed25519_public_key(
+                        &cfg.seed,
+                        &cfg.signer_label,
+                    )?
+                }
+                DistributionSignatureFormat::OpenPgpDetached => {
+                    crate::detached_sig::export_openpgp_ed25519_public_key(
+                        &cfg.seed,
+                        &cfg.signer_label,
+                        cfg.created_unix,
+                    )?
+                }
+            };
+            (Some(pk), Some(fp))
         } else {
             (None, None)
         };
@@ -588,26 +580,19 @@ pub fn prepare_distribution_packages(
 
         let (filename, final_bytes, password, encryption) = if opts.encrypt {
             if !recipient.public_keys.is_empty() {
-                #[cfg(not(target_family = "wasm"))]
-                {
-                    let parsed_keys: Vec<crate::age_crypto::AgeRecipient> = recipient
-                        .public_keys
-                        .iter()
-                        .map(|k| crate::age_crypto::parse_age_recipient(k))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let sealed =
-                        crate::age_crypto::encrypt_age(&working, &parsed_keys, false, random)?;
-                    (
-                        format!("{base_filename}.age"),
-                        sealed,
-                        None,
-                        Some("age-v1-public-key".to_string()),
-                    )
-                }
-                #[cfg(target_family = "wasm")]
-                {
-                    return Err("age public-key encryption is unavailable on wasm".to_string());
-                }
+                let parsed_keys: Vec<crate::age_crypto::AgeRecipient> = recipient
+                    .public_keys
+                    .iter()
+                    .map(|k| crate::age_crypto::parse_age_recipient(k))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let sealed =
+                    crate::age_crypto::encrypt_age(&working, &parsed_keys, false, random)?;
+                (
+                    format!("{base_filename}.age"),
+                    sealed,
+                    None,
+                    Some("age-v1-public-key".to_string()),
+                )
             } else {
                 let pw = generate_password(opts.password_preset, random);
                 if is_pdf {
@@ -630,29 +615,20 @@ pub fn prepare_distribution_packages(
                         Some("OOXML-Agile-AES-256".to_string()),
                     )
                 } else {
-                    #[cfg(not(target_family = "wasm"))]
-                    {
-                        let sealed = crate::openpgp_sym::encrypt_openpgp_v6_password(
-                            &working,
-                            &pw,
-                            &base_filename,
-                            0,
-                            false,
-                            random,
-                        )?;
-                        (
-                            format!("{base_filename}.gpg"),
-                            sealed,
-                            Some(pw),
-                            Some("OpenPGP-v6-AES-256-GCM".to_string()),
-                        )
-                    }
-                    #[cfg(target_family = "wasm")]
-                    {
-                        return Err(
-                            "OpenPGP v6 encryption is unavailable on wasm".to_string(),
-                        );
-                    }
+                    let sealed = crate::openpgp_sym::encrypt_openpgp_v6_password(
+                        &working,
+                        &pw,
+                        &base_filename,
+                        0,
+                        false,
+                        random,
+                    )?;
+                    (
+                        format!("{base_filename}.gpg"),
+                        sealed,
+                        Some(pw),
+                        Some("OpenPGP-v6-AES-256-GCM".to_string()),
+                    )
                 }
             }
         } else {
@@ -661,42 +637,34 @@ pub fn prepare_distribution_packages(
 
         let (signature_bytes, signature_filename, signature_format, signature_fingerprint) =
             if let Some(cfg) = active_signing {
-                #[cfg(not(target_family = "wasm"))]
-                {
-                    match cfg.format {
-                        DistributionSignatureFormat::Sshsig => {
-                            let (sig_text, fp) = crate::detached_sig::sign_sshsig_ed25519(
+                match cfg.format {
+                    DistributionSignatureFormat::Sshsig => {
+                        let (sig_text, fp) = crate::detached_sig::sign_sshsig_ed25519(
+                            &final_bytes,
+                            &cfg.seed,
+                            &cfg.namespace,
+                        )?;
+                        (
+                            Some(sig_text.into_bytes()),
+                            Some(format!("{filename}.sig")),
+                            Some("sshsig".to_string()),
+                            Some(fp),
+                        )
+                    }
+                    DistributionSignatureFormat::OpenPgpDetached => {
+                        let (sig_text, fp) =
+                            crate::detached_sig::sign_openpgp_ed25519_detached(
                                 &final_bytes,
                                 &cfg.seed,
-                                &cfg.namespace,
+                                cfg.created_unix,
                             )?;
-                            (
-                                Some(sig_text.into_bytes()),
-                                Some(format!("{filename}.sig")),
-                                Some("sshsig".to_string()),
-                                Some(fp),
-                            )
-                        }
-                        DistributionSignatureFormat::OpenPgpDetached => {
-                            let (sig_text, fp) =
-                                crate::detached_sig::sign_openpgp_ed25519_detached(
-                                    &final_bytes,
-                                    &cfg.seed,
-                                    cfg.created_unix,
-                                )?;
-                            (
-                                Some(sig_text.into_bytes()),
-                                Some(format!("{filename}.asc")),
-                                Some("openpgp_detached".to_string()),
-                                Some(fp),
-                            )
-                        }
+                        (
+                            Some(sig_text.into_bytes()),
+                            Some(format!("{filename}.asc")),
+                            Some("openpgp_detached".to_string()),
+                            Some(fp),
+                        )
                     }
-                }
-                #[cfg(target_family = "wasm")]
-                {
-                    let _ = cfg;
-                    return Err("Ed25519 detached signing is unavailable on wasm".to_string());
                 }
             } else {
                 (None, None, None, None)
@@ -923,7 +891,6 @@ mod tests {
         assert!(wm.text.contains(&art.manifest_entry.distribution_id));
     }
 
-    #[cfg(not(target_family = "wasm"))]
     #[test]
     fn prepares_markdown_copies_with_age_public_key_and_openpgp_v6_fallback() {
         let mut rng = lcg_random(0xABCD_EF01);
@@ -1034,7 +1001,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_family = "wasm"))]
     #[test]
     fn auto_signs_when_nco_integrity2_recommends_signature() {
         let mut rng = lcg_random(0x5566_7788);

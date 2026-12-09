@@ -190,6 +190,11 @@ pub struct OpenRecent {
     pub path: std::path::PathBuf,
 }
 
+/// ファイル > 最近使ったファイル > 履歴をすべて消去.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = ibis_office, no_json)]
+pub struct ClearRecentFiles;
+
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = ibis_office, no_json)]
 pub struct OpenPublicPki {

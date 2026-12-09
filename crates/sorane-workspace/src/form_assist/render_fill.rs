@@ -489,10 +489,35 @@ impl SoraneWorkspace {
                     );
                 }
             }
-            (Some(Kind::Pdf), _) => {
+            (Some(Kind::Pdf), Some(editor)) => {
                 #[cfg(not(target_family = "wasm"))]
-                if let Some(pdf_path) = self.active_tab_path() {
-                    match self.inspect_active_pdf_cached(&pdf_path) {
+                let pdf_inspected = self.active_tab_path().map(|pdf_path| {
+                    let title = pdf_path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    let inspected = self.inspect_active_pdf_cached(&pdf_path);
+                    (title, inspected)
+                });
+                #[cfg(target_family = "wasm")]
+                let pdf_inspected = {
+                    let ed = editor.read(cx);
+                    ed.presentation().pdf_bytes.clone().map(|pdf_bytes| {
+                        let title = ed
+                            .file_name
+                            .as_ref()
+                            .map(|n| n.to_string())
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or_else(|| "form.pdf".to_string());
+                        let inspected = self.inspect_pdf_bytes_cached(&pdf_bytes);
+                        (title, inspected)
+                    })
+                };
+                #[cfg(not(target_family = "wasm"))]
+                let _ = editor;
+                if let Some((title, inspected)) = pdf_inspected {
+                    match inspected {
                         Ok((is_pdfa2b, targets)) if !targets.is_empty() => {
                             let eval = evaluate_pdf_form_with_sources(
                                 &targets,
@@ -512,11 +537,6 @@ impl SoraneWorkspace {
                                 } else {
                                     0
                                 };
-                            let title = pdf_path
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned();
                             let mut action_row = h_flex().gap_1().flex_wrap().pt_1().child(
                                 Button::new("ws-form-apply-pdf")
                                     .primary()
@@ -615,19 +635,6 @@ impl SoraneWorkspace {
                             );
                         }
                     }
-                }
-                #[cfg(target_family = "wasm")]
-                {
-                    root = self.append_vault_assets_overview(
-                        root,
-                        vault_root,
-                        all_profiles,
-                        all_credentials,
-                        all_extracted,
-                        all_mappings,
-                        "PDF AcroForm 自動入力はデスクトップ版で利用できます。",
-                        cx,
-                    );
                 }
             }
             _ => {

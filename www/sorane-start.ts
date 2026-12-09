@@ -143,8 +143,8 @@
     listTitle: 'サンプルデータ（クリックして体験）',
     items: [...featuredItems],
     selectAction: {
-      label: 'クラウド連携（GitHub / Google）',
-      action: 'github-vault',
+      label: 'アカウント・クラウド連携（Google / GitHub）',
+      action: 'auth-hub',
     },
     panel: {
       heading: 'Excel・CSV・各種データをブラウザだけで安全に開く、整える、書き出す。',

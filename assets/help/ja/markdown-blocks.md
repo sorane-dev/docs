@@ -63,7 +63,18 @@ profile: sorane-okf/0.1
 
 [契約の構文](https://github.com/sorane-dev/docs/blob/sorane/docs/markdown-reference-ja.md#api-とデータの契約)、[受入シナリオと決定表](https://github.com/sorane-dev/docs/blob/sorane/docs/markdown-reference-ja.md#受入シナリオと決定表)、[データモデルと構成図](https://github.com/sorane-dev/docs/blob/sorane/docs/markdown-reference-ja.md#データモデルと構成図) を参照してください。
 
-## 4. 出力形式ごとの作法
+## 4. 分野別の実務慣行（学術・規程・データレポート・OSS・研修・移行）
+
+| 分野・用途 | 記法・使い方 | 反映タイミング |
+| --- | --- | --- |
+| 学術論文・技術書（Pandoc / Quarto / BibTeX） | ```` ```bibtex ```` または YAML `bibliography: refs.bib`＋`citation_style: ieee \| apa \| sist02`、引用 `[@key1, p. 42]`、相互参照 `{#fig:id}`・`{#tbl:id}`・`{#eq:id}` ↔ `@fig:id` | **`.md` を開くだけで自動展開**／`app_export_academic_markdown` |
+| 規程・契約書・利用規約 | `## 第N条（...）` / `## Article N` の連番・参照・`{{変数}}` Linter、2 列「現行｜改定案」新旧対照表 DOCX 書き出し | `app_get_policy_lint`・`app_export_policy_shinkyu_docx` |
+| 再現可能データレポート | ```` ```sql source="./monthly.csv" render="table\|chart" chart_type="bar" title="売上集計" ````（CSV / TSV / JSONL） | **フォルダ基準で開くと自動集計**／`app_export_reproducible_report` |
+| OSS ドキュメント方言 & CHANGELOG | `:::info`・`:::tip`・`:::warning`・`:::danger`（Docusaurus / VitePress）、`:::message`・`:::message alert`（Zenn）、`CHANGELOG.md` → リリースノート DOCX | **`.md` を開くだけで自動描画**／`app_export_changelog_report` |
+| 業務マニュアル・研修教材・議事録タスク | `<kbd>Ctrl</kbd>+<kbd>S</kbd>`、`:::answer` / `:::instructor-only`＋YAML `manual_profile: instructor \| student`、Vault 横断タスク `- [ ] @担当 2026-12-20 #tag` | `<kbd>` / `manual_profile` は**開くだけで反映**・タスク集計は `app_export_vault_tasks_xlsx` |
+| 既存 Word（`.docx`）からの移行 | 番号・条文太字の見出し昇格、改版履歴／RACI／SLO／用語表の YAML ブロック化、変更履歴の CriticMarkup（`{~~旧~>新~~}`）化、埋め込み画像の `assets/` 抽出 | `app_export_docx_structured_markdown` |
+
+## 5. 出力形式ごとの作法
 
 - **設計書・仕様書の DOCX**。通常の Markdown として書き、Split で表示を確認します。図表や設計フェンスの保存結果まで確認する場合は DOCX を開き直し、Markdown に書き戻します。設計フェンスは SVG のプレビューとフェンス原稿を保持します。
 - **設計レビューの PPTX**。YAML フロントマターに `marp: true` を置き、`---` でスライドを分けます。長い表や仕様は操作・決定・ビュー単位で絞ります。[Marp スライド記法](marp-slides.md)

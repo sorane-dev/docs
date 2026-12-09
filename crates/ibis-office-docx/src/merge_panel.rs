@@ -281,32 +281,38 @@ impl BaseEditor {
 
     /// 宛先の選択: the records of a CSV, TSV, text or Excel file (its first sheet, the first row the field names).
     pub(crate) fn pick_merge_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, extensions: vec!["xlsx".into(),"csv".into(),"tsv".into(),"xls".into(),"xlsm".into()], multiple: false, prompt: Some(crate::shell::i18n::text("merge.flow.load")) });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                this.update_in(cx, |this, window, cx| this.read_merge_file(&path, window, cx)).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        let _ = (window, cx);
+        self.pick_file_bytes(
+            Some(crate::shell::i18n::text("merge.flow.load")),
+            vec!["xlsx".into(), "csv".into(), "tsv".into(), "xls".into(), "xlsm".into()],
+            window,
+            cx,
+            |this, name, bytes, window, cx| this.read_merge_bytes(&name, &bytes, window, cx),
+        );
     }
 
     /// The 宛先一覧 from the file at `path`.
     pub fn read_merge_file(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
-        match workflow::read_recipient_file(path) {
+        self.apply_merge_import(workflow::read_recipient_file(path), window, cx);
+    }
+
+    /// The 宛先一覧 from in-memory `(name, bytes)`.
+    pub fn read_merge_bytes(&mut self, name: &str, bytes: &[u8], window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_merge_import(workflow::read_recipient_bytes(name, bytes), window, cx);
+    }
+
+    fn apply_merge_import(&mut self, result: Result<workflow::MergeImport, String>, window: &mut Window, cx: &mut Context<Self>) {
+        match result {
             Ok(import) => {
-                if let Some(m)=self.doc_state_mut().and_then(|s|s.merge.as_mut()) {
-                    m.dialog_return=m.dialog;
-                    m.import=Some(import);m.import_error=None;m.dialog=Some(MergeDialog::Import);
+                if let Some(m) = self.doc_state_mut().and_then(|s| s.merge.as_mut()) {
+                    m.dialog_return = m.dialog;
+                    m.import = Some(import);
+                    m.import_error = None;
+                    m.dialog = Some(MergeDialog::Import);
                 }
             }
-            Err(error) => self.status=Some(error.into()),
+            Err(error) => self.status = Some(error.into()),
         }
-        self.reset_merge_import_headers(window,cx);
+        self.reset_merge_import_headers(window, cx);
         cx.notify();
     }
 
@@ -642,20 +648,26 @@ impl BaseEditor {
         self.sync_merge_preview(cx);
     }
 
+    fn merged_documents_bytes_range(&self, range: MergePrintRange) -> Result<(Vec<u8>, usize), String> {
+        let (merged, count) = self.merged_document_for_range(range)?;
+        let source = self.source.clone().ok_or_else(|| crate::shell::i18n::text("_shell.saving-new-documents-is-not-yet-supported").to_string())?;
+        let mut presentation = self.presentation().clone();
+        presentation.flow = Some(Arc::new(merged));
+        let bytes = source.save(&presentation, ibis_formats::SaveOptions::default()).map_err(|e| e.to_string())?;
+        Ok((bytes, count))
+    }
+
     /// 個々のドキュメントの編集: the file `path` with a copy of the main document for each record (what the fields
     /// say not used: their values), each on its own page.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn write_merged_documents(&mut self, path: &std::path::Path) -> Result<usize, String> {
-        self.write_merged_documents_range(path,MergePrintRange::All)
+        self.write_merged_documents_range(path, MergePrintRange::All)
     }
     #[cfg(not(target_family = "wasm"))]
-    pub fn write_merged_documents_range(&self,path:&std::path::Path,range:MergePrintRange)->Result<usize,String> {
+    pub fn write_merged_documents_range(&self, path: &std::path::Path, range: MergePrintRange) -> Result<usize, String> {
         self.check_standard_output(path).map_err(|e| e.to_string())?;
-        let (merged,count)=self.merged_document_for_range(range)?;
-        let source=self.source.clone().ok_or_else(||crate::shell::i18n::text("_shell.saving-new-documents-is-not-yet-supported").to_string())?;
-        let mut presentation=self.presentation().clone();presentation.flow=Some(Arc::new(merged));
-        let bytes=source.save(&presentation,ibis_formats::SaveOptions::default()).map_err(|e|e.to_string())?;
-        crate::shell::save::write_replacing(path,&bytes).map_err(|e|e.to_string())?;
+        let (bytes, count) = self.merged_documents_bytes_range(range)?;
+        crate::shell::save::write_replacing(path, &bytes).map_err(|e| e.to_string())?;
         Ok(count)
     }
 
@@ -765,6 +777,46 @@ impl BaseEditor {
         }
     }
 
+    fn merged_separately_entries_range(&self, stem: &str, range: MergePrintRange) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let Some(m) = self.merge_state() else {
+            return Err(crate::shell::i18n::text("docx.merge-panel.there-no-recipient-list").to_string());
+        };
+        let selected = m.selected();
+        if selected.is_empty() {
+            return Err(crate::shell::i18n::text("docx.merge-panel.there-no-recipient-list").to_string());
+        }
+        let (fields, records) = (m.fields.clone(), selected.iter().map(|&i| m.records[i].clone()).collect::<Vec<_>>());
+        self.merged_document_for_range(range)?;
+        let records = match range {
+            MergePrintRange::All => records,
+            MergePrintRange::Current => vec![records[m.current].clone()],
+            MergePrintRange::FromTo(start, end) => records[start - 1..end.min(records.len())].to_vec(),
+        };
+        let source = self
+            .source
+            .clone()
+            .ok_or_else(|| crate::shell::i18n::text("_shell.saving-new-documents-is-not-yet-supported").to_string())?;
+        let doc = self
+            .flow()
+            .ok_or_else(|| crate::shell::i18n::text("docx.merge-panel.there-no-document").to_string())?
+            .clone();
+        let mut entries = Vec::new();
+        for record in &records {
+            if ibis_doc_model::merge::record_skipped(&doc, &fields, record) {
+                continue;
+            }
+            let count = entries.len() + 1;
+            let merged = ibis_doc_model::merge::merged_letters(&doc, &fields, std::slice::from_ref(record));
+            let mut presentation = self.presentation().clone();
+            presentation.flow = Some(Arc::new(merged));
+            let bytes = source
+                .save(&presentation, ibis_formats::SaveOptions::default())
+                .map_err(|e| e.to_string())?;
+            entries.push((format!("{stem} {count}.docx"), bytes));
+        }
+        Ok(entries)
+    }
+
     /// 宛先ごとの別のファイル: one file in `directory` for each record chosen (`{stem} 1.docx`…), its own copy of the main
     /// document; a record a `SKIPIF` leaves out has none. How many files.
     #[cfg(not(target_family = "wasm"))]
@@ -773,32 +825,13 @@ impl BaseEditor {
     }
     #[cfg(not(target_family = "wasm"))]
     pub fn write_merged_separately_range(&self,directory:&std::path::Path,stem:&str,range:MergePrintRange)->Result<usize,String> {
-        let Some(m) = self.merge_state() else { return Err(crate::shell::i18n::text("docx.merge-panel.there-no-recipient-list").to_string()) };
-        let selected = m.selected();
-        if selected.is_empty() {
-            return Err(crate::shell::i18n::text("docx.merge-panel.there-no-recipient-list").to_string());
-        }
-        let (fields, records) = (m.fields.clone(), selected.iter().map(|&i| m.records[i].clone()).collect::<Vec<_>>());
-        // Validate and resolve against the selected recipients, before creating any files.
-        self.merged_document_for_range(range)?;
-        let records=match range {MergePrintRange::All=>records,MergePrintRange::Current=>vec![records[m.current].clone()],MergePrintRange::FromTo(start,end)=>records[start-1..end.min(records.len())].to_vec()};
-        let source = self.source.clone().ok_or_else(|| crate::shell::i18n::text("_shell.saving-new-documents-is-not-yet-supported").to_string())?;
-        let doc = self.flow().ok_or_else(|| crate::shell::i18n::text("docx.merge-panel.there-no-document").to_string())?.clone();
-        let mut count = 0;
-        for record in &records {
-            if ibis_doc_model::merge::record_skipped(&doc, &fields, record) {
-                continue;
-            }
-            count += 1;
-            let merged = ibis_doc_model::merge::merged_letters(&doc, &fields, std::slice::from_ref(record));
-            let mut presentation = self.presentation().clone();
-            presentation.flow = Some(Arc::new(merged));
-            let bytes = source.save(&presentation, ibis_formats::SaveOptions::default()).map_err(|e| e.to_string())?;
-            let target = directory.join(format!("{stem} {count}.docx"));
+        let entries = self.merged_separately_entries_range(stem, range)?;
+        for (name, bytes) in &entries {
+            let target = directory.join(name);
             self.check_standard_output(&target).map_err(|e| e.to_string())?;
-            crate::shell::save::write_replacing(&target, &bytes).map_err(|e| e.to_string())?;
+            crate::shell::save::write_replacing(&target, bytes).map_err(|e| e.to_string())?;
         }
-        Ok(count)
+        Ok(entries.len())
     }
 
     /// 宛先ごとに別のファイルで作成…: choose the folder, and write the files.
@@ -823,7 +856,34 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = (window, cx);
+            let stem = self
+                .file_name
+                .as_ref()
+                .map(|n| n.trim_end_matches(".docx").to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| crate::shell::i18n::text("_docx.merged-result-stem").to_string());
+            let range = self.current_merge_print_range(cx);
+            let entries = match self.merged_separately_entries_range(&stem, range) {
+                Ok(entries) => entries,
+                Err(err) => {
+                    self.tell_save_failure(&err, cx);
+                    return;
+                }
+            };
+            let count = entries.len();
+            let zip_bytes = match crate::shell::file_actions::pack_zip_entries(&entries) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    self.tell_save_failure(&err, cx);
+                    return;
+                }
+            };
+            let zip_name = format!("{stem}-merged.zip");
+            let mime = crate::shell::web::mime_for_file_name(&zip_name);
+            if !self.browser_export(zip_name, mime, zip_bytes, window, cx) {
+                self.status = Some(crate::shell::i18n::format("merge.done", &[("n", &count.to_string())]).into());
+                cx.notify();
+            }
         }
     }
 
@@ -850,7 +910,19 @@ impl BaseEditor {
             .detach();
         }
         #[cfg(target_family = "wasm")]
-        let _ = (window, cx);
+        {
+            let range = self.current_merge_print_range(cx);
+            match self.merged_documents_bytes_range(range) {
+                Ok((bytes, n)) => {
+                    let name = self.file_name.as_ref().map(|f| crate::shell::i18n::format("_docx.merged-result-n", &[("n", &f)])).unwrap_or_else(|| crate::shell::i18n::text("_docx.merged-result-docx").to_string());
+                    if !self.browser_export(name.clone(), crate::shell::web::mime_for_file_name(&name), bytes, window, cx) {
+                        self.status = Some(crate::shell::i18n::format("merge.done", &[("n", &n)]).into());
+                        cx.notify();
+                    }
+                }
+                Err(e) => self.tell_save_failure(&e, cx),
+            }
+        }
     }
 
     /// 差し込み印刷の印刷範囲を設定する (DOCX-MERGE-014).
@@ -885,7 +957,7 @@ impl BaseEditor {
         let selected = m.selected();
         if selected.is_empty() {
             return Err(crate::shell::i18n::text("docx.merge-panel.there-no-recipient-list").to_string());
-        }
+        };
         let (fields, records) = (m.fields.clone(), selected.iter().map(|&i| m.records[i].clone()).collect::<Vec<_>>());
         let doc = self.flow().ok_or_else(|| crate::shell::i18n::text("docx.merge-panel.there-no-document").to_string())?;
         ibis_doc_model::merge::merged_letters_for_range(doc, &fields, &records, range, m.current)
@@ -939,9 +1011,10 @@ impl BaseEditor {
     }
 
     /// 差し込み印刷を実行する（macOS は Preview の印刷ダイアログ、DOCX-MERGE-014）.
-    pub(crate) fn print_merged_documents(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn print_merged_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(not(target_family = "wasm"))]
         {
+            let _ = window;
             let range = self.current_merge_print_range(cx);
             let temp_pdf = ibis_doc_model::app_temp::app_temp_dir().join(format!("ibisoffice-print-merge-{}.pdf", std::process::id()));
             match self.write_merged_pdf(&temp_pdf, range) {
@@ -966,7 +1039,30 @@ impl BaseEditor {
             }
         }
         #[cfg(target_family = "wasm")]
-        let _ = cx;
+        {
+            let range = self.current_merge_print_range(cx);
+            match self.merged_documents_bytes_range(range) {
+                Ok((docx_bytes, _count)) => {
+                    let stem = self
+                        .file_name
+                        .as_ref()
+                        .map(|n| format!("{}-merged", n.trim_end_matches(".docx")))
+                        .unwrap_or_else(|| "merged".to_string());
+                    self.web_pdf_from_bytes(
+                        crate::shell::web_pdf::Purpose::Print,
+                        stem,
+                        "docx",
+                        docx_bytes,
+                        window,
+                        cx,
+                    );
+                }
+                Err(e) => {
+                    self.status = Some(crate::shell::i18n::format("docx.merge.print-failed", &[("error", &e)]).into());
+                    cx.notify();
+                }
+            }
+        }
     }
 
     /// 差し込み印刷を PDF に書き出す (DOCX-MERGE-014).
@@ -996,7 +1092,27 @@ impl BaseEditor {
             .detach();
         }
         #[cfg(target_family = "wasm")]
-        let _ = (window, cx);
+        {
+            let range = self.current_merge_print_range(cx);
+            match self.merged_documents_bytes_range(range) {
+                Ok((docx_bytes, _count)) => {
+                    let stem = self
+                        .file_name
+                        .as_ref()
+                        .map(|n| format!("{}-merged", n.trim_end_matches(".docx")))
+                        .unwrap_or_else(|| "merged".to_string());
+                    self.web_pdf_from_bytes(
+                        crate::shell::web_pdf::Purpose::Export,
+                        stem,
+                        "docx",
+                        docx_bytes,
+                        window,
+                        cx,
+                    );
+                }
+                Err(e) => self.tell_save_failure(&e, cx),
+            }
+        }
     }
 
     pub fn merge_panel(&mut self, cx: &mut Context<Self>) -> Option<SidebarPanel> {

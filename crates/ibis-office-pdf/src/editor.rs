@@ -607,7 +607,7 @@ impl FormatEditor for PdfDocument {
             return false;
         }
         // (⌘F on a Mac, Ctrl+F elsewhere; the Super key too, as in the text keys.)
-        if in_field && !((keystroke.modifiers.platform || (keystroke.modifiers.control && !cfg!(target_os = "macos"))) && keystroke.key == "f") {
+        if in_field && !((keystroke.modifiers.platform || (keystroke.modifiers.control && !ibis_office_shell::app::is_mac())) && keystroke.key == "f") {
             return false;
         }
         // Escape in PDF redaction draw mode returns directly to the redaction modal dialog.
@@ -692,7 +692,6 @@ impl FormatEditor for PdfDocument {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn save_refused(editor: &BaseEditor) -> Option<String> {
         let bytes = editor.presentation().pdf_bytes.as_deref()?;
         let key = if ibis_xdw::is_xdw(bytes) {
@@ -749,6 +748,32 @@ impl FormatEditor for PdfDocument {
             .map(SharedString::from)
             .into_iter()
             .collect()
+    }
+
+    fn offscreen_page_layer(editor: &BaseEditor, page_index: usize) -> Option<AnyElement> {
+        let viewer = viewer_of(editor)?;
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let Ok(mut viewer) = viewer.try_lock() else {
+                        return;
+                    };
+                    let Some(width_pt) = viewer.pages.get(page_index).map(|info| info.crop_box.width()) else {
+                        return;
+                    };
+                    let scale = f32::from(bounds.size.width) / width_pt.max(1.0);
+                    viewer.begin_frame();
+                    let _ = viewer.paint_page(page_index, bounds.origin, scale, window, cx);
+                    viewer.end_frame(window);
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .into_any_element(),
+        )
     }
 
     fn render_body(

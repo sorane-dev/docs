@@ -15,6 +15,11 @@ use std::path::{Path, PathBuf};
 /// The log's file name.
 pub const FILE_NAME: &str = ibis_office_base::app_data::SEND_LOG_FILE;
 
+#[cfg(target_family = "wasm")]
+const WEB_STORAGE_KEY: &str = "ibis_office_ai_send_log_v1";
+#[cfg(target_family = "wasm")]
+const MAX_WEB_LOG_LINES: usize = 500;
+
 /// The folder the log is in (the app's data folder), when there is one.
 #[cfg(not(target_family = "wasm"))]
 pub fn folder() -> Option<PathBuf> {
@@ -39,12 +44,16 @@ fn clean(field: &str) -> String {
     field.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
+fn format_line(time: &str, entry: &Entry) -> String {
+    format!("{}\t{}\t{}\t{}", clean(time), clean(&entry.host), entry.characters, clean(&entry.range))
+}
+
 /// Add a line to the log in `folder` (made when it is not there). `time` is the local time as text.
 pub fn record_in(folder: &Path, time: &str, entry: &Entry) -> std::io::Result<()> {
     use std::io::Write as _;
     std::fs::create_dir_all(folder)?;
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(folder.join(FILE_NAME))?;
-    writeln!(file, "{}\t{}\t{}\t{}", clean(time), clean(&entry.host), entry.characters, clean(&entry.range))
+    writeln!(file, "{}", format_line(time, entry))
 }
 
 /// Add a line to the log when the switch is on. A log that cannot be written is told in the app's own log, not to the user (the send is
@@ -53,11 +62,33 @@ pub fn record(entry: &Entry) {
     if !super::connection::send_log_enabled() {
         return;
     }
-    let Some(folder) = folder() else { return };
     let now = crate::clock::local_now();
     let time = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", now.year, now.month, now.day, now.hour, now.minute, now.second);
-    if let Err(error) = record_in(&folder, &time, entry) {
-        log::warn!("the AI send log was not written: {error}");
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let Some(folder) = folder() else { return };
+        if let Err(error) = record_in(&folder, &time, entry) {
+            log::warn!("the AI send log was not written: {error}");
+        }
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let existing = crate::web::local_storage_get(WEB_STORAGE_KEY).unwrap_or_default();
+        let mut lines: Vec<&str> = existing.lines().filter(|l| !l.is_empty()).collect();
+        if lines.len() >= MAX_WEB_LOG_LINES {
+            let drain = lines.len() + 1 - MAX_WEB_LOG_LINES;
+            lines.drain(..drain);
+        }
+        let next_line = format_line(&time, entry);
+        let mut combined = lines.join("\n");
+        if !combined.is_empty() {
+            combined.push('\n');
+        }
+        combined.push_str(&next_line);
+        combined.push('\n');
+        if let Err(error) = crate::web::local_storage_try_set(WEB_STORAGE_KEY, &combined) {
+            log::warn!("the AI send log was not written: {error}");
+        }
     }
 }
 
@@ -69,7 +100,30 @@ pub fn summary_in(folder: &Path) -> Option<(usize, u64)> {
 
 /// The log's files and size, when there is a log.
 pub fn summary() -> Option<(usize, u64)> {
-    summary_in(&folder()?)
+    #[cfg(not(target_family = "wasm"))]
+    {
+        summary_in(&folder()?)
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let text = read_text()?;
+        Some((1, text.len() as u64))
+    }
+}
+
+/// Read the current TSV log contents when available.
+pub fn read_text() -> Option<String> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let p = path()?;
+        let text = std::fs::read_to_string(p).ok()?;
+        (!text.is_empty()).then_some(text)
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let text = crate::web::local_storage_get(WEB_STORAGE_KEY)?;
+        (!text.is_empty()).then_some(text)
+    }
 }
 
 /// Delete the log in `folder`.
@@ -81,9 +135,17 @@ pub fn delete_in(folder: &Path) -> std::io::Result<()> {
 }
 
 pub fn delete() -> std::io::Result<()> {
-    match folder() {
-        Some(folder) => delete_in(&folder),
-        None => Ok(()),
+    #[cfg(not(target_family = "wasm"))]
+    {
+        match folder() {
+            Some(folder) => delete_in(&folder),
+            None => Ok(()),
+        }
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        crate::web::local_storage_remove(WEB_STORAGE_KEY);
+        Ok(())
     }
 }
 

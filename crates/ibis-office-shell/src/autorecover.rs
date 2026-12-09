@@ -44,71 +44,114 @@ impl Default for AutoRecoverConfig {
     }
 }
 
+/// Whether standalone browser AutoRecover is active (disabled when embedded in a host or view-only).
+#[cfg(target_family = "wasm")]
+fn wasm_autorecover_active() -> bool {
+    !crate::host::is_connected() && !crate::embed::is_view_only()
+}
+
 /// The default directory for AutoRecover files.
 pub(crate) fn default_autorecover_dir() -> PathBuf {
-    // On this machine, not in the roaming profile (K0126): the unsaved work of a document is big and of this PC.
-    let base = crate::app_data::local_base();
-    let dir = base.unwrap_or_else(|| PathBuf::from(".")).join("ibisOffice").join("AutoRecover");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    #[cfg(not(target_family = "wasm"))]
+    {
+        // On this machine, not in the roaming profile (K0126): the unsaved work of a document is big and of this PC.
+        let base = crate::app_data::local_base();
+        let dir = base.unwrap_or_else(|| PathBuf::from(".")).join("ibisOffice").join("AutoRecover");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        PathBuf::from("IndexedDB (ibisoffice-autorecover)")
+    }
 }
 
 /// Where the config file is stored.
+#[cfg(not(target_family = "wasm"))]
 fn config_store_path() -> Option<PathBuf> {
     let base = crate::app_data::base();
     Some(base?.join("ibisOffice").join("autorecover-config.tsv"))
 }
 
-/// Load configuration from disk, or return default.
+/// Load configuration from disk (or browser settings on WASM), or return default.
 pub fn load_autorecover_config() -> AutoRecoverConfig {
-    let Some(path) = config_store_path() else { return AutoRecoverConfig::default() };
-    let Ok(content) = std::fs::read_to_string(path) else { return AutoRecoverConfig::default() };
-    let mut config = AutoRecoverConfig::default();
-    for line in content.lines() {
-        let parts: Vec<&str> = line.splitn(2, '\t').collect();
-        if parts.len() == 2 {
-            match parts[0] {
-                "enabled" => config.enabled = parts[1] == "1" || parts[1].eq_ignore_ascii_case("true"),
-                "interval_minutes" => {
-                    if let Ok(val) = parts[1].parse::<u32>() {
-                        config.interval_minutes = val.clamp(1, 120);
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let Some(path) = config_store_path() else { return AutoRecoverConfig::default() };
+        let Ok(content) = std::fs::read_to_string(path) else { return AutoRecoverConfig::default() };
+        let mut config = AutoRecoverConfig::default();
+        for line in content.lines() {
+            let parts: Vec<&str> = line.splitn(2, '\t').collect();
+            if parts.len() == 2 {
+                match parts[0] {
+                    "enabled" => config.enabled = parts[1] == "1" || parts[1].eq_ignore_ascii_case("true"),
+                    "interval_minutes" => {
+                        if let Ok(val) = parts[1].parse::<u32>() {
+                            config.interval_minutes = val.clamp(1, 120);
+                        }
                     }
+                    "keep_last_unsaved" => config.keep_last_unsaved = parts[1] == "1" || parts[1].eq_ignore_ascii_case("true"),
+                    "custom_location" => {
+                        config.custom_location = if parts[1].trim().is_empty() {
+                            None
+                        } else {
+                            Some(PathBuf::from(parts[1].trim()))
+                        };
+                    }
+                    _ => {}
                 }
-                "keep_last_unsaved" => config.keep_last_unsaved = parts[1] == "1" || parts[1].eq_ignore_ascii_case("true"),
-                "custom_location" => {
-                    config.custom_location = if parts[1].trim().is_empty() {
-                        None
-                    } else {
-                        Some(PathBuf::from(parts[1].trim()))
-                    };
-                }
-                _ => {}
             }
         }
+        config
     }
-    config
+    #[cfg(target_family = "wasm")]
+    {
+        let mut config = AutoRecoverConfig::default();
+        if let Some(val) = crate::settings::get("autorecover.enabled") {
+            config.enabled = val == "1" || val.eq_ignore_ascii_case("true");
+        }
+        if let Some(val) = crate::settings::get("autorecover.interval-minutes")
+            && let Ok(parsed) = u32::from_str_radix(val.trim(), 10)
+        {
+            config.interval_minutes = parsed.clamp(1, 120);
+        }
+        if let Some(val) = crate::settings::get("autorecover.keep-last-unsaved") {
+            config.keep_last_unsaved = val == "1" || val.eq_ignore_ascii_case("true");
+        }
+        config
+    }
 }
 
-/// Save configuration to disk.
+/// Save configuration to disk (or browser settings on WASM).
 pub fn save_autorecover_config(config: &AutoRecoverConfig) {
-    let Some(path) = config_store_path() else { return };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let Some(path) = config_store_path() else { return };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let loc_str = config.custom_location.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = format!(
+            "enabled\t{}\ninterval_minutes\t{}\nkeep_last_unsaved\t{}\ncustom_location\t{}\n",
+            if config.enabled { "1" } else { "0" },
+            config.interval_minutes,
+            if config.keep_last_unsaved { "1" } else { "0" },
+            loc_str
+        );
+        let _ = std::fs::write(path, text);
     }
-    let loc_str = config.custom_location.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    let text = format!(
-        "enabled\t{}\ninterval_minutes\t{}\nkeep_last_unsaved\t{}\ncustom_location\t{}\n",
-        if config.enabled { "1" } else { "0" },
-        config.interval_minutes,
-        if config.keep_last_unsaved { "1" } else { "0" },
-        loc_str
-    );
-    let _ = std::fs::write(path, text);
+    #[cfg(target_family = "wasm")]
+    {
+        crate::settings::set("autorecover.enabled", if config.enabled { "1" } else { "0" });
+        crate::settings::set("autorecover.interval-minutes", &config.interval_minutes.clamp(1, 120).to_string());
+        crate::settings::set("autorecover.keep-last-unsaved", if config.keep_last_unsaved { "1" } else { "0" });
+    }
 }
 
 /// For the scenarios: the AutoRecover settings are the defaults (the file is taken away), so that what one scenario saved (a press of the save page's check box turned them off) is not the next one's start.
 #[cfg(feature = "scenarios")]
 pub fn reset_config_for_scenarios() {
+    #[cfg(not(target_family = "wasm"))]
     if let Some(path) = config_store_path() {
         let _ = std::fs::remove_file(path);
     }
@@ -116,11 +159,14 @@ pub fn reset_config_for_scenarios() {
 
 /// Get effective directory for AutoRecover files.
 pub(crate) fn effective_autorecover_dir(config: &AutoRecoverConfig) -> PathBuf {
+    #[cfg(not(target_family = "wasm"))]
     if let Some(custom) = &config.custom_location {
         if custom.is_dir() || std::fs::create_dir_all(custom).is_ok() {
             return custom.clone();
         }
     }
+    #[cfg(target_family = "wasm")]
+    let _ = config;
     default_autorecover_dir()
 }
 
@@ -153,6 +199,7 @@ pub struct RecoveredFileEntry {
 }
 
 /// The recovery files (`.docx`, `.xlsx`, `.pptx`) in the AutoRecover folder `dir`, the newest name first.
+#[cfg(not(target_family = "wasm"))]
 pub fn scan_recovered_files(dir: &Path) -> Vec<RecoveredFileEntry> {
     let mut entries = Vec::new();
     let Ok(read_dir) = std::fs::read_dir(dir) else { return entries };
@@ -172,6 +219,33 @@ pub fn scan_recovered_files(dir: &Path) -> Vec<RecoveredFileEntry> {
     }
     entries.sort_by(|a, b| b.path.cmp(&a.path));
     entries
+}
+
+/// Convert browser IndexedDB snapshot metadata `(file_name, modified_ms, size_bytes)` into sidebar entries.
+#[cfg(target_family = "wasm")]
+fn wasm_recovered_entries(items: Vec<(String, u64, u64)>) -> Vec<RecoveredFileEntry> {
+    items
+        .into_iter()
+        .filter(|(name, _, _)| {
+            Path::new(name)
+                .extension()
+                .is_some_and(|ext| ["docx", "xlsx", "pptx"].iter().any(|e| ext.eq_ignore_ascii_case(e)))
+        })
+        .map(|(file_name, modified_ms, size_bytes)| {
+            let modified_str = if modified_ms > 0 {
+                format_timestamp_secs(modified_ms / 1000)
+            } else {
+                "-".to_string()
+            };
+            RecoveredFileEntry {
+                path: PathBuf::from(&file_name),
+                file_name,
+                modified_str,
+                size_bytes,
+                size_str: format_file_size(size_bytes),
+            }
+        })
+        .collect()
 }
 
 /// The settings panel's state.
@@ -199,9 +273,27 @@ impl BaseEditor {
         self.format_info().extension
     }
 
+    /// Returns `true` when AutoRecover snapshots must not be persisted to disk
+    /// (decrypted `.age`/OpenPGP envelopes or `Restricted` / `読後廃棄` / `持出禁止` / `機密性3` / `TLP:RED`).
+    pub(crate) fn should_skip_autorecover_for_doc(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        let path = self.path.as_deref().or_else(|| self.file_name.as_deref().map(Path::new));
+        #[cfg(target_family = "wasm")]
+        let path = self.file_name.as_deref().map(Path::new);
+        should_skip_autorecover(
+            path,
+            self.sensitivity_label.as_ref(),
+            self.opened_from_encrypted_envelope,
+        )
+    }
+
     /// A snapshot of the open file in the AutoRecover folder (`<name>_autorecover_<id>.<ext>`, the same file each time).
     #[cfg(not(target_family = "wasm"))]
     pub fn write_autorecover_snapshot(&mut self) -> Result<PathBuf, String> {
+        if self.should_skip_autorecover_for_doc() {
+            self.cleanup_active_autorecover_file();
+            return Err("autorecover disabled for protected/restricted document".to_string());
+        }
         let (stem, _) = self.name_parts();
         let config = load_autorecover_config();
         let dir = effective_autorecover_dir(&config);
@@ -215,6 +307,52 @@ impl BaseEditor {
         Ok(target)
     }
 
+    /// Write an AutoRecover snapshot to the standalone browser's IndexedDB (`ibisoffice-autorecover`).
+    #[cfg(target_family = "wasm")]
+    pub fn write_autorecover_snapshot_web(&mut self, cx: &mut Context<Self>) -> Result<String, String> {
+        if !wasm_autorecover_active() {
+            return Err(text("shell.autorecover.wasm").to_string());
+        }
+        if self.should_skip_autorecover_for_doc() {
+            self.cleanup_active_autorecover_file();
+            return Err("autorecover disabled for protected/restricted document".to_string());
+        }
+        if !self.has_document
+            || !matches!(self.kind(), ibis_formats::Kind::Document | ibis_formats::Kind::Workbook | ibis_formats::Kind::Presentation)
+        {
+            return Err(text("_shell.this-file-cannot-be-saved-yet").to_string());
+        }
+        if self.is_csv_streaming {
+            return Err(text("file.csv-loading-blocked").to_string());
+        }
+        if self.is_jtd_read_only() {
+            return Err(text("jtd.read-only").to_string());
+        }
+        if let Some(why) = crate::format::with_format!(self, save_refused(self)) {
+            return Err(why);
+        }
+        let (stem, _) = self.name_parts();
+        let name = format!("{stem}_autorecover_{}.{}", self.file_id, self.autorecover_extension());
+        let source = self.source.clone().ok_or_else(|| text("_shell.this-file-cannot-be-saved-yet").to_string())?;
+        let bytes = source.save(&self.presentation_for_save(), ibis_formats::SaveOptions::default()).map_err(|e| e.to_string())?;
+        let (bytes, _) = self.without_signatures(bytes, true);
+        let bytes = match &self.protection_password {
+            Some(password) => crate::save::protect(&bytes, password)?,
+            None => bytes,
+        };
+        let now_ms = crate::clock::unix_millis();
+        self.active_autorecover_file = Some(PathBuf::from(&name));
+        self.last_autorecover_ms = now_ms;
+        let name_for_put = name.clone();
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = crate::web::autorecover_put(&name_for_put, &bytes, now_ms).await {
+                let _ = this.update(cx, |editor, cx| editor.tell_save_failure(&err, cx));
+            }
+        })
+        .detach();
+        Ok(name)
+    }
+
     /// The timer's look: a snapshot when it is on, this file has edits not saved and the interval has passed. Whether it
     /// wrote one.
     #[cfg(not(target_family = "wasm"))]
@@ -226,6 +364,10 @@ impl BaseEditor {
     /// every look of the timer).
     #[cfg(not(target_family = "wasm"))]
     pub fn autorecover_tick_result(&mut self, now_ms: u64) -> Result<bool, String> {
+        if self.should_skip_autorecover_for_doc() {
+            self.cleanup_active_autorecover_file();
+            return Ok(false);
+        }
         let config = load_autorecover_config();
         let doc_freq = crate::format::with_format!(self, autorecover_minutes(self));
         if !config.enabled || self.autorecover_off || doc_freq == Some(0) || !self.has_document || self.is_recovered || !self.document.can_undo() {
@@ -244,19 +386,60 @@ impl BaseEditor {
         }
     }
 
+    #[cfg(target_family = "wasm")]
+    fn autorecover_tick_result_web(&mut self, now_ms: u64, cx: &mut Context<Self>) -> Result<bool, String> {
+        if !wasm_autorecover_active() {
+            return Ok(false);
+        }
+        if self.should_skip_autorecover_for_doc() {
+            self.cleanup_active_autorecover_file();
+            return Ok(false);
+        }
+        let config = load_autorecover_config();
+        let doc_freq = crate::format::with_format!(self, autorecover_minutes(self));
+        if !config.enabled
+            || self.autorecover_off
+            || doc_freq == Some(0)
+            || !self.has_document
+            || self.is_recovered
+            || !self.document.can_undo()
+            || !matches!(self.kind(), ibis_formats::Kind::Document | ibis_formats::Kind::Workbook | ibis_formats::Kind::Presentation)
+        {
+            return Ok(false);
+        }
+        let interval_minutes = doc_freq.filter(|&f| f > 0).unwrap_or(config.interval_minutes);
+        if now_ms.saturating_sub(self.last_autorecover_ms) < u64::from(interval_minutes) * 60_000 {
+            return Ok(false);
+        }
+        match self.write_autorecover_snapshot_web(cx) {
+            Ok(_) => Ok(true),
+            Err(error) => {
+                self.last_autorecover_ms = now_ms;
+                Err(error)
+            }
+        }
+    }
+
     /// What the timer does at each look: a snapshot when one is due, and a failure to write it told like any failed save (the file is not in the AutoRecover folder: a crash would
     /// lose the edits).
-    #[cfg(not(target_family = "wasm"))]
     pub fn autorecover_tick_told(&mut self, now_ms: u64, cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
         if let Err(error) = self.autorecover_tick_result(now_ms) {
+            self.tell_save_failure(&error, cx);
+        }
+        #[cfg(target_family = "wasm")]
+        if let Err(error) = self.autorecover_tick_result_web(now_ms, cx) {
             self.tell_save_failure(&error, cx);
         }
     }
 
     /// Start the timer of this window (once): every half minute it looks whether a snapshot is due.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn start_autorecover_timer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.autorecover_timer_started || cfg!(feature = "scenarios") {
+            return;
+        }
+        #[cfg(target_family = "wasm")]
+        if !wasm_autorecover_active() {
             return;
         }
         self.autorecover_timer_started = true;
@@ -281,10 +464,18 @@ impl BaseEditor {
                 let _ = std::fs::remove_file(path);
             }
         }
+        #[cfg(target_family = "wasm")]
+        if let Some(path) = self.active_autorecover_file.take() {
+            crate::web::autorecover_delete(&path.to_string_lossy());
+        }
     }
 
     /// Closed without saving: the snapshot stays as `Unsaved_…` when that is asked for (and there are edits), else it goes.
     pub(crate) fn preserve_or_cleanup_autorecover_on_discard(&mut self) {
+        if self.should_skip_autorecover_for_doc() {
+            self.cleanup_active_autorecover_file();
+            return;
+        }
         #[cfg(not(target_family = "wasm"))]
         {
             let config = load_autorecover_config();
@@ -296,6 +487,21 @@ impl BaseEditor {
                     let _ = std::fs::rename(&path, &unsaved);
                 } else if path.exists() {
                     let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let config = load_autorecover_config();
+            if let Some(path) = self.active_autorecover_file.take() {
+                let old_name = path.to_string_lossy().into_owned();
+                if wasm_autorecover_active() && config.keep_last_unsaved && self.document.can_undo() {
+                    let (stem, _) = self.name_parts();
+                    let now_ms = crate::clock::unix_millis();
+                    let unsaved = format!("Unsaved_{stem}_{now_ms}.{}", self.autorecover_extension());
+                    crate::web::autorecover_rename(&old_name, &unsaved, now_ms);
+                } else {
+                    crate::web::autorecover_delete(&old_name);
                 }
             }
         }
@@ -377,6 +583,7 @@ impl BaseEditor {
                 return cx.notify();
             }
         };
+        #[cfg(not(target_family = "wasm"))]
         let custom_location = if location.is_empty() || location == default_autorecover_dir().to_string_lossy() {
             None
         } else {
@@ -386,6 +593,11 @@ impl BaseEditor {
                 return cx.notify();
             }
             Some(path)
+        };
+        #[cfg(target_family = "wasm")]
+        let custom_location = {
+            let _ = location;
+            None
         };
         save_autorecover_config(&AutoRecoverConfig { enabled, interval_minutes, keep_last_unsaved, custom_location });
         self.autorecover_off = disable;
@@ -414,19 +626,21 @@ impl BaseEditor {
             .p_0().child(check("autorecover-enabled", enabled, "shell.autorecover.enable", |p| p.enabled = !p.enabled))
             .child(v_flex().gap(px(4.)).child(note("shell.autorecover.minutes")).child(crate::chrome::text_field(&interval_input).unit(text("field.minutes"),px(28.)).spinner("autorecover-interval", crate::chrome::SpinnerSpec::new(1.0, 3).range(1.0, 120.0).integer_only(), cx, |_, _, _, _| {})))
             .child(check("autorecover-keep", keep, "shell.autorecover.keep", |p| p.keep_last_unsaved = !p.keep_last_unsaved))
-            .child(
-                v_flex()
-                    .gap(px(4.))
-                    .child(note("shell.autorecover.location"))
-                    .child(crate::chrome::text_field(&location_input).full_width().path_picker("autorecover-browse",crate::chrome::PathMode::Folder,&[],cx,|_,_,_,_|{}))
-                    .child(crate::chrome::action_button("autorecover-reset").small().w(px(160.)).self_start().label(text("shell.autorecover.reset-location")).on_click(cx.listener(|this, _, window, cx| {
-                        let default = default_autorecover_dir().to_string_lossy().into_owned();
-                        if let Some(p) = this.autorecover_settings.as_ref() {
-                            p.location_input.update(cx, |input, cx| input.set_value(default, window, cx));
-                        }
-                        cx.notify();
-                    }))),
-            )
+            .when(cfg!(not(target_family = "wasm")), |el| {
+                el.child(
+                    v_flex()
+                        .gap(px(4.))
+                        .child(note("shell.autorecover.location"))
+                        .child(crate::chrome::text_field(&location_input).full_width().path_picker("autorecover-browse",crate::chrome::PathMode::Folder,&[],cx,|_,_,_,_|{}))
+                        .child(crate::chrome::action_button("autorecover-reset").small().w(px(160.)).self_start().label(text("shell.autorecover.reset-location")).on_click(cx.listener(|this, _, window, cx| {
+                            let default = default_autorecover_dir().to_string_lossy().into_owned();
+                            if let Some(p) = this.autorecover_settings.as_ref() {
+                                p.location_input.update(cx, |input, cx| input.set_value(default, window, cx));
+                            }
+                            cx.notify();
+                        }))),
+                )
+            })
             .child(check("autorecover-disable", disable, "shell.autorecover.disable-file", |p| p.disable_for_this_file = !p.disable_for_this_file))
             .child(crate::chrome::action_button("autorecover-now").w(px(160.)).self_start().label(text("shell.autorecover.save-now")).on_click(cx.listener(|this, _, _, cx| {
                 #[cfg(not(target_family = "wasm"))]
@@ -435,7 +649,10 @@ impl BaseEditor {
                     Err(e) => format!("{}: {e}", text("shell.autorecover.now-failed")),
                 };
                 #[cfg(target_family = "wasm")]
-                let m = text("shell.autorecover.wasm").to_string();
+                let m = match this.write_autorecover_snapshot_web(cx) {
+                    Ok(name) => format!("{} ({name})", text("shell.autorecover.now-done")),
+                    Err(e) => format!("{}: {e}", text("shell.autorecover.now-failed")),
+                };
                 if let Some(p) = this.autorecover_settings.as_mut() {
                     p.message = m;
                 }
@@ -456,11 +673,42 @@ impl BaseEditor {
 
     /// ファイル > 未保存のファイルの回復…: the panel, with what the AutoRecover folder holds.
     pub fn open_recover_unsaved(&mut self, cx: &mut Context<Self>) {
-        let entries = scan_recovered_files(&effective_autorecover_dir(&load_autorecover_config()));
-        self.recover_unsaved = Some(RecoverUnsavedPanel { entries, message: String::new() });
-        self.autorecover_settings = None;
-        self.sidebar_open = true;
-        cx.notify();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let entries = scan_recovered_files(&effective_autorecover_dir(&load_autorecover_config()));
+            self.recover_unsaved = Some(RecoverUnsavedPanel { entries, message: String::new() });
+            self.autorecover_settings = None;
+            self.sidebar_open = true;
+            cx.notify();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            if !wasm_autorecover_active() {
+                self.recover_unsaved = Some(RecoverUnsavedPanel {
+                    entries: Vec::new(),
+                    message: text("shell.autorecover.wasm").to_string(),
+                });
+                self.autorecover_settings = None;
+                self.sidebar_open = true;
+                cx.notify();
+                return;
+            }
+            self.recover_unsaved = Some(RecoverUnsavedPanel { entries: Vec::new(), message: String::new() });
+            self.autorecover_settings = None;
+            self.sidebar_open = true;
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                let items = crate::web::autorecover_list().await;
+                let entries = wasm_recovered_entries(items);
+                let _ = this.update(cx, |editor, cx| {
+                    if let Some(panel) = editor.recover_unsaved.as_mut() {
+                        panel.entries = entries;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     /// Open the recovery file `index` of the panel: untitled (saving asks for a name), with the banner.
@@ -493,22 +741,110 @@ impl BaseEditor {
             }
         }
         #[cfg(target_family = "wasm")]
-        let _ = (entry, window, cx);
+        {
+            if !wasm_autorecover_active() {
+                if let Some(p) = self.recover_unsaved.as_mut() {
+                    p.message = text("shell.autorecover.wasm").to_string();
+                }
+                cx.notify();
+                return;
+            }
+            cx.spawn_in(window, async move |this, cx| {
+                let fetched = crate::web::autorecover_get(&entry.file_name).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let bytes = match fetched {
+                        Ok(Some(bytes)) => bytes,
+                        Ok(None) => {
+                            if let Some(p) = this.recover_unsaved.as_mut() {
+                                p.message = text("shell.autorecover.empty").to_string();
+                            }
+                            cx.notify();
+                            return;
+                        }
+                        Err(err) => {
+                            if let Some(p) = this.recover_unsaved.as_mut() {
+                                p.message = format!("{}: {err}", text("shell.autorecover.open-failed"));
+                            }
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    let recovered_name = crate::i18n::format("shell.autorecover.recovered-name", &[("file_name", &entry.file_name)]);
+                    let mut plain = bytes;
+                    let mut active_password = None;
+                    if ibis_formats::is_encrypted(&plain) {
+                        if let Some(pw) = this.protection_password.clone()
+                            && let Ok(decrypted) = ibis_formats::decrypt(&plain, &pw)
+                        {
+                            plain = decrypted;
+                            active_password = Some(pw);
+                        } else {
+                            this.web.local_file_handle = wasm_bindgen::JsValue::UNDEFINED;
+                            this.is_recovered = true;
+                            this.active_autorecover_file = Some(entry.path);
+                            this.recover_unsaved = None;
+                            this.open_web_document_with_password(
+                                recovered_name,
+                                plain,
+                                crate::editor::WebDocumentOrigin::Other,
+                                wasm_bindgen::JsValue::UNDEFINED,
+                                None,
+                                window,
+                                cx,
+                            )
+                            .detach();
+                            return;
+                        }
+                    }
+                    match ibis_formats::open(plain) {
+                        Ok(opened) => {
+                            let name: SharedString = recovered_name.into();
+                            this.load(opened.presentation, name, window, cx);
+                            this.set_loaded_source(std::sync::Arc::new(opened.source));
+                            this.protection_password = active_password;
+                            this.web.local_file_handle = wasm_bindgen::JsValue::UNDEFINED;
+                            this.is_recovered = true;
+                            this.active_autorecover_file = Some(entry.path);
+                            this.recover_unsaved = None;
+                            this.set_status(text("shell.autorecover.opened").to_string(), cx);
+                        }
+                        Err(err) => {
+                            if let Some(p) = this.recover_unsaved.as_mut() {
+                                p.message = format!("{}: {}", text("shell.autorecover.open-failed"), crate::fixed_layout::readable(&err.to_string()));
+                            }
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     pub(crate) fn delete_recovered_entry(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(path) = self.recover_unsaved.as_ref().and_then(|p| p.entries.get(index)).map(|e| e.path.clone()) {
-            #[cfg(not(target_family = "wasm"))]
-            let _ = std::fs::remove_file(path);
-            #[cfg(target_family = "wasm")]
-            let _ = path;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if let Some(path) = self.recover_unsaved.as_ref().and_then(|p| p.entries.get(index)).map(|e| e.path.clone()) {
+                let _ = std::fs::remove_file(path);
+            }
+            let entries = scan_recovered_files(&effective_autorecover_dir(&load_autorecover_config()));
+            if let Some(p) = self.recover_unsaved.as_mut() {
+                p.entries = entries;
+                p.message = text("shell.autorecover.deleted").to_string();
+            }
+            cx.notify();
         }
-        let entries = scan_recovered_files(&effective_autorecover_dir(&load_autorecover_config()));
-        if let Some(p) = self.recover_unsaved.as_mut() {
-            p.entries = entries;
-            p.message = text("shell.autorecover.deleted").to_string();
+        #[cfg(target_family = "wasm")]
+        {
+            if let Some(p) = self.recover_unsaved.as_mut() {
+                if index < p.entries.len() {
+                    let removed = p.entries.remove(index);
+                    crate::web::autorecover_delete(&removed.file_name);
+                    p.message = text("shell.autorecover.deleted").to_string();
+                }
+            }
+            cx.notify();
         }
-        cx.notify();
     }
 
     pub fn recover_unsaved_panel(&mut self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
@@ -550,5 +886,57 @@ impl BaseEditor {
 
             .action(crate::chrome::dialog_cancel_definition(cx));
         Some(SidebarPanel::with_footer(text("shell.autorecover.recover-title"), body.into_any_element(), footer))
+    }
+}
+
+/// Returns `true` when AutoRecover snapshots and `Unsaved_*` retention must be skipped
+/// for confidential/restricted documents or encrypted `.age`/OpenPGP envelopes.
+pub(crate) fn should_skip_autorecover(
+    path: Option<&Path>,
+    label: Option<&ibis_formats::sensitivity::SensitivityLabel>,
+    opened_from_encrypted_envelope: bool,
+) -> bool {
+    crate::recent_files::should_omit_from_recent(
+        path.unwrap_or_else(|| Path::new("")),
+        label,
+        opened_from_encrypted_envelope,
+    )
+}
+
+#[cfg(test)]
+mod autorecover_dlp_tests {
+    use super::should_skip_autorecover;
+    use ibis_formats::sensitivity::SensitivityLabel;
+    use std::path::Path;
+
+    #[test]
+    fn skips_autorecover_for_encrypted_envelopes_and_restricted_labels() {
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/plain.docx")), None, true));
+        assert!(should_skip_autorecover(None, None, true));
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/secret.docx.age")), None, false));
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/secret.pdf.gpg")), None, false));
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/secret.xlsx.pgp")), None, false));
+
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/[TLP:RED]_brief.docx")), None, false));
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/[読後廃棄]_notes.docx")), None, false));
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/持出禁止_plan.xlsx")), None, false));
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/[機密性3]_memo.docx")), None, false));
+
+        let restricted = SensitivityLabel::from_name("極秘");
+        assert!(should_skip_autorecover(None, Some(&restricted), false));
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/report.docx")), Some(&restricted), false));
+
+        let mut tagged = SensitivityLabel::from_name("社内限り");
+        tagged.tags = vec!["読後廃棄".to_string()];
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/doc.docx")), Some(&tagged), false));
+    }
+
+    #[test]
+    fn allows_autorecover_for_public_and_internal_documents() {
+        assert!(!should_skip_autorecover(None, None, false));
+        assert!(!should_skip_autorecover(Some(Path::new("/tmp/draft.docx")), None, false));
+
+        let internal = SensitivityLabel::from_name("社内限り");
+        assert!(!should_skip_autorecover(Some(Path::new("/tmp/notes.xlsx")), Some(&internal), false));
     }
 }

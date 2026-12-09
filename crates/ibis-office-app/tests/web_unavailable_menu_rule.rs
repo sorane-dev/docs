@@ -7,11 +7,7 @@
 use std::path::{Path, PathBuf};
 
 /// The function of an export that has no browser version, and the menu ids that call it.
-const FUNCTIONS: &[(&str, &[&str])] = &[
-    ("export_png", &["file.export.png", "pptx.export-all-slides-png"]),
-    ("export_current_slide_png", &["pptx.export-slide-png"]),
-    ("export_gif", &["file.export.gif"]),
-];
+const FUNCTIONS: &[(&str, &[&str])] = &[];
 /// Listed without a function of its own (a menu item with no handler: it never did anything).
 const NO_HANDLER: &[&str] = &["file.export.svg"];
 
@@ -61,7 +57,9 @@ fn every_command_without_a_browser_version_is_listed_as_disabled() {
         let quoted = format!("\"{id}\"");
         assert!(files.iter().any(|p| std::fs::read_to_string(p).is_ok_and(|s| s.contains(&quoted))), "{id} is a menu id");
     }
-    assert!(ibis_office_shell::chrome::is_listed_not_in_the_browser("file.export.png"));
-    assert!(!ibis_office_shell::chrome::not_in_the_browser("file.export.png") || cfg!(target_family = "wasm"), "on the desktop nothing is disabled by it");
+    assert!(ibis_office_shell::chrome::is_listed_not_in_the_browser("file.export.svg"));
+    assert!(!ibis_office_shell::chrome::not_in_the_browser("file.export.svg") || cfg!(target_family = "wasm"), "on the desktop nothing is disabled by it");
+    assert!(!ibis_office_shell::chrome::is_listed_not_in_the_browser("file.export.png"), "what the browser writes is not in the list");
+    assert!(!ibis_office_shell::chrome::is_listed_not_in_the_browser("file.export.gif"), "what the browser writes is not in the list");
     assert!(!ibis_office_shell::chrome::is_listed_not_in_the_browser("file.export.pdf"), "what the browser writes is not in the list");
 }

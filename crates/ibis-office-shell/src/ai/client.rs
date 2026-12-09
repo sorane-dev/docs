@@ -14,7 +14,9 @@
 //! the Chat Completions request and the OpenAI-compatible way of talking. Rewritten here (curl configuration instead of arguments,
 //! no redirects, the three services' own headers).
 
+#[cfg(not(target_family = "wasm"))]
 use std::io::Write as _;
+#[cfg(not(target_family = "wasm"))]
 use std::process::{Command, Stdio};
 
 use super::connection::{Service, check_base_url};
@@ -89,6 +91,7 @@ pub(crate) struct Request {
 
 /// A value inside curl's configuration file: in double quotes, with `\` `"` and the control characters escaped.
 // limit-ok: sized by data already in memory (the input's own length), not by a number read from a file
+#[cfg(not(target_family = "wasm"))]
 fn config_quote(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
@@ -108,6 +111,7 @@ fn config_quote(value: &str) -> String {
 }
 
 /// curl's configuration for a request (what goes to its standard input).
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn curl_config(request: &Request) -> String {
     let mut config = String::new();
     config.push_str("silent\nshow-error\n");
@@ -132,6 +136,7 @@ pub(crate) fn curl_config(request: &Request) -> String {
     config
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn curl_command() -> Command {
     let mut curl = Command::new("curl");
     #[cfg(windows)]
@@ -146,6 +151,7 @@ pub(crate) fn curl_command() -> Command {
 }
 
 /// The error of curl itself (it could not get an answer): the id of the summary and the words for the detail.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn curl_failure(code: Option<i32>, stderr: &str) -> TestError {
     let summary = match code {
         Some(6) | Some(7) => "shell.ai.error.unreachable",
@@ -164,6 +170,7 @@ pub(crate) fn curl_failure(code: Option<i32>, stderr: &str) -> TestError {
 }
 
 /// Do the request. A missing `curl` or an answer that never came is an `Err`; any HTTP status is an `Ok` (the caller decides).
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn run(request: &Request) -> Result<Answer, TestError> {
     let mut child = curl_command().spawn().map_err(|e| TestError { models: Vec::new(), summary: "shell.ai.error.network", detail: format!("curl: {e}") })?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -181,6 +188,15 @@ pub(crate) fn run(request: &Request) -> Result<Answer, TestError> {
     }
 }
 
+#[cfg(target_family = "wasm")]
+pub(crate) fn run(_request: &Request) -> Result<Answer, TestError> {
+    Err(TestError {
+        models: Vec::new(),
+        summary: "shell.ai.error.network",
+        detail: "synchronous HTTP is unavailable in the browser".to_string(),
+    })
+}
+
 /// How many times a send that the service answered 503 (busy: Google's "The model is overloaded") is sent again, and the wait before each (1 s, then 2 s; a few milliseconds in the tests).
 /// The one place the test connection and the chat share (`run_retrying`, `chat::run`): the answer's `Retry-After` is not read, a short wait of our own is.
 pub(crate) const BUSY_RETRIES: usize = 2;
@@ -194,6 +210,7 @@ pub(crate) fn busy_wait(status: u32, attempt: usize) -> Option<std::time::Durati
 }
 
 /// `run`, and again after a wait while the service says it is busy (503), a few times.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn run_retrying(request: &Request) -> Result<Answer, TestError> {
     let mut attempt = 0;
     loop {
@@ -405,6 +422,8 @@ pub(crate) fn auth_headers(service: Service, key: &str) -> Vec<(String, String)>
         Service::Claude => {
             headers.push(("x-api-key".into(), key.to_string()));
             headers.push(("anthropic-version".into(), "2023-06-01".into()));
+            #[cfg(target_family = "wasm")]
+            headers.push(("anthropic-dangerous-direct-browser-access".into(), "true".into()));
         }
         Service::Gemini => headers.push(("x-goog-api-key".into(), key.to_string())),
         // Bedrock is signed with the AWS credentials (`aws.rs`), not given a key.
@@ -453,6 +472,7 @@ fn chat_request(target: &TestTarget, model: &str, base: &str) -> Request {
 }
 
 /// Read the service's list of models: the answer of its list address (a 401, 403, 429, a redirect or a server error is the error) and the models in it (Gemini by pages, only those that answer `generateContent`).
+#[cfg(not(target_family = "wasm"))]
 fn read_list(target: &TestTarget, base: &str) -> Result<(Answer, Vec<String>), TestError> {
     let list = Request { method: "GET", url: models_url(target.service, base), headers: auth_headers(target.service, &target.key), body: None, max_seconds: target.max_seconds, stream: false };
     let answer = run_retrying(&list)?;
@@ -482,6 +502,7 @@ fn read_list(target: &TestTarget, base: &str) -> Result<(Answer, Vec<String>), T
 }
 
 /// The models the service has, for the panel's dropdown (K0138): `Err` when the list cannot be read (the address, the key, the network); a service that has no list gives an empty one (Bedrock has none read here).
+#[cfg(not(target_family = "wasm"))]
 pub fn list_models(target: &TestTarget) -> Result<Vec<String>, TestError> {
     let checked = check_base_url(&target.base_url).map_err(|_| TestError { models: Vec::new(), summary: "shell.ai.error.address", detail: target.base_url.clone() })?;
     if target.service == Service::Bedrock {
@@ -493,6 +514,7 @@ pub fn list_models(target: &TestTarget) -> Result<Vec<String>, TestError> {
 
 /// Test a connection: the address is checked again (the settings file can be edited by hand), the service's models are asked for: a list that is read is the test (K0138: no model is asked); a service with no list is
 /// tested by one short question of the model the connection is used with. Blocking: call it off the UI thread.
+#[cfg(not(target_family = "wasm"))]
 pub fn test_connection(target: &TestTarget) -> Result<TestOk, TestError> {
     let started = crate::clock::Instant::now();
     let checked = check_base_url(&target.base_url).map_err(|_| TestError { models: Vec::new(), summary: "shell.ai.error.address", detail: target.base_url.clone() })?;
@@ -593,6 +615,7 @@ pub fn test_connection(target: &TestTarget) -> Result<TestOk, TestError> {
 }
 
 /// The test connection of Bedrock: one short question through `converse`, signed with the AWS credentials of the environment, the profile or its SSO login (read now).
+#[cfg(not(target_family = "wasm"))]
 fn test_bedrock(target: &TestTarget, checked: &super::connection::CheckedUrl, started: crate::clock::Instant) -> Result<TestOk, TestError> {
     use super::aws::{self, CredentialsError, SystemSource};
     // A connection has no model of its own (K0138): the test asks the first model the service is known by.
@@ -613,6 +636,193 @@ fn test_bedrock(target: &TestTarget, checked: &super::connection::CheckedUrl, st
         return Err(naming_model(model, http_failure(&answer, "")));
     }
     Ok(TestOk { model: model.to_string(), millis: started.elapsed().as_millis() as u64, models: Vec::new(), unlisted: false })
+}
+
+#[cfg(target_family = "wasm")]
+async fn read_list_async(target: &TestTarget, base: &str) -> Result<(Answer, Vec<String>), TestError> {
+    let list = Request {
+        method: "GET",
+        url: models_url(target.service, base),
+        headers: auth_headers(target.service, &target.key),
+        body: None,
+        max_seconds: target.max_seconds,
+        stream: false,
+    };
+    let answer = super::web_fetch::fetch_retrying(&list).await?;
+    let mut models = Vec::new();
+    if (200..300).contains(&answer.status) {
+        models = parse_models(target.service, &answer.body);
+        if target.service == Service::Gemini {
+            let mut token = serde_json::from_str::<serde_json::Value>(&answer.body)
+                .ok()
+                .and_then(|v| v.get("nextPageToken").and_then(|t| t.as_str()).map(str::to_string));
+            for _ in 0..10 {
+                let Some(next) = token.take().filter(|t| !t.is_empty()) else {
+                    break;
+                };
+                let page = Request {
+                    method: "GET",
+                    url: format!("{}?pageSize=1000&pageToken={next}", models_url(target.service, base)),
+                    headers: auth_headers(target.service, &target.key),
+                    body: None,
+                    max_seconds: target.max_seconds,
+                    stream: false,
+                };
+                let Ok(page) = super::web_fetch::fetch_text(&page).await else {
+                    break;
+                };
+                if !(200..300).contains(&page.status) {
+                    break;
+                }
+                models.extend(parse_models(target.service, &page.body));
+                token = serde_json::from_str::<serde_json::Value>(&page.body)
+                    .ok()
+                    .and_then(|v| v.get("nextPageToken").and_then(|t| t.as_str()).map(str::to_string));
+            }
+            models.sort();
+            models.dedup();
+        }
+    } else if matches!(answer.status, 401 | 403 | 429) || answer.status >= 500 || (300..400).contains(&answer.status) {
+        return Err(http_failure(&answer, &target.key));
+    }
+    Ok((answer, models))
+}
+
+#[cfg(target_family = "wasm")]
+pub async fn list_models_async(target: &TestTarget) -> Result<Vec<String>, TestError> {
+    let checked = check_base_url(&target.base_url).map_err(|_| TestError {
+        models: Vec::new(),
+        summary: "shell.ai.error.address",
+        detail: target.base_url.clone(),
+    })?;
+    if target.service == Service::Bedrock {
+        return Ok(Vec::new());
+    }
+    let (answer, models) = read_list_async(target, checked.url.as_str()).await?;
+    if (200..300).contains(&answer.status) {
+        Ok(models)
+    } else {
+        Err(http_failure(&answer, &target.key))
+    }
+}
+
+#[cfg(target_family = "wasm")]
+pub async fn test_connection_async(target: &TestTarget) -> Result<TestOk, TestError> {
+    let started = crate::clock::Instant::now();
+    let checked = check_base_url(&target.base_url).map_err(|_| TestError {
+        models: Vec::new(),
+        summary: "shell.ai.error.address",
+        detail: target.base_url.clone(),
+    })?;
+    if target.service == Service::Bedrock {
+        return Err(TestError {
+            models: Vec::new(),
+            summary: "shell.ai.error.aws-credentials",
+            detail: "Amazon Bedrock requires local AWS credentials (desktop only).".to_string(),
+        });
+    }
+    let base = checked.url.as_str();
+    let (answer, mut models) = read_list_async(target, base).await?;
+    let unusable = target
+        .connection_id
+        .as_deref()
+        .map(super::connection::unusable_models)
+        .unwrap_or_default();
+    models.retain(|m| !unusable.contains(m));
+    let mut ordered = ordered_models(target.service, models.clone(), &unusable);
+    if (200..300).contains(&answer.status) && !ordered.is_empty() {
+        return Ok(TestOk {
+            model: String::new(),
+            millis: started.elapsed().as_millis() as u64,
+            models,
+            unlisted: false,
+        });
+    }
+    let mut model = model_to_ask(target.service, &target.model, &models, false, &unusable, "");
+    if model.is_empty() {
+        return if (200..300).contains(&answer.status) {
+            Ok(TestOk {
+                model,
+                millis: started.elapsed().as_millis() as u64,
+                models,
+                unlisted: false,
+            })
+        } else {
+            Err(http_failure(&answer, &target.key))
+        };
+    }
+    let responses_request = |model: &str| Request {
+        method: "POST",
+        url: format!("{base}/responses"),
+        headers: auth_headers(target.service, &target.key),
+        body: Some(serde_json::json!({"model": model, "input": PING}).to_string()),
+        max_seconds: target.max_seconds,
+        stream: false,
+    };
+    let open_ai = matches!(target.service, Service::OpenAi | Service::Compat);
+    let mut asked = model.clone();
+    let mut answer = if open_ai && target.format == super::connection::ApiFormat::Responses {
+        super::web_fetch::fetch_retrying(&responses_request(&model)).await?
+    } else {
+        super::web_fetch::fetch_retrying(&chat_request(target, &model, base)).await?
+    };
+    let mut quota_retried = false;
+    for _ in 0..5 {
+        if target.service != Service::Gemini {
+            break;
+        }
+        let interactions = answer.status == 400 && is_interactions_only(&answer.body);
+        let zero = answer.status == 429 && is_quota_zero(&answer.body);
+        if !(interactions || (zero && !quota_retried)) {
+            break;
+        }
+        models.retain(|m| *m != model);
+        ordered.retain(|m| *m != model);
+        if let Some(id) = &target.connection_id {
+            if zero {
+                super::connection::remember_quota_zero(id, &model);
+            } else {
+                super::connection::remember_unusable(id, &model);
+            }
+        }
+        match ordered.first().cloned() {
+            Some(next) => {
+                if zero {
+                    quota_retried = true;
+                    super::web_fetch::sleep_ms(2000).await;
+                }
+                asked = next.clone();
+                model = next;
+                answer = super::web_fetch::fetch_retrying(&chat_request(target, &model, base)).await?;
+            }
+            None => break,
+        }
+    }
+    if open_ai && target.format == super::connection::ApiFormat::Auto && (answer.status == 400 || answer.status == 404) {
+        let lower = answer.body.to_ascii_lowercase();
+        if lower.contains("v1/responses") || lower.contains("responses api") || lower.contains("/responses") {
+            answer = super::web_fetch::fetch_text(&responses_request(&model)).await?;
+            if (200..300).contains(&answer.status)
+                && let Some(id) = &target.connection_id
+            {
+                super::connection::remember_responses(id);
+            }
+        }
+    }
+    if answer.status == 404 && !models.is_empty() {
+        return Err(model_not_found(&model, models));
+    }
+    if !(200..300).contains(&answer.status) {
+        let error = naming_model(&asked, http_failure(&answer, &target.key));
+        return Err(TestError { models, ..error });
+    }
+    let unlisted = !models.is_empty() && !models.iter().any(|m| *m == model);
+    Ok(TestOk {
+        model,
+        millis: started.elapsed().as_millis() as u64,
+        models,
+        unlisted,
+    })
 }
 
 #[cfg(any(test, feature = "scenarios"))]

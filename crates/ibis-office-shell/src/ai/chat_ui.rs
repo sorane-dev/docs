@@ -268,19 +268,11 @@ impl BaseEditor {
         let (run, words) = self.ai_chat.queue.remove(0);
         self.ai_chat.run = Some(run.clone());
         super::link::set_state(cx, &run, "running");
-        if let Some(reason) = self.ai_dlp_block_message() {
-            self.ai_link_event(cx, serde_json::json!({"type": "error", "summary": "dlp_blocked", "detail": reason}));
-            self.ai_chat.error = Some(TestError { models: Vec::new(), summary: "shell.ai.dlp.blocked-password", detail: reason });
-            self.ai_end_run("failed", cx);
-            return;
-        }
         let Some(via) = self.ai_via() else {
             self.ai_link_event(cx, serde_json::json!({"type": "error", "summary": "no_connection"}));
             self.ai_end_run("failed", cx);
             return;
         };
-        let mut messages = self.ai_chat.messages.clone();
-        messages.push(ChatMsg::user(words.clone()));
         let target = match self.ai_target_via(&via) {
             Ok(target) => target,
             Err(error) => {
@@ -290,6 +282,24 @@ impl BaseEditor {
                 return;
             }
         };
+        let is_local = crate::ai_dlp::ai_target_is_local_llm(&target);
+        if let Some(reason) = self.ai_dlp_block_message_for_local(is_local) {
+            self.ai_link_event(cx, serde_json::json!({"type": "error", "summary": "dlp_blocked", "detail": reason}));
+            self.ai_chat.error = Some(TestError { models: Vec::new(), summary: "shell.ai.dlp.blocked-password", detail: reason });
+            self.ai_end_run("failed", cx);
+            return;
+        }
+        let words = match crate::ai_dlp::apply_outbound_ai_content_dlp(&words, is_local, crate::ai_dlp::content_dlp_mode()) {
+            crate::ai_dlp::OutboundDlpOutcome::Blocked { reason, .. } => {
+                self.ai_link_event(cx, serde_json::json!({"type": "error", "summary": "dlp_content_blocked", "detail": reason}));
+                self.ai_chat.error = Some(TestError { models: Vec::new(), summary: "shell.ai.dlp.content-blocked", detail: reason });
+                self.ai_end_run("failed", cx);
+                return;
+            }
+            crate::ai_dlp::OutboundDlpOutcome::Allowed { text, .. } => text,
+        };
+        let mut messages = self.ai_chat.messages.clone();
+        messages.push(ChatMsg::user(words.clone()));
         if let Err(error) = chat::check_send(&target, &messages) {
             self.ai_link_event(cx, serde_json::json!({"type": "error", "summary": error.summary, "detail": error.detail}));
             self.ai_chat.error = Some(error);
@@ -323,14 +333,7 @@ impl BaseEditor {
         if words.is_empty() {
             return;
         }
-        if let Some(reason) = self.ai_dlp_block_message() {
-            self.ai_chat.error = Some(TestError { models: Vec::new(), summary: "shell.ai.dlp.blocked-password", detail: reason });
-            cx.notify();
-            return;
-        }
         let Some(via) = self.ai_via() else { return };
-        let mut messages = self.ai_chat.messages.clone();
-        messages.push(ChatMsg::user(words.clone()));
         let target = match self.ai_target_via(&via) {
             Ok(target) => target,
             Err(error) => {
@@ -339,6 +342,22 @@ impl BaseEditor {
                 return;
             }
         };
+        let is_local = crate::ai_dlp::ai_target_is_local_llm(&target);
+        if let Some(reason) = self.ai_dlp_block_message_for_local(is_local) {
+            self.ai_chat.error = Some(TestError { models: Vec::new(), summary: "shell.ai.dlp.blocked-password", detail: reason });
+            cx.notify();
+            return;
+        }
+        let words = match crate::ai_dlp::apply_outbound_ai_content_dlp(&words, is_local, crate::ai_dlp::content_dlp_mode()) {
+            crate::ai_dlp::OutboundDlpOutcome::Blocked { reason, .. } => {
+                self.ai_chat.error = Some(TestError { models: Vec::new(), summary: "shell.ai.dlp.content-blocked", detail: reason });
+                cx.notify();
+                return;
+            }
+            crate::ai_dlp::OutboundDlpOutcome::Allowed { text, .. } => text,
+        };
+        let mut messages = self.ai_chat.messages.clone();
+        messages.push(ChatMsg::user(words.clone()));
         // A send that cannot go (over the limit, an address refused) leaves the input as it was.
         if let Err(error) = chat::check_send(&target, &messages) {
             self.ai_chat.error = Some(error);
@@ -365,7 +384,14 @@ impl BaseEditor {
         }
         let Some(via) = self.ai_via() else { return };
         match self.ai_target_via(&via) {
-            Ok(target) => self.ai_start(target, "instruction", cx),
+            Ok(target) => {
+                let is_local = crate::ai_dlp::ai_target_is_local_llm(&target);
+                if let Some(reason) = self.ai_dlp_block_message_for_local(is_local) {
+                    self.ai_chat.error = Some(TestError { models: Vec::new(), summary: "shell.ai.dlp.blocked-password", detail: reason });
+                } else {
+                    self.ai_start(target, "instruction", cx);
+                }
+            }
             Err(error) => self.ai_chat.error = Some(error),
         }
         cx.notify();
@@ -520,11 +546,27 @@ impl BaseEditor {
     }
 
     /// The results of a round go back to the AI, which goes on.
-    fn ai_continue(&mut self, results: Vec<ChatMsg>, cx: &mut Context<Self>) {
-        self.ai_chat.messages.extend(results);
+    fn ai_continue(&mut self, mut results: Vec<ChatMsg>, cx: &mut Context<Self>) {
         let Some(via) = self.ai_via() else { return };
         match self.ai_target_via(&via) {
-            Ok(target) => self.ai_start(target, "tool-results", cx),
+            Ok(target) => {
+                let is_local = crate::ai_dlp::ai_target_is_local_llm(&target);
+                if let Some(reason) = self.ai_dlp_block_message_for_local(is_local) {
+                    self.ai_chat.error = Some(TestError { models: Vec::new(), summary: "shell.ai.dlp.blocked-password", detail: reason });
+                    self.ai_end_run("failed", cx);
+                    cx.notify();
+                    return;
+                }
+                if !is_local {
+                    let mode = crate::ai_dlp::content_dlp_mode();
+                    for msg in &mut results {
+                        let (masked, _) = crate::ai_dlp::mask_tool_result_for_ai(&msg.text, false, mode);
+                        msg.text = masked;
+                    }
+                }
+                self.ai_chat.messages.extend(results);
+                self.ai_start(target, "tool-results", cx);
+            }
             Err(error) => {
                 self.ai_chat.error = Some(error);
                 self.ai_end_run("failed", cx);

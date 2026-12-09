@@ -912,6 +912,14 @@ impl FormatEditor for Presentation {
                 cx.bind_keys([KeyBinding::new("ctrl-d",crate::shell::actions::DuplicatePresentationSelection,Some(&format!("{context} && !{}",crate::shell::start_menu::START_CONTEXT)))]);
             }
         }
+        if crate::shell::app::is_mac() {
+            cx.bind_keys([
+                KeyBinding::new("cmd-g", slide_view::FindNext, Some(find::FIND_PANEL_CONTEXT)),
+                KeyBinding::new("cmd-shift-g", slide_view::FindPrevious, Some(find::FIND_PANEL_CONTEXT)),
+                KeyBinding::new("cmd-g", slide_view::FindNext, Some(slide_view::CONTEXT)),
+                KeyBinding::new("cmd-shift-g", slide_view::FindPrevious, Some(slide_view::CONTEXT)),
+            ]);
+        }
         cx.bind_keys([
             KeyBinding::new(if crate::shell::app::is_mac() { "cmd-shift-h" } else { "ctrl-h" }, slide_view::OpenFind, Some(slide_view::CONTEXT)),
             KeyBinding::new(if crate::shell::app::is_mac() { "cmd-f" } else { "ctrl-f" }, slide_view::OpenFind, Some(slide_view::CONTEXT)),
@@ -921,14 +929,6 @@ impl FormatEditor for Presentation {
             // ⌘G / ⇧⌘G: Mac only (PowerPoint for Mac). Windows and Linux have no such key here.
             KeyBinding::new(if crate::shell::app::is_mac() { "cmd-f" } else { "ctrl-f" }, slide_view::OpenFind, Some(find::FIND_PANEL_CONTEXT)),
             KeyBinding::new(if crate::shell::app::is_mac() { "cmd-shift-h" } else { "ctrl-h" }, slide_view::OpenFind, Some(find::FIND_PANEL_CONTEXT)),
-            #[cfg(target_os = "macos")]
-            KeyBinding::new("cmd-g", slide_view::FindNext, Some(find::FIND_PANEL_CONTEXT)),
-            #[cfg(target_os = "macos")]
-            KeyBinding::new("cmd-shift-g", slide_view::FindPrevious, Some(find::FIND_PANEL_CONTEXT)),
-            #[cfg(target_os = "macos")]
-            KeyBinding::new("cmd-g", slide_view::FindNext, Some(slide_view::CONTEXT)),
-            #[cfg(target_os = "macos")]
-            KeyBinding::new("cmd-shift-g", slide_view::FindPrevious, Some(slide_view::CONTEXT)),
             KeyBinding::new("f3", slide_view::FindNext, Some(find::FIND_PANEL_CONTEXT)),
             KeyBinding::new("shift-f3", slide_view::FindPrevious, Some(find::FIND_PANEL_CONTEXT)),
             KeyBinding::new("f3", slide_view::FindNext, Some(slide_view::CONTEXT)),

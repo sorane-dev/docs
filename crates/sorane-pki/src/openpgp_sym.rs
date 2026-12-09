@@ -66,54 +66,27 @@ fn write_packet(out: &mut Vec<u8>, tag: u8, body: &[u8]) {
     out.extend_from_slice(body);
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8], out: &mut [u8]) {
-    use ring::hkdf;
-    struct Len(usize);
-    impl hkdf::KeyType for Len {
-        fn len(&self) -> usize {
-            self.0
-        }
-    }
-    let s = hkdf::Salt::new(hkdf::HKDF_SHA256, salt);
-    let prk = s.extract(ikm);
-    prk.expand(&[info], Len(out.len()))
-        .expect("HKDF expand")
-        .fill(out)
-        .expect("HKDF fill");
+    let hk = hkdf::Hkdf::<Sha256>::new(Some(salt), ikm);
+    hk.expand(info, out).expect("HKDF expand");
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn aes256_gcm_seal(key: &[u8; 32], nonce12: [u8; 12], aad: &[u8], pt: &[u8]) -> Result<Vec<u8>, String> {
-    use ring::aead;
-    let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, key)
+    use aes_gcm::{Aes256Gcm, KeyInit as _, Nonce, aead::{Aead as _, Payload}};
+    let cipher = Aes256Gcm::new_from_slice(key)
         .map_err(|_| "invalid AES-256-GCM key".to_string())?;
-    let key = aead::LessSafeKey::new(unbound);
-    let mut buf = pt.to_vec();
-    key.seal_in_place_append_tag(
-        aead::Nonce::assume_unique_for_key(nonce12),
-        aead::Aad::from(aad),
-        &mut buf,
-    )
-    .map_err(|_| "AES-256-GCM seal failed".to_string())?;
-    Ok(buf)
+    cipher
+        .encrypt(Nonce::from_slice(&nonce12), Payload { msg: pt, aad })
+        .map_err(|_| "AES-256-GCM seal failed".to_string())
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn aes256_gcm_open(key: &[u8; 32], nonce12: [u8; 12], aad: &[u8], ct: &[u8]) -> Result<Vec<u8>, String> {
-    use ring::aead;
-    let unbound = aead::UnboundKey::new(&aead::AES_256_GCM, key)
+    use aes_gcm::{Aes256Gcm, KeyInit as _, Nonce, aead::{Aead as _, Payload}};
+    let cipher = Aes256Gcm::new_from_slice(key)
         .map_err(|_| "invalid AES-256-GCM key".to_string())?;
-    let key = aead::LessSafeKey::new(unbound);
-    let mut buf = ct.to_vec();
-    let plain = key
-        .open_in_place(
-            aead::Nonce::assume_unique_for_key(nonce12),
-            aead::Aad::from(aad),
-            &mut buf,
-        )
-        .map_err(|_| "wrong password or tampered OpenPGP ciphertext".to_string())?;
-    Ok(plain.to_vec())
+    cipher
+        .decrypt(Nonce::from_slice(&nonce12), Payload { msg: ct, aad })
+        .map_err(|_| "wrong password or tampered OpenPGP ciphertext".to_string())
 }
 
 fn xor_chunk_nonce(base_nonce: &[u8; 12], chunk_index: u64) -> [u8; 12] {
@@ -186,7 +159,6 @@ pub fn is_openpgp_encrypted(bytes: &[u8]) -> bool {
 }
 
 /// Encrypt `plaintext` using RFC 9580 OpenPGP v6 SKESK + v2 SEIPD (AES-256-GCM AEAD).
-#[cfg(not(target_family = "wasm"))]
 pub fn encrypt_openpgp_v6_password(
     plaintext: &[u8],
     password: &str,
@@ -277,7 +249,6 @@ pub fn encrypt_openpgp_v6_password(
 
 /// Decrypt an RFC 9580 OpenPGP v6 SKESK + v2 SEIPD (AES-256-GCM) encrypted message.
 /// Returns `(plaintext_bytes, optional_embedded_filename)`.
-#[cfg(not(target_family = "wasm"))]
 pub fn decrypt_openpgp_v6_password(
     input: &[u8],
     password: &str,
@@ -380,7 +351,7 @@ pub fn decrypt_openpgp_v6_password(
     unwrap_literal_data_packet(&inner)
 }
 
-#[cfg(all(test, not(target_family = "wasm")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -8,7 +8,7 @@
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use crate::palette::rgb;
@@ -1524,7 +1524,32 @@ impl BaseEditor {
         let empty = rows.is_empty();
         // The box reaches down to the bottom margin whatever the number of files,
         // and scrolls when the window is too short for them.
-        column.child(section_title("start.recent", BOTTOM_MARGIN - ICON_EDGE, TITLE_GAP)).child(
+        column
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .mt(px(BOTTOM_MARGIN - ICON_EDGE))
+                    .mb(px(TITLE_GAP))
+                    .child(section_title("start.recent", 0.0, 0.0))
+                    .when(!empty, |row| {
+                        row.child(
+                            div()
+                                .id("recent-files-clear")
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .text_xs()
+                                .text_color(muted)
+                                .cursor_pointer()
+                                .hover(move |s| s.text_color(foreground).bg(hover))
+                                .on_click(cx.listener(|this, _, _, cx| this.clear_recent_files(cx)))
+                                .child(crate::i18n::text("file.recent.clear")),
+                        )
+                    }),
+            )
+            .child(
             div()
                 .relative()
                 .w_full()

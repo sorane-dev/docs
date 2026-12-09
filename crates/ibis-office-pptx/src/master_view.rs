@@ -30,7 +30,6 @@ pub(crate) struct MasterView {
     #[cfg(not(target_family = "wasm"))]
     path: Option<std::path::PathBuf>,
     file_name: Option<SharedString>,
-    #[cfg(not(target_family = "wasm"))]
     password: Option<String>,
     slide_index: usize,
     /// The text style being edited (文字の書式).
@@ -230,7 +229,6 @@ impl BaseEditor {
             #[cfg(not(target_family = "wasm"))]
             path: self.path.clone(),
             file_name: self.file_name.clone(),
-            #[cfg(not(target_family = "wasm"))]
             password: self.protection_password.clone(),
             slide_index,
             name: cx.new(|cx| InputState::new(window, cx).placeholder(crate::shell::i18n::text("_shell.name"))),
@@ -522,8 +520,8 @@ impl BaseEditor {
         #[cfg(not(target_family = "wasm"))]
         {
             self.path = view.path.clone();
-            self.protection_password = view.password.clone();
         }
+        self.protection_password = view.password.clone();
         if let Some(id) = self.presentation().slides.get(view.slide_index).map(|s| s.id) {
             self.select_slide(id, window, cx);
         }

@@ -581,6 +581,174 @@ pub fn anonymize_and_extract(
     })
 }
 
+/// What kind of information a tag holds, for the table in the medical image dialog (K0103).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagCategory {
+    Patient,
+    Institution,
+    Date,
+    Device,
+    Other,
+}
+
+/// One element of a DICOM file as the tag table shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TagInfo {
+    pub tag: Tag,
+    /// The standard keyword (`PatientName`), or empty for a private or unknown tag.
+    pub name: String,
+    /// The value representation (`PN`, `DA`, ...).
+    pub vr: String,
+    /// The value as text, cut at 40 characters (`(binary)` for pixel data and the like).
+    pub value: String,
+    pub category: TagCategory,
+    /// The tag may identify a person or a place (patient, institution, dates, names of people).
+    pub may_identify: bool,
+    /// The tag is always taken out ([`DEFAULT_PII_TAGS`]; the dates when asked).
+    pub always_stripped: bool,
+}
+
+/// The category of `tag` (by its place in the standard).
+pub fn tag_category(tag: Tag, vr: &str) -> TagCategory {
+    match (tag.0, tag.1) {
+        (0x0010, _) => TagCategory::Patient,
+        (0x0008, 0x0080 | 0x0081 | 0x0090 | 0x0092 | 0x0094 | 0x1040 | 0x1048 | 0x1050 | 0x1060 | 0x1070) => TagCategory::Institution,
+        (0x0008, 0x0070 | 0x1010 | 0x1090) | (0x0018, _) | (0x0050, _) => TagCategory::Device,
+        _ if matches!(vr, "DA" | "TM" | "DT") => TagCategory::Date,
+        _ => TagCategory::Other,
+    }
+}
+
+fn standard_tag_name(tag: Tag) -> &'static str {
+    if let Some(&(_, name)) = DEFAULT_PII_TAGS.iter().find(|&&(t, _)| t == tag) {
+        return name;
+    }
+    if let Some(&(_, name)) = DATE_TAGS.iter().find(|&&(t, _)| t == tag) {
+        return name;
+    }
+    match (tag.0, tag.1) {
+        (0x0008, 0x0005) => "SpecificCharacterSet",
+        (0x0008, 0x0008) => "ImageType",
+        (0x0008, 0x0016) => "SOPClassUID",
+        (0x0008, 0x0018) => "SOPInstanceUID",
+        (0x0008, 0x0030) => "StudyTime",
+        (0x0008, 0x0031) => "SeriesTime",
+        (0x0008, 0x0032) => "AcquisitionTime",
+        (0x0008, 0x0033) => "ContentTime",
+        (0x0008, 0x0060) => "Modality",
+        (0x0008, 0x0070) => "Manufacturer",
+        (0x0008, 0x1010) => "StationName",
+        (0x0008, 0x1030) => "StudyDescription",
+        (0x0008, 0x103E) => "SeriesDescription",
+        (0x0008, 0x1040) => "InstitutionalDepartmentName",
+        (0x0008, 0x1090) => "ManufacturerModelName",
+        (0x0010, 0x1010) => "PatientAge",
+        (0x0010, 0x1020) => "PatientSize",
+        (0x0010, 0x1030) => "PatientWeight",
+        (0x0018, 0x0015) => "BodyPartExamined",
+        (0x0018, 0x0050) => "SliceThickness",
+        (0x0018, 0x0060) => "KVP",
+        (0x0018, 0x1000) => "DeviceSerialNumber",
+        (0x0018, 0x1020) => "SoftwareVersions",
+        (0x0018, 0x1030) => "ProtocolName",
+        (0x0020, 0x000D) => "StudyInstanceUID",
+        (0x0020, 0x000E) => "SeriesInstanceUID",
+        (0x0020, 0x0010) => "StudyID",
+        (0x0020, 0x0011) => "SeriesNumber",
+        (0x0020, 0x0013) => "InstanceNumber",
+        (0x0028, 0x0002) => "SamplesPerPixel",
+        (0x0028, 0x0004) => "PhotometricInterpretation",
+        (0x0028, 0x0008) => "NumberOfFrames",
+        (0x0028, 0x0010) => "Rows",
+        (0x0028, 0x0011) => "Columns",
+        (0x0028, 0x0030) => "PixelSpacing",
+        (0x0028, 0x0100) => "BitsAllocated",
+        (0x0028, 0x0101) => "BitsStored",
+        (0x0028, 0x0102) => "HighBit",
+        (0x0028, 0x0103) => "PixelRepresentation",
+        (0x0028, 0x0301) => "BurnedInAnnotation",
+        (0x0028, 0x1050) => "WindowCenter",
+        (0x0028, 0x1051) => "WindowWidth",
+        (0x0028, 0x1052) => "RescaleIntercept",
+        (0x0028, 0x1053) => "RescaleSlope",
+        (0x7FE0, 0x0010) => "PixelData",
+        _ => "",
+    }
+}
+
+/// The elements of the file's data set (not the file meta group), in tag order, for the table of tags to take out. Pixel data and other
+/// long binary values are listed without their bytes.
+pub fn list_tags(data: &[u8]) -> Result<Vec<TagInfo>, Error> {
+    if !is_dicom(data) {
+        return Err(Error::new("DICOM Part 10 ヘッダ (DICM) が見つかりません"));
+    }
+
+    let mut pos = 132usize;
+    let mut ts_uid = "1.2.840.10008.1.2.1".to_string();
+    while pos < data.len() {
+        let Some((el, next_pos)) = parse_next_element(data, pos, Endian::Little, VrMode::Explicit)? else {
+            break;
+        };
+        if el.tag.group() != 0x0002 {
+            break;
+        }
+        if el.tag == Tag(0x0002, 0x0010)
+            && let Some(s) = element_str(&el)
+        {
+            ts_uid = s;
+        }
+        pos = next_pos;
+    }
+
+    let (endian, vr_mode) = match ts_uid.as_str() {
+        "1.2.840.10008.1.2" => (Endian::Little, VrMode::Implicit),
+        "1.2.840.10008.1.2.2" => (Endian::Big, VrMode::Explicit),
+        _ => (Endian::Little, VrMode::Explicit),
+    };
+
+    let always: Vec<Tag> = DEFAULT_PII_TAGS.iter().map(|(t, _)| *t).collect();
+    let mut out = Vec::new();
+    while pos < data.len() {
+        let Some((el, next_pos)) = parse_next_element(data, pos, endian, vr_mode)? else {
+            break;
+        };
+        pos = next_pos;
+        let tag = el.tag;
+        let vr = el
+            .vr
+            .and_then(|v| std::str::from_utf8(&v).ok().map(str::to_string))
+            .unwrap_or_default();
+        let name = standard_tag_name(tag).to_string();
+        let binary = tag == Tag(0x7FE0, 0x0010)
+            || matches!(vr.as_str(), "OB" | "OW" | "OF" | "OD" | "OL" | "UN" | "SQ");
+        let value = if binary {
+            "(binary)".to_string()
+        } else {
+            element_display_value(&el, endian)
+                .unwrap_or_default()
+                .chars()
+                .take(40)
+                .collect()
+        };
+        let category = tag_category(tag, &vr);
+        let may_identify = matches!(
+            category,
+            TagCategory::Patient | TagCategory::Institution | TagCategory::Date
+        ) || vr == "PN";
+        out.push(TagInfo {
+            tag,
+            name,
+            vr,
+            value,
+            category,
+            may_identify,
+            always_stripped: always.contains(&tag),
+        });
+    }
+    out.sort_by_key(|t| (t.tag.0, t.tag.1));
+    Ok(out)
+}
+
 fn is_uncompressed_le_ts(ts_uid: &str) -> bool {
     matches!(
         ts_uid,
@@ -996,5 +1164,32 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
         assert!(asset.png_bytes.is_none());
         assert!(!asset.warnings.is_empty());
+    }
+
+    #[test]
+    fn list_tags_returns_sorted_elements_and_categories() {
+        let mut dcm = vec![0u8; 128];
+        dcm.extend_from_slice(b"DICM");
+        push_explicit_el(&mut dcm, 0x0002, 0x0010, b"UI", b"1.2.840.10008.1.2.1");
+        push_explicit_el(&mut dcm, 0x0010, 0x0010, b"PN", b"TANAKA^HANAKO");
+        push_explicit_el(&mut dcm, 0x0008, 0x0060, b"CS", b"MR");
+        push_explicit_el(&mut dcm, 0x0008, 0x0020, b"DA", b"20261209");
+        push_explicit_el(&mut dcm, 0x7FE0, 0x0010, b"OB", &[0u8; 16]);
+
+        let tags = list_tags(&dcm).expect("list_tags");
+        assert_eq!(tags.len(), 4);
+        assert_eq!(tags[0].tag, Tag(0x0008, 0x0020));
+        assert_eq!(tags[0].name, "StudyDate");
+        assert_eq!(tags[0].category, TagCategory::Date);
+        assert!(tags[0].may_identify);
+        assert_eq!(tags[1].tag, Tag(0x0008, 0x0060));
+        assert_eq!(tags[1].name, "Modality");
+        assert_eq!(tags[1].value, "MR");
+        assert_eq!(tags[2].tag, Tag(0x0010, 0x0010));
+        assert_eq!(tags[2].name, "PatientName");
+        assert_eq!(tags[2].category, TagCategory::Patient);
+        assert!(tags[2].always_stripped);
+        assert_eq!(tags[3].tag, Tag(0x7FE0, 0x0010));
+        assert_eq!(tags[3].value, "(binary)");
     }
 }

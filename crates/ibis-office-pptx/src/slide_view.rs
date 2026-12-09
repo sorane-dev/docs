@@ -1567,7 +1567,6 @@ impl BaseEditor {
                 }
             }
             Drag::Shape(ShapeDrag { gesture: Gesture::Resize { shape, handle, .. }, .. }) => {
-                #[cfg(not(target_family = "wasm"))]
                 if self.is_visio_draft()
                     && let Some(line) = self.slide().shape(*shape)
                     && matches!(line.kind, ibis_doc_model::ShapeKind::Line(_))
@@ -1608,8 +1607,6 @@ impl BaseEditor {
                     }
                     return;
                 }
-                #[cfg(target_family = "wasm")]
-                let _ = handle;
                 let frame = self.slide().shape(*shape).map(|s| (s.frame, self.preview(s).0));
                 self.set_drag(None);
                 if let Some((old, new)) = frame
@@ -1777,7 +1774,7 @@ impl BaseEditor {
             return;
         }
         let k = &event.keystroke;
-        let command = k.modifiers.platform || (k.modifiers.control && !cfg!(target_os = "macos"));
+        let command = k.modifiers.platform || (k.modifiers.control && !crate::shell::app::is_mac());
         let has_selection = !self.selected_ids().is_empty();
         let arrow = match k.key.as_str() {
             "left" => Some((-1, 0)),

@@ -48,10 +48,16 @@ pub(crate) fn backup_path(path: &Path) -> PathBuf {
     path.with_file_name(crate::i18n::format("_docx.backup-of-stem", &[("stem", &stem)]))
 }
 
-/// Before saving over `path`: what the file is now goes to its backup copy, when the option is on. The copy's path.
+/// Returns `true` when automatic backup creation must be skipped for a confidential/restricted
+/// filename/path or encrypted `.age`/OpenPGP container.
 #[cfg(not(target_family = "wasm"))]
-pub fn make_backup(path: &Path) -> Result<Option<PathBuf>, String> {
-    if !backup_enabled() || !path.exists() {
+fn should_skip_backup_for_path(path: &Path) -> bool {
+    crate::recent_files::should_omit_from_recent(path, None, false)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn make_backup_if(path: &Path, enabled: bool) -> Result<Option<PathBuf>, String> {
+    if !enabled || !path.exists() || should_skip_backup_for_path(path) {
         return Ok(None);
     }
     let to = backup_path(path);
@@ -59,10 +65,44 @@ pub fn make_backup(path: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Some(to))
 }
 
+/// Before saving over `path`: what the file is now goes to its backup copy, when the option is on. The copy's path.
+#[cfg(not(target_family = "wasm"))]
+pub fn make_backup(path: &Path) -> Result<Option<PathBuf>, String> {
+    make_backup_if(path, backup_enabled())
+}
+
 impl BaseEditor {
     /// ファイル > 常にバックアップ コピーを作成する: on or off.
     pub fn toggle_doc_backup(&mut self, cx: &mut Context<Self>) {
         set_backup_enabled(!backup_enabled());
         cx.notify();
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod backup_dlp_tests {
+    use super::{backup_path, make_backup_if};
+
+    #[test]
+    fn skips_backup_for_sensitive_and_encrypted_paths_and_allows_regular() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "secret.docx.age",
+            "[TLP:RED]_brief.docx",
+            "[読後廃棄]_notes.docx",
+            "持出禁止_memo.docx",
+            "[機密性3]_plan.docx",
+        ] {
+            let p = dir.path().join(name);
+            std::fs::write(&p, b"sensitive").unwrap();
+            assert_eq!(make_backup_if(&p, true).unwrap(), None, "{name}");
+            assert!(!backup_path(&p).exists(), "backup created for {name}");
+        }
+
+        let regular = dir.path().join("regular_minutes.docx");
+        std::fs::write(&regular, b"regular").unwrap();
+        let copy = make_backup_if(&regular, true).unwrap().expect("backup should be created");
+        assert!(copy.exists());
+        assert_eq!(std::fs::read(&copy).unwrap(), b"regular");
     }
 }

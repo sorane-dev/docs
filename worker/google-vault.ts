@@ -3,7 +3,6 @@
 // Stores OAuth access_token and id_token inside an AES-256-GCM encrypted HttpOnly cookie
 // so credentials are never exposed to browser JavaScript.
 
-import { base64UrlDecodeBytes, base64UrlEncodeBytes } from './base64url.js';
 import {
   GOOGLE_OIDC_PRESET,
   buildOidcAuthorizeUrl,
@@ -11,6 +10,19 @@ import {
   type OidcJwks,
   type FetchLike,
 } from './oidc-provider.js';
+import {
+  buildClearCookieHeader,
+  buildSetCookieHeader,
+  cookieFlags,
+  exchangeOAuthCode,
+  jsonResponse as json,
+  parseCookies,
+  pkceChallengeS256,
+  randomBase64Url,
+  refreshOAuthToken,
+  sealCookiePayload,
+  unsealCookiePayload,
+} from './oauth-client.js';
 import { BodyTooLargeError, readBody, readJsonObject } from './request-body.js';
 
 export interface GoogleVaultEnv {
@@ -24,7 +36,9 @@ export interface GoogleSessionPayload {
   accessToken: string;
   refreshToken?: string;
   accessTokenExpiresAt?: number;
+  /** Legacy raw ID token from older cookies; new cookies store `idTokenVerified` to stay well under the 4KB cookie limit. */
   idToken?: string;
+  idTokenVerified?: boolean;
   email: string;
   displayName: string;
   orgDomain?: string;
@@ -92,78 +106,14 @@ function sanitizeCloseCode(code: unknown): number {
   return 1000;
 }
 
-function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-      ...extraHeaders,
-    },
-  });
-}
-
-function parseCookies(header: string | null): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!header) return out;
-  for (const part of header.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx <= 0) continue;
-    const k = part.slice(0, idx).trim();
-    const v = part.slice(idx + 1).trim();
-    if (k) out[k] = v;
-  }
-  return out;
-}
-
-function cookieFlags(request: Request): string {
-  const isHttps = new URL(request.url).protocol === 'https:';
-  return `Path=/; HttpOnly; SameSite=Lax${isHttps ? '; Secure' : ''}`;
-}
-
 const GOOGLE_COOKIE_KDF_DOMAIN = 'sorane.google-vault.cookie.v1\u0000';
 
-async function deriveCookieKey(secret: string): Promise<CryptoKey> {
-  const raw = new TextEncoder().encode(`${GOOGLE_COOKIE_KDF_DOMAIN}${secret}`);
-  const digest = await crypto.subtle.digest('SHA-256', raw);
-  return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
-}
-
 async function sealCookie(secret: string, payload: unknown): Promise<string> {
-  const key = await deriveCookieKey(secret);
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const pt = new TextEncoder().encode(JSON.stringify(payload));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, pt));
-  return `${base64UrlEncodeBytes(iv)}.${base64UrlEncodeBytes(ct)}`;
+  return sealCookiePayload(GOOGLE_COOKIE_KDF_DOMAIN, secret, payload, 'dot');
 }
 
 async function unsealCookie<T>(secret: string, token: string | undefined): Promise<T | null> {
-  if (!token) return null;
-  const dot = token.indexOf('.');
-  if (dot <= 0) return null;
-  try {
-    const iv = base64UrlDecodeBytes(token.slice(0, dot));
-    if (iv.length !== 12) return null;
-    const ct = base64UrlDecodeBytes(token.slice(dot + 1));
-    const key = await deriveCookieKey(secret);
-    const ivCopy = new Uint8Array(iv.byteLength);
-    ivCopy.set(iv);
-    const ctCopy = new Uint8Array(ct.byteLength);
-    ctCopy.set(ct);
-    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: ivCopy.buffer }, key, ctCopy.buffer);
-    return JSON.parse(new TextDecoder().decode(pt)) as T;
-  } catch {
-    return null;
-  }
-}
-
-function randomBase64Url(byteLen = 24): string {
-  return base64UrlEncodeBytes(crypto.getRandomValues(new Uint8Array(byteLen)));
-}
-
-async function pkceChallengeS256(verifier: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
-  return base64UrlEncodeBytes(new Uint8Array(digest));
+  return unsealCookiePayload<T>(GOOGLE_COOKIE_KDF_DOMAIN, secret, token, 'dot');
 }
 
 function getSessionSecret(env: GoogleVaultEnv): string {
@@ -245,7 +195,21 @@ export async function dispatchGoogleVault(
       hostedDomain,
     }));
     authUrlObj.searchParams.set('access_type', 'offline');
-    if (mobileLogin) authUrlObj.searchParams.set('prompt', 'select_account consent');
+    if (mobileLogin) {
+      authUrlObj.searchParams.set('prompt', 'select_account consent');
+    } else {
+      const loginCookies = parseCookies(request.headers.get('cookie'));
+      const existingLoginSession = loginCookies[SESSION_COOKIE]
+        ? await unsealCookie<GoogleSessionPayload>(secret, loginCookies[SESSION_COOKIE])
+        : null;
+      const requestedPrompt = url.searchParams.get('prompt');
+      if (requestedPrompt === 'consent' || requestedPrompt === 'select_account' || requestedPrompt === 'select_account consent') {
+        authUrlObj.searchParams.set('prompt', requestedPrompt);
+      } else if (!existingLoginSession?.refreshToken) {
+        // Google OAuth only issues refresh_token on re-auth when prompt=consent is specified.
+        authUrlObj.searchParams.set('prompt', 'consent');
+      }
+    }
     const authUrl = authUrlObj.toString();
 
     const sealedState = await sealCookie(secret, {
@@ -337,27 +301,24 @@ export async function dispatchGoogleVault(
     }
 
     const redirectUri = `${url.origin}/api/google/auth/callback`;
-    const tokenRes = await fetchImpl(GOOGLE_OIDC_PRESET.tokenEndpoint, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-      body: new URLSearchParams({
-        client_id: env.GOOGLE_OAUTH_CLIENT_ID!,
-        client_secret: env.GOOGLE_OAUTH_CLIENT_SECRET!,
-        code,
-        code_verifier: codeVerifier,
-        redirect_uri: redirectUri,
-        grant_type: 'authorization_code',
-      }).toString(),
+    const tokens = await exchangeOAuthCode({
+      tokenEndpoint: GOOGLE_OIDC_PRESET.tokenEndpoint,
+      clientId: env.GOOGLE_OAUTH_CLIENT_ID!,
+      clientSecret: env.GOOGLE_OAUTH_CLIENT_SECRET!,
+      code,
+      codeVerifier,
+      redirectUri,
+      bodyFormat: 'form',
+      fetchImpl,
     });
-    if (!tokenRes.ok) {
+    if (!tokens) {
       return json({ error: 'google_token_exchange_failed' }, 401);
     }
-    const tokenJson = (await tokenRes.json()) as Record<string, unknown>;
-    const accessToken = typeof tokenJson.access_token === 'string' ? tokenJson.access_token : '';
-    const refreshToken = typeof tokenJson.refresh_token === 'string' ? tokenJson.refresh_token : undefined;
-    const expiresIn = typeof tokenJson.expires_in === 'number' ? tokenJson.expires_in : undefined;
-    const idToken = typeof tokenJson.id_token === 'string' ? tokenJson.id_token : '';
-    const grantedScope = typeof tokenJson.scope === 'string' ? tokenJson.scope : '';
+    const accessToken = tokens.accessToken;
+    const refreshToken = tokens.refreshToken;
+    const expiresIn = tokens.expiresIn;
+    const idToken = tokens.idToken ?? '';
+    const grantedScope = tokens.scope ?? '';
     const hasGeminiScope = grantedScope
       ? grantedScope.split(/\s+/).includes(GEMINI_SCOPE)
       : !redeemMobile && Boolean(savedState.includeGemini);
@@ -394,7 +355,7 @@ export async function dispatchGoogleVault(
       accessToken,
       ...(preservedRefresh ? { refreshToken: preservedRefresh } : {}),
       ...(expiresIn !== undefined ? { accessTokenExpiresAt: nowSec + expiresIn } : {}),
-      ...(!redeemMobile ? { idToken } : {}),
+      ...(!redeemMobile ? { idTokenVerified: true } : {}),
       email,
       displayName: identity.displayName,
       orgDomain: identity.orgDomain,
@@ -411,8 +372,8 @@ export async function dispatchGoogleVault(
       Location: savedState.redirectAfter,
       'Cache-Control': 'no-store',
     });
-    headers.append('Set-Cookie', `${SESSION_COOKIE}=${sealedSession}; Max-Age=${SESSION_MAX_AGE}; ${cookieFlags(request)}`);
-    headers.append('Set-Cookie', `${STATE_COOKIE}=; Max-Age=0; ${cookieFlags(request)}`);
+    headers.append('Set-Cookie', buildSetCookieHeader(SESSION_COOKIE, sealedSession, SESSION_MAX_AGE, request));
+    headers.append('Set-Cookie', buildClearCookieHeader(STATE_COOKIE, request));
     return new Response(null, { status: 302, headers });
   }
 
@@ -437,6 +398,7 @@ export async function dispatchGoogleVault(
     : null;
   let activeSession = session && session.exp > nowSec ? session : null;
   let refreshed = false;
+  let clearExpiredCookie = false;
 
   if (
     activeSession
@@ -444,34 +406,37 @@ export async function dispatchGoogleVault(
     && activeSession.accessTokenExpiresAt !== undefined
     && nowSec >= activeSession.accessTokenExpiresAt - 60
   ) {
-    try {
-      const refreshRes = await fetchImpl(GOOGLE_OIDC_PRESET.tokenEndpoint, {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-        body: new URLSearchParams({
-          client_id: env.GOOGLE_OAUTH_CLIENT_ID!,
-          client_secret: env.GOOGLE_OAUTH_CLIENT_SECRET!,
-          refresh_token: activeSession.refreshToken,
-          grant_type: 'refresh_token',
-        }).toString(),
-      });
-      if (refreshRes.ok) {
-        const refreshData = (await refreshRes.json()) as Record<string, unknown>;
-        const newAccessToken = typeof refreshData.access_token === 'string' ? refreshData.access_token : '';
-        const newExpiresIn = typeof refreshData.expires_in === 'number' ? refreshData.expires_in : 3600;
-        if (newAccessToken) {
-          activeSession = {
-            ...activeSession,
-            accessToken: newAccessToken,
-            accessTokenExpiresAt: nowSec + newExpiresIn,
-            exp: bearerSessionAuth ? activeSession.exp : nowSec + SESSION_MAX_AGE,
-          };
-          refreshed = true;
-        }
-      }
-    } catch {
-      // Keep existing session on transient refresh error
+    const refreshResult = await refreshOAuthToken({
+      tokenEndpoint: GOOGLE_OIDC_PRESET.tokenEndpoint,
+      clientId: env.GOOGLE_OAUTH_CLIENT_ID!,
+      clientSecret: env.GOOGLE_OAUTH_CLIENT_SECRET!,
+      refreshToken: activeSession.refreshToken,
+      bodyFormat: 'form',
+      fetchImpl,
+    });
+    if (refreshResult.status === 'ok') {
+      const { idToken: _legacyIdToken, ...restSession } = activeSession;
+      activeSession = {
+        ...restSession,
+        accessToken: refreshResult.tokens.accessToken,
+        refreshToken: refreshResult.tokens.refreshToken ?? activeSession.refreshToken,
+        accessTokenExpiresAt: nowSec + (refreshResult.tokens.expiresIn ?? 3600),
+        idTokenVerified: Boolean(activeSession.idTokenVerified || activeSession.idToken),
+        exp: bearerSessionAuth ? activeSession.exp : nowSec + SESSION_MAX_AGE,
+      };
+      refreshed = true;
+    } else if (refreshResult.status === 'invalid_grant') {
+      activeSession = null;
+      if (!bearerSessionAuth) clearExpiredCookie = true;
     }
+  } else if (
+    activeSession
+    && !activeSession.refreshToken
+    && activeSession.accessTokenExpiresAt !== undefined
+    && activeSession.accessTokenExpiresAt <= nowSec
+  ) {
+    activeSession = null;
+    if (!bearerSessionAuth) clearExpiredCookie = true;
   }
 
   if (bearerSessionAuth && activeSession?.accessTokenExpiresAt !== undefined
@@ -480,20 +445,30 @@ export async function dispatchGoogleVault(
   }
 
   const withRefreshedCookie = async (res: Response): Promise<Response> => {
+    if (clearExpiredCookie && !res.headers.has('set-cookie') && res.status !== 101) {
+      const headers = new Headers(res.headers);
+      headers.append('Set-Cookie', buildClearCookieHeader(SESSION_COOKIE, request));
+      return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+    }
     if (!refreshed || !activeSession || res.headers.has('set-cookie') || res.status === 101) return res;
     const sealed = await sealCookie(bearerSessionAuth ? mobileSessionKey : secret, activeSession);
     const headers = new Headers(res.headers);
     if (bearerSessionAuth) {
       headers.set(MOBILE_SESSION_HEADER, sealed);
     } else {
-      headers.append('Set-Cookie', `${SESSION_COOKIE}=${sealed}; Max-Age=${SESSION_MAX_AGE}; ${cookieFlags(request)}`);
+      headers.append('Set-Cookie', buildSetCookieHeader(SESSION_COOKIE, sealed, SESSION_MAX_AGE, request));
     }
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
   };
 
   if (url.pathname === '/api/google/auth/session' && request.method === 'GET') {
     if (!activeSession) {
-      return json({ authenticated: false, configured: isConfigured(env), include_gemini: false });
+      return withRefreshedCookie(json({
+        authenticated: false,
+        configured: isConfigured(env),
+        include_gemini: false,
+        has_refresh_token: false,
+      }));
     }
     return withRefreshedCookie(json({
       authenticated: true,
@@ -502,16 +477,19 @@ export async function dispatchGoogleVault(
       display_name: activeSession.displayName,
       org_domain: activeSession.orgDomain ?? null,
       vault_folder_id: activeSession.vaultFolderId,
-      has_id_token: Boolean(activeSession.idToken),
+      has_id_token: Boolean(activeSession.idTokenVerified || activeSession.idToken),
+      has_refresh_token: Boolean(activeSession.refreshToken),
       include_gemini: Boolean(activeSession.hasGeminiScope),
     }));
   }
 
   if (!activeSession) {
     if (url.pathname.startsWith('/api/google/gemini/')) {
-      return json({ error: isConfigured(env) ? 'google_login_required' : 'google_oauth_not_configured' }, 401);
+      return withRefreshedCookie(
+        json({ error: isConfigured(env) ? 'google_login_required' : 'google_oauth_not_configured' }, 401),
+      );
     }
-    return json({ error: 'unauthorized' }, 401);
+    return withRefreshedCookie(json({ error: 'unauthorized' }, 401));
   }
 
   const response = await (async (): Promise<Response> => {

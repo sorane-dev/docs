@@ -125,6 +125,7 @@ impl SoraneWorkspace {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub(super) fn prepare_submission_payload(
         &self,
         req: &Oid4vpRequest,
@@ -135,47 +136,39 @@ impl SoraneWorkspace {
         let now = current_unix_timestamp();
 
         if let Some(cred_rel) = &self.form_assist.selected_credential_path {
-            #[cfg(not(target_family = "wasm"))]
-            {
-                let vault = self
-                    .vault
-                    .as_ref()
-                    .ok_or_else(|| "Vault が開かれていません。".to_string())?;
-                let raw = std::fs::read_to_string(vault.root().join(cred_rel))
-                    .map_err(|e| format!("VC ファイルの読み込みに失敗しました: {e}"))?;
-                let selected: Vec<String> = self
-                    .form_assist
-                    .credential_disclosures
-                    .iter()
-                    .filter_map(|(k, &v)| v.then(|| k.clone()))
-                    .collect();
-                let sel_opt = if self.form_assist.credential_disclosure_items.is_empty() {
-                    None
-                } else {
-                    Some(selected.as_slice())
-                };
-                let presented = present_existing_sd_jwt(
-                    &raw,
-                    sel_opt,
-                    &req.client_id,
-                    &req.nonce,
-                    now,
-                    &holder.key,
-                )?;
-                return Ok(PreparedSubmission {
-                    vp_token: presented.kb.vp_token,
-                    disclosed_fields: presented.disclosed_paths,
-                    source_paths: vec![cred_rel.clone()],
-                    key_storage: holder.backend.code().to_string(),
-                    holder_thumbprint: holder.thumbprint,
-                    cnf_mismatch_warning: presented.holder_cnf_matches == Some(false),
-                });
-            }
-            #[cfg(target_family = "wasm")]
-            {
-                let _ = cred_rel;
-                return Err("Vault VC の再提示はデスクトップ版で利用できます。".to_string());
-            }
+            let vault = self
+                .vault
+                .as_ref()
+                .ok_or_else(|| "Vault が開かれていません。".to_string())?;
+            let raw = std::fs::read_to_string(vault.root().join(cred_rel))
+                .map_err(|e| format!("VC ファイルの読み込みに失敗しました: {e}"))?;
+            let selected: Vec<String> = self
+                .form_assist
+                .credential_disclosures
+                .iter()
+                .filter_map(|(k, &v)| v.then(|| k.clone()))
+                .collect();
+            let sel_opt = if self.form_assist.credential_disclosure_items.is_empty() {
+                None
+            } else {
+                Some(selected.as_slice())
+            };
+            let presented = present_existing_sd_jwt(
+                &raw,
+                sel_opt,
+                &req.client_id,
+                &req.nonce,
+                now,
+                &holder.key,
+            )?;
+            return Ok(PreparedSubmission {
+                vp_token: presented.kb.vp_token,
+                disclosed_fields: presented.disclosed_paths,
+                source_paths: vec![cred_rel.clone()],
+                key_storage: holder.backend.code().to_string(),
+                holder_thumbprint: holder.thumbprint,
+                cnf_mismatch_warning: presented.holder_cnf_matches == Some(false),
+            });
         }
 
         let editor = self
@@ -231,7 +224,6 @@ impl SoraneWorkspace {
         })
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(super) fn write_submission_receipt_to_vault(
         &mut self,
         receipt: &SubmissionReceipt,
@@ -239,22 +231,11 @@ impl SoraneWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<PathBuf, String> {
-        let vault = self
-            .vault
-            .as_ref()
-            .ok_or_else(|| "Vault が開かれていません。".to_string())?;
         let date = current_date_ymd().unwrap_or_else(|| "undated".to_string());
         let rel = submission_receipt_relative_path(&date, slug_hint);
-        let target = non_clobbering_path(vault.root(), &rel);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("submissions/ フォルダ作成に失敗しました: {e}"))?;
-        }
         let md = render_submission_receipt_markdown(receipt);
-        std::fs::write(&target, md)
-            .map_err(|e| format!("提出記録の保存に失敗しました: {e}"))?;
+        let (_, target) = self.write_vault_text_file(&rel, &md, window, cx)?;
         self.form_assist.last_receipt_path = Some(target.clone());
-        self.refresh_vault_folder(window, cx);
         Ok(target)
     }
 
@@ -356,6 +337,8 @@ impl SoraneWorkspace {
             };
             let now = current_unix_timestamp();
             let response_uri_for_send = response_uri.clone();
+            let req_for_receipt = req.clone();
+            let req_note_for_receipt = req_note.clone();
             self.form_assist.submit_busy = true;
             self.form_assist.status_message =
                 Some((format!("WebCrypto 署名・送信中: {response_uri} …"), false));
@@ -376,7 +359,7 @@ impl SoraneWorkspace {
                 }
                 .await;
 
-                let _ = this.update_in(cx, |ws, _window, cx| {
+                let _ = this.update_in(cx, |ws, window, cx| {
                     ws.form_assist.submit_busy = false;
                     match res {
                         Ok((prepared, outcome)) => {
@@ -394,9 +377,55 @@ impl SoraneWorkspace {
                                 } else {
                                     ""
                                 };
+                                let receipt_note = if ws.vault.is_some() {
+                                    let receipt = SubmissionReceipt {
+                                        submitted_at: current_utc_timestamp_iso(),
+                                        recipient: req_for_receipt.client_id.clone(),
+                                        response_uri: Some(response_uri_for_send.clone()),
+                                        mode: "oid4vp_direct_post".to_string(),
+                                        http_status: Some(outcome.status),
+                                        form_id: req_note_for_receipt
+                                            .as_ref()
+                                            .map(|n| n.request_id.clone()),
+                                        form_mapping_path: ws
+                                            .form_assist
+                                            .selected_mapping_path
+                                            .clone(),
+                                        request_path: req_note_for_receipt
+                                            .as_ref()
+                                            .map(|n| n.path.clone()),
+                                        source_paths: prepared.source_paths,
+                                        artifact_path: None,
+                                        disclosed_fields: prepared.disclosed_fields,
+                                        payload_sha256: sha256_hex(prepared.vp_token.as_bytes()),
+                                        key_storage: prepared.key_storage,
+                                        holder_key_thumbprint: Some(prepared.holder_thumbprint),
+                                        notes: prepared.cnf_mismatch_warning.then(|| {
+                                            "注意: VC の cnf.jwk が現在の Holder 鍵と一致していません。"
+                                                .into()
+                                        }),
+                                    };
+                                    let slug = req_note_for_receipt
+                                        .as_ref()
+                                        .map(|n| n.request_id.as_str())
+                                        .unwrap_or("oid4vp-direct-post");
+                                    match ws.write_submission_receipt_to_vault(
+                                        &receipt, slug, window, cx,
+                                    ) {
+                                        Ok(p) => format!(
+                                            "（提出記録: {}）",
+                                            p.file_name()
+                                                .unwrap_or_default()
+                                                .to_string_lossy()
+                                        ),
+                                        Err(_) => String::new(),
+                                    }
+                                } else {
+                                    String::new()
+                                };
                                 ws.form_assist.status_message = Some((
                                     format!(
-                                        "OID4VP 送信完了 (HTTP {}){warn}",
+                                        "OID4VP 送信完了 (HTTP {}){warn}{receipt_note}",
                                         outcome.status
                                     ),
                                     false,
@@ -420,7 +449,6 @@ impl SoraneWorkspace {
                 });
             })
             .detach();
-            let _ = req_note;
             return;
         }
 
@@ -843,7 +871,6 @@ impl SoraneWorkspace {
 
         #[cfg(target_family = "wasm")]
         {
-            let _ = req_note;
             let inputs = match self.prepare_wasm_submission_inputs(cx) {
                 Ok(i) => i,
                 Err(err) => {
@@ -853,11 +880,13 @@ impl SoraneWorkspace {
                 }
             };
             let now = current_unix_timestamp();
+            let req_for_receipt = req.clone();
+            let req_note_for_receipt = req_note.clone();
             self.form_assist.status_message = Some(("WebCrypto で vp_token を生成中…".into(), false));
             cx.notify();
             cx.spawn_in(window, async move |this, cx| {
                 let res = build_wasm_prepared_submission(inputs, &req, now).await;
-                let _ = this.update_in(cx, |ws, _window, cx| {
+                let _ = this.update_in(cx, |ws, window, cx| {
                     match res {
                         Ok(prepared) => {
                             ws.form_assist.holder_key_label = format!(
@@ -867,9 +896,56 @@ impl SoraneWorkspace {
                                 prepared.holder_thumbprint
                             );
                             ws.form_assist.holder_key_is_sandbox = false;
+                            let payload_sha256 = sha256_hex(prepared.vp_token.as_bytes());
                             cx.write_to_clipboard(ClipboardItem::new_string(prepared.vp_token));
+                            let receipt_note = if ws.vault.is_some() {
+                                let receipt = SubmissionReceipt {
+                                    submitted_at: current_utc_timestamp_iso(),
+                                    recipient: req_for_receipt.client_id.clone(),
+                                    response_uri: req_for_receipt.response_uri.clone(),
+                                    mode: "vp_token_copy".to_string(),
+                                    http_status: None,
+                                    form_id: req_note_for_receipt
+                                        .as_ref()
+                                        .map(|n| n.request_id.clone()),
+                                    form_mapping_path: ws
+                                        .form_assist
+                                        .selected_mapping_path
+                                        .clone(),
+                                    request_path: req_note_for_receipt
+                                        .as_ref()
+                                        .map(|n| n.path.clone()),
+                                    source_paths: prepared.source_paths,
+                                    artifact_path: None,
+                                    disclosed_fields: prepared.disclosed_fields,
+                                    payload_sha256,
+                                    key_storage: prepared.key_storage,
+                                    holder_key_thumbprint: Some(prepared.holder_thumbprint),
+                                    notes: prepared.cnf_mismatch_warning.then(|| {
+                                        "注意: VC の cnf.jwk が現在の Holder 鍵と一致していません。"
+                                            .into()
+                                    }),
+                                };
+                                let slug = req_note_for_receipt
+                                    .as_ref()
+                                    .map(|n| n.request_id.as_str())
+                                    .unwrap_or("vp-copy");
+                                match ws.write_submission_receipt_to_vault(
+                                    &receipt, slug, window, cx,
+                                ) {
+                                    Ok(p) => format!(
+                                        "（提出記録: {}）",
+                                        p.file_name().unwrap_or_default().to_string_lossy()
+                                    ),
+                                    Err(_) => String::new(),
+                                }
+                            } else {
+                                String::new()
+                            };
                             ws.form_assist.status_message = Some((
-                                "vp_token をクリップボードにコピーしました (WebCrypto 署名)".into(),
+                                format!(
+                                    "vp_token をクリップボードにコピーしました (WebCrypto 署名){receipt_note}"
+                                ),
                                 false,
                             ));
                         }
@@ -941,57 +1017,54 @@ impl SoraneWorkspace {
     }
 
     pub(crate) fn save_sheet_vc_to_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(vault) = self.vault.clone() else {
+            self.form_assist.status_message =
+                Some(("先に Vault フォルダを開いてください。".into(), true));
+            cx.notify();
+            return;
+        };
+        let Some(editor) = self.active_editor(cx) else {
+            return;
+        };
+        let (bindings, sheet_rel) = {
+            let ed = editor.read(cx);
+            let b = extract_sheet_claims(ed.presentation(), ed.current_slide);
+            let rel = ed.file_path().and_then(|p| vault.relative_path_for(&p));
+            (b, rel)
+        };
+        let Some(bindings) = bindings else {
+            self.form_assist.status_message = Some((
+                "シートに claim.* / sd.* バインディングがありません。".into(),
+                true,
+            ));
+            cx.notify();
+            return;
+        };
+        let disclosed_fields: Vec<String> =
+            bindings.claims.iter().map(|c| c.path_str.clone()).collect();
+        let now = current_unix_timestamp();
+
         #[cfg(not(target_family = "wasm"))]
         {
-            let Some(vault) = self.vault.clone() else {
-                self.form_assist.status_message =
-                    Some(("先に Vault フォルダを開いてください。".into(), true));
-                cx.notify();
-                return;
-            };
-            let Some(editor) = self.active_editor(cx) else {
-                return;
-            };
-            let (bindings, sheet_rel) = {
-                let ed = editor.read(cx);
-                let b = extract_sheet_claims(ed.presentation(), ed.current_slide);
-                let rel = ed.file_path().and_then(|p| vault.relative_path_for(&p));
-                (b, rel)
-            };
-            let Some(bindings) = bindings else {
-                self.form_assist.status_message = Some((
-                    "シートに claim.* / sd.* バインディングがありません。".into(),
-                    true,
-                ));
-                cx.notify();
-                return;
-            };
             let holder = load_or_create_holder_key();
             let issuer = load_issuer_key().unwrap_or_else(LoadedKey::sandbox_issuer);
             let mut opts = SdJwtOptions::default();
-            opts.default_iat = Some(current_unix_timestamp());
+            opts.default_iat = Some(now);
             opts.holder_public_jwk = Some(holder.key.to_public_jwk());
             let sd_out = issue_sd_jwt(&bindings, &opts, &issuer.key);
 
             let date = current_date_ymd().unwrap_or_else(|| "undated".to_string());
             let rel_cred = format!("credentials/{date}-sheet.sd-jwt");
-            let target = non_clobbering_path(vault.root(), &rel_cred);
-            if let Some(parent) = target.parent()
-                && let Err(err) = std::fs::create_dir_all(parent)
-            {
-                self.form_assist.status_message =
-                    Some((format!("credentials/ 作成失敗: {err}"), true));
-                cx.notify();
-                return;
-            }
-            if let Err(err) = std::fs::write(&target, &sd_out.sd_jwt_all) {
-                self.form_assist.status_message = Some((format!("VC 保存失敗: {err}"), true));
-                cx.notify();
-                return;
-            }
-            let artifact_rel = vault.relative_path_for(&target);
-            let disclosed_fields: Vec<String> =
-                bindings.claims.iter().map(|c| c.path_str.clone()).collect();
+            let (artifact_rel, target) =
+                match self.write_vault_text_file(&rel_cred, &sd_out.sd_jwt_all, window, cx) {
+                    Ok(res) => res,
+                    Err(err) => {
+                        self.form_assist.status_message =
+                            Some((format!("VC 保存失敗: {err}"), true));
+                        cx.notify();
+                        return;
+                    }
+                };
             let receipt = SubmissionReceipt {
                 submitted_at: current_utc_timestamp_iso(),
                 recipient: "local-vault".to_string(),
@@ -1002,7 +1075,7 @@ impl SoraneWorkspace {
                 form_mapping_path: self.form_assist.selected_mapping_path.clone(),
                 request_path: None,
                 source_paths: sheet_rel.into_iter().collect(),
-                artifact_path: artifact_rel.clone(),
+                artifact_path: Some(artifact_rel.clone()),
                 disclosed_fields,
                 payload_sha256: sha256_hex(sd_out.sd_jwt_all.as_bytes()),
                 key_storage: format!(
@@ -1014,9 +1087,7 @@ impl SoraneWorkspace {
                 notes: None,
             };
             let _ = self.write_submission_receipt_to_vault(&receipt, "vc-issue", window, cx);
-            if let Some(rel) = artifact_rel {
-                self.select_vault_credential_for_submit(Some(rel), cx);
-            }
+            self.select_vault_credential_for_submit(Some(artifact_rel), cx);
             self.form_assist.status_message = Some((
                 format!(
                     "SD-JWT を Vault に保存しました: {}",
@@ -1028,10 +1099,86 @@ impl SoraneWorkspace {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = window;
-            self.form_assist.status_message =
-                Some(("Vault への VC 保存はデスクトップ版で利用できます。".into(), true));
+            self.form_assist.status_message = Some(("SD-JWT を生成して Vault に保存中…".into(), false));
             cx.notify();
+            cx.spawn_in(window, async move |this, cx| {
+                let (holder_jwk, holder_thumbprint, holder_code, used_webcrypto) =
+                    match ibis_office_shell::vc_transport::load_webcrypto_holder_info().await {
+                        Ok((jwk, thumbprint)) => (
+                            jwk,
+                            thumbprint,
+                            ibis_office_shell::vc_transport::KeyStorageBackend::WebCryptoIndexedDb
+                                .code()
+                                .to_string(),
+                            true,
+                        ),
+                        Err(_) => {
+                            let fallback = load_or_create_holder_key();
+                            (
+                                fallback.key.to_public_jwk(),
+                                fallback.thumbprint,
+                                fallback.backend.code().to_string(),
+                                false,
+                            )
+                        }
+                    };
+                let issuer = load_issuer_key().unwrap_or_else(LoadedKey::sandbox_issuer);
+                let mut opts = SdJwtOptions::default();
+                opts.default_iat = Some(now);
+                opts.holder_public_jwk = Some(holder_jwk);
+                let sd_out = issue_sd_jwt(&bindings, &opts, &issuer.key);
+
+                let _ = this.update_in(cx, |ws, window, cx| {
+                    if used_webcrypto {
+                        ws.form_assist.holder_key_label = format!(
+                            "{} [{holder_thumbprint}]",
+                            ibis_office_shell::vc_transport::KeyStorageBackend::WebCryptoIndexedDb
+                                .label_ja()
+                        );
+                        ws.form_assist.holder_key_is_sandbox = false;
+                    }
+                    let date = current_date_ymd().unwrap_or_else(|| "undated".to_string());
+                    let rel_cred = format!("credentials/{date}-sheet.sd-jwt");
+                    let (artifact_rel, target) =
+                        match ws.write_vault_text_file(&rel_cred, &sd_out.sd_jwt_all, window, cx) {
+                            Ok(res) => res,
+                            Err(err) => {
+                                ws.form_assist.status_message =
+                                    Some((format!("VC 保存失敗: {err}"), true));
+                                cx.notify();
+                                return;
+                            }
+                        };
+                    let receipt = SubmissionReceipt {
+                        submitted_at: current_utc_timestamp_iso(),
+                        recipient: "local-vault".to_string(),
+                        response_uri: None,
+                        mode: "vc_issue_sd_jwt".to_string(),
+                        http_status: None,
+                        form_id: None,
+                        form_mapping_path: ws.form_assist.selected_mapping_path.clone(),
+                        request_path: None,
+                        source_paths: sheet_rel.into_iter().collect(),
+                        artifact_path: Some(artifact_rel.clone()),
+                        disclosed_fields,
+                        payload_sha256: sha256_hex(sd_out.sd_jwt_all.as_bytes()),
+                        key_storage: format!("holder:{holder_code}+issuer:{}", issuer.backend.code()),
+                        holder_key_thumbprint: Some(holder_thumbprint),
+                        notes: None,
+                    };
+                    let _ = ws.write_submission_receipt_to_vault(&receipt, "vc-issue", window, cx);
+                    ws.select_vault_credential_for_submit(Some(artifact_rel), cx);
+                    ws.form_assist.status_message = Some((
+                        format!(
+                            "SD-JWT を Vault に保存しました: {}",
+                            target.file_name().unwrap_or_default().to_string_lossy()
+                        ),
+                        false,
+                    ));
+                    cx.notify();
+                });
+            })
+            .detach();
         }
     }
 
@@ -1040,55 +1187,25 @@ impl SoraneWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let Some(vault) = &self.vault else {
-                self.form_assist.status_message =
-                    Some(("先に Vault フォルダを開いてください。".into(), true));
-                cx.notify();
-                return;
-            };
-            let (rel, content) = starter_presentation_request_markdown();
-            let target = non_clobbering_path(vault.root(), rel);
-            if let Some(parent) = target.parent()
-                && let Err(err) = std::fs::create_dir_all(parent)
-            {
-                self.form_assist.status_message =
-                    Some((format!("requests/ フォルダ作成に失敗しました: {err}"), true));
+        let (rel, content) = starter_presentation_request_markdown();
+        let (rel_created, target) = match self.write_vault_text_file(rel, &content, window, cx) {
+            Ok(res) => res,
+            Err(err) => {
+                self.form_assist.status_message = Some((err, true));
                 cx.notify();
                 return;
             }
-            if let Err(err) = std::fs::write(&target, content) {
-                self.form_assist.status_message =
-                    Some((format!("提出要求テンプレート作成に失敗しました: {err}"), true));
-                cx.notify();
-                return;
-            }
-            self.refresh_vault_folder(window, cx);
-            if let Some(vault) = &self.vault
-                && let Some(rel_created) = vault.relative_path_for(&target)
-            {
-                self.form_assist.selected_request_path = Some(rel_created);
-            }
-            self.form_assist.status_message = Some((
-                format!(
-                    "提出要求テンプレートを作成しました: {}",
-                    target.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                false,
-            ));
-            self.open_path_in_split_pane(target, window, cx);
-            cx.notify();
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = window;
-            self.form_assist.status_message = Some((
-                "提出要求テンプレートの作成はデスクトップ版で利用できます。".into(),
-                true,
-            ));
-            cx.notify();
-        }
+        };
+        self.form_assist.selected_request_path = Some(rel_created);
+        self.form_assist.status_message = Some((
+            format!(
+                "提出要求テンプレートを作成しました: {}",
+                target.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            false,
+        ));
+        self.open_path_in_split_pane(target, window, cx);
+        cx.notify();
     }
 
 }

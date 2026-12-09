@@ -3021,12 +3021,18 @@ impl BaseEditor {
         // Where the pages break: a dashed blue line at an automatic break, a
         // solid one at a manual break, and the page's number in grey.
         // (The pages come from the exporter, which is not in every build: without it, no page lines.)
-        #[cfg(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"))]
+        #[cfg(any(
+            all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"),
+            target_family = "wasm",
+        ))]
         let (print_scale, pages): (f64, Vec<ibis_doc_model::EmuRect>) = {
             let worked = crate::export_hooks::preview_pages(self.presentation(), self.slide(), &self.resources);
             (worked.0, worked.1.clone())
         };
-        #[cfg(not(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export")))]
+        #[cfg(not(any(
+            all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"),
+            target_family = "wasm",
+        )))]
         let (print_scale, pages): (f64, Vec<ibis_doc_model::EmuRect>) = (1.0, Vec::new());
         let (xs, ys) = (sheet.column_offsets(), sheet.row_offsets());
         let manual_x: Vec<i64> = sheet.print.column_breaks.iter().filter_map(|b| xs.get(*b as usize)).map(|x| frame.x + x).collect();
