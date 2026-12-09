@@ -242,7 +242,7 @@ fn file_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
         #[cfg(target_family = "wasm")]
         item("file.pdf-pages", "picture_as_pdf").disabled(crate::host::is_connected())
             .on(|_, _, _| crate::web::trigger_start_action("pdf-page-tools")).into(),
-        item("file.pdf-redact", "visibility_off").disabled(!editor.has_document || editor.presentation().pdf_bytes.is_none()).on(|this, window, cx| this.open_pdf_redaction_dialog(window, cx)).into(),
+        item("file.pdf-redact", "visibility_off").disabled(!editor.has_document).on(|this, window, cx| this.open_pdf_redaction_dialog(window, cx)).into(),
         #[cfg(not(target_family = "wasm"))]
         item("file.pdf-batch-redact", "visibility_off").on(|this, window, cx| this.open_pdf_batch_redaction(window, cx)).into(),
         #[cfg(not(target_family = "wasm"))]

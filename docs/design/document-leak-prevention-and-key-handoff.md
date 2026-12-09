@@ -200,18 +200,19 @@ Markdown・CSV・JSON のように形式固有の署名・暗号化構造を持�
    - Type0/CIDFont（2 バイト CID、横書き `/DW` + `/W` および縦書き `/Identity-V`・`/WMode 1`・`/DW2` + `/W2`）および 1 バイトフォント（`/Widths`・`/FirstChar`、および `/Widths` 省略時の Standard 14 Helvetica/Times AFM フォールバック）のメトリクスを解析し、`Tj` / `TJ` / `'` / `"` の文字列をグリフ境界ごとに計算する。
    - 墨塗り矩形と交差する文字コードだけをストリームから物理的に除去し、同じ行・同じ縦列の非墨塗り文字列は `TJ` のカーニング補正（1000 分の 1 em 単位）で元の位置を保ったまま残す。
 2. **フォレンジック漏洩経路の徹底遮断 (`RedactionOptions::foi_default()`)**:
-   - **Form XObject & 画像ピクセル破壊**: `/Subtype /Form` の再帰墨塗り（共有 XObject のページ別複製含む）と、Raw/Flate（PNG 予測子含む）/JPEG 等画像およびインライン画像（`BI...ID...EI`）の交差ピクセル黒塗り破壊を行う。
+   - **Form XObject & スキャン画像ピクセル／透過マスク破壊**: `/Subtype /Form` の再帰墨塗り（共有 XObject のページ別複製含む）と、Raw/Flate（PNG 予測子含む）/JPEG に加え、役所スキャン文書で多用される `/CCITTFaxDecode`（Group 3/4 FAX 圧縮）・`/JBIG2Decode`（`/JBIG2Globals` 含む）・`/JPXDecode`（JPEG 2000）・`/LZWDecode`・1/2/4-bit・`/Indexed`・インライン画像（`BI...ID...EI`）の交差ピクセル黒塗り破壊を行う。さらに `/SMask`・`/Mask` を持つ透過画像では墨塗り領域のアルファ値も不透明（`255`）で破壊し、非墨塗り領域の透過を保ちつつ黒塗り下の文字・印影のシルエット残存を防ぐ。
+   - **暗号化／パスワード付き PDF の自動復号と非暗号公開出力 (`PdfContainer::decrypt_to_unencrypted`)**: 閲覧パスワードまたは権限パスワード付きの内部資料（RC4-40/128・AES-128・AES-256 R6）を指定パスワードまたは空ユーザーパスワードで復号したうえで墨塗りし、単一リビジョンの非暗号公開 PDF として書き出す。
    - **ベクターパス（印影・手書き署名・図面注記）除去**: 墨塗り矩形と交差するパス描画（`m`/`l`/`c`/`v`/`y`/`h`/`re` + `S`/`f`/`B` 系）を物理的に削除する（クリッピングパス `W`/`W*` およびページ面積 75% 超の全面背景塗りは保持）。
    - **ページ内隠し要素・注釈・Marked Content・CropBox 外の完全パージ**: ページ辞書の `/Thumb`（縮小サムネイル画像）・`/Metadata`・`/PieceInfo`・`/B`・`/AA`・`/StructParents` 等、全 `/Annots`、Marked Content `BDC` および `/Resources /Properties` 内の `/ActualText`/`/Alt`/`/E`、さらに `/MediaBox \ /CropBox` 領域（表示外に切り抜かれた隠しテキスト・画像）を黒枠なしで不可逆除去し、単一リビジョンへ完全再書き出しする。
 3. **法令・自治体条例プロファイル、決裁用半透明赤枠プレビュー PDF、編集案 & 不開示箇所一覧表 (`crates/ibis-formats/src/foi_workflow.rs`, `pdf_redaction.rs`)**:
    - **法令・条例プロファイル**: 組み込み 4 種（`jp-national-foi` 行政機関情報公開法 / `jp-appi` 個人情報保護法 / `tokyo-foi` 東京都情報公開条例 / `generic` 汎用）に加え、ワークスペースの `.sorane/foi-reasons.yaml`（`sorane.foi.reasons.v1`）を自動探索して PII 種別ごとの根拠条項コードを割り当てる。
-   - **決裁確認用・半透明赤枠プレビュー PDF (`generate_foi_review_preview_pdf` / `app_export_foi_review_pdf`)**: 確定前の決裁・法務レビュー向けに、原本のテキストを一切破壊せず半透明の赤塗り＋赤枠＋根拠条項バッジ＋ページ上部「決裁確認用・未確定プレビュー」警告バナーを重ねた確認用 PDF を生成する。
+   - **決裁確認用・半透明赤枠プレビュー PDF (`generate_foi_review_preview_pdf` / `generate_foi_review_vector_overlay_pdf` / `app_export_foi_review_pdf`)**: 確定前の決裁・法務レビュー向けに、原本のテキストを一切破壊せず半透明の赤塗り＋赤枠＋根拠条項バッジ＋ページ上部「決裁確認用・未確定プレビュー」警告バナーを重ねた確認用 PDF を生成する。Web/WASM やフォントレス環境では pure-`ibis-pdf`（`/ExtGState` 半透明赤塗り＋赤枠＋上部赤帯）へ自動フォールバックする。
    - **墨塗り編集案 (`.sorane-redact.json`, `sorane.docs.foi_redaction_project.v1`)**: 生の個人情報を含まず座標・種別・根拠条項・選択状態・原本 SHA-256 のみを保存し、修正や再読込・確定墨塗りへの適用時に原本変更（SHA-256 不一致）を検知できる。
    - **不開示箇所一覧表 (`render_foi_schedule_markdown`, `render_foi_schedule_csv`, `build_foi_schedule_xlsx`)**: 条項別集計と通番付き明細を Markdown・Excel 互換 UTF-8 BOM 付き CSV・`.xlsx`（数式インジェクション防止のリテラルセル）で出力する。
-4. **必須の漏洩ゼロ検証、開示前第三者検品、一括処理 & デスクトップ／Web（WASM）UI**:
+4. **必須の漏洩ゼロ検証、開示前第三者検品、一括処理 & デスクトップ／Web（WASM）UI（Office 文書ワンステップ対応）**:
    - **漏洩ゼロ検証 & 第三者検品 (`verify_redaction`, `inspect_foi_readiness`, `app_get_foi_readiness`)**: 白字理由ラベル印字前に `verify_redaction` で禁止語句 0 件・墨塗り矩形内残留文字 0 件を検証し、さらに `inspect_foi_readiness` で単一リビジョン・非暗号・`/Info`/XMP/`/Thumb`/`/PieceInfo`/添付/フォーム/しおり/構造ツリー/注釈/`/ActualText`/残留 PII の 8 項目を一括検品できる。
    - **一括フォルダ墨塗り (`execute_batch_pdf_redaction` / `app_export_foi_batch_redaction` / デスクトップ `ファイル > 一括 PDF 墨塗り（フォルダ）…`)**: 複数 PDF に対して一括墨塗り・漏洩ゼロ検証・開示前検品を実行し、墨塗り済み PDF・個別 `*.audit.json`・統合 `batch-summary.json`・統合 `non-disclosure-schedule.{csv,md,xlsx}` を出力する。
-   - **デスクトップ & Web（WASM）ローカル完結 UI (`pdf_redaction_dialog.rs`, `ibis-office-pdf/src/editor.rs`)**: 法令プロファイル切替チップ・候補ごとの根拠条項クリック切替・ページ上ドラッグ矩形指定＆ライブ赤枠プレビュー・OCR 候補検出（デスクトップ）・編集案保存/読込・決裁用プレビュー PDF 出力・開示前検品・不開示箇所一覧表同時出力に対応。Web 版（`docs.sorane.dev`）でも PDF をサーバへ一切送信せずブラウザ内 WASM で完結して墨塗り・漏洩ゼロ検証・ブラウザダウンロードできる。
+   - **Office 文書からのワンステップ墨塗り & デスクトップ／Web（WASM）ローカル完結 UI (`pdf_redaction_dialog.rs`, `ibis-office-pdf/src/editor.rs`)**: PDF だけでなく `.docx` / `.xlsx` / `.pptx` / `.jtd` / `.md` 等を開いた状態からそのまま `ファイル > 情報公開用の墨塗り（PDF）…` を起動でき、内部で自動 PDF 化して墨塗りダイアログへ直結する（デスクトップ・Web/WASM 両対応、原本ファイルは変更しない）。法令プロファイル切替チップ・候補ごとの根拠条項クリック切替・ページ上ドラッグ矩形指定＆ライブ赤枠プレビュー（PDF 時）・OCR 候補検出（デスクトップ）・編集案保存/読込・決裁用半透明赤枠プレビュー PDF 出力（デスクトップ＆WASM）・開示前検品・不開示箇所一覧表同時出力に対応し、Web 版（`docs.sorane.dev`）でも文書データをサーバへ一切送信せずブラウザ内 WASM で完結する。
 
 
 

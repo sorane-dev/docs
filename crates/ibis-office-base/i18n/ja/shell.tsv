@@ -2777,3 +2777,4 @@ shell.pdf-redact.batch-title	一括 PDF 墨塗り（フォルダ）
 shell.pdf-redact.batch-choose-dir	一括墨塗りする PDF フォルダを選択
 shell.pdf-redact.batch-empty	選択したフォルダに墨塗り対象の PDF ファイルが見つかりませんでした。
 shell.pdf-redact.batch-done	一括墨塗りが完了しました: {dir}（{ok}/{total} ファイル成功・漏洩ゼロ検証 {verified} 件・開示前検品合格 {ready} 件・計 {boxes} 箇所）
+shell.pdf-redact.office-converted-note	開いている文書を自動的に PDF 化して墨塗り対象に読み込みました（元のファイルは変更されません）。

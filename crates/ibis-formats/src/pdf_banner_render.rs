@@ -17,6 +17,7 @@ pub(crate) struct RenderedOverlayPdf {
 }
 
 /// Visual styling and text parameters for [`render_classification_overlay_pdf`].
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 #[derive(Clone, Debug)]
 pub(crate) struct OverlayBannerSpec<'a> {
     pub header_text: Option<&'a str>,
@@ -683,6 +684,7 @@ mod imp {
 
 /// Top-down visual-space bounding box and white reason label rendered inside a
 /// black FOI redaction box.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 #[derive(Clone, Debug)]
 pub(crate) struct RedactionLabelBox {
     pub x0: f32,

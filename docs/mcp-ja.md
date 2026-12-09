@@ -199,10 +199,10 @@ LIMIT 20
 - `pdf_merge`: 複数の PDF ファイルを指定順に結合して 1 つの PDF に書き出します。
 - `pdf_transform_pages`: 1 始まりのページ指定で抽出・並び替え・削除（未指定ページのオブジェクトを完全除去）・90 度単位の回転を行います。
 - `pdf_split`: 1 始まりのページ番号グループごとに複数の PDF ファイルへ分割します。
-- `app_list_pdf_redaction_candidates`: PDF 内の個人情報プリセット（`all_pii`、`my_number`、`phone`、`email`、`postal_code`、`bank_account`、`corporate_number`、`jp_name_field`、`jp_address_field`）や指定語句をスキャンし、ページ・座標矩形・推奨不開示理由（`5条1号` 等）付きで墨塗り候補を一覧化します。
-- `pdf_redact`: 情報公開用の不可逆 PDF 墨塗り。指定矩形（`boxes`）・語句（`queries`）・個人情報プリセット（`presets`）・編集案（`project_path` `.sorane-redact.json`）に該当する文字をグリフ単位で除去し、Form XObject の再帰墨塗り・埋め込み/インライン画像のピクセル黒塗り・ベクターパス除去・CropBox 外の隠し要素除去・`/Thumb`/`/ActualText`/全注釈とメタデータ除去・完全再書き出しを行います。法令プロファイル（`law_profile` / `.sorane/foi-reasons.yaml`）、漏洩ゼロ自動検証（`verify` 既定有効）、黒塗り内への白字不開示理由印字（`reason_label` / `use_suggested_reasons`）、プライバシー安全な監査証明書 JSON（`audit_output_path`）、および不開示箇所一覧表（`schedule_csv_path` / `schedule_markdown_path` / `schedule_xlsx_path`）の出力に対応します。
+- `app_list_pdf_redaction_candidates`: PDF 内の個人情報プリセット（`all_pii`、`my_number`、`phone`、`email`、`postal_code`、`bank_account`、`corporate_number`、`jp_name_field`、`jp_address_field`）や指定語句をスキャンし、ページ・座標矩形・推奨不開示理由（`5条1号` 等）付きで墨塗り候補を一覧化します（暗号化 PDF は `password` 指定可）。
+- `pdf_redact`: 情報公開用の不可逆 PDF 墨塗り。指定矩形（`boxes`）・語句（`queries`）・個人情報プリセット（`presets`）・編集案（`project_path` `.sorane-redact.json`）に該当する文字をグリフ単位で除去し、Form XObject の再帰墨塗り・埋め込み/インライン画像（`/CCITTFaxDecode`・`/JBIG2Decode`・`/JPXDecode`・`/LZWDecode`・`/SMask` アルファ破壊含む）のピクセル黒塗り・ベクターパス除去・CropBox 外の隠し要素除去・`/Thumb`/`/ActualText`/全注釈とメタデータ除去・完全再書き出しを行います。暗号化 PDF の `password` 解除による非暗号公開 PDF 出力、法令プロファイル（`law_profile` / `.sorane/foi-reasons.yaml`）、漏洩ゼロ自動検証（`verify` 既定有効）、黒塗り内への白字不開示理由印字（`reason_label` / `use_suggested_reasons`）、プライバシー安全な監査証明書 JSON（`audit_output_path`）、および不開示箇所一覧表（`schedule_csv_path` / `schedule_markdown_path` / `schedule_xlsx_path`）の出力に対応します。
 - `app_get_foi_readiness`: 開示前の第三者フォレンジック検品を実行し、単一リビジョン・非暗号・`/Info`/XMP/`/Thumb`/`/PieceInfo`/添付ファイル/フォーム/しおり/構造ツリー/注釈/`/ActualText`/残留 PII の有無をチェックリストで返します（生の個人情報は出力しません）。
-- `app_export_foi_review_pdf`: 原本文字を透かして確認できる決裁確認用の半透明赤枠プレビュー PDF（赤枠＋根拠条項バッジ＋レビュー専用バナー）を生成し、任意で編集案（`.sorane-redact.json`）および不開示箇所一覧表（`.csv`/`.md`/`.xlsx`）を同時出力します。
+- `app_export_foi_review_pdf`: 原本文字を透かして確認できる決裁確認用の半透明赤枠プレビュー PDF（赤枠＋根拠条項バッジ＋レビュー専用バナー、暗号化 PDF は `password` 指定可）を生成し、任意で編集案（`.sorane-redact.json`）および不開示箇所一覧表（`.csv`/`.md`/`.xlsx`）を同時出力します。
 - `app_export_foi_batch_redaction`: フォルダ（`input_dir`）またはファイル一覧（`input_paths`）の複数 PDF を一括墨塗り・漏洩ゼロ検証・開示前検品し、墨塗り済み PDF・個別 `*.audit.json`・統合 `batch-summary.json`・統合 `non-disclosure-schedule.{csv,md,xlsx}` を `output_dir` へ一括出力します。
 
 ### 提出前リスク検査とサニタイズ（`doc_*`）

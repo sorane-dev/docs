@@ -31,10 +31,11 @@ use ibis_formats::foi_workflow::{
 use ibis_formats::foi_workflow::{
     FoiLawProfile, build_schedule_rows, render_foi_schedule_csv, sha256_hex,
 };
-#[cfg(not(target_family = "wasm"))]
-use ibis_formats::pdf_redaction::generate_foi_review_preview_pdf;
-use ibis_formats::pdf_redaction::{decode_pdf_image_for_redaction, stamp_redaction_reason_labels};
+use ibis_formats::pdf_redaction::{
+    decode_pdf_image_for_redaction, generate_foi_review_preview_pdf, stamp_redaction_reason_labels,
+};
 use ibis_formats::sensitivity::{RemoveLabelOptions, remove_classification_label};
+use ibis_pdf::PdfContainer;
 use ibis_pdf::page_ops::{RedactionBox, RedactionOptions, RedactionReport};
 use ibis_pdf::redaction::{
     PiiPreset, RedactionCandidate, RedactionVerification, inspect_foi_readiness,
@@ -46,6 +47,7 @@ use super::chrome;
 use super::editor::BaseEditor;
 use super::i18n::{format as tformat, text};
 use super::palette::rgb;
+use crate::format::with_format;
 
 const MEMORY_KEY: &str = "pdf_redaction.dialog";
 
@@ -78,6 +80,7 @@ struct CandidateItem {
 
 pub(crate) struct PdfRedactionDialogState {
     pdf_bytes: Vec<u8>,
+    source_is_pdf: bool,
     profiles: Vec<FoiLawProfile>,
     active_profile_idx: usize,
     selected_presets: Vec<PiiPreset>,
@@ -119,6 +122,20 @@ pub(crate) fn parse_query_list(raw: &str) -> Vec<String> {
     out
 }
 
+fn strip_document_extension(name: &str) -> &str {
+    const KNOWN_EXTS: &[&str] = &[
+        "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "odt", "ods", "odp", "jtd", "jtt",
+        "md", "markdown", "rtf", "txt", "csv", "tsv", "html", "htm", "xml", "drawio", "svg",
+    ];
+    if let Some((stem, ext)) = name.rsplit_once('.')
+        && !stem.is_empty()
+        && KNOWN_EXTS.iter().any(|known| ext.eq_ignore_ascii_case(known))
+    {
+        return stem;
+    }
+    name
+}
+
 /// Suggest an output filename for a redacted disclosure copy (e.g. `計画-redacted.pdf`).
 pub(crate) fn suggest_redacted_pdf_name(current_name: &str, strip_classification: bool) -> String {
     let base = if strip_classification {
@@ -126,19 +143,12 @@ pub(crate) fn suggest_redacted_pdf_name(current_name: &str, strip_classification
     } else {
         current_name.to_string()
     };
-    let stem = base
-        .strip_suffix(".pdf")
-        .or_else(|| base.strip_suffix(".PDF"))
-        .unwrap_or(&base);
+    let stem = strip_document_extension(&base);
     format!("{stem}-redacted.pdf")
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn suggest_companion_name(current_name: &str, suffix: &str) -> String {
-    let stem = current_name
-        .strip_suffix(".pdf")
-        .or_else(|| current_name.strip_suffix(".PDF"))
-        .unwrap_or(current_name);
+    let stem = strip_document_extension(current_name);
     format!("{stem}{suffix}")
 }
 
@@ -538,7 +548,9 @@ impl BaseEditor {
             .flatten()
     }
 
-    /// Open the interactive FOI PDF redaction modal dialog for the currently open PDF.
+    /// Open the interactive FOI PDF redaction modal dialog for the currently open PDF
+    /// or Office document (auto-converting `.docx`/`.xlsx`/`.pptx`/`.jtd`/`.md` to PDF
+    /// in one step on both Desktop and Web/WASM).
     pub fn open_pdf_redaction_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.has_document {
             return;
@@ -547,20 +559,130 @@ impl BaseEditor {
             self.pdf_redaction_set_draw_mode(false, window, cx);
             return;
         }
-        let Some(pdf_bytes) = self.presentation().pdf_bytes.as_deref().map(|b| b.to_vec()) else {
-            self.show_alert(
-                text("shell.pdf-redact.title"),
-                text("shell.pdf-redact.pdf-only"),
-                cx,
-            );
+        if let Some(pdf_bytes) = self.presentation().pdf_bytes.as_deref().map(|b| b.to_vec()) {
+            self.open_pdf_redaction_dialog_with_bytes(pdf_bytes, true, window, cx);
             return;
+        }
+
+        // One-step Office document -> PDF -> FOI redaction bridge.
+        self.commit_pending_edit(window, cx);
+        with_format!(self, prepare_print_or_export(self, cx));
+        let closed = self.closed;
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let tmp_pdf = ibis_doc_model::app_temp::app_temp_dir().join(format!(
+                "ibisoffice-foi-src-{}-{}.pdf",
+                std::process::id(),
+                crate::clock::unix_millis(),
+            ));
+            let job = match self.write_pdf(tmp_pdf.clone()) {
+                Ok(job) => job,
+                Err(err) => {
+                    self.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
+                    return;
+                }
+            };
+            self.report(Ok(text("_shell.exporting-to-pdf").to_string()), cx);
+            let task = cx.background_executor().spawn(async move {
+                let res = job().and_then(|made_path| {
+                    let bytes = std::fs::read(&made_path).map_err(|e| e.to_string());
+                    let _ = std::fs::remove_file(&made_path);
+                    bytes
+                });
+                let _ = std::fs::remove_file(&tmp_pdf);
+                res
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let result = task.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.closed != closed {
+                        return;
+                    }
+                    match result {
+                        Ok(bytes) => {
+                            this.open_pdf_redaction_dialog_with_bytes(bytes, false, window, cx);
+                        }
+                        Err(err) => {
+                            this.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
+
+        #[cfg(target_family = "wasm")]
+        {
+            let job = match with_format!(self, pdf_job(self, false)) {
+                Ok(job) => job,
+                Err(err) => {
+                    self.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
+                    return;
+                }
+            };
+            let extra = with_format!(self, export_args(self));
+            let (stem, ext) = self.name_parts();
+            let file_name = format!("{stem}.{ext}");
+            crate::web::local_fonts_start();
+            let made: crate::web_pdf::PdfFuture = crate::app_hooks::web_pdf(job, file_name, extra);
+            self.report(Ok(text("shell.web-pdf.making").to_string()), cx);
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+                let result = made.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.closed != closed {
+                        return;
+                    }
+                    match result {
+                        Ok(web_pdf) => {
+                            this.open_pdf_redaction_dialog_with_bytes(
+                                web_pdf.bytes,
+                                false,
+                                window,
+                                cx,
+                            );
+                        }
+                        Err(err) => {
+                            this.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn open_pdf_redaction_dialog_with_bytes(
+        &mut self,
+        raw_pdf_bytes: Vec<u8>,
+        source_is_pdf: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(not(target_family = "wasm"))]
+        let unlock_pw = self.protection_password.as_deref().unwrap_or("");
+        #[cfg(target_family = "wasm")]
+        let unlock_pw = "";
+
+        let pdf_bytes = match PdfContainer::decrypt_to_unencrypted(&raw_pdf_bytes, unlock_pw) {
+            Ok(unlocked) => unlocked,
+            Err(err) => {
+                self.show_alert(text("shell.pdf-redact.title"), err.to_string().into(), cx);
+                return;
+            }
         };
+
         self.end_text_edit(window, cx);
         if self.dialog.active {
             self.close_dialog(window, cx);
         }
 
+        #[allow(unused_mut)]
         let mut profiles = FoiLawProfile::all_builtins();
+        #[allow(unused_mut)]
         let mut active_profile_idx = 0usize;
         #[cfg(not(target_family = "wasm"))]
         if let Some(ref p) = self.path
@@ -605,6 +727,7 @@ impl BaseEditor {
         let sidebar = self.sidebar_open;
         let state = Rc::new(RefCell::new(PdfRedactionDialogState {
             pdf_bytes,
+            source_is_pdf,
             profiles,
             active_profile_idx,
             selected_presets,
@@ -930,7 +1053,6 @@ impl BaseEditor {
         .detach();
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn export_foi_review_preview_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state_rc) = self.pdf_redaction_dialog_state() else {
             return;
@@ -970,41 +1092,74 @@ impl BaseEditor {
             .current_file_name_str()
             .unwrap_or_else(|| "document.pdf".to_string());
         let suggested = suggest_companion_name(&source_name, "-review-preview.pdf");
-        let dir = self
-            .path
-            .as_deref()
-            .and_then(|p| p.parent())
-            .map(|p| p.to_path_buf())
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
-        let prompt = cx.prompt_for_new_path(&dir, Some(&suggested));
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(dest))) = prompt.await else {
-                return;
-            };
-            let dest_name = dest
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or(suggested);
-            match generate_foi_review_preview_pdf(&pdf_bytes, &labeled_boxes, None)
-                .and_then(|bytes| std::fs::write(&dest, bytes).map_err(|e| e.to_string()))
-            {
-                Ok(()) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.set_status(
-                            tformat("shell.pdf-redact.review-saved", &[("name", &dest_name)]),
-                            cx,
-                        );
-                    });
+
+        #[cfg(target_family = "wasm")]
+        {
+            match generate_foi_review_preview_pdf(&pdf_bytes, &labeled_boxes, None) {
+                Ok(bytes) => {
+                    let status_msg =
+                        tformat("shell.pdf-redact.review-saved", &[("name", &suggested)]);
+                    let status_after = status_msg.clone();
+                    let waiting = self.download_gated(
+                        suggested,
+                        "application/pdf".to_string(),
+                        bytes,
+                        crate::host::LocalSaveKind::Export,
+                        Some(Box::new(move |this, _window, cx| {
+                            this.set_status(status_after, cx);
+                        })),
+                        window,
+                        cx,
+                    );
+                    if !waiting {
+                        self.set_status(status_msg, cx);
+                    }
                 }
                 Err(err) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
-                    });
+                    self.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
                 }
             }
-        })
-        .detach();
+            return;
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let dir = self
+                .path
+                .as_deref()
+                .and_then(|p| p.parent())
+                .map(|p| p.to_path_buf())
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            let prompt = cx.prompt_for_new_path(&dir, Some(&suggested));
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(dest))) = prompt.await else {
+                    return;
+                };
+                let dest_name = dest
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or(suggested);
+                match generate_foi_review_preview_pdf(&pdf_bytes, &labeled_boxes, None)
+                    .and_then(|bytes| std::fs::write(&dest, bytes).map_err(|e| e.to_string()))
+                {
+                    Ok(()) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.set_status(
+                                tformat("shell.pdf-redact.review-saved", &[("name", &dest_name)]),
+                                cx,
+                            );
+                        });
+                    }
+                    Err(err) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
+                        });
+                    }
+                }
+            })
+            .detach();
+        }
     }
 
     /// File > Batch FOI PDF Redaction (Folder)… (Desktop only).
@@ -1381,6 +1536,7 @@ impl BaseEditor {
             return None;
         }
 
+        let source_is_pdf = state.source_is_pdf;
         let profiles: Vec<(String, String)> = state
             .profiles
             .iter()
@@ -1684,14 +1840,14 @@ impl BaseEditor {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(
+                    .children(source_is_pdf.then(|| {
                         chrome::action_button("pdf-redact-draw-page")
                             .small()
                             .label(text("shell.pdf-redact.draw-on-page"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.pdf_redaction_set_draw_mode(true, window, cx);
-                            })),
-                    )
+                            }))
+                    }))
                     .child(
                         chrome::action_button("pdf-redact-sel-all")
                             .small()
@@ -1720,27 +1876,30 @@ impl BaseEditor {
                     ),
             );
 
-        // 4. Workflow toolbar (Draft Save/Load, Approval Review Preview PDF, FOI Readiness Check)
+        // 4. Workflow toolbar (FOI Readiness Check, Approval Review Preview PDF, Draft Save/Load)
         #[allow(unused_mut)]
-        let mut workflow_bar = h_flex().gap_1().flex_wrap().child(
-            chrome::action_button("pdf-redact-readiness")
-                .small()
-                .label(text("shell.pdf-redact.readiness-check"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.run_foi_readiness_check(cx);
-                })),
-        );
+        let mut workflow_bar = h_flex()
+            .gap_1()
+            .flex_wrap()
+            .child(
+                chrome::action_button("pdf-redact-readiness")
+                    .small()
+                    .label(text("shell.pdf-redact.readiness-check"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.run_foi_readiness_check(cx);
+                    })),
+            )
+            .child(
+                chrome::action_button("pdf-redact-review-pdf")
+                    .small()
+                    .label(text("shell.pdf-redact.review-preview"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.export_foi_review_preview_pdf(window, cx);
+                    })),
+            );
         #[cfg(not(target_family = "wasm"))]
         {
             workflow_bar = workflow_bar
-                .child(
-                    chrome::action_button("pdf-redact-review-pdf")
-                        .small()
-                        .label(text("shell.pdf-redact.review-preview"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.export_foi_review_preview_pdf(window, cx);
-                        })),
-                )
                 .child(
                     chrome::action_button("pdf-redact-save-draft")
                         .small()
@@ -1769,6 +1928,20 @@ impl BaseEditor {
                     .text_color(rgb(0x4b5563))
                     .child(text("shell.pdf-redact.intro")),
             );
+        if !source_is_pdf {
+            body = body.child(
+                div()
+                    .px_2()
+                    .py(px(4.))
+                    .rounded(px(4.))
+                    .bg(rgb(0xeff6ff))
+                    .border_1()
+                    .border_color(rgb(0x93c5fd))
+                    .text_xs()
+                    .text_color(rgb(0x1e40af))
+                    .child(text("shell.pdf-redact.office-converted-note")),
+            );
+        }
         #[cfg(target_family = "wasm")]
         {
             body = body.child(
@@ -1959,6 +2132,22 @@ mod tests {
         assert_eq!(
             suggest_redacted_pdf_name("【機２】議事録.pdf", false),
             "【機２】議事録-redacted.pdf"
+        );
+        assert_eq!(
+            suggest_redacted_pdf_name("【機２】予算案.xlsx", true),
+            "予算案-redacted.pdf"
+        );
+        assert_eq!(
+            suggest_redacted_pdf_name("令和8.4.1通知.docx", false),
+            "令和8.4.1通知-redacted.pdf"
+        );
+        assert_eq!(
+            suggest_redacted_pdf_name("計画書.jtd", false),
+            "計画書-redacted.pdf"
+        );
+        assert_eq!(
+            suggest_redacted_pdf_name("令和8.4.1通知", false),
+            "令和8.4.1通知-redacted.pdf"
         );
     }
 

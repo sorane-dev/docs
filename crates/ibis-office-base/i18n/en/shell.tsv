@@ -2779,3 +2779,4 @@ shell.pdf-redact.batch-title	Batch FOI PDF Redaction (Folder)
 shell.pdf-redact.batch-choose-dir	Choose folder containing PDFs to batch-redact
 shell.pdf-redact.batch-empty	No source PDF files found in the selected folder.
 shell.pdf-redact.batch-done	Batch redaction finished: {dir} ({ok}/{total} succeeded, {verified} zero-leak verified, {ready} FOI-ready, {boxes} box(es))
+shell.pdf-redact.office-converted-note	Automatically converted the open document to PDF for redaction (the original file is untouched).
