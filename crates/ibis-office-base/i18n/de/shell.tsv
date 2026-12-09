@@ -1815,6 +1815,12 @@ shell.ai.web-unavailable	Der KI-Assistent ist in der Browserversion nicht verfü
 shell.ai.service.bedrock	Amazon Bedrock
 shell.ai.dialog.region	Region
 shell.ai.dialog.aws-note	Die AWS-Zugangsdaten werden beim Verwenden der Verbindung aus der Umgebung (AWS_ACCESS_KEY_ID und so weiter), dem Profil (AWS_PROFILE) oder der Anmeldung mit aws sso login gelesen. Sie werden nicht gespeichert.
+shell.ai.dialog.aws-profile	AWS-Profil
+shell.ai.dialog.aws-profile-auto	Automatisch (AWS_PROFILE / default)
+shell.ai.dialog.aws-sso-signin	Bei AWS SSO anmelden
+shell.ai.dialog.aws-sso-signing-in	Warten auf Bestätigung im Browser...
+shell.ai.dialog.aws-sso-code	Bestätigungscode (kopiert): {code}
+shell.ai.dialog.aws-sso-done	Bei AWS SSO angemeldet
 shell.ai.error.aws-credentials	Keine Verbindung möglich. Die AWS-Zugangsdaten wurden nicht gefunden.
 shell.ai.error.aws-sso-login	Keine Verbindung möglich. Melden Sie sich bei AWS an (aws sso login).
 shell.ai.error.no-model	Keine Verbindung möglich. Geben Sie ein Modell ein.

@@ -392,6 +392,26 @@ pub fn view_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
             .on(|this, window, cx| this.open_structured_outline(window, cx)).into(),
         item("view.fullscreen", "fullscreen").shortcut("⌃⌘F").on(|_, window, _| window.toggle_fullscreen()).into(),
     ]);
+    if crate::speech::capabilities().tts {
+        let speaking = editor.speech.speaking;
+        entries.push(SEP);
+        entries.push(
+            MenuItem::new("view.read-aloud", crate::i18n::text("sidebar.read-aloud"))
+                .icon(if speaking { "stop" } else { "volume_up" })
+                .checked(speaking)
+                .on(|this, window, cx| this.toggle_read_aloud(window, cx))
+                .into(),
+        );
+        entries.push(
+            MenuItem::new(
+                "view.read-aloud-rate",
+                format!("{} ({})", crate::i18n::text("docx.read-aloud.speed"), editor.speech.rate_label()),
+            )
+            .icon("speed")
+            .on(|this, window, cx| this.cycle_read_aloud_rate(window, cx))
+            .into(),
+        );
+    }
     entries
 }
 

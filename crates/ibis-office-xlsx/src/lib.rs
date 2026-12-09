@@ -104,9 +104,7 @@ pub mod pivot;
 pub(crate) mod pivot_fields;
 pub(crate) mod pivot_pane;
 pub(crate) mod pivot_protect;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod prefill_panel;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod prefill_copy;
 
 pub(crate) mod sd_jwt_panel;
@@ -1035,6 +1033,180 @@ impl FormatEditor for Workbook {
 
     fn own_edit_open(editor: &BaseEditor) -> bool {
         editor.cell_edit().is_some()
+    }
+
+    fn workspace_a11y_snapshot(editor: &BaseEditor) -> Option<crate::shell::a11y_canvas::WorkspaceA11ySnapshot> {
+        use std::collections::BTreeSet;
+        use crate::shell::a11y_canvas::{A11yCanvasNode, A11yNodeKind, WorkspaceA11ySnapshot};
+
+        let slide = editor.presentation().slide(editor.current_slide)?;
+        let (_, sheet) = editor.current_sheet()?;
+        let sheet_name = slide
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Sheet");
+
+        let (active_col, active_row) = editor.current_cell().unwrap_or((0, 0));
+        let selection = editor.selected_range();
+
+        let (mut max_row, mut max_col) = sheet
+            .cells
+            .iter()
+            .filter(|cell| !cell.text.trim().is_empty() || cell.formula.is_some())
+            .fold((0usize, 0usize), |(r, c), cell| {
+                (r.max(cell.row as usize + 1), c.max(cell.column as usize + 1))
+            });
+        max_row = max_row.max(active_row as usize + 1);
+        max_col = max_col.max(active_col as usize + 1);
+        if let Some(range) = selection {
+            max_row = max_row.max(range.last_row as usize + 1);
+            max_col = max_col.max(range.last_column as usize + 1);
+        }
+
+        let cell_display = |row: u32, col: u32| -> (Option<String>, Option<String>) {
+            let Some(cell) = sheet.cell(row, col) else {
+                return (None, None);
+            };
+            let display = match &cell.value {
+                ibis_doc_model::CellValue::Number(n) if cell.text.is_empty() => {
+                    ibis_calc::input::number_edit_text(
+                        *n,
+                        &sheet.styles[cell.style as usize].number_format,
+                        editor
+                            .presentation()
+                            .workbook
+                            .as_ref()
+                            .is_some_and(|w| w.date1904),
+                    )
+                }
+                _ => cell.text.clone(),
+            };
+            let value = if display.is_empty() {
+                None
+            } else {
+                Some(display)
+            };
+            let formula = (!editor.formula_hidden_here())
+                .then(|| sheet.shown_formula(cell))
+                .flatten()
+                .filter(|f| !f.trim().is_empty());
+            (value, formula)
+        };
+
+        let header_context = |row: u32, col: u32| -> (Option<String>, Option<String>) {
+            let col_header = (row > 0)
+                .then(|| sheet.cell(0, col))
+                .flatten()
+                .map(|c| c.text.trim())
+                .filter(|t| !t.is_empty())
+                .map(ToOwned::to_owned);
+            let row_header = (col > 0)
+                .then(|| sheet.cell(row, 0))
+                .flatten()
+                .map(|c| c.text.trim())
+                .filter(|t| !t.is_empty())
+                .map(ToOwned::to_owned);
+            (col_header, row_header)
+        };
+
+        let mut coords = BTreeSet::new();
+        coords.insert((active_row, active_col));
+        for cell in sheet.cells.iter() {
+            if coords.len() >= 200 {
+                break;
+            }
+            if !cell.text.trim().is_empty() || cell.formula.is_some() {
+                coords.insert((cell.row, cell.column));
+            }
+        }
+        if let Some(range) = selection {
+            coords.insert((range.first_row, range.first_column));
+            coords.insert((range.last_row, range.last_column));
+        }
+
+        let range_label = selection
+            .filter(|r| r.first_row != r.last_row || r.first_column != r.last_column)
+            .map(|r| {
+                format!(
+                    "{}:{}",
+                    ibis_doc_model::cell_name(r.first_column, r.first_row),
+                    ibis_doc_model::cell_name(r.last_column, r.last_row)
+                )
+            });
+
+        let nodes = coords
+            .into_iter()
+            .map(|(row, col)| {
+                let is_active = row == active_row && col == active_col;
+                let is_selected = selection.is_some_and(|r| {
+                    (r.first_row..=r.last_row).contains(&row)
+                        && (r.first_column..=r.last_column).contains(&col)
+                });
+                let (value, formula) = cell_display(row, col);
+                let (col_hdr, row_hdr) = header_context(row, col);
+                let mut desc_parts = Vec::new();
+                if let Some(ch) = col_hdr {
+                    desc_parts.push(format!("col {ch}"));
+                }
+                if let Some(rh) = row_hdr {
+                    desc_parts.push(format!("row {rh}"));
+                }
+                if let Some(f) = formula {
+                    desc_parts.push(format!("formula {f}"));
+                }
+                if is_active {
+                    if let Some(ref rng) = range_label {
+                        desc_parts.push(format!("selection {rng}"));
+                    }
+                }
+                A11yCanvasNode {
+                    key: format!("xlsx:cell:{row}:{col}"),
+                    kind: A11yNodeKind::Cell {
+                        row: row + 1,
+                        col: col + 1,
+                    },
+                    label: ibis_doc_model::cell_name(col, row),
+                    value,
+                    description: (!desc_parts.is_empty()).then(|| desc_parts.join(", ")),
+                    selected: is_selected,
+                    active: is_active,
+                    selection_utf8: None,
+                }
+            })
+            .collect();
+
+        let active_ref = ibis_doc_model::cell_name(active_col, active_row);
+        let (active_val, active_formula) = cell_display(active_row, active_col);
+        let (active_col_hdr, active_row_hdr) = header_context(active_row, active_col);
+        let mut live_parts = vec![format!("{sheet_name} {active_ref}")];
+        if let Some(ref rng) = range_label {
+            live_parts.push(format!("({rng})"));
+        }
+        if let Some(ch) = active_col_hdr {
+            live_parts.push(ch);
+        }
+        if let Some(rh) = active_row_hdr {
+            live_parts.push(rh);
+        }
+        if let Some(val) = active_val {
+            live_parts.push(val);
+        } else if let Some(f) = active_formula {
+            live_parts.push(f);
+        } else {
+            live_parts.push("empty".to_owned());
+        }
+
+        Some(WorkspaceA11ySnapshot {
+            format: "xlsx".to_owned(),
+            container_role: "grid".to_owned(),
+            title: sheet_name.to_owned(),
+            live_announcement: Some(live_parts.join(", ")),
+            row_count: Some(max_row),
+            col_count: Some(max_col),
+            nodes,
+        })
     }
 
     fn has_pending_edit(editor: &BaseEditor) -> bool {

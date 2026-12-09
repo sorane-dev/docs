@@ -56,8 +56,11 @@ windows = { version = "0.61.3", features = ["Foundation", "Graphics_DirectX_Dire
 futures = { version = "0.3", default-features = false, features = ["std"] }
 wasm-bindgen = "0.2"
 skrifa = "=0.42.1"
+zune-jpeg = "=0.4.21"
+zune-core = "=0.4.12"
+moxcms = "0.8"
 # A GIF that plays is shrunk frame by frame here (`shrink_decode`, #323 T70); a picture of one frame, a JPEG and a PNG are shrunk by the browser (`browser_shrink`).
-image = { version = "0.25", default-features = false, features = ["png", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg"] }
 smallvec = "1"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"

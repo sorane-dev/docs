@@ -891,17 +891,25 @@ impl BaseEditor {
             .map(|(id, len, txt)| (Some(FlowPos::new(*id, 0)), Some(FlowPos::new(*id, *len)), txt.clone()))
             .unwrap_or((None, None, String::new()));
 
+        let mut speak_now: Option<(String, f32)> = None;
         if let Some(state) = self.doc_state_mut() {
             let mut ra = state.read_aloud.take().unwrap_or_default();
             ra.open = true;
             ra.playing = true;
             ra.current_unit_index = start_idx;
-            ra.spoken_text = spoken;
+            ra.spoken_text = spoken.clone();
+            let speed = ra.speed;
             state.read_aloud = Some(ra);
             if let (Some(anchor), Some(caret)) = (target_pos, target_end) {
                 state.anchor = Some(anchor);
                 state.caret = Some(caret);
             }
+            if !spoken.is_empty() {
+                speak_now = Some((spoken, speed));
+            }
+        }
+        if let Some((txt, speed)) = speak_now {
+            let _ = crate::shell::speech::speak_text(&txt, speed);
         }
         self.sidebar_open = true;
         cx.notify();
@@ -914,6 +922,7 @@ impl BaseEditor {
                 ra.playing = false;
             }
         }
+        crate::shell::speech::stop_speaking();
         cx.notify();
     }
 
@@ -926,10 +935,19 @@ impl BaseEditor {
     }
 
     pub(crate) fn docx_read_aloud_toggle_play(&mut self, cx: &mut Context<Self>) {
+        let mut action: Option<Option<(String, f32)>> = None;
         if let Some(state) = self.doc_state_mut() {
             if let Some(ra) = &mut state.read_aloud {
                 ra.playing = !ra.playing;
+                action = Some(ra.playing.then(|| (ra.spoken_text.clone(), ra.speed)));
             }
+        }
+        match action {
+            Some(Some((txt, speed))) => {
+                let _ = crate::shell::speech::speak_text(&txt, speed);
+            }
+            Some(None) => crate::shell::speech::stop_speaking(),
+            None => {}
         }
         cx.notify();
     }
@@ -946,18 +964,26 @@ impl BaseEditor {
                     ra.playing = false;
                 }
             }
+            crate::shell::speech::stop_speaking();
             cx.notify();
             return false;
         }
         let next_idx = cur + 1;
         let (pid, len, ref txt) = units[next_idx];
+        let mut speak_now: Option<(String, f32)> = None;
         if let Some(state) = self.doc_state_mut() {
             if let Some(ra) = &mut state.read_aloud {
                 ra.current_unit_index = next_idx;
                 ra.spoken_text = txt.clone();
+                if ra.playing {
+                    speak_now = Some((txt.clone(), ra.speed));
+                }
             }
             state.anchor = Some(FlowPos::new(pid, 0));
             state.caret = Some(FlowPos::new(pid, len));
+        }
+        if let Some((spoken, speed)) = speak_now {
+            let _ = crate::shell::speech::speak_text(&spoken, speed);
         }
         cx.notify();
         true
@@ -974,23 +1000,37 @@ impl BaseEditor {
         }
         let prev_idx = cur - 1;
         let (pid, len, ref txt) = units[prev_idx];
+        let mut speak_now: Option<(String, f32)> = None;
         if let Some(state) = self.doc_state_mut() {
             if let Some(ra) = &mut state.read_aloud {
                 ra.current_unit_index = prev_idx;
                 ra.spoken_text = txt.clone();
+                if ra.playing {
+                    speak_now = Some((txt.clone(), ra.speed));
+                }
             }
             state.anchor = Some(FlowPos::new(pid, 0));
             state.caret = Some(FlowPos::new(pid, len));
+        }
+        if let Some((spoken, speed)) = speak_now {
+            let _ = crate::shell::speech::speak_text(&spoken, speed);
         }
         cx.notify();
         true
     }
 
     pub(crate) fn docx_read_aloud_set_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
+        let mut speak_now: Option<(String, f32)> = None;
         if let Some(state) = self.doc_state_mut() {
             let mut ra = state.read_aloud.take().unwrap_or_default();
             ra.speed = speed.clamp(0.5, 2.0);
+            if ra.open && ra.playing && !ra.spoken_text.is_empty() {
+                speak_now = Some((ra.spoken_text.clone(), ra.speed));
+            }
             state.read_aloud = Some(ra);
+        }
+        if let Some((spoken, sp)) = speak_now {
+            let _ = crate::shell::speech::speak_text(&spoken, sp);
         }
         cx.notify();
     }

@@ -7,39 +7,16 @@ use gpui_kit::component::v_flex;
 use gpui_kit::*;
 use crate::shell::palette::rgb;
 use ibis_doc_model::{Block, Crop, FlowPos, FlowRunKind, MediaId, ShapeKind};
-#[cfg(all(target_os = "macos", feature = "export"))] // Only where the pictures are compressed (below).
+#[cfg(any(all(any(target_os = "macos", windows, target_os = "linux"), feature = "export"), target_family = "wasm"))]
 use ibis_doc_model::FlowCommand;
-#[cfg(all(target_os = "macos", feature = "export"))]
 use crate::shell::compress::{compress_picture, Resolution};
 use crate::shell::chrome::SidebarPanel;
 use crate::shell::editor::BaseEditor;
 use crate::ext::*;
 
-#[cfg(not(all(target_os = "macos", feature = "export")))]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Resolution {
-    Hd,
-    #[default]
-    Print,
-    Web,
-    Email,
-}
-
-#[cfg(not(all(target_os = "macos", feature = "export")))]
-impl Resolution {
-    pub(crate) fn from_dpi(dpi: u32) -> Self {
-        match dpi {
-            330.. => Resolution::Hd,
-            220.. => Resolution::Print,
-            150.. => Resolution::Web,
-            _ => Resolution::Email,
-        }
-    }
-}
-
 /// Collect all picture usages across document blocks.
 /// Returns `(media_id, pos, width_emu, height_emu, crop, is_shape)`.
-#[cfg_attr(not(all(target_os = "macos", feature = "export")), allow(dead_code))]
+#[cfg_attr(not(any(all(any(target_os = "macos", windows, target_os = "linux"), feature = "export"), target_family = "wasm")), allow(dead_code))]
 // limit-ok: tables nest at most ibis_doc_model::MAX_TABLE_NESTING (64) levels in a document that is read or made, so this walk of cells inside cells is at most that deep
 fn collect_pictures_in_blocks(blocks: &[Block], out: &mut Vec<(MediaId, FlowPos, i64, i64, Crop, bool)>) {
     for b in blocks {
@@ -192,7 +169,7 @@ impl BaseEditor {
 
     /// Compress pictures across the document according to `resolution` and `delete_crop`.
     /// Returns `(compressed_count, before_bytes, after_bytes)`.
-    #[cfg(not(all(target_os = "macos", feature = "export")))]
+    #[cfg(not(any(all(any(target_os = "macos", windows, target_os = "linux"), feature = "export"), target_family = "wasm")))]
     pub(crate) fn compress_docx_pictures(
         &mut self,
         _resolution: Resolution,
@@ -205,7 +182,7 @@ impl BaseEditor {
 
     /// Compress pictures across the document according to `resolution` and `delete_crop`.
     /// Returns `(compressed_count, before_bytes, after_bytes)`.
-    #[cfg(all(target_os = "macos", feature = "export"))]
+    #[cfg(any(all(any(target_os = "macos", windows, target_os = "linux"), feature = "export"), target_family = "wasm"))]
     pub(crate) fn compress_docx_pictures(
         &mut self,
         resolution: Resolution,

@@ -1815,6 +1815,12 @@ shell.ai.web-unavailable	浏览器版不提供 AI 助手。
 shell.ai.service.bedrock	Amazon Bedrock
 shell.ai.dialog.region	区域
 shell.ai.dialog.aws-note	使用连接时，会从环境变量（AWS_ACCESS_KEY_ID 等）、配置文件 (AWS_PROFILE) 或 aws sso login 登录中读取 AWS 凭证。凭证不会被保存。
+shell.ai.dialog.aws-profile	AWS 配置文件
+shell.ai.dialog.aws-profile-auto	自动（AWS_PROFILE / default）
+shell.ai.dialog.aws-sso-signin	登录 AWS SSO
+shell.ai.dialog.aws-sso-signing-in	等待浏览器确认…
+shell.ai.dialog.aws-sso-code	验证码（已复制）：{code}
+shell.ai.dialog.aws-sso-done	已登录 AWS SSO
 shell.ai.error.aws-credentials	无法连接。未找到 AWS 凭证。
 shell.ai.error.aws-sso-login	无法连接。请登录 AWS (aws sso login)。
 shell.ai.error.no-model	无法连接。请输入模型。

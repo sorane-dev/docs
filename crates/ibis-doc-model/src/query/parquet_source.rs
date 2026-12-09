@@ -114,7 +114,6 @@ fn text_list_cell(field: Field, max_text: usize) -> Result<CellValue, String> {
 }
 
 /// A top-level field and its spreadsheet type, if the reader can import it.
-#[cfg(not(target_family = "wasm"))]
 pub struct ParquetColumn {
     pub name: String,
     pub ty: Option<QType>,
@@ -148,6 +147,54 @@ fn column_type(field: &Type) -> Option<QType> {
     })
 }
 
+fn schema_columns(reader: &impl FileReader) -> Vec<ParquetColumn> {
+    reader
+        .metadata()
+        .file_metadata()
+        .schema()
+        .get_fields()
+        .iter()
+        .map(|field| ParquetColumn {
+            name: field.name().into(),
+            ty: column_type(field),
+        })
+        .collect()
+}
+
+/// Read only the schema from in-memory Parquet bytes, without decoding column data.
+pub fn parquet_bytes_columns(data: &[u8]) -> Result<Vec<ParquetColumn>, String> {
+    if data.len() > super::sql_source::MAX_MEMORY_INPUT_BYTES {
+        return Err("Parquet input exceeds the browser's 64 MiB limit".into());
+    }
+    let reader = SerializedFileReader::new(bytes::Bytes::copy_from_slice(data))
+        .map_err(|e| e.to_string())?;
+    Ok(schema_columns(&reader))
+}
+
+/// List the first buffer's fields, allowing only names with a common type across all buffers.
+pub fn parquet_multi_bytes_columns(files: &[(&str, &[u8])]) -> Result<Vec<ParquetColumn>, String> {
+    let mut iter = files.iter();
+    let (_, first) = iter.next().ok_or("Select at least one Parquet file")?;
+    let mut columns = parquet_bytes_columns(first)?;
+    for (name, data) in iter {
+        let fields =
+            parquet_bytes_columns(data).map_err(|error| format!("{name}: {error}"))?;
+        let mut by_name = std::collections::HashMap::new();
+        for field in fields {
+            by_name
+                .entry(field.name)
+                .and_modify(|ty| *ty = None)
+                .or_insert(field.ty);
+        }
+        for column in &mut columns {
+            if by_name.get(&column.name).copied().flatten() != column.ty {
+                column.ty = None;
+            }
+        }
+    }
+    Ok(columns)
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn open(path: &Path) -> Result<SerializedFileReader<File>, String> {
     if !path.is_file() {
@@ -161,17 +208,7 @@ fn open(path: &Path) -> Result<SerializedFileReader<File>, String> {
 #[cfg(not(target_family = "wasm"))]
 pub fn parquet_columns(path: &Path) -> Result<Vec<ParquetColumn>, String> {
     let reader = open(path)?;
-    Ok(reader
-        .metadata()
-        .file_metadata()
-        .schema()
-        .get_fields()
-        .iter()
-        .map(|field| ParquetColumn {
-            name: field.name().into(),
-            ty: column_type(field),
-        })
-        .collect())
+    Ok(schema_columns(&reader))
 }
 
 /// List the first file's fields, allowing only names with a common type across the selection.
@@ -562,29 +599,73 @@ pub(super) fn visit_parquet(
 
 /// Decode a browser-selected Parquet file within the SQL engine's in-memory input budget.
 pub fn read_parquet_bytes(data: &[u8]) -> Result<QTable, String> {
+    read_parquet_columns_bytes(data, &[])
+}
+
+/// Decode selected top-level fields from in-memory Parquet bytes within the 64 MiB budget.
+pub fn read_parquet_columns_bytes(data: &[u8], selected: &[String]) -> Result<QTable, String> {
+    read_parquet_multi_bytes(&[("parquet", data)], selected)
+}
+
+/// Decode a set of in-memory Parquet buffers into a single table with a common projected schema.
+pub fn read_parquet_multi_bytes(
+    files: &[(&str, &[u8])],
+    selected: &[String],
+) -> Result<QTable, String> {
+    if files.is_empty() {
+        return Err("Select at least one Parquet file".into());
+    }
     let max_bytes = super::sql_source::MAX_MEMORY_INPUT_BYTES;
     let over_limit = "Parquet input exceeds the browser's 64 MiB limit";
-    if data.len() > max_bytes {
+    let total_input: usize = files.iter().map(|(_, data)| data.len()).sum();
+    if total_input > max_bytes {
         return Err(over_limit.into());
-    }
-    let reader = SerializedFileReader::new(bytes::Bytes::copy_from_slice(data)).map_err(|e| e.to_string())?;
-    for group in reader.metadata().row_groups() {
-        if u64::try_from(group.total_byte_size()).map_or(true, |size| size > max_bytes as u64) {
-            return Err(over_limit.into());
-        }
     }
     let mut table = QTable::default();
     let mut remaining = max_bytes;
-    scan_columns(&reader, &[], 0, None, Some(&[]), Some((max_bytes / 16, max_bytes)), false, |columns, row| {
-        if let Some(row) = row {
-            let size = super::sql_source::approximate_row_bytes(&row);
-            remaining = remaining.checked_sub(size).ok_or(over_limit)?;
-            table.rows.push(row);
-        } else {
-            table.columns = columns.to_vec();
+    for (index, (name, data)) in files.iter().enumerate() {
+        let reader = SerializedFileReader::new(bytes::Bytes::copy_from_slice(data))
+            .map_err(|e| if files.len() == 1 { e.to_string() } else { format!("{name}: {e}") })?;
+        for group in reader.metadata().row_groups() {
+            if u64::try_from(group.total_byte_size()).map_or(true, |size| size > max_bytes as u64) {
+                return Err(over_limit.into());
+            }
         }
-        Ok(())
-    })?;
+        let expected = (index != 0).then_some(table.columns.as_slice());
+        let rows_loaded = table.rows.len();
+        let mut part_columns = Vec::new();
+        let mut part_rows = Vec::new();
+        scan_columns(
+            &reader,
+            selected,
+            rows_loaded,
+            expected,
+            Some(&[]),
+            Some((max_bytes / 16, max_bytes)),
+            false,
+            |columns, row| {
+                if let Some(row) = row {
+                    let size = super::sql_source::approximate_row_bytes(&row);
+                    remaining = remaining.checked_sub(size).ok_or(over_limit)?;
+                    part_rows.push(row);
+                } else {
+                    part_columns = columns.to_vec();
+                }
+                Ok(())
+            },
+        )
+        .map_err(|error| {
+            if files.len() == 1 || error == over_limit {
+                error
+            } else {
+                format!("{name}: {error}")
+            }
+        })?;
+        if index == 0 {
+            table.columns = part_columns;
+        }
+        table.rows.append(&mut part_rows);
+    }
     Ok(table)
 }
 

@@ -77,7 +77,10 @@ mod book;
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
 mod parquet_source;
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
-pub use parquet_source::read_parquet_bytes;
+pub use parquet_source::{
+    ParquetColumn, parquet_bytes_columns, parquet_multi_bytes_columns, read_parquet_bytes,
+    read_parquet_columns_bytes, read_parquet_multi_bytes,
+};
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod csv_stream_source;
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
@@ -91,7 +94,7 @@ pub use csv_stream_source::MAX_TABLE_BYTES;
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
 mod json_lines_source;
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
-pub use json_lines_source::read_json_lines_bytes;
+pub use json_lines_source::{json_array_choices_bytes, read_json_array_bytes, read_json_lines_bytes};
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod csv_source;
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -99,7 +102,7 @@ mod log_source;
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use json_lines_source::{JsonLinesField, JsonLinesFieldCatalog, JsonLinesPreviewCursor, JsonLinesRange, JsonLinesSamplePosition, json_array_choices, json_lines_fields, read_json_array, read_json_lines};
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-pub use parquet_source::{parquet_columns, parquet_dataset_columns, parquet_files_columns, parquet_folder_files, read_parquet_folder, read_parquet, read_parquet_bounded, read_parquet_columns, read_parquet_filtered, read_parquet_files, ParquetBound, ParquetColumn, ParquetPredicate};
+pub use parquet_source::{parquet_columns, parquet_dataset_columns, parquet_files_columns, parquet_folder_files, read_parquet_folder, read_parquet, read_parquet_bounded, read_parquet_columns, read_parquet_filtered, read_parquet_files, ParquetBound, ParquetPredicate};
 mod codec;
 mod cond;
 mod expr;

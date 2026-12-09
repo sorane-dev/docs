@@ -1815,6 +1815,12 @@ shell.ai.web-unavailable	Asisten AI tidak tersedia di versi browser.
 shell.ai.service.bedrock	Amazon Bedrock
 shell.ai.dialog.region	Wilayah
 shell.ai.dialog.aws-note	Kredensial AWS dibaca saat koneksi digunakan, dari lingkungan (AWS_ACCESS_KEY_ID dan sejenisnya), profil (AWS_PROFILE), atau masuk dengan aws sso login. Kredensial tidak disimpan.
+shell.ai.dialog.aws-profile	Profil AWS
+shell.ai.dialog.aws-profile-auto	Otomatis (AWS_PROFILE / default)
+shell.ai.dialog.aws-sso-signin	Masuk ke AWS SSO
+shell.ai.dialog.aws-sso-signing-in	Menunggu persetujuan di browser...
+shell.ai.dialog.aws-sso-code	Kode verifikasi (disalin): {code}
+shell.ai.dialog.aws-sso-done	Berhasil masuk ke AWS SSO
 shell.ai.error.aws-credentials	Tidak dapat terhubung. Kredensial AWS tidak ditemukan.
 shell.ai.error.aws-sso-login	Tidak dapat terhubung. Masuk ke AWS (aws sso login).
 shell.ai.error.no-model	Tidak dapat terhubung. Masukkan model.

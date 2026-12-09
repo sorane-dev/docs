@@ -711,7 +711,7 @@ fn ai_panel_send_flow() {
         (200, "data: {\"choices\":[{\"delta\":{\"content\":\"こん\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"にちは\"}}]}\n\ndata: [DONE]\n\n".to_string(), vec![])
     }));
     let bad = FakeAi::start(Arc::new(|_: &Recorded| (500, "{\"error\":{\"code\":\"boom\"}}".to_string(), vec![])));
-    let make = |id: &str, url: &str| Connection { id: id.into(), name: id.into(), service: Service::Compat, base_url: format!("{url}/v1"), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() };
+    let make = |id: &str, url: &str| Connection { id: id.into(), name: id.into(), service: Service::Compat, base_url: format!("{url}/v1"), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() };
     connection::save(&make("c1", &good.url()));
     connection::save(&make("c2", &bad.url()));
     connection::select("c1");
@@ -799,7 +799,7 @@ fn ai_panel_title_button_and_enter_keys() {
     // This scenario is the Shift+Enter setting's (K0138: the default is Enter now; `k0138_send_key_follows_the_setting` has the Enter's).
     connection::set_send_key(connection::SendKey::ShiftEnter);
     let fake = FakeAi::start(Arc::new(|_: &Recorded| (200, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n".to_string(), vec![])));
-    connection::save(&Connection { id: "c1".into(), name: "c1".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&Connection { id: "c1".into(), name: "c1".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     connection::select("c1");
     let mut s = Scenario::open("test/editing/xlsx-sales.xlsx");
     s.size(1200., 800.);
@@ -900,7 +900,7 @@ data: [DONE]
         };
         (200, answer, vec![])
     }));
-    connection::save(&Connection { id: "c1".into(), name: "fake".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&Connection { id: "c1".into(), name: "fake".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     connection::select("c1");
     let mut s = Scenario::open("test/editing/xlsx-sales.xlsx");
     s.size(1200., 800.);
@@ -1085,7 +1085,7 @@ fn ai_link_flow() {
     // No connection: the Assistant is not there for it.
     let refused = s.with_app(|app| assistant_access::prompt(app, None, "hi"));
     assert_eq!(refused.err().map(|e| e.0), Some("assistant_unavailable"));
-    connection::save(&Connection { id: "c1".into(), name: "fake".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&Connection { id: "c1".into(), name: "fake".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     connection::select("c1");
     let idle = |s: &mut Scenario| {
         for _ in 0..300 {
@@ -1226,7 +1226,7 @@ fn ai_folder_tools_flow() {
         };
         (200, answer, vec![])
     }));
-    connection::save(&Connection { id: "c1".into(), name: "fake".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&Connection { id: "c1".into(), name: "fake".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     connection::select("c1");
     let mut s = Scenario::open("test/editing/xlsx-sales.xlsx");
     // The folder of the window's file is the scenario's own folder: the knowledge items go in it.
@@ -1511,7 +1511,7 @@ fn k0138_table_without_destination_model_pencil() {
     crate::ai::connection::replace_vault_for_scenarios();
     for (name, _model) in [("一つ目", "gpt-6.2-astra"), ("二つ目", "m-2")] {
         let id = connection::new_id();
-        connection::save(&connection::Connection { id, name: name.into(), service: connection::Service::Compat, base_url: "http://localhost:11434/v1".into(), env: None, status: connection::Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+        connection::save(&connection::Connection { id, name: name.into(), service: connection::Service::Compat, base_url: "http://localhost:11434/v1".into(), env: None, status: connection::Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     }
     let _probe = buttons::Probe::new();
     let mut s = Scenario::open("test/editing/docx-report.docx");
@@ -1530,7 +1530,7 @@ fn k0139_input_grows_and_keeps() {
     let _fresh = Fresh::new("shell::k0139_the_input_grows_to_five_rows_and_does_not_shrink");
     crate::ai::connection::replace_vault_for_scenarios();
     let id = connection::new_id();
-    connection::save(&connection::Connection { id, name: "ローカル".into(), service: connection::Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: connection::Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&connection::Connection { id, name: "ローカル".into(), service: connection::Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: connection::Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     for path in ["test/editing/docx-report.docx", "test/editing/xlsx-sales.xlsx", "test/editing/pptx-plan.pptx"] {
         let mut s = Scenario::open(path);
         s.size(1200., 800.);
@@ -1569,7 +1569,7 @@ fn k0139_narrowest_width_stays_in_the_window() {
     let _probe = buttons::Probe::new();
     crate::ai::connection::replace_vault_for_scenarios();
     let id = connection::new_id();
-    connection::save(&connection::Connection { id, name: "ローカル".into(), service: connection::Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: connection::Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&connection::Connection { id, name: "ローカル".into(), service: connection::Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: connection::Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     for path in ["test/editing/docx-report.docx", "test/editing/xlsx-sales.xlsx", "test/editing/pptx-plan.pptx"] {
         for (width, height) in [(320., 568.), (360., 640.), (390., 844.), (420., 700.)] {
             let mut s = Scenario::open(path);
@@ -1608,7 +1608,7 @@ fn the_vault_is_not_read_while_drawing() {
     for lost in [false, true] {
         connection::reset_keys_for_tests();
         let id = connection::new_id();
-        connection::save(&connection::Connection { id: id.clone(), name: "ローカル".into(), service: connection::Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: connection::Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+        connection::save(&connection::Connection { id: id.clone(), name: "ローカル".into(), service: connection::Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: connection::Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
         connection::save_key(&id, "sk-not-a-real-key");
         connection::select(&id);
         if lost {
@@ -1676,7 +1676,7 @@ fn a_connection_without_a_key_says_so() {
     for (service, expect_unset) in [(connection::Service::OpenAi, true), (connection::Service::Claude, true), (connection::Service::Gemini, true), (connection::Service::Compat, false)] {
         let id = connection::new_id();
         let url = if service == connection::Service::Compat { format!("{}/v1", fake.url()) } else { service.fixed_url().unwrap_or_default().to_string() };
-        connection::save(&connection::Connection { id: id.clone(), name: format!("{service:?}"), service, base_url: url, env: None, status: connection::Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+        connection::save(&connection::Connection { id: id.clone(), name: format!("{service:?}"), service, base_url: url, env: None, status: connection::Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
         connection::select(&id);
         s.update(|e, window, cx| e.toggle_ai_panel(window, cx));
         s.settle();
@@ -1713,7 +1713,7 @@ fn the_saved_key_shows_as_dots() {
     let _fresh = Fresh::new("shell::the_saved_key_shows_as_dots_and_is_kept_unless_edited");
     connection::reset_keys_for_tests();
     let id = connection::new_id();
-    connection::save(&connection::Connection { id: id.clone(), name: "OpenAI".into(), service: connection::Service::OpenAi, base_url: "https://api.openai.com/v1".into(), env: None, status: connection::Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&connection::Connection { id: id.clone(), name: "OpenAI".into(), service: connection::Service::OpenAi, base_url: "https://api.openai.com/v1".into(), env: None, status: connection::Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     connection::save_key(&id, "sk-first-KEY");
     let mut s = Scenario::open("test/editing/docx-report.docx");
     s.size(1200., 800.);
@@ -1829,7 +1829,7 @@ fn the_key_field_from_every_entry() {
     connection::reset_keys_for_tests();
     let add = |name: &str, service: Service, env: Option<EnvVar>| -> String {
         let id = connection::new_id();
-        connection::save(&connection::Connection { id: id.clone(), name: name.into(), service, base_url: service.fixed_url().unwrap_or("http://127.0.0.1:9/v1").to_string(), env, status: connection::Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+        connection::save(&connection::Connection { id: id.clone(), name: name.into(), service, base_url: service.fixed_url().unwrap_or("http://127.0.0.1:9/v1").to_string(), env, status: connection::Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
         id
     };
     let real = "sk-test-ABCDEF";
@@ -2379,7 +2379,7 @@ fn k0139_input_counts_composing_text() {
     let _fresh = Fresh::new("shell::k0139_the_input_counts_the_composing_text_and_keeps_the_height");
     crate::ai::connection::replace_vault_for_scenarios();
     let id = connection::new_id();
-    connection::save(&connection::Connection { id, name: "ローカル".into(), service: connection::Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: connection::Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&connection::Connection { id, name: "ローカル".into(), service: connection::Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: connection::Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     let mut s = Scenario::open("test/editing/docx-report.docx");
     s.size(1200., 800.);
     s.update(|e, window, cx| e.toggle_ai_panel(window, cx));
@@ -2449,7 +2449,7 @@ fn k0138_panel_models_in_background_and_a_connection_arriving() {
     assert!(buttons::bounds("ai-panel-connect").is_some(), "the guide's button is shown: {:?}", buttons::all());
     // Another process saves a connection (the settings file has it: the settings are read again when the file changes).
     let id = connection::new_id();
-    connection::save(&connection::Connection { id: id.clone(), name: "遅い".into(), service: connection::Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: connection::Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&connection::Connection { id: id.clone(), name: "遅い".into(), service: connection::Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: connection::Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     models::forget(&id);
     s.update(|_, _, cx| cx.notify());
     s.settle();
@@ -2474,7 +2474,7 @@ fn k0138_row_delete_editor_without_model_and_tooltip() {
     crate::ai::connection::replace_vault_for_scenarios();
     for name in ["一つ目", "とても長い名前の接続とても長い名前の接続とても長い名前の接続"] {
         let id = connection::new_id();
-        connection::save(&connection::Connection { id, name: name.into(), service: connection::Service::Compat, base_url: "http://localhost:11434/v1".into(), env: None, status: connection::Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+        connection::save(&connection::Connection { id, name: name.into(), service: connection::Service::Compat, base_url: "http://localhost:11434/v1".into(), env: None, status: connection::Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     }
     let _probe = buttons::Probe::new();
     let mut s = Scenario::open("test/editing/docx-report.docx");
@@ -2508,7 +2508,7 @@ fn k0139_input_height_on_width_change() {
     let _probe = buttons::Probe::new();
     crate::ai::connection::replace_vault_for_scenarios();
     let id = connection::new_id();
-    connection::save(&connection::Connection { id, name: "ローカル".into(), service: connection::Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: connection::Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&connection::Connection { id, name: "ローカル".into(), service: connection::Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: connection::Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     for path in ["test/editing/docx-report.docx", "test/editing/xlsx-sales.xlsx", "test/editing/pptx-plan.pptx"] {
         let mut s = Scenario::open(path);
         s.size(1400., 800.);
@@ -2581,7 +2581,7 @@ fn k0138_azure_catalog_and_typed_deployment() {
             (404, r#"{"error":{"code":"DeploymentNotFound"}}"#.to_string(), vec![])
         }
     }));
-    connection::save(&Connection { id: "az1".into(), name: "az1".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&Connection { id: "az1".into(), name: "az1".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     connection::select("az1");
     crate::ai::models::forget("az1");
     let mut s = Scenario::open("test/editing/xlsx-sales.xlsx");
@@ -2633,7 +2633,7 @@ fn k0138_settings_from_the_panel_and_names() {
     use crate::ai::connection::{self, Connection, Service, Status};
     let _fresh = Fresh::new("shell::k0138_settings_from_the_panel_and_names");
     connection::replace_vault_for_scenarios();
-    let make = |id: &str, name: &str| Connection { id: id.into(), name: name.into(), service: Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() };
+    let make = |id: &str, name: &str| Connection { id: id.into(), name: name.into(), service: Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() };
     connection::save(&make("n1", "Azure"));
     connection::save(&make("n2", "Local"));
     connection::select("n1");
@@ -2668,7 +2668,7 @@ fn k0138_send_key_follows_the_setting() {
     let _fresh = Fresh::new("shell::k0138_send_key_follows_the_setting");
     connection::replace_vault_for_scenarios();
     let fake = FakeAi::start(Arc::new(|_: &Recorded| (200, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n".to_string(), vec![])));
-    connection::save(&Connection { id: "k1".into(), name: "k1".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&Connection { id: "k1".into(), name: "k1".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     connection::select("k1");
     assert_eq!(connection::send_key(), SendKey::Enter, "K1: Enter is the default");
     let mut s = Scenario::open("test/editing/xlsx-sales.xlsx");
@@ -2760,7 +2760,7 @@ fn k0138_remember_model() {
             (200, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n".to_string(), vec![])
         }
     }));
-    let make = |id: &str| Connection { id: id.into(), name: id.into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() };
+    let make = |id: &str| Connection { id: id.into(), name: id.into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() };
     connection::save(&make("r1"));
     connection::save(&make("r2"));
     connection::set_last_model("r2", "z-own");

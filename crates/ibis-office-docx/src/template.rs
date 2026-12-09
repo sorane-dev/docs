@@ -20,9 +20,12 @@ use crate::shell::i18n::text;
 use crate::shell::icons::Material;
 use crate::ext::*;
 
+const TEMPLATE_BYTES_KEY: &str = "docx.template.bytes";
+
 /// Panel state for attaching a document template and managing automatic style updates.
 pub struct TemplateAttachPanel {
     pub path_input: Entity<InputState>,
+    pub(crate) template_bytes: Option<(String, Vec<u8>)>,
     pub(crate) status_message: Option<String>,
     pub(crate) error_message: Option<String>,
 }
@@ -37,6 +40,7 @@ impl TemplateAttachPanel {
         });
         Self {
             path_input: input,
+            template_bytes: None,
             status_message: None,
             error_message: None,
         }
@@ -49,7 +53,13 @@ impl BaseEditor {
     pub fn open_docx_template_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(s)=self.doc_state_mut(){s.tab_edit=None;}
         let current_path = self.docx_attached_template().map(str::to_string);
-        let panel = TemplateAttachPanel::new(current_path.as_deref(), window, cx);
+        let mut panel = TemplateAttachPanel::new(current_path.as_deref(), window, cx);
+        if let (Some(name), Some(bytes)) = (
+            current_path,
+            self.document_memory.get::<Option<Vec<u8>>>(TEMPLATE_BYTES_KEY).flatten(),
+        ) {
+            panel.template_bytes = Some((name, bytes));
+        }
         if let Some(state) = self.doc_state_mut() {
             state.template_panel = Some(panel);
         }
@@ -100,7 +110,9 @@ impl BaseEditor {
     /// Detach template and disable link_styles.
     pub(crate) fn detach_docx_template(&mut self, cx: &mut Context<Self>) {
         self.set_docx_attached_template(None, false, cx);
+        self.document_memory.set(TEMPLATE_BYTES_KEY, None::<Vec<u8>>);
         if let Some(panel) = self.doc_state_mut().and_then(|s| s.template_panel.as_mut()) {
+            panel.template_bytes = None;
             panel.status_message = Some(text("docx.template.detached").to_string());
             panel.error_message = None;
         }
@@ -109,14 +121,24 @@ impl BaseEditor {
 
     /// Apply template path from the input field in the panel.
     pub(crate) fn apply_docx_template_from_panel(&mut self, cx: &mut Context<Self>) {
-        let (input_text, current_link) = {
+        let (input_text, picked_bytes, current_link) = {
             let Some(panel) = self.doc_state().and_then(|s| s.template_panel.as_ref()) else { return };
             let val = panel.path_input.read(cx).text().to_string();
-            (val, self.docx_link_styles())
+            (val, panel.template_bytes.clone(), self.docx_link_styles())
         };
         let cleaned = input_text.trim();
         let tmpl = if cleaned.is_empty() { None } else { Some(cleaned.to_string()) };
+        if let Some((_, bytes)) = &picked_bytes {
+            self.document_memory.set(TEMPLATE_BYTES_KEY, Some(bytes.clone()));
+        } else if tmpl.is_none() {
+            self.document_memory.set(TEMPLATE_BYTES_KEY, None::<Vec<u8>>);
+        }
         self.set_docx_attached_template(tmpl, current_link, cx);
+        if current_link {
+            if let Some((_, bytes)) = picked_bytes {
+                let _ = self.update_docx_styles_from_template_bytes(&bytes, cx);
+            }
+        }
         if let Some(panel) = self.doc_state_mut().and_then(|s| s.template_panel.as_mut()) {
             panel.status_message = Some(text("docx.template.attached").to_string());
             panel.error_message = None;
@@ -124,10 +146,11 @@ impl BaseEditor {
         cx.notify();
     }
 
-    /// Update document styles from an external template file (.dotx, .dotm, .docx).
-    pub(crate) fn update_docx_styles_from_template_file(&mut self, path: &Path, cx: &mut Context<Self>) -> Result<usize, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("{}: {}", path.display(), e))?;
-        let presentation = ibis_odf::read(&bytes).map_err(|e| crate::shell::i18n::format("docx.template.parse-error", &[("error", &e)]))?;
+    /// Update document styles from in-memory template bytes (.dotx, .dotm, .docx, .odt).
+    pub(crate) fn update_docx_styles_from_template_bytes(&mut self, bytes: &[u8], cx: &mut Context<Self>) -> Result<usize, String> {
+        let presentation = ibis_odf::read(bytes)
+            .or_else(|_| ibis_formats::open(bytes).map(|o| o.presentation))
+            .map_err(|e| crate::shell::i18n::format("docx.template.parse-error", &[("error", &e)]))?;
         let foreign_flow = presentation.flow.ok_or_else(|| crate::shell::i18n::text("docx.template.no-word-data").to_string())?;
 
         let current_flow = self.flow().ok_or_else(|| crate::shell::i18n::text("docx.template.no-document").to_string())?;
@@ -143,23 +166,41 @@ impl BaseEditor {
         Ok(count)
     }
 
+    /// Update document styles from an external template file (.dotx, .dotm, .docx).
+    pub(crate) fn update_docx_styles_from_template_file(&mut self, path: &Path, cx: &mut Context<Self>) -> Result<usize, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {}", path.display(), e))?;
+        self.update_docx_styles_from_template_bytes(&bytes, cx)
+    }
+
     /// Update styles now button action.
     pub(crate) fn docx_update_styles_now(&mut self, cx: &mut Context<Self>) {
-        let path_str = self.docx_attached_template().map(str::to_string).or_else(|| {
-            self.doc_state().and_then(|s| s.template_panel.as_ref()).map(|p| p.path_input.read(cx).text().to_string())
-        });
+        let in_memory = self
+            .doc_state()
+            .and_then(|s| s.template_panel.as_ref())
+            .and_then(|p| p.template_bytes.as_ref().map(|(_, b)| b.clone()))
+            .or_else(|| self.document_memory.get::<Option<Vec<u8>>>(TEMPLATE_BYTES_KEY).flatten());
 
-        let Some(path_str) = path_str.filter(|s| !s.trim().is_empty()) else {
-            if let Some(panel) = self.doc_state_mut().and_then(|s| s.template_panel.as_mut()) {
-                panel.error_message = Some(text("docx.template.no_path").to_string());
-                panel.status_message = None;
-            }
-            cx.notify();
-            return;
+        let result = if let Some(bytes) = in_memory {
+            self.update_docx_styles_from_template_bytes(&bytes, cx)
+        } else {
+            let path_str = self.docx_attached_template().map(str::to_string).or_else(|| {
+                self.doc_state().and_then(|s| s.template_panel.as_ref()).map(|p| p.path_input.read(cx).text().to_string())
+            });
+
+            let Some(path_str) = path_str.filter(|s| !s.trim().is_empty()) else {
+                if let Some(panel) = self.doc_state_mut().and_then(|s| s.template_panel.as_mut()) {
+                    panel.error_message = Some(text("docx.template.no_path").to_string());
+                    panel.status_message = None;
+                }
+                cx.notify();
+                return;
+            };
+
+            let path = PathBuf::from(path_str.trim());
+            self.update_docx_styles_from_template_file(&path, cx)
         };
 
-        let path = PathBuf::from(path_str.trim());
-        match self.update_docx_styles_from_template_file(&path, cx) {
+        match result {
             Ok(count) => {
                 if let Some(panel) = self.doc_state_mut().and_then(|s| s.template_panel.as_mut()) {
                     panel.status_message = Some(crate::shell::i18n::format("docx.template.updated-count", &[("title", &text("docx.template.updated")), ("n", &count)]));
@@ -226,7 +267,23 @@ impl BaseEditor {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(text("docx.template.path_label")),
                     )
-                    .child(crate::shell::chrome::text_field(&path_input).full_width().path_picker("template-browse", crate::shell::chrome::PathMode::File, &["dotx","dotm","docx","docm"],cx,|_,_,_,_|{}))
+                    .child(
+                        crate::shell::chrome::text_field(&path_input)
+                            .full_width()
+                            .path_picker("template-browse", crate::shell::chrome::PathMode::File, &["dotx", "dotm", "docx", "docm"], cx, |this, _, _, _| {
+                                this.document_memory.set(TEMPLATE_BYTES_KEY, None::<Vec<u8>>);
+                                if let Some(p) = this.doc_state_mut().and_then(|s| s.template_panel.as_mut()) {
+                                    p.template_bytes = None;
+                                }
+                            })
+                            .web_bytes_picker(|this, name, bytes, window, cx| {
+                                this.document_memory.set(TEMPLATE_BYTES_KEY, Some(bytes.clone()));
+                                if let Some(p) = this.doc_state_mut().and_then(|s| s.template_panel.as_mut()) {
+                                    p.path_input.update(cx, |input, cx| input.set_value(name.clone(), window, cx));
+                                    p.template_bytes = Some((name, bytes));
+                                }
+                            }),
+                    )
                     .child(
                         crate::shell::chrome::action_bar()
                             .action(

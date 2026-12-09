@@ -1508,6 +1508,11 @@ pub trait FormatEditor {
     fn delete_own_selection(_editor: &mut BaseEditor, _cx: &mut Context<BaseEditor>) -> bool {
         false
     }
+
+    /// Semantic snapshot of the active editor canvas for UI Automation / AccessKit and the Web ARIA bridge.
+    fn workspace_a11y_snapshot(_editor: &BaseEditor) -> Option<crate::a11y_canvas::WorkspaceA11ySnapshot> {
+        None
+    }
 }
 
 
@@ -1776,6 +1781,7 @@ pub trait FormatDriver: Sync {
     fn close_ink_panel(&self, _editor: &mut BaseEditor, _cx: &mut Context<BaseEditor>);
     fn commands_ran(&self, _editor: &mut BaseEditor, _structural: bool, _cx: &mut Context<BaseEditor>);
     fn delete_own_selection(&self, _editor: &mut BaseEditor, _cx: &mut Context<BaseEditor>) -> bool;
+    fn workspace_a11y_snapshot(&self, _editor: &BaseEditor) -> Option<crate::a11y_canvas::WorkspaceA11ySnapshot>;
 }
 
 /// A format's [`FormatEditor`] as a [`FormatDriver`]: each method calls the format's own.
@@ -2510,6 +2516,9 @@ impl<F: FormatEditor> FormatDriver for Driver<F> {
     }
     fn delete_own_selection(&self, _editor: &mut BaseEditor, _cx: &mut Context<BaseEditor>) -> bool {
         F::delete_own_selection(_editor, _cx)
+    }
+    fn workspace_a11y_snapshot(&self, _editor: &BaseEditor) -> Option<crate::a11y_canvas::WorkspaceA11ySnapshot> {
+        F::workspace_a11y_snapshot(_editor)
     }
 }
 

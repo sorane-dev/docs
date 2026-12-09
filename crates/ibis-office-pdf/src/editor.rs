@@ -418,21 +418,79 @@ impl FormatEditor for PdfDocument {
         // The browser version has no font files: a PDF that draws a Japanese font it does not embed gets BIZ UD (kept in the browser or downloaded), and
         // the pages are drawn again when it is there (#362).
         #[cfg(target_family = "wasm")]
-        if !crate::cjk_fallback::web_fonts_ready() && presentation.pdf_bytes.as_ref().is_some_and(|bytes| crate::cjk_fallback::needs_japanese_font(bytes)) {
-            cx.spawn_in(window, async move |this, cx| {
-                let mincho = ibis_office_shell::web::pdf_fallback_font(&["mincho".to_string()]).await;
-                let gothic = ibis_office_shell::web::pdf_fallback_font(&[]).await;
-                let (Some((_, mincho)), Some((_, gothic))) = (mincho, gothic) else { return };
-                crate::cjk_fallback::set_web_fonts(Arc::new(mincho), Arc::new(gothic));
-                this.update_in(cx, |editor, window, cx| {
-                    if let Some(viewer) = viewer_of(editor) {
-                        viewer.lock().expect("pdf viewer lock").release_pictures(window);
+        if let Some(pdf_bytes) = presentation.pdf_bytes.as_ref() {
+            let queries = crate::cjk_fallback::required_cjk_queries(pdf_bytes);
+            let missing_any = queries
+                .iter()
+                .any(|q| !crate::cjk_fallback::has_web_collection_font(q.collection, q.serif));
+            if missing_any {
+                cx.spawn_in(window, async move |this, cx| {
+                    let mut changed = false;
+                    // 1. Check any user-uploaded / cached CJK font files in IndexedDB matching `candidates(q)`.
+                    let installed = ibis_office_shell::web::fonts_installed_files().await;
+                    for q in &queries {
+                        for cand in crate::cjk_fallback::candidates(q) {
+                            if crate::cjk_fallback::file_is_installed(cand.file) {
+                                continue;
+                            }
+                            if let Some(actual) = installed.iter().find(|f| f.eq_ignore_ascii_case(cand.file))
+                                && let Some(bytes) = ibis_office_shell::web::load_font_file(actual).await
+                            {
+                                crate::cjk_fallback::register_web_font_file(actual, Arc::new(bytes));
+                                changed = true;
+                            }
+                        }
                     }
-                    cx.notify();
+                    // 2. For any CJK collection still missing, query Local Font Access (`queryLocalFonts` if granted).
+                    let mut text_system_faces: Vec<Vec<u8>> = Vec::new();
+                    for q in &queries {
+                        if crate::cjk_fallback::has_web_collection_font(q.collection, q.serif) {
+                            continue;
+                        }
+                        let local_families: &[&str] = match (q.collection, q.serif) {
+                            (ibis_pdf::cjk_font::CjkCollection::GB1, true) => &["SimSun", "STSong", "Noto Serif CJK SC", "PingFang SC", "Microsoft YaHei"],
+                            (ibis_pdf::cjk_font::CjkCollection::GB1, false) => &["PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "STHeiti", "SimHei"],
+                            (ibis_pdf::cjk_font::CjkCollection::CNS1, true) => &["PMingLiU", "MingLiU", "Noto Serif CJK TC", "PingFang TC", "Microsoft JhengHei"],
+                            (ibis_pdf::cjk_font::CjkCollection::CNS1, false) => &["PingFang TC", "Microsoft JhengHei", "Noto Sans CJK TC", "PMingLiU"],
+                            (ibis_pdf::cjk_font::CjkCollection::Korea1, true) => &["Batang", "AppleMyungjo", "Noto Serif CJK KR", "Malgun Gothic"],
+                            (ibis_pdf::cjk_font::CjkCollection::Korea1, false) => &["Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", "Dotum"],
+                            (ibis_pdf::cjk_font::CjkCollection::Japan1, true) => &["Hiragino Mincho ProN", "Yu Mincho", "BIZ UDMincho", "MS Mincho", "Noto Serif CJK JP"],
+                            (ibis_pdf::cjk_font::CjkCollection::Japan1, false) => &["Hiragino Sans", "Yu Gothic", "BIZ UDGothic", "Meiryo", "Noto Sans CJK JP"],
+                        };
+                        for family in local_families {
+                            if let Some((bytes, _)) = ibis_office_shell::web::local_font_face(family, if q.bold { 700.0 } else { 400.0 }, false).await {
+                                text_system_faces.push(bytes.clone());
+                                crate::cjk_fallback::set_web_collection_font(q.collection, q.serif, Arc::new(bytes), 0);
+                                changed = true;
+                                break;
+                            }
+                        }
+                    }
+                    // 3. Ensure BIZ UD fallback is fetched so Japan1 (and shared Han ideographs when no SC/TC/KR font exists) always renders.
+                    if !crate::cjk_fallback::web_fonts_ready() {
+                        let mincho = ibis_office_shell::web::pdf_fallback_font(&["mincho".to_string()]).await;
+                        let gothic = ibis_office_shell::web::pdf_fallback_font(&[]).await;
+                        if let (Some((_, mincho)), Some((_, gothic))) = (mincho, gothic) {
+                            crate::cjk_fallback::set_web_fonts(Arc::new(mincho), Arc::new(gothic));
+                            changed = true;
+                        }
+                    }
+                    if !changed {
+                        return;
+                    }
+                    this.update_in(cx, |editor, window, cx| {
+                        if !text_system_faces.is_empty() {
+                            let _ = ibis_office_render::shape_view::add_fonts_now(cx, text_system_faces);
+                        }
+                        if let Some(viewer) = viewer_of(editor) {
+                            viewer.lock().expect("pdf viewer lock").release_pictures(window);
+                        }
+                        cx.notify();
+                    })
+                    .ok();
                 })
-                .ok();
-            })
-            .detach();
+                .detach();
+            }
         }
         let widest = viewer.pages.iter().map(|p| p.crop_box.width()).fold(0.0f32, f32::max);
         Box::new(State {
@@ -649,6 +707,79 @@ impl FormatEditor for PdfDocument {
         let Some(page) = page_at_top(editor) else { return false };
         go_to_page(editor, if forward { page + 1 } else { page.saturating_sub(1) }, cx);
         true
+    }
+
+    fn workspace_a11y_snapshot(
+        editor: &BaseEditor,
+    ) -> Option<ibis_office_shell::a11y_canvas::WorkspaceA11ySnapshot> {
+        use ibis_office_shell::a11y_canvas::{
+            A11yCanvasNode, A11yNodeKind, WorkspaceA11ySnapshot,
+        };
+
+        let state = editor.format_state::<State>()?;
+        let Ok(mut guard) = state.viewer.try_lock() else {
+            return None;
+        };
+        let page_count = guard.pages.len().max(1);
+        let current_page = guard.current_page.min(page_count.saturating_sub(1));
+        let selected_text = guard.selected_text();
+        let page_text = if guard.pages.is_empty() {
+            String::new()
+        } else if let Ok(scene) = guard.page_scene(current_page) {
+            let count = scene.text_index.chars.len();
+            if count == 0 {
+                String::new()
+            } else {
+                scene
+                    .text_index
+                    .text_between(0, count - 1)
+                    .chars()
+                    .take(1200)
+                    .collect()
+            }
+        } else {
+            String::new()
+        };
+
+        let title = format!("PDF ページ {} / {}", current_page + 1, page_count);
+        let live_announcement = if !selected_text.trim().is_empty() {
+            Some(format!("選択テキスト: {}", selected_text.trim()))
+        } else {
+            Some(title.clone())
+        };
+        let node_label = if page_text.trim().is_empty() {
+            title.clone()
+        } else {
+            page_text.clone()
+        };
+        let selection_utf8 = if !selected_text.trim().is_empty() {
+            page_text
+                .find(selected_text.trim())
+                .map(|start| (start, start + selected_text.trim().len()))
+        } else {
+            None
+        };
+
+        Some(WorkspaceA11ySnapshot {
+            format: "pdf".to_owned(),
+            container_role: "document".to_owned(),
+            title,
+            live_announcement,
+            row_count: None,
+            col_count: None,
+            nodes: vec![A11yCanvasNode {
+                key: format!("pdf:page:{}", current_page + 1),
+                kind: A11yNodeKind::PdfPage {
+                    number: current_page + 1,
+                },
+                label: node_label,
+                value: (!page_text.is_empty()).then_some(page_text),
+                description: None,
+                selected: selection_utf8.is_some(),
+                active: true,
+                selection_utf8,
+            }],
+        })
     }
 
     /// A file opens at 100% (a desktop window); where the widest page would not fit a narrow window it opens fitted to the width (no zoom: it follows the window, see `scale_for`),

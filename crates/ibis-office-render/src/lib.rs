@@ -22,7 +22,7 @@ pub use blur_shadow::bgra_picture;
 pub mod metafile_fonts;
 pub mod picture_svg;
 pub(crate) mod soft_edge;
-#[cfg(all(feature = "export", not(target_family = "wasm")))]
+#[cfg(any(feature = "export", target_family = "wasm"))]
 pub(crate) mod cmyk_jpeg;
 pub use ibis_office_base::picture_cache;
 

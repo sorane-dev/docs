@@ -1815,6 +1815,12 @@ shell.ai.web-unavailable	مساعد الذكاء الاصطناعي غير مت�
 shell.ai.service.bedrock	Amazon Bedrock
 shell.ai.dialog.region	المنطقة
 shell.ai.dialog.aws-note	تُقرأ بيانات اعتماد AWS عند استخدام الاتصال، من البيئة (AWS_ACCESS_KEY_ID وما شابه)، أو من الملف الشخصي (AWS_PROFILE)، أو من تسجيل الدخول aws sso login. ولا تُحفظ.
+shell.ai.dialog.aws-profile	ملف AWS الشخصي
+shell.ai.dialog.aws-profile-auto	تلقائي (AWS_PROFILE / default)
+shell.ai.dialog.aws-sso-signin	تسجيل الدخول إلى AWS SSO
+shell.ai.dialog.aws-sso-signing-in	في انتظار الموافقة في المتصفح...
+shell.ai.dialog.aws-sso-code	رمز التحقق (تم النسخ): {code}
+shell.ai.dialog.aws-sso-done	تم تسجيل الدخول إلى AWS SSO
 shell.ai.error.aws-credentials	تعذّر الاتصال. لم يُعثر على بيانات اعتماد AWS.
 shell.ai.error.aws-sso-login	تعذّر الاتصال. سجّل الدخول إلى AWS (aws sso login).
 shell.ai.error.no-model	تعذّر الاتصال. أدخل نموذجًا.

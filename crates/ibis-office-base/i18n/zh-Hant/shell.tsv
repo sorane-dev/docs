@@ -1815,6 +1815,12 @@ shell.ai.web-unavailable	瀏覽器版無法使用 AI 助理。
 shell.ai.service.bedrock	Amazon Bedrock
 shell.ai.dialog.region	區域
 shell.ai.dialog.aws-note	AWS 認證會在使用連線時讀取，來源為環境（AWS_ACCESS_KEY_ID 等）、設定檔 (AWS_PROFILE) 或 aws sso login 登入。不會保存。
+shell.ai.dialog.aws-profile	AWS 設定檔
+shell.ai.dialog.aws-profile-auto	自動（AWS_PROFILE / default）
+shell.ai.dialog.aws-sso-signin	登入 AWS SSO
+shell.ai.dialog.aws-sso-signing-in	等待瀏覽器確認…
+shell.ai.dialog.aws-sso-code	驗證碼（已複製）：{code}
+shell.ai.dialog.aws-sso-done	已登入 AWS SSO
 shell.ai.error.aws-credentials	無法連線。找不到 AWS 認證。
 shell.ai.error.aws-sso-login	無法連線。請登入 AWS (aws sso login)。
 shell.ai.error.no-model	無法連線。請輸入模型。

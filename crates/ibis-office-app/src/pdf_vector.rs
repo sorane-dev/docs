@@ -121,6 +121,8 @@ pub struct PdfWriter {
     /// Take every font's data as a copy from the text system (`font_data`, the way before K0068) instead of mapping the file an installed font comes from. For the tests that
     /// compare the two (`COPY_FONTS`).
     copy_fonts: bool,
+    /// Active PDF/UA-1 tag tree & reading-order plan when exporting tagged PDFs.
+    tag_plan: Option<crate::pdf_tagging::DocumentTagPlan>,
 }
 
 thread_local! {
@@ -185,6 +187,24 @@ fn mime_type_for_filename(name: &str) -> &'static str {
 impl PdfWriter {
     pub fn new(text_system: Arc<TextSystem>) -> Self {
         Self::with_document(text_system, Document::new())
+    }
+
+    pub(crate) fn new_pdfua1(
+        text_system: Arc<TextSystem>,
+        plan: crate::pdf_tagging::DocumentTagPlan,
+    ) -> Self {
+        let mut document = Document::new_with(krilla::SerializeSettings {
+            enable_tagging: true,
+            ..Default::default()
+        });
+        document.set_metadata(
+            krilla::metadata::Metadata::new()
+                .title(plan.title.clone())
+                .creator("soraneDocs".into()),
+        );
+        let mut writer = Self::with_document(text_system, document);
+        writer.tag_plan = Some(plan);
+        writer
     }
 
     pub(crate) fn new_pdfa2b(text_system: Arc<TextSystem>, title: &str) -> Result<Self, String> {
@@ -258,7 +278,7 @@ impl PdfWriter {
 
     fn with_document(text_system: Arc<TextSystem>, document: Document) -> Self {
         crate::render::glyph_text::set_recording(true);
-        Self { pages: Vec::new(), document, fonts: HashMap::new(), images: HashMap::new(), images_by_content: HashMap::new(), missing_glyphs: 0, text_system, given_fonts: HashMap::new(), print_color: crate::export_print::PrintColor::Color, round_lines: false, copy_fonts: COPY_FONTS.with(|c| c.get()) }
+        Self { pages: Vec::new(), document, fonts: HashMap::new(), images: HashMap::new(), images_by_content: HashMap::new(), missing_glyphs: 0, text_system, given_fonts: HashMap::new(), print_color: crate::export_print::PrintColor::Color, round_lines: false, copy_fonts: COPY_FONTS.with(|c| c.get()), tag_plan: None }
     }
 
     /// Add a page `page_pt` points large from `records`, painted in a window
@@ -363,7 +383,7 @@ impl PdfWriter {
     }
 
     /// Give the font file `data` (face `index`) for the id `font_id`, which the caller made up.
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", test))]
     pub fn give_font(&mut self, font_id: FontId, data: Arc<Vec<u8>>, index: u32) {
         self.given_fonts.insert(font_id, (data, index));
     }
@@ -438,7 +458,7 @@ impl PdfWriter {
     }
 
     // limit-ok: the buffer is as long as the picture bytes in memory
-    fn write_page(&mut self, pending: &PendingPage, index_of: &HashMap<usize, usize>) {
+    fn write_page(&mut self, page_index: usize, pending: &PendingPage, index_of: &HashMap<usize, usize>) {
         let page_pt = pending.page_pt;
         let Some(settings) = PageSettings::from_wh(page_pt.0, page_pt.1) else { return };
         let mut page = self.document.start_page_with(settings);
@@ -470,9 +490,15 @@ impl PdfWriter {
             if !shows(record) {
                 continue;
             }
+            let tagging_active = self.tag_plan.is_some();
             match record {
                 PaintRecord::Quad { bounds, clip, background, border_color, border_widths, corner_radii, border_style } => {
                     IN_CHART.with(|c| c.set(in_chart(bounds)));
+                    if tagging_active {
+                        surface.start_tagged(krilla::tagging::ContentTag::Artifact(
+                            krilla::tagging::Artifact::with_kind(krilla::tagging::ArtifactType::Layout),
+                        ));
+                    }
                     with_clip(&mut surface, clip, within(bounds, clip), |s| {
                         let outer = rounded_rect(bounds, corner_radii);
                         if let (Some(path), Some(fill)) = (&outer, fill_of(s, background, bounds, PaintKind::Fill)) {
@@ -517,6 +543,9 @@ impl PdfWriter {
                             }
                         }
                     });
+                    if tagging_active {
+                        surface.end_tagged();
+                    }
                 }
                 PaintRecord::Path { outline, triangles, color: background, clip } => {
                     let points: Vec<gpui_kit::Point<Pixels>> = match outline {
@@ -526,6 +555,11 @@ impl PdfWriter {
                     let Some(bounds) = bounds_of(&points) else { continue };
                     IN_CHART.with(|c| c.set(in_chart(&bounds)));
                     let reach = outline.as_ref().and_then(|o| o.stroke).map_or(Pixels::ZERO, |s| s.width);
+                    if tagging_active {
+                        surface.start_tagged(krilla::tagging::ContentTag::Artifact(
+                            krilla::tagging::Artifact::with_kind(krilla::tagging::ArtifactType::Layout),
+                        ));
+                    }
                     with_clip(&mut surface, clip, within(&bounds.dilate(reach), clip), |s| {
                         let path = match outline {
                             Some(outline) => outline_path(&outline.verbs),
@@ -561,6 +595,9 @@ impl PdfWriter {
                             }
                         }
                     });
+                    if tagging_active {
+                        surface.end_tagged();
+                    }
                 }
                 PaintRecord::Glyph { origin, font_id, glyph_id, font_size, color: glyph_color, transformation, clip, emoji } => {
                     let Some(Some(pdf_font)) = self.fonts.get(font_id) else {
@@ -583,6 +620,7 @@ impl PdfWriter {
                         while let Some(PaintRecord::Glyph { origin: o, font_id: f, glyph_id: g, font_size: z, color: c, transformation: None, clip: k, emoji: false }) = records.get(next)
                             && f == font_id && z == font_size && c == glyph_color && k == clip && o.y == origin.y
                             && o.x > run.last().map_or(o.x, |(_, x)| *x)
+                            && (!tagging_active || f32::from(o.x - run.last().map_or(o.x, |(_, x)| *x)) <= size * 2.5)
                             && g.0 < glyph_count
                         {
                             run.push((*g, o.x));
@@ -599,6 +637,28 @@ impl PdfWriter {
                         gpui_kit::point(last_x + *font_size * last_advance + gpui_kit::px(0.5), origin.y + *font_size * descent),
                     );
                     let inside = transformation.is_none() && !italic && within(&reach.dilate(*font_size * 0.05), clip);
+                    let glyph_tag = self.tag_plan.as_mut().map(|plan| {
+                        let rect_pt = (
+                            f32::from(reach.left()) * k + shift.0,
+                            f32::from(reach.top()) * k + shift.1,
+                            (f32::from(reach.size.width) * k).max(0.5),
+                            (f32::from(reach.size.height) * k).max(0.5),
+                        );
+                        plan.classify_glyph(page_index, rect_pt)
+                    });
+                    let glyph_mcid = match glyph_tag {
+                        Some(crate::pdf_tagging::RecordTagTarget::Slot(slot_id, content_tag)) => {
+                            let mcid = surface.start_tagged(content_tag);
+                            Some(Some((slot_id, mcid)))
+                        }
+                        Some(crate::pdf_tagging::RecordTagTarget::Artifact(kind)) => {
+                            surface.start_tagged(krilla::tagging::ContentTag::Artifact(
+                                krilla::tagging::Artifact::with_kind(kind),
+                            ));
+                            Some(None)
+                        }
+                        None => None,
+                    };
                     with_clip(&mut surface, clip, inside, |s| {
                         if let Some(m) = transformation {
                             // In scaled pixels about the window's origin.
@@ -639,6 +699,12 @@ impl PdfWriter {
                             s.pop();
                         }
                     });
+                    if let Some(slot_mcid) = glyph_mcid {
+                        surface.end_tagged();
+                        if let (Some((slot_id, mcid)), Some(plan)) = (slot_mcid, &mut self.tag_plan) {
+                            plan.record_mcid(slot_id, mcid);
+                        }
+                    }
                 }
                 PaintRecord::Image { bounds, clip, crop, rotation, flip_h, flip_v, color, elliptical, outline, grayscale, corner_radii, image, frame_index, opacity, .. } => {
                     // The color transform (the GPU's, K0119) is put on the pixels of the embedded picture: one picture for each transform it is drawn with.
@@ -681,6 +747,36 @@ impl PdfWriter {
                     // about the middle of the part that shows. The picture itself is embedded once, as it is.
                     let turn = if *rotation != 0.0 || *flip_h || *flip_v { Some(turn_about(crop, *rotation, *flip_h, *flip_v)) } else { None };
                     let (clip_to, inside) = if turn.is_some() { (clip, false) } else { (clip, within(bounds, clip)) };
+                    let img_tag = if bounds.size.width > Pixels::ZERO && bounds.size.height > Pixels::ZERO {
+                        self.tag_plan.as_mut().map(|plan| {
+                            let rect_pt = (
+                                f32::from(bounds.left()) * k + shift.0,
+                                f32::from(bounds.top()) * k + shift.1,
+                                (f32::from(bounds.size.width) * k).max(0.1),
+                                (f32::from(bounds.size.height) * k).max(0.1),
+                            );
+                            plan.classify_image(page_index, rect_pt)
+                        })
+                    } else {
+                        self.tag_plan.as_ref().map(|_| {
+                            crate::pdf_tagging::RecordTagTarget::Artifact(
+                                krilla::tagging::ArtifactType::Layout,
+                            )
+                        })
+                    };
+                    let img_mcid = match img_tag {
+                        Some(crate::pdf_tagging::RecordTagTarget::Slot(slot_id, content_tag)) => {
+                            let mcid = surface.start_tagged(content_tag);
+                            Some(Some((slot_id, mcid)))
+                        }
+                        Some(crate::pdf_tagging::RecordTagTarget::Artifact(kind)) => {
+                            surface.start_tagged(krilla::tagging::ContentTag::Artifact(
+                                krilla::tagging::Artifact::with_kind(kind),
+                            ));
+                            Some(None)
+                        }
+                        None => None,
+                    };
                     with_clip(&mut surface, clip_to, inside, |s| {
                         if let Some(turn) = turn {
                             s.push_transform(&turn);
@@ -716,8 +812,19 @@ impl PdfWriter {
                             s.pop();
                         }
                     });
+                    if let Some(slot_mcid) = img_mcid {
+                        surface.end_tagged();
+                        if let (Some((slot_id, mcid)), Some(plan)) = (slot_mcid, &mut self.tag_plan) {
+                            plan.record_mcid(slot_id, mcid);
+                        }
+                    }
                 }
                 PaintRecord::Line { bounds, color: line_color, clip, .. } => {
+                    if tagging_active {
+                        surface.start_tagged(krilla::tagging::ContentTag::Artifact(
+                            krilla::tagging::Artifact::with_kind(krilla::tagging::ArtifactType::Layout),
+                        ));
+                    }
                     with_clip(&mut surface, clip, within(bounds, clip), |s| {
                         let (paint, opacity) = color(*line_color, PaintKind::Line);
                         if let Some(path) = rect_path(f32::from(bounds.left()), f32::from(bounds.top()), f32::from(bounds.right()), f32::from(bounds.bottom())) {
@@ -726,11 +833,19 @@ impl PdfWriter {
                             s.draw_path(&path);
                         }
                     });
+                    if tagging_active {
+                        surface.end_tagged();
+                    }
                 }
                 PaintRecord::Shadow { bounds, corner_radii, color: shadow_color, blur_radius, inset, element, element_radii, clip } => {
                     let sigma = f32::from(*blur_radius);
                     let made = if *inset { inner_shadow_image(element, element_radii, bounds, corner_radii, *shadow_color, sigma) } else { shadow_image(bounds, corner_radii, *shadow_color, sigma) };
                     let Some((image, rect)) = made else { continue };
+                    if tagging_active {
+                        surface.start_tagged(krilla::tagging::ContentTag::Artifact(
+                            krilla::tagging::Artifact::with_kind(krilla::tagging::ArtifactType::Layout),
+                        ));
+                    }
                     with_clip(&mut surface, clip, within(&rect, clip), |s| {
                         s.push_transform(&Transform::from_translate(f32::from(rect.left()), f32::from(rect.top())));
                         if let Some(size) = Size::from_wh(f32::from(rect.size.width), f32::from(rect.size.height)) {
@@ -738,6 +853,9 @@ impl PdfWriter {
                         }
                         s.pop();
                     });
+                    if tagging_active {
+                        surface.end_tagged();
+                    }
                 }
             }
         }
@@ -759,7 +877,13 @@ impl PdfWriter {
                     krilla::annotation::Target::Destination(krilla::destination::Destination::Xyz(krilla::destination::XyzDestination::new(index, krilla::geom::Point::from_xy(dest_x, dest_y))))
                 }
             };
-            page.add_annotation(krilla::annotation::LinkAnnotation::new(rect, target).into());
+            let annot = krilla::annotation::LinkAnnotation::new(rect, target).into();
+            if let Some(plan) = &mut self.tag_plan {
+                let annot_id = page.add_tagged_annotation(annot);
+                plan.record_link_annotation(page_index, link.rect, annot_id);
+            } else {
+                page.add_annotation(annot);
+            }
         }
         page.finish();
     }
@@ -781,8 +905,8 @@ impl PdfWriter {
         let pages = std::mem::take(&mut self.pages);
         let index_of: HashMap<usize, usize> = pages.iter().enumerate().filter_map(|(i, p)| p.number.map(|n| (n, i))).collect();
         PRINT_COLOR.with(|c| c.set(self.print_color));
-        for page in &pages {
-            self.write_page(page, &index_of);
+        for (page_index, page) in pages.iter().enumerate() {
+            self.write_page(page_index, page, &index_of);
         }
         PRINT_COLOR.with(|c| c.set(crate::export_print::PrintColor::Color));
         let mut outlined: Vec<String> = self.fonts.values().flatten().filter(|f| f.outlined).map(|f| font_name(&f.data, f.index)).collect();
@@ -794,9 +918,38 @@ impl PdfWriter {
                 &[("error", &format!("{} glyphs have unavailable font data", self.missing_glyphs))],
             ));
         }
+        let post_stamp = if let Some(plan) = self.tag_plan.take() {
+            let title = plan.title.clone();
+            let lang = plan.lang.clone();
+            let (tag_tree, outline) = plan.finish(pages.len());
+            self.document.set_tag_tree(tag_tree);
+            if let Some(outline) = outline {
+                self.document.set_outline(outline);
+            }
+            Some((title, lang))
+        } else {
+            None
+        };
         let pdf = self.document.finish();
         crate::render::glyph_text::set_recording(false);
-        let pdf = pdf.map_err(|e| crate::shell::i18n::format("_app.cannot-write-the-pdf-error", &[("error", &format!("{e:?}"))]))?;
+        let mut pdf = pdf.map_err(|e| crate::shell::i18n::format("_app.cannot-write-the-pdf-error", &[("error", &format!("{e:?}"))]))?;
+        if let Some((title, lang)) = post_stamp {
+            let mut container = ibis_pdf::PdfContainer::from_bytes(pdf)
+                .map_err(|e| format!("PDF/UA-1 container reopen failed: {e}"))?;
+            ibis_pdf::pdfua::stamp_metadata(
+                &mut container,
+                &ibis_pdf::pdfua::PdfUaStampOptions {
+                    title,
+                    lang,
+                    pdfua_part: "1".to_owned(),
+                    ensure_struct_tree: false,
+                },
+            )
+            .map_err(|e| format!("PDF/UA-1 metadata stamp failed: {e}"))?;
+            pdf = container
+                .save(ibis_pdf::SaveMode::Incremental)
+                .map_err(|e| format!("PDF/UA-1 incremental save failed: {e}"))?;
+        }
         Ok((pdf, outlined, self.missing_glyphs))
     }
 }
@@ -1917,5 +2070,304 @@ mod turn_tests {
         assert_eq!(&none, &[10, 20, 30, 255]);
         assert_eq!(color_hash(&gpui_kit::ColorTransform::default()), 0);
         assert_ne!(color_hash(&gpui_kit::ColorTransform::grayscale()), color_hash(&gpui_kit::ColorTransform::duotone([0.0, 0.0, 1.0], [1.0, 1.0, 0.0])));
+    }
+}
+
+#[cfg(all(test, headless_export))]
+mod pdfua1_tests {
+    use super::*;
+    use ibis_doc_model::{
+        AltText, EmuRect, EmuSize, MediaId, Picture, PlaceholderRef, Presentation, Shape,
+        ShapeKind, Slide, SlidePlaceholder, Table, TableCell, TableRow, TableStyleOptions,
+        TextBody, TextStyle, EMU_PER_POINT,
+    };
+
+    fn test_glyph_for_a(font_bytes: &[u8]) -> gpui_kit::GlyphId {
+        use skrifa::MetadataProvider as _;
+        let font = skrifa::FontRef::from_index(font_bytes, 0).expect("parse bundled font");
+        let gid = font.charmap().map('A').expect("glyph for A");
+        gpui_kit::GlyphId(gid.to_u32())
+    }
+
+    fn make_glyph(font_id: FontId, glyph_id: gpui_kit::GlyphId, x: f32, y: f32, page: Bounds<Pixels>) -> PaintRecord {
+        PaintRecord::Glyph {
+            origin: gpui_kit::point(gpui_kit::px(x), gpui_kit::px(y)),
+            font_id,
+            glyph_id,
+            font_size: gpui_kit::px(14.0),
+            color: Hsla { h: 0.0, s: 0.0, l: 0.1, a: 1.0 },
+            transformation: None,
+            emoji: false,
+            clip: page,
+        }
+    }
+
+    fn make_image_record(x: f32, y: f32, w: f32, h: f32, page: Bounds<Pixels>, image: Arc<gpui_kit::RenderImage>) -> PaintRecord {
+        let bounds = Bounds::new(
+            gpui_kit::point(gpui_kit::px(x), gpui_kit::px(y)),
+            gpui_kit::size(gpui_kit::px(w), gpui_kit::px(h)),
+        );
+        let crop = Bounds::new(
+            gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(0.0)),
+            gpui_kit::size(gpui_kit::px(2.0), gpui_kit::px(2.0)),
+        );
+        PaintRecord::Image {
+            bounds,
+            clip: page,
+            crop,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+            color: gpui_kit::ColorTransform::default(),
+            elliptical: false,
+            outline: None,
+            soft_edge: None,
+            corner_radii: Corners::default(),
+            image,
+            frame_index: 0,
+            grayscale: false,
+            opacity: 1.0,
+        }
+    }
+
+    #[test]
+    fn pdfua1_export_emits_tagged_structure_tree_and_mcids() {
+        let (_platform, mut cx) = crate::export::headless_app();
+        let ts = cx.update(|app| app.text_system().clone());
+
+        let font_bytes = Arc::new(include_bytes!("../fonts/IBMPlexSans-Regular.ttf").to_vec());
+        let glyph_a = test_glyph_for_a(&font_bytes);
+
+        let mut presentation =
+            Presentation::empty(EmuSize::new(720 * EMU_PER_POINT, 540 * EMU_PER_POINT));
+        let slide_id = presentation.new_slide_id();
+        let mut slide = Slide::new(slide_id);
+
+        let title_id = presentation.new_shape_id();
+        let body_id = presentation.new_shape_id();
+        let table_id = presentation.new_shape_id();
+        let pic_id = presentation.new_shape_id();
+        let deco_id = presentation.new_shape_id();
+
+        slide.shapes.push(Shape::text_box(
+            title_id,
+            EmuRect::new(36 * EMU_PER_POINT, 24 * EMU_PER_POINT, 400 * EMU_PER_POINT, 40 * EMU_PER_POINT),
+            "DS-671.2 Tagged Guide",
+        ));
+        slide.placeholders.insert(
+            title_id,
+            SlidePlaceholder {
+                placeholder: PlaceholderRef {
+                    kind: Some("title".to_owned()),
+                    index: None,
+                },
+                own_frame: false,
+            },
+        );
+
+        slide.shapes.push(Shape::text_box(
+            body_id,
+            EmuRect::new(36 * EMU_PER_POINT, 90 * EMU_PER_POINT, 400 * EMU_PER_POINT, 40 * EMU_PER_POINT),
+            "Accessible body paragraph",
+        ));
+
+        let cell = |label: &str| TableCell {
+            text: TextBody::plain(label, TextStyle::default()),
+            fill: Default::default(),
+            borders: Default::default(),
+            column_span: 1,
+            row_span: 1,
+            merged: false,
+        };
+        let table = Table {
+            columns: vec![150 * EMU_PER_POINT, 150 * EMU_PER_POINT],
+            rows: vec![
+                TableRow {
+                    height: 40 * EMU_PER_POINT,
+                    cells: vec![cell("Header A"), cell("Header B")],
+                    source: None,
+                },
+                TableRow {
+                    height: 40 * EMU_PER_POINT,
+                    cells: vec![cell("Data 1"), cell("Data 2")],
+                    source: None,
+                },
+            ],
+            column_sources: Vec::new(),
+            style_options: TableStyleOptions::default(),
+            style_id: None,
+            right_to_left: false,
+        };
+        slide.shapes.push(Shape::new(
+            table_id,
+            EmuRect::new(36 * EMU_PER_POINT, 160 * EMU_PER_POINT, 300 * EMU_PER_POINT, 80 * EMU_PER_POINT),
+            ShapeKind::Table(Box::new(table)),
+        ));
+
+        slide.shapes.push(Shape::new(
+            pic_id,
+            EmuRect::new(36 * EMU_PER_POINT, 270 * EMU_PER_POINT, 120 * EMU_PER_POINT, 80 * EMU_PER_POINT),
+            ShapeKind::Picture(Picture::new(MediaId(1))),
+        ));
+        slide.shape_alt_texts.insert(
+            pic_id,
+            AltText {
+                title: "Flow".to_owned(),
+                description: "System architecture diagram".to_owned(),
+            },
+        );
+
+        slide.shapes.push(Shape::text_box(
+            deco_id,
+            EmuRect::new(500 * EMU_PER_POINT, 24 * EMU_PER_POINT, 60 * EMU_PER_POINT, 60 * EMU_PER_POINT),
+            "X",
+        ));
+        slide.decorative_shapes.insert(deco_id);
+        presentation.slides.push(slide);
+
+        let resources = cx.update(|app| crate::render::shape_view::Resources::new(&presentation, app));
+        let plan = crate::pdf_tagging::DocumentTagPlan::build(
+            &presentation,
+            &resources,
+            &[1],
+            "tagged-guide",
+        );
+
+        let mut writer = PdfWriter::new_pdfua1(ts, plan);
+        let font_id = FontId(0);
+        writer.give_font(font_id, font_bytes, 0);
+
+        let page_bounds = Bounds::new(
+            gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(0.0)),
+            gpui_kit::size(gpui_kit::px(720.0), gpui_kit::px(540.0)),
+        );
+        let rgba = image::RgbaImage::from_pixel(2, 2, image::Rgba([20, 80, 160, 255]));
+        let render_img = Arc::new(gpui_kit::RenderImage::new([image::Frame::new(rgba)]));
+
+        let records = vec![
+            PaintRecord::Quad {
+                bounds: Bounds::new(
+                    gpui_kit::point(gpui_kit::px(24.0), gpui_kit::px(16.0)),
+                    gpui_kit::size(gpui_kit::px(672.0), gpui_kit::px(508.0)),
+                ),
+                clip: page_bounds,
+                background: gpui_kit::rgba(0x00000000).into(),
+                border_color: Hsla { h: 0.0, s: 0.0, l: 0.2, a: 1.0 },
+                border_widths: gpui_kit::Edges::all(gpui_kit::px(1.0)),
+                corner_radii: Corners::default(),
+                border_style: BorderStyle::Solid,
+            },
+            make_glyph(font_id, glyph_a, 50.0, 44.0, page_bounds),
+            make_glyph(font_id, glyph_a, 50.0, 110.0, page_bounds),
+            make_glyph(font_id, glyph_a, 50.0, 180.0, page_bounds),
+            make_glyph(font_id, glyph_a, 50.0, 220.0, page_bounds),
+            make_glyph(font_id, glyph_a, 520.0, 44.0, page_bounds),
+            make_image_record(36.0, 270.0, 120.0, 80.0, page_bounds, render_img.clone()),
+            make_image_record(500.0, 24.0, 60.0, 60.0, page_bounds, render_img),
+        ];
+
+        writer.add_page(records, 720.0, (720.0, 540.0), 1.0);
+        writer.link_last_page(
+            1,
+            vec![PageLink {
+                rect: (50.0, 100.0, 120.0, 18.0),
+                to: LinkTo::Url("https://www.digital.go.jp/".to_owned()),
+            }],
+        );
+
+        let (pdf_bytes, _, missing) = writer.finish().expect("finish pdfua1");
+        assert_eq!(missing, 0);
+
+        let mut container = ibis_pdf::PdfContainer::from_bytes(pdf_bytes).expect("reopen pdfua1");
+        let report = ibis_pdf::pdfua::inspect(&mut container).expect("inspect pdfua1");
+        assert!(report.meets_baseline(), "issues: {:?}", report.issues());
+        assert!(report.meets_tagged_pdfua(), "report: {report:?}");
+        assert_eq!(report.declared_profile(), Some("PDF/UA-1"));
+        assert_eq!(report.lang.as_deref(), Some("ja-JP"));
+        assert!(report.marked);
+        assert!(report.has_struct_tree);
+        assert!(report.has_parent_tree);
+        assert!(report.display_doc_title);
+        assert!(report.has_outlines);
+        assert!(report.has_title);
+
+        for expected in ["Document", "Part", "H1", "P", "Table", "TR", "TH", "TD", "Figure", "Link"] {
+            assert!(
+                report.struct_roles.iter().any(|r| r == expected),
+                "missing role {expected} in {:?}",
+                report.struct_roles
+            );
+        }
+    }
+
+    #[test]
+    fn pdfua1_export_tags_markdown_flow_document_headings_and_tables() {
+        let (_platform, mut cx) = crate::export::headless_app();
+        let ts = cx.update(|app| app.text_system().clone());
+
+        let font_bytes = Arc::new(include_bytes!("../fonts/IBMPlexSans-Regular.ttf").to_vec());
+        let glyph_a = test_glyph_for_a(&font_bytes);
+
+        let imported = ibis_formats::markdown::open_markdown(
+            "# 導入ガイド\n\n本文テキストです。\n\n| 項目 | 基準 |\n| --- | --- |\n| コントラスト | 4.5:1 |\n"
+                .as_bytes()
+                .to_vec(),
+        )
+        .expect("open markdown");
+        let mut presentation = imported.presentation;
+        let resources = cx.update(|app| crate::render::shape_view::Resources::new(&presentation, app));
+        crate::docx::flow_layout::expand_pages(&mut presentation, &resources, Some("guide.md"));
+
+        let flow = presentation.flow.as_ref().expect("flow doc");
+        let pagination = crate::docx::flow_layout::pages(flow, &resources);
+        let first_page = pagination.pages.first().expect("first page");
+        let size_pt = (
+            (flow.page.size.width as f32 / EMU_PER_POINT as f32).max(200.0),
+            first_page.height.max(200.0),
+        );
+
+        let page_bounds = Bounds::new(
+            gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(0.0)),
+            gpui_kit::size(gpui_kit::px(size_pt.0), gpui_kit::px(size_pt.1)),
+        );
+        let font_id = FontId(0);
+        let records: Vec<PaintRecord> = first_page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                crate::docx::flow_layout::Item::Line { x, y, h, base, .. } => {
+                    let baseline_y = y + if *base > 0.0 { *base } else { h * 0.75 };
+                    Some(make_glyph(font_id, glyph_a, x + 2.0, baseline_y, page_bounds))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!records.is_empty(), "expected laid-out line items from markdown");
+
+        let plan = crate::pdf_tagging::DocumentTagPlan::build(
+            &presentation,
+            &resources,
+            &[1],
+            "guide",
+        );
+        let mut writer = PdfWriter::new_pdfua1(ts, plan);
+        writer.give_font(font_id, font_bytes, 0);
+        writer.add_page(records, size_pt.0, size_pt, 1.0);
+
+        let (pdf_bytes, _, missing) = writer.finish().expect("finish markdown pdfua1");
+        assert_eq!(missing, 0);
+
+        let mut container = ibis_pdf::PdfContainer::from_bytes(pdf_bytes).expect("reopen md pdfua1");
+        let report = ibis_pdf::pdfua::inspect(&mut container).expect("inspect md pdfua1");
+        assert!(report.meets_baseline(), "issues: {:?}", report.issues());
+        assert!(report.meets_tagged_pdfua(), "report: {report:?}");
+        assert!(report.has_outlines);
+        for expected in ["Document", "H1", "P", "Table", "TR", "TH", "TD"] {
+            assert!(
+                report.struct_roles.iter().any(|r| r == expected),
+                "missing role {expected} in {:?}",
+                report.struct_roles
+            );
+        }
     }
 }

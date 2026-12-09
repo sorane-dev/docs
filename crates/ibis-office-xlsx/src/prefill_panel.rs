@@ -2,6 +2,7 @@
 //! The desktop entry point for reviewing named-cell transfers.
 
 use std::collections::BTreeSet;
+#[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,6 +12,9 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use crate::ext::*;
+#[cfg(target_family = "wasm")]
+use crate::prefill_copy::{ReviewInput, build_reviewed_copy_bytes_with_options, decode_text_bytes};
+#[cfg(not(target_family = "wasm"))]
 use crate::prefill_copy::{ReviewInput, is_xlsx, read_text, save_reviewed_copy_with_options};
 use crate::shell::chrome::SidebarPanel;
 use crate::shell::editor::BaseEditor;
@@ -32,6 +36,7 @@ fn can_select(row: &Value, allow_overwrite: bool) -> bool {
             .is_none_or(|value| value.chars().count() <= 250)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn prompt(extensions: &[&str], message: &str) -> PathPromptOptions {
     PathPromptOptions {
         files: true,
@@ -46,27 +51,49 @@ fn prompt(extensions: &[&str], message: &str) -> PathPromptOptions {
 impl BaseEditor {
     pub(crate) fn open_prefill_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let context = (self.file_id, self.current_slide);
-        let picked = cx.prompt_for_paths(prompt(
-            &["json", "xml", "sd-jwt", "mdoc"],
-            "xlsx.prefill.select-source",
-        ));
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(source) = paths.into_iter().next() else {
-                return;
-            };
-            this.update_in(cx, |this, window, cx| {
-                if context == (this.file_id, this.current_slide) {
-                    this.pick_prefill_mapping(source, window, cx);
-                }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(prompt(
+                &["json", "xml", "sd-jwt", "mdoc"],
+                "xlsx.prefill.select-source",
+            ));
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else {
+                    return;
+                };
+                let Some(source) = paths.into_iter().next() else {
+                    return;
+                };
+                this.update_in(cx, |this, window, cx| {
+                    if context == (this.file_id, this.current_slide) {
+                        this.pick_prefill_mapping(source, window, cx);
+                    }
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(files) = crate::web::pick_files(".json,.xml,.sd-jwt,.mdoc").await else {
+                    return;
+                };
+                let Some((source_name, source_bytes)) = files.into_iter().next() else {
+                    return;
+                };
+                this.update_in(cx, |this, window, cx| {
+                    if context == (this.file_id, this.current_slide) {
+                        this.pick_prefill_mapping_bytes(source_name, source_bytes, window, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn pick_prefill_mapping(
         &mut self,
         source: PathBuf,
@@ -121,8 +148,8 @@ impl BaseEditor {
                     .map_err(|error| error.message)?;
                     Ok(PrefillReview {
                         input: Arc::new(ReviewInput {
-                            source,
-                            mapping,
+                            source: Some(source),
+                            mapping: Some(mapping),
                             source_text,
                             mapping_text,
                             format,
@@ -149,15 +176,104 @@ impl BaseEditor {
         .detach();
     }
 
+    #[cfg(target_family = "wasm")]
+    fn pick_prefill_mapping_bytes(
+        &mut self,
+        source_name: String,
+        source_bytes: Vec<u8>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let context = (self.file_id, self.current_slide);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(files) = crate::web::pick_files(".json").await else {
+                return;
+            };
+            let Some((_, mapping_bytes)) = files.into_iter().next() else {
+                return;
+            };
+            let Ok(Some((presentation, package))) = this.update_in(cx, |this, _, _| {
+                (context == (this.file_id, this.current_slide))
+                    .then(|| (this.presentation().clone(), this.source.clone()))
+            }) else {
+                return;
+            };
+            let result = (|| -> Result<PrefillReview, String> {
+                let format = std::path::Path::new(&source_name)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let source_text = decode_text_bytes(source_bytes)?;
+                let mapping_text = decode_text_bytes(mapping_bytes)?;
+                let settings: Value = serde_json::from_str(&mapping_text)
+                    .map_err(|_| text("xlsx.prefill.invalid-mapping").to_string())?;
+                let slide = context.1;
+                let sheet = presentation
+                    .slide(slide)
+                    .and_then(|slide| slide.name.as_deref());
+                if settings["sheet"].as_str() != sheet || sheet.is_none() {
+                    return Err(text("xlsx.prefill.wrong-sheet").to_string());
+                }
+                let signed = package
+                    .as_ref()
+                    .is_some_and(|source| source.has_package_signatures().unwrap_or(true));
+                let report = ibis_doc_service::review_prefill(
+                    &presentation,
+                    slide,
+                    signed,
+                    &format,
+                    &source_text,
+                    &settings["mappings"],
+                )
+                .map_err(|error| error.message)?;
+                Ok(PrefillReview {
+                    input: Arc::new(ReviewInput {
+                        source: None,
+                        mapping: None,
+                        source_text,
+                        mapping_text,
+                        format,
+                        report,
+                    }),
+                    selected: BTreeSet::new(),
+                    allow_overwrite: false,
+                    saving: false,
+                    message: None,
+                })
+            })();
+            this.update_in(cx, |this, _, cx| {
+                if context != (this.file_id, this.current_slide) {
+                    return;
+                }
+                this.wb_mut().close_settings();
+                this.wb_mut().panels.prefill_preview = Some(result);
+                this.sidebar_open = true;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn can_apply_prefill_to_sheet(&self) -> bool {
         !self.is_read_only() && self.protection_password.is_none()
     }
 
     fn can_save_prefill_copy(&self) -> bool {
-        !self.is_read_only()
-            && self.protection_password.is_none()
-            && self.file_path().is_some_and(|path| is_xlsx(&path))
-            && self.source.is_some()
+        #[cfg(not(target_family = "wasm"))]
+        {
+            !self.is_read_only()
+                && self.protection_password.is_none()
+                && self.file_path().is_some_and(|path| is_xlsx(&path))
+                && self.source.is_some()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            !self.is_read_only()
+                && self.protection_password.is_none()
+                && self.source.is_some()
+        }
     }
 
     fn apply_prefill_to_sheet(&mut self, cx: &mut Context<Self>) {
@@ -268,97 +384,161 @@ impl BaseEditor {
         if !self.can_save_prefill_copy() {
             return;
         }
-        let Some(workbook) = self.file_path().filter(|path| is_xlsx(path)) else {
-            return;
-        };
-        let Some(directory) = workbook.parent() else {
-            return;
-        };
-        let context = (self.file_id, self.current_slide);
-        let Some(Ok(review)) = self.wb_mut().panels.prefill_preview.as_mut() else {
-            return;
-        };
-        if review.selected.is_empty() || review.saving {
-            return;
-        }
-        review.saving = true;
-        review.message = None;
-        let input = review.input.clone();
-        let targets = review.selected.clone();
-        let allow_overwrite = review.allow_overwrite;
-        let stem = workbook.file_stem().unwrap_or_default().to_string_lossy();
-        let picked = cx.prompt_for_new_path(directory, Some(&format!("{stem}-filled.xlsx")));
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = match picked.await {
-                Ok(Ok(Some(output))) => {
-                    let Ok(Some(snapshot)) = this.update_in(cx, |this, _, _| {
-                        let review = this
-                            .sheet_state()?
-                            .panels
-                            .prefill_preview
-                            .as_ref()?
-                            .as_ref()
-                            .ok()?;
-                        if context != (this.file_id, this.current_slide)
-                            || !Arc::ptr_eq(&input, &review.input)
-                            || this.file_path().as_ref() != Some(&workbook)
-                            || !this.can_save_prefill_copy()
-                        {
-                            return None;
-                        }
-                        Some((this.presentation().clone(), this.source.clone()))
-                    }) else {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(workbook) = self.file_path().filter(|path| is_xlsx(path)) else {
+                return;
+            };
+            let Some(directory) = workbook.parent() else {
+                return;
+            };
+            let context = (self.file_id, self.current_slide);
+            let Some(Ok(review)) = self.wb_mut().panels.prefill_preview.as_mut() else {
+                return;
+            };
+            if review.selected.is_empty() || review.saving {
+                return;
+            }
+            review.saving = true;
+            review.message = None;
+            let input = review.input.clone();
+            let targets = review.selected.clone();
+            let allow_overwrite = review.allow_overwrite;
+            let stem = workbook.file_stem().unwrap_or_default().to_string_lossy();
+            let picked = cx.prompt_for_new_path(directory, Some(&format!("{stem}-filled.xlsx")));
+            cx.notify();
+            cx.spawn_in(window, async move |this, cx| {
+                let result = match picked.await {
+                    Ok(Ok(Some(output))) => {
+                        let Ok(Some(snapshot)) = this.update_in(cx, |this, _, _| {
+                            let review = this
+                                .sheet_state()?
+                                .panels
+                                .prefill_preview
+                                .as_ref()?
+                                .as_ref()
+                                .ok()?;
+                            if context != (this.file_id, this.current_slide)
+                                || !Arc::ptr_eq(&input, &review.input)
+                                || this.file_path().as_ref() != Some(&workbook)
+                                || !this.can_save_prefill_copy()
+                            {
+                                return None;
+                            }
+                            Some((this.presentation().clone(), this.source.clone()))
+                        }) else {
+                            return;
+                        };
+                        let input_for_save = input.clone();
+                        let name = output.display().to_string();
+                        cx.background_executor()
+                            .spawn(async move {
+                                let (presentation, package) = snapshot;
+                                let package = package
+                                    .ok_or_else(|| text("xlsx.prefill.save-unavailable").to_string())?;
+                                save_reviewed_copy_with_options(
+                                    &input_for_save,
+                                    presentation,
+                                    &package,
+                                    context.1,
+                                    &workbook,
+                                    &output,
+                                    &targets,
+                                    allow_overwrite,
+                                )?;
+                                Ok::<_, String>(Some(name))
+                            })
+                            .await
+                    }
+                    Ok(Ok(None)) => Ok(None),
+                    _ => Err(text("xlsx.prefill.save-unavailable").to_string()),
+                };
+                this.update_in(cx, |this, _, cx| {
+                    if context != (this.file_id, this.current_slide) {
+                        return;
+                    }
+                    let Some(Ok(review)) = this.wb_mut().panels.prefill_preview.as_mut() else {
                         return;
                     };
-                    let input_for_save = input.clone();
-                    let name = output.display().to_string();
-                    cx.background_executor()
-                        .spawn(async move {
-                            let (presentation, package) = snapshot;
-                            let package = package
-                                .ok_or_else(|| text("xlsx.prefill.save-unavailable").to_string())?;
-                            save_reviewed_copy_with_options(
-                                &input_for_save,
-                                presentation,
-                                &package,
-                                context.1,
-                                &workbook,
-                                &output,
-                                &targets,
-                                allow_overwrite,
-                            )?;
-                            Ok::<_, String>(Some(name))
-                        })
-                        .await
-                }
-                Ok(Ok(None)) => Ok(None),
-                _ => Err(text("xlsx.prefill.save-unavailable").to_string()),
-            };
-            this.update_in(cx, |this, _, cx| {
-                if context != (this.file_id, this.current_slide) {
-                    return;
-                }
-                let Some(Ok(review)) = this.wb_mut().panels.prefill_preview.as_mut() else {
-                    return;
-                };
-                if !Arc::ptr_eq(&input, &review.input) {
-                    return;
-                }
-                review.saving = false;
-                review.message = match result {
-                    Ok(Some(path)) => Some(crate::shell::i18n::format(
-                        "xlsx.prefill.saved",
-                        &[("path", &path)],
-                    )),
-                    Ok(None) => None,
-                    Err(error) => Some(error),
-                };
-                cx.notify();
+                    if !Arc::ptr_eq(&input, &review.input) {
+                        return;
+                    }
+                    review.saving = false;
+                    review.message = match result {
+                        Ok(Some(path)) => Some(crate::shell::i18n::format(
+                            "xlsx.prefill.saved",
+                            &[("path", &path)],
+                        )),
+                        Ok(None) => None,
+                        Err(error) => Some(error),
+                    };
+                    cx.notify();
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let slide = self.current_slide;
+            let presentation = self.presentation().clone();
+            let Some(package) = self.source.clone() else {
+                return;
+            };
+            let Some((input, targets, allow_overwrite)) = self
+                .sheet_state()
+                .and_then(|s| s.panels.prefill_preview.as_ref())
+                .and_then(|r| r.as_ref().ok())
+                .filter(|review| !review.selected.is_empty() && !review.saving)
+                .map(|review| {
+                    (
+                        review.input.clone(),
+                        review.selected.clone(),
+                        review.allow_overwrite,
+                    )
+                })
+            else {
+                return;
+            };
+            let stem = self
+                .file_name
+                .as_deref()
+                .and_then(|n| std::path::Path::new(n).file_stem())
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("workbook");
+            let out_name = format!("{stem}-filled.xlsx");
+            match build_reviewed_copy_bytes_with_options(
+                &input,
+                presentation,
+                &package,
+                slide,
+                &targets,
+                allow_overwrite,
+            ) {
+                Ok(bytes) => {
+                    self.browser_export(
+                        out_name.clone(),
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        bytes,
+                        window,
+                        cx,
+                    );
+                    if let Some(Ok(review)) = self.wb_mut().panels.prefill_preview.as_mut() {
+                        review.message = Some(crate::shell::i18n::format(
+                            "xlsx.prefill.saved",
+                            &[("path", &out_name)],
+                        ));
+                    }
+                }
+                Err(error) => {
+                    if let Some(Ok(review)) = self.wb_mut().panels.prefill_preview.as_mut() {
+                        review.message = Some(error);
+                    }
+                }
+            }
+            cx.notify();
+        }
     }
 
     pub(crate) fn prefill_review_panel(&self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
