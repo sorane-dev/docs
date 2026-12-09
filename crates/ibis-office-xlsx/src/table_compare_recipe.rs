@@ -2,7 +2,9 @@
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
+#[cfg(not(target_family = "wasm"))]
 use std::io::{Read as _, Write as _};
+#[cfg(not(target_family = "wasm"))]
 use std::path::Path;
 
 use ibis_doc_model::comparison_view::{RECIPE_VERSION, Recipe, RecipeSource, table_data_sha256};
@@ -25,28 +27,35 @@ fn query_provenance(presentation: &ibis_doc_model::Presentation, table: &str) ->
     )
 }
 
+pub(super) fn parse_recipe_bytes(bytes: &[u8]) -> Result<Recipe, String> {
+    if bytes.len() as u64 > MAX_RECIPE_BYTES {
+        return Err(text("xlsx.compare.recipe-size").to_string());
+    }
+    serde_json::from_slice(bytes).map_err(|error| error.to_string())
+}
+
+pub(super) fn serialize_recipe_bytes(recipe: &Recipe) -> Result<Vec<u8>, String> {
+    let bytes = serde_json::to_vec_pretty(recipe).map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_RECIPE_BYTES {
+        return Err(text("xlsx.compare.recipe-size").to_string());
+    }
+    Ok(bytes)
+}
+
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn read_recipe(path: &Path) -> std::io::Result<Recipe> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(MAX_RECIPE_BYTES + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_RECIPE_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            text("xlsx.compare.recipe-size").to_string(),
-        ));
-    }
-    serde_json::from_slice(&bytes).map_err(std::io::Error::from)
+    parse_recipe_bytes(&bytes)
+        .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg))
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn write_recipe(path: &Path, recipe: &Recipe) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(recipe)?;
-    if bytes.len() as u64 > MAX_RECIPE_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            text("xlsx.compare.recipe-size").to_string(),
-        ));
-    }
+    let bytes = serialize_recipe_bytes(recipe)
+        .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg))?;
     let mut temporary =
         tempfile::NamedTempFile::new_in(path.parent().unwrap_or_else(|| Path::new(".")))?;
     temporary.write_all(&bytes)?;
@@ -148,60 +157,112 @@ impl BaseEditor {
         let Some(recipe) = self.comparison_recipe() else {
             return;
         };
-        let directory = self
-            .path
-            .as_deref()
-            .and_then(Path::parent)
-            .unwrap_or_else(|| Path::new("."));
-        let picked = cx.prompt_for_new_path(directory, Some("comparison.json"));
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(path))) = picked.await else {
-                return;
-            };
-            let result = write_recipe(&path, &recipe);
-            this.update(cx, |editor, cx| {
-                editor.status = Some(match result {
-                    Ok(()) => text("xlsx.compare.recipe-saved"),
-                    Err(error) => format("xlsx.compare.recipe-error", &[("error", &error)]).into(),
-                });
-                cx.notify();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let directory = self
+                .path
+                .as_deref()
+                .and_then(Path::parent)
+                .unwrap_or_else(|| Path::new("."));
+            let picked = cx.prompt_for_new_path(directory, Some("comparison.json"));
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(path))) = picked.await else {
+                    return;
+                };
+                let result = write_recipe(&path, &recipe);
+                this.update(cx, |editor, cx| {
+                    editor.status = Some(match result {
+                        Ok(()) => text("xlsx.compare.recipe-saved"),
+                        Err(error) => format("xlsx.compare.recipe-error", &[("error", &error)]).into(),
+                    });
+                    cx.notify();
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            match serialize_recipe_bytes(&recipe) {
+                Ok(bytes) => {
+                    self.browser_export(
+                        "comparison.json".into(),
+                        "application/json",
+                        bytes,
+                        window,
+                        cx,
+                    );
+                    self.status = Some(text("xlsx.compare.recipe-saved"));
+                }
+                Err(error) => {
+                    self.status =
+                        Some(format("xlsx.compare.recipe-error", &[("error", &error)]).into());
+                }
+            }
+            cx.notify();
+        }
     }
 
     pub(crate) fn open_comparison_recipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let file = self.file_id;
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            extensions: vec!["json".into()],
-            prompt: Some(text("xlsx.compare.recipe-open")),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.first() else { return };
-            let recipe = read_recipe(path);
-            this.update(cx, |editor, cx| {
-                if editor.file_id != file {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                extensions: vec!["json".into()],
+                prompt: Some(text("xlsx.compare.recipe-open")),
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else {
                     return;
-                }
-                editor.status = Some(match recipe {
-                    Ok(recipe) => match editor.rerun_comparison_recipe(recipe, cx) {
-                        Ok(true) => text("xlsx.compare.recipe-rerun"),
-                        Ok(false) => text("xlsx.compare.recipe-changed"),
-                        Err(error) => error,
-                    },
-                    Err(error) => format("xlsx.compare.recipe-error", &[("error", &error)]).into(),
-                });
-                cx.notify();
+                };
+                let Some(path) = paths.first() else { return };
+                let recipe = read_recipe(path);
+                this.update(cx, |editor, cx| {
+                    if editor.file_id != file {
+                        return;
+                    }
+                    editor.status = Some(match recipe {
+                        Ok(recipe) => match editor.rerun_comparison_recipe(recipe, cx) {
+                            Ok(true) => text("xlsx.compare.recipe-rerun"),
+                            Ok(false) => text("xlsx.compare.recipe-changed"),
+                            Err(error) => error,
+                        },
+                        Err(error) => format("xlsx.compare.recipe-error", &[("error", &error)]).into(),
+                    });
+                    cx.notify();
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(files) = crate::web::pick_files(".json").await else {
+                    return;
+                };
+                let Some((_, bytes)) = files.into_iter().next() else { return };
+                let recipe = parse_recipe_bytes(&bytes);
+                this.update(cx, |editor, cx| {
+                    if editor.file_id != file {
+                        return;
+                    }
+                    editor.status = Some(match recipe {
+                        Ok(recipe) => match editor.rerun_comparison_recipe(recipe, cx) {
+                            Ok(true) => text("xlsx.compare.recipe-rerun"),
+                            Ok(false) => text("xlsx.compare.recipe-changed"),
+                            Err(error) => error,
+                        },
+                        Err(error) => format("xlsx.compare.recipe-error", &[("error", &error)]).into(),
+                    });
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 }

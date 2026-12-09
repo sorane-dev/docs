@@ -6,7 +6,6 @@
 use std::{io::Read, path::PathBuf};
 use std::{fmt, ops::Range, sync::Arc};
 
-#[cfg(not(target_family = "wasm"))]
 use gpui_kit::component::Disableable as _;
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::component::Root;
@@ -23,7 +22,6 @@ mod cyclonedx;
 mod hed;
 mod linkage;
 mod row_schema;
-#[cfg(not(target_family = "wasm"))]
 mod schema_tools;
 
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
@@ -100,6 +98,7 @@ struct SearchHit {
 struct Source {
     #[cfg(not(target_family = "wasm"))]
     path: Option<PathBuf>,
+    name: Option<String>,
     bytes: Vec<u8>,
     records: Vec<Range<usize>>,
     lines: bool,
@@ -112,6 +111,19 @@ struct Source {
 }
 
 impl Source {
+    pub(super) fn file_name(&self) -> Option<&str> {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(name) = self
+            .path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+        {
+            return Some(name);
+        }
+        self.name.as_deref()
+    }
+
     #[cfg(not(target_family = "wasm"))]
     fn read(path: PathBuf) -> Result<Self, String> {
         let lines = path.extension().is_some_and(|ext| {
@@ -120,6 +132,9 @@ impl Source {
         let is_csv = path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"));
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
         let mut bytes = Vec::new();
         std::fs::File::open(&path)
             .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
@@ -138,6 +153,7 @@ impl Source {
             let notice = hed::Check::read(&path, bytes.len(), csv.data_count);
             return Ok(Self {
                 path: Some(path),
+                name: file_name,
                 bytes,
                 records: std::mem::take(&mut csv.records),
                 lines: true,
@@ -150,6 +166,7 @@ impl Source {
             });
         }
         let mut source = Self::new(bytes, lines);
+        source.name = file_name;
         source.path = Some(path.clone());
         if let Some(schema) = row_schema::sidecar(&path) {
             source.row_review = Some(row_schema::review(&schema, &source));
@@ -178,6 +195,7 @@ impl Source {
         Self {
             #[cfg(not(target_family = "wasm"))]
             path: None,
+            name: None,
             truncated: lines && offset < bytes.len(),
             bytes,
             records,
@@ -573,17 +591,98 @@ pub(crate) struct View {
     tree_scroll: UniformListScrollHandle,
     selected: Option<usize>,
     document_tree: Option<(Tree, Option<usize>)>,
-    #[cfg(not(target_family = "wasm"))]
     export_status: Option<SharedString>,
-    #[cfg(not(target_family = "wasm"))]
     exporting: bool,
-    #[cfg(not(target_family = "wasm"))]
     schema_tools: schema_tools::SchemaTools,
     _subscription: Subscription,
 }
 
 impl View {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(target_family = "wasm")]
+    pub(super) fn export_bytes_on_web(
+        &self,
+        name: String,
+        mime: &'static str,
+        bytes: Vec<u8>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((editor, _, _)) = &self.editor
+            && editor
+                .update(cx, |editor, cx| {
+                    let _ = editor.browser_export(name.clone(), mime, bytes.clone(), window, cx);
+                })
+                .is_ok()
+        {
+            return;
+        }
+        crate::web::download_bytes(&name, mime, &bytes);
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn choose_linkage_definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.exporting {
+            return;
+        }
+        let Some(source) = self.source.clone() else {
+            return;
+        };
+        if source.csv.is_none() {
+            return;
+        }
+        self.exporting = true;
+        self.export_status = None;
+        cx.notify();
+        cx.spawn_in(window, async move |view, cx| {
+            let picked = crate::web::pick_files(".json")
+                .await
+                .ok()
+                .and_then(|files| files.into_iter().next());
+            let _ = view.update(cx, |view, cx| {
+                view.exporting = false;
+                let Some((_, def_bytes)) = picked else {
+                    cx.notify();
+                    return;
+                };
+                let Some(old) = view.source.clone() else {
+                    return;
+                };
+                let Ok(mut csv_parsed) = csv::Csv::read(&old.bytes) else {
+                    return;
+                };
+                let _ = std::mem::take(&mut csv_parsed.records);
+                let linkage_review = match linkage::Definition::from_bytes(&def_bytes) {
+                    Ok(definition) => match csv_parsed.review(&old.bytes, &definition) {
+                        Ok(review) => {
+                            csv_parsed.definition = Some(definition);
+                            Ok(review)
+                        }
+                        Err(err) => Err(err),
+                    },
+                    Err(err) => Err(err),
+                };
+                view.source = Some(Arc::new(Source {
+                    name: old.name.clone(),
+                    bytes: old.bytes.clone(),
+                    records: old.records.clone(),
+                    lines: old.lines,
+                    truncated: old.truncated,
+                    inventory: None,
+                    csv: Some(csv_parsed),
+                    notice: None,
+                    linkage_review: Some(linkage_review),
+                    row_review: None,
+                }));
+                view.export_status = None;
+                if !old.records.is_empty() {
+                    view.select_record(view.record.min(old.records.len() - 1), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn export_linkage_issues(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.exporting {
             return;
@@ -591,61 +690,96 @@ impl View {
         let Some(source) = self.source.clone() else {
             return;
         };
-        let Some(input) = source.path.as_ref() else {
-            return;
-        };
-        let directory = input.parent().unwrap_or(std::path::Path::new("."));
-        let stem = input.file_stem().unwrap_or_default().to_string_lossy();
-        let name = format!("{stem}-issues.xlsx");
-        let picked = cx.prompt_for_new_path_with_formats(
-            directory,
-            Some(&name),
-            &[SaveFormat {
-                label: crate::i18n::text("file.save-format.xlsx"),
-                extensions: vec!["xlsx".into()],
-            }],
-        );
-        self.exporting = true;
-        self.export_status = None;
-        cx.notify();
-        cx.spawn_in(window, async move |view, cx| {
-            let result = match picked.await {
-                Ok(Ok(Some(path))) => Some(
-                    cx.background_executor()
-                        .spawn(async move {
-                            let input = source.path.as_ref().unwrap();
-                            if !path
-                                .extension()
-                                .is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"))
-                                || crate::save::same_file(input, &path)
-                            {
-                                return Err(
-                                    crate::i18n::text("structured.linkage-export-path").to_string()
-                                );
-                            }
-                            let csv = source.csv.as_ref().unwrap();
-                            let bytes = csv.issue_workbook(&source.bytes, &source.records)?;
-                            crate::save::write_replacing(&path, &bytes).map_err(|e| e.to_string())
-                        })
-                        .await,
-                ),
-                Ok(Ok(None)) => None,
-                Ok(Err(error)) => Some(Err(error.to_string())),
-                Err(_) => None,
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(input) = source.path.as_ref() else {
+                return;
             };
-            let _ = view.update(cx, |view, cx| {
-                view.exporting = false;
-                view.export_status = result.map(|result| match result {
-                    Ok(()) => crate::i18n::text("structured.linkage-export-saved"),
-                    Err(error) => {
-                        crate::i18n::format("structured.linkage-export-error", &[("error", &error)])
-                            .into()
-                    }
+            let directory = input.parent().unwrap_or(std::path::Path::new("."));
+            let stem = input.file_stem().unwrap_or_default().to_string_lossy();
+            let name = format!("{stem}-issues.xlsx");
+            let picked = cx.prompt_for_new_path_with_formats(
+                directory,
+                Some(&name),
+                &[SaveFormat {
+                    label: crate::i18n::text("file.save-format.xlsx"),
+                    extensions: vec!["xlsx".into()],
+                }],
+            );
+            self.exporting = true;
+            self.export_status = None;
+            cx.notify();
+            cx.spawn_in(window, async move |view, cx| {
+                let result = match picked.await {
+                    Ok(Ok(Some(path))) => Some(
+                        cx.background_executor()
+                            .spawn(async move {
+                                let input = source.path.as_ref().unwrap();
+                                if !path
+                                    .extension()
+                                    .is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"))
+                                    || crate::save::same_file(input, &path)
+                                {
+                                    return Err(
+                                        crate::i18n::text("structured.linkage-export-path").to_string()
+                                    );
+                                }
+                                let csv = source.csv.as_ref().unwrap();
+                                let bytes = csv.issue_workbook(&source.bytes, &source.records)?;
+                                crate::save::write_replacing(&path, &bytes).map_err(|e| e.to_string())
+                            })
+                            .await,
+                    ),
+                    Ok(Ok(None)) => None,
+                    Ok(Err(error)) => Some(Err(error.to_string())),
+                    Err(_) => None,
+                };
+                let _ = view.update(cx, |view, cx| {
+                    view.exporting = false;
+                    view.export_status = result.map(|result| match result {
+                        Ok(()) => crate::i18n::text("structured.linkage-export-saved"),
+                        Err(error) => {
+                            crate::i18n::format("structured.linkage-export-error", &[("error", &error)])
+                                .into()
+                        }
+                    });
+                    cx.notify();
                 });
-                cx.notify();
-            });
-        })
-        .detach();
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let Some(csv) = source.csv.as_ref() else {
+                return;
+            };
+            let stem = source
+                .file_name()
+                .and_then(|n| std::path::Path::new(n).file_stem())
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("csv");
+            let name = format!("{stem}-issues.xlsx");
+            match csv.issue_workbook(&source.bytes, &source.records) {
+                Ok(bytes) => {
+                    self.export_bytes_on_web(
+                        name,
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        bytes,
+                        window,
+                        cx,
+                    );
+                    self.export_status = Some(crate::i18n::text("structured.linkage-export-saved"));
+                }
+                Err(error) => {
+                    self.export_status = Some(
+                        crate::i18n::format("structured.linkage-export-error", &[("error", &error)])
+                            .into(),
+                    );
+                }
+            }
+            cx.notify();
+        }
     }
 
     fn navigate_heading(&self, id: usize, toggle_body: bool, cx: &mut Context<Self>) {
@@ -887,7 +1021,6 @@ impl Render for View {
             .source
             .as_ref()
             .and_then(|source| source.row_review.as_ref());
-        #[cfg(not(target_family = "wasm"))]
         let row_review = self
             .schema_tools
             .review
@@ -1172,23 +1305,28 @@ impl Render for View {
                     .child(div().w(px(270.)).child(Input::new(&self.search).small())),
             )
             .children(is_csv.then(|| {
-                div()
+                let row = h_flex()
                     .px_4()
                     .py_2()
+                    .gap_2()
+                    .items_center()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(crate::i18n::text("structured.csv-mode"))
-            }))
-            .children({
-                #[cfg(not(target_family = "wasm"))]
-                {
-                    self.schema_actions(cx)
-                }
+                    .child(crate::i18n::text("structured.csv-mode"));
                 #[cfg(target_family = "wasm")]
-                {
-                    None::<Div>
-                }
-            })
+                let row = row.child(
+                    Button::new("choose-linkage-definition")
+                        .outline()
+                        .xsmall()
+                        .label(crate::i18n::text("structured.schema-choose"))
+                        .disabled(self.exporting)
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.choose_linkage_definition(window, cx)
+                        })),
+                );
+                row
+            }))
+            .children(self.schema_actions(cx))
             .children(self.source.as_ref().and_then(|source| {
                 row_review.map(|result| {
                     let panel = v_flex().px_4().py_2().gap_1().text_sm();
@@ -1338,7 +1476,6 @@ impl Render for View {
                             &[("target", &condition.target), ("note", &excerpt(note, 150))],
                         )));
                     }
-                    #[cfg(not(target_family = "wasm"))]
                     if review.issue_count > 0 {
                         panel = panel.child(
                             h_flex()
@@ -1546,7 +1683,6 @@ impl Render for View {
                             16_000,
                         )
                     });
-                #[cfg(not(target_family = "wasm"))]
                 let body = self
                     .schema_tools
                     .value(&node.span)
@@ -1570,16 +1706,7 @@ impl Render for View {
                                 node.span.end
                             )),
                     )
-                    .children({
-                        #[cfg(not(target_family = "wasm"))]
-                        {
-                            self.edit_schema_button(id, source, cx)
-                        }
-                        #[cfg(target_family = "wasm")]
-                        {
-                            None::<Button>
-                        }
-                    })
+                    .children(self.edit_schema_button(id, source, cx))
                     .children(target.map(|target| {
                         let span = target.span.clone();
                         let label = target.label.clone();
@@ -1759,6 +1886,7 @@ fn open_view(
 pub(crate) fn create_csv_view(
     title: SharedString,
     bytes: Vec<u8>,
+    editor: Option<EditorTarget>,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<Entity<View>, String> {
@@ -1767,6 +1895,7 @@ pub(crate) fn create_csv_view(
     }
     let mut csv = csv::Csv::read(&bytes)?;
     let source = Arc::new(Source {
+        name: Some(title.to_string()),
         bytes,
         records: std::mem::take(&mut csv.records),
         lines: true,
@@ -1777,42 +1906,45 @@ pub(crate) fn create_csv_view(
         linkage_review: None,
         row_review: None,
     });
-    let view = cx.new(|cx| {
-        let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(crate::i18n::text("structured.search-columns"))
-        });
-        let subscription = cx.subscribe(&search, |view: &mut View, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                view.search(cx);
-            }
-        });
-        let matching = (0..source.records.len()).collect();
-        let mut view = View {
-            title,
-            source: Some(source),
-            tree: Tree::default(),
-            editor: None,
-            search,
-            matching,
-            query: String::new(),
-            hits: None,
-            record: 0,
-            record_scroll: UniformListScrollHandle::default(),
-            tree_scroll: UniformListScrollHandle::default(),
-            selected: None,
-            document_tree: None,
-            _subscription: subscription,
-        };
-        if view
-            .source
-            .as_ref()
-            .is_some_and(|source| !source.records.is_empty())
-        {
-            view.select_record(0, cx);
-        }
-        view
-    });
-    Ok(view)
+    Ok(create_inline_view(
+        title,
+        Some(source),
+        Tree::default(),
+        editor,
+        window,
+        cx,
+    ))
+}
+
+/// Build an in-window structured tree view from JSON / JSONL / `.schema.json` bytes (used by the Web build).
+#[cfg(target_family = "wasm")]
+pub(crate) fn create_json_view(
+    title: SharedString,
+    bytes: Vec<u8>,
+    editor: Option<EditorTarget>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<Entity<View>, String> {
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(crate::i18n::text("structured.size-limit").to_string());
+    }
+    let file_name = title.to_string();
+    let lines = std::path::Path::new(&file_name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl") || ext.eq_ignore_ascii_case("ndjson"));
+    let mut source = Source::new(bytes, lines);
+    source.name = Some(file_name);
+    if !lines && !source.is_schema_document() {
+        source.inventory = cyclonedx::Inventory::read(&source);
+    }
+    Ok(create_inline_view(
+        title,
+        Some(Arc::new(source)),
+        Tree::default(),
+        editor,
+        window,
+        cx,
+    ))
 }
 
 pub(crate) fn has_row_schema(path: &std::path::Path) -> bool {
@@ -1867,6 +1999,9 @@ fn create_inline_view(
             tree_scroll: UniformListScrollHandle::default(),
             selected: None,
             document_tree: None,
+            export_status: None,
+            exporting: false,
+            schema_tools: Default::default(),
             _subscription: subscription,
         };
         if view
@@ -1906,6 +2041,7 @@ impl crate::editor::BaseEditor {
             }
         }
         let mut parsed = Source::new((*source.bytes).clone(), false);
+        parsed.name = Some(source.name.clone());
         parsed.inventory = cyclonedx::Inventory::read(&parsed);
         let owner = (cx.weak_entity(), window.window_handle(), self.file_id);
         let title: SharedString = source.name.into();

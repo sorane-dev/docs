@@ -2,18 +2,38 @@
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 //! A CSV or TSV file read into a query table (the data side of `import_text.rs`: no field of a panel is read here).
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::import_text::ENCODINGS;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use ibis_doc_model::CellValue;
 use ibis_formats::csv::ImportOptions;
 
+pub(crate) fn read_delimited_query_bytes(
+    data: &[u8],
+    encoding: &str,
+    delimiter: Option<char>,
+    start_row: usize,
+    headers: bool,
+) -> Result<ibis_doc_model::query::QTable, String> {
+    let encoding = ENCODINGS
+        .iter()
+        .find(|(_, id)| *id == encoding)
+        .map(|(encoding, _)| *encoding)
+        .ok_or("Unsupported text encoding")?;
+    delimited_table(
+        data,
+        &ImportOptions {
+            encoding,
+            delimiter,
+            start_row,
+            fixed: None,
+        },
+        headers,
+    )
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(crate) fn read_delimited_query(path: &std::path::Path, encoding: &str, delimiter: Option<char>, start_row: usize, headers: bool) -> Result<ibis_doc_model::query::QTable, String> {
-    let encoding = ENCODINGS.iter().find(|(_, id)| *id == encoding)
-        .map(|(encoding, _)| *encoding).ok_or("Unsupported text encoding")?;
     let data = read_delimited_bytes(path)?;
-    delimited_table(&data, &ImportOptions { encoding, delimiter, start_row, fixed: None }, headers)
+    read_delimited_query_bytes(&data, encoding, delimiter, start_row, headers)
 }
 
 pub(crate) fn read_delimited_bytes(path: &std::path::Path) -> Result<Vec<u8>, String> {
@@ -30,7 +50,6 @@ pub(crate) fn read_delimited_bytes(path: &std::path::Path) -> Result<Vec<u8>, St
     Ok(data)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(crate) fn delimited_table(data: &[u8], options: &ImportOptions, headers: bool) -> Result<ibis_doc_model::query::QTable, String> {
     use ibis_doc_model::query::{QType, table_of_cells};
     if data.len() > 64 * 1024 * 1024 {
@@ -90,7 +109,6 @@ pub(crate) fn delimited_records<'a>(text: &'a str, options: &ImportOptions) -> i
     ibis_formats::csv::CsvRecordIter::new(text, delimiter).skip(options.start_row.max(1) - 1)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn delimited_cell(field: String) -> CellValue {
     if field.is_empty() {
         return CellValue::Empty;

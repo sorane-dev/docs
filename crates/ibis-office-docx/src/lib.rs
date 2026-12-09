@@ -2150,8 +2150,9 @@ impl FormatEditor for Document {
     }
 
     /// A picture the screen made (the anonymised medical image) goes in at the caret, as a picture from a file does.
-    fn insert_made_picture(editor: &mut BaseEditor, _name: &str, data: Vec<u8>, cx: &mut Context<BaseEditor>) {
-        editor.doc_insert_picture(data, ibis_doc_model::MediaFormat::Png, cx);
+    fn insert_made_picture(editor: &mut BaseEditor, name: &str, data: Vec<u8>, cx: &mut Context<BaseEditor>) {
+        let format = ibis_doc_model::MediaFormat::from_path(name);
+        editor.doc_insert_picture(data, format, cx);
     }
 
     fn text_vertical(editor: &mut BaseEditor, _window: &mut Window, _cx: &mut Context<BaseEditor>) -> bool {

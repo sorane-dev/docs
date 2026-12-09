@@ -1913,7 +1913,6 @@ fn add_extra_font_dirs(cx: &App, names: &mut HashSet<String>) {
 }
 
 /// The fonts of a TrueType collection (`.ttc`) as one font file each (their tables copied).
-#[cfg(not(target_family = "wasm"))]
 fn split_collection(data: &[u8]) -> Vec<Vec<u8>> {
     let be32 = |at: usize| data.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
     let be16 = |at: usize| data.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize);
@@ -2884,14 +2883,11 @@ fn is_late_font_installed(family: &str) -> bool {
 /// the text system now, and the font names, the font list and the documents' font matching take them at once. A collection is split
 /// as at start. In the browser `files` are what the page read from IndexedDB.
 pub fn add_fonts_now(cx: &App, files: Vec<Vec<u8>>) -> bool {
-    #[cfg(not(target_family = "wasm"))]
     let fonts: Vec<std::borrow::Cow<'static, [u8]>> = files
         .into_iter()
         .flat_map(|data| if data.get(..4) == Some(b"ttcf") { split_collection(&data) } else { vec![data] })
         .map(std::borrow::Cow::Owned)
         .collect();
-    #[cfg(target_family = "wasm")]
-    let fonts: Vec<std::borrow::Cow<'static, [u8]>> = files.into_iter().map(std::borrow::Cow::Owned).collect();
     if fonts.is_empty() {
         return false;
     }

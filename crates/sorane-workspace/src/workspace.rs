@@ -3213,6 +3213,14 @@ impl SoraneWorkspace {
         vault.relative_path_for(&path)
     }
 
+    /// Insert a dropped picture into the active editable document/workbook/presentation tab, if one is focused.
+    pub fn insert_dropped_picture(&mut self, name: &str, data: Vec<u8>, cx: &mut Context<Self>) -> bool {
+        let Some(editor) = WorkspaceEditorHost::active_editor(self, cx) else {
+            return false;
+        };
+        editor.update(cx, |e, cx| e.insert_dropped_picture(name, data, cx))
+    }
+
 }
 
 impl WorkspaceEditorHost for SoraneWorkspace {

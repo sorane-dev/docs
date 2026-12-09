@@ -235,20 +235,27 @@ fn resolve_from_installed_files(req: &FallbackFontRequest) -> Option<(Arc<Vec<u8
     if !looks_cjk(req) {
         return None;
     }
+    let serif = if looks_japanese(req) {
+        prefers_serif_ja(req)
+    } else {
+        req.is_serif
+    };
     #[cfg(not(target_family = "wasm"))]
     {
-        let serif = if looks_japanese(req) {
-            prefers_serif_ja(req)
-        } else {
-            req.is_serif
-        };
         ibis_office_shell::font_setup::load_installed_pdf_fallback(serif)
             .or_else(|| ibis_office_shell::font_setup::load_installed_pdf_fallback(!serif))
     }
     #[cfg(target_family = "wasm")]
     {
-        let _ = req;
-        None
+        let col = req.cid_collection.as_ref().and_then(|c| match c {
+            CidCollection::Japan1 => Some(ibis_pdf::cjk_font::CjkCollection::Japan1),
+            CidCollection::GB1 => Some(ibis_pdf::cjk_font::CjkCollection::GB1),
+            CidCollection::CNS1 => Some(ibis_pdf::cjk_font::CjkCollection::CNS1),
+            CidCollection::Korea1 => Some(ibis_pdf::cjk_font::CjkCollection::Korea1),
+            _ => None,
+        });
+        crate::cjk_fallback::resolve_web_fallback(col, serif)
+            .or_else(|| crate::cjk_fallback::resolve_web_fallback(col, !serif))
     }
 }
 

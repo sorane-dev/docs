@@ -2025,6 +2025,21 @@ impl BaseEditor {
         self.open_web_document_task(name, data, origin, handle, window, cx).detach();
     }
 
+    /// Insert a dropped picture file into the active DOCX, XLSX, or PPTX document when editable.
+    pub fn insert_dropped_picture(&mut self, name: &str, data: Vec<u8>, cx: &mut Context<Self>) -> bool {
+        if !self.has_document
+            || self.is_read_only()
+            || !matches!(
+                self.kind(),
+                ibis_formats::Kind::Document | ibis_formats::Kind::Workbook | ibis_formats::Kind::Presentation
+            )
+        {
+            return false;
+        }
+        with_format!(self, insert_made_picture(self, name, data, cx));
+        true
+    }
+
     #[cfg(target_family = "wasm")]
     fn open_web_bytes_task(
         &mut self, name: String, data: Vec<u8>, initial: bool, window: &mut Window, cx: &mut Context<Self>,
@@ -2155,6 +2170,28 @@ impl BaseEditor {
             }
 
             let extension = name.rsplit_once('.').map(|(_, ext)| ext);
+            if name.to_ascii_lowercase().ends_with(".schema.json") {
+                return this.update_in(cx, |this, window, cx| {
+                    if this.closed != closed || this.web.open_generation != generation {
+                        return Err(cancelled());
+                    }
+                    let owner = Some((cx.weak_entity(), window.window_handle(), this.file_id));
+                    match crate::structured_view::create_json_view(name.clone(), data, owner, window, cx) {
+                        Ok(view) => {
+                            this.loading = false;
+                            this.has_document = true;
+                            this.file_name = Some(name.clone());
+                            this.web.structured_view = Some(view);
+                            this.web.device_file = device_file;
+                            this.status = None;
+                            window.set_window_title(&format!("{name} — Docs"));
+                            cx.notify();
+                            Ok(())
+                        }
+                        Err(err) => Err(fail_open(this, &name, &err, cx)),
+                    }
+                }).map_err(|_| cancelled())?;
+            }
             if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
                 && let Some((text, needs_tree)) = crate::read_file::linkage_csv(&data)
             {
@@ -2163,7 +2200,8 @@ impl BaseEditor {
                         if this.closed != closed || this.web.open_generation != generation {
                             return Err(cancelled());
                         }
-                        match crate::structured_view::create_csv_view(name.clone(), data, window, cx) {
+                        let owner = Some((cx.weak_entity(), window.window_handle(), this.file_id));
+                        match crate::structured_view::create_csv_view(name.clone(), data, owner, window, cx) {
                             Ok(view) => {
                                 this.loading = false;
                                 this.has_document = true;
@@ -2392,6 +2430,35 @@ impl BaseEditor {
                     }
                     read_only_preview = true;
                     Ok((opened, None))
+                }
+                Err(err)
+                    if err == ibis_formats::structured_preview::SIZE_LIMIT_ERROR
+                        && extension.is_some_and(|ext| {
+                            ["json", "jsonl", "ndjson"]
+                                .iter()
+                                .any(|f| ext.eq_ignore_ascii_case(f))
+                        }) =>
+                {
+                    return this.update_in(cx, |this, window, cx| {
+                        if this.closed != closed || this.web.open_generation != generation {
+                            return Err(cancelled());
+                        }
+                        let owner = Some((cx.weak_entity(), window.window_handle(), this.file_id));
+                        match crate::structured_view::create_json_view(name.clone(), data, owner, window, cx) {
+                            Ok(view) => {
+                                this.loading = false;
+                                this.has_document = true;
+                                this.file_name = Some(name.clone());
+                                this.web.structured_view = Some(view);
+                                this.web.device_file = device_file;
+                                this.status = None;
+                                window.set_window_title(&format!("{name} — Docs"));
+                                cx.notify();
+                                Ok(())
+                            }
+                            Err(err) => Err(fail_open(this, &name, &err, cx)),
+                        }
+                    }).map_err(|_| cancelled())?;
                 }
                 Err(err) => Err(err),
                 Ok(None) if extension.is_some_and(|ext| ["csv", "tsv", "tab"].iter().any(|format| ext.eq_ignore_ascii_case(format))) => {

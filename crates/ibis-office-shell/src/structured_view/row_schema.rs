@@ -2,7 +2,9 @@
 
 //! Local validation for a subset of JSON Schema Draft 2020-12.
 
-use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
+use std::{collections::BTreeMap, path::Path};
+#[cfg(not(target_family = "wasm"))]
+use std::{fs::File, io::Read};
 
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
@@ -249,17 +251,23 @@ impl Schema {
     }
 }
 
+pub(super) fn review_bytes(bytes: &[u8], source: &Source) -> Result<Review, &'static str> {
+    let limit = 8 * 1024 * 1024;
+    let schema = (bytes.len() <= limit)
+        .then(|| Schema::parse(bytes))
+        .flatten()
+        .ok_or(INVALID)?;
+    Ok(review_rows(&schema, source))
+}
+
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn review(path: &Path, source: &Source) -> Result<Review, &'static str> {
     let mut bytes = Vec::new();
     let limit = 8 * 1024 * 1024;
     File::open(path)
         .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
         .map_err(|_| INVALID)?;
-    let schema = (bytes.len() as u64 <= limit)
-        .then(|| Schema::parse(&bytes))
-        .flatten()
-        .ok_or(INVALID)?;
-    Ok(review_rows(&schema, source))
+    review_bytes(&bytes, source)
 }
 
 fn review_rows(schema: &Schema, source: &Source) -> Review {
