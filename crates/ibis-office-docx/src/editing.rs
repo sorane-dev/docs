@@ -2701,28 +2701,10 @@ impl BaseEditor {
 
     /// 画像コンテンツ コントロールの差し替えファイルを選択して実行
     pub(crate) fn doc_pick_replace_picture_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false,
-                extensions: Vec::new(),
-                multiple: false,
-                prompt: Some(crate::shell::i18n::text("_shell.insert")),
-            });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                let Ok(data) = std::fs::read(&path) else { return };
-                let format = ibis_doc_model::MediaFormat::from_path(&path.to_string_lossy());
-                this.update(cx, |this, cx| {
-                    this.replace_picture_control_around_caret(data, format, false, cx);
-                }).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        let _ = (window, cx);
+        self.pick_file_bytes(Some(crate::shell::i18n::text("_shell.insert")), Vec::new(), window, cx, |this, name, data, _, cx| {
+            let format = ibis_doc_model::MediaFormat::from_path(&name);
+            this.replace_picture_control_around_caret(data, format, false, cx);
+        });
     }
 
     /// 文書パーツギャラリー コンテンツ コントロールの新規挿入 (DOCX-FORM-008):
@@ -5301,20 +5283,10 @@ impl BaseEditor {
 
     /// 画像 > ファイルから…: pick a picture file and insert it.
     pub(crate) fn doc_pick_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, extensions: Vec::new(), multiple: false, prompt: Some(crate::shell::i18n::text("_shell.insert")) });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                let Ok(data) = std::fs::read(&path) else { return };
-                let format = ibis_doc_model::MediaFormat::from_path(&path.to_string_lossy());
-                this.update(cx, |this, cx| this.doc_insert_picture(data, format, cx)).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        let _ = (window, cx);
+        self.pick_file_bytes(Some(crate::shell::i18n::text("_shell.insert")), Vec::new(), window, cx, |this, name, data, _, cx| {
+            let format = ibis_doc_model::MediaFormat::from_path(&name);
+            this.doc_insert_picture(data, format, cx);
+        });
     }
 
     /// Replace the picture at `at` with new image `data`.
@@ -5382,41 +5354,19 @@ impl BaseEditor {
 
     /// 図の箇条書き…: pick a picture file for the bullets.
     pub(crate) fn doc_pick_picture_bullet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, extensions: Vec::new(), multiple: false, prompt: Some(crate::shell::i18n::text("docx.bullet.picture").to_string().into()) });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                let Ok(data) = std::fs::read(&path) else { return };
-                let format = ibis_doc_model::MediaFormat::from_path(&path.to_string_lossy());
-                this.update(cx, |this, cx| this.apply_picture_bullet(data, format, cx)).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        let _ = (window, cx);
+        self.pick_file_bytes(Some(crate::shell::i18n::text("docx.bullet.picture")), Vec::new(), window, cx, |this, name, data, _, cx| {
+            let format = ibis_doc_model::MediaFormat::from_path(&name);
+            this.apply_picture_bullet(data, format, cx);
+        });
     }
 
     /// 画像の変更…: pick a picture file and replace the picture at the caret.
     pub(crate) fn doc_pick_replacement_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((target, _, _)) = self.picture_at_caret() else { return };
-        #[cfg(target_family = "wasm")]
-        let _ = target;
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, extensions: Vec::new(), multiple: false, prompt: Some(crate::shell::i18n::text("_docx.change-picture").to_string().into()) });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                let Ok(data) = std::fs::read(&path) else { return };
-                let format = ibis_doc_model::MediaFormat::from_path(&path.to_string_lossy());
-                this.update(cx, |this, cx| this.doc_replace_picture(target, data, format, true, cx)).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        let _ = (window, cx);
+        self.pick_file_bytes(Some(crate::shell::i18n::text("_docx.change-picture")), Vec::new(), window, cx, move |this, name, data, _, cx| {
+            let format = ibis_doc_model::MediaFormat::from_path(&name);
+            this.doc_replace_picture(target, data, format, true, cx);
+        });
     }
 }
 

@@ -237,7 +237,6 @@ fn file_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
         item("file.print", "print").disabled(!crate::host::print_allowed()).shortcut("⌘P").on(|this, window, cx| this.print(window, cx)).into(),
         SEP,
         item("file.info", "info").into(),
-        #[cfg(not(target_family = "wasm"))]
         item("file.signature-inspect", "verified_user").disabled(!editor.has_document || editor.source.is_none()).on(|this, window, cx| this.inspect_document_signatures(window, cx)).into(),
         item("file.classification", "label").disabled(!editor.has_document).on(|this, window, cx| this.open_classification_dialog(window, cx)).into(),
         #[cfg(target_family = "wasm")]

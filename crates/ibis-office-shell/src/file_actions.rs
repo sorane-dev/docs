@@ -845,6 +845,44 @@ impl BaseEditor {
         }
     }
 
+    /// Pick a single file from the user and deliver its `(name, bytes)` on both desktop and WASM.
+    pub fn pick_file_bytes(
+        &self,
+        prompt: Option<SharedString>,
+        extensions: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        on_picked: impl FnOnce(&mut Self, String, Vec<u8>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                extensions,
+                multiple: false,
+                prompt,
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else { return };
+                let Some(path) = paths.into_iter().next() else { return };
+                let Ok(data) = std::fs::read(&path) else { return };
+                let name = path.to_string_lossy().into_owned();
+                this.update_in(cx, |this, window, cx| on_picked(this, name, data, window, cx)).ok();
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (prompt, extensions);
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Some((name, data))) = crate::web::pick_file().await else { return };
+                this.update_in(cx, |this, window, cx| on_picked(this, name, data, window, cx)).ok();
+            })
+            .detach();
+        }
+    }
+
     /// Ask for a new path (in the file's folder, named `name`), then run
     /// `then` with it.
     #[cfg(not(target_family = "wasm"))]
@@ -1299,6 +1337,28 @@ impl BaseEditor {
         self.report(Err(crate::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve").into()), cx);
     }
 
+    #[cfg(target_family = "wasm")]
+    fn export_browser_bytes(
+        &mut self,
+        name: String,
+        done_key: &str,
+        make: impl FnOnce(&Self) -> Result<Vec<u8>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refuse_as(crate::save::RefusedWay::Export, cx) {
+            return;
+        }
+        match make(self) {
+            Ok(bytes) => {
+                if !self.browser_export(name.clone(), crate::web::mime_for_file_name(&name), bytes, window, cx) {
+                    self.report(Ok(crate::i18n::format(done_key, &[("path", &name)])), cx);
+                }
+            }
+            Err(err) => self.report(Err(err), cx),
+        }
+    }
+
     /// ファイル > 書き出し > OpenDocument プレゼンテーション（.odp）: the presentation as an OpenDocument presentation.
     pub fn export_odp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_pending_edit(window, cx);
@@ -1319,7 +1379,11 @@ impl BaseEditor {
             });
         }
         #[cfg(target_family = "wasm")]
-        self.report(Err(crate::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve").into()), cx);
+        {
+            let (stem, _) = self.name_parts();
+            let name = format!("{}.odp", if stem.is_empty() { "presentation" } else { stem.as_str() });
+            self.export_browser_bytes(name, "file.odp-done", |this| ibis_odf::write_odp(this.presentation()).map_err(|e| e.to_string()), window, cx);
+        }
     }
 
     /// スライド > 現在のスライドを画像として書き出し…: the current slide as a PNG picture.
@@ -1399,7 +1463,16 @@ impl BaseEditor {
             });
         }
         #[cfg(target_family = "wasm")]
-        self.report(Err(crate::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve").into()), cx);
+        {
+            let (stem, _) = self.name_parts();
+            let name = format!("{}.ppsx", if stem.is_empty() { "presentation" } else { stem.as_str() });
+            self.export_browser_bytes(name, "file.ppsx-done", |this| {
+                let source = this.source.clone().ok_or_else(|| crate::i18n::text("_shell.saving-new-documents-is-not-yet-supported").to_string())?;
+                source.save_slideshow(this.presentation(), ibis_formats::SaveOptions::default())
+                    .map(|bytes| this.without_signatures(bytes, true).0)
+                    .map_err(|e| e.to_string())
+            }, window, cx);
+        }
     }
 
     /// ファイル > 書き出し > PowerPoint テンプレート（.potx）: save as a .potx template.
@@ -1423,7 +1496,16 @@ impl BaseEditor {
             });
         }
         #[cfg(target_family = "wasm")]
-        self.report(Err(crate::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve").into()), cx);
+        {
+            let (stem, _) = self.name_parts();
+            let name = format!("{}.potx", if stem.is_empty() { "presentation" } else { stem.as_str() });
+            self.export_browser_bytes(name, "file.potx-done", |this| {
+                let source = this.source.clone().ok_or_else(|| crate::i18n::text("_shell.saving-new-documents-is-not-yet-supported").to_string())?;
+                source.save_template(this.presentation(), ibis_formats::SaveOptions::default())
+                    .map(|bytes| this.without_signatures(bytes, true).0)
+                    .map_err(|e| e.to_string())
+            }, window, cx);
+        }
     }
 
     /// ファイル > 書き出し > Office テーマ（.thmx）: save the current presentation theme as a .thmx file.
@@ -1440,7 +1522,15 @@ impl BaseEditor {
             });
         }
         #[cfg(target_family = "wasm")]
-        self.report(Err(crate::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve").into()), cx);
+        {
+            let (stem, _) = self.name_parts();
+            let theme_name = (!stem.is_empty()).then_some(stem.clone());
+            let name = format!("{}.thmx", if stem.is_empty() { "theme" } else { stem.as_str() });
+            self.export_browser_bytes(name, "file.thmx-done", move |this| {
+                let source = this.source.clone().ok_or_else(|| crate::i18n::text("_shell.saving-new-documents-is-not-yet-supported").to_string())?;
+                source.save_theme(this.presentation(), theme_name.as_deref()).map_err(|e| e.to_string())
+            }, window, cx);
+        }
     }
 
     /// テーマファイル（.thmx）を指定パスへ書き出す。
@@ -1474,27 +1564,36 @@ impl BaseEditor {
             });
         }
         #[cfg(target_family = "wasm")]
-        self.report(Err(crate::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve").into()), cx);
+        {
+            let (stem, _) = self.name_parts();
+            let name = format!("{}.xltx", if stem.is_empty() { "Book1" } else { stem.as_str() });
+            self.export_browser_bytes(name, "file.xltx-done", |this| {
+                let source = this.source.clone().ok_or_else(|| crate::i18n::text("_shell.saving-new-documents-is-not-yet-supported").to_string())?;
+                source.save_template(this.presentation(), ibis_formats::SaveOptions::default())
+                    .map(|bytes| this.without_signatures(bytes, true).0)
+                    .map_err(|e| e.to_string())
+            }, window, cx);
+        }
     }
 
     /// ファイル > 書き出し > マクロなしで書き出し: the file without its macros
     /// (`.xlsx` from an `.xlsm`, `.xltx` from an `.xltm`, …), the loss told in the message.
     pub fn export_without_macros(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_pending_edit(window, cx);
+        let (stem, extension) = self.name_parts();
+        let plain = match extension.to_ascii_lowercase().as_str() {
+            "xlsm" => "xlsx",
+            "xltm" => "xltx",
+            "docm" => "docx",
+            "dotm" => "dotx",
+            "pptm" => "pptx",
+            "ppsm" => "ppsx",
+            "potm" => "potx",
+            other => if other.is_empty() { "xlsx" } else { other },
+        }
+        .to_string();
         #[cfg(not(target_family = "wasm"))]
         {
-            let (stem, extension) = self.name_parts();
-            let plain = match extension.to_ascii_lowercase().as_str() {
-                "xlsm" => "xlsx",
-                "xltm" => "xltx",
-                "docm" => "docx",
-                "dotm" => "dotx",
-                "pptm" => "pptx",
-                "ppsm" => "ppsx",
-                "potm" => "potx",
-                other => if other.is_empty() { "xlsx" } else { other },
-            }
-            .to_string();
             self.ask_path(format!("{stem}.{plain}"), window, cx, |this, path, _, cx| {
                 let source = match this.source.clone() {
                     Some(s) => s,
@@ -1510,7 +1609,15 @@ impl BaseEditor {
             });
         }
         #[cfg(target_family = "wasm")]
-        self.report(Err(crate::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve").into()), cx);
+        {
+            let name = format!("{}.{plain}", if stem.is_empty() { "document" } else { stem.as_str() });
+            self.export_browser_bytes(name, "file.without-macros-done", |this| {
+                let source = this.source.clone().ok_or_else(|| crate::i18n::text("_shell.saving-new-documents-is-not-yet-supported").to_string())?;
+                source.save_without_macros(this.presentation(), ibis_formats::SaveOptions::default())
+                    .map(|bytes| this.without_signatures(bytes, true).0)
+                    .map_err(|e| e.to_string())
+            }, window, cx);
+        }
     }
 
     /// ファイル > 印刷… (⌘P): the file as it is now, as a PDF given to the
