@@ -9989,6 +9989,10 @@ impl BaseEditor {
                 .child(quick_col);
         }
         let border = cx.theme().border;
+        let editor = cx.weak_entity();
+        let open_document: crate::markdown_view::DocumentLinkHandler = std::rc::Rc::new(move |href, window, cx| {
+            let _ = editor.update(cx, |editor, cx| editor.open_chat_document(href, window, cx));
+        });
         for (idx, msg) in messages.iter().enumerate() {
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             let has_references = !msg.folder_references.is_empty();
@@ -10082,7 +10086,7 @@ impl BaseEditor {
                         12.,
                         fg,
                         border,
-                        None,
+                        Some(&open_document),
                     ))
                     .children(card_elements)
                     .children(replacement_ui)
@@ -10108,7 +10112,7 @@ impl BaseEditor {
                         12.,
                         cx.theme().foreground,
                         border,
-                        None,
+                        Some(&open_document),
                     ))
                     .child(
                         h_flex()
@@ -10590,11 +10594,15 @@ impl BaseEditor {
     }
 
     fn open_start_chat_document(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::assistant_document_links::DocumentLink;
-
         if self.has_document {
             return;
         }
+        self.open_chat_document(href, window, cx);
+    }
+
+    fn open_chat_document(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::assistant_document_links::DocumentLink;
+
         match DocumentLink::parse(href) {
             Some(DocumentLink::Help(path)) => return self.open_builtin_help(&path, window, cx),
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -11475,5 +11483,20 @@ mod assistant_review_tests {
         assert!(code.contains("crate::ai_chat_cards::render_chat_message_body("), "chat messages should render via render_chat_message_body");
         assert!(!code.contains(".label(\"音声\")"), "voice input button should be icon-only without 音声 label");
         assert!(!code.contains("\"音声停止\""), "android voice button should be icon-only without text label");
+    }
+
+    #[test]
+    fn assistant_sidebar_passes_document_link_handler() {
+        let src = include_str!("ai_assistant.rs");
+        let code = src.split("#[cfg(all(test, not(target_family = \"wasm\")))]").next().unwrap();
+        let calls: Vec<_> = code.match_indices("crate::ai_chat_cards::render_chat_message_body(").collect();
+        assert_eq!(calls.len(), 4, "expected 4 render_chat_message_body calls (sidebar + start chat, messages + streaming)");
+        for (idx, _) in calls {
+            let call_slice = &code[idx..idx + 300.min(code.len() - idx)];
+            assert!(
+                call_slice.contains("Some(&open_document)"),
+                "render_chat_message_body call must pass Some(&open_document): {call_slice}"
+            );
+        }
     }
 }
