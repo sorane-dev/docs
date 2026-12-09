@@ -4526,7 +4526,15 @@ impl BaseEditor {
             .detach();
         }
         #[cfg(target_family = "wasm")]
-        self.compare_law_with_browser_file(window, cx);
+        {
+            if self.has_web_law_source() {
+                self.compare_law_with_browser_file(window, cx);
+            } else {
+                self.pick_file_bytes(Some(crate::shell::i18n::text("_shell.open")), Vec::new(), window, cx, |this, _, data, _, cx| {
+                    this.compare_with_bytes(&data, cx);
+                });
+            }
+        }
     }
 
     /// 比較の設定: `which` 0 formatting, 1 case, 2 tables, 3 white space, 4 headers, 5 footnotes, 6 comments, 7 fields.
@@ -4549,13 +4557,21 @@ impl BaseEditor {
 
     /// The changes from the document in the file at `path` to this one, as tracked changes.
     pub fn compare_with_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        let data = std::fs::read(path).ok();
+        let Some(data) = std::fs::read(path).ok() else {
+            self.status = Some(crate::shell::i18n::text("docx.merge-panel.cannot-read-file").into());
+            return cx.notify();
+        };
+        self.compare_with_bytes(&data, cx);
+    }
+
+    /// The changes from the document in `data` to this one, as tracked changes.
+    pub fn compare_with_bytes(&mut self, data: &[u8], cx: &mut Context<Self>) {
         #[cfg(not(target_family = "wasm"))] // the web build has no read_file (no protected files are opened there)
-        if let Some(message) = data.as_deref().and_then(crate::shell::read_file::protected_message) {
+        if let Some(message) = crate::shell::read_file::protected_message(data) {
             self.status = Some(message.into());
             return cx.notify();
         }
-        let original = data.and_then(|data| ibis_odf::read(&data).ok()).and_then(|p| p.flow);
+        let original = ibis_odf::read(data).ok().and_then(|p| p.flow);
         let Some(original) = original else {
             self.status = Some(crate::shell::i18n::text("docx.merge-panel.cannot-read-file").into());
             return cx.notify();
@@ -4584,21 +4600,13 @@ impl BaseEditor {
 
     /// 校閲 > 比較 > 比較結果を新しい文書として作成… (Word's Compare into New Document)
     pub(crate) fn pick_compare_file_new_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, extensions: Vec::new(), multiple: false, prompt: Some(crate::shell::i18n::text("_shell.open")) });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                this.update(cx, |this, cx| this.compare_with_file_new_doc(&path, cx)).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        let _ = (window, cx);
+        self.pick_file_bytes(Some(crate::shell::i18n::text("_shell.open")), Vec::new(), window, cx, |this, _, data, _, cx| {
+            this.compare_with_bytes_new_doc(&data, cx);
+        });
     }
 
     /// Compares this document with `path` and opens the result as a new document ("比較結果" / Compare Result).
+    #[allow(dead_code)]
     pub(crate) fn compare_with_file_new_doc(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         #[cfg(not(target_family = "wasm"))]
         {
@@ -4608,32 +4616,41 @@ impl BaseEditor {
         self.compare_with_file(path, cx);
     }
 
+    /// Compares this document with `data` and renames it as a new comparison result document.
+    pub(crate) fn compare_with_bytes_new_doc(&mut self, data: &[u8], cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.path = None;
+        }
+        self.file_name = Some(crate::shell::i18n::text("docx.compare.result-title").into());
+        self.compare_with_bytes(data, cx);
+    }
+
     /// 校閲 > 文書の結合 (DOCX-REVIEW-016 / docx.combine):
     /// The file picked is combined with this document; revisions from both authors are preserved.
     pub(crate) fn pick_combine_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, extensions: Vec::new(), multiple: false, prompt: Some(crate::shell::i18n::text("_shell.open")) });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                this.update(cx, |this, cx| this.combine_with_file(&path, cx)).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        let _ = (window, cx);
+        self.pick_file_bytes(Some(crate::shell::i18n::text("_shell.open")), Vec::new(), window, cx, |this, _, data, _, cx| {
+            this.combine_with_bytes(&data, cx);
+        });
     }
 
     /// Combines the document in the file at `path` with this one, merging revisions and comments.
     pub fn combine_with_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        let data = std::fs::read(path).ok();
+        let Some(data) = std::fs::read(path).ok() else {
+            self.status = Some(crate::shell::i18n::text("docx.merge-panel.cannot-read-file").into());
+            return cx.notify();
+        };
+        self.combine_with_bytes(&data, cx);
+    }
+
+    /// Combines the document in `data` with this one, merging revisions and comments.
+    pub fn combine_with_bytes(&mut self, data: &[u8], cx: &mut Context<Self>) {
         #[cfg(not(target_family = "wasm"))] // the web build has no read_file (no protected files are opened there)
-        if let Some(message) = data.as_deref().and_then(crate::shell::read_file::protected_message) {
+        if let Some(message) = crate::shell::read_file::protected_message(data) {
             self.status = Some(message.into());
             return cx.notify();
         }
-        let other = data.and_then(|data| ibis_odf::read(&data).ok()).and_then(|p| p.flow);
+        let other = ibis_odf::read(data).ok().and_then(|p| p.flow);
         let Some(other) = other else {
             self.status = Some(crate::shell::i18n::text("docx.merge-panel.cannot-read-file").into());
             return cx.notify();

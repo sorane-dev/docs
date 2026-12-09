@@ -521,9 +521,21 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = window;
-            self.status = Some(crate::i18n::text("_shell.not-available-in-the-browser-version-yet").into());
-            cx.notify();
+            self.pick_file_bytes(Some(crate::i18n::text("pptx.new-from-template").into()), Vec::new(), window, cx, |this, tmpl_name, bytes, window, cx| {
+                match ibis_odf::open(bytes) {
+                    Ok(opened) => {
+                        let name: SharedString = next_new_file_name(ibis_formats::Kind::of(&opened.presentation));
+                        this.load(opened.presentation, name, window, cx);
+                        this.set_loaded_source(std::sync::Arc::new(opened.source));
+                        this.document.set_file(None);
+                        this.document.reset_history();
+                        this.set_status(crate::i18n::text("file.new-from-template-done").to_string(), cx);
+                    }
+                    Err(err) => {
+                        this.fail_loading(crate::i18n::format("file.open-failed", &[("name", &tmpl_name), ("error", &err.to_string())]), cx);
+                    }
+                }
+            });
         }
     }
 

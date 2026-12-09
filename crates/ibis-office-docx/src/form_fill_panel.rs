@@ -256,25 +256,10 @@ impl BaseEditor {
 
     /// 定義を読み込み: pick the definition file.
     pub(crate) fn form_fill_load_definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, extensions: Vec::new(), multiple: false, prompt: Some(crate::shell::i18n::text("docx.form-fill.write-definition")) });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                let result = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
-                this.update(cx, |this, cx| {
-                    let status = result.and_then(|bytes| this.form_fill_load_definition_text(&String::from_utf8_lossy(&bytes), cx));
-                    this.set_status(status.unwrap_or_else(|error| error), cx);
-                }).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = window;
-            self.set_status(crate::shell::i18n::text("docx.form-fill.csv-native-only").to_string(), cx);
-        }
+        self.pick_file_bytes(Some(crate::shell::i18n::text("docx.form-fill.write-definition")), Vec::new(), window, cx, |this, _, bytes, _, cx| {
+            let status = this.form_fill_load_definition_text(&String::from_utf8_lossy(&bytes), cx);
+            this.set_status(status.unwrap_or_else(|error| error), cx);
+        });
     }
 
     /// The fields that cannot be written out: text longer than `maxChars`, a number box without a number. Empty when the record can be written.
@@ -304,25 +289,10 @@ impl BaseEditor {
     /// CSV を読み込み: the rows of a CSV file (the columns `form.id`, `form.version` and one for each field ID, as the record is written)
     /// become records; the first one fills the boxes, and the buttons step through the rest.
     pub(crate) fn form_fill_load_csv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, extensions: Vec::new(), multiple: false, prompt: Some(crate::shell::i18n::text("_shell.open")) });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                let result = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
-                this.update(cx, |this, cx| {
-                    let status = result.and_then(|bytes| this.form_fill_load_text(&String::from_utf8_lossy(&bytes), cx));
-                    this.set_status(status.unwrap_or_else(|error| error), cx);
-                }).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = window;
-            self.set_status(crate::shell::i18n::text("docx.form-fill.csv-native-only").to_string(), cx);
-        }
+        self.pick_file_bytes(Some(crate::shell::i18n::text("_shell.open")), Vec::new(), window, cx, |this, _, bytes, _, cx| {
+            let status = this.form_fill_load_text(&String::from_utf8_lossy(&bytes), cx);
+            this.set_status(status.unwrap_or_else(|error| error), cx);
+        });
     }
 
     /// 入力済みの文書を書き出し: one DOCX for each row of the CSV read in (`record-1.docx` ...), made from the saved form file with the form

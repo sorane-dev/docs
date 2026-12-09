@@ -201,6 +201,11 @@ impl BaseEditor {
     }
 
     #[cfg(target_family = "wasm")]
+    pub fn has_web_law_source(&self) -> bool {
+        self.web.law_source.is_some()
+    }
+
+    #[cfg(target_family = "wasm")]
     pub fn compare_law_with_browser_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.loading
             || crate::embed::is_view_only()
