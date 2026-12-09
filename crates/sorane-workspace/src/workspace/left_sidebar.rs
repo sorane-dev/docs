@@ -4,6 +4,34 @@
 //! `SoraneWorkspace`: Obsidian-style desktop workspace shell hosting one or more
 use super::*;
 
+#[derive(Clone, Debug)]
+struct DraggedVaultEntry {
+    rel_path: String,
+    is_dir: bool,
+    label: String,
+}
+
+struct DraggedVaultEntryView(DraggedVaultEntry);
+
+impl Render for DraggedVaultEntryView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let icon = if self.0.is_dir { "📁" } else { "📄" };
+        h_flex()
+            .px_2()
+            .py(px(3.))
+            .gap_1()
+            .rounded(px(4.))
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.accent)
+            .shadow_md()
+            .text_xs()
+            .text_color(theme.foreground)
+            .child(format!("{icon} {}", self.0.label))
+    }
+}
+
 impl SoraneWorkspace {
     pub(super) fn render_github_panel(&self, has_open_git_vault: bool, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
@@ -674,6 +702,15 @@ impl SoraneWorkspace {
                                     let dir_for_new = path.clone();
                                     let dir_for_rename = path.clone();
                                     let dir_for_delete = path.clone();
+                                    let dir_for_drag_over = path.clone();
+                                    let dir_for_drop = path.clone();
+                                    let drag_payload = DraggedVaultEntry {
+                                        rel_path: path.clone(),
+                                        is_dir: true,
+                                        label: name.clone(),
+                                    };
+                                    let drop_bg = theme.accent.opacity(0.22);
+                                    let drop_border = theme.accent;
                                     let dir_group = SharedString::from(format!("ws-dir-grp:{path}"));
                                     list = list.child(
                                         h_flex()
@@ -689,6 +726,33 @@ impl SoraneWorkspace {
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
                                             .hover(|h| h.bg(theme.secondary).text_color(theme.foreground))
+                                            .on_drag(drag_payload, |drag, _, _, cx| {
+                                                cx.new(|_| DraggedVaultEntryView(drag.clone()))
+                                            })
+                                            .drag_over::<DraggedVaultEntry>(move |style, dragged, _, _| {
+                                                if crate::session::resolve_drop_target_in_vault(
+                                                    &dragged.rel_path,
+                                                    &dir_for_drag_over,
+                                                    dragged.is_dir,
+                                                )
+                                                .is_some()
+                                                {
+                                                    style.bg(drop_bg).border_1().border_color(drop_border)
+                                                } else {
+                                                    style
+                                                }
+                                            })
+                                            .on_drop(cx.listener(
+                                                move |this, dragged: &DraggedVaultEntry, window, cx| {
+                                                    this.move_vault_entry_to_dir(
+                                                        &dragged.rel_path,
+                                                        &dir_for_drop,
+                                                        dragged.is_dir,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
                                             .child(
                                                 div()
                                                     .flex_1()
@@ -815,6 +879,18 @@ impl SoraneWorkspace {
                                     let split_path = full_path.clone();
                                     let file_for_rename = path.clone();
                                     let file_for_delete = path.clone();
+                                    let parent_dir = path
+                                        .rsplit_once('/')
+                                        .map(|(p, _)| p.to_owned())
+                                        .unwrap_or_default();
+                                    let parent_for_drag_over = parent_dir.clone();
+                                    let parent_for_drop = parent_dir;
+                                    let drag_payload = DraggedVaultEntry {
+                                        rel_path: path.clone(),
+                                        is_dir: false,
+                                        label: name.clone(),
+                                    };
+                                    let drop_border = theme.accent;
                                     let file_group = SharedString::from(format!("ws-file-grp:{path}"));
                                     list = list.child(
                                         h_flex()
@@ -836,6 +912,33 @@ impl SoraneWorkspace {
                                                 r.text_color(theme.foreground)
                                                     .hover(|h| h.bg(theme.secondary))
                                             })
+                                            .on_drag(drag_payload, |drag, _, _, cx| {
+                                                cx.new(|_| DraggedVaultEntryView(drag.clone()))
+                                            })
+                                            .drag_over::<DraggedVaultEntry>(move |style, dragged, _, _| {
+                                                if crate::session::resolve_drop_target_in_vault(
+                                                    &dragged.rel_path,
+                                                    &parent_for_drag_over,
+                                                    dragged.is_dir,
+                                                )
+                                                .is_some()
+                                                {
+                                                    style.border_t_2().border_color(drop_border)
+                                                } else {
+                                                    style
+                                                }
+                                            })
+                                            .on_drop(cx.listener(
+                                                move |this, dragged: &DraggedVaultEntry, window, cx| {
+                                                    this.move_vault_entry_to_dir(
+                                                        &dragged.rel_path,
+                                                        &parent_for_drop,
+                                                        dragged.is_dir,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
                                             .child(div().flex_1().min_w_0().text_xs().truncate().child(name))
                                             .child(
                                                 h_flex()
@@ -955,6 +1058,39 @@ impl SoraneWorkspace {
                             ),
                         );
                     }
+                    let root_drop_bg = theme.accent.opacity(0.18);
+                    let root_drop_border = theme.accent;
+                    list = list.child(
+                        div()
+                            .id("ws-vault-root-drop-zone")
+                            .flex_1()
+                            .min_h(px(36.))
+                            .rounded(px(4.))
+                            .drag_over::<DraggedVaultEntry>(move |style, dragged, _, _| {
+                                if crate::session::resolve_drop_target_in_vault(
+                                    &dragged.rel_path,
+                                    "",
+                                    dragged.is_dir,
+                                )
+                                .is_some()
+                                {
+                                    style.bg(root_drop_bg).border_1().border_color(root_drop_border)
+                                } else {
+                                    style
+                                }
+                            })
+                            .on_drop(cx.listener(
+                                |this, dragged: &DraggedVaultEntry, window, cx| {
+                                    this.move_vault_entry_to_dir(
+                                        &dragged.rel_path,
+                                        "",
+                                        dragged.is_dir,
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )),
+                    );
                 } else {
                     let matching_files: Vec<&String> = vault
                         .files()

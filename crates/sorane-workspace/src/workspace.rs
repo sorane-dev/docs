@@ -1625,7 +1625,7 @@ impl SoraneWorkspace {
             cx.notify();
             return;
         };
-        let Some((new_rel, new_full)) = crate::session::resolve_rename_target_in_vault(
+        let Some((new_rel, _)) = crate::session::resolve_rename_target_in_vault(
             vault.root(),
             &old_rel,
             &raw_new,
@@ -1642,23 +1642,72 @@ impl SoraneWorkspace {
             cx.notify();
             return;
         }
-        let old_full = vault.root().join(&old_rel);
+        match self.move_vault_entry(&old_rel, &new_rel, is_dir, "名前変更", window, cx) {
+            Ok(_) => {
+                self.inline_vault_rename = None;
+                cx.notify();
+            }
+            Err(err) => {
+                if let Some(rename) = self.inline_vault_rename.as_mut() {
+                    rename.error = Some(err.into());
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn move_vault_entry_to_dir(
+        &mut self,
+        old_rel: &str,
+        dest_dir: &str,
+        is_dir: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(new_rel) =
+            crate::session::resolve_drop_target_in_vault(old_rel, dest_dir, is_dir)
+        else {
+            return;
+        };
+        self.inline_vault_create = None;
+        self.inline_vault_rename = None;
+        self.pending_vault_delete = None;
+        if let Err(err) = self.move_vault_entry(old_rel, &new_rel, is_dir, "移動", window, cx) {
+            self.vault_status = Some(err.into());
+            cx.notify();
+        }
+    }
+
+    fn move_vault_entry(
+        &mut self,
+        old_rel: &str,
+        new_rel: &str,
+        is_dir: bool,
+        action_label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<usize, String> {
+        let Some(vault) = self.vault.clone() else {
+            return Err("Vault が開かれていません".to_owned());
+        };
+        if new_rel == old_rel {
+            return Ok(0);
+        }
+        let old_full = vault.root().join(old_rel);
+        let new_full = vault.root().join(new_rel);
+
         #[cfg(target_family = "wasm")]
         let target_exists = if is_dir {
             let prefix = format!("{new_rel}/");
             vault.files().iter().any(|f| f.starts_with(&prefix))
-                || self.created_empty_dirs.contains(&new_rel)
+                || self.created_empty_dirs.contains(new_rel)
         } else {
-            vault.files().iter().any(|f| f.eq_ignore_ascii_case(&new_rel))
+            vault.files().iter().any(|f| f.eq_ignore_ascii_case(new_rel))
         };
         #[cfg(not(target_family = "wasm"))]
         let target_exists = new_full.exists();
         if target_exists {
-            if let Some(rename) = self.inline_vault_rename.as_mut() {
-                rename.error = Some("同名のファイルまたはフォルダが既に存在します".into());
-            }
-            cx.notify();
-            return;
+            return Err("同名のファイルまたはフォルダが既に存在します".to_owned());
         }
 
         #[cfg(not(target_family = "wasm"))]
@@ -1667,11 +1716,7 @@ impl SoraneWorkspace {
                 let _ = std::fs::create_dir_all(parent);
             }
             if let Err(err) = std::fs::rename(&old_full, &new_full) {
-                if let Some(rename) = self.inline_vault_rename.as_mut() {
-                    rename.error = Some(format!("名前変更できません: {err}").into());
-                }
-                cx.notify();
-                return;
+                return Err(format!("{action_label}できません: {err}"));
             }
             let old_prefix = format!("{old_rel}/");
             let mut total_rewritten: usize = 0;
@@ -1682,8 +1727,8 @@ impl SoraneWorkspace {
                     } else {
                         rel.clone()
                     }
-                } else if rel == &old_rel {
-                    new_rel.clone()
+                } else if rel == old_rel {
+                    new_rel.to_owned()
                 } else {
                     rel.clone()
                 };
@@ -1694,7 +1739,7 @@ impl SoraneWorkspace {
                 let path = vault.root().join(&actual_rel);
                 if let Ok(content) = std::fs::read_to_string(&path) {
                     let (updated, count) = crate::session::rewrite_markdown_links_for_rename(
-                        &content, &old_rel, &new_rel, is_dir,
+                        &content, old_rel, new_rel, is_dir,
                     );
                     if count > 0 && std::fs::write(&path, updated).is_ok() {
                         total_rewritten += count;
@@ -1706,7 +1751,7 @@ impl SoraneWorkspace {
         #[cfg(target_family = "wasm")]
         let rewritten_links: usize = {
             let (updated_vault, changed_files, count) =
-                vault.with_renamed_entry(&old_rel, &new_rel, is_dir);
+                vault.with_renamed_entry(old_rel, new_rel, is_dir);
             self.vault = Some(Arc::new(updated_vault));
             for (rel_path, content) in changed_files {
                 ibis_office_shell::web::persist_web_vault_file(&rel_path, content.as_bytes());
@@ -1714,7 +1759,7 @@ impl SoraneWorkspace {
             count
         };
 
-        // Retarget any open tabs affected by the rename.
+        // Retarget any open tabs affected by the move/rename.
         let old_dir_prefix = format!("{old_rel}/");
         for pane in &mut self.panes {
             for tab in &mut pane.tabs {
@@ -1724,7 +1769,10 @@ impl SoraneWorkspace {
                 let matched_new = if is_dir {
                     vault
                         .relative_path_for(&tab_path)
-                        .and_then(|rel| rel.strip_prefix(&old_dir_prefix).map(|rest| format!("{new_rel}/{rest}")))
+                        .and_then(|rel| {
+                            rel.strip_prefix(&old_dir_prefix)
+                                .map(|rest| format!("{new_rel}/{rest}"))
+                        })
                         .map(|updated_rel| vault.root().join(updated_rel))
                 } else if same_workspace_file(&tab_path, &old_full) {
                     Some(new_full.clone())
@@ -1750,8 +1798,8 @@ impl SoraneWorkspace {
                 .created_empty_dirs
                 .iter()
                 .map(|d| {
-                    if d == &old_rel {
-                        new_rel.clone()
+                    if d == old_rel {
+                        new_rel.to_owned()
                     } else if let Some(rest) = d.strip_prefix(&old_prefix) {
                         format!("{new_rel}/{rest}")
                     } else {
@@ -1764,8 +1812,8 @@ impl SoraneWorkspace {
                 .collapsed_dirs
                 .iter()
                 .map(|d| {
-                    if d == &old_rel {
-                        new_rel.clone()
+                    if d == old_rel {
+                        new_rel.to_owned()
                     } else if let Some(rest) = d.strip_prefix(&old_prefix) {
                         format!("{new_rel}/{rest}")
                     } else {
@@ -1778,16 +1826,21 @@ impl SoraneWorkspace {
         if let Some((parent_rel, _)) = new_rel.rsplit_once('/') {
             crate::session::expand_ancestor_dirs(&mut self.collapsed_dirs, parent_rel);
         }
-        self.inline_vault_rename = None;
         self.vault_status = None;
         self.vault_notice = if rewritten_links > 0 {
-            Some(format!("名前変更完了（リンク {rewritten_links} 件を自動更新）").into())
+            Some(
+                format!("{action_label}完了: {new_rel}（リンク {rewritten_links} 件を自動更新）")
+                    .into(),
+            )
+        } else if action_label == "移動" {
+            Some(format!("移動しました: {new_rel}").into())
         } else {
             None
         };
         self.refresh_vault_folder(window, cx);
         self.save_workspace_session(cx);
         cx.notify();
+        Ok(rewritten_links)
     }
 
     pub(crate) fn request_vault_delete(

@@ -516,6 +516,38 @@ pub fn resolve_rename_target_in_vault(
     }
 }
 
+/// Resolve the destination relative path when dragging `old_rel` (file or folder) onto
+/// `dest_dir` (`""` for Vault root). Returns `None` if the move is a no-op, invalid, or
+/// would move a folder into itself or one of its own descendants.
+pub fn resolve_drop_target_in_vault(
+    old_rel: &str,
+    dest_dir: &str,
+    is_dir: bool,
+) -> Option<String> {
+    let old_clean = old_rel.trim().trim_matches('/');
+    if old_clean.is_empty() {
+        return None;
+    }
+    let dest_clean = dest_dir.trim().trim_matches('/');
+    if is_dir && (dest_clean == old_clean || dest_clean.starts_with(&format!("{old_clean}/"))) {
+        return None;
+    }
+    let name = old_clean.rsplit('/').next()?;
+    if name.is_empty() {
+        return None;
+    }
+    let candidate = if dest_clean.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{dest_clean}/{name}")
+    };
+    if candidate == old_clean {
+        return None;
+    }
+    let segments = sanitize_vault_relative_segments(&candidate)?;
+    Some(segments.join("/"))
+}
+
 fn strip_md_extension(path: &str) -> &str {
     if path.len() > 3 && path[path.len() - 3..].eq_ignore_ascii_case(".md") {
         &path[..path.len() - 3]
@@ -1337,5 +1369,37 @@ Also [spec](./notes/design.md#sec1) and [ext](https://example.com/notes/design.m
         assert!(trashed.starts_with(base.join(".trash")));
         assert_eq!(std::fs::read_to_string(&trashed).unwrap(), "# Recoverable\n");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_drop_target_in_vault_handles_moves_and_guards_cycles() {
+        // Move file into folder and back to root
+        assert_eq!(
+            resolve_drop_target_in_vault("memo.md", "notes", false).as_deref(),
+            Some("notes/memo.md")
+        );
+        assert_eq!(
+            resolve_drop_target_in_vault("notes/memo.md", "", false).as_deref(),
+            Some("memo.md")
+        );
+        // No-op drop into same parent
+        assert_eq!(resolve_drop_target_in_vault("notes/memo.md", "notes", false), None);
+        assert_eq!(resolve_drop_target_in_vault("memo.md", "", false), None);
+
+        // Move folder into sibling folder or root
+        assert_eq!(
+            resolve_drop_target_in_vault("projects/alpha", "archive", true).as_deref(),
+            Some("archive/alpha")
+        );
+        assert_eq!(
+            resolve_drop_target_in_vault("projects/alpha", "", true).as_deref(),
+            Some("alpha")
+        );
+        // Reject dropping folder into itself or its own descendant
+        assert_eq!(resolve_drop_target_in_vault("projects", "projects", true), None);
+        assert_eq!(
+            resolve_drop_target_in_vault("projects", "projects/alpha/sub", true),
+            None
+        );
     }
 }
