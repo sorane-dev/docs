@@ -213,8 +213,8 @@ fn send_key_row(cx: &Context<BaseEditor>) -> impl IntoElement {
 impl BaseEditor {
     /// The page 設定 > AI.
     pub(crate) fn settings_ai(&self, cx: &mut Context<Self>) -> Div {
-        // The browser has no connections to edit: with a host that stands in for the AI (K0110) the administrator decides; without one there is none.
-        if cfg!(target_family = "wasm") || !super::available() {
+        // When an embedded host stands in for the AI (K0110), the administrator decides; in standalone browser mode, users manage their own connections.
+        if (cfg!(target_family = "wasm") && crate::host::is_connected()) || !super::available() {
             return v_flex().gap_2().child(panel_note(text(if super::host_ai::available() { "shell.ai.host-managed" } else { "shell.ai.web-unavailable" })));
         }
         let connections = connection::list();
@@ -684,7 +684,10 @@ impl BaseEditor {
         let target = super::client::TestTarget { service: connection.service, base_url: connection.base_url.clone(), model: connection::last_model(&connection.id), key, region: connection.region.clone(), format: connection.api_format, connection_id: Some(connection.id.clone()), max_seconds: super::client::TEST_TIMEOUT_SECONDS };
         cx.notify();
         cx.spawn(async move |this, cx| {
+            #[cfg(not(target_family = "wasm"))]
             let result = cx.background_executor().spawn(async move { super::client::test_connection(&target) }).await;
+            #[cfg(target_family = "wasm")]
+            let result = super::client::test_connection_async(&target).await;
             this.update(cx, |this, cx| this.ai_edit_test_done(generation, purpose, result, cx)).ok();
         })
         .detach();
@@ -780,6 +783,11 @@ impl BaseEditor {
 
         let service_items = Source::ALL
             .into_iter()
+            .filter(|choice| {
+                !cfg!(target_family = "wasm")
+                    || *choice == source
+                    || !matches!(choice, Source::Env | Source::Service(Service::Bedrock))
+            })
             .map(|choice| DropdownItem::new(text(choice.label_id())).checked(choice == source).on_select(Rc::new(move |e, window, cx| e.ai_edit_set_source(choice, window, cx))))
             .collect();
         let service_row = dropdown_row(text("shell.ai.dialog.service"), Dropdown::new("ai-edit-service", text(source.label_id()), service_items, &editor).fill_width());
