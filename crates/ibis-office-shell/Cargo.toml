@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 percent-encoding = "2"
+url = "2"
 sha1 = { version = "0.10", features = ["oid"] }
 zeroize = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -85,7 +86,6 @@ sha2 = "0.10"
 time = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg", "tiff"] }
 ring = "0.17"
-url = "2"
 same-file = "1"
 ibis-office-updater = { path = "../ibis-office-updater" }
 notify = "7"

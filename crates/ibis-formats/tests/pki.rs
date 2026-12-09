@@ -254,12 +254,13 @@ fn trust_list_search_pages_all_entries_and_links_a_shared_certificate() {
     );
     assert_eq!(list.embedded.len(), 1);
     let graph = ibis_formats::pki::trust_graph(list).unwrap();
-    let subject_prefix: String = list.trust_paths[0].certificates[0]
-        .subject
-        .chars()
-        .take(24)
-        .collect();
-    assert_eq!(graph.matches(&subject_prefix).count(), 1);
+    let certificate = &list.trust_paths[0].certificates[0];
+    assert_eq!(
+        certificate.common_name.as_deref(),
+        Some("ibisOffice synthetic OCSP issuer")
+    );
+    assert_eq!(graph.matches("ibisOffice synthetic").count(), 1);
+    assert!(graph.contains(&certificate.sha256[..10]));
     assert!(matches!(
         ibis_formats::mermaid::render_mermaid(&graph),
         Some(ibis_formats::mermaid::MermaidOutput::Svg { .. })
@@ -349,6 +350,10 @@ fn etsi_pointer_links_a_territory_to_its_published_certificate() {
         .unwrap();
     let list = &report.objects[0];
     assert_eq!(list.trust_paths[0].steps, ["EU", "AT"]);
+    assert_eq!(
+        list.trust_paths[0].published_location.as_deref(),
+        Some("https://example.invalid/tsl.xml")
+    );
     assert_eq!(list.trust_paths[0].certificates.len(), 1);
     assert_eq!(list.embedded[0].kind, Kind::Certificate);
 }

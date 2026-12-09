@@ -206,12 +206,16 @@ pub struct Table {
 #[derive(Clone, Debug, Serialize)]
 pub struct TrustPath {
     pub steps: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_location: Option<String>,
     pub certificates: Vec<TrustCertificate>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct TrustCertificate {
     pub subject: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub common_name: Option<String>,
     pub sha256: String,
     /// Index of the decoded certificate in this report's embedded objects.
     pub embedded: usize,
@@ -804,7 +808,7 @@ pub fn trust_graph(object: &Object) -> Option<String> {
         let mut last = None;
         for step in &path.steps {
             key.push(step.clone());
-            let current = graph_node(&mut text, &mut nodes, key.clone(), step);
+            let current = graph_node(&mut text, &mut nodes, key.clone(), &graph_label(step, 34));
             if let Some(parent) = last {
                 edges.insert((parent, current));
             }
@@ -812,11 +816,14 @@ pub fn trust_graph(object: &Object) -> Option<String> {
         }
         if let Some(parent) = last {
             for cert in path.certificates.iter().take(2) {
+                let fingerprint: String = cert.sha256.chars().take(10).collect();
+                let subject = cert.common_name.as_deref().unwrap_or(&cert.subject);
+                let label = format!("{} · {fingerprint}", graph_label(subject, 20));
                 let current = graph_node(
                     &mut text,
                     &mut nodes,
                     vec!["certificate".into(), cert.sha256.clone()],
-                    &cert.subject,
+                    &label,
                 );
                 edges.insert((parent, current));
             }
@@ -856,6 +863,15 @@ pub fn preview_graph(object: &Object) -> Option<String> {
         .or_else(|| attestation_graph(object))
 }
 
+fn graph_label(value: &str, max_chars: usize) -> String {
+    let mut chars = value.chars();
+    let mut label: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        label.push('…');
+    }
+    label
+}
+
 fn graph_node(
     text: &mut String,
     nodes: &mut std::collections::BTreeMap<Vec<String>, usize>,
@@ -869,7 +885,6 @@ fn graph_node(
             // A label stays on one line and cannot introduce Mermaid syntax.
             let label: String = label
                 .chars()
-                .take(34)
                 .map(|ch| match ch {
                     '"' => '”',
                     '[' => '［',
