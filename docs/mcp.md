@@ -237,6 +237,11 @@ The tools do not correspond one to one to the menu commands: they cover reading 
 - `app_export_changelog_report`: Parse a Keep a Changelog (`CHANGELOG.md`) manuscript and export customer-ready structured release notes as `.docx`.
 - `app_export_manual_profile`: Normalize Docusaurus/VitePress/Zenn alert containers and `<kbd>` keycaps, and filter single-source training manuals (`:::answer` / `:::instructor-only`) into `instructor` or `student` editions in Markdown and `.docx`.
 - `app_export_vault_tasks_xlsx`: Aggregate meeting-minutes and project tasks (`- [ ] @assignee due:YYYY-MM-DD #tag`) across a Markdown Vault, detect overdue items, and export an Excel (`.xlsx`) tracker.
+- `a11y_lint_document`: Lint a Markdown, DOCX, PPTX, or XLSX document against WCAG 2.1 AA, DS-671-2, CUD colour-blindness, and design-system governance rules.
+- `a11y_restyle_docx`: Non-destructively restyle an existing `.docx` file onto a built-in or custom design system with WCAG 2.1 AA contrast & table header defaults.
+- `a11y_inspect_pdfua`: Inspect a PDF file for PDF/UA (ISO 14289) accessibility compliance (`/Lang`, `/MarkInfo`, `/StructTreeRoot`, `/DisplayDocTitle`, `/Outlines`, `/Info /Title`, XMP `pdfuaid`).
+- `a11y_stamp_pdfua`: Stamp PDF/UA catalog accessibility metadata (`/Lang`, `/ViewerPreferences /DisplayDocTitle`, `/MarkInfo /Marked`, optional root `/StructTreeRoot`, XMP `pdfuaid` & `dc:title`) onto a PDF.
+- `a11y_import_dtcg_tokens`: Import a W3C Design Tokens Community Group (`.tokens.json`) file and validate its WCAG 2.1 AA contrast and CUD chart palette.
 
 ## Documents open in ibisOffice
 

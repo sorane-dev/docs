@@ -24,6 +24,7 @@ export function parsePdfPageRange(text: string, count: number): Uint32Array {
 export function showPdfPageTools(api: PdfPageApi, japanese: boolean): void {
   const active = document.querySelector<HTMLDialogElement>('#pdf-page-tools');
   if (active?.open) return;
+  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const tr = (ja: string, en: string) => japanese ? ja : en;
   const dialog = document.createElement('dialog');
   dialog.id = 'pdf-page-tools';
@@ -39,6 +40,7 @@ export function showPdfPageTools(api: PdfPageApi, japanese: boolean): void {
     #pdf-page-tools input, #pdf-page-tools select, #pdf-page-tools textarea, #pdf-page-tools button {
       font:inherit; padding:.35rem .5rem; color:inherit; border:1px solid #a7b5c7; border-radius:6px; background:#f8fafc;
     }
+    #pdf-page-tools :is(input, select, textarea, button):focus-visible { outline:3px solid #18508a; outline-offset:2px; }
     #pdf-page-tools button:disabled { opacity:.48; }
     #pdf-page-tools button[type=submit] { background:#294c80;color:white;border-color:#294c80; }
     #pdf-page-tools ol { padding-left:1.5em; max-height:11rem; overflow:auto; }
@@ -189,7 +191,14 @@ export function showPdfPageTools(api: PdfPageApi, japanese: boolean): void {
       fields.disabled = false;
     }
   });
-  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.addEventListener(
+    'close',
+    () => {
+      dialog.remove();
+      if (previousFocus?.isConnected) previousFocus.focus();
+    },
+    { once: true },
+  );
   refresh();
   document.body.append(dialog);
   dialog.showModal();

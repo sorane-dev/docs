@@ -49,6 +49,7 @@ mod tools_diff;
 mod tools_vba;
 mod tools_delivery;
 mod tools_spec;
+mod tools_a11y;
 mod wallet_dcql;
 mod wallet_direct_post;
 pub use tools_prefill::{

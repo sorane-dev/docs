@@ -248,6 +248,11 @@ LIMIT 20
 - `app_export_changelog_report`: Keep a Changelog（`CHANGELOG.md`）を解析し、顧客提出用の構造化リリースノート `.docx` を生成します。
 - `app_export_manual_profile`: Docusaurus / VitePress / Zenn コンテナ記法と `<kbd>` キートップ表記を正規化し、`:::answer` / `:::instructor-only` を講師版（`instructor`）と受講者版（`student`・解答マスク）へ 1 ソースから出し分けます。
 - `app_export_vault_tasks_xlsx`: Vault 全体の議事録・仕様書からアクションアイテム（`- [ ] @担当者 期日 #タグ`）を集約し、期限超過判定付きの進捗管理 `.xlsx` を出力します。
+- `a11y_lint_document`: Markdown・DOCX・PPTX・XLSX 文書を WCAG 2.1 AA・DS-671-2・CUD 色覚多様性・デザインシステム規約で診断します。
+- `a11y_restyle_docx`: 既存の `.docx` 文書を、WCAG 2.1 AA コントラストと表見出し行を備えた組み込み／カスタムデザインシステムへ非破壊変換します。
+- `a11y_inspect_pdfua`: PDF ファイルの PDF/UA（ISO 14289）準拠状況（`/Lang`・`/MarkInfo`・`/StructTreeRoot`・`/DisplayDocTitle`・`/Outlines`・`/Info /Title`・XMP `pdfuaid`）を検査します。
+- `a11y_stamp_pdfua`: PDF ファイルに PDF/UA カタログメタデータ（`/Lang`・`/ViewerPreferences /DisplayDocTitle`・`/MarkInfo /Marked`・ルート `/StructTreeRoot`・XMP `pdfuaid`・`dc:title`）を付与して増分保存します。
+- `a11y_import_dtcg_tokens`: W3C Design Tokens（`.tokens.json`）を取り込み、WCAG 2.1 AA コントラスト比および CUD グラフパレットを検証します。
 
 ## ibisOffice で開いている文書
 
