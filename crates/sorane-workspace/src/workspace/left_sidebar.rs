@@ -762,8 +762,10 @@ impl SoraneWorkspace {
                                             )
                                             .child(
                                                 h_flex()
-                                                    .hidden()
-                                                    .group_hover(dir_group, |s| s.flex())
+                                                    // Group hover is resolved during paint. Keep the
+                                                    // actions laid out so their children are prepainted.
+                                                    .invisible()
+                                                    .group_hover(dir_group, |s| s.visible())
                                                     .flex_shrink_0()
                                                     .items_center()
                                                     .gap(px(1.))
@@ -942,8 +944,8 @@ impl SoraneWorkspace {
                                             .child(div().flex_1().min_w_0().text_xs().truncate().child(name))
                                             .child(
                                                 h_flex()
-                                                    .hidden()
-                                                    .group_hover(file_group, |s| s.flex())
+                                                    .invisible()
+                                                    .group_hover(file_group, |s| s.visible())
                                                     .flex_shrink_0()
                                                     .items_center()
                                                     .gap(px(1.))
