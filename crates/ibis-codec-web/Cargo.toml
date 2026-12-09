@@ -1,0 +1,24 @@
+[package]
+name = "ibis-codec-web"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ag-psd = "0.3.0"
+exr = { version = "1.74", default-features = false }
+ibis-ooxml = { path = "../ibis-ooxml" }
+image = { version = "0.25", default-features = false, features = ["png", "exr"] }
+jxl-oxide = { version = "0.12", default-features = false }
+png = "0.18"
+pure_jpegls = "2.1"
+sevenz-rust2 = { version = "0.27", default-features = false }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = "=0.2.128"
+
+[dev-dependencies]
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"] }

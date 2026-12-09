@@ -2326,7 +2326,27 @@ impl BaseEditor {
             let mut structured_source = None;
             let mut read_only_preview = false;
             let mut csv_exceeded = false;
-            let common = crate::read_file::open_document_bytes(name.as_ref(), None, &data);
+            let common = if ibis_formats::dicom::extract_external_codec_frame(&data).is_some() {
+                let decoded_png = crate::web::decode_dicom_external_frame(&data).await.ok().flatten();
+                match ibis_formats::dicom::input_to_markdown_with_decoded_png(&data, decoded_png.as_deref())
+                    .map_err(|e| e.to_string())
+                {
+                    Ok(Some(dicom_md)) => ibis_formats::markdown::open_markdown(dicom_md.into_bytes())
+                        .map(|opened| {
+                            Some(CommonOpen::Standard {
+                                opened,
+                                editable_import: None,
+                                bom_format: None,
+                                is_law: false,
+                            })
+                        })
+                        .map_err(|e| e.to_string()),
+                    Ok(None) => crate::read_file::open_document_bytes(name.as_ref(), None, &data),
+                    Err(err) => Err(err),
+                }
+            } else {
+                crate::read_file::open_document_bytes(name.as_ref(), None, &data)
+            };
             let result = match common {
                 Ok(Some(CommonOpen::Standard { opened, editable_import, bom_format, is_law })) => {
                     opened_import = editable_import;
@@ -2472,6 +2492,10 @@ impl BaseEditor {
                         })
                         .map_err(|err| err.to_string())
                 }
+                Ok(None) if ibis_formats::archive::is_7z(&data) => {
+                    read_only_preview = true;
+                    crate::web::open_7z(&data).await.map(|opened| (opened, None))
+                }
                 // Editable Office documents need their original package for Save.
                 // View-only links and other formats can take the lightweight startup path.
                 Ok(None) if initial && used_password.is_none() && !production_image && !crate::embed::show_download()
@@ -2500,6 +2524,15 @@ impl BaseEditor {
                 }
                 Ok(None) if extension.is_some_and(ibis_formats::production_image::is_heic_extension) => {
                     crate::web::open_heic(&data).await.map(|opened| (opened, None))
+                }
+                Ok(None) if extension.is_some_and(ibis_formats::production_image::is_psd_extension) => {
+                    crate::web::open_psd(&data).await.map(|opened| (opened, None))
+                }
+                Ok(None) if extension.is_some_and(ibis_formats::production_image::is_exr_extension) => {
+                    crate::web::open_exr(&data).await.map(|(opened, exposure)| (opened, Some(exposure)))
+                }
+                Ok(None) if extension.is_some_and(ibis_formats::production_image::is_jxl_extension) => {
+                    crate::web::open_jxl(&data).await.map(|opened| (opened, None))
                 }
                 Ok(None) => {
                     let mut preview = ibis_formats::production_image::open_with_exposure(extension, &data);

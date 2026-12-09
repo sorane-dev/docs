@@ -9454,6 +9454,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ibis-codec-web"
+version = "0.8.0"
+dependencies = [
+ "ag-psd",
+ "exr",
+ "ibis-ooxml",
+ "image",
+ "jxl-oxide",
+ "png 0.18.1",
+ "pure_jpegls",
+ "sevenz-rust2",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "ibis-doc-model"
 version = "0.8.0"
 dependencies = [

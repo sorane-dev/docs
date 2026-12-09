@@ -713,7 +713,7 @@ const ARCHIVE: FormatDesc = FormatDesc {
     id: "archive",
     extensions: &["lzh", "7z"],
     mime_by_ext: &[],
-    web_open: false,
+    web_open: true,
     sniff: Some(sniff_archive),
     extract: Some(ExtractHow::Custom(extract_archive)),
     svg: None,
