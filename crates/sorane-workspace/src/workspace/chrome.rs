@@ -274,7 +274,7 @@ impl SoraneWorkspace {
                         ribbon_btn(
                             "ribbon-ai",
                             "✨",
-                            "AI アシスタント (⇧⌘L)",
+                            "AIアシスタント (⇧⌘L)",
                             ai_active,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {

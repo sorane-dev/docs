@@ -232,7 +232,7 @@ const ALL_COMMANDS: &[(WorkspaceCommand, &str, &str, Option<&str>)] = &[
     ),
     (
         WorkspaceCommand::OpenAiAssistant,
-        "AI アシスタントを開閉 (AI Assistant)",
+        "AIアシスタントを開閉 (AI Assistant)",
         "Vault コンテキスト付き AI パネルを起動",
         Some("⇧⌘L"),
     ),

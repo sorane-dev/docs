@@ -2834,7 +2834,6 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(crate::shell::submission_copy::menu_item().into());
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(crate::shell::dicom_dialog::insert_medical_image_item().into());
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr("review.accessibility-check").icon("accessibility").on(|this, window, cx| this.open_xlsx_accessibility_panel(window, cx)).into());
-    menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::new("xlsx.ai-assistant", "Assistant...").icon("chat").on(|this, window, cx| this.open_ai_assistant_panel(window, cx)).into());
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         let explain_formula = |this: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>, _acp: bool| {
@@ -4065,7 +4064,6 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
     menus.connect("xlsx.fn.isblank", |this, window, cx| this.insert_function_named("ISBLANK", window, cx));
     menus.connect("xlsx.fn.iserror", |this, window, cx| this.insert_function_named("ISERROR", window, cx));
     menus.connect("file.info", |this, window, cx| this.open_sheet_doc_properties_panel(window, cx));
-    menus.connect("xlsx.ai-assistant", |this, window, cx| this.open_ai_assistant_panel(window, cx));
     menus.connect("xlsx.properties", |this, window, cx| this.open_sheet_doc_properties_panel(window, cx));
     menus.connect("xlsx.named-ranges", |this, window, cx| {
         if let Some(s) = this.sheet_state_mut() {

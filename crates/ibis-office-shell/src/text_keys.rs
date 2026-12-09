@@ -260,7 +260,7 @@ impl BaseEditor {
         let Some(want) = shortcut_of(k).map(comparable) else { return false };
         // The AIアシスタント's key (#229): its row is in the Window menu's サイドバー, which this scan of the classic menus does not reach.
         if self.has_document && parse_shortcut(crate::ai::panel::shortcut()).map(comparable).as_ref() == Some(&want) {
-            self.toggle_ai_panel(window, cx);
+            self.toggle_unified_ai_panel(window, cx);
             return true;
         }
         let menus = self.menus();
