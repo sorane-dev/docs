@@ -218,10 +218,19 @@ fn is_vert(ch: char) -> bool {
     matches!(ch, '|' | '│' | '║')
 }
 
+/// Upper bound on the character grid (`rows * cols`) the box-and-arrow mode allocates.
+///
+/// The grid is padded to the longest line, so one very long line plus many short ones would
+/// otherwise make a small fenced block allocate gigabytes. Larger diagrams fall back to a code block.
+const MAX_GRID_CELLS: usize = 200_000;
+
 fn render_box_arrow_svg(lines: &[&str]) -> Option<(Vec<u8>, u32, u32)> {
     let rows = lines.len();
     let cols = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
     if rows == 0 || cols == 0 {
+        return None;
+    }
+    if rows.checked_mul(cols).is_none_or(|cells| cells > MAX_GRID_CELLS) {
         return None;
     }
 
@@ -443,4 +452,36 @@ fn render_box_arrow_svg(lines: &[&str]) -> Option<(Vec<u8>, u32, u32)> {
 
     svg.push_str("</svg>");
     Some((svg.into_bytes(), width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_small_box_diagram() {
+        let src = "+-----+     +-----+\n| A   |---->| B   |\n+-----+     +-----+\n";
+        let (svg, _, _) = render_ascii_art_svg(src).expect("small diagram renders");
+        let svg = String::from_utf8(svg).unwrap();
+        assert!(svg.contains("<rect"));
+        assert!(svg.contains(">A</text>"));
+    }
+
+    #[test]
+    fn oversized_grid_falls_back_without_allocating() {
+        // One long line plus many short ones would pad to rows * cols cells (~4e10 here).
+        let mut src = "x".repeat(200_000);
+        src.push('\n');
+        src.push_str(&"y\n".repeat(200_000));
+        assert!(render_ascii_art_svg(&src).is_none());
+    }
+
+    #[test]
+    fn escapes_labels() {
+        let src = "+---------+\n| <b>&x   |\n+---------+\n";
+        let (svg, _, _) = render_ascii_art_svg(src).expect("renders");
+        let svg = String::from_utf8(svg).unwrap();
+        assert!(!svg.contains("<b>"));
+        assert!(svg.contains("&lt;b&gt;&amp;x"));
+    }
 }
