@@ -58,7 +58,10 @@ fn underline_shapes(style: UnderlineStyle, size_pt: f32, x_pt: f32, width_pt: f3
 }
 
 /// The page breaks of a worksheet, for the workbook's page break lines (`xlsx/export_hooks.rs`).
-#[cfg(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"))]
+#[cfg(any(
+    all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"),
+    target_family = "wasm",
+))]
 fn preview_pages(presentation: &ibis_doc_model::Presentation, slide: &ibis_doc_model::Slide, resources: &Resources) -> (f64, Vec<EmuRect>) {
     crate::export::preview_pages(presentation, slide, resources)
 }
@@ -86,7 +89,10 @@ pub fn register_hooks() {
             #[cfg(target_family = "wasm")]
             web_pdf: crate::web_pdf::make,
         });
-        #[cfg(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"))]
+        #[cfg(any(
+            all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"),
+            target_family = "wasm",
+        ))]
         ibis_office_xlsx::export_hooks::register(preview_pages);
     });
 }

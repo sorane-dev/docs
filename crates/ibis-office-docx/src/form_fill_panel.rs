@@ -299,10 +299,6 @@ impl BaseEditor {
     /// definition the person picks and written to a folder the person picks; the same bytes as `docx_form fill-csv`.
     pub(crate) fn form_fill_write_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = crate::shell::i18n::text;
-        let Some(template) = self.file_path() else {
-            self.set_status(text("docx.form-fill.write-needs-file").to_string(), cx);
-            return;
-        };
         let csv = self.doc_state().and_then(|s| s.form_fill.as_ref()).map(|f| f.csv.clone()).unwrap_or_default();
         if csv.is_empty() {
             self.set_status(text("docx.form-fill.write-needs-csv").to_string(), cx);
@@ -310,6 +306,10 @@ impl BaseEditor {
         }
         #[cfg(not(target_family = "wasm"))]
         {
+            let Some(template) = self.file_path() else {
+                self.set_status(text("docx.form-fill.write-needs-file").to_string(), cx);
+                return;
+            };
             let definition = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, extensions: Vec::new(), multiple: false, prompt: Some(text("docx.form-fill.write-definition")) });
             let folder = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, extensions: Vec::new(), multiple: false, prompt: Some(text("docx.form-fill.write-documents")) });
             cx.spawn_in(window, async move |this, cx| {
@@ -329,8 +329,56 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = (window, template);
-            self.set_status(text("docx.form-fill.csv-native-only").to_string(), cx);
+            let template_bytes = match self.current_bytes() {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    self.set_status(error, cx);
+                    return;
+                }
+            };
+            self.pick_file_bytes(
+                Some(text("docx.form-fill.write-definition")),
+                vec!["json".into(), "yaml".into(), "yml".into()],
+                window,
+                cx,
+                move |this, _, def_bytes, window, cx| {
+                    let definition = String::from_utf8_lossy(&def_bytes);
+                    let documents = match ibis_formats::form_template::fill_csv(&template_bytes, &definition, &csv) {
+                        Ok(docs) => docs,
+                        Err(error) => {
+                            this.set_status(error.to_string(), cx);
+                            return;
+                        }
+                    };
+                    let count = documents.len();
+                    if count == 0 {
+                        this.set_status(text("docx.form-fill.csv-empty").to_string(), cx);
+                        return;
+                    }
+                    let (stem, _) = this.name_parts();
+                    let safe_stem = if stem.is_empty() { "form".to_string() } else { stem };
+                    let entries: Vec<(String, Vec<u8>)> = documents
+                        .into_iter()
+                        .enumerate()
+                        .map(|(n, bytes)| (format!("record-{}.docx", n + 1), bytes))
+                        .collect();
+                    let zip_bytes = match crate::shell::file_actions::pack_zip_entries(&entries) {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            this.set_status(error, cx);
+                            return;
+                        }
+                    };
+                    let zip_name = format!("{safe_stem}-records.zip");
+                    let mime = crate::shell::web::mime_for_file_name(&zip_name);
+                    if !this.browser_export(zip_name, mime, zip_bytes, window, cx) {
+                        this.set_status(
+                            crate::shell::i18n::format("docx.form-fill.write-done", &[("count", &count.to_string())]),
+                            cx,
+                        );
+                    }
+                },
+            );
         }
     }
 
@@ -379,10 +427,6 @@ impl BaseEditor {
     /// 定義を作る: a form definition for the fields of the saved form file (every field `text`, the template's digest), written to a file the person names.
     pub(crate) fn form_fill_make_definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = crate::shell::i18n::text;
-        let Some(template) = self.file_path() else {
-            self.set_status(text("docx.form-fill.write-needs-file").to_string(), cx);
-            return;
-        };
         let form_id = self.doc_state().and_then(|s| s.form_fill.as_ref()).map(|f| f.form_id.read(cx).value().trim().to_string()).unwrap_or_default();
         if !form_fill::valid_id(&form_id) {
             self.set_status(text("docx.form-fill.bad-form-id").to_string(), cx);
@@ -390,6 +434,10 @@ impl BaseEditor {
         }
         #[cfg(not(target_family = "wasm"))]
         {
+            let Some(template) = self.file_path() else {
+                self.set_status(text("docx.form-fill.write-needs-file").to_string(), cx);
+                return;
+            };
             let made = std::fs::read(&template).map_err(|e| format!("{}: {e}", template.display())).and_then(|bytes| ibis_formats::form_template::make_definition_json(&bytes, &form_id).map_err(|e| e.to_string()));
             let bytes = match made {
                 Ok(bytes) => bytes,
@@ -416,8 +464,22 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = (window, template);
-            self.set_status(text("docx.form-fill.csv-native-only").to_string(), cx);
+            let made = self
+                .current_bytes()
+                .and_then(|bytes| ibis_formats::form_template::make_definition_json(&bytes, &form_id).map_err(|e| e.to_string()));
+            let bytes = match made {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    self.set_status(error, cx);
+                    return;
+                }
+            };
+            let (stem, _) = self.name_parts();
+            let safe_stem = if stem.is_empty() { "form".to_string() } else { stem };
+            let name = format!("{safe_stem}-form.json");
+            if !self.browser_export(name.clone(), "application/json", bytes, window, cx) {
+                self.set_status(format!("{}: {name}", text("docx.form-fill.exported")), cx);
+            }
         }
     }
 

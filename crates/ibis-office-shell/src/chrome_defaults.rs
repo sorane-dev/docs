@@ -130,7 +130,30 @@ pub(crate) fn recent_entries(editor: &BaseEditor) -> Vec<MenuEntry> {
     #[cfg(target_family = "wasm")]
     let recent: Vec<MenuEntry> = {
         let _ = editor;
-        host_recent_entries()
+        if crate::host::is_connected() {
+            host_recent_entries()
+        } else if let Some(recents) = crate::start_view::start_view_config()
+            .map(|c| c.recents)
+            .filter(|r| !r.is_empty())
+        {
+            recents
+                .into_iter()
+                .map(|item| {
+                    let icon = item
+                        .name
+                        .rsplit_once('.')
+                        .and_then(|(_, e)| ibis_formats::Kind::from_extension(&e.to_ascii_lowercase()))
+                        .map_or(OTHER_FILE_ICON, |kind| crate::format::info(kind).icon);
+                    let action = item.action;
+                    MenuItem::new("file.recent.item", item.title)
+                        .icon(icon)
+                        .on(move |_, _, _| crate::web::trigger_start_action(&action))
+                        .into()
+                })
+                .collect()
+        } else {
+            vec![MenuItem::tr("file.recent.none").disabled(true).into()]
+        }
     };
     #[cfg(not(target_family = "wasm"))]
     let recent = if crate::host::is_connected() && !crate::host::recent_files().is_empty() { host_recent_entries() } else { recent };

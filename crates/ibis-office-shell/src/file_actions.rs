@@ -2267,6 +2267,17 @@ pub fn export_program() -> Result<std::path::PathBuf, String> {
 }
 
 
+/// Pack named byte slices into a ZIP archive in memory.
+pub fn pack_zip_entries(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
+    let mut writer = ibis_ooxml::zip::Writer::new();
+    for (name, bytes) in entries {
+        writer
+            .add(name, ibis_ooxml::zip::EntryMeta::new(), bytes)
+            .map_err(|e| e.to_string())?;
+    }
+    writer.finish().map_err(|e| e.to_string())
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn i18n_status(on: bool) -> String {
     crate::i18n::text(if on { "_shell.saved-with-password" } else { "_shell.saved-without-password" }).to_string()
