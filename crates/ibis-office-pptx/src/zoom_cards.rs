@@ -117,9 +117,33 @@ impl BaseEditor {
         png
     }
 
+    #[cfg(target_family = "wasm")]
+    fn enqueue_zoom_thumbnail(&mut self, shows: SlideId, width: u32, media: ibis_doc_model::MediaId, cx: &mut Context<Self>) {
+        let p = self.presentation();
+        let Some(page_index) = p.slide_index(shows) else { return };
+        let Some(slide) = p.slides.get(page_index).cloned() else { return };
+        let size = p.size_of(&slide);
+        let answers = self.rasterize_slides(vec![(slide, page_index, size, width)], cx);
+        let Some(answer) = answers.into_iter().next() else { return };
+        cx.spawn(async move |this, cx| {
+            let Some(pixels) = answer.await.ok().flatten() else { return };
+            let Some(png) = crate::shell::html_raster::encode_rgba_to_png(&pixels.rgba, pixels.width, pixels.height) else {
+                return;
+            };
+            let shared: std::sync::Arc<[u8]> = png.into();
+            let _ = this.update(cx, |this, cx| {
+                if this.document.presentation_mut().replace_media(media, ibis_doc_model::MediaFormat::Png, shared.clone()) {
+                    this.resources.add_shared_picture(media, ibis_doc_model::MediaFormat::Png, &shared);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The commands that put a card of `target` on slide `on` at `frame`: a picture of slide `shows` with the link, the outline
     /// and the object, 戻る as `returns`. The card's shape id.
-    fn zoom_card_commands(&mut self, on: SlideId, frame: EmuRect, target: ZoomTarget, shows: SlideId, returns: bool, index: usize, extra: usize) -> (Vec<Command>, ShapeId) {
+    fn zoom_card_commands(&mut self, on: SlideId, frame: EmuRect, target: ZoomTarget, shows: SlideId, returns: bool, index: usize, extra: usize, cx: &mut Context<Self>) -> (Vec<Command>, ShapeId) {
         // What the card goes to, for the link's tooltip: "3. Title" for a slide, "Section: Title of its first slide" for a section.
         let title = self
             .presentation()
@@ -134,9 +158,14 @@ impl BaseEditor {
         };
         let size = self.presentation().size_of(self.presentation().slide(shows).unwrap_or_else(|| self.slide()));
         let aspect = size.height as f64 / size.width.max(1) as f64;
-        let png = self.slide_thumbnail_png(shows, thumbnail_width(frame), aspect);
+        let width = thumbnail_width(frame);
+        let png = self.slide_thumbnail_png(shows, width, aspect);
         let media = self.document.ids().add_media(ibis_doc_model::MediaFormat::Png, png.clone());
         self.resources.add_picture(media, ibis_doc_model::MediaFormat::Png, &png);
+        #[cfg(target_family = "wasm")]
+        self.enqueue_zoom_thumbnail(shows, width, media, cx);
+        #[cfg(not(target_family = "wasm"))]
+        let _ = cx;
         let id = self.document.ids().new_shape_id();
         let mut picture = Picture::new(media);
         picture.stroke = Some(card_stroke());
@@ -157,12 +186,17 @@ impl BaseEditor {
     }
 
     /// The picture of slide `shows` for the card `shape` of the current slide, as new media.
-    pub(crate) fn zoom_preview_media(&mut self, shows: SlideId, shape: ShapeId) -> ibis_doc_model::MediaId {
+    pub(crate) fn zoom_preview_media(&mut self, shows: SlideId, shape: ShapeId, cx: &mut Context<Self>) -> ibis_doc_model::MediaId {
         let frame = self.slide().shape(shape).map_or(EmuRect::new(0, 0, 3_048_000, 1_714_500), |s| s.frame);
         let size = self.presentation().size_of(self.presentation().slide(shows).unwrap_or_else(|| self.slide()));
-        let png = self.slide_thumbnail_png(shows, thumbnail_width(frame), size.height as f64 / size.width.max(1) as f64);
+        let width = thumbnail_width(frame);
+        let png = self.slide_thumbnail_png(shows, width, size.height as f64 / size.width.max(1) as f64);
         let media = self.document.ids().add_media(ibis_doc_model::MediaFormat::Png, png.clone());
         self.resources.add_picture(media, ibis_doc_model::MediaFormat::Png, &png);
+        #[cfg(target_family = "wasm")]
+        self.enqueue_zoom_thumbnail(shows, width, media, cx);
+        #[cfg(not(target_family = "wasm"))]
+        let _ = cx;
         media
     }
 
@@ -182,7 +216,7 @@ impl BaseEditor {
         let frame = self.zoom_card_frame(nth);
         let creation = None;
         let index = self.slide().shapes.len();
-        let (commands, id) = self.zoom_card_commands(self.current_slide, frame, ZoomTarget::Slide { slide: target, creation_id: creation }, target, false, index, 0);
+        let (commands, id) = self.zoom_card_commands(self.current_slide, frame, ZoomTarget::Slide { slide: target, creation_id: creation }, target, false, index, 0, cx);
         self.run(commands, cx);
         self.set_selection(vec![id]);
         Some(id)
@@ -194,7 +228,7 @@ impl BaseEditor {
         let nth = self.slide().zoom_objects.len();
         let frame = self.zoom_card_frame(nth);
         let index = self.slide().shapes.len();
-        let (commands, id) = self.zoom_card_commands(self.current_slide, frame, ZoomTarget::Section { section_id: section_id.to_string() }, first, true, index, 0);
+        let (commands, id) = self.zoom_card_commands(self.current_slide, frame, ZoomTarget::Section { section_id: section_id.to_string() }, first, true, index, 0, cx);
         self.run(commands, cx);
         self.set_selection(vec![id]);
         Some(id)
@@ -241,7 +275,7 @@ impl BaseEditor {
         let mut card_commands = Vec::new();
         for (i, (section_id, first, frame)) in prepared.into_iter().enumerate() {
             let index = self.presentation().slide(slide_id).map_or(0, |s| s.shapes.len() + i);
-            let (c, id) = self.zoom_card_commands(slide_id, frame, ZoomTarget::Summary { section_id, index: i }, first, true, index, i);
+            let (c, id) = self.zoom_card_commands(slide_id, frame, ZoomTarget::Summary { section_id, index: i }, first, true, index, i, cx);
             card_commands.extend(c);
             cards.push(id);
         }
@@ -280,9 +314,12 @@ impl BaseEditor {
         for (on, shape, first) in relink {
             let Some(frame) = self.presentation().slide(on).and_then(|s| s.shape(shape)).map(|s| s.frame) else { continue };
             let size = self.presentation().size_of(self.presentation().slide(first).unwrap_or_else(|| self.slide()));
-            let png = self.slide_thumbnail_png(first, thumbnail_width(frame), size.height as f64 / size.width.max(1) as f64);
+            let width = thumbnail_width(frame);
+            let png = self.slide_thumbnail_png(first, width, size.height as f64 / size.width.max(1) as f64);
             let media = self.document.ids().add_media(ibis_doc_model::MediaFormat::Png, png.clone());
             self.resources.add_picture(media, ibis_doc_model::MediaFormat::Png, &png);
+            #[cfg(target_family = "wasm")]
+            self.enqueue_zoom_thumbnail(first, width, media, cx);
             let Some(ShapeKind::Picture(old)) = self.presentation().slide(on).and_then(|s| s.shape(shape)).map(|s| s.kind.clone()) else { continue };
             let mut picture = old;
             picture.media = media;

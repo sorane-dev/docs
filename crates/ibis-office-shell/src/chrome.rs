@@ -235,11 +235,7 @@ pub enum MenuEntry {
 /// The menu items whose command has no browser version yet (it says 「ブラウザー版ではまだ使えません」, or does nothing): they are shown disabled in the browser (ibisWorks F-002). What the browser does write
 /// (PDF, the document's other formats, HTML) is not here. A command that gets a browser version leaves this list, and its function leaves the `exporting-is-not-yet-available-in-the-browser-ve` text.
 pub const NOT_IN_THE_BROWSER: &[&str] = &[
-    "file.export.png",
-    "file.export.gif",
     "file.export.svg",
-    "pptx.export-slide-png",
-    "pptx.export-all-slides-png",
 ];
 
 /// Whether the item `id` is not usable in this build: in the browser build, one of [`NOT_IN_THE_BROWSER`].

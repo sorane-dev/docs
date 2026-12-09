@@ -751,6 +751,32 @@ impl FormatEditor for PdfDocument {
             .collect()
     }
 
+    fn offscreen_page_layer(editor: &BaseEditor, page_index: usize) -> Option<AnyElement> {
+        let viewer = viewer_of(editor)?;
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let Ok(mut viewer) = viewer.try_lock() else {
+                        return;
+                    };
+                    let Some(width_pt) = viewer.pages.get(page_index).map(|info| info.crop_box.width()) else {
+                        return;
+                    };
+                    let scale = f32::from(bounds.size.width) / width_pt.max(1.0);
+                    viewer.begin_frame();
+                    let _ = viewer.paint_page(page_index, bounds.origin, scale, window, cx);
+                    viewer.end_frame(window);
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .into_any_element(),
+        )
+    }
+
     fn render_body(
         editor: &mut BaseEditor,
         _window: &mut Window,
