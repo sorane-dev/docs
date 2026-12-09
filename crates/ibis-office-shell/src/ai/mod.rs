@@ -8,10 +8,16 @@
 pub mod connection;
 pub mod key_seal;
 pub mod models;
-/// Whether this build has the AIアシスタント: not the browser's (it has neither `curl` nor an operating system's vault, and the keys of the browser's host are another
-/// work: `tasks/doc/design/229-ai-assistant.md` 0). The entries (the sidebar row, the title row's button, the key) and the settings page's contents follow.
+/// Whether this build has the AIアシスタント: always on native, host-controlled when embedded in a browser host
+/// (`host::is_connected()`), and enabled with browser-local connections + `fetch` in standalone browser mode.
 pub fn available() -> bool {
-    cfg!(not(target_family = "wasm")) || host_ai::available()
+    if cfg!(not(target_family = "wasm")) {
+        true
+    } else if crate::host::is_connected() {
+        host_ai::available()
+    } else {
+        true
+    }
 }
 
 pub mod aws;
@@ -36,6 +42,8 @@ pub mod link {
         "answered"
     }
 }
+#[cfg(target_family = "wasm")]
+pub(crate) mod web_fetch;
 pub mod client;
 pub mod panel;
 pub mod send_log;
@@ -48,11 +56,15 @@ mod failure_tests;
 
 #[cfg(test)]
 mod tests {
-    /// The AIアシスタント is the desktop's, and the browser's when the host stands in for the AI (K0110): the entries are made only where `available()` says so (without a host in the
-    /// browser it is false), and the three screens' sidebar rows follow it at run time (`ai_assistant`).
+    /// The AIアシスタント is available on desktop, in standalone browser mode, and in host-embedded mode when the host enables it (K0110).
     #[test]
     fn ai229_entries_follow_available() {
-        assert_eq!(super::available(), cfg!(not(target_family = "wasm")) || super::host_ai::available());
+        let expected = if cfg!(not(target_family = "wasm")) || !crate::host::is_connected() {
+            true
+        } else {
+            super::host_ai::available()
+        };
+        assert_eq!(super::available(), expected);
         for screen in ["docx", "xlsx", "pptx"] {
             let source = std::fs::read_to_string(format!("{}/../ibis-office-{screen}/src/sidebars.rs", env!("CARGO_MANIFEST_DIR"))).expect("the table");
             let line = source.lines().find(|l| l.contains("sidebar_def!(\"sidebar.ai-assistant\"")).unwrap_or_else(|| panic!("{screen}: no row"));

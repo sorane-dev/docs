@@ -27,7 +27,6 @@ pub mod ai_chat_cards;
 pub mod ai_assistant_mcp;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod ai_assistant_acp;
-#[cfg(not(target_family = "wasm"))]
 mod ai_history;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod assistant_socket;
@@ -188,6 +187,7 @@ pub mod thesaurus;
 pub mod word_count;
 pub mod chrome_defaults;
 pub mod infobar;
+pub(crate) mod ai_dlp;
 pub mod format;
 pub mod font_list;
 pub mod font_setup;
@@ -199,7 +199,8 @@ pub mod resource_list;
 pub mod font_setup_dialog;
 pub mod classification_dialog;
 pub mod pdf_redaction_dialog;
-#[cfg(not(target_family = "wasm"))]
+pub mod sanitize_dialog;
+pub mod tabular_anonymize_dialog;
 pub mod distribution_dialog;
 #[cfg(not(target_family = "wasm"))]
 pub mod ocr_setup_dialog;
@@ -230,7 +231,6 @@ pub mod toolbar_preview;
 pub mod update;
 pub mod about;
 pub(crate) mod modify_password;
-#[cfg(not(target_family = "wasm"))]
 pub mod password_window;
 pub mod icons;
 pub mod palette;
@@ -287,9 +287,8 @@ pub mod save;
 pub mod signature;
 pub mod signature_trust;
 pub mod pii_check;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
 pub mod submission_copy;
-#[cfg(not(target_family = "wasm"))]
 pub mod dicom_dialog;
 pub mod save_location;
 #[cfg(all(any(target_os = "macos", target_os = "linux", windows), feature = "scenarios"))]

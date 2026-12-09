@@ -52,19 +52,35 @@ fn label(name: &str, law: &LawDoc) -> String {
 }
 
 impl BaseEditor {
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn has_law_source(&self) -> bool {
         if self.kind() != ibis_formats::Kind::Document || self.loading {
             return false;
         }
-        self.file_path().as_deref().is_some_and(|path| {
-            let name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            name.ends_with(".lawtext") || name.ends_with(".law.txt")
-        }) || self.presentation().flow.as_ref().is_some_and(|flow| {
+        #[cfg(target_family = "wasm")]
+        if self.web.law_source.is_some() {
+            return true;
+        }
+        let named_law = {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                self.file_path().as_deref().is_some_and(|path| {
+                    let name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_ascii_lowercase();
+                    name.ends_with(".lawtext") || name.ends_with(".law.txt")
+                })
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                self.file_name.as_deref().is_some_and(|n| {
+                    let name = n.to_ascii_lowercase();
+                    name.ends_with(".lawtext") || name.ends_with(".law.txt")
+                })
+            }
+        };
+        named_law || self.presentation().flow.as_ref().is_some_and(|flow| {
             flow.body.iter().take(8).any(|block| match block {
                 ibis_doc_model::flow::Block::Paragraph(p) => {
                     p.text().trim_start().starts_with("法令番号:")
@@ -111,6 +127,39 @@ impl BaseEditor {
         .detach();
     }
 
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn compare_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.compare_law_with_browser_file(window, cx);
+    }
+
+    /// Whether in-memory `(file_name, bytes)` contains a recognized statute input (`.lawtext`, `.law.txt`, e-Gov Law XML, or `lawtext` Markdown).
+    pub fn is_law_comparison_bytes(file_name: &str, raw: &[u8]) -> bool {
+        let name = file_name.to_ascii_lowercase();
+        if name.ends_with(".lawtext") || name.ends_with(".law.txt") {
+            return true;
+        }
+        if ![".xml", ".md", ".txt"].iter().any(|ext| name.ends_with(ext)) {
+            return false;
+        }
+        let mut probe = raw[..raw.len().min(8192)].to_vec();
+        if let Err(error) = std::str::from_utf8(&probe) {
+            if error.error_len().is_some() {
+                return false;
+            }
+            probe.truncate(error.valid_up_to());
+        }
+        if name.ends_with(".xml") {
+            return ibis_lawtext::is_law_xml(&probe);
+        }
+        if name.ends_with(".txt") {
+            return ibis_lawtext::is_lawtext(&probe);
+        }
+        std::str::from_utf8(&probe).is_ok_and(|head| {
+            let head = head.trim_start_matches('\u{feff}').trim_start();
+            head.starts_with("---") && (head.contains("x-ibis-format: lawtext") || head.contains("type: lawtext"))
+        })
+    }
+
     /// The selected file contains a recognized statute input.
     #[cfg(not(target_family = "wasm"))]
     pub fn is_law_comparison_file(path: &std::path::Path) -> bool {
@@ -136,23 +185,7 @@ impl BaseEditor {
         if file.take(8192).read_to_end(&mut data).is_err() {
             return false;
         }
-        // A bounded probe can end in the middle of a UTF-8 character.
-        if let Err(error) = std::str::from_utf8(&data) {
-            if error.error_len().is_some() {
-                return false;
-            }
-            data.truncate(error.valid_up_to());
-        }
-        if name.ends_with(".xml") {
-            return ibis_lawtext::is_law_xml(&data);
-        }
-        if name.ends_with(".txt") {
-            return ibis_lawtext::is_lawtext(&data);
-        }
-        std::str::from_utf8(&data).is_ok_and(|head| {
-            let head = head.trim_start_matches('\u{feff}').trim_start();
-            head.starts_with("---") && (head.contains("x-ibis-format: lawtext") || head.contains("type: lawtext"))
-        })
+        Self::is_law_comparison_bytes(&name, &data)
     }
 
     /// Open a statute comparison from the normal document-comparison command.
@@ -201,23 +234,42 @@ impl BaseEditor {
     }
 
     #[cfg(target_family = "wasm")]
-    pub fn compare_law_with_browser_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.loading
+    pub fn has_web_law_source(&self) -> bool {
+        self.has_law_source()
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn current_web_law_doc(&self) -> Result<LawDoc, String> {
+        if !self.is_dirty()
+            && !self.document.can_undo()
+            && let Some(raw) = &self.web.law_source
+            && let Ok(source) = std::str::from_utf8(raw)
+            && let Ok(parsed) = parse_law_input(source)
+        {
+            return Ok(parsed);
+        }
+        crate::ai_assistant::presentation_law(self.presentation())
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub fn compare_law_with_picked_bytes(
+        &mut self,
+        baseline_name: String,
+        baseline_bytes: Vec<u8>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_document
+            || self.loading
+            || self.kind() != ibis_formats::Kind::Document
             || crate::embed::is_view_only()
             || !crate::host::options().local_files
             || !crate::host::export_allowed("docx")
         {
             return;
         }
-        let Some(active) = self.web.law_source.clone() else {
-            self.show_alert(text("compare.failed"), text("compare.open-law-first"), cx);
-            return;
-        };
         self.commit_edit(window, cx);
-        if self.is_dirty() || self.document.can_undo() {
-            self.show_alert(text("compare.failed"), text("compare.browser-unedited"), cx);
-            return;
-        }
+        let revised = self.current_web_law_doc();
         let active_name = self
             .file_name
             .clone()
@@ -225,13 +277,47 @@ impl BaseEditor {
         self.run_statute_comparison(
             active_name,
             async move {
-                let Some((name, bytes)) = crate::web::pick_file().await? else {
+                let source = std::str::from_utf8(&baseline_bytes).map_err(|error| error.to_string())?;
+                let baseline = parse_law_input(source).map_err(|error| error.to_string())?;
+                let revised = revised?;
+                Ok(Some((baseline_name, baseline, revised)))
+            },
+            window,
+            cx,
+        );
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub fn compare_law_with_browser_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_document
+            || self.loading
+            || self.kind() != ibis_formats::Kind::Document
+            || crate::embed::is_view_only()
+            || !crate::host::options().local_files
+            || !crate::host::export_allowed("docx")
+        {
+            return;
+        }
+        self.commit_edit(window, cx);
+        let revised = match self.current_web_law_doc() {
+            Ok(doc) => doc,
+            Err(_) => {
+                self.show_alert(text("compare.failed"), text("compare.open-law-first"), cx);
+                return;
+            }
+        };
+        let active_name = self
+            .file_name
+            .clone()
+            .unwrap_or_else(|| text("file.new.document"));
+        self.run_statute_comparison(
+            active_name,
+            async move {
+                let Some((name, bytes)) = crate::web::pick_files(".xml,.lawtext,.txt,.md").await.map(|v| v.into_iter().next())? else {
                     return Ok(None);
                 };
                 let source = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
                 let baseline = parse_law_input(source).map_err(|error| error.to_string())?;
-                let source = std::str::from_utf8(&active).map_err(|error| error.to_string())?;
-                let revised = parse_law_input(source).map_err(|error| error.to_string())?;
                 Ok(Some((name, baseline, revised)))
             },
             window,
@@ -247,6 +333,7 @@ impl BaseEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let open_in_tab = cfg!(not(target_family = "wasm")) || crate::window_editors::has_window_factory(cx);
         cx.spawn_in(window, async move |this, cx| {
             let (baseline_name, mut old, mut new) = match inputs.await {
                 Ok(Some(laws)) => laws,
@@ -267,10 +354,7 @@ impl BaseEditor {
             }
             let mut old_name = baseline_name.as_str();
             let mut new_name = active_name.as_ref();
-            #[cfg(target_family = "wasm")]
-            let output = "compare.download-result";
-            #[cfg(not(target_family = "wasm"))]
-            let output = "compare.open-result";
+            let output = if open_in_tab { "compare.open-result" } else { "compare.download-result" };
             loop {
                 let detail = format!(
                     "{}\n{}\n\n{}\n{}",
@@ -312,19 +396,30 @@ impl BaseEditor {
             let name = format!("{title} {}.docx", text("compare.law-result"));
             #[cfg(target_family = "wasm")]
             {
-                let result = ibis_lawtext::comparison_docx(&old, &new);
-                let _ = this.update_in(cx, |editor, window, cx| match result {
-                    Ok(bytes) => {
-                        editor.browser_export(
-                            name,
-                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                            bytes,
-                            window,
-                            cx,
-                        );
-                    }
-                    Err(error) => editor.show_alert(text("compare.failed"), error.to_string().into(), cx),
-                });
+                if open_in_tab {
+                    let opened = ibis_lawtext::open_comparison_document(&old, &new);
+                    let _ = this.update(cx, |editor, cx| match opened {
+                        Ok(document) => crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
+                            editor.load(document.presentation, name.into(), window, cx);
+                            editor.source = Some(std::sync::Arc::new(document.source));
+                        }),
+                        Err(error) => editor.show_alert(text("compare.failed"), error.to_string().into(), cx),
+                    });
+                } else {
+                    let result = ibis_lawtext::comparison_docx(&old, &new);
+                    let _ = this.update_in(cx, |editor, window, cx| match result {
+                        Ok(bytes) => {
+                            editor.browser_export(
+                                name,
+                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                bytes,
+                                window,
+                                cx,
+                            );
+                        }
+                        Err(error) => editor.show_alert(text("compare.failed"), error.to_string().into(), cx),
+                    });
+                }
             }
             #[cfg(not(target_family = "wasm"))]
             {

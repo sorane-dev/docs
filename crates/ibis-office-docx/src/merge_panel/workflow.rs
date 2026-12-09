@@ -131,14 +131,20 @@ impl MergeImport {
 pub(crate) fn read_recipient_file(path: &std::path::Path) -> Result<MergeImport, String> {
     let error = || tr("docx.merge-panel.cannot-read-file").to_string();
     let bytes = std::fs::read(path).map_err(|_| error())?;
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    read_recipient_bytes(&name, &bytes)
+}
+
+/// In-memory recipient list reader shared between native file paths and WASM uploads.
+pub(crate) fn read_recipient_bytes(name: &str, bytes: &[u8]) -> Result<MergeImport, String> {
+    let error = || tr("docx.merge-panel.cannot-read-file").to_string();
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
     let sheets: Vec<(String, String)> = match ext.as_str() {
         "xlsx" | "xlsm" | "xls" => {
-            let book = ibis_odf::read(&bytes).map_err(|_| error())?;
+            let book = ibis_odf::read(bytes).map_err(|_| error())?;
             if book.workbook.is_none() {
                 return Err(error());
             }
@@ -156,7 +162,7 @@ pub(crate) fn read_recipient_file(path: &std::path::Path) -> Result<MergeImport,
         }
         "csv" | "tsv" => vec![(
             tr("merge.flow.data").to_string(),
-            ibis_formats::csv::decode(&bytes).map_err(|_| error())?,
+            ibis_formats::csv::decode(bytes).map_err(|_| error())?,
         )],
         _ => return Err(tr("merge.flow.unsupported").to_string()),
     };
@@ -167,7 +173,7 @@ pub(crate) fn read_recipient_file(path: &std::path::Path) -> Result<MergeImport,
     let end_row = rows.len().max(1);
     let end_column = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
     Ok(MergeImport {
-        name: path
+        name: std::path::Path::new(name)
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()

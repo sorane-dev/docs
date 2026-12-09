@@ -713,7 +713,10 @@ fn page_spans(edges: &[i64], breaks: &[i64], start: i64, end: i64, room: f64, ti
 /// The pages a worksheet prints on (as spans of the slide, EMU), for the
 /// page break preview and the page layout view: the cut lines are where it
 /// breaks; and the scale it prints at (cells are drawn at that scale on paper).
-#[cfg(all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"))]
+#[cfg(any(
+    all(any(target_os = "macos", target_os = "linux", target_os = "windows"), feature = "export"),
+    target_family = "wasm",
+))]
 pub(crate) fn preview_pages(presentation: &Presentation, slide: &Slide, resources: &Resources) -> (f64, Vec<EmuRect>) {
     // Excel breaks the pages of its preview where it prints them: on the printer's columns and rows (`windows_print_geometry`), not on the screen's (a 72-pixel column of 游ゴシック 11 prints
     // 8 to the A4 page, where the screen's widths would take 9). The pages are worked out on the printed layout of a copy and put back where the same columns and rows are on the screen.
@@ -1821,8 +1824,13 @@ fn outline_text(presentation: &Presentation, numbers: &[usize]) -> crate::export
 /// The handout marks with the number each shown slide carries under it: the slide's own number (`first_slide_number` counted in).
 fn marks_with_numbers(options: &Options, presentation: &Presentation, numbers: &[usize]) -> crate::export_print::HandoutMarks {
     let mut marks = options.handout_marks.clone();
-    marks.slide_numbers = slide_numbers(presentation.first_slide_number, numbers);
-    marks.slide_size_pt = Some((presentation.slide_size.width as f32 / 12_700.0, presentation.slide_size.height as f32 / 12_700.0));
+    marks.slide_numbers = if presentation.flow.is_some() { Vec::new() } else { slide_numbers(presentation.first_slide_number, numbers) };
+    let size = if presentation.flow.is_some() {
+        numbers.first().and_then(|&n| presentation.slides.get(n.saturating_sub(1))).map(|s| presentation.size_of(s)).unwrap_or(presentation.slide_size)
+    } else {
+        presentation.slide_size
+    };
+    marks.slide_size_pt = Some((size.width as f32 / 12_700.0, size.height as f32 / 12_700.0));
     marks.on_paper = handout_paper(options);
     marks
 }
@@ -1968,8 +1976,11 @@ pub(crate) fn render(
     } else {
         None
     };
-    // 配布資料, ノート ページ and アウトライン of a presentation in the vector PDF: the slides' records are kept to be put on those pages.
-    let pages_asked = vector.is_some() && (options.handout.is_some() || options.notes_pages || options.outline_pages) && presentation.workbook.is_none() && presentation.flow.is_none();
+    // 配布資料, ノート ページ and アウトライン of a presentation (and N-up pages of a flow document) in the vector PDF: the slides' records are kept to be put on those pages.
+    let pages_asked = vector.is_some()
+        && presentation.workbook.is_none()
+        && ((presentation.flow.is_none() && (options.handout.is_some() || options.notes_pages || options.outline_pages))
+            || (presentation.flow.is_some() && options.handout.is_some()));
     let mut slide_records: Vec<crate::export_print::SlideRecords> = Vec::new();
     crate::render::chart_view::VECTOR_EXPORT.with(|v| v.set(vector.is_some()));
     // The window a vector PDF's pages are drawn in, and its size.
@@ -3050,6 +3061,43 @@ mod tests {
     if !["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some()) { return; }
         assert_eq!(slide_numbers(1, &[1, 3, 4, 5]), [1, 3, 4, 5]);
         assert_eq!(slide_numbers(5, &[1, 2, 3, 4]), [5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn marks_omit_slide_numbers_and_use_flow_page_size_for_flow_documents() {
+        let mut presentation = ibis_doc_model::Presentation::new();
+        let a4_emu = ibis_doc_model::EmuSize { width: 7_560_000, height: 10_692_000 };
+        presentation.flow = Some(std::sync::Arc::new(ibis_doc_model::FlowDocument::default()));
+        presentation.slides[0].size = Some(a4_emu);
+        let options = super::Options {
+            format: super::Format::Pdf,
+            out_dir: std::path::PathBuf::from("."),
+            name: "doc".into(),
+            width: 0,
+            dpi: 0,
+            slides: vec![1],
+            layout: false,
+            file_name: None,
+            print_backgrounds: false,
+            print_hidden_text: false,
+            print_markup: false,
+            color: crate::export_print::PrintColor::Color,
+            handout: Some(2),
+            frame: true,
+            handout_landscape: false,
+            paper: None,
+            fit_paper: false,
+            notes_pages: false,
+            outline_pages: false,
+            notes_source: None,
+            embed_source: None,
+            handout_marks: crate::export_print::HandoutMarks::default(),
+        };
+        let marks = super::marks_with_numbers(&options, &presentation, &[1]);
+        assert!(marks.slide_numbers.is_empty());
+        let expected_w = a4_emu.width as f32 / 12_700.0;
+        let expected_h = a4_emu.height as f32 / 12_700.0;
+        assert_eq!(marks.slide_size_pt, Some((expected_w, expected_h)));
     }
 
     #[test]

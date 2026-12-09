@@ -2,11 +2,10 @@
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-#[cfg(not(target_family = "wasm"))]
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
-use ibis_doc_model::FlowPos;
+use ibis_doc_model::{FlowDocument, FlowPos};
 
 use crate::ext::*;
 use crate::shell::chrome::SidebarPanel;
@@ -14,34 +13,31 @@ use crate::shell::editor::BaseEditor;
 use crate::shell::i18n::text;
 
 #[cfg(not(target_family = "wasm"))]
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-#[cfg(not(target_family = "wasm"))]
-use ibis_doc_model::FlowDocument;
 use ibis_formats::form_template;
-#[cfg(not(target_family = "wasm"))]
 use ibis_formats::form_template::TooLong;
 
 #[cfg(not(target_family = "wasm"))]
+type LoadedFormFile = PathBuf;
+#[cfg(target_family = "wasm")]
+type LoadedFormFile = (String, String);
+
 #[derive(Default)]
 pub(crate) struct FormCheckState {
-    definition: Option<PathBuf>,
-    record: Option<PathBuf>,
+    definition: Option<LoadedFormFile>,
+    record: Option<LoadedFormFile>,
     /// The fields longer than their `maxChars` (the record is refused while there are any), or why the check could not be made.
     result: Option<(Arc<FlowDocument>, Result<Vec<TooLong>, String>)>,
 }
 
-#[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Copy)]
 enum FormInput {
     Definition,
     Record,
 }
 
-#[cfg(not(target_family = "wasm"))]
 impl FormInput {
     fn label(self) -> &'static str {
         match self {
@@ -92,7 +88,6 @@ impl BaseEditor {
         false
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn pick_student_form_input(
         &mut self,
         input: FormInput,
@@ -102,46 +97,79 @@ impl BaseEditor {
         let Some(document) = self.flow().cloned() else {
             return;
         };
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            extensions: vec!["json".into(), "yaml".into(), "yml".into()],
-            multiple: false,
-            prompt: Some(text(input.label())),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = this.update_in(cx, |editor, _, cx| {
-                if !editor
-                    .flow()
-                    .is_some_and(|current| Arc::ptr_eq(current, &document))
-                {
-                    return;
-                }
-                let Some(state) = editor
-                    .doc_state_mut()
-                    .filter(|state| state.student_record_open)
-                else {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                extensions: vec!["json".into(), "yaml".into(), "yml".into()],
+                multiple: false,
+                prompt: Some(text(input.label())),
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else {
                     return;
                 };
-                let check = &mut state.student_form_check;
-                match input {
-                    FormInput::Definition => check.definition = Some(path),
-                    FormInput::Record => check.record = Some(path),
-                }
-                check.result = None;
-                cx.notify();
-            });
-        })
-        .detach();
+                let Some(path) = paths.into_iter().next() else {
+                    return;
+                };
+                let _ = this.update_in(cx, |editor, _, cx| {
+                    if !editor
+                        .flow()
+                        .is_some_and(|current| Arc::ptr_eq(current, &document))
+                    {
+                        return;
+                    }
+                    let Some(state) = editor
+                        .doc_state_mut()
+                        .filter(|state| state.student_record_open)
+                    else {
+                        return;
+                    };
+                    let check = &mut state.student_form_check;
+                    match input {
+                        FormInput::Definition => check.definition = Some(path),
+                        FormInput::Record => check.record = Some(path),
+                    }
+                    check.result = None;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.pick_file_bytes(
+                Some(text(input.label())),
+                vec!["json".into(), "yaml".into(), "yml".into()],
+                window,
+                cx,
+                move |editor, name, bytes, _, cx| {
+                    if !editor
+                        .flow()
+                        .is_some_and(|current| Arc::ptr_eq(current, &document))
+                    {
+                        return;
+                    }
+                    let Some(state) = editor
+                        .doc_state_mut()
+                        .filter(|state| state.student_record_open)
+                    else {
+                        return;
+                    };
+                    let content = String::from_utf8_lossy(&bytes).into_owned();
+                    let check = &mut state.student_form_check;
+                    match input {
+                        FormInput::Definition => check.definition = Some((name, content)),
+                        FormInput::Record => check.record = Some((name, content)),
+                    }
+                    check.result = None;
+                    cx.notify();
+                },
+            );
+        }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn check_student_form(&mut self, cx: &mut Context<Self>) {
         let Some(document) = self.flow().cloned() else {
             return;
@@ -154,19 +182,27 @@ impl BaseEditor {
             return;
         };
         let result = (|| {
-            fn read(path: &Path) -> Result<String, String> {
-                std::fs::read_to_string(path)
-                    .map_err(|_| text("docx.student-record.form-read-error").to_string())
-            }
-            fn yaml(path: &Path) -> bool {
-                matches!(
-                    path.extension().and_then(|e| e.to_str()),
+            #[cfg(not(target_family = "wasm"))]
+            fn read(file: &Path) -> Result<(String, bool), String> {
+                let raw = std::fs::read_to_string(file)
+                    .map_err(|_| text("docx.student-record.form-read-error").to_string())?;
+                let is_yaml = matches!(
+                    file.extension().and_then(|e| e.to_str()),
                     Some("yaml" | "yml")
-                )
+                );
+                Ok((raw, is_yaml))
             }
-            let definition = form_template::parse_input(&read(definition)?, yaml(definition))
+            #[cfg(target_family = "wasm")]
+            fn read((name, raw): &(String, String)) -> Result<(String, bool), String> {
+                let lower = name.to_ascii_lowercase();
+                let is_yaml = lower.ends_with(".yaml") || lower.ends_with(".yml");
+                Ok((raw.clone(), is_yaml))
+            }
+            let (def_raw, def_yaml) = read(definition)?;
+            let (rec_raw, rec_yaml) = read(record)?;
+            let definition = form_template::parse_input(&def_raw, def_yaml)
                 .map_err(|_| text("docx.student-record.form-parse-error").to_string())?;
-            let record = form_template::parse_input(&read(record)?, yaml(record))
+            let record = form_template::parse_input(&rec_raw, rec_yaml)
                 .map_err(|_| text("docx.student-record.form-parse-error").to_string())?;
             // A record with a field over its maxChars is refused when it is written, so the fields are listed (each one leads to its
             // place in the template) rather than the fill's single error.
@@ -182,7 +218,6 @@ impl BaseEditor {
         cx.notify();
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn student_form_diagnostics(&self, cx: &mut Context<Self>) -> Option<Div> {
         use crate::shell::chrome::action_button;
         let document = self.flow()?;
@@ -197,7 +232,7 @@ impl BaseEditor {
                 .font_weight(FontWeight::MEDIUM)
                 .child(text("docx.student-record.form-preflight")),
         );
-        for (index, (input, path)) in [
+        for (index, (input, file)) in [
             (FormInput::Definition, &check.definition),
             (FormInput::Record, &check.record),
         ]
@@ -212,8 +247,12 @@ impl BaseEditor {
                         editor.pick_student_form_input(input, window, cx)
                     })),
             );
-            if let Some(name) = path.as_ref().and_then(|p| p.file_name()) {
-                body = body.child(div().text_sm().child(name.to_string_lossy().into_owned()));
+            #[cfg(not(target_family = "wasm"))]
+            let shown_name = file.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+            #[cfg(target_family = "wasm")]
+            let shown_name = file.as_ref().map(|(name, _)| name.clone());
+            if let Some(name) = shown_name {
+                body = body.child(div().text_sm().child(name));
             }
         }
         if check.definition.is_some() && check.record.is_some() {
@@ -284,10 +323,7 @@ impl BaseEditor {
         }
 
         let mut body = v_flex().w_full().min_w_0().p_3().gap_3();
-        #[cfg(not(target_family = "wasm"))]
         let form = self.student_form_diagnostics(cx);
-        #[cfg(target_family = "wasm")]
-        let form: Option<Div> = None;
         let has_form = form.is_some();
         if let Some(form) = form {
             body = body.child(form);

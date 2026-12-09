@@ -770,8 +770,16 @@ export async function openCrossDeviceVcModal({
     const relPath = `credentials/mobile-${stamp}.sd-jwt`;
     if (typeof onImportCredential === "function") {
       await onImportCredential(relPath, credentialText);
-    } else if (typeof window !== "undefined" && typeof window.ibisOfficeHydrateWebVaultFile === "function") {
-      window.ibisOfficeHydrateWebVaultFile(relPath, credentialText);
+    } else if (typeof window !== "undefined") {
+      if (typeof window.ibisOfficeHydrateWebVaultFile === "function") {
+        window.ibisOfficeHydrateWebVaultFile(relPath, credentialText);
+      }
+      if (typeof (window as unknown as { soranePersistWebVaultFile?: (p: string, b: Uint8Array) => void }).soranePersistWebVaultFile === "function") {
+        (window as unknown as { soranePersistWebVaultFile: (p: string, b: Uint8Array) => void }).soranePersistWebVaultFile(
+          relPath,
+          new TextEncoder().encode(credentialText),
+        );
+      }
     }
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("sorane:vc-imported", {

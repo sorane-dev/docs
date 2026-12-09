@@ -458,6 +458,66 @@ impl BaseEditor {
             return;
         }
 
+        #[cfg(target_family = "wasm")]
+        if let Some(pdf_bytes) = self.presentation().pdf_bytes.clone() {
+            let base_name = self
+                .current_file_name_str()
+                .unwrap_or_else(|| "document.pdf".to_string());
+            let suggested = if want_rename {
+                label
+                    .suggested_filename(&base_name)
+                    .unwrap_or_else(|| base_name.clone())
+            } else {
+                base_name
+            };
+            self.sensitivity_label = Some(label.clone());
+            if label.requires_dlp_guard() {
+                self.ai_dlp_override = false;
+            }
+            self.close_classification_dialog(window, cx);
+            crate::web::local_fonts_start();
+            cx.spawn_in(window, async move |this, cx| {
+                crate::web::ensure_pdf_banner_cjk_font().await;
+                let stamped = ibis_formats::sensitivity::apply_classification_label(
+                    &pdf_bytes,
+                    Some(&suggested),
+                    &opts,
+                );
+                let _ = this.update_in(cx, |this, window, cx| match stamped {
+                    Ok((out_bytes, _)) => {
+                        let status_msg = tformat(
+                            "shell.classification.pdf-saved",
+                            &[("name", &suggested)],
+                        );
+                        let status_after = status_msg.clone();
+                        let waiting = this.download_gated(
+                            suggested,
+                            "application/pdf".to_string(),
+                            out_bytes,
+                            crate::host::LocalSaveKind::Export,
+                            Some(Box::new(move |this, _window, cx| {
+                                this.set_status(status_after, cx);
+                            })),
+                            window,
+                            cx,
+                        );
+                        if !waiting {
+                            this.set_status(status_msg, cx);
+                        }
+                    }
+                    Err(err) => {
+                        this.show_alert(
+                            text("shell.classification.title"),
+                            err.into(),
+                            cx,
+                        );
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+
         // Editable DOCX / PPTX / XLSX / Markdown: apply directly in-memory and mark dirty.
         let _report =
             apply_classification_to_presentation(self.document.presentation_mut(), &opts);
@@ -511,7 +571,19 @@ impl BaseEditor {
             }
         }
         #[cfg(target_family = "wasm")]
-        let _ = want_rename;
+        if want_rename
+            && !self.is_host_bound()
+            && !crate::embed::is_view_only()
+            && let Some(base_name) = self.current_file_name_str()
+            && let Some(suggested) = label.suggested_filename(&base_name)
+            && suggested != base_name
+        {
+            self.web.local_file_handle = wasm_bindgen::JsValue::UNDEFINED;
+            self.file_name = Some(suggested.into());
+            if self.manages_window_title() {
+                self.refresh_window_title(window);
+            }
+        }
 
         self.set_status(
             tformat(
@@ -825,7 +897,7 @@ impl BaseEditor {
         #[cfg(not(target_family = "wasm"))]
         let can_rename = !is_pdf && !self.is_host_bound() && self.path.is_some();
         #[cfg(target_family = "wasm")]
-        let can_rename = false;
+        let can_rename = !self.is_host_bound() && !crate::embed::is_view_only() && self.file_name.is_some();
 
         let mut body = chrome::panel_form()
             .w(px(500.))
@@ -979,20 +1051,17 @@ impl BaseEditor {
                 .on_click(cx.listener(|e, _, w, cx| e.clear_classification_dialog(w, cx))),
             );
         }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            actions = actions.action(
-                chrome::ActionDefinition::new(
-                    "classification-export-public",
-                    text("shell.classification.export-public"),
-                    chrome::ActionButtonKind::Normal,
-                )
-                .on_click(cx.listener(|e, _, w, cx| {
-                    e.close_classification_dialog(w, cx);
-                    e.export_public_copy(false, w, cx);
-                })),
-            );
-        }
+        actions = actions.action(
+            chrome::ActionDefinition::new(
+                "classification-export-public",
+                text("shell.classification.export-public"),
+                chrome::ActionButtonKind::Normal,
+            )
+            .on_click(cx.listener(|e, _, w, cx| {
+                e.close_classification_dialog(w, cx);
+                e.export_public_copy(false, w, cx);
+            })),
+        );
         actions = actions.action(chrome::dialog_cancel_definition(cx));
 
         Some(chrome::SidebarPanel::with_footer(

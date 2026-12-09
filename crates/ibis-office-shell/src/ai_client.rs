@@ -209,7 +209,6 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn context_bytes(&self) -> usize {
         let message = serde_json::to_vec(self).map_or(0, |value| value.len());
         message.saturating_add(self.responses_output.iter().chain(&self.gemini_parts).map(|value| value.to_string().len()).sum())
@@ -2350,7 +2349,18 @@ async fn stream_browser_chat_completion(
         payload["messages"] = serde_json::json!(gemini_compatible_messages(&outbound));
     }
     if use_tools {
-        payload["tools"] = serde_json::to_value(&tools).map_err(|_| "invalid_message".to_string())?;
+        if matches!(provider, BrowserProvider::GoogleGeminiOAuth | BrowserProvider::Gemini) {
+            let normalized: Vec<ToolDefinition> = tools
+                .into_iter()
+                .map(|mut tool| {
+                    tool.function.parameters = crate::ai::chat::gemini_schema(&tool.function.parameters);
+                    tool
+                })
+                .collect();
+            payload["tools"] = serde_json::to_value(&normalized).map_err(|_| "invalid_message".to_string())?;
+        } else {
+            payload["tools"] = serde_json::to_value(&tools).map_err(|_| "invalid_message".to_string())?;
+        }
     }
     if let Some(purpose) = purpose {
         payload["purpose"] = serde_json::json!(purpose);
@@ -2624,7 +2634,6 @@ pub(crate) async fn complete_inline_suggestion(prefix: &str, suffix: &str) -> Re
     Ok(clean_inline_suggestion(&text))
 }
 
-#[cfg(not(target_family = "wasm"))]
 pub(crate) fn percent_encode_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.as_bytes() {

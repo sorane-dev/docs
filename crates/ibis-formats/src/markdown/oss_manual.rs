@@ -73,11 +73,13 @@ pub fn normalize_markdown_dialects(
 
         if let Some(after_colons) = trimmed.strip_prefix(":::") {
             let directive = after_colons.trim();
-            let lower = directive.to_ascii_lowercase();
+            let mut parts = directive.splitn(2, char::is_whitespace);
+            let kw = parts.next().unwrap_or("").to_ascii_lowercase();
+            let rest_title = parts.next().map(str::trim).filter(|s| !s.is_empty());
 
-            // Training manual blocks: :::instructor-only, :::answer
-            if lower.starts_with("instructor-only") || lower.starts_with("answer") {
-                let is_answer = lower.starts_with("answer");
+            // Training manual blocks: :::instructor-only, :::answer (exact token match)
+            if kw == "instructor-only" || kw == "answer" {
+                let is_answer = kw == "answer";
                 let mut body = Vec::new();
                 i += 1;
                 while i < lines.len() && lines[i].trim() != ":::" {
@@ -101,7 +103,7 @@ pub fn normalize_markdown_dialects(
                     } else {
                         "> [!IMPORTANT]".to_owned()
                     });
-                    let header = if is_answer { "解答" } else { "講師メモ" };
+                    let header = rest_title.unwrap_or(if is_answer { "解答" } else { "講師メモ" });
                     out.push(format!("> **{header}**"));
                     for bl in body {
                         let (converted, k) = convert_kbd_tags(bl);
@@ -113,20 +115,21 @@ pub fn normalize_markdown_dialects(
                 continue;
             }
 
-            // Docusaurus / VitePress / Zenn alert containers
-            let alert_tag = if lower.starts_with("message alert") || lower.starts_with("danger") {
-                Some("CAUTION")
-            } else if lower.starts_with("warning") || lower.starts_with("caution") {
-                Some("WARNING")
-            } else if lower.starts_with("tip") {
-                Some("TIP")
-            } else if lower.starts_with("info")
-                || lower.starts_with("note")
-                || lower.starts_with("message")
+            // Docusaurus / VitePress / Zenn alert containers (never match `:::notes` or MyST `:::{...}`)
+            let (alert_tag, title) = if kw == "message"
+                && rest_title.is_some_and(|t| t.eq_ignore_ascii_case("alert"))
             {
-                Some("NOTE")
+                (Some("CAUTION"), None)
+            } else if kw == "danger" {
+                (Some("CAUTION"), rest_title)
+            } else if kw == "warning" || kw == "caution" {
+                (Some("WARNING"), rest_title)
+            } else if kw == "tip" {
+                (Some("TIP"), rest_title)
+            } else if kw == "info" || kw == "note" || kw == "message" {
+                (Some("NOTE"), rest_title)
             } else {
-                None
+                (None, None)
             };
 
             if let Some(tag) = alert_tag {
@@ -141,6 +144,9 @@ pub fn normalize_markdown_dialects(
                 }
                 containers_converted += 1;
                 out.push(format!("> [!{tag}]"));
+                if let Some(ti) = title {
+                    out.push(format!("> **{ti}**"));
+                }
                 for bl in body {
                     let (converted, k) = convert_kbd_tags(bl);
                     keycaps_converted += k;
@@ -157,8 +163,16 @@ pub fn normalize_markdown_dialects(
         i += 1;
     }
 
+    let rendered = if containers_converted == 0 && keycaps_converted == 0 && training_blocks_processed == 0 {
+        markdown.to_owned()
+    } else if markdown.ends_with('\n') {
+        out.join("\n") + "\n"
+    } else {
+        out.join("\n")
+    };
+
     DialectNormalizeResult {
-        markdown: out.join("\n") + "\n",
+        markdown: rendered,
         containers_converted,
         keycaps_converted,
         training_blocks_processed,

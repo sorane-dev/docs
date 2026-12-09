@@ -193,6 +193,24 @@ impl PdfContainer {
         self.decryptor.is_some()
     }
 
+    /// Clear output encryption so a subsequent `save(SaveMode::FullRewrite)` writes a
+    /// clean unencrypted single-revision PDF while still using `decryptor` to read the
+    /// encrypted source objects.
+    pub fn clear_output_encryption(&mut self) {
+        self.encryption = None;
+    }
+
+    /// Decrypt an encrypted PDF with `password` into an unencrypted single-revision PDF
+    /// suitable for Freedom of Information scanning, redaction, and public disclosure.
+    pub fn decrypt_to_unencrypted(bytes: &[u8], password: &str) -> Result<Vec<u8>> {
+        let mut container = Self::from_bytes_with_password(bytes.to_vec(), password)?;
+        if !container.is_encrypted() {
+            return Ok(bytes.to_vec());
+        }
+        container.clear_output_encryption();
+        container.save(SaveMode::FullRewrite)
+    }
+
     pub fn raw_bytes(&self) -> &[u8] {
         &self.raw
     }

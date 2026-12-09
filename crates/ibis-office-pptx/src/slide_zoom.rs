@@ -379,7 +379,7 @@ impl BaseEditor {
         };
         // A ズーム object shows the picture of the slide again (`imageType="preview"`).
         if let (Some(zoom), Some(ibis_doc_model::ShapeKind::Picture(old))) = (self.slide().zoom_objects.get(&shape_id).cloned(), self.slide().shape(shape_id).map(|s| s.kind.clone())) {
-            let media = self.zoom_preview_media(target_slide_id, shape_id);
+            let media = self.zoom_preview_media(target_slide_id, shape_id, cx);
             let mut picture = old;
             picture.media = media;
             let zoom = ibis_doc_model::ZoomObject { cover_image: false, ..zoom };

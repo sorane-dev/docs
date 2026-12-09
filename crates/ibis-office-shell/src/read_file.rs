@@ -6,11 +6,15 @@
 #[cfg(not(target_family = "wasm"))]
 use crate::timing;
 
-/// The disk identity of the CycloneDX file used to generate a workbook.
-#[cfg(not(target_family = "wasm"))]
+/// The source identity of the CycloneDX file used to generate a workbook.
 #[derive(Clone)]
 pub(crate) struct BomSource {
+    #[cfg(not(target_family = "wasm"))]
     pub path: std::path::PathBuf,
+    #[cfg(target_family = "wasm")]
+    pub name: String,
+    #[cfg(target_family = "wasm")]
+    pub bytes: std::sync::Arc<Vec<u8>>,
     pub digest: [u8; 32],
     pub has_crypto_assets: bool,
 }
@@ -41,6 +45,7 @@ pub struct Loaded {
     pub(crate) exr_exposure: Option<ibis_formats::production_image::ExrExposure>,
     pub(crate) csv_stream: Option<std::sync::mpsc::Receiver<ibis_formats::CsvProgressiveChunk>>,
     pub(crate) sensitivity_label: Option<ibis_formats::sensitivity::SensitivityLabel>,
+    pub(crate) opened_from_encrypted_envelope: bool,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -53,7 +58,7 @@ fn read_only_preview(opened: ibis_formats::Opened, structured_bytes: Option<std:
         presentation: opened.presentation, source: std::sync::Arc::new(opened.source),
         password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None,
         jtd_original: None, jtd_gallery: false, jtd_omissions: None, structured_preview: true, xml_document_preview: false, structured_bytes, bom_source: None, card_evidence: None,
-        exr_exposure: None, image_provenance: None, sensitivity_label: None,
+        exr_exposure: None, image_provenance: None, sensitivity_label: None, opened_from_encrypted_envelope: false,
     }
 }
 
@@ -407,7 +412,7 @@ fn load_production_image(
     image_provenance: Option<crate::image_provenance::Report>,
 ) -> Loaded {
     crate::render::preload::Preload::start_for_next(&opened.presentation);
-    Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: None, jtd_gallery: false, jtd_omissions: None, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure, image_provenance, sensitivity_label: None }
+    Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: None, jtd_gallery: false, jtd_omissions: None, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure, image_provenance, sensitivity_label: None, opened_from_encrypted_envelope: false }
 }
 
 /// Run `read` for the file at `path`. One file's reader going wrong must close that file only: every window shares this
@@ -835,7 +840,7 @@ fn read_big_package(path: &std::path::Path) -> Option<Loaded> {
     let total_ms = read_t0.elapsed().as_secs_f64() * 1000.0;
     eprintln!("ibisOffice timing: read_file total: {total_ms:.1} ms (opened by position, the file is not held in memory)");
     crate::render::preload::Preload::start_for_next(&opened.presentation);
-    Some(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, csv_stream: None, jtd_original: None, jtd_gallery: false, jtd_omissions: None, standard_encryption: false, editable_import: None, import_warning: opened.import_warning, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None, sensitivity_label: None })
+    Some(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, csv_stream: None, jtd_original: None, jtd_gallery: false, jtd_omissions: None, standard_encryption: false, editable_import: None, import_warning: opened.import_warning, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None, sensitivity_label: None, opened_from_encrypted_envelope: false })
 }
 
 /// The most of a log shown (the end of it: the lines are in time order).
@@ -986,6 +991,7 @@ fn read_file_data(
         let inner_path = strip_envelope_extension(path, None);
         let mut loaded = read_file_data(&inner_path, None, csv_encoding, plaintext, read_t0)?;
         loaded.password = Some(secret.to_string());
+        loaded.opened_from_encrypted_envelope = true;
         return Ok(loaded);
     }
     if ibis_formats::openpgp_sym::is_openpgp_encrypted(&data)
@@ -1001,6 +1007,7 @@ fn read_file_data(
         let inner_path = strip_envelope_extension(path, embedded_name.as_deref());
         let mut loaded = read_file_data(&inner_path, None, csv_encoding, plaintext, read_t0)?;
         loaded.password = Some(pw.to_string());
+        loaded.opened_from_encrypted_envelope = true;
         return Ok(loaded);
     }
 
@@ -1036,7 +1043,7 @@ fn read_file_data(
                 .and_then(|pdf| ibis_formats::sensitivity::inspect_pdf_sensitivity(pdf).ok().flatten()),
             path,
         );
-        return Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, standard_encryption: false, editable_import: None, import_warning: opened.import_warning, csv_stream: None, jtd_original: None, jtd_gallery: false, jtd_omissions: None, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None, sensitivity_label });
+        return Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, standard_encryption: false, editable_import: None, import_warning: opened.import_warning, csv_stream: None, jtd_original: None, jtd_gallery: false, jtd_omissions: None, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None, sensitivity_label, opened_from_encrypted_envelope: false });
     }
     let extension = path.extension().and_then(|e| e.to_str());
     if let Some((opened, exr_exposure)) = ibis_formats::production_image::open_with_exposure(extension, &data)? {
@@ -1051,7 +1058,7 @@ fn read_file_data(
         let blank = ibis_formats::blank_file(ibis_formats::Kind::Document).map_err(|e| e.to_string())?;
         let source = ibis_formats::open(blank).map_err(|e| e.to_string())?.source;
         crate::render::preload::Preload::start_for_next(&presentation);
-        return Ok(Loaded { presentation, source: std::sync::Arc::new(source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: Some(data), jtd_gallery, jtd_omissions, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None, sensitivity_label: None });
+        return Ok(Loaded { presentation, source: std::sync::Arc::new(source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: Some(data), jtd_gallery, jtd_omissions, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None, sensitivity_label: None, opened_from_encrypted_envelope: false });
     }
     let standard_encryption = ibis_formats::ibis_ooxml::encryption::is_standard_encrypted(&data);
     let read_fs_ms = read_t0.elapsed().as_secs_f64() * 1000.0;
@@ -1148,7 +1155,7 @@ fn read_file_data(
     let total_file_ms = read_t0.elapsed().as_secs_f64() * 1000.0;
     eprintln!("ibisOffice timing: read_file total: {total_file_ms:.1} ms (fs::read: {read_fs_ms:.1} ms, open: {open_ms:.1} ms)");
     crate::render::preload::Preload::start_for_next(&opened.presentation);
-    Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: used, csv_stream, standard_encryption, editable_import: opened_import, import_warning: opened.import_warning, jtd_original: None, jtd_gallery: false, jtd_omissions: None, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes, bom_source, exr_exposure: None, image_provenance: None, sensitivity_label })
+    Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: used, csv_stream, standard_encryption, editable_import: opened_import, import_warning: opened.import_warning, jtd_original: None, jtd_gallery: false, jtd_omissions: None, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes, bom_source, exr_exposure: None, image_provenance: None, sensitivity_label, opened_from_encrypted_envelope: false })
 }
 
 /// Resolve a document's detected sensitivity label against any workspace/project

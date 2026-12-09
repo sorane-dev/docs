@@ -12,6 +12,7 @@
 //!    key-handoff envelopes (`sorane.docs.key_handoff.v1` + 6-digit SAS).
 
 use std::cell::RefCell;
+#[cfg(not(target_family = "wasm"))]
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -221,19 +222,12 @@ pub(crate) fn execute_distribution_package_pipeline(
     Ok(DistributionPackageOutput { batch, handoffs })
 }
 
-/// Write a generated distribution batch into `<base_dir>/distribution-<stem>/`, keeping
-/// the password-free `distribution-manifest.json` strictly separate from
-/// `out-of-band-handoff/handoff-*.json`.
-pub(crate) fn write_distribution_package_to_dir(
-    base_dir: &Path,
-    source_filename: &str,
-    output: &DistributionPackageOutput,
-) -> Result<PathBuf, String> {
+fn safe_distribution_stem(source_filename: &str) -> String {
     let stem = source_filename
         .rsplit_once('.')
         .map(|(s, _)| s)
         .unwrap_or(source_filename);
-    let safe_stem: String = stem
+    let safe: String = stem
         .chars()
         .map(|c| {
             if c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' {
@@ -243,16 +237,17 @@ pub(crate) fn write_distribution_package_to_dir(
             }
         })
         .collect();
-    let out_dir = base_dir.join(format!("distribution-{safe_stem}"));
-    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    if safe.is_empty() { "document".to_string() } else { safe }
+}
 
+fn distribution_entries(output: &DistributionPackageOutput) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     for art in &output.batch.artifacts {
-        std::fs::write(out_dir.join(&art.manifest_entry.filename), &art.bytes)
-            .map_err(|e| e.to_string())?;
+        entries.push((art.manifest_entry.filename.clone(), art.bytes.clone()));
         if let (Some(sig_name), Some(sig_bytes)) =
             (&art.manifest_entry.signature_filename, &art.signature_bytes)
         {
-            std::fs::write(out_dir.join(sig_name), sig_bytes).map_err(|e| e.to_string())?;
+            entries.push((sig_name.clone(), sig_bytes.clone()));
         }
     }
 
@@ -262,41 +257,99 @@ pub(crate) fn write_distribution_package_to_dir(
         } else {
             "distribution-signing-key.pub"
         };
-        std::fs::write(out_dir.join(key_name), pub_key.as_bytes()).map_err(|e| e.to_string())?;
+        entries.push((key_name.to_string(), pub_key.as_bytes().to_vec()));
     }
 
     let manifest_bytes =
         serde_json::to_vec_pretty(&output.batch.manifest).map_err(|e| e.to_string())?;
-    std::fs::write(out_dir.join("distribution-manifest.json"), &manifest_bytes)
-        .map_err(|e| e.to_string())?;
+    entries.push(("distribution-manifest.json".to_string(), manifest_bytes));
 
-    if !output.handoffs.is_empty() {
-        let oob_dir = out_dir.join("out-of-band-handoff");
-        std::fs::create_dir_all(&oob_dir).map_err(|e| e.to_string())?;
-        for h in &output.handoffs {
-            let payload = serde_json::json!({
-                "envelope": h.envelope,
-                "soranesend_submission": h.soranesend_submission,
-            });
-            let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?;
-            std::fs::write(oob_dir.join(&h.filename), &bytes).map_err(|e| e.to_string())?;
+    for h in &output.handoffs {
+        let payload = serde_json::json!({
+            "envelope": h.envelope,
+            "soranesend_submission": h.soranesend_submission,
+        });
+        let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?;
+        entries.push((format!("out-of-band-handoff/{}", h.filename), bytes));
+    }
+    Ok(entries)
+}
+
+/// Write a generated distribution batch into `<base_dir>/distribution-<stem>/`, keeping
+/// the password-free `distribution-manifest.json` strictly separate from
+/// `out-of-band-handoff/handoff-*.json`.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn write_distribution_package_to_dir(
+    base_dir: &Path,
+    source_filename: &str,
+    output: &DistributionPackageOutput,
+) -> Result<PathBuf, String> {
+    let safe_stem = safe_distribution_stem(source_filename);
+    let out_dir = base_dir.join(format!("distribution-{safe_stem}"));
+    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+
+    for (rel_path, bytes) in distribution_entries(output)? {
+        let target = out_dir.join(&rel_path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
+        std::fs::write(&target, &bytes).map_err(|e| e.to_string())?;
     }
 
     Ok(out_dir)
 }
 
+/// Pack a generated distribution batch into a single ZIP archive (`distribution-<stem>.zip`)
+/// for browser download, preserving the `out-of-band-handoff/` directory separation.
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+pub(crate) fn build_distribution_package_zip(
+    source_filename: &str,
+    output: &DistributionPackageOutput,
+) -> Result<(String, Vec<u8>), String> {
+    let safe_stem = safe_distribution_stem(source_filename);
+    let root_folder = format!("distribution-{safe_stem}");
+    let mut writer = ibis_ooxml::zip::Writer::new();
+    for (rel_path, bytes) in distribution_entries(output)? {
+        let entry_name = format!("{root_folder}/{rel_path}");
+        writer
+            .add(&entry_name, ibis_ooxml::zip::EntryMeta::new(), &bytes)
+            .map_err(|e| e.to_string())?;
+    }
+    let zip_bytes = writer.finish().map_err(|e| e.to_string())?;
+    Ok((format!("{root_folder}.zip"), zip_bytes))
+}
+
+fn unix_seconds_to_ymd(unix_secs: u64) -> (i32, u8, u8) {
+    // Howard Hinnant's civil-from-days algorithm (UTC).
+    let z = (unix_secs / 86_400) as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year as i32, m as u8, d as u8)
+}
+
 fn fill_csprng(buf: &mut [u8]) {
-    getrandom::fill(buf).expect("OS CSPRNG unavailable");
+    getrandom::fill(buf).expect("CSPRNG unavailable");
 }
 
 impl BaseEditor {
-    /// Extract the active document's raw bytes (PDF bytes for fixed-layout PDFs,
+    /// Extract the active document's raw bytes (Markdown source, PDF bytes for fixed-layout PDFs,
     /// otherwise `current_bytes()`) and current filename.
     pub(crate) fn active_security_source_bytes(&self) -> Result<(Vec<u8>, String), String> {
         let name = self
             .current_file_name_str()
             .unwrap_or_else(|| "document.docx".to_string());
+        if self.is_markdown_path()
+            && let Ok((_, md)) = self.live_read_markdown_source()
+        {
+            return Ok((md.into_bytes(), name));
+        }
         if let Some(pdf) = self.presentation().pdf_bytes.as_deref() {
             return Ok((pdf.to_vec(), name));
         }
@@ -325,10 +378,13 @@ impl BaseEditor {
                 return;
             }
         };
+        #[cfg(not(target_family = "wasm"))]
         let taxonomy = ClassificationTaxonomy::discover_for_dir(
             self.path.as_deref().and_then(|p| p.parent()),
         )
         .map(|(_, t)| t);
+        #[cfg(target_family = "wasm")]
+        let taxonomy: Option<ClassificationTaxonomy> = None;
 
         let (clean_bytes, _report, suggested) =
             match build_public_copy_bytes(&source_bytes, &source_name, taxonomy, allow_confidential)
@@ -340,44 +396,57 @@ impl BaseEditor {
                 }
             };
 
-        let dir = self
-            .path
-            .as_deref()
-            .and_then(|p| p.parent())
-            .map(|p| p.to_path_buf())
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let dir = self
+                .path
+                .as_deref()
+                .and_then(|p| p.parent())
+                .map(|p| p.to_path_buf())
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
 
-        let prompt = cx.prompt_for_new_path(&dir, Some(&suggested));
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(dest))) = prompt.await else {
-                return;
-            };
-            let dest_name = dest
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| suggested.clone());
-            match std::fs::write(&dest, &clean_bytes) {
-                Ok(()) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.set_status(
-                            tformat("shell.public-copy.saved", &[("name", &dest_name)]),
-                            cx,
-                        );
-                    });
+            let prompt = cx.prompt_for_new_path(&dir, Some(&suggested));
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(dest))) = prompt.await else {
+                    return;
+                };
+                let dest_name = dest
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| suggested.clone());
+                match std::fs::write(&dest, &clean_bytes) {
+                    Ok(()) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.set_status(
+                                tformat("shell.public-copy.saved", &[("name", &dest_name)]),
+                                cx,
+                            );
+                        });
+                    }
+                    Err(err) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.show_alert(
+                                text("shell.public-copy.title"),
+                                err.to_string().into(),
+                                cx,
+                            );
+                        });
+                    }
                 }
-                Err(err) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.show_alert(
-                            text("shell.public-copy.title"),
-                            err.to_string().into(),
-                            cx,
-                        );
-                    });
-                }
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let mime = crate::web::mime_for_file_name(&suggested);
+            if !self.browser_export(suggested.clone(), mime, clean_bytes, window, cx) {
+                self.set_status(
+                    tformat("shell.public-copy.saved", &[("name", &suggested)]),
+                    cx,
+                );
             }
-        })
-        .detach();
+        }
     }
 
     pub(crate) fn distribution_dialog_is_open(&self) -> bool {
@@ -528,14 +597,17 @@ impl BaseEditor {
             }
         };
 
+        #[cfg(not(target_family = "wasm"))]
         let taxonomy = ClassificationTaxonomy::discover_for_dir(
             self.path.as_deref().and_then(|p| p.parent()),
         )
         .map(|(_, t)| t);
+        #[cfg(target_family = "wasm")]
+        let taxonomy: Option<ClassificationTaxonomy> = None;
 
-        let now = time::OffsetDateTime::now_utc();
-        let now_unix = now.unix_timestamp().max(0) as u64;
-        let date_label = format!("{:04}-{:02}-{:02}", now.year(), u8::from(now.month()), now.day());
+        let now_unix = crate::clock::unix_millis() / 1_000;
+        let (year, month, day) = unix_seconds_to_ymd(now_unix);
+        let date_label = format!("{year:04}-{month:02}-{day:02}");
 
         let mut opts = DistributionOptions::default();
         opts.sanitize = sanitize;
@@ -575,21 +647,75 @@ impl BaseEditor {
         }
 
         self.close_distribution_dialog(window, cx);
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            extensions: Vec::new(),
-            multiple: false,
-            prompt: Some(text("shell.distribution.choose-dir")),
-        });
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                extensions: Vec::new(),
+                multiple: false,
+                prompt: Some(text("shell.distribution.choose-dir")),
+            });
 
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(base_dir) = paths.into_iter().next() else {
-                return;
-            };
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else {
+                    return;
+                };
+                let Some(base_dir) = paths.into_iter().next() else {
+                    return;
+                };
+                let req = DistributionPackageRequest {
+                    source_bytes: &source_bytes,
+                    source_filename: &source_name,
+                    recipients: &recipients,
+                    opts,
+                    write_key_handoff,
+                    created_unix: now_unix,
+                };
+                let mut rng = fill_csprng;
+                match execute_distribution_package_pipeline(&req, &mut rng)
+                    .and_then(|out| {
+                        let count = out.batch.artifacts.len();
+                        let signed = out
+                            .batch
+                            .artifacts
+                            .iter()
+                            .filter(|a| a.signature_bytes.is_some())
+                            .count();
+                        let out_dir = write_distribution_package_to_dir(&base_dir, &source_name, &out)?;
+                        Ok((out_dir, count, signed))
+                    })
+                {
+                    Ok((out_dir, count, signed)) => {
+                        let dir_name = out_dir
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| out_dir.display().to_string());
+                        let _ = this.update(cx, |this, cx| {
+                            this.set_status(
+                                tformat(
+                                    "shell.distribution.saved",
+                                    &[
+                                        ("dir", &dir_name),
+                                        ("count", &count.to_string()),
+                                        ("signed", &signed.to_string()),
+                                    ],
+                                ),
+                                cx,
+                            );
+                        });
+                    }
+                    Err(err) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.show_alert(text("shell.distribution.title"), err.into(), cx);
+                        });
+                    }
+                }
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
             let req = DistributionPackageRequest {
                 source_bytes: &source_bytes,
                 source_filename: &source_name,
@@ -599,46 +725,43 @@ impl BaseEditor {
                 created_unix: now_unix,
             };
             let mut rng = fill_csprng;
-            match execute_distribution_package_pipeline(&req, &mut rng)
-                .and_then(|out| {
-                    let count = out.batch.artifacts.len();
-                    let signed = out
-                        .batch
-                        .artifacts
-                        .iter()
-                        .filter(|a| a.signature_bytes.is_some())
-                        .count();
-                    let out_dir = write_distribution_package_to_dir(&base_dir, &source_name, &out)?;
-                    Ok((out_dir, count, signed))
-                })
-            {
-                Ok((out_dir, count, signed)) => {
-                    let dir_name = out_dir
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| out_dir.display().to_string());
-                    let _ = this.update(cx, |this, cx| {
-                        this.set_status(
+            match execute_distribution_package_pipeline(&req, &mut rng).and_then(|out| {
+                let count = out.batch.artifacts.len();
+                let signed = out
+                    .batch
+                    .artifacts
+                    .iter()
+                    .filter(|a| a.signature_bytes.is_some())
+                    .count();
+                let (zip_name, zip_bytes) = build_distribution_package_zip(&source_name, &out)?;
+                Ok((zip_name, zip_bytes, count, signed))
+            }) {
+                Ok((zip_name, zip_bytes, count, signed)) => {
+                    if !self.browser_export(
+                        zip_name.clone(),
+                        "application/zip",
+                        zip_bytes,
+                        window,
+                        cx,
+                    ) {
+                        self.set_status(
                             tformat(
                                 "shell.distribution.saved",
                                 &[
-                                    ("dir", &dir_name),
+                                    ("dir", &zip_name),
                                     ("count", &count.to_string()),
                                     ("signed", &signed.to_string()),
                                 ],
                             ),
                             cx,
                         );
-                    });
+                    }
                 }
                 Err(err) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.show_alert(text("shell.distribution.title"), err.into(), cx);
-                    });
+                    self.show_alert(text("shell.distribution.title"), err.into(), cx);
                 }
             }
-        })
-        .detach();
+        }
     }
 
     pub(crate) fn distribution_dialog(
@@ -907,12 +1030,20 @@ impl BaseEditor {
 #[cfg(test)]
 mod tests {
     use super::{
-        DistributionPackageRequest, build_public_copy_bytes, execute_distribution_package_pipeline,
-        parse_recipients_spec,
+        DistributionPackageRequest, build_distribution_package_zip, build_public_copy_bytes,
+        execute_distribution_package_pipeline, parse_recipients_spec, unix_seconds_to_ymd,
     };
     use ibis_formats::distribution::{
         DistributionOptions, DistributionSignatureFormat, DistributionSigningConfig,
     };
+
+    #[test]
+    fn unix_seconds_to_ymd_handles_epoch_leap_year_and_modern_dates() {
+        assert_eq!(unix_seconds_to_ymd(0), (1970, 1, 1));
+        assert_eq!(unix_seconds_to_ymd(1_709_164_800), (2024, 2, 29));
+        assert_eq!(unix_seconds_to_ymd(1_709_251_200), (2024, 3, 1));
+        assert_eq!(unix_seconds_to_ymd(1_765_065_600), (2025, 12, 7));
+    }
 
     #[test]
     fn parses_multi_recipient_specs_with_dids_emails_and_public_keys() {
@@ -996,5 +1127,20 @@ mod tests {
         // Recipient with DID gets a soraneSend submission envelope too.
         assert!(out.handoffs[0].soranesend_submission.is_none());
         assert!(out.handoffs[1].soranesend_submission.is_some());
+
+        // Browser ZIP packaging preserves root folder, manifest, signing key, and out-of-band handoffs.
+        let (zip_name, zip_bytes) = build_distribution_package_zip("proposal.md", &out).unwrap();
+        assert_eq!(zip_name, "distribution-proposal.zip");
+        let archive = ibis_ooxml::zip::Archive::new(std::sync::Arc::from(zip_bytes)).unwrap();
+        let names: Vec<&str> = archive.entries().iter().map(|e| e.name.as_str()).collect();
+        assert!(names.contains(&"distribution-proposal/distribution-manifest.json"));
+        assert!(names.contains(&"distribution-proposal/distribution-signing-key.pub"));
+        assert_eq!(
+            names
+                .iter()
+                .filter(|n| n.starts_with("distribution-proposal/out-of-band-handoff/handoff-"))
+                .count(),
+            2
+        );
     }
 }

@@ -123,6 +123,7 @@ file.start-window	Start Window
 file.new-window	New Window
 file.new	New
 file.recent	Open Recent
+file.recent.clear	Clear Recent Files
 file.export	Export
 view.zoom	Zoom
 insert.image	Picture
@@ -2648,6 +2649,8 @@ shell.infobar.sensitivity.block-ai	Block AI again
 shell.ai.dlp.blocked-password	Data leak prevention (DLP): Password-protected documents are blocked from external AI by default. Explicitly allow this session in the info bar to proceed.
 shell.ai.dlp.blocked-label	Data leak prevention (DLP): Documents labeled "{label}" are blocked from external AI by default. Explicitly allow this session in the info bar to proceed.
 shell.ai.dlp.blocked-both	Data leak prevention (DLP): Password-protected documents labeled "{label}" are blocked from external AI by default. Explicitly allow this session in the info bar to proceed.
+shell.ai.dlp.content-blocked	Blocked sending to external AI because secret keys or credentials ({categories}) were detected. Use a local LLM or remove the secrets before retrying.
+shell.ai.dlp.content-masked	Automatically masked {count} sensitive item(s) before sending to external AI.
 file.classification	Classification & Handling Label…
 shell.status.classification.unset	Classification: Unset
 shell.status.classification.tooltip-unset	Click to set sensitivity classification and handling tags
@@ -2779,3 +2782,85 @@ shell.pdf-redact.batch-title	Batch FOI PDF Redaction (Folder)
 shell.pdf-redact.batch-choose-dir	Choose folder containing PDFs to batch-redact
 shell.pdf-redact.batch-empty	No source PDF files found in the selected folder.
 shell.pdf-redact.batch-done	Batch redaction finished: {dir} ({ok}/{total} succeeded, {verified} zero-leak verified, {ready} FOI-ready, {boxes} box(es))
+shell.pdf-redact.office-converted-note	Automatically converted the open document to PDF for redaction (the original file is untouched).
+file.sanitize	Inspect Risks & Sanitize Copy…
+shell.sanitize.title	Pre-Submission Risk Inspection & Sanitize (Office)
+shell.sanitize.intro	Inspects author metadata, hidden sheets/rows/slides, uncropped outer pixels, pivot caches, and external links, then exports a cleaned copy (the original file is untouched).
+shell.sanitize.use-pdf-redact	For PDF redaction, use File > FOI PDF Redaction… instead.
+shell.sanitize.unsupported	This format does not support OOXML risk inspection: {error}
+shell.sanitize.saved	Saved sanitized copy: {name} ({count} item(s) cleaned)
+shell.sanitize.findings-heading	Detected Leak Risks
+shell.sanitize.pii-hint	Masked PII candidates (raw values omitted):
+shell.sanitize.options-heading	Sanitization Options
+shell.sanitize.select-strict	Select All (Strict)
+shell.sanitize.badge.metadata	Metadata: {flag}
+shell.sanitize.badge.comments	Comments: {count}
+shell.sanitize.badge.tracked	Tracked Changes: {count}
+shell.sanitize.badge.hidden-excel	Hidden Sheets/Rows/Cols: {count}
+shell.sanitize.badge.hidden-slides	Hidden Slides: {count}
+shell.sanitize.badge.off-slide	Off-Slide Shapes: {count}
+shell.sanitize.badge.cropped	Cropped Images: {count}
+shell.sanitize.badge.pivot-ole	Pivot/Embedded: {count}
+shell.sanitize.badge.thumb-ext	Thumbnails/Printer/Links: {count}
+shell.sanitize.badge.notes	Speaker Notes: {count}
+shell.sanitize.badge.pii	PII Candidates: {count}
+shell.sanitize.opt-metadata	Clear creator, last modified by, company, and custom props
+shell.sanitize.opt-comments	Remove comments and threaded comments
+shell.sanitize.opt-tracked	Accept tracked changes (apply insertions, drop deletions)
+shell.sanitize.opt-hidden-sheets	Remove hidden and veryHidden worksheets (Excel)
+shell.sanitize.opt-hidden-rows-cols	Remove hidden rows, columns, and cell values (Excel)
+shell.sanitize.opt-crop-images	Irreversibly crop images to discard pixels outside visible bounds
+shell.sanitize.opt-hidden-slides	Remove hidden slides and their exclusive notes (PowerPoint)
+shell.sanitize.opt-off-slide	Remove shapes positioned completely outside slides (PowerPoint)
+shell.sanitize.opt-speaker-notes	Remove speaker notes (PowerPoint)
+shell.sanitize.opt-pivot-caches	Remove pivot caches and pivot tables (Excel)
+shell.sanitize.opt-embedded	Remove embedded OLE objects and packages
+shell.sanitize.opt-thumbs-printer	Remove document thumbnails and printer settings
+shell.sanitize.opt-external-links	Remove external links, DB connections, hidden defined names, and remote templates
+shell.sanitize.opt-image-provenance	Strip C2PA / EXIF / XMP metadata from embedded JPEG/PNG images
+shell.sanitize.opt-preserve-sensitivity	Preserve classification & sensitivity metadata (Sensitivity / MSIP_Label_*)
+shell.sanitize.export	Sanitize & Save Copy…
+file.plaintext-downgrade.title	Exporting Without Encryption
+file.plaintext-downgrade.message	This document is protected by a password or encrypted envelope, which will NOT be preserved in the selected export format. The exported file will be readable as plaintext. Continue?
+file.anonymize-table	Anonymize Table Data…
+shell.anonymize.title	Tabular Data Anonymization (k-Anonymity / l-Diversity)
+shell.anonymize.intro	Inspects direct identifiers, quasi-identifiers, and sensitive attributes on the active worksheet, applies drop/pseudonymization/generalization rules to meet k-anonymity & l-diversity thresholds, and exports an anonymized .xlsx / .csv copy plus optional audit JSON.
+shell.anonymize.workbook-only	Tabular anonymization is available when a workbook (.xlsx / .csv) is open. For PDFs, use File > FOI PDF Redaction… instead.
+shell.anonymize.read-failed	Could not read table data from the worksheet: {error}
+shell.anonymize.sheet-label	Sheet:
+shell.anonymize.summary-heading	Live Anonymization Preview
+shell.anonymize.badge.rows	Rows: {in_rows} → {out_rows} (suppressed {suppressed})
+shell.anonymize.badge.k	k-Anonymity: min k={min_k} / target k={target_k}
+shell.anonymize.badge.l-some	l-Diversity: min l={min_l} / target l={target_l}
+shell.anonymize.badge.l-none	l-Diversity: N/A
+shell.anonymize.badge.dlp	Residual DLP Hits: {count}
+shell.anonymize.target-k-label	Target k:
+shell.anonymize.target-l-label	Target l:
+shell.anonymize.format-label	Export Format:
+shell.anonymize.preset-recommended	Reset Recommended
+shell.anonymize.preset-strict	Strict Preset
+shell.anonymize.opt-suppress	Suppress rows in equivalence classes smaller than target_k
+shell.anonymize.opt-audit	Also write a zero-PII / zero-salt audit certificate (*.audit.json)
+shell.anonymize.columns-heading	Per-Column Risk & Transform Rules (click rule badge to cycle)
+shell.anonymize.column-stats	Distinct: {distinct}/{total} ({pct}%)
+shell.anonymize.role.direct	Direct ID
+shell.anonymize.role.quasi	Quasi-ID
+shell.anonymize.role.sensitive	Sensitive
+shell.anonymize.role.non-sensitive	Non-Sensitive
+shell.anonymize.tf.keep	Keep
+shell.anonymize.tf.drop	Drop Column
+shell.anonymize.tf.redact	Redact
+shell.anonymize.tf.mask	Mask
+shell.anonymize.tf.pseudonymize	Pseudonymize
+shell.anonymize.tf.age-band-10	Age Band (10y)
+shell.anonymize.tf.age-band-20	Age Band (20y)
+shell.anonymize.tf.date-year	Year Only
+shell.anonymize.tf.date-ym	Year & Month
+shell.anonymize.tf.postal-prefix	Postal Prefix
+shell.anonymize.tf.prefecture	Prefecture Only
+shell.anonymize.tf.bucket-1m	Bucket (1M)
+shell.anonymize.tf.bucket	Numeric Bucket
+shell.anonymize.export	Save Anonymized Copy…
+shell.anonymize.saved	Saved anonymized copy: {name} ({rows_out}/{rows_in} rows, min k={min_k}, residual DLP={dlp})
+shell.anonymize.wasm-note	Final export recomputes pseudonymization with a fresh ephemeral browser CSPRNG salt.
+shell.anonymize.preview-error	Preview calculation error: {error}

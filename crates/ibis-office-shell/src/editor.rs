@@ -376,7 +376,7 @@ pub(crate) struct WebEditorState {
 
 #[cfg(target_family = "wasm")]
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum WebDocumentOrigin {
+pub enum WebDocumentOrigin {
     Startup,
     DevicePicker,
     Other,
@@ -552,12 +552,10 @@ pub struct BaseEditor {
     /// The AIアシスタント conversation (kept while the app runs, also with the panel closed).
     pub ai_chat: crate::ai::chat_ui::AiChat,
     /// 校閲 > 医療画像（DICOM）の匿名化と挿入… (the dialog that blacks out parts of the image: `shell/dicom_dialog.rs`).
-    #[cfg(not(target_family = "wasm"))]
     pub dicom_dialog: Option<crate::dicom_dialog::DicomDialogState>,
     /// The host that embeds the editor and keeps the file (`shell/host_editor.rs`): the file the document is tied to, read-only by the host.
     pub host: crate::host_editor::EditorHost,
     /// パスワード (the dialog that asks for or sets a password: `shell/password_window.rs`).
-    #[cfg(not(target_family = "wasm"))]
     pub password_dialog: Option<crate::password_window::PasswordState>,
     #[cfg(target_os = "macos")]
     pub(crate) card_scan: Option<crate::card_scan_dialog::CardScanDialog>,
@@ -574,12 +572,13 @@ pub struct BaseEditor {
     pub recent_files: Vec<std::path::PathBuf>,
     /// The password the open file is protected with (パスワードを使用して暗号化):
     /// what is saved is protected again with it.
-    #[cfg(not(target_family = "wasm"))]
     pub protection_password: Option<String>,
     /// Detected sensitivity / confidentiality label on the open document (e.g. Microsoft Purview `MSIP_Label_*`).
     pub sensitivity_label: Option<ibis_formats::sensitivity::SensitivityLabel>,
     /// Explicit per-document session override permitting external AI transmission on a protected/confidential document.
     pub ai_dlp_override: bool,
+    /// Document was decrypted in-memory from a `.age` or OpenPGP v6 envelope; exports stay un-enveloped unless re-protected.
+    pub opened_from_encrypted_envelope: bool,
     /// The colours picked lately from a palette, the last first (for the palette's row of them).
     pub recent_colors: Vec<ibis_doc_model::Rgb>,
     pub(crate) design_token_colors: Vec<(String, ibis_doc_model::Rgb)>,
@@ -827,7 +826,6 @@ pub struct BaseEditor {
     pub update_log: bool,
     /// The window has been rendered at least once (the セットアップ dialog of the startup check does not open before the first frame).
     pub rendered_once: bool,
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) bom_source: Option<crate::read_file::BomSource>,
     /// Preserve the original path even after creating an editable copy.
     #[cfg(not(target_family = "wasm"))]
@@ -1079,10 +1077,8 @@ impl BaseEditor {
             rename_file: None,
             ai_panel: None,
             ai_chat: Default::default(),
-            #[cfg(not(target_family = "wasm"))]
             dicom_dialog: None,
             host: Default::default(),
-            #[cfg(not(target_family = "wasm"))]
             password_dialog: None,
             #[cfg(target_os = "macos")]
             card_scan: None,
@@ -1095,10 +1091,10 @@ impl BaseEditor {
             settings: None,
             #[cfg(not(target_family = "wasm"))]
             recent_files: crate::recent_files::load(),
-            #[cfg(not(target_family = "wasm"))]
             protection_password: None,
             sensitivity_label: None,
             ai_dlp_override: false,
+            opened_from_encrypted_envelope: false,
             recent_colors: Vec::new(),
             design_token_colors: Vec::new(),
             last_colors: Default::default(),
@@ -1238,7 +1234,6 @@ impl BaseEditor {
             is_help_document: false,
             structured_code_view: None,
             structured_source: None,
-            #[cfg(not(target_family = "wasm"))]
             bom_source: None,
             #[cfg(not(target_family = "wasm"))]
             standard_source_path: None,
@@ -1288,17 +1283,10 @@ impl BaseEditor {
         self.file_is_read_only() || self.phone_view_only() || self.host.read_only.is_some()
     }
 
-    /// Whether the active sheet has worksheet protection (`sheetProtection`) or (on native) the open file is password-protected.
+    /// Whether the active sheet has worksheet protection (`sheetProtection`) or the open file is password-protected.
     pub fn is_protected(&self) -> bool {
         let sheet_protected = self.current_sheet().is_some_and(|(_, sheet)| sheet.protection.is_some());
-        #[cfg(not(target_family = "wasm"))]
-        {
-            sheet_protected || self.protection_password.is_some()
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            sheet_protected
-        }
+        sheet_protected || self.protection_password.is_some()
     }
 
     /// The OASYS preview uses literal spacing and line breaks to show the source text.
@@ -1715,8 +1703,7 @@ impl BaseEditor {
         self.resumable_visio = Default::default();
         self.structured_preview = false;
         self.is_help_document = false;
-        #[cfg(not(target_family = "wasm"))]
-        { self.bom_source = None; }
+        self.bom_source = None;
         #[cfg(target_family = "wasm")]
         {
             self.web.law_source = None;
@@ -1807,10 +1794,11 @@ impl BaseEditor {
         #[cfg(not(target_family = "wasm"))]
         {
             self.path = None;
-            self.protection_password = None;
         }
+        self.protection_password = None;
         self.sensitivity_label = None;
         self.ai_dlp_override = false;
+        self.opened_from_encrypted_envelope = false;
         self.zoom = with_format!(self, initial_zoom(self));
         // A document's and a presentation's zoom is the file's (Word's `w:zoom`, PowerPoint's slide view scale); a file that has none, and a new
         // file, take the zoom the last window was at (GitHub issue #237). A workbook's zoom is its sheets' own.
@@ -1863,7 +1851,6 @@ impl BaseEditor {
         self.watch.asked = None;
         self.watch.known = None;
         self.autorecover_off = false;
-        #[cfg(not(target_family = "wasm"))]
         self.start_autorecover_timer(window, cx);
         // A file with macros (.docm, .xlsm, .pptm) opens and saves with
         // them as they are; they never run.
@@ -2050,12 +2037,27 @@ impl BaseEditor {
     fn open_web_document_task(
         &mut self, name: String, data: Vec<u8>, origin: WebDocumentOrigin, handle: wasm_bindgen::JsValue, window: &mut Window, cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
+        self.open_web_document_with_password(name, data, origin, handle, None, window, cx)
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn open_web_document_with_password(
+        &mut self,
+        name: String,
+        data: Vec<u8>,
+        origin: WebDocumentOrigin,
+        handle: wasm_bindgen::JsValue,
+        password: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
         let initial = origin == WebDocumentOrigin::Startup;
         let device_file = origin == WebDocumentOrigin::DevicePicker;
         self.jtd.gallery_generation = self.jtd.gallery_generation.wrapping_add(1);
         self.web.open_generation = self.web.open_generation.wrapping_add(1);
         let generation = self.web.open_generation;
         let closed = self.closed;
+        let original_name = name.clone();
         let name: SharedString = name.into();
         let kind = name.rsplit_once('.').and_then(|(_, ext)| ibis_formats::Kind::from_extension(ext));
         // Show the loading document before the first render can initialize the start-view Assistant.
@@ -2083,6 +2085,75 @@ impl BaseEditor {
             if !this.update(cx, |this, _| this.closed == closed && this.web.open_generation == generation).unwrap_or(false) {
                 return Err(cancelled());
             }
+
+            // In-memory decryption for `.age` and OpenPGP v6 AES-256-GCM envelopes.
+            let mut data = data;
+            let mut name = name;
+            let mut used_password: Option<String> = None;
+            let mut standard_encryption = false;
+            if ibis_formats::age_crypto::is_age_encrypted(&data) {
+                let Some(ref secret) = password else {
+                    return this.update_in(cx, |this, window, cx| {
+                        if this.closed != closed || this.web.open_generation != generation { return Err(cancelled()); }
+                        this.fail_loading(String::new(), cx);
+                        this.ask_password_to_open_bytes(original_name, data, origin, handle, false, window, cx);
+                        Ok(())
+                    }).map_err(|_| cancelled())?;
+                };
+                match ibis_formats::age_crypto::decrypt_age(&data, secret) {
+                    Ok(plaintext) => {
+                        data = plaintext;
+                        used_password = Some(secret.clone());
+                        if let Some((stem, _)) = name.as_ref().rsplit_once('.')
+                            && !stem.is_empty()
+                        {
+                            name = stem.to_string().into();
+                        }
+                    }
+                    Err(_) => {
+                        return this.update_in(cx, |this, window, cx| {
+                            if this.closed != closed || this.web.open_generation != generation { return Err(cancelled()); }
+                            this.fail_loading(String::new(), cx);
+                            this.ask_password_to_open_bytes(original_name, data, origin, handle, true, window, cx);
+                            Ok(())
+                        }).map_err(|_| cancelled())?;
+                    }
+                }
+            } else if ibis_formats::openpgp_sym::is_openpgp_encrypted(&data)
+                && ibis_formats::detached_sig::inspect_openpgp_message(&data)
+                    .is_ok_and(|m| m.has_skesk_password && m.seipd_version == Some(2))
+            {
+                let Some(ref pw) = password else {
+                    return this.update_in(cx, |this, window, cx| {
+                        if this.closed != closed || this.web.open_generation != generation { return Err(cancelled()); }
+                        this.fail_loading(String::new(), cx);
+                        this.ask_password_to_open_bytes(original_name, data, origin, handle, false, window, cx);
+                        Ok(())
+                    }).map_err(|_| cancelled())?;
+                };
+                match ibis_formats::openpgp_sym::decrypt_openpgp_v6_password(&data, pw) {
+                    Ok((plaintext, embedded_name)) => {
+                        data = plaintext;
+                        used_password = Some(pw.clone());
+                        if let Some(inner) = embedded_name.filter(|s| !s.is_empty() && !s.contains(['/', '\\'])) {
+                            name = inner.into();
+                        } else if let Some((stem, _)) = name.as_ref().rsplit_once('.')
+                            && !stem.is_empty()
+                        {
+                            name = stem.to_string().into();
+                        }
+                    }
+                    Err(_) => {
+                        return this.update_in(cx, |this, window, cx| {
+                            if this.closed != closed || this.web.open_generation != generation { return Err(cancelled()); }
+                            this.fail_loading(String::new(), cx);
+                            this.ask_password_to_open_bytes(original_name, data, origin, handle, true, window, cx);
+                            Ok(())
+                        }).map_err(|_| cancelled())?;
+                    }
+                }
+            }
+
             let extension = name.rsplit_once('.').map(|(_, ext)| ext);
             if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
                 && let Some((text, needs_tree)) = crate::read_file::linkage_csv(&data)
@@ -2117,6 +2188,7 @@ impl BaseEditor {
                     match result {
                         Ok(opened) => {
                             this.load(opened.presentation, name, window, cx);
+                            this.protection_password = used_password;
                             this.web.device_file = device_file;
                             Ok(())
                         }
@@ -2127,13 +2199,31 @@ impl BaseEditor {
             use crate::read_file::{CommonOpen, PreviewImport};
             let preview_import = PreviewImport::detect(extension, &data);
             if crate::fixed_layout::is_fixed_layout(extension, &data) {
-                let result = crate::fixed_layout::open_fixed_layout(data.into(), None);
+                let raw: std::sync::Arc<[u8]> = data.into();
+                let pdf_pw = if used_password.is_some() { None } else { password.as_deref() };
+                let result = crate::fixed_layout::open_fixed_layout(raw.clone(), pdf_pw);
                 return this.update_in(cx, |this, window, cx| {
                     if this.closed != closed || this.web.open_generation != generation { return Err(cancelled()); }
                     match result {
                         Ok(opened) => {
                             this.apply_opened(name, opened, window, cx);
+                            if used_password.is_some() {
+                                this.protection_password = used_password;
+                            }
                             this.web.device_file = device_file;
+                            Ok(())
+                        }
+                        Err(err) if err == crate::read_file::NEEDS_PASSWORD || err == crate::read_file::WRONG_PASSWORD => {
+                            this.fail_loading(String::new(), cx);
+                            this.ask_password_to_open_bytes(
+                                original_name,
+                                raw.to_vec(),
+                                origin,
+                                handle,
+                                err == crate::read_file::WRONG_PASSWORD,
+                                window,
+                                cx,
+                            );
                             Ok(())
                         }
                         Err(err) => Err(fail_open(this, &name, &crate::fixed_layout::readable(&err), cx)),
@@ -2147,6 +2237,7 @@ impl BaseEditor {
                     match result {
                         Ok((presentation, gallery)) => {
                             this.load_jtd(presentation, name, data, gallery, window, cx);
+                            this.protection_password = used_password;
                             this.web.device_file = device_file;
                             Ok(())
                         }
@@ -2154,38 +2245,87 @@ impl BaseEditor {
                     }
                 }).map_err(|_| cancelled())?;
             }
+            // Password-protected OOXML (.docx/.xlsx/.pptx) and Word 97-2003 documents.
+            if ibis_formats::is_encrypted(&data) {
+                let Some(ref pw) = password else {
+                    return this.update_in(cx, |this, window, cx| {
+                        if this.closed != closed || this.web.open_generation != generation { return Err(cancelled()); }
+                        this.fail_loading(String::new(), cx);
+                        this.ask_password_to_open_bytes(original_name, data, origin, handle, false, window, cx);
+                        Ok(())
+                    }).map_err(|_| cancelled())?;
+                };
+                standard_encryption = ibis_formats::ibis_ooxml::encryption::is_standard_encrypted(&data);
+                match ibis_formats::decrypt(&data, pw) {
+                    Ok(decrypted) => {
+                        data = decrypted;
+                        used_password = Some(pw.clone());
+                    }
+                    Err(ibis_formats::DecryptError::WrongPassword) => {
+                        return this.update_in(cx, |this, window, cx| {
+                            if this.closed != closed || this.web.open_generation != generation { return Err(cancelled()); }
+                            this.fail_loading(String::new(), cx);
+                            this.ask_password_to_open_bytes(original_name, data, origin, handle, true, window, cx);
+                            Ok(())
+                        }).map_err(|_| cancelled())?;
+                    }
+                    Err(err) => {
+                        let readable = crate::fixed_layout::readable(&err.to_string());
+                        return this.update_in(cx, |this, _, cx| {
+                            if this.closed != closed || this.web.open_generation != generation { return Err(cancelled()); }
+                            Err(fail_open(this, &name, &readable, cx))
+                        }).map_err(|_| cancelled())?;
+                    }
+                }
+            }
+            let sensitivity_label = ibis_formats::sensitivity::inspect_bytes_sensitivity(&data, Some(name.as_ref()));
             // Shared format dispatch (Lawtext, DICOM, FHIR, CycloneDX/OSV JSON, Markdown, Hancom/ODF, DocxConvert).
             let production_image = extension.is_some_and(ibis_formats::production_image::supports_extension);
             let mut image_provenance = None;
             let mut law_source = None;
             let mut opened_import = None;
+            let mut bom_source = None;
             let mut structured_source = None;
             let mut read_only_preview = false;
+            let mut csv_exceeded = false;
             let common = crate::read_file::open_document_bytes(name.as_ref(), None, &data);
             let result = match common {
                 Ok(Some(CommonOpen::Standard { opened, editable_import, bom_format, is_law })) => {
                     opened_import = editable_import;
                     if is_law {
                         law_source = Some(std::sync::Arc::new(data));
-                    } else if let Some(ext) = extension
-                        && (bom_format.is_some()
-                            || ext.eq_ignore_ascii_case("md")
-                            || ext.eq_ignore_ascii_case("markdown"))
+                    } else if bom_format.is_some()
+                        || extension.is_some_and(|ext| {
+                            ext.eq_ignore_ascii_case("md")
+                                || ext.eq_ignore_ascii_case("markdown")
+                        })
                     {
-                        let modes = Self::available_structured_modes(ext, &data);
-                        let active_mode = if bom_format.is_some() {
-                            crate::structured_code_view::StructuredViewMode::Table
-                        } else {
-                            crate::structured_code_view::StructuredViewMode::Document
-                        };
-                        structured_source = Some(crate::structured_code_view::StructuredSource {
-                            name: name.clone(),
-                            extension: ext.to_string(),
-                            bytes: std::sync::Arc::new(data),
-                            document_preview: None,
-                            available_modes: modes,
-                            active_mode,
-                        });
+                        let raw = std::sync::Arc::new(data);
+                        if bom_format == Some(ibis_formats::sbom_review::ReportFormat::CycloneDx) {
+                            use sha2::{Digest, Sha256};
+                            bom_source = Some(crate::read_file::BomSource {
+                                name: name.to_string(),
+                                bytes: raw.clone(),
+                                digest: Sha256::digest(raw.as_slice()).into(),
+                                has_crypto_assets: ibis_formats::sbom_review::is_cbom_inventory(&opened.presentation),
+                            });
+                        }
+                        if let Some(ext) = extension {
+                            let modes = Self::available_structured_modes(ext, raw.as_slice());
+                            let active_mode = if bom_format.is_some() {
+                                crate::structured_code_view::StructuredViewMode::Table
+                            } else {
+                                crate::structured_code_view::StructuredViewMode::Document
+                            };
+                            structured_source = Some(crate::structured_code_view::StructuredSource {
+                                name: name.clone(),
+                                extension: ext.to_string(),
+                                bytes: raw,
+                                document_preview: None,
+                                available_modes: modes,
+                                active_mode,
+                            });
+                        }
                     }
                     Ok((opened, None))
                 }
@@ -2256,11 +2396,18 @@ impl BaseEditor {
                 Err(err) => Err(err),
                 Ok(None) if extension.is_some_and(|ext| ["csv", "tsv", "tab"].iter().any(|format| ext.eq_ignore_ascii_case(format))) => {
                     ibis_formats::open_progressive_table_with(data, usize::MAX, None)
-                        .map(|(opened, _)| (opened, None)).map_err(|err| err.to_string())
+                        .map(|(opened, rx)| {
+                            if rx.is_some_and(|rx| rx.try_recv().is_ok_and(|chunk| chunk.exceeds_sheet_rows)) {
+                                read_only_preview = true;
+                                csv_exceeded = true;
+                            }
+                            (opened, None)
+                        })
+                        .map_err(|err| err.to_string())
                 }
                 // Editable Office documents need their original package for Save.
                 // View-only links and other formats can take the lightweight startup path.
-                Ok(None) if initial && !production_image && !crate::embed::show_download()
+                Ok(None) if initial && used_password.is_none() && !production_image && !crate::embed::show_download()
                     && (crate::embed::is_view_only() || !extension.is_some_and(|ext| {
                         ["docx", "docm", "xlsx", "xlsm", "pptx", "pptm"]
                             .iter().any(|format| ext.eq_ignore_ascii_case(format))
@@ -2272,8 +2419,15 @@ impl BaseEditor {
                     return this.update_in(cx, |this, window, cx| {
                         if this.closed != closed || this.web.open_generation != generation { return Err(cancelled()); }
                         match result {
-                            Ok(presentation) => { this.load(presentation, name, window, cx); Ok(()) }
-                            Err(err) => Err(fail_open(this, &name, &err, cx)),
+                            Ok(presentation) => {
+                                this.load(presentation, name, window, cx);
+                                this.sensitivity_label = sensitivity_label;
+                                if this.is_modify_locked() {
+                                    this.ask_modify_password_to_unlock(window, cx);
+                                }
+                                Ok(())
+                            }
+                            Err(err) => Err(fail_open(this, &name, &crate::fixed_layout::readable(&err), cx)),
                         }
                     }).map_err(|_| cancelled())?;
                 }
@@ -2326,13 +2480,23 @@ impl BaseEditor {
                         name
                     };
                     this.load(opened.presentation, doc_name, window, cx);
+                    this.protection_password = used_password;
+                    this.sensitivity_label = sensitivity_label;
+                    if standard_encryption {
+                        this.standard_read_only = true;
+                        this.document.set_read_only(true);
+                    }
                     this.web.device_file = device_file;
                     if read_only_preview {
                         this.structured_preview = true;
                         this.document.set_read_only(true);
                         this.sidebar_open = false;
                     }
+                    if csv_exceeded {
+                        this.set_status(crate::i18n::text("editor.csv.exceeds-sheet").to_string(), cx);
+                    }
                     this.web.law_source = law_source;
+                    this.bom_source = bom_source;
                     this.structured_source = structured_source;
                     this.web.requires_new_xlsx = matches!(
                         opened_import,
@@ -2353,9 +2517,12 @@ impl BaseEditor {
                         with_format!(this, show_start(this, window, cx));
                     }
                     this.show_import_warning(opened.import_warning, window, cx);
+                    if this.is_modify_locked() {
+                        this.ask_modify_password_to_unlock(window, cx);
+                    }
                     Ok(())
                 }
-                Err(err) => Err(fail_open(this, &name, &err, cx)),
+                Err(err) => Err(fail_open(this, &name, &crate::fixed_layout::readable(&err), cx)),
             }).map_err(|_| cancelled())?
         })
     }
@@ -2983,7 +3150,9 @@ impl BaseEditor {
                                 this.sidebar_open = false;
                                 this.set_file_path(Some(path.clone()));
                                 this.watch.known = stamp_before_read;
-                                this.recent_files = crate::recent_files::add(&path);
+                                this.opened_from_encrypted_envelope = loaded.opened_from_encrypted_envelope;
+                                this.sensitivity_label = loaded.sensitivity_label;
+                                this.record_recent_file(&path);
                                 crate::app::set_app_menus(cx);
                                 crate::timing::document_loaded(window);
                                 cx.notify();
@@ -3149,8 +3318,14 @@ impl BaseEditor {
                         this.refresh_window_title(window);
                         this.watch.known = stamp_before_read;
                         this.protection_password = loaded.password.clone();
-                        this.sensitivity_label = loaded.sensitivity_label.clone();
                         this.ai_dlp_override = false;
+                    }
+                    this.opened_from_encrypted_envelope = loaded.opened_from_encrypted_envelope;
+                    if loaded.sensitivity_label.is_some() {
+                        this.sensitivity_label = loaded.sensitivity_label;
+                    }
+                    if this.protection_password.is_none() && loaded.password.is_some() {
+                        this.protection_password = loaded.password.clone();
                     }
                     this.set_production_image_view(production_image, loaded.exr_exposure);
                     this.image_sequence = sequence;
@@ -3292,7 +3467,7 @@ impl BaseEditor {
                     opened(this, cx);
                     // The update log is not a file to come back to (K0125).
                     if !this.update_log {
-                        this.recent_files = crate::recent_files::add(&path);
+                        this.record_recent_file(&path);
                     }
                     crate::app::set_app_menus(cx);
                     crate::timing::document_loaded(window);
@@ -3836,6 +4011,35 @@ impl BaseEditor {
         cx.notify();
     }
 
+    /// Record `path` in recent-files history unless it was opened from an encrypted envelope or
+    /// carries a `Restricted` / `読後廃棄` / `持出禁止` / `機密性3` / `TLP:RED` classification.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn record_recent_file(&mut self, path: &std::path::Path) {
+        if crate::recent_files::should_omit_from_recent(
+            path,
+            self.sensitivity_label.as_ref(),
+            self.opened_from_encrypted_envelope,
+        ) {
+            let canonical = crate::plain_path::canonical(path).ok();
+            if self.recent_files.iter().any(|p| p == path || canonical.as_ref() == Some(p)) {
+                if let Some(ref abs) = canonical {
+                    crate::recent_files::remove(abs);
+                }
+                self.recent_files = crate::recent_files::remove(path);
+            }
+            return;
+        }
+        self.recent_files = crate::recent_files::add(path);
+    }
+
+    /// Clear all stored recent file entries and refresh menu bars / start view.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn clear_recent_files(&mut self, cx: &mut Context<Self>) {
+        self.recent_files = crate::recent_files::clear();
+        crate::app::set_app_menus(cx);
+        cx.notify();
+    }
+
     /// The wheel over the workspace with the zoom modifier held (see
     /// `wheel_zooms`) zooms about the pointer: in with the wheel turned up
     /// (away from you), a notch by `WHEEL_ZOOM_STEP`, a trackpad smoothly.
@@ -3959,14 +4163,13 @@ impl BaseEditor {
         let document_memory=self.document_memory.clone();
         let standard_read_only = self.standard_read_only;
         let structured_preview = self.structured_preview;
-        #[cfg(not(target_family = "wasm"))]
         let bom_source = self.bom_source.clone();
         #[cfg(not(target_family = "wasm"))]
         let standard_source_path = self.standard_source_path.clone();
-        #[cfg(not(target_family = "wasm"))]
         let protection_password = self.protection_password.clone();
         let sensitivity_label = self.sensitivity_label.clone();
         let ai_dlp_override = self.ai_dlp_override;
+        let opened_from_encrypted_envelope = self.opened_from_encrypted_envelope;
         let jtd_original = self.jtd.original.clone();
         let jtd_omissions = self.jtd.omissions;
         let jtd_gallery = self.jtd.gallery;
@@ -4010,10 +4213,13 @@ impl BaseEditor {
                 editor.current_csv_slide = current_csv_slide;
                 editor.standard_read_only = standard_read_only;
                 editor.structured_preview = structured_preview;
+                editor.bom_source = bom_source;
                 #[cfg(not(target_family = "wasm"))]
-                { editor.standard_source_path = standard_source_path; editor.protection_password = protection_password; editor.bom_source = bom_source; }
+                { editor.standard_source_path = standard_source_path; }
+                editor.protection_password = protection_password;
                 editor.sensitivity_label = sensitivity_label;
                 editor.ai_dlp_override = ai_dlp_override;
+                editor.opened_from_encrypted_envelope = opened_from_encrypted_envelope;
                 editor.jtd.original = jtd_original;
                 editor.jtd.omissions = jtd_omissions;
                 editor.jtd.gallery = jtd_gallery;
@@ -5792,6 +5998,12 @@ impl Render for BaseEditor {
                 #[cfg(target_family = "wasm")]
                 let _ = (this, action, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &crate::actions::ClearRecentFiles, _, cx| {
+                #[cfg(not(target_family = "wasm"))]
+                this.clear_recent_files(cx);
+                #[cfg(target_family = "wasm")]
+                let _ = (this, cx);
+            }))
             .on_action(cx.listener(|this, _: &crate::actions::NewFromTemplate, window, cx| this.new_from_template(window, cx)))
             // Also on the start view (⌘W closes its window; the menu's ファイル > 閉じる was greyed there, #75).
             .on_action(cx.listener(Self::close_file))
@@ -5964,7 +6176,6 @@ impl BaseEditor {
     /// The editor window's parts, into `d`: the title bar, and the start view
     /// or the chrome, the document and the status bar.
     fn render_window(&mut self, d: Stateful<Div>, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        #[cfg(not(target_family = "wasm"))]
         if self.manages_window_chrome_sync() {
             self.sync_open_documents(window, cx);
         }
@@ -6001,15 +6212,12 @@ impl BaseEditor {
             let ocr_setup_open = self.ocr_setup_is_open() || self.asr_setup_is_open();
             #[cfg(target_family = "wasm")]
             let ocr_setup_open = false;
-            #[cfg(not(target_family = "wasm"))]
             let password_dialog_open = self.password_dialog.is_some();
-            #[cfg(target_family = "wasm")]
-            let password_dialog_open = false;
-            #[cfg(not(target_family = "wasm"))]
             let distribution_open = self.distribution_dialog_is_open();
-            #[cfg(target_family = "wasm")]
-            let distribution_open = false;
-            let pdf_redaction_open = self.pdf_redaction_dialog_is_open() || distribution_open;
+            let pdf_redaction_open = self.pdf_redaction_dialog_is_open()
+                || self.sanitize_dialog_is_open()
+                || self.tabular_anonymize_dialog_is_open()
+                || distribution_open;
             if self.settings.is_some() || password_dialog_open || self.font_setup_is_open() || self.classification_dialog_is_open() || pdf_redaction_open || ocr_setup_open || card_scan_open {
                 let _ = self.render_sidebar(window, cx);
             }
@@ -6731,10 +6939,8 @@ impl BaseEditor {
                 grid_only: _,
                 replace_fonts: _,
                 rename_file: _,
-                #[cfg(not(target_family = "wasm"))]
                 dicom_dialog: _,
                 host: _,
-                #[cfg(not(target_family = "wasm"))]
                 password_dialog: _,
                 #[cfg(target_os = "macos")]
                 card_scan: _,
@@ -6747,10 +6953,10 @@ impl BaseEditor {
                 settings: _,
                 #[cfg(not(target_family = "wasm"))]
                 recent_files: _,
-                #[cfg(not(target_family = "wasm"))]
                 protection_password: _,
                 sensitivity_label: _,
                 ai_dlp_override: _,
+                opened_from_encrypted_envelope: _,
                 recent_colors: _,
                 design_token_colors: _,
                 last_colors: _,

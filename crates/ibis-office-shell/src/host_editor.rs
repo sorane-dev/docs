@@ -209,6 +209,40 @@ impl BaseEditor {
             self.set_status(text("shell.host.export-not-allowed").to_string(), cx);
             return true;
         }
+        let way = match kind {
+            crate::host::LocalSaveKind::Save => crate::save::RefusedWay::Copy,
+            crate::host::LocalSaveKind::Export => crate::save::RefusedWay::Export,
+        };
+        if crate::file_actions::export_drops_protection(
+            way,
+            &name,
+            self.protection_password.is_some(),
+            self.presentation().pdf_protection.is_some(),
+            self.opened_from_encrypted_envelope,
+        ) {
+            let mime_owned = mime.to_string();
+            let target_name = name.clone();
+            self.confirm_plaintext_downgrade(way, target_name, window, cx, move |this, window, cx| {
+                this.browser_export_kind_confirmed(name, mime_owned, bytes, note, kind, caps, window, cx, true);
+            });
+            return true;
+        }
+        self.browser_export_kind_confirmed(name, mime.to_string(), bytes, note, kind, caps, window, cx, false)
+    }
+
+    fn browser_export_kind_confirmed(
+        &mut self,
+        name: String,
+        mime: String,
+        bytes: Vec<u8>,
+        note: Option<String>,
+        kind: crate::host::LocalSaveKind,
+        caps: crate::host::HostCapabilities,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        report_immediate_status: bool,
+    ) -> bool {
+        let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
         // `features.exportDestination`: `local` goes to the user's computer with no file window, whatever the host can store (the default is the file window as before).
         if host::is_connected() && host::export_destination() != host::ExportDestination::Local && caps.list_folder && caps.save_file_as {
             self.open_host_export_dialog(crate::host_file_dialog::ExportJob { name, extension, bytes, note }, window, cx);
@@ -216,8 +250,14 @@ impl BaseEditor {
         }
         // The download, after the host's `beforeLocalSave` where it has one (K0130): then the caller does not say it was exported (it is not yet), the status says it when the file is written.
         let done = format!("{}: {name}", text("shell.host.exported"));
-        let after: crate::local_save::AfterLocalSave = Box::new(move |this, _, cx| this.set_status(note.unwrap_or(done), cx));
-        self.download_gated(name, mime.to_string(), bytes, kind, Some(after), window, cx)
+        let status_after = note.unwrap_or(done);
+        let after_status = status_after.clone();
+        let after: crate::local_save::AfterLocalSave = Box::new(move |this, _, cx| this.set_status(after_status, cx));
+        let waiting = self.download_gated(name, mime, bytes, kind, Some(after), window, cx);
+        if !waiting && report_immediate_status {
+            self.set_status(status_after, cx);
+        }
+        waiting
     }
 
     /// The notice the bar shows: the one of the highest level (error, then warn, then info).
@@ -263,19 +303,16 @@ impl BaseEditor {
         if let Some(ext) = name.and_then(|n| std::path::Path::new(n).extension()).and_then(|e| e.to_str()).and_then(|e| BaseEditor::unwritten_extension(e, true)) {
             return Err(crate::i18n::format("file.save-extension-not-written", &[("ext", &ext)]));
         }
+        if self.visio_draft {
+            return self.visio_bytes();
+        }
         if let Some(format) = self.host_text_format(name) {
             let index = self.presentation().slide_index(self.current_slide).unwrap_or(0);
             return Ok(if format == "csv" { ibis_formats::csv::sheet_to_csv(self.presentation(), index) } else { ibis_formats::csv::sheet_to_tsv(self.presentation(), index) });
         }
         let source = self.source.clone().ok_or_else(|| text("_shell.this-file-cannot-be-saved-yet").to_string())?;
-        if let Some(name) = name.filter(|name| {
-            std::path::Path::new(name).extension().is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
-            })
-        }) {
-            return crate::format::with_format!(self, source_bytes_for_name(self, name, &source))
-                .ok_or_else(|| text("_shell.this-file-cannot-be-saved-yet").to_string())?
-                .map(|output| output.bytes);
+        if let Some(result) = crate::format::with_format!(self, source_bytes_for_name(self, name.unwrap_or(""), &source)) {
+            return result.map(|output| output.bytes);
         }
         let bytes = source.save(&self.presentation_for_save(), ibis_formats::SaveOptions::default()).map_err(|e| e.to_string())?;
         // A signed file that was edited is stored without the signatures; the bar goes with them.
@@ -283,6 +320,13 @@ impl BaseEditor {
         if removed {
             self.signatures_removed();
         }
+        let bytes = if let Some(ref password) = self.protection_password
+            && bytes.starts_with(b"PK\x03\x04")
+        {
+            crate::save::protect(&bytes, password)?
+        } else {
+            bytes
+        };
         Ok(bytes)
     }
 

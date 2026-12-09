@@ -35,16 +35,25 @@
       .pwa-banner[hidden] { display: none; }
       .pwa-banner button { font: inherit; color: #0f172a; background: #f8fafc; border: 0; border-radius: 6px;
         padding: 6px 12px; cursor: pointer; }
+      .pwa-banner button:focus-visible { outline: 3px solid #60a5fa; outline-offset: 2px; }
       .pwa-banner-offline { background: #334155; }
+      @media (prefers-reduced-motion: reduce) {
+        #progress > div { transition: none; }
+        #progress.starting > div::after { animation: none; display: none; }
+      }
+      @media (forced-colors: active) {
+        .pwa-banner, .pwa-banner button { border: 1px solid CanvasText; }
+      }
     </style>
   </head>
   <body data-phone-editor>
-    <div id="status"><span id="status-text">Loading soraneDocs…</span><div id="progress"><div></div></div></div>
+    <div id="status" role="status" aria-live="polite"><span id="status-text">Loading soraneDocs…</span><div id="progress" role="progressbar" aria-label="Loading progress"><div></div></div></div>
     <script src="./boot.js"></script>
     <script src="./sorane-start.js"></script>
     <script type="module" src="./main.js"></script>
     <script type="module" src="./sorane-github-vault.js"></script>
     <script type="module" src="./sorane-google-vault.js"></script>
+    <script type="module" src="./sorane-auth-hub.js"></script>
     <script type="module" src="./sorane-webcrypto-vc.js"></script>
   </body>
 </html>

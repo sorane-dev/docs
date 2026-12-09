@@ -80,6 +80,34 @@ fn sanitize(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
             .get("preserve_sensitivity_metadata")
             .and_then(|v| v.as_bool())
             .unwrap_or(defaults.preserve_sensitivity_metadata),
+        crop_images_irreversibly: args
+            .get("crop_images_irreversibly")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(defaults.crop_images_irreversibly),
+        remove_pivot_caches: args
+            .get("remove_pivot_caches")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(defaults.remove_pivot_caches),
+        remove_embedded_objects: args
+            .get("remove_embedded_objects")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(defaults.remove_embedded_objects),
+        remove_hidden_slides: args
+            .get("remove_hidden_slides")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(defaults.remove_hidden_slides),
+        remove_off_slide_objects: args
+            .get("remove_off_slide_objects")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(defaults.remove_off_slide_objects),
+        remove_thumbnails_and_printer_settings: args
+            .get("remove_thumbnails_and_printer_settings")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(defaults.remove_thumbnails_and_printer_settings),
+        remove_external_links_and_connections: args
+            .get("remove_external_links_and_connections")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(defaults.remove_external_links_and_connections),
     };
 
     let bytes =
@@ -169,7 +197,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "doc_inspect_risks",
-            description: "Inspect an OOXML file (.xlsx, .docx, .pptx) before external publication for author/company metadata, hidden sheets/rows/columns, comments, tracked changes, speaker notes, and masked PII candidates (email, JP phone, My Number).",
+            description: "Inspect an OOXML file (.xlsx, .docx, .pptx) before external publication for author/company metadata, hidden sheets/rows/columns/slides, off-slide objects, cropped image outer pixels, pivot caches, embedded OLE parts, thumbnails, printer settings, external links/connections, comments, tracked changes, speaker notes, and masked PII candidates.",
             access: Access::Read,
             returns_content: true,
             schema: &|| object(&[("path", string("Readable .xlsx, .docx, or .pptx file path."))], &["path"]),
@@ -177,7 +205,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "doc_sanitize",
-            description: "Sanitize an OOXML file (.xlsx, .docx, .pptx) before external publication by stripping metadata, comments, hidden sheets/rows/columns, tracked changes, and/or speaker notes.",
+            description: "Sanitize an OOXML file (.xlsx, .docx, .pptx) before external publication by stripping metadata, comments, hidden sheets/rows/columns/slides, off-slide shapes, cropped image outer pixels, pivot caches, embedded objects, thumbnails, printer settings, external links, tracked changes, and/or speaker notes.",
             access: Access::File,
             returns_content: false,
             schema: &|| {
@@ -193,6 +221,13 @@ pub(crate) fn tools() -> Vec<Tool> {
                         ("remove_speaker_notes", boolean("Remove speaker notes in PPTX (default false).")),
                         ("strip_image_provenance", boolean("Losslessly strip C2PA/EXIF/XMP provenance metadata from embedded JPEG/PNG images (default false, preserving Content Credentials).")),
                         ("preserve_sensitivity_metadata", boolean("Preserve sensitivity / distribution / handling custom properties (MSIP_Label_*, Sensitivity, Sorane_Distribution*, etc.) when strip_metadata is true (default true).")),
+                        ("crop_images_irreversibly", boolean("Irreversibly re-crop images along <a:srcRect> boundaries so pixels outside visible crop bounds cannot be recovered (default false).")),
+                        ("remove_pivot_caches", boolean("Remove Excel pivot caches and pivot tables (default false).")),
+                        ("remove_embedded_objects", boolean("Remove embedded OLE/package objects (*/embeddings/*) (default false).")),
+                        ("remove_hidden_slides", boolean("Remove hidden PowerPoint slides (show=\"0\") and their exclusive notes (default false).")),
+                        ("remove_off_slide_objects", boolean("Remove shapes positioned completely outside the PowerPoint slide canvas (default false).")),
+                        ("remove_thumbnails_and_printer_settings", boolean("Remove document thumbnails and printer settings parts (default true).")),
+                        ("remove_external_links_and_connections", boolean("Remove Excel external workbook links, DB connections, query tables, hidden defined names, and Word attached templates (default false).")),
                     ],
                     &["path", "output_path"],
                 )
@@ -328,4 +363,42 @@ mod tests {
         assert_eq!(fs::read(&source).unwrap(), original);
     }
 
+    #[test]
+    fn tools_sanitize_handles_pptx_hardening_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("deck.pptx");
+        let dst = dir.path().join("deck-sanitized.pptx");
+        let mut w = Writer::new();
+        w.add("[Content_Types].xml", EntryMeta::new(), br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="jpeg" ContentType="image/jpeg"/></Types>"#).unwrap();
+        w.add("_rels/.rels", EntryMeta::new(), br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail" Target="docProps/thumbnail.jpeg"/></Relationships>"#).unwrap();
+        w.add("docProps/thumbnail.jpeg", EntryMeta::new(), b"thumb").unwrap();
+        w.add("ppt/presentation.xml", EntryMeta::new(), br#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>"#).unwrap();
+        w.add("ppt/_rels/presentation.xml.rels", EntryMeta::new(), br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/></Relationships>"#).unwrap();
+        w.add("ppt/slides/slide1.xml", EntryMeta::new(), br#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:spPr><a:xfrm><a:off x="-2000000" y="0"/><a:ext cx="500000" cy="500000"/></a:xfrm></p:spPr></p:sp></p:spTree></p:cSld></p:sld>"#).unwrap();
+        w.add("ppt/slides/slide2.xml", EntryMeta::new(), br#"<p:sld show="0" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree/></p:cSld></p:sld>"#).unwrap();
+        fs::write(&src, w.finish().unwrap()).unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        let r1 = svc.call("doc_inspect_risks", &json!({"path": src})).unwrap();
+        assert_eq!(r1["hidden_slides"], json!([2]));
+        assert_eq!(r1["off_slide_objects_count"], 1);
+        assert_eq!(r1["has_thumbnail"], true);
+
+        let s1 = svc.call("doc_sanitize", &json!({
+            "path": src,
+            "output_path": dst,
+            "remove_hidden_slides": true,
+            "remove_off_slide_objects": true,
+            "remove_thumbnails_and_printer_settings": true,
+        })).unwrap();
+        assert_eq!(s1["result"]["removed_hidden_slides"], 1);
+        assert_eq!(s1["result"]["removed_off_slide_objects"], 1);
+        assert_eq!(s1["result"]["removed_thumbnails_and_printer_settings"], 1);
+
+        let r2 = svc.call("doc_inspect_risks", &json!({"path": dst})).unwrap();
+        assert!(r2.get("hidden_slides").is_none());
+        assert_eq!(r2["off_slide_objects_count"], 0);
+        assert_eq!(r2["has_thumbnail"], false);
+    }
 }
+

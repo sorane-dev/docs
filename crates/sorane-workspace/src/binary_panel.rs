@@ -69,7 +69,69 @@ pub fn inspect_file_for_panel(
     }
     let truncated = raw.len() > input_limit;
     let bounded_outer = &raw[..raw.len().min(input_limit)];
+    let outer_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("unknown");
+    inspect_bytes_with_truncation(
+        bounded_outer,
+        outer_name,
+        truncated,
+        entry_path,
+        offset,
+        encoding,
+        search_query,
+    )
+}
 
+/// Inspect in-memory bytes (or an inner `entry_path` inside a CFB/ZIP container) for the Right Dock Binary panel.
+pub fn inspect_bytes_for_panel(
+    raw: &[u8],
+    outer_name: &str,
+    entry_path: Option<&str>,
+    offset: usize,
+    encoding: TextEncodingView,
+    search_query: Option<&str>,
+) -> Result<BinaryInspectView, String> {
+    let mut input_limit = if entry_path.is_none()
+        && Path::new(outer_name)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(ibis_formats::pki::recognizes_extension)
+    {
+        ibis_formats::pki::MAX_INPUT_BYTES
+    } else {
+        MAX_INSPECT_BYTES
+    };
+    if entry_path.is_none()
+        && input_limit < ibis_formats::pki::MAX_TRUST_LIST_BYTES
+        && raw.len() > input_limit
+        && ibis_formats::pki::looks_like_trust_list(&raw[..input_limit])
+    {
+        input_limit = ibis_formats::pki::MAX_TRUST_LIST_BYTES;
+    }
+    let truncated = raw.len() > input_limit;
+    let bounded_outer = &raw[..raw.len().min(input_limit)];
+    inspect_bytes_with_truncation(
+        bounded_outer,
+        outer_name,
+        truncated,
+        entry_path,
+        offset,
+        encoding,
+        search_query,
+    )
+}
+
+fn inspect_bytes_with_truncation(
+    bounded_outer: &[u8],
+    outer_name: &str,
+    truncated: bool,
+    entry_path: Option<&str>,
+    offset: usize,
+    encoding: TextEncodingView,
+    search_query: Option<&str>,
+) -> Result<BinaryInspectView, String> {
     let inner_owned = match entry_path {
         Some(ep) => Some(extract_container_entry(bounded_outer, ep, MAX_INSPECT_BYTES)?),
         None => None,
@@ -77,10 +139,6 @@ pub fn inspect_file_for_panel(
     let bounded: &[u8] = inner_owned.as_deref().unwrap_or(bounded_outer);
     let total_bytes = bounded.len();
 
-    let outer_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("unknown");
     let file_name = entry_path
         .and_then(|ep| ep.rsplit('/').next())
         .unwrap_or(outer_name)
@@ -172,13 +230,35 @@ pub fn inspect_file_for_panel(
     })
 }
 
+/// Compare two in-memory byte slices for the Right Dock binary diff view.
+pub fn diff_bytes_for_panel(raw_a: &[u8], raw_b: &[u8]) -> BinaryDiffResult {
+    let slice_a = &raw_a[..raw_a.len().min(MAX_INSPECT_BYTES)];
+    let slice_b = &raw_b[..raw_b.len().min(MAX_INSPECT_BYTES)];
+    diff_binary(slice_a, slice_b, 30)
+}
+
 /// Compare two files on disk byte-by-byte for the Right Dock binary diff view.
 pub fn diff_files_for_panel(path_a: &Path, path_b: &Path) -> Result<BinaryDiffResult, String> {
     let raw_a = std::fs::read(path_a).map_err(|e| format!("{}: {e}", path_a.display()))?;
     let raw_b = std::fs::read(path_b).map_err(|e| format!("{}: {e}", path_b.display()))?;
-    let slice_a = &raw_a[..raw_a.len().min(MAX_INSPECT_BYTES)];
-    let slice_b = &raw_b[..raw_b.len().min(MAX_INSPECT_BYTES)];
-    Ok(diff_binary(slice_a, slice_b, 30))
+    Ok(diff_bytes_for_panel(&raw_a, &raw_b))
+}
+
+/// Execute a rescue action on in-memory bytes and return the rescued artifact.
+pub fn execute_rescue_bytes_for_panel(
+    raw: &[u8],
+    orig_name: &str,
+    kind: RescueActionKind,
+) -> Result<ibis_formats::binary_inspect::RescuedArtifact, String> {
+    let bounded = &raw[..raw.len().min(MAX_INSPECT_BYTES)];
+    let sniff = sniff_format(bounded, Some(orig_name));
+    let rescue_input = match kind {
+        RescueActionKind::FixExtension => raw,
+        RescueActionKind::ConvertToUtf8
+        | RescueActionKind::HtmlTableToCsv
+        | RescueActionKind::ExtractContainerText => bounded,
+    };
+    execute_rescue(rescue_input, &sniff, kind, orig_name)
 }
 
 /// Execute a rescue action on `path` and write the output alongside it.
@@ -186,19 +266,11 @@ pub fn execute_rescue_for_panel(path: &Path, kind: RescueActionKind) -> Result<P
     use std::io::Write as _;
 
     let raw = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let bounded = &raw[..raw.len().min(MAX_INSPECT_BYTES)];
     let orig_name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("rescued");
-    let sniff = sniff_format(bounded, Some(orig_name));
-    let rescue_input = match kind {
-        RescueActionKind::FixExtension => raw.as_slice(),
-        RescueActionKind::ConvertToUtf8
-        | RescueActionKind::HtmlTableToCsv
-        | RescueActionKind::ExtractContainerText => bounded,
-    };
-    let artifact = execute_rescue(rescue_input, &sniff, kind, orig_name)?;
+    let artifact = execute_rescue_bytes_for_panel(&raw, orig_name, kind)?;
     let out_path = path
         .parent()
         .unwrap_or_else(|| Path::new("."))

@@ -17,7 +17,16 @@ use crate::palette::rgb;
 
 pub enum Mode {
     /// A protected file's password, for `path`.
+    #[cfg(not(target_family = "wasm"))]
     Open { path: std::path::PathBuf, slide: Option<usize> },
+    /// A protected file's password in the browser, for in-memory bytes.
+    #[cfg(target_family = "wasm")]
+    OpenBytes {
+        name: String,
+        data: Vec<u8>,
+        origin: crate::editor::WebDocumentOrigin,
+        handle: wasm_bindgen::JsValue,
+    },
     /// The password the open file is to be protected with; `had`: it has one.
     Set { had: bool },
     /// 書き込みパスワード: asked for to edit the open file.
@@ -68,8 +77,27 @@ impl BaseEditor {
     }
 
     /// The password of protected file `path` asked for (`wrong`: after one that was not it).
+    #[cfg(not(target_family = "wasm"))]
     pub fn ask_password_to_open(&mut self, path: std::path::PathBuf, slide: Option<usize>, wrong: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.open_password_dialog(Mode::Open { path, slide }, window, cx);
+        if let Some(state) = self.password_dialog.as_mut() {
+            state.error = wrong.then(|| i18n::text("_shell.the-password-is-not-correct"));
+        }
+    }
+
+    /// The password of a protected file opened from in-memory bytes in the browser (`wrong`: after a rejected attempt).
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn ask_password_to_open_bytes(
+        &mut self,
+        name: String,
+        data: Vec<u8>,
+        origin: crate::editor::WebDocumentOrigin,
+        handle: wasm_bindgen::JsValue,
+        wrong: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_password_dialog(Mode::OpenBytes { name, data, origin, handle }, window, cx);
         if let Some(state) = self.password_dialog.as_mut() {
             state.error = wrong.then(|| i18n::text("_shell.the-password-is-not-correct"));
         }
@@ -100,7 +128,6 @@ impl BaseEditor {
     }
 
     /// Generate a >=128-bit CSPRNG password and populate both fields of the active dialog.
-    #[cfg(not(target_family = "wasm"))]
     pub fn generate_strong_password_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((first, second)) = self.password_dialog.as_ref().map(|s| (s.first.clone(), s.second.clone())) else { return };
         let mut failed = false;
@@ -161,10 +188,19 @@ impl BaseEditor {
             return self.password_error(i18n::text("_shell.enter-a-password"), cx);
         }
         match &state.mode {
+            #[cfg(not(target_family = "wasm"))]
             Mode::Open { path, slide } => {
                 let (path, slide) = (path.clone(), *slide);
                 self.close_dialog(window, cx);
                 self.open_path_with_password(path, password, slide, window, cx);
+            }
+            #[cfg(target_family = "wasm")]
+            Mode::OpenBytes { .. } => {
+                let Some(mut state) = self.password_dialog.take() else { return };
+                self.close_dialog(window, cx);
+                if let Mode::OpenBytes { name, data, origin, handle } = std::mem::replace(&mut state.mode, Mode::Modify) {
+                    self.open_web_document_with_password(name, data, origin, handle, Some(password), window, cx).detach();
+                }
             }
             Mode::Modify => match self.unlock_modify(&password, cx) {
                 Ok(()) => self.close_dialog(window, cx),
@@ -246,11 +282,25 @@ impl BaseEditor {
                     );
                 }
             }
-            #[cfg(not(target_family = "wasm"))]
-            {
-                let mut helper_row = div().flex().flex_row().flex_wrap().items_center().gap_2().child(
+            let mut helper_row = div().flex().flex_row().flex_wrap().items_center().gap_2().child(
+                div()
+                    .id("password-generate")
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(rgb(crate::chrome::BORDER))
+                    .bg(rgb(0xffffff))
+                    .text_xs()
+                    .text_color(rgb(crate::chrome::TEXT))
+                    .cursor_pointer()
+                    .child(i18n::text("password.generate-strong"))
+                    .on_click(cx.listener(|e, _, w, cx| e.generate_strong_password_dialog(w, cx))),
+            );
+            if show_generated {
+                helper_row = helper_row.child(
                     div()
-                        .id("password-generate")
+                        .id("password-copy")
                         .px_2()
                         .py_1()
                         .rounded_sm()
@@ -260,28 +310,11 @@ impl BaseEditor {
                         .text_xs()
                         .text_color(rgb(crate::chrome::TEXT))
                         .cursor_pointer()
-                        .child(i18n::text("password.generate-strong"))
-                        .on_click(cx.listener(|e, _, w, cx| e.generate_strong_password_dialog(w, cx))),
+                        .child(i18n::text("password.copy"))
+                        .on_click(cx.listener(|e, _, _, cx| e.copy_generated_password_dialog(cx))),
                 );
-                if show_generated {
-                    helper_row = helper_row.child(
-                        div()
-                            .id("password-copy")
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(rgb(crate::chrome::BORDER))
-                            .bg(rgb(0xffffff))
-                            .text_xs()
-                            .text_color(rgb(crate::chrome::TEXT))
-                            .cursor_pointer()
-                            .child(i18n::text("password.copy"))
-                            .on_click(cx.listener(|e, _, _, cx| e.copy_generated_password_dialog(cx))),
-                    );
-                }
-                body = body.child(helper_row);
             }
+            body = body.child(helper_row);
             if show_generated && let Some(ref pw) = generated {
                 body = body.child(
                     div()

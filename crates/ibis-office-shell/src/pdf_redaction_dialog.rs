@@ -23,18 +23,18 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use ibis_formats::classification_taxonomy::{ClassificationTaxonomy, strip_filename_prefix};
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(target_family = "wasm", test))]
+use ibis_formats::foi_workflow::BatchRedactionOutput;
 use ibis_formats::foi_workflow::{
-    BatchRedactionConfig, FoiProjectEntry, FoiRedactionProject, build_foi_schedule_xlsx,
-    execute_batch_pdf_redaction, render_foi_schedule_markdown,
+    BatchRedactionConfig, FoiLawProfile, FoiProjectEntry, FoiRedactionProject,
+    build_foi_schedule_xlsx, build_schedule_rows, execute_batch_pdf_redaction,
+    render_foi_schedule_csv, render_foi_schedule_markdown, sha256_hex,
 };
-use ibis_formats::foi_workflow::{
-    FoiLawProfile, build_schedule_rows, render_foi_schedule_csv, sha256_hex,
+use ibis_formats::pdf_redaction::{
+    decode_pdf_image_for_redaction, generate_foi_review_preview_pdf, stamp_redaction_reason_labels,
 };
-#[cfg(not(target_family = "wasm"))]
-use ibis_formats::pdf_redaction::generate_foi_review_preview_pdf;
-use ibis_formats::pdf_redaction::{decode_pdf_image_for_redaction, stamp_redaction_reason_labels};
 use ibis_formats::sensitivity::{RemoveLabelOptions, remove_classification_label};
+use ibis_pdf::PdfContainer;
 use ibis_pdf::page_ops::{RedactionBox, RedactionOptions, RedactionReport};
 use ibis_pdf::redaction::{
     PiiPreset, RedactionCandidate, RedactionVerification, inspect_foi_readiness,
@@ -46,6 +46,7 @@ use super::chrome;
 use super::editor::BaseEditor;
 use super::i18n::{format as tformat, text};
 use super::palette::rgb;
+use crate::format::with_format;
 
 const MEMORY_KEY: &str = "pdf_redaction.dialog";
 
@@ -78,6 +79,7 @@ struct CandidateItem {
 
 pub(crate) struct PdfRedactionDialogState {
     pdf_bytes: Vec<u8>,
+    source_is_pdf: bool,
     profiles: Vec<FoiLawProfile>,
     active_profile_idx: usize,
     selected_presets: Vec<PiiPreset>,
@@ -119,6 +121,20 @@ pub(crate) fn parse_query_list(raw: &str) -> Vec<String> {
     out
 }
 
+fn strip_document_extension(name: &str) -> &str {
+    const KNOWN_EXTS: &[&str] = &[
+        "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "odt", "ods", "odp", "jtd", "jtt",
+        "md", "markdown", "rtf", "txt", "csv", "tsv", "html", "htm", "xml", "drawio", "svg",
+    ];
+    if let Some((stem, ext)) = name.rsplit_once('.')
+        && !stem.is_empty()
+        && KNOWN_EXTS.iter().any(|known| ext.eq_ignore_ascii_case(known))
+    {
+        return stem;
+    }
+    name
+}
+
 /// Suggest an output filename for a redacted disclosure copy (e.g. `計画-redacted.pdf`).
 pub(crate) fn suggest_redacted_pdf_name(current_name: &str, strip_classification: bool) -> String {
     let base = if strip_classification {
@@ -126,19 +142,12 @@ pub(crate) fn suggest_redacted_pdf_name(current_name: &str, strip_classification
     } else {
         current_name.to_string()
     };
-    let stem = base
-        .strip_suffix(".pdf")
-        .or_else(|| base.strip_suffix(".PDF"))
-        .unwrap_or(&base);
+    let stem = strip_document_extension(&base);
     format!("{stem}-redacted.pdf")
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn suggest_companion_name(current_name: &str, suffix: &str) -> String {
-    let stem = current_name
-        .strip_suffix(".pdf")
-        .or_else(|| current_name.strip_suffix(".PDF"))
-        .unwrap_or(current_name);
+    let stem = strip_document_extension(current_name);
     format!("{stem}{suffix}")
 }
 
@@ -538,7 +547,9 @@ impl BaseEditor {
             .flatten()
     }
 
-    /// Open the interactive FOI PDF redaction modal dialog for the currently open PDF.
+    /// Open the interactive FOI PDF redaction modal dialog for the currently open PDF
+    /// or Office document (auto-converting `.docx`/`.xlsx`/`.pptx`/`.jtd`/`.md` to PDF
+    /// in one step on both Desktop and Web/WASM).
     pub fn open_pdf_redaction_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.has_document {
             return;
@@ -547,20 +558,127 @@ impl BaseEditor {
             self.pdf_redaction_set_draw_mode(false, window, cx);
             return;
         }
-        let Some(pdf_bytes) = self.presentation().pdf_bytes.as_deref().map(|b| b.to_vec()) else {
-            self.show_alert(
-                text("shell.pdf-redact.title"),
-                text("shell.pdf-redact.pdf-only"),
-                cx,
-            );
+        if let Some(pdf_bytes) = self.presentation().pdf_bytes.as_deref().map(|b| b.to_vec()) {
+            self.open_pdf_redaction_dialog_with_bytes(pdf_bytes, true, window, cx);
             return;
+        }
+
+        // One-step Office document -> PDF -> FOI redaction bridge.
+        self.commit_pending_edit(window, cx);
+        with_format!(self, prepare_print_or_export(self, cx));
+        let closed = self.closed;
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let tmp_pdf = ibis_doc_model::app_temp::app_temp_dir().join(format!(
+                "ibisoffice-foi-src-{}-{}.pdf",
+                std::process::id(),
+                crate::clock::unix_millis(),
+            ));
+            let job = match self.write_pdf(tmp_pdf.clone()) {
+                Ok(job) => job,
+                Err(err) => {
+                    self.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
+                    return;
+                }
+            };
+            self.report(Ok(text("_shell.exporting-to-pdf").to_string()), cx);
+            let task = cx.background_executor().spawn(async move {
+                let res = job().and_then(|made_path| {
+                    let bytes = std::fs::read(&made_path).map_err(|e| e.to_string());
+                    let _ = std::fs::remove_file(&made_path);
+                    bytes
+                });
+                let _ = std::fs::remove_file(&tmp_pdf);
+                res
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let result = task.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.closed != closed {
+                        return;
+                    }
+                    match result {
+                        Ok(bytes) => {
+                            this.open_pdf_redaction_dialog_with_bytes(bytes, false, window, cx);
+                        }
+                        Err(err) => {
+                            this.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
+
+        #[cfg(target_family = "wasm")]
+        {
+            let job = match with_format!(self, pdf_job(self, false)) {
+                Ok(job) => job,
+                Err(err) => {
+                    self.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
+                    return;
+                }
+            };
+            let extra = with_format!(self, export_args(self));
+            let (stem, ext) = self.name_parts();
+            let file_name = format!("{stem}.{ext}");
+            crate::web::local_fonts_start();
+            let made: crate::web_pdf::PdfFuture = crate::app_hooks::web_pdf(job, file_name, extra);
+            self.report(Ok(text("shell.web-pdf.making").to_string()), cx);
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+                let result = made.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.closed != closed {
+                        return;
+                    }
+                    match result {
+                        Ok(web_pdf) => {
+                            this.open_pdf_redaction_dialog_with_bytes(
+                                web_pdf.bytes,
+                                false,
+                                window,
+                                cx,
+                            );
+                        }
+                        Err(err) => {
+                            this.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn open_pdf_redaction_dialog_with_bytes(
+        &mut self,
+        raw_pdf_bytes: Vec<u8>,
+        source_is_pdf: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let unlock_pw = self.protection_password.as_deref().unwrap_or("");
+
+        let pdf_bytes = match PdfContainer::decrypt_to_unencrypted(&raw_pdf_bytes, unlock_pw) {
+            Ok(unlocked) => unlocked,
+            Err(err) => {
+                self.show_alert(text("shell.pdf-redact.title"), err.to_string().into(), cx);
+                return;
+            }
         };
+
         self.end_text_edit(window, cx);
         if self.dialog.active {
             self.close_dialog(window, cx);
         }
 
+        #[allow(unused_mut)]
         let mut profiles = FoiLawProfile::all_builtins();
+        #[allow(unused_mut)]
         let mut active_profile_idx = 0usize;
         #[cfg(not(target_family = "wasm"))]
         if let Some(ref p) = self.path
@@ -605,6 +723,7 @@ impl BaseEditor {
         let sidebar = self.sidebar_open;
         let state = Rc::new(RefCell::new(PdfRedactionDialogState {
             pdf_bytes,
+            source_is_pdf,
             profiles,
             active_profile_idx,
             selected_presets,
@@ -746,7 +865,6 @@ impl BaseEditor {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn save_redaction_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state_rc) = self.pdf_redaction_dialog_state() else {
             return;
@@ -787,150 +905,213 @@ impl BaseEditor {
         };
 
         let suggested = suggest_companion_name(&source_name, ".sorane-redact.json");
-        let dir = self
-            .path
-            .as_deref()
-            .and_then(|p| p.parent())
-            .map(|p| p.to_path_buf())
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
-        let prompt = cx.prompt_for_new_path(&dir, Some(&suggested));
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(dest))) = prompt.await else {
-                return;
-            };
-            let dest_name = dest
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or(suggested);
+        #[cfg(target_family = "wasm")]
+        {
             let count = project.entries.len().to_string();
-            match project
-                .to_json_pretty()
-                .and_then(|s| std::fs::write(&dest, s).map_err(|e| e.to_string()))
-            {
-                Ok(()) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.set_status(
-                            tformat(
-                                "shell.pdf-redact.draft-saved",
-                                &[("name", &dest_name), ("count", &count)],
-                            ),
-                            cx,
-                        );
-                    });
+            match project.to_json_pretty() {
+                Ok(json) => {
+                    let status_msg = tformat(
+                        "shell.pdf-redact.draft-saved",
+                        &[("name", &suggested), ("count", &count)],
+                    );
+                    if !self.browser_export_noted(
+                        suggested,
+                        "application/json",
+                        json.into_bytes(),
+                        Some(status_msg.clone()),
+                        window,
+                        cx,
+                    ) {
+                        self.set_status(status_msg, cx);
+                    }
                 }
                 Err(err) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
-                    });
+                    self.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
                 }
             }
-        })
-        .detach();
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let dir = self
+                .path
+                .as_deref()
+                .and_then(|p| p.parent())
+                .map(|p| p.to_path_buf())
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            let prompt = cx.prompt_for_new_path(&dir, Some(&suggested));
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(dest))) = prompt.await else {
+                    return;
+                };
+                let dest_name = dest
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or(suggested);
+                let count = project.entries.len().to_string();
+                match project
+                    .to_json_pretty()
+                    .and_then(|s| std::fs::write(&dest, s).map_err(|e| e.to_string()))
+                {
+                    Ok(()) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.set_status(
+                                tformat(
+                                    "shell.pdf-redact.draft-saved",
+                                    &[("name", &dest_name), ("count", &count)],
+                                ),
+                                cx,
+                            );
+                        });
+                    }
+                    Err(err) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
+                        });
+                    }
+                }
+            })
+            .detach();
+        }
     }
 
-    #[cfg(not(target_family = "wasm"))]
+    fn apply_loaded_redaction_draft(
+        &mut self,
+        name: &str,
+        parsed: Result<FoiRedactionProject, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match parsed {
+            Ok(project) => {
+                let Some(st) = self.pdf_redaction_dialog_state() else {
+                    return;
+                };
+                let hash_ok = {
+                    let mut s = st.borrow_mut();
+                    let ok = project.verify_source_sha256(&s.pdf_bytes);
+                    if let Some(pos) =
+                        s.profiles.iter().position(|p| p.id == project.law_profile)
+                    {
+                        s.active_profile_idx = pos;
+                    }
+                    s.stamp_reason_labels = project.stamp_reason_labels;
+                    s.strip_classification_label = project.strip_classification_label;
+                    s.candidates = project
+                        .entries
+                        .iter()
+                        .map(|entry| {
+                            let rbox = entry.to_redaction_box();
+                            CandidateItem {
+                                candidate: RedactionCandidate {
+                                    page_1based: rbox.page_1based,
+                                    rect: rbox.rect,
+                                    matched_text: if entry.note.is_empty() {
+                                        format!(
+                                            "{:.0}×{:.0} pt",
+                                            rbox.rect.width(),
+                                            rbox.rect.height()
+                                        )
+                                    } else {
+                                        entry.note.clone()
+                                    },
+                                    category: entry.category.clone(),
+                                    suggested_reason: entry.reason.clone(),
+                                    context: format!(
+                                        "P.{} ({:.0}, {:.0})–({:.0}, {:.0})",
+                                        rbox.page_1based,
+                                        rbox.rect.x0,
+                                        rbox.rect.y0,
+                                        rbox.rect.x1,
+                                        rbox.rect.y1
+                                    ),
+                                },
+                                selected: entry.selected,
+                            }
+                        })
+                        .collect();
+                    ok
+                };
+                let count = project.entries.len().to_string();
+                self.set_status(
+                    tformat(
+                        "shell.pdf-redact.draft-loaded",
+                        &[("name", &name), ("count", &count)],
+                    ),
+                    cx,
+                );
+                if !hash_ok {
+                    self.show_alert(
+                        text("shell.pdf-redact.title"),
+                        text("shell.pdf-redact.draft-hash-mismatch"),
+                        cx,
+                    );
+                }
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
+            }
+        }
+    }
+
     fn load_redaction_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pdf_redaction_dialog_state().is_none() {
             return;
         }
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            extensions: vec!["json".to_string()],
-            multiple: false,
-            prompt: Some(text("shell.pdf-redact.load-draft")),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "draft.sorane-redact.json".to_string());
-            let parsed = std::fs::read_to_string(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|s| FoiRedactionProject::from_json_str(&s));
-            let _ = this.update(cx, |this, cx| match parsed {
-                Ok(project) => {
-                    let Some(st) = this.pdf_redaction_dialog_state() else {
-                        return;
-                    };
-                    let hash_ok = {
-                        let mut s = st.borrow_mut();
-                        let ok = project.verify_source_sha256(&s.pdf_bytes);
-                        if let Some(pos) =
-                            s.profiles.iter().position(|p| p.id == project.law_profile)
-                        {
-                            s.active_profile_idx = pos;
-                        }
-                        s.stamp_reason_labels = project.stamp_reason_labels;
-                        s.strip_classification_label = project.strip_classification_label;
-                        s.candidates = project
-                            .entries
-                            .iter()
-                            .map(|entry| {
-                                let rbox = entry.to_redaction_box();
-                                CandidateItem {
-                                    candidate: RedactionCandidate {
-                                        page_1based: rbox.page_1based,
-                                        rect: rbox.rect,
-                                        matched_text: if entry.note.is_empty() {
-                                            format!(
-                                                "{:.0}×{:.0} pt",
-                                                rbox.rect.width(),
-                                                rbox.rect.height()
-                                            )
-                                        } else {
-                                            entry.note.clone()
-                                        },
-                                        category: entry.category.clone(),
-                                        suggested_reason: entry.reason.clone(),
-                                        context: format!(
-                                            "P.{} ({:.0}, {:.0})–({:.0}, {:.0})",
-                                            rbox.page_1based,
-                                            rbox.rect.x0,
-                                            rbox.rect.y0,
-                                            rbox.rect.x1,
-                                            rbox.rect.y1
-                                        ),
-                                    },
-                                    selected: entry.selected,
-                                }
-                            })
-                            .collect();
-                        ok
-                    };
-                    let count = project.entries.len().to_string();
-                    this.set_status(
-                        tformat(
-                            "shell.pdf-redact.draft-loaded",
-                            &[("name", &name), ("count", &count)],
-                        ),
-                        cx,
-                    );
-                    if !hash_ok {
-                        this.show_alert(
-                            text("shell.pdf-redact.title"),
-                            text("shell.pdf-redact.draft-hash-mismatch"),
-                            cx,
-                        );
-                    }
-                    cx.notify();
-                }
-                Err(err) => {
-                    this.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
-                }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                extensions: vec!["json".to_string()],
+                multiple: false,
+                prompt: Some(text("shell.pdf-redact.load-draft")),
             });
-        })
-        .detach();
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else {
+                    return;
+                };
+                let Some(path) = paths.into_iter().next() else {
+                    return;
+                };
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "draft.sorane-redact.json".to_string());
+                let parsed = std::fs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|s| FoiRedactionProject::from_json_str(&s));
+                let _ = this.update(cx, |this, cx| {
+                    this.apply_loaded_redaction_draft(&name, parsed, cx);
+                });
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            cx.spawn_in(window, async move |this, cx| {
+                let picked = crate::web::pick_files(".json,.sorane-redact.json").await;
+                let (name, parsed) = match picked {
+                    Ok(mut files) => {
+                        let Some((name, bytes)) = files.drain(..).next() else {
+                            return;
+                        };
+                        let parsed = String::from_utf8(bytes)
+                            .map_err(|e| e.to_string())
+                            .and_then(|s| FoiRedactionProject::from_json_str(&s));
+                        (name, parsed)
+                    }
+                    Err(err) => ("draft.sorane-redact.json".to_string(), Err(err)),
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.apply_loaded_redaction_draft(&name, parsed, cx);
+                });
+            })
+            .detach();
+        }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn export_foi_review_preview_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state_rc) = self.pdf_redaction_dialog_state() else {
             return;
@@ -970,171 +1151,317 @@ impl BaseEditor {
             .current_file_name_str()
             .unwrap_or_else(|| "document.pdf".to_string());
         let suggested = suggest_companion_name(&source_name, "-review-preview.pdf");
-        let dir = self
-            .path
-            .as_deref()
-            .and_then(|p| p.parent())
-            .map(|p| p.to_path_buf())
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
-        let prompt = cx.prompt_for_new_path(&dir, Some(&suggested));
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(dest))) = prompt.await else {
+
+        #[cfg(target_family = "wasm")]
+        {
+            crate::web::local_fonts_start();
+            cx.spawn_in(window, async move |this, cx| {
+                crate::web::ensure_pdf_banner_cjk_font().await;
+                let generated = generate_foi_review_preview_pdf(&pdf_bytes, &labeled_boxes, None);
+                let _ = this.update_in(cx, |this, window, cx| match generated {
+                    Ok(bytes) => {
+                        let status_msg =
+                            tformat("shell.pdf-redact.review-saved", &[("name", &suggested)]);
+                        let status_after = status_msg.clone();
+                        let waiting = this.download_gated(
+                            suggested,
+                            "application/pdf".to_string(),
+                            bytes,
+                            crate::host::LocalSaveKind::Export,
+                            Some(Box::new(move |this, _window, cx| {
+                                this.set_status(status_after, cx);
+                            })),
+                            window,
+                            cx,
+                        );
+                        if !waiting {
+                            this.set_status(status_msg, cx);
+                        }
+                    }
+                    Err(err) => {
+                        this.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let dir = self
+                .path
+                .as_deref()
+                .and_then(|p| p.parent())
+                .map(|p| p.to_path_buf())
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            let prompt = cx.prompt_for_new_path(&dir, Some(&suggested));
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(dest))) = prompt.await else {
+                    return;
+                };
+                let dest_name = dest
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or(suggested);
+                match generate_foi_review_preview_pdf(&pdf_bytes, &labeled_boxes, None)
+                    .and_then(|bytes| std::fs::write(&dest, bytes).map_err(|e| e.to_string()))
+                {
+                    Ok(()) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.set_status(
+                                tformat("shell.pdf-redact.review-saved", &[("name", &dest_name)]),
+                                cx,
+                            );
+                        });
+                    }
+                    Err(err) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
+                        });
+                    }
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// File > Batch FOI PDF Redaction (Folder / Files)….
+    pub fn open_pdf_batch_redaction(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        {
+            if !crate::host::export_allowed("zip") {
+                self.set_status(
+                    crate::i18n::text("shell.host.export-not-allowed").to_string(),
+                    cx,
+                );
                 return;
-            };
-            let dest_name = dest
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or(suggested);
-            match generate_foi_review_preview_pdf(&pdf_bytes, &labeled_boxes, None)
-                .and_then(|bytes| std::fs::write(&dest, bytes).map_err(|e| e.to_string()))
-            {
-                Ok(()) => {
+            }
+            crate::web::local_fonts_start();
+            cx.spawn_in(window, async move |this, cx| {
+                let picked = match crate::web::pick_files(".pdf").await {
+                    Ok(files) => files,
+                    Err(err) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.show_alert(
+                                text("shell.pdf-redact.batch-title"),
+                                err.into(),
+                                cx,
+                            );
+                        });
+                        return;
+                    }
+                };
+                if picked.is_empty() {
+                    return;
+                }
+                let mut inputs: Vec<(String, Vec<u8>)> = picked
+                    .into_iter()
+                    .filter(|(name, _)| {
+                        let lower = name.to_ascii_lowercase();
+                        lower.ends_with(".pdf") && !lower.ends_with("-redacted.pdf")
+                    })
+                    .collect();
+                inputs.sort_by(|a, b| a.0.cmp(&b.0));
+                if inputs.is_empty() {
                     let _ = this.update(cx, |this, cx| {
-                        this.set_status(
-                            tformat("shell.pdf-redact.review-saved", &[("name", &dest_name)]),
+                        this.show_alert(
+                            text("shell.pdf-redact.batch-title"),
+                            text("shell.pdf-redact.batch-empty"),
                             cx,
                         );
                     });
+                    return;
                 }
-                Err(err) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
-                    });
-                }
-            }
-        })
-        .detach();
-    }
 
-    /// File > Batch FOI PDF Redaction (Folder)… (Desktop only).
-    #[cfg(not(target_family = "wasm"))]
-    pub fn open_pdf_batch_redaction(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            extensions: Vec::new(),
-            multiple: false,
-            prompt: Some(text("shell.pdf-redact.batch-choose-dir")),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
-                return;
-            };
-            let Some(in_dir) = paths.into_iter().next() else {
-                return;
-            };
-            let mut pdf_paths: Vec<PathBuf> = std::fs::read_dir(&in_dir)
-                .ok()
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    p.is_file()
-                        && p.extension()
-                            .and_then(|e| e.to_str())
-                            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
-                        && !p
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("")
-                            .ends_with("-redacted.pdf")
-                })
-                .collect();
-            pdf_paths.sort();
-            if pdf_paths.is_empty() {
-                let _ = this.update(cx, |this, cx| {
-                    this.show_alert(
-                        text("shell.pdf-redact.batch-title"),
-                        text("shell.pdf-redact.batch-empty"),
+                crate::web::ensure_pdf_banner_cjk_font().await;
+                let profile = FoiLawProfile::jp_national_foi();
+                let config = BatchRedactionConfig {
+                    presets: PiiPreset::ALL_PII.to_vec(),
+                    queries: Vec::new(),
+                    profile: profile.clone(),
+                    stamp_reason_labels: true,
+                    strip_classification_label: false,
+                    created_unix: (crate::clock::unix_millis() / 1000) as i64,
+                };
+                let out = execute_batch_pdf_redaction(&inputs, &config);
+                let zip_bytes = match pack_batch_redaction_zip(&out, &profile) {
+                    Ok(bytes) => bytes,
+                    Err(err) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.show_alert(
+                                text("shell.pdf-redact.batch-title"),
+                                err.into(),
+                                cx,
+                            );
+                        });
+                        return;
+                    }
+                };
+
+                let ok_str = out.summary.succeeded_files.to_string();
+                let total_str = out.summary.total_files.to_string();
+                let verified_str = out.summary.verified_zero_leak_files.to_string();
+                let ready_str = out.summary.foi_ready_files.to_string();
+                let boxes_str = out.summary.total_redactions.to_string();
+                let msg = tformat(
+                    "shell.pdf-redact.batch-done",
+                    &[
+                        ("dir", &"redacted-batch.zip"),
+                        ("ok", &ok_str),
+                        ("total", &total_str),
+                        ("verified", &verified_str),
+                        ("ready", &ready_str),
+                        ("boxes", &boxes_str),
+                    ],
+                );
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let waiting = this.browser_export_noted(
+                        "redacted-batch.zip".to_string(),
+                        "application/zip",
+                        zip_bytes,
+                        Some(msg.clone()),
+                        window,
                         cx,
                     );
+                    if !waiting {
+                        this.set_status(msg.clone(), cx);
+                        this.show_alert(text("shell.pdf-redact.batch-title"), msg.into(), cx);
+                    }
                 });
-                return;
-            }
-
-            let profile = FoiLawProfile::discover_for_dir(&in_dir)
-                .map(|(_, p)| p)
-                .unwrap_or_else(FoiLawProfile::jp_national_foi);
-            let mut inputs = Vec::with_capacity(pdf_paths.len());
-            for p in &pdf_paths {
-                let name = p
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("document.pdf")
-                    .to_string();
-                if let Ok(bytes) = std::fs::read(p) {
-                    inputs.push((name, bytes));
-                }
-            }
-            let config = BatchRedactionConfig {
-                presets: PiiPreset::ALL_PII.to_vec(),
-                queries: Vec::new(),
-                profile: profile.clone(),
-                stamp_reason_labels: true,
-                strip_classification_label: false,
-                created_unix: (crate::clock::unix_millis() / 1000) as i64,
-            };
-            let out = execute_batch_pdf_redaction(&inputs, &config);
-            let out_dir = in_dir.join("redacted-batch");
-            if let Err(err) = std::fs::create_dir_all(&out_dir) {
-                let _ = this.update(cx, |this, cx| {
-                    this.show_alert(
-                        text("shell.pdf-redact.batch-title"),
-                        err.to_string().into(),
-                        cx,
-                    );
-                });
-                return;
-            }
-
-            for file in &out.files {
-                if let Some(ref pdf) = file.redacted_pdf {
-                    let _ = std::fs::write(out_dir.join(&file.summary.redacted_filename), pdf);
-                }
-                if let Some(ref audit) = file.audit_json {
-                    let _ = std::fs::write(out_dir.join(&file.summary.audit_filename), audit);
-                }
-            }
-            if let Ok(sum_bytes) = serde_json::to_vec_pretty(&out.summary) {
-                let _ = std::fs::write(out_dir.join("batch-summary.json"), sum_bytes);
-            }
-            let _ = std::fs::write(
-                out_dir.join("non-disclosure-schedule.csv"),
-                render_foi_schedule_csv(&out.schedule_rows, &profile),
-            );
-            let _ = std::fs::write(
-                out_dir.join("non-disclosure-schedule.md"),
-                render_foi_schedule_markdown("一括不開示箇所一覧表", &out.schedule_rows, &profile),
-            );
-            if let Ok(xlsx) = build_foi_schedule_xlsx(&out.schedule_rows, &profile) {
-                let _ = std::fs::write(out_dir.join("non-disclosure-schedule.xlsx"), xlsx);
-            }
-
-            let dir_str = out_dir.display().to_string();
-            let ok_str = out.summary.succeeded_files.to_string();
-            let total_str = out.summary.total_files.to_string();
-            let verified_str = out.summary.verified_zero_leak_files.to_string();
-            let ready_str = out.summary.foi_ready_files.to_string();
-            let boxes_str = out.summary.total_redactions.to_string();
-            let msg = tformat(
-                "shell.pdf-redact.batch-done",
-                &[
-                    ("dir", &dir_str),
-                    ("ok", &ok_str),
-                    ("total", &total_str),
-                    ("verified", &verified_str),
-                    ("ready", &ready_str),
-                    ("boxes", &boxes_str),
-                ],
-            );
-            let _ = this.update(cx, |this, cx| {
-                this.set_status(msg.clone(), cx);
-                this.show_alert(text("shell.pdf-redact.batch-title"), msg.into(), cx);
+            })
+            .detach();
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                extensions: Vec::new(),
+                multiple: false,
+                prompt: Some(text("shell.pdf-redact.batch-choose-dir")),
             });
-        })
-        .detach();
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else {
+                    return;
+                };
+                let Some(in_dir) = paths.into_iter().next() else {
+                    return;
+                };
+                let mut pdf_paths: Vec<PathBuf> = std::fs::read_dir(&in_dir)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.is_file()
+                            && p.extension()
+                                .and_then(|e| e.to_str())
+                                .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+                            && !p
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("")
+                                .ends_with("-redacted.pdf")
+                    })
+                    .collect();
+                pdf_paths.sort();
+                if pdf_paths.is_empty() {
+                    let _ = this.update(cx, |this, cx| {
+                        this.show_alert(
+                            text("shell.pdf-redact.batch-title"),
+                            text("shell.pdf-redact.batch-empty"),
+                            cx,
+                        );
+                    });
+                    return;
+                }
+
+                let profile = FoiLawProfile::discover_for_dir(&in_dir)
+                    .map(|(_, p)| p)
+                    .unwrap_or_else(FoiLawProfile::jp_national_foi);
+                let mut inputs = Vec::with_capacity(pdf_paths.len());
+                for p in &pdf_paths {
+                    let name = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("document.pdf")
+                        .to_string();
+                    if let Ok(bytes) = std::fs::read(p) {
+                        inputs.push((name, bytes));
+                    }
+                }
+                let config = BatchRedactionConfig {
+                    presets: PiiPreset::ALL_PII.to_vec(),
+                    queries: Vec::new(),
+                    profile: profile.clone(),
+                    stamp_reason_labels: true,
+                    strip_classification_label: false,
+                    created_unix: (crate::clock::unix_millis() / 1000) as i64,
+                };
+                let out = execute_batch_pdf_redaction(&inputs, &config);
+                let out_dir = in_dir.join("redacted-batch");
+                if let Err(err) = std::fs::create_dir_all(&out_dir) {
+                    let _ = this.update(cx, |this, cx| {
+                        this.show_alert(
+                            text("shell.pdf-redact.batch-title"),
+                            err.to_string().into(),
+                            cx,
+                        );
+                    });
+                    return;
+                }
+
+                for file in &out.files {
+                    if let Some(ref pdf) = file.redacted_pdf {
+                        let _ = std::fs::write(out_dir.join(&file.summary.redacted_filename), pdf);
+                    }
+                    if let Some(ref audit) = file.audit_json {
+                        let _ = std::fs::write(out_dir.join(&file.summary.audit_filename), audit);
+                    }
+                }
+                if let Ok(sum_bytes) = serde_json::to_vec_pretty(&out.summary) {
+                    let _ = std::fs::write(out_dir.join("batch-summary.json"), sum_bytes);
+                }
+                let _ = std::fs::write(
+                    out_dir.join("non-disclosure-schedule.csv"),
+                    render_foi_schedule_csv(&out.schedule_rows, &profile),
+                );
+                let _ = std::fs::write(
+                    out_dir.join("non-disclosure-schedule.md"),
+                    render_foi_schedule_markdown("一括不開示箇所一覧表", &out.schedule_rows, &profile),
+                );
+                if let Ok(xlsx) = build_foi_schedule_xlsx(&out.schedule_rows, &profile) {
+                    let _ = std::fs::write(out_dir.join("non-disclosure-schedule.xlsx"), xlsx);
+                }
+
+                let dir_str = out_dir.display().to_string();
+                let ok_str = out.summary.succeeded_files.to_string();
+                let total_str = out.summary.total_files.to_string();
+                let verified_str = out.summary.verified_zero_leak_files.to_string();
+                let ready_str = out.summary.foi_ready_files.to_string();
+                let boxes_str = out.summary.total_redactions.to_string();
+                let msg = tformat(
+                    "shell.pdf-redact.batch-done",
+                    &[
+                        ("dir", &dir_str),
+                        ("ok", &ok_str),
+                        ("total", &total_str),
+                        ("verified", &verified_str),
+                        ("ready", &ready_str),
+                        ("boxes", &boxes_str),
+                    ],
+                );
+                let _ = this.update(cx, |this, cx| {
+                    this.set_status(msg.clone(), cx);
+                    this.show_alert(text("shell.pdf-redact.batch-title"), msg.into(), cx);
+                });
+            })
+            .detach();
+        }
     }
 
     fn export_redacted_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1201,89 +1528,99 @@ impl BaseEditor {
 
         #[cfg(target_family = "wasm")]
         {
-            let now_unix = (crate::clock::unix_millis() / 1000) as i64;
-            let req = FoiRedactionRequest {
-                pdf_bytes: &pdf_bytes,
-                source_filename: &source_name,
-                output_filename: &suggested,
-                law_profile_id: &profile.id,
-                selected_candidates: &selected_candidates,
-                default_reason_override: reason_override.as_deref(),
-                stamp_reason_labels,
-                redact_form_xobjects,
-                redact_images,
-                strip_classification_label,
-                created_unix: now_unix,
-            };
-            match execute_foi_redaction_pipeline(&req) {
-                Ok(out) => {
-                    let count_str = out.report.boxes_applied.to_string();
-                    let status_msg = tformat(
-                        "shell.pdf-redact.saved",
-                        &[("name", &suggested), ("count", &count_str)],
-                    );
-                    let audit_download = write_audit_json
-                        .then(|| {
-                            serde_json::to_vec_pretty(&out.audit_json).ok().map(|b| {
-                                (
-                                    suggested.replace(".pdf", ".audit.json"),
-                                    "application/json".to_string(),
-                                    b,
-                                )
-                            })
-                        })
-                        .flatten();
-                    let sched_download = write_schedule.then(|| {
-                        let rows = build_schedule_rows(&source_name, &schedule_items, &profile);
-                        (
-                            suggested.replace(".pdf", "-schedule.csv"),
-                            "text/csv;charset=utf-8".to_string(),
-                            render_foi_schedule_csv(&rows, &profile),
-                        )
-                    });
-                    self.close_pdf_redaction_dialog(window, cx);
-                    let status_after = status_msg.clone();
-                    let waiting = self.download_gated(
-                        suggested,
-                        "application/pdf".to_string(),
-                        out.pdf_bytes,
-                        crate::host::LocalSaveKind::Export,
-                        Some(Box::new(move |this, _window, cx| {
-                            this.set_status(status_after, cx);
-                        })),
-                        window,
-                        cx,
-                    );
-                    if !waiting {
-                        if let Some((aname, amime, abytes)) = audit_download {
-                            let _ = self.download_gated(
-                                aname,
-                                amime,
-                                abytes,
-                                crate::host::LocalSaveKind::Export,
-                                None,
-                                window,
-                                cx,
-                            );
-                        }
-                        if let Some((sname, smime, sbytes)) = sched_download {
-                            let _ = self.download_gated(
-                                sname,
-                                smime,
-                                sbytes,
-                                crate::host::LocalSaveKind::Export,
-                                None,
-                                window,
-                                cx,
-                            );
-                        }
-                        self.set_status(status_msg, cx);
-                    }
-                }
-                Err(err) => {
-                    self.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
-                }
+            if stamp_reason_labels {
+                crate::web::local_fonts_start();
             }
+            cx.spawn_in(window, async move |this, cx| {
+                if stamp_reason_labels {
+                    crate::web::ensure_pdf_banner_cjk_font().await;
+                }
+                let now_unix = (crate::clock::unix_millis() / 1000) as i64;
+                let req = FoiRedactionRequest {
+                    pdf_bytes: &pdf_bytes,
+                    source_filename: &source_name,
+                    output_filename: &suggested,
+                    law_profile_id: &profile.id,
+                    selected_candidates: &selected_candidates,
+                    default_reason_override: reason_override.as_deref(),
+                    stamp_reason_labels,
+                    redact_form_xobjects,
+                    redact_images,
+                    strip_classification_label,
+                    created_unix: now_unix,
+                };
+                let outcome = execute_foi_redaction_pipeline(&req);
+                let _ = this.update_in(cx, |this, window, cx| match outcome {
+                    Ok(out) => {
+                        let count_str = out.report.boxes_applied.to_string();
+                        let status_msg = tformat(
+                            "shell.pdf-redact.saved",
+                            &[("name", &suggested), ("count", &count_str)],
+                        );
+                        let audit_download = write_audit_json
+                            .then(|| {
+                                serde_json::to_vec_pretty(&out.audit_json).ok().map(|b| {
+                                    (
+                                        suggested.replace(".pdf", ".audit.json"),
+                                        "application/json".to_string(),
+                                        b,
+                                    )
+                                })
+                            })
+                            .flatten();
+                        let sched_download = write_schedule.then(|| {
+                            let rows = build_schedule_rows(&source_name, &schedule_items, &profile);
+                            (
+                                suggested.replace(".pdf", "-schedule.csv"),
+                                "text/csv;charset=utf-8".to_string(),
+                                render_foi_schedule_csv(&rows, &profile),
+                            )
+                        });
+                        this.close_pdf_redaction_dialog(window, cx);
+                        let status_after = status_msg.clone();
+                        let waiting = this.download_gated(
+                            suggested,
+                            "application/pdf".to_string(),
+                            out.pdf_bytes,
+                            crate::host::LocalSaveKind::Export,
+                            Some(Box::new(move |this, _window, cx| {
+                                this.set_status(status_after, cx);
+                            })),
+                            window,
+                            cx,
+                        );
+                        if !waiting {
+                            if let Some((aname, amime, abytes)) = audit_download {
+                                let _ = this.download_gated(
+                                    aname,
+                                    amime,
+                                    abytes,
+                                    crate::host::LocalSaveKind::Export,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            }
+                            if let Some((sname, smime, sbytes)) = sched_download {
+                                let _ = this.download_gated(
+                                    sname,
+                                    smime,
+                                    sbytes,
+                                    crate::host::LocalSaveKind::Export,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            }
+                            this.set_status(status_msg, cx);
+                        }
+                    }
+                    Err(err) => {
+                        this.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
+                    }
+                });
+            })
+            .detach();
             return;
         }
 
@@ -1381,6 +1718,7 @@ impl BaseEditor {
             return None;
         }
 
+        let source_is_pdf = state.source_is_pdf;
         let profiles: Vec<(String, String)> = state
             .profiles
             .iter()
@@ -1684,14 +2022,14 @@ impl BaseEditor {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(
+                    .children(source_is_pdf.then(|| {
                         chrome::action_button("pdf-redact-draw-page")
                             .small()
                             .label(text("shell.pdf-redact.draw-on-page"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.pdf_redaction_set_draw_mode(true, window, cx);
-                            })),
-                    )
+                            }))
+                    }))
                     .child(
                         chrome::action_button("pdf-redact-sel-all")
                             .small()
@@ -1720,44 +2058,42 @@ impl BaseEditor {
                     ),
             );
 
-        // 4. Workflow toolbar (Draft Save/Load, Approval Review Preview PDF, FOI Readiness Check)
-        #[allow(unused_mut)]
-        let mut workflow_bar = h_flex().gap_1().flex_wrap().child(
-            chrome::action_button("pdf-redact-readiness")
-                .small()
-                .label(text("shell.pdf-redact.readiness-check"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.run_foi_readiness_check(cx);
-                })),
-        );
-        #[cfg(not(target_family = "wasm"))]
-        {
-            workflow_bar = workflow_bar
-                .child(
-                    chrome::action_button("pdf-redact-review-pdf")
-                        .small()
-                        .label(text("shell.pdf-redact.review-preview"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.export_foi_review_preview_pdf(window, cx);
-                        })),
-                )
-                .child(
-                    chrome::action_button("pdf-redact-save-draft")
-                        .small()
-                        .label(text("shell.pdf-redact.save-draft"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.save_redaction_draft(window, cx);
-                        })),
-                )
-                .child(
-                    chrome::action_button("pdf-redact-load-draft")
-                        .small()
-                        .label(text("shell.pdf-redact.load-draft"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.load_redaction_draft(window, cx);
-                        })),
-                );
-        }
+        // 4. Workflow toolbar (FOI Readiness Check, Approval Review Preview PDF, Draft Save/Load)
+        let workflow_bar = h_flex()
+            .gap_1()
+            .flex_wrap()
+            .child(
+                chrome::action_button("pdf-redact-readiness")
+                    .small()
+                    .label(text("shell.pdf-redact.readiness-check"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.run_foi_readiness_check(cx);
+                    })),
+            )
+            .child(
+                chrome::action_button("pdf-redact-review-pdf")
+                    .small()
+                    .label(text("shell.pdf-redact.review-preview"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.export_foi_review_preview_pdf(window, cx);
+                    })),
+            )
+            .child(
+                chrome::action_button("pdf-redact-save-draft")
+                    .small()
+                    .label(text("shell.pdf-redact.save-draft"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.save_redaction_draft(window, cx);
+                    })),
+            )
+            .child(
+                chrome::action_button("pdf-redact-load-draft")
+                    .small()
+                    .label(text("shell.pdf-redact.load-draft"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.load_redaction_draft(window, cx);
+                    })),
+            );
 
         // 5. Assemble modal body
         let mut body = v_flex()
@@ -1769,6 +2105,20 @@ impl BaseEditor {
                     .text_color(rgb(0x4b5563))
                     .child(text("shell.pdf-redact.intro")),
             );
+        if !source_is_pdf {
+            body = body.child(
+                div()
+                    .px_2()
+                    .py(px(4.))
+                    .rounded(px(4.))
+                    .bg(rgb(0xeff6ff))
+                    .border_1()
+                    .border_color(rgb(0x93c5fd))
+                    .text_xs()
+                    .text_color(rgb(0x1e40af))
+                    .child(text("shell.pdf-redact.office-converted-note")),
+            );
+        }
         #[cfg(target_family = "wasm")]
         {
             body = body.child(
@@ -1938,13 +2288,131 @@ impl BaseEditor {
     }
 }
 
+#[cfg(any(target_family = "wasm", test))]
+fn pack_batch_redaction_zip(
+    out: &BatchRedactionOutput,
+    profile: &FoiLawProfile,
+) -> Result<Vec<u8>, String> {
+    let mut writer = ibis_ooxml::zip::Writer::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut add_entry = |name: String, bytes: &[u8]| -> Result<(), String> {
+        let candidate = if seen.contains(&name) {
+            let (stem, ext) = match name.rsplit_once('.') {
+                Some((s, e)) => (s.to_string(), format!(".{e}")),
+                None => (name.clone(), String::new()),
+            };
+            let mut n = 2usize;
+            loop {
+                let next = format!("{stem}-{n}{ext}");
+                if !seen.contains(&next) {
+                    break next;
+                }
+                n += 1;
+            }
+        } else {
+            name
+        };
+        seen.insert(candidate.clone());
+        writer
+            .add(
+                &format!("redacted-batch/{candidate}"),
+                ibis_ooxml::zip::EntryMeta::new(),
+                bytes,
+            )
+            .map_err(|e| e.to_string())
+    };
+
+    for file in &out.files {
+        if let Some(ref pdf) = file.redacted_pdf {
+            add_entry(file.summary.redacted_filename.clone(), pdf)?;
+        }
+        if let Some(ref audit) = file.audit_json {
+            add_entry(file.summary.audit_filename.clone(), audit.as_bytes())?;
+        }
+    }
+    let summary_bytes = serde_json::to_vec_pretty(&out.summary).map_err(|e| e.to_string())?;
+    add_entry("batch-summary.json".to_string(), &summary_bytes)?;
+    let csv_bytes = render_foi_schedule_csv(&out.schedule_rows, profile);
+    add_entry("non-disclosure-schedule.csv".to_string(), &csv_bytes)?;
+    let md_text =
+        render_foi_schedule_markdown("一括不開示箇所一覧表", &out.schedule_rows, profile);
+    add_entry("non-disclosure-schedule.md".to_string(), md_text.as_bytes())?;
+    let xlsx_bytes = build_foi_schedule_xlsx(&out.schedule_rows, profile)?;
+    add_entry("non-disclosure-schedule.xlsx".to_string(), &xlsx_bytes)?;
+    writer.finish().map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        FoiRedactionRequest, execute_foi_redaction_pipeline, parse_query_list,
+        BatchRedactionConfig, FoiLawProfile, FoiRedactionRequest, execute_batch_pdf_redaction,
+        execute_foi_redaction_pipeline, pack_batch_redaction_zip, parse_query_list,
         suggest_redacted_pdf_name,
     };
     use ibis_pdf::redaction::{PiiPreset, scan_redaction_candidates};
+
+    #[test]
+    fn batch_zip_contains_redacted_pdfs_audits_and_schedules() {
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+        let stream = "BT /F1 12 Tf 72 700 Td (Tel: 03-5555-1234) Tj ET\n";
+        let objs = [
+            "1 0 obj\n<</Type /Catalog /Pages 2 0 R>>\nendobj\n".to_string(),
+            "2 0 obj\n<</Type /Pages /Kids [3 0 R] /Count 1>>\nendobj\n".to_string(),
+            "3 0 obj\n<</Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources <</Font <</F1 4 0 R>>>> /Contents 5 0 R>>\nendobj\n".to_string(),
+            "4 0 obj\n<</Type /Font /Subtype /Type1 /BaseFont /Courier>>\nendobj\n".to_string(),
+            format!("5 0 obj\n<</Length {}>>\nstream\n{stream}endstream\nendobj\n", stream.len()),
+        ];
+        let mut offsets = Vec::new();
+        for o in &objs {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(o.as_bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes(),
+        );
+        for off in offsets {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<</Size {} /Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n",
+                objs.len() + 1
+            )
+            .as_bytes(),
+        );
+
+        let profile = FoiLawProfile::jp_national_foi();
+        let batch = execute_batch_pdf_redaction(
+            &[("sample.pdf".to_string(), pdf)],
+            &BatchRedactionConfig {
+                presets: vec![PiiPreset::Phone],
+                queries: Vec::new(),
+                profile: profile.clone(),
+                stamp_reason_labels: true,
+                strip_classification_label: false,
+                created_unix: 1_765_000_000,
+            },
+        );
+        let zip_bytes = pack_batch_redaction_zip(&batch, &profile).unwrap();
+        let archive = ibis_ooxml::zip::Archive::new(std::sync::Arc::from(zip_bytes)).unwrap();
+        for expected in [
+            "redacted-batch/sample-redacted.pdf",
+            "redacted-batch/sample-redacted.audit.json",
+            "redacted-batch/batch-summary.json",
+            "redacted-batch/non-disclosure-schedule.csv",
+            "redacted-batch/non-disclosure-schedule.md",
+            "redacted-batch/non-disclosure-schedule.xlsx",
+        ] {
+            let entry = archive
+                .entries()
+                .iter()
+                .find(|entry| entry.name == expected)
+                .unwrap_or_else(|| panic!("missing {expected} in batch zip"));
+            assert!(!archive.read(entry).unwrap().is_empty(), "{expected} empty");
+        }
+    }
 
     #[test]
     fn parses_keywords_and_strips_classification_prefix_from_suggested_name() {
@@ -1959,6 +2427,22 @@ mod tests {
         assert_eq!(
             suggest_redacted_pdf_name("【機２】議事録.pdf", false),
             "【機２】議事録-redacted.pdf"
+        );
+        assert_eq!(
+            suggest_redacted_pdf_name("【機２】予算案.xlsx", true),
+            "予算案-redacted.pdf"
+        );
+        assert_eq!(
+            suggest_redacted_pdf_name("令和8.4.1通知.docx", false),
+            "令和8.4.1通知-redacted.pdf"
+        );
+        assert_eq!(
+            suggest_redacted_pdf_name("計画書.jtd", false),
+            "計画書-redacted.pdf"
+        );
+        assert_eq!(
+            suggest_redacted_pdf_name("令和8.4.1通知", false),
+            "令和8.4.1通知-redacted.pdf"
         );
     }
 

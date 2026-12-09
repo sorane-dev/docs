@@ -14,12 +14,15 @@
 //! Based in part on `ai_client.rs` of masanork's fork (https://github.com/masanork/ibis-office; the contributor agreed to the CLA): the
 //! Chat Completions request and the incremental reading of the answer, rewritten here.
 
+#[cfg(not(target_family = "wasm"))]
 use std::io::{Read as _, Write as _};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
-use super::client::{TestError, auth_headers, curl_command, curl_config, curl_failure, http_failure, Request};
+#[cfg(not(target_family = "wasm"))]
+use super::client::{curl_command, curl_config, curl_failure};
+use super::client::{Request, TestError, auth_headers, http_failure};
 use super::connection::{Service, check_base_url};
 use super::tools::ToolDef;
 
@@ -499,12 +502,31 @@ pub fn start(target: &Target, messages: &[ChatMsg]) -> Result<Stream, TestError>
     };
     let (tx, rx) = channel();
     let cancel = Arc::new(AtomicBool::new(false));
-    let child = Arc::new(Mutex::new(None));
-    let (service, key, flag, shared) = (target.service, target.key.clone(), cancel.clone(), child.clone());
+    let (service, key, flag) = (target.service, target.key.clone(), cancel.clone());
     let learn = target.openai.connection_id.clone().map(|id| (id, target.model.clone()));
     let asked = target.model.clone();
-    std::thread::spawn(move || run(service, &asked, &key, plan, tx, flag, shared, learn));
-    Ok(Stream { rx, cancel, child, abort: std::cell::RefCell::new(None) })
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let child = Arc::new(Mutex::new(None));
+        let shared = child.clone();
+        std::thread::spawn(move || run(service, &asked, &key, plan, tx, flag, shared, learn));
+        Ok(Stream { rx, cancel, child, abort: std::cell::RefCell::new(None) })
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let active_ctrl: std::rc::Rc<std::cell::RefCell<Option<wasm_bindgen::JsValue>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let ctrl_for_abort = active_ctrl.clone();
+        let abort: super::host_chat::Abort = Box::new(move || {
+            if let Some(ctrl) = ctrl_for_abort.borrow_mut().take() {
+                super::web_fetch::abort_controller(&ctrl);
+            }
+        });
+        wasm_bindgen_futures::spawn_local(async move {
+            run_wasm(service, &asked, &key, plan, tx, flag, active_ctrl, learn).await;
+        });
+        Ok(Stream::hosted(rx, cancel, abort))
+    }
 }
 
 /// What the thread sends.
@@ -512,6 +534,7 @@ enum Plan {
     Ready(Request),
     /// An OpenAI-compatible send: the request is made from this each time (it is made again when the service's answer says what to change).
     OpenAi(OpenAiSpec),
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     Bedrock { base: super::connection::CheckedUrl, model: String, region: String, body: String },
 }
 
@@ -672,6 +695,7 @@ enum Attempt {
 }
 
 /// `learn`: the connection and the model, to remember that the service refused the model (Gemini's Interactions API only).
+#[cfg(not(target_family = "wasm"))]
 fn run(service: Service, model: &str, key: &str, plan: Plan, tx: Sender<Item>, cancel: Arc<AtomicBool>, shared: Arc<Mutex<Option<std::process::Child>>>, learn: Option<(String, String)>) {
     let mut plan = plan;
     let mut busy = 0;
@@ -723,6 +747,7 @@ fn run(service: Service, model: &str, key: &str, plan: Plan, tx: Sender<Item>, c
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bool, tx: &Sender<Item>, cancel: &Arc<AtomicBool>, shared: &Arc<Mutex<Option<std::process::Child>>>) -> Attempt {
     let request = match plan {
         Plan::Ready(request) => request.clone(),
@@ -855,6 +880,206 @@ fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bo
         return Attempt::Answered;
     }
     Attempt::Done
+}
+
+#[cfg(target_family = "wasm")]
+async fn run_wasm(
+    service: Service,
+    model: &str,
+    key: &str,
+    plan: Plan,
+    tx: Sender<Item>,
+    cancel: Arc<AtomicBool>,
+    active_ctrl: std::rc::Rc<std::cell::RefCell<Option<wasm_bindgen::JsValue>>>,
+    learn: Option<(String, String)>,
+) {
+    let mut plan = plan;
+    let mut busy = 0;
+    for _ in 0..3 + super::client::BUSY_RETRIES {
+        let responses = matches!(&plan, Plan::OpenAi(spec) if spec.options.responses);
+        match run_once_wasm(service, model, key, &plan, responses, &tx, &cancel, &active_ctrl).await {
+            Attempt::Done => return,
+            Attempt::Answered => {
+                if let Some((id, asked)) = &learn
+                    && !asked.is_empty()
+                    && super::connection::last_model(id) != *asked
+                {
+                    super::connection::set_last_model(id, asked);
+                }
+                return;
+            }
+            Attempt::Http { status, body } => {
+                if let Some(wait) = super::client::busy_wait(status, busy) {
+                    busy += 1;
+                    let mut left = wait.as_millis() as u32;
+                    while left > 0 && !cancel.load(Ordering::Relaxed) {
+                        let step = left.min(50);
+                        super::web_fetch::sleep_ms(step).await;
+                        left = left.saturating_sub(step);
+                    }
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    continue;
+                }
+                if let Plan::OpenAi(spec) = &plan
+                    && let Some(next) = retry_for(spec, status, &body)
+                {
+                    plan = Plan::OpenAi(next);
+                    continue;
+                }
+                if service == Service::Gemini && status == 400 && super::client::is_interactions_only(&body) {
+                    if let Some((id, model)) = &learn {
+                        super::connection::remember_unusable(id, model);
+                    }
+                    let _ = tx.send(Item::Error(TestError {
+                        models: Vec::new(),
+                        summary: "shell.ai.error.model-unusable",
+                        detail: String::new(),
+                    }));
+                    return;
+                }
+                let _ = tx.send(Item::Error(http_failure_for(status, &body, key, model)));
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(target_family = "wasm")]
+async fn run_once_wasm(
+    service: Service,
+    model: &str,
+    key: &str,
+    plan: &Plan,
+    responses: bool,
+    tx: &Sender<Item>,
+    cancel: &Arc<AtomicBool>,
+    active_ctrl: &std::rc::Rc<std::cell::RefCell<Option<wasm_bindgen::JsValue>>>,
+) -> Attempt {
+    let request = match plan {
+        Plan::Ready(request) => request.clone(),
+        Plan::OpenAi(spec) => openai_request(spec),
+        Plan::Bedrock { .. } => {
+            let _ = tx.send(Item::Error(TestError {
+                models: Vec::new(),
+                summary: "shell.ai.error.aws-credentials",
+                detail: "Amazon Bedrock requires local AWS credentials (desktop only).".to_string(),
+            }));
+            return Attempt::Done;
+        }
+    };
+
+    let mut parser = SseParser::default();
+    let mut calls: Vec<ToolCall> = Vec::new();
+    let mut gemini_calls = 0usize;
+    let mut emitted = false;
+    let mut failed_in_stream = false;
+
+    let mut process_pieces = |pieces: Vec<Piece>| {
+        for piece in pieces {
+            match piece {
+                Piece::Text(text) => {
+                    emitted = true;
+                    let _ = tx.send(Item::Text(text));
+                }
+                Piece::Call { index, id, name, args } => {
+                    emitted = true;
+                    let index = if service == Service::Gemini {
+                        gemini_calls += 1;
+                        gemini_calls - 1
+                    } else {
+                        index
+                    };
+                    while calls.len() <= index {
+                        calls.push(ToolCall {
+                            id: String::new(),
+                            name: String::new(),
+                            args: String::new(),
+                        });
+                    }
+                    let call = &mut calls[index];
+                    if let Some(id) = id {
+                        call.id = id;
+                    }
+                    if let Some(name) = name {
+                        call.name = name;
+                    }
+                    call.args.push_str(&args);
+                }
+                Piece::Done => {}
+                Piece::Failed(message) => {
+                    failed_in_stream = true;
+                    let _ = tx.send(Item::Error(TestError {
+                        models: Vec::new(),
+                        summary: "shell.ai.error.service",
+                        detail: super::client::redact(&message, key),
+                    }));
+                }
+            }
+        }
+    };
+
+    let outcome = super::web_fetch::fetch_stream(&request, active_ctrl, cancel, &mut |chunk| {
+        let pieces: Vec<Piece> = parser
+            .feed(chunk)
+            .into_iter()
+            .flat_map(|data| {
+                if responses {
+                    parse_responses_event(&data)
+                } else {
+                    parse_event(service, &data)
+                }
+            })
+            .collect();
+        process_pieces(pieces);
+    })
+    .await;
+
+    let rest: Vec<Piece> = parser
+        .finish()
+        .into_iter()
+        .flat_map(|data| {
+            if responses {
+                parse_responses_event(&data)
+            } else {
+                parse_event(service, &data)
+            }
+        })
+        .collect();
+    process_pieces(rest);
+
+    if cancel.load(Ordering::SeqCst) {
+        return Attempt::Done;
+    }
+
+    match outcome {
+        Ok(super::web_fetch::StreamHttp::Cancelled) => Attempt::Done,
+        Ok(super::web_fetch::StreamHttp::Status { status, body }) => {
+            if !emitted {
+                return Attempt::Http { status, body };
+            }
+            let _ = tx.send(Item::Error(http_failure_for(status, &body, key, model)));
+            Attempt::Done
+        }
+        Ok(super::web_fetch::StreamHttp::Ok) => {
+            if failed_in_stream {
+                return Attempt::Done;
+            }
+            for (n, call) in calls.iter_mut().enumerate() {
+                if call.id.is_empty() {
+                    call.id = format!("call_{n}");
+                }
+            }
+            calls.retain(|c| !c.name.is_empty());
+            let _ = tx.send(Item::Done(calls));
+            Attempt::Answered
+        }
+        Err(error) => {
+            let _ = tx.send(Item::Error(error));
+            Attempt::Done
+        }
+    }
 }
 
 /// The failure of an answer of the service, naming the model that was asked first (the same words as the test connection's: `client::naming_model`).

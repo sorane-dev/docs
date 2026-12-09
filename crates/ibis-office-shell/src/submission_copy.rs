@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) masanork
 
+#[cfg(not(target_family = "wasm"))]
 use std::io::{Read, Write};
+#[cfg(not(target_family = "wasm"))]
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -39,30 +41,16 @@ struct PreparedCopy {
     pii: PiiPreflightReport,
 }
 
-fn prepare_copy(path: &Path, kind: Kind) -> Result<PreparedCopy, String> {
-    if !path
-        .metadata()
-        .map_err(|error| error.to_string())?
-        .is_file()
-    {
-        return Err(text("submission-copy.saved-file").to_string());
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|file| {
-            file.take((MAX_INPUT_BYTES + 1) as u64)
-                .read_to_end(&mut bytes)
-        })
-        .map_err(|error| error.to_string())?;
+fn prepare_copy_bytes(bytes: &[u8], kind: Kind) -> Result<PreparedCopy, String> {
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(text("submission-copy.size-limit").to_string());
     }
-    if ibis_formats::is_encrypted(&bytes) {
+    if ibis_formats::is_encrypted(bytes) {
         return Err(text("submission-copy.encrypted").to_string());
     }
     let (output, changes) = match kind {
         Kind::Document => {
-            let (output, report) = editable_word_copy(&bytes)?;
+            let (output, report) = editable_word_copy(bytes)?;
             (
                 output,
                 Changes::Word {
@@ -72,7 +60,7 @@ fn prepare_copy(path: &Path, kind: Kind) -> Result<PreparedCopy, String> {
             )
         }
         Kind::Workbook => {
-            let (output, report) = workbook_values_copy(&bytes)?;
+            let (output, report) = workbook_values_copy(bytes)?;
             (
                 output,
                 Changes::Workbook {
@@ -93,6 +81,26 @@ fn prepare_copy(path: &Path, kind: Kind) -> Result<PreparedCopy, String> {
     })
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn prepare_copy(path: &Path, kind: Kind) -> Result<PreparedCopy, String> {
+    if !path
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Err(text("submission-copy.saved-file").to_string());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| {
+            file.take((MAX_INPUT_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|error| error.to_string())?;
+    prepare_copy_bytes(&bytes, kind)
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn write_new_copy(path: &Path, extension: &str, bytes: &[u8]) -> Result<(), String> {
     if !path
         .extension()
@@ -123,66 +131,143 @@ fn write_new_copy(path: &Path, extension: &str, bytes: &[u8]) -> Result<(), Stri
 impl BaseEditor {
     fn prepare_submission_copy(&mut self, cx: &mut Context<Self>) {
         let title = text("submission-copy.title");
-        let Some(path) = self.file_path() else {
-            self.show_alert(title, text("submission-copy.saved-file"), cx);
-            return;
-        };
-        let (extension, kind, format_key) = match path.extension().and_then(|ext| ext.to_str()) {
-            Some(ext) if ext.eq_ignore_ascii_case("docx") => {
-                ("docx", Kind::Document, "file.save-format.docx")
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(path) = self.file_path() else {
+                self.show_alert(title, text("submission-copy.saved-file"), cx);
+                return;
+            };
+            let (extension, kind, format_key) = match path.extension().and_then(|ext| ext.to_str()) {
+                Some(ext) if ext.eq_ignore_ascii_case("docx") => {
+                    ("docx", Kind::Document, "file.save-format.docx")
+                }
+                Some(ext) if ext.eq_ignore_ascii_case("xlsx") => {
+                    ("xlsx", Kind::Workbook, "file.save-format.xlsx")
+                }
+                _ => {
+                    self.show_alert(title, text("submission-copy.saved-file"), cx);
+                    return;
+                }
+            };
+            if self.is_dirty() {
+                self.show_alert(title, text("submission-copy.dirty"), cx);
+                return;
             }
-            Some(ext) if ext.eq_ignore_ascii_case("xlsx") => {
-                ("xlsx", Kind::Workbook, "file.save-format.xlsx")
-            }
-            _ => {
+
+            let source = path.clone();
+            let revision = self.document.revision();
+            let task = cx
+                .background_executor()
+                .spawn(async move { prepare_copy(&source, kind) });
+            self.set_status(text("submission-copy.preparing").to_string(), cx);
+            cx.spawn(async move |editor, cx| {
+                let result = task.await;
+                editor
+                    .update(cx, |editor, cx| {
+                        if editor.path.as_ref() != Some(&path)
+                            || editor.document.revision() != revision
+                            || editor.is_dirty()
+                        {
+                            editor.set_status(text("submission-copy.changed").to_string(), cx);
+                            return;
+                        }
+                        let file_name = path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned();
+                        let stem = path
+                            .file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned();
+                        match result {
+                            Ok(copy) => editor.confirm_submission_copy(
+                                &file_name,
+                                &stem,
+                                extension,
+                                format_key,
+                                copy,
+                                cx,
+                            ),
+                            Err(error) => {
+                                editor.set_status(text("submission-copy.unavailable").to_string(), cx);
+                                editor.show_alert(
+                                    title,
+                                    format("submission-copy.failure", &[("error", &error)]).into(),
+                                    cx,
+                                );
+                            }
+                        }
+                    })
+                    .ok();
+            })
+            .detach();
+        }
+
+        #[cfg(target_family = "wasm")]
+        {
+            if !self.has_document {
                 self.show_alert(title, text("submission-copy.saved-file"), cx);
                 return;
             }
-        };
-        if self.is_dirty() {
-            self.show_alert(title, text("submission-copy.dirty"), cx);
-            return;
+            let kind = self.kind();
+            let (extension, format_key) = match kind {
+                Kind::Document => ("docx", "file.save-format.docx"),
+                Kind::Workbook => ("xlsx", "file.save-format.xlsx"),
+                _ => {
+                    self.show_alert(title, text("submission-copy.saved-file"), cx);
+                    return;
+                }
+            };
+            let raw_bytes = match self.current_bytes() {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    self.show_alert(
+                        title,
+                        format("submission-copy.failure", &[("error", &error)]).into(),
+                        cx,
+                    );
+                    return;
+                }
+            };
+            let (raw_stem, _) = self.name_parts();
+            let stem = if raw_stem.is_empty() {
+                if kind == Kind::Workbook {
+                    "workbook".to_string()
+                } else {
+                    "document".to_string()
+                }
+            } else {
+                raw_stem
+            };
+            let file_name = self
+                .file_name
+                .as_ref()
+                .map(|n| n.to_string())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| format!("{stem}.{extension}"));
+            self.set_status(text("submission-copy.preparing").to_string(), cx);
+            match prepare_copy_bytes(&raw_bytes, kind) {
+                Ok(copy) => {
+                    self.confirm_submission_copy(&file_name, &stem, extension, format_key, copy, cx)
+                }
+                Err(error) => {
+                    self.set_status(text("submission-copy.unavailable").to_string(), cx);
+                    self.show_alert(
+                        title,
+                        format("submission-copy.failure", &[("error", &error)]).into(),
+                        cx,
+                    );
+                }
+            }
         }
-
-        let source = path.clone();
-        let revision = self.document.revision();
-        let task = cx
-            .background_executor()
-            .spawn(async move { prepare_copy(&source, kind) });
-        self.set_status(text("submission-copy.preparing").to_string(), cx);
-        cx.spawn(async move |editor, cx| {
-            let result = task.await;
-            editor
-                .update(cx, |editor, cx| {
-                    if editor.path.as_ref() != Some(&path)
-                        || editor.document.revision() != revision
-                        || editor.is_dirty()
-                    {
-                        editor.set_status(text("submission-copy.changed").to_string(), cx);
-                        return;
-                    }
-                    match result {
-                        Ok(copy) => {
-                            editor.confirm_submission_copy(path, extension, format_key, copy, cx)
-                        }
-                        Err(error) => {
-                            editor.set_status(text("submission-copy.unavailable").to_string(), cx);
-                            editor.show_alert(
-                                title,
-                                format("submission-copy.failure", &[("error", &error)]).into(),
-                                cx,
-                            );
-                        }
-                    }
-                })
-                .ok();
-        })
-        .detach();
     }
 
     fn confirm_submission_copy(
         &mut self,
-        source: PathBuf,
+        source_name: &str,
+        stem: &str,
         extension: &'static str,
         format_key: &'static str,
         copy: PreparedCopy,
@@ -211,8 +296,7 @@ impl BaseEditor {
                 text("submission-copy.xlsx-retained"),
             ),
         };
-        let name = source.file_name().unwrap_or_default().to_string_lossy();
-        let from = format("submission-copy.source", &[("file", &name)]);
+        let from = format("submission-copy.source", &[("file", &source_name)]);
         let findings = format(
             "submission-copy.findings",
             &[
@@ -225,7 +309,6 @@ impl BaseEditor {
             "{from}\n\n{details}\n{retained}\n\n{findings}\n{}",
             text("submission-copy.scope"),
         );
-        let stem = source.file_stem().unwrap_or_default().to_string_lossy();
         let suggested = format!("{stem}-{}.{extension}", text("submission-copy.suffix"));
         self.set_status(text("submission-copy.review").to_string(), cx);
         self.ask_with_buttons(
@@ -254,42 +337,83 @@ impl BaseEditor {
         bytes: Arc<[u8]>,
         cx: &mut Context<Self>,
     ) {
-        let formats = [SaveFormat {
-            label: text(format_key),
-            extensions: vec![extension.to_owned()],
-        }];
-        let picked = cx.prompt_for_new_path_with_formats(
-            &self.save_dialog_folder(),
-            Some(suggested),
-            &formats,
-        );
-        let executor = cx.background_executor().clone();
-        cx.spawn(async move |editor, cx| {
-            let result = match picked.await {
-                Ok(Ok(Some(path))) => {
-                    executor
-                        .spawn(
-                            async move { write_new_copy(&path, extension, &bytes).map(|()| path) },
-                        )
-                        .await
-                }
-                Ok(Err(error)) => Err(error.to_string()),
-                _ => return,
-            };
-            editor
-                .update(cx, |editor, cx| match result {
-                    Ok(path) => {
-                        crate::save_location::remember_save_folder(&path);
-                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let formats = [SaveFormat {
+                label: text(format_key),
+                extensions: vec![extension.to_owned()],
+            }];
+            let picked = cx.prompt_for_new_path_with_formats(
+                &self.save_dialog_folder(),
+                Some(suggested),
+                &formats,
+            );
+            let executor = cx.background_executor().clone();
+            cx.spawn(async move |editor, cx| {
+                let result = match picked.await {
+                    Ok(Ok(Some(path))) => {
+                        executor
+                            .spawn(
+                                async move { write_new_copy(&path, extension, &bytes).map(|()| path) },
+                            )
+                            .await
+                    }
+                    Ok(Err(error)) => Err(error.to_string()),
+                    _ => return,
+                };
+                editor
+                    .update(cx, |editor, cx| match result {
+                        Ok(path) => {
+                            crate::save_location::remember_save_folder(&path);
+                            let name = path.file_name().unwrap_or_default().to_string_lossy();
+                            editor.set_status(format("submission-copy.saved", &[("file", &name)]), cx);
+                        }
+                        Err(error) => {
+                            editor.show_alert(text("shell.save-failed.title"), error.into(), cx)
+                        }
+                    })
+                    .ok();
+            })
+            .detach();
+        }
+
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = format_key;
+            if !crate::host::export_allowed(extension) {
+                self.set_status(text("shell.host.export-not-allowed").to_string(), cx);
+                return;
+            }
+            let name = suggested.to_owned();
+            let raw = bytes.to_vec();
+            cx.spawn(async move |editor, cx| {
+                let window_handle = cx.update(|app| app.windows().first().copied());
+                if let Some(handle) = window_handle {
+                    let _ = cx.update_window(handle, |_, window, cx| {
+                        let _ = editor.update(cx, |editor, cx| {
+                            if !editor.browser_export(
+                                name.clone(),
+                                crate::web::mime_for_file_name(&name),
+                                raw,
+                                window,
+                                cx,
+                            ) {
+                                editor.set_status(
+                                    format("submission-copy.saved", &[("file", &name)]),
+                                    cx,
+                                );
+                            }
+                        });
+                    });
+                } else {
+                    let _ = editor.update(cx, |editor, cx| {
+                        crate::web::download_bytes(&name, crate::web::mime_for_file_name(&name), &raw);
                         editor.set_status(format("submission-copy.saved", &[("file", &name)]), cx);
-                    }
-                    Err(error) => {
-                        editor.show_alert(text("shell.save-failed.title"), error.into(), cx)
-                    }
-                })
-                .ok();
-        })
-        .detach();
+                    });
+                }
+            })
+            .detach();
+        }
     }
 }
 
