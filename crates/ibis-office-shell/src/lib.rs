@@ -27,7 +27,6 @@ pub mod ai_chat_cards;
 pub mod ai_assistant_mcp;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod ai_assistant_acp;
-#[cfg(not(target_family = "wasm"))]
 mod ai_history;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod assistant_socket;

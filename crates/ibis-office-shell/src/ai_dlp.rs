@@ -156,7 +156,13 @@ impl BaseEditor {
     pub(crate) fn ai_assistant_is_local_llm(&self) -> bool {
         #[cfg(target_family = "wasm")]
         {
-            false
+            let provider = crate::ai_client::BrowserProvider::load();
+            matches!(
+                provider,
+                crate::ai_client::BrowserProvider::OpenAi
+                    | crate::ai_client::BrowserProvider::Gemini
+                    | crate::ai_client::BrowserProvider::Anthropic
+            ) && is_local_llm_endpoint(&crate::ai_client::AiConfig::load().base_url)
         }
         #[cfg(not(target_family = "wasm"))]
         {

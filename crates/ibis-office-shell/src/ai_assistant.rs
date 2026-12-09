@@ -39,9 +39,9 @@ use std::collections::BTreeSet;
 
 use crate::with_format;
 
-use crate::ai_client::{AiConfig, BrowserModel, ChatMessage, ToolCall, stream_chat_completion};
+use crate::ai_client::{AiConfig, BrowserModel, ChatMessage, ToolCall, ToolDefinition, stream_chat_completion};
 #[cfg(not(target_family = "wasm"))]
-use crate::ai_client::{ConnectionChoice, NativeConnection, ToolDefinition};
+use crate::ai_client::{ConnectionChoice, NativeConnection};
 #[cfg(target_family = "wasm")]
 use crate::ai_client::{
     BrowserProvider, abort_browser_stream, browser_csrf, explain_ai_error, fit_browser_messages,
@@ -54,8 +54,8 @@ use crate::ai_tools::{
     InferVcSchemaArgs, InsertTextBoxArgs, IssueVcPreviewArgs,
     FetchEgovLawArgs, GetVcPublicKeysArgs, GenerateLawtext5SetArgs, LintLawtextArgs, MAX_READ_CELLS,
     OpenMarkdownDocumentArgs, ParseVcTokenArgs, PrepareOid4vpArgs,
-    VerifyLawtextAratameArgs, claim_value_to_json, resolve_vc_holder_key,
-    resolve_vc_issuer_key, vc_public_keys_json,
+    VerifyLawtextAratameArgs, claim_value_to_json, docx_tool_definitions, pptx_tool_definitions,
+    resolve_vc_holder_key, resolve_vc_issuer_key, spreadsheet_tool_definitions, vc_public_keys_json,
     SetShapeFillArgs,
     SlideIndexOptionalArg, SlideIndexRequiredArg,
 
@@ -65,8 +65,6 @@ use crate::ai_tools::{
     parse_sheet_arg,
     parse_switch_sheet_arg, parse_vc_template_kind,
 };
-#[cfg(not(target_family = "wasm"))]
-use crate::ai_tools::{docx_tool_definitions, pptx_tool_definitions, spreadsheet_tool_definitions};
 use crate::chrome::SidebarPanel;
 use crate::editor::BaseEditor;
 
@@ -99,7 +97,6 @@ enum AiDocKind {
     Docx,
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn document_tool_definitions(kind: AiDocKind) -> Vec<ToolDefinition> {
     match kind {
         AiDocKind::Xlsx => spreadsheet_tool_definitions(),
@@ -316,7 +313,6 @@ pub struct AiAssistantState {
     pub show_tool_logs: bool,
     pub messages: Vec<UiMessage>,
     pub history: Vec<ChatMessage>,
-    #[cfg(not(target_family = "wasm"))]
     history_checkpoint: Option<crate::ai_history::Checkpoint>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     acp_cancel: Option<crate::ai_assistant_acp::Cancellation>,
@@ -345,9 +341,7 @@ pub struct AiAssistantState {
     /// The open document is over the selected model's cap, and the user has not chosen a range.
     #[allow(dead_code)]
     browser_pending: Option<BrowserPendingSend>,
-    #[cfg(not(target_family = "wasm"))]
     assistant_review: Option<AssistantReview>,
-    #[cfg(not(target_family = "wasm"))]
     assistant_history_start: Option<usize>,
     #[cfg(target_os = "android")]
     android_live_voice: AndroidLiveVoiceState,
@@ -369,7 +363,7 @@ struct AndroidLiveVoiceState {
     undo_stack: Vec<String>,
 }
 
-/// The desktop assistant edits a private model so subsequent reads see proposed changes.
+/// The assistant edits a private model so subsequent reads see proposed changes.
 struct AssistantTurn {
     base: Presentation,
     draft: Document,
@@ -393,7 +387,6 @@ fn append_assistant_skill_context(skill: &ibis_formats::agent_skill::Skill, cont
     ));
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn formula_explanation_messages(sheet: &str, cell: &str, formula: &str) -> Vec<ChatMessage> {
     use crate::i18n::{Language, language};
 
@@ -502,7 +495,6 @@ fn append_assistant_analysis_context(paths: &[std::path::PathBuf], content: &mut
     content.push_str(&format!("\n\nSelected analysis files (data): {}. Use app_get_sqlite_dataset_schema with the same datasets array to inspect unfamiliar sources before writing SQL. Standalone SQLite tools use the first selected SQLite file.", json!(files)));
 }
 
-#[cfg(not(target_family = "wasm"))]
 impl AssistantTurn {
     fn matches_target(&self, file_id: u64, path: Option<&std::path::Path>, base: &Presentation) -> bool {
         self.file_id == file_id && self.path.as_deref() == path && &self.base == base
@@ -534,8 +526,8 @@ struct SourcePreview {
     slides: Vec<u8>,
 }
 
-#[cfg(not(target_family = "wasm"))]
 struct AssistantReview {
+    #[allow(dead_code)]
     gui_only: bool,
     credential: Option<ToolCall>,
     turn: AssistantTurn,
@@ -551,7 +543,6 @@ struct AssistantReview {
     check_binding_request: u64,
 }
 
-#[cfg(not(target_family = "wasm"))]
 impl AssistantReview {
     fn has_changes(turn: &AssistantTurn, commands: &[Command]) -> bool {
         turn.source_edit.is_some() || (!commands.is_empty() && turn.draft.presentation() != &turn.base)
@@ -701,7 +692,6 @@ impl ReportCheckTrial {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn tool_target_label(args: &serde_json::Value) -> String {
     if let Some(range) = args["range"].as_str() {
         return args["sheet"].as_str().map_or_else(|| range.to_owned(), |sheet| format!("{sheet}!{range}"));
@@ -723,14 +713,12 @@ fn workbook_edit_label(turn: &AssistantTurn, slide: SlideId, args: &str, label: 
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn source_edit_preview(before: &str, after: &str) -> String {
     let common_lines = before.split_inclusive('\n').zip(after.split_inclusive('\n')).take_while(|(a, b)| a == b).count();
     let preview = |text: &str| text.split_inclusive('\n').skip(common_lines).take(5).flat_map(str::chars).take(800).collect::<String>();
     format!("ソースの変更（{}行目から）\n変更前\n{}\n変更後\n{}", common_lines + 1, preview(before), preview(after))
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn document_edit_preview(turn: &AssistantTurn, edits: &[String]) -> String {
     let mut lines = edits.to_vec();
     let before = &turn.base;
@@ -781,7 +769,6 @@ fn document_edit_preview(turn: &AssistantTurn, edits: &[String]) -> String {
     lines.join("\n")
 }
 
-#[cfg(not(target_family = "wasm"))]
 struct ReportCheckChange<'a> {
     table: &'a str,
     name: &'a str,
@@ -789,7 +776,6 @@ struct ReportCheckChange<'a> {
     after: Option<&'a serde_json::Value>,
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn report_check_changes(turn: &AssistantTurn) -> Vec<ReportCheckChange<'_>> {
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -832,7 +818,6 @@ fn report_check_changes(turn: &AssistantTurn) -> Vec<ReportCheckChange<'_>> {
     changes
 }
 
-#[cfg(not(target_family = "wasm"))]
 impl ReportCheckChange<'_> {
     fn summary(&self) -> String {
         let describe = |check: &serde_json::Value| {
@@ -884,7 +869,6 @@ impl ReportCheckChange<'_> {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn report_check_review_text(value: String) -> AnyElement {
     #[cfg(all(feature = "scenarios", any(target_os = "macos", target_os = "linux")))]
     {
@@ -907,7 +891,6 @@ fn report_check_review_text(value: String) -> AnyElement {
         .into_any_element()
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn workbook_preview(turn: &AssistantTurn, edits: &[String]) -> String {
     const MAX_CELL_CHANGES: usize = 20;
     let mut lines = edits.to_vec();
@@ -1187,7 +1170,6 @@ impl AiAssistantState {
         if self.streaming {
             return Err("an assistant turn is already running");
         }
-        #[cfg(not(target_family = "wasm"))]
         if self.assistant_review.is_some() {
             return Err("apply or discard the pending review before sending a prompt");
         }
@@ -1670,7 +1652,6 @@ impl BaseEditor {
                 show_tool_logs: false,
                 messages: Vec::new(),
                 history: Vec::new(),
-                #[cfg(not(target_family = "wasm"))]
                 history_checkpoint: None,
                 streaming: false,
                 streaming_text: String::new(),
@@ -1689,9 +1670,7 @@ impl BaseEditor {
                 browser_models: Vec::new(),
                 browser_status: String::new(),
                 browser_pending: None,
-                #[cfg(not(target_family = "wasm"))]
                 assistant_review: None,
-                #[cfg(not(target_family = "wasm"))]
                 assistant_history_start: None,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 acp_cancel: None,
@@ -3690,7 +3669,6 @@ impl BaseEditor {
             }
             p.streaming = false;
             p.run_id = p.run_id.wrapping_add(1);
-            #[cfg(not(target_family = "wasm"))]
             if let Some(start) = p.assistant_history_start.take() {
                 p.history.truncate(start);
             }
@@ -3738,12 +3716,9 @@ impl BaseEditor {
             p.history.clear();
             p.pending_attachments.clear();
             p.browser_pending = None;
-            #[cfg(not(target_family = "wasm"))]
-            {
-                p.assistant_review = None;
-                p.assistant_history_start = None;
-                p.history_checkpoint = None;
-            }
+            p.assistant_review = None;
+            p.assistant_history_start = None;
+            p.history_checkpoint = None;
         }
         cx.notify();
     }
@@ -4350,12 +4325,10 @@ impl BaseEditor {
         Ok(())
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub fn assistant_accepts_formula_explanation(&self) -> bool {
         self.ai_assistant.as_ref().is_none_or(|panel| !panel.streaming && panel.assistant_review.is_none())
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub fn explain_spreadsheet_formula(
         &mut self,
         sheet: &str,
@@ -4371,22 +4344,29 @@ impl BaseEditor {
         let prompt = format!("{title} · {sheet}!{cell}\n{formula}");
         let messages = formula_explanation_messages(sheet, cell, formula);
         self.open_ai_assistant_panel(window, cx);
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if self.ai_assistant.as_ref().is_some_and(|panel| panel.selected_agent.is_some()) {
-            if let Err(error) = self.submit_acp_prompt(
-                prompt,
-                ibis_mcp::assistant_endpoint::next_run_id(),
-                None,
-                Some(messages),
-                cx,
-            ) && let Some(panel) = self.ai_assistant.as_mut()
-            {
-                panel.messages.push(UiMessage::new(UiMessageKind::Error, error));
-                cx.notify();
-            }
-            return;
+        #[cfg(target_family = "wasm")]
+        {
+            self.submit_browser_formula_explanation(prompt, messages, window, cx);
         }
-        self.submit_desktop_assistant(prompt, Some(messages), None, None, window, cx);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if self.ai_assistant.as_ref().is_some_and(|panel| panel.selected_agent.is_some()) {
+                if let Err(error) = self.submit_acp_prompt(
+                    prompt,
+                    ibis_mcp::assistant_endpoint::next_run_id(),
+                    None,
+                    Some(messages),
+                    cx,
+                ) && let Some(panel) = self.ai_assistant.as_mut()
+                {
+                    panel.messages.push(UiMessage::new(UiMessageKind::Error, error));
+                    cx.notify();
+                }
+                return;
+            }
+            self.submit_desktop_assistant(prompt, Some(messages), None, None, window, cx);
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -5192,14 +5172,12 @@ impl BaseEditor {
         cx.notify();
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn finish_assistant_navigation(&mut self, turn: &AssistantTurn, cx: &mut Context<Self>) {
         if self.file_id == turn.file_id && turn.navigate && self.presentation().slide(turn.active).is_some() {
             self.apply_assistant_navigation(turn.active, turn.selection, cx);
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn apply_assistant_navigation(&mut self, active: SlideId, selection: Option<CellRange>, cx: &mut Context<Self>) {
         if let Some(range) = selection {
             with_format!(self, set_ai_sheet_selection(self, active, range));
@@ -5222,10 +5200,13 @@ impl BaseEditor {
         cx.notify();
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn finish_assistant_review(&mut self, apply: bool, cx: &mut Context<Self>) -> Result<(), String> {
         let panel = self.ai_assistant.as_mut().ok_or("Assistant panel is closed")?;
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         let mut review = panel.assistant_review.take().ok_or("no pending Assistant review")?;
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        let review = panel.assistant_review.take().ok_or("no pending Assistant review")?;
+        #[cfg(not(target_family = "wasm"))]
         let run_id = panel.run_id;
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         let handoff = review.check_trial.take().and_then(|trial| {
@@ -5277,6 +5258,7 @@ impl BaseEditor {
         } else {
             Ok(())
         };
+        #[cfg(not(target_family = "wasm"))]
         if self.assistant_output.is_some() {
             self.emit_assistant_event(json!({
                 "event":"review_resolved","run_id":run_id,"message":message,
@@ -5301,7 +5283,6 @@ impl BaseEditor {
         result
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn credential_approval_preview(turn: &AssistantTurn, call: &ToolCall) -> Result<String, String> {
         let args = &call.function.arguments;
         let slide = Self::resolve_ai_target_slide(turn, args)?;
@@ -5338,7 +5319,6 @@ impl BaseEditor {
         Ok(preview)
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn approve_assistant_credential(
         &mut self, turn: &mut AssistantTurn, call: &ToolCall, preview: &str, cx: &mut Context<Self>,
     ) -> Result<String, String> {
@@ -5357,7 +5337,6 @@ impl BaseEditor {
         Ok(token.to_owned())
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn apply_assistant_source_edit(&mut self, source: &SourceEdit, cx: &mut Context<Self>) -> Result<(), String> {
         let current = with_format!(self, ai_editable_source(self, source.kind))?;
         if current.target != source.target || current.text != source.before {
@@ -5369,7 +5348,6 @@ impl BaseEditor {
         with_format!(self, apply_ai_source(self, source.kind, source.replacement.clone(), cx))
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn open_source_slide_preview(&mut self, cx: &mut Context<Self>) {
         let Some(preview) = self.ai_assistant.as_ref()
             .and_then(|panel| panel.assistant_review.as_ref())
@@ -5519,16 +5497,10 @@ impl BaseEditor {
     }
 
     #[cfg(target_family = "wasm")]
-    fn submit_browser_assistant(
-        &mut self,
-        prompt: String,
-        rewrite_selection: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(panel) = self.ai_assistant.as_ref() else { return };
-        if panel.streaming {
-            return;
+    fn check_browser_provider_ready(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(panel) = self.ai_assistant.as_ref() else { return false };
+        if panel.streaming || panel.assistant_review.is_some() {
+            return false;
         }
         let provider = BrowserProvider::load();
         let has_copilot_pat = !crate::ai_client::load_saved_copilot_token().is_empty();
@@ -5539,14 +5511,14 @@ impl BaseEditor {
                 panel.browser_status.clone()
             };
             self.push_ai_error(message, cx);
-            return;
+            return false;
         }
         if provider == BrowserProvider::GoogleGeminiOAuth
             && panel.browser_models.is_empty()
             && !panel.browser_status.is_empty()
         {
             self.push_ai_error(panel.browser_status.clone(), cx);
-            return;
+            return false;
         }
         let active_model = AiConfig::load_saved().model;
         let model_known = if matches!(provider, BrowserProvider::GitHubCopilot | BrowserProvider::GoogleGeminiOAuth) {
@@ -5557,6 +5529,120 @@ impl BaseEditor {
         };
         if !model_known {
             self.push_ai_error(explain_ai_error("invalid_model"), cx);
+            return false;
+        }
+        true
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn submit_browser_formula_explanation(
+        &mut self,
+        prompt: String,
+        mut formula_messages: Vec<ChatMessage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.check_browser_provider_ready(cx) {
+            return;
+        }
+        let is_local_llm = self.ai_assistant_is_local_llm();
+        let dlp_mode = crate::ai_dlp::content_dlp_mode();
+        if let Some(reason) = self.ai_dlp_block_message_for_local(is_local_llm) {
+            self.push_ai_error(reason, cx);
+            return;
+        }
+        let prompt = match crate::ai_dlp::apply_outbound_ai_content_dlp(&prompt, is_local_llm, dlp_mode) {
+            crate::ai_dlp::OutboundDlpOutcome::Blocked { reason, .. } => {
+                self.push_ai_error(reason, cx);
+                return;
+            }
+            crate::ai_dlp::OutboundDlpOutcome::Allowed { text, .. } => text,
+        };
+        for msg in &mut formula_messages {
+            if msg.role == "user"
+                && let Some(content) = msg.content.as_deref()
+            {
+                match crate::ai_dlp::apply_outbound_ai_content_dlp(content, is_local_llm, dlp_mode) {
+                    crate::ai_dlp::OutboundDlpOutcome::Blocked { reason, .. } => {
+                        self.push_ai_error(reason, cx);
+                        return;
+                    }
+                    crate::ai_dlp::OutboundDlpOutcome::Allowed { text, .. } => {
+                        msg.content = Some(text);
+                    }
+                }
+            }
+        }
+        let cfg = AiConfig::load();
+        let run_id = {
+            let Some(panel) = self.ai_assistant.as_mut() else { return };
+            panel.browser_pending = None;
+            panel.run_id = panel.run_id.wrapping_add(1);
+            panel.streaming = true;
+            panel.streaming_text.clear();
+            panel.messages.push(UiMessage::new(UiMessageKind::User, prompt));
+            panel.scroll_handle.scroll_to_bottom();
+            panel.run_id
+        };
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = stream_chat_completion(&cfg, &formula_messages, Vec::new(), |delta| {
+                let delta_owned = delta.to_string();
+                let _ = this.update(cx, |editor, cx| {
+                    if let Some(panel) = editor.ai_assistant.as_mut()
+                        && panel.streaming
+                        && panel.run_id == run_id
+                    {
+                        panel.streaming_text.push_str(&delta_owned);
+                        panel.scroll_handle.scroll_to_bottom();
+                        cx.notify();
+                    }
+                });
+            })
+            .await;
+            let outcome = outcome.and_then(|out| {
+                if matches!(out.finish_reason.as_deref(), Some("length" | "content_filter"))
+                    || (out.finish_reason.is_none() && !out.received_done)
+                    || !out.tool_calls.is_empty()
+                    || out.content.trim().is_empty()
+                {
+                    return Err(crate::i18n::text("xlsx.ai-explain-formula-incomplete").to_string());
+                }
+                Ok(out)
+            });
+            let _ = this.update(cx, |editor, cx| {
+                let Some(panel) = editor.ai_assistant.as_mut() else { return };
+                if !panel.streaming || panel.run_id != run_id {
+                    return;
+                }
+                panel.streaming = false;
+                panel.streaming_text.clear();
+                match outcome {
+                    Ok(out) => {
+                        panel.messages.push(UiMessage::new(UiMessageKind::Assistant, out.content));
+                    }
+                    Err(err) => {
+                        let message = explain_ai_error(&err);
+                        let shown = if message.is_empty() { err } else { message };
+                        panel.messages.push(UiMessage::new(UiMessageKind::Error, shown));
+                    }
+                }
+                panel.scroll_handle.scroll_to_bottom();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn submit_browser_assistant(
+        &mut self,
+        prompt: String,
+        rewrite_selection: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.check_browser_provider_ready(cx) {
             return;
         }
         let budget = self.browser_char_budget();
@@ -5583,7 +5669,13 @@ impl BaseEditor {
                 self.push_ai_error("選択範囲が長すぎます。範囲を狭めてください。".into(), cx);
                 return;
             }
-            self.begin_browser_turn(prompt, target.before.clone(), false, true, Some(target), budget, window, cx);
+            self.begin_browser_turn(prompt, target.before.clone(), false, true, Some(target), None, budget, window, cx);
+            return;
+        }
+        let use_doc_tools = self.has_document && self.kind() != ibis_formats::Kind::Pdf;
+        if use_doc_tools {
+            let draft = self.assistant_turn();
+            self.begin_browser_turn(prompt, String::new(), false, false, None, Some(draft), budget, window, cx);
             return;
         }
         let document = self.browser_extract(BrowserScope::Document, room);
@@ -5602,7 +5694,7 @@ impl BaseEditor {
             cx.notify();
             return;
         }
-        self.begin_browser_turn(prompt, document.text, false, false, None, budget, window, cx);
+        self.begin_browser_turn(prompt, document.text, false, false, None, None, budget, window, cx);
     }
 
     #[cfg(target_family = "wasm")]
@@ -5613,7 +5705,7 @@ impl BaseEditor {
         }
         let room = document_room(&pending.prompt, pending.budget);
         let document = self.browser_extract(BrowserScope::Document, room);
-        self.begin_browser_turn(pending.prompt, document.text, document.overflow, false, None, pending.budget, window, cx);
+        self.begin_browser_turn(pending.prompt, document.text, document.overflow, false, None, None, pending.budget, window, cx);
     }
 
     #[cfg(target_family = "wasm")]
@@ -5631,7 +5723,7 @@ impl BaseEditor {
             cx.notify();
             return;
         }
-        self.begin_browser_turn(pending.prompt, selection.text, false, true, None, pending.budget, window, cx);
+        self.begin_browser_turn(pending.prompt, selection.text, false, true, None, None, pending.budget, window, cx);
     }
 
     #[cfg(target_family = "wasm")]
@@ -5653,26 +5745,30 @@ impl BaseEditor {
         truncated: bool,
         selection: bool,
         replacement: Option<AiReplacementTarget>,
+        mut draft: Option<AssistantTurn>,
         budget: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let is_local_llm = self.ai_assistant_is_local_llm();
+        let dlp_mode = crate::ai_dlp::content_dlp_mode();
+        let doc_kind = self.ai_doc_kind();
         let attachments = self
             .ai_assistant
             .as_mut()
             .map(|panel| std::mem::take(&mut panel.pending_attachments))
             .unwrap_or_default();
-        let attachment_ctx = Self::format_attachments_prompt_context(&attachments);
+        let attachment_ctx_raw = Self::format_attachments_prompt_context(&attachments);
+        let (attachment_ctx, _) = crate::ai_dlp::mask_tool_result_for_ai(&attachment_ctx_raw, is_local_llm, dlp_mode);
         let prompt_with_attachments = format!("{prompt}{attachment_ctx}");
-        let latest = wrap_browser_user(&prompt_with_attachments, &document, truncated);
         let rewrite_selection = replacement.is_some();
-        let prior = if rewrite_selection {
-            Vec::new()
-        } else {
-            self.ai_assistant.as_ref().map(|panel| panel.history.clone()).unwrap_or_default()
-        };
+        let use_doc_tools = draft.is_some();
         let tools = if rewrite_selection {
             Vec::new()
+        } else if use_doc_tools {
+            let mut doc_tools = document_tool_definitions(doc_kind);
+            doc_tools.extend(crate::ai_tools::launcher_tool_definitions());
+            doc_tools
         } else {
             crate::ai_tools::launcher_tool_definitions()
         };
@@ -5681,13 +5777,13 @@ impl BaseEditor {
         } else if !self.has_document {
             sorane_github::assistant_harness::DocumentMode::LauncherOnly
         } else {
-            match self.ai_doc_kind() {
+            match doc_kind {
                 AiDocKind::Xlsx => sorane_github::assistant_harness::DocumentMode::Spreadsheet,
                 AiDocKind::Pptx => sorane_github::assistant_harness::DocumentMode::Presentation,
                 AiDocKind::Docx => sorane_github::assistant_harness::DocumentMode::Document,
             }
         };
-        let tool_groups = if tools.is_empty() {
+        let mut tool_groups = if tools.is_empty() {
             Vec::new()
         } else {
             vec![
@@ -5696,6 +5792,19 @@ impl BaseEditor {
                 "electronic_filing".to_string(),
             ]
         };
+        if use_doc_tools {
+            match doc_kind {
+                AiDocKind::Xlsx => {
+                    tool_groups.push("xlsx_edit".to_string());
+                    tool_groups.push("vc_sd_jwt".to_string());
+                }
+                AiDocKind::Pptx => tool_groups.push("pptx_edit".to_string()),
+                AiDocKind::Docx => {
+                    tool_groups.push("docx_edit".to_string());
+                    tool_groups.push("lawtext_and_egov".to_string());
+                }
+            }
+        }
         let harness_ctx = self.build_assistant_harness_context(
             sorane_github::assistant_harness::SurfaceKind::Web,
             web_mode,
@@ -5704,24 +5813,43 @@ impl BaseEditor {
         );
         let web_system_prompt = sorane_github::assistant_harness::build_system_prompt(&harness_ctx);
         let system_units = utf16_units(&web_system_prompt);
-        let fit_budget = budget
-            .saturating_sub(system_units)
-            .max(utf16_units(&latest));
-        let Ok(mut outbound) = fit_browser_messages(&prior, latest, fit_budget) else {
-            self.push_ai_error(explain_ai_error("too_long"), cx);
-            return;
+        let fit_budget = budget.saturating_sub(system_units);
+        let overview_context = if use_doc_tools {
+            let overview_raw = self.ai_overview_json(doc_kind);
+            let (masked, _) = crate::ai_dlp::mask_tool_result_for_ai(&overview_raw, is_local_llm, dlp_mode);
+            Some(masked)
+        } else {
+            None
         };
-        outbound.insert(0, ChatMessage::system(web_system_prompt));
+
+        let plain_outbound = if rewrite_selection || (!use_doc_tools && self.has_document) {
+            let (doc_masked, _) = crate::ai_dlp::mask_tool_result_for_ai(&document, is_local_llm, dlp_mode);
+            let latest = wrap_browser_user(&prompt_with_attachments, &doc_masked, truncated);
+            let prior = if rewrite_selection {
+                Vec::new()
+            } else {
+                self.ai_assistant.as_ref().map(|panel| panel.history.clone()).unwrap_or_default()
+            };
+            let Ok(mut msgs) = fit_browser_messages(&prior, latest, fit_budget.max(utf16_units(&prompt_with_attachments))) else {
+                self.push_ai_error(explain_ai_error("too_long"), cx);
+                return;
+            };
+            msgs.insert(0, ChatMessage::system(web_system_prompt.clone()));
+            Some(msgs)
+        } else {
+            None
+        };
+
         let note = if truncated {
             "\n\n（文書の先頭から、上限に収まる範囲を送りました）"
-        } else if selection {
+        } else if selection && !rewrite_selection {
             "\n\n（選択範囲を送りました）"
         } else {
             ""
         };
         let shown = format!("{prompt}{note}");
         let cfg = AiConfig::load();
-        let run_id = {
+        let (run_id, history_start, mut outbound, checkpoint) = {
             let Some(panel) = self.ai_assistant.as_mut() else { return };
             panel.browser_pending = None;
             panel.run_id = panel.run_id.wrapping_add(1);
@@ -5730,16 +5858,132 @@ impl BaseEditor {
             let mut user_msg = UiMessage::new(UiMessageKind::User, shown);
             user_msg.attachments = attachments;
             panel.messages.push(user_msg);
-            if !rewrite_selection {
-                panel.history.push(ChatMessage::user(prompt_with_attachments));
-            }
             panel.scroll_handle.scroll_to_bottom();
-            panel.run_id
+
+            if let Some(outbound) = plain_outbound {
+                let start = panel.history.len();
+                if !rewrite_selection {
+                    panel.history.push(ChatMessage::user(prompt_with_attachments));
+                }
+                (panel.run_id, start, outbound, None)
+            } else {
+                if panel.history.first().is_some_and(|m| m.role == "system") {
+                    panel.history[0] = ChatMessage::system(web_system_prompt);
+                } else {
+                    panel.history.insert(0, ChatMessage::system(web_system_prompt));
+                }
+                let history_start = panel.history.len();
+                panel.assistant_history_start = draft.as_ref().map(|_| history_start);
+                panel.history.push(ChatMessage::user(prompt_with_attachments));
+                let mut messages: Vec<ChatMessage> = if let Some(checkpoint) = &panel.history_checkpoint {
+                    let start = checkpoint.end.min(panel.history.len()).max(1);
+                    panel.history[..1].iter().chain(&panel.history[start..]).cloned().collect()
+                } else {
+                    panel.history.clone()
+                };
+                if let Some(overview) = overview_context
+                    && let Some(last) = messages.last_mut()
+                    && last.role == "user"
+                    && let Some(content) = &last.content
+                {
+                    last.content = Some(format!("{content}\n\n[Document Context]\n{overview}"));
+                }
+                (panel.run_id, history_start, messages, panel.history_checkpoint.clone())
+            }
         };
+        if outbound.iter().last().and_then(|m| m.content.as_deref()).map_or(0, utf16_units) + system_units > budget {
+            if let Some(panel) = self.ai_assistant.as_mut() {
+                panel.streaming = false;
+                if let Some(start) = panel.assistant_history_start.take() {
+                    panel.history.truncate(start);
+                }
+            }
+            self.push_ai_error(explain_ai_error("too_long"), cx);
+            return;
+        }
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            const MAX_TOOL_ROUNDS: usize = 6;
+            use crate::ai_history as history;
+            let byte_budget = budget.saturating_mul(3).max(16_384);
+            if !rewrite_selection && outbound.first().is_some_and(|m| m.role == "system") {
+                let mut summary = checkpoint.as_ref().map(|cp| cp.summary.as_str());
+                let available = byte_budget.saturating_sub(summary.map_or(0, str::len) + history::SUMMARY_OVERHEAD);
+                let total_units = |msgs: &[ChatMessage]| -> usize {
+                    msgs.iter().map(|m| utf16_units(m.content.as_deref().unwrap_or(""))).sum()
+                };
+                let mut new_summary = None;
+                if history::bytes(&outbound) > available || total_units(&outbound) > budget || outbound.len() > 64 {
+                    history::shrink_tool_outputs(&mut outbound, available);
+                    if history::bytes(&outbound) > available || total_units(&outbound) > budget || outbound.len() > 64 {
+                        let essential = outbound.first().map_or(0, ChatMessage::context_bytes)
+                            + outbound.last().map_or(0, ChatMessage::context_bytes);
+                        let reserved = essential + history::summary_budget(byte_budget) + history::SUMMARY_OVERHEAD;
+                        let end = history::boundary(&outbound, byte_budget.saturating_sub(reserved));
+                        if end > 1 && reserved <= byte_budget {
+                            new_summary = history::summarize(
+                                &cfg,
+                                &outbound[1..end],
+                                summary.unwrap_or_default().to_owned(),
+                                byte_budget,
+                                || this.read_with(cx, |editor, _| {
+                                    editor.ai_assistant.as_ref().is_some_and(|p| p.streaming && p.run_id == run_id)
+                                }).unwrap_or(false),
+                            ).await;
+                            if let Some(text) = &new_summary {
+                                let absolute_end = checkpoint.as_ref().map_or(1, |item| item.end) + end - 1;
+                                let _ = this.update(cx, |editor, cx| {
+                                    if let Some(panel) = editor.ai_assistant.as_mut()
+                                        && panel.streaming && panel.run_id == run_id
+                                    {
+                                        panel.history_checkpoint = Some(history::Checkpoint {
+                                            end: absolute_end,
+                                            summary: text.clone(),
+                                        });
+                                        panel.messages.push(UiMessage::new(UiMessageKind::Tool, crate::i18n::text("ai.history-compacted")));
+                                        cx.notify();
+                                    }
+                                });
+                                outbound.drain(1..end);
+                            }
+                        }
+                    }
+                }
+                summary = new_summary.as_deref().or(summary);
+                history::add_summary(&mut outbound, summary);
+                // Hard guard: drop oldest prior whole turns if UTF-16 or message count still exceeds Worker caps.
+                while outbound.len() > 2 && (total_units(&outbound) > budget || outbound.len() > 72) {
+                    let next_user = outbound[2..outbound.len() - 1]
+                        .iter()
+                        .position(|m| m.role == "user")
+                        .map(|idx| idx + 2)
+                        .unwrap_or(outbound.len() - 1);
+                    outbound.drain(1..next_user);
+                }
+            }
+
+            let current_turn_idx = outbound.len().saturating_sub(1);
+            let mut turn_commands: Vec<Command> = Vec::new();
+            let mut edit_labels: Vec<String> = Vec::new();
+            let mut tool_calls = 0usize;
+            const MAX_TOOL_ROUNDS: usize = 16;
             for round in 0..=MAX_TOOL_ROUNDS {
+                if round > 0 && !rewrite_selection {
+                    history::shrink_tool_outputs(&mut outbound, byte_budget);
+                    let mut current_idx = current_turn_idx;
+                    while current_idx > 1
+                        && (outbound.iter().map(|m| utf16_units(m.content.as_deref().unwrap_or(""))).sum::<usize>() > budget
+                            || outbound.len() > 88)
+                    {
+                        let next_user = outbound[2..current_idx]
+                            .iter()
+                            .position(|m| m.role == "user")
+                            .map(|idx| idx + 2)
+                            .unwrap_or(current_idx);
+                        let removed = next_user - 1;
+                        outbound.drain(1..next_user);
+                        current_idx = current_idx.saturating_sub(removed);
+                    }
+                }
                 let outcome = stream_chat_completion(&cfg, &outbound, tools.clone(), |delta| {
                     let delta_owned = delta.to_string();
                     let _ = this.update(cx, |editor, cx| {
@@ -5761,10 +6005,19 @@ impl BaseEditor {
                         Some("stop") => {}
                         Some("tool_calls") if !out.tool_calls.is_empty() => {}
                         None if out.received_done => {}
-                        _ => return Err("応答が途中で終了しました。もう一度お試しください。".into()),
+                        _ => {
+                            return Err(if !turn_commands.is_empty() {
+                                "AIの応答が途中で終了したため、変更案を破棄しました。".into()
+                            } else {
+                                "応答が途中で終了しました。もう一度お試しください。".into()
+                            });
+                        }
                     }
-                    if !out.tool_calls.is_empty() && round == MAX_TOOL_ROUNDS {
-                        return Err(crate::i18n::text("ai.tool-round-limit").to_string());
+                    if !out.tool_calls.is_empty() {
+                        tool_calls = tool_calls.saturating_add(out.tool_calls.len());
+                        if round == MAX_TOOL_ROUNDS || tool_calls > 64 {
+                            return Err(crate::i18n::text("ai.tool-round-limit").to_string());
+                        }
                     }
                     Ok(out)
                 });
@@ -5777,12 +6030,18 @@ impl BaseEditor {
                                 return;
                             }
                             panel.streaming = false;
-                            if !panel.streaming_text.is_empty() {
+                            if let Some(start) = panel.assistant_history_start.take() {
+                                panel.history.truncate(start);
+                            }
+                            if !panel.streaming_text.is_empty() && turn_commands.is_empty() {
                                 let text = std::mem::take(&mut panel.streaming_text);
                                 panel.messages.push(UiMessage::new(UiMessageKind::Assistant, text));
+                            } else {
+                                panel.streaming_text.clear();
                             }
-                            if !message.is_empty() {
-                                panel.messages.push(UiMessage::new(UiMessageKind::Error, message));
+                            let shown = if message.is_empty() { err } else { message };
+                            if !shown.is_empty() {
+                                panel.messages.push(UiMessage::new(UiMessageKind::Error, shown));
                             }
                             panel.scroll_handle.scroll_to_bottom();
                             cx.notify();
@@ -5810,36 +6069,63 @@ impl BaseEditor {
                             }).unwrap_or(false);
                             if !active { return; }
                             for call in &out.tool_calls {
-                                let Ok(Some((result, pending))) = this.update_in(cx, |editor, window, cx| {
-                                    if !editor.ai_assistant.as_ref().is_some_and(|panel| panel.streaming && panel.run_id == run_id) {
-                                        return None;
-                                    }
-                                    let mut pending = None;
-                                    let result = editor.execute_launcher_tool(call, window, cx, &mut pending);
-                                    Some((result, pending))
-                                }) else { return };
-                                let (result_json, label) = match pending {
-                                    Some(open) => open.result().await,
-                                    None => result,
-                                };
-                                let active = this.update(cx, |editor, cx| {
-                                    let Some(panel) = editor.ai_assistant.as_mut() else { return false };
-                                    if !panel.streaming || panel.run_id != run_id {
-                                        return false;
-                                    }
-                                    let mut msg = UiMessage::new(UiMessageKind::Tool, label);
-                                    msg.cards = launcher_tool_cards(&call.function.name, &call.function.arguments);
-                                    panel.messages.push(msg);
-                                    let tool_msg = ChatMessage::tool_result(&call.id, result_json);
-                                    if !rewrite_selection {
-                                        panel.history.push(tool_msg.clone());
-                                    }
-                                    outbound.push(tool_msg);
-                                    panel.scroll_handle.scroll_to_bottom();
-                                    cx.notify();
-                                    true
-                                }).unwrap_or(false);
-                                if !active { return; }
+                                if crate::ai_tools::is_launcher_tool(&call.function.name) || draft.is_none() {
+                                    let Ok(Some((result, pending))) = this.update_in(cx, |editor, window, cx| {
+                                        if !editor.ai_assistant.as_ref().is_some_and(|panel| panel.streaming && panel.run_id == run_id) {
+                                            return None;
+                                        }
+                                        let mut pending = None;
+                                        let result = editor.execute_launcher_tool(call, window, cx, &mut pending);
+                                        Some((result, pending))
+                                    }) else { return };
+                                    let (result_json, label) = match pending {
+                                        Some(open) => open.result().await,
+                                        None => result,
+                                    };
+                                    let (masked_result, _) = crate::ai_dlp::mask_tool_result_for_ai(&result_json, is_local_llm, dlp_mode);
+                                    let active = this.update(cx, |editor, cx| {
+                                        let Some(panel) = editor.ai_assistant.as_mut() else { return false };
+                                        if !panel.streaming || panel.run_id != run_id {
+                                            return false;
+                                        }
+                                        let mut msg = UiMessage::new(UiMessageKind::Tool, label);
+                                        msg.cards = launcher_tool_cards(&call.function.name, &call.function.arguments);
+                                        panel.messages.push(msg);
+                                        let tool_msg = ChatMessage::tool_result(&call.id, masked_result);
+                                        if !rewrite_selection {
+                                            panel.history.push(tool_msg.clone());
+                                        }
+                                        outbound.push(tool_msg);
+                                        panel.scroll_handle.scroll_to_bottom();
+                                        cx.notify();
+                                        true
+                                    }).unwrap_or(false);
+                                    if !active { return; }
+                                } else {
+                                    let turn = draft.as_mut().expect("document tool calls have a draft");
+                                    let active = this.update(cx, |editor, cx| {
+                                        if !editor.ai_assistant.as_ref().is_some_and(|panel| panel.streaming && panel.run_id == run_id) {
+                                            return false;
+                                        }
+                                        let (result_json, commands, log_text) =
+                                            editor.stage_assistant_tool(doc_kind, call, turn, &turn_commands, cx);
+                                        if !commands.is_empty() {
+                                            edit_labels.push(log_text.clone());
+                                            turn_commands.extend(commands);
+                                        }
+                                        let (masked_result, _) = crate::ai_dlp::mask_tool_result_for_ai(&result_json, is_local_llm, dlp_mode);
+                                        let tool_msg = ChatMessage::tool_result(&call.id, masked_result);
+                                        outbound.push(tool_msg.clone());
+                                        if let Some(panel) = editor.ai_assistant.as_mut() {
+                                            panel.history.push(tool_msg);
+                                            panel.messages.push(UiMessage::new(UiMessageKind::Tool, log_text));
+                                            panel.scroll_handle.scroll_to_bottom();
+                                        }
+                                        cx.notify();
+                                        true
+                                    }).unwrap_or(false);
+                                    if !active { return; }
+                                }
                             }
                             continue;
                         }
@@ -5849,22 +6135,43 @@ impl BaseEditor {
                                 return;
                             }
                             panel.streaming = false;
+                            panel.assistant_history_start = None;
                             panel.streaming_text.clear();
                             let empty = out.content.is_empty();
                             if !rewrite_selection {
                                 panel.history.push(out.assistant_message());
                             }
-                            let text = if empty {
-                                "応答に文章がありませんでした。".to_string()
-                            } else {
-                                out.content
-                            };
-                            let mut message = UiMessage::new(UiMessageKind::Assistant, text);
-                            message.replacement = replacement.filter(|target| {
-                                !empty && !message.text.trim().is_empty() && target.before != message.text
-                            });
-                            panel.messages.push(message);
-                            panel.scroll_handle.scroll_to_bottom();
+                            let pending_review = draft.as_ref().is_some_and(|turn| AssistantReview::has_changes(turn, &turn_commands));
+                            if !empty || !pending_review {
+                                let text = if empty {
+                                    "応答に文章がありませんでした。".to_string()
+                                } else {
+                                    out.content
+                                };
+                                let mut message = UiMessage::new(UiMessageKind::Assistant, text);
+                                message.replacement = replacement.filter(|target| {
+                                    !empty && !message.text.trim().is_empty() && target.before != message.text
+                                });
+                                panel.messages.push(message);
+                            }
+                            if let Some(turn) = draft.take() {
+                                if AssistantReview::has_changes(&turn, &turn_commands) {
+                                    if let Some(panel) = editor.ai_assistant.as_mut() {
+                                        panel.assistant_review = AssistantReview::build(
+                                            turn,
+                                            std::mem::take(&mut turn_commands),
+                                            &edit_labels,
+                                            history_start,
+                                            false,
+                                        );
+                                    }
+                                } else {
+                                    editor.finish_assistant_navigation(&turn, cx);
+                                }
+                            }
+                            if let Some(panel) = editor.ai_assistant.as_mut() {
+                                panel.scroll_handle.scroll_to_bottom();
+                            }
                             cx.notify();
                         });
                         return;
@@ -6109,7 +6416,6 @@ impl BaseEditor {
             .ok_or_else(|| format!("slide {idx} not found"))
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn assistant_turn(&self) -> AssistantTurn {
         let base = self.presentation().clone();
         let path = self.file_path();
@@ -6158,7 +6464,6 @@ impl BaseEditor {
         serde_json::from_str(&result).unwrap_or_else(|_| json!(result))
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn stage_assistant_tool(
         &mut self, kind: AiDocKind, call: &ToolCall, turn: &mut AssistantTurn, pending: &[Command],
         cx: &mut Context<Self>,
@@ -6224,7 +6529,6 @@ impl BaseEditor {
         (result, commands, label)
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn add_slide_text_fit(&self, slide: &ibis_doc_model::Slide, report: &mut serde_json::Value) {
         const TEXT_BUDGET: usize = 32_768;
         const MAX_SHAPES: usize = 64;
@@ -6264,7 +6568,6 @@ impl BaseEditor {
         report["text_overflow"] = json!(overflow);
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn stage_document_tool(
         kind: AiDocKind, format: ibis_formats::Kind, call: &ToolCall, turn: &mut AssistantTurn,
         law_baseline: &mut Option<(String, String)>,
@@ -6287,7 +6590,6 @@ impl BaseEditor {
         (result, commands, label)
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn stage_catalog_tool(
         format: ibis_formats::Kind, call: &ToolCall, turn: &mut AssistantTurn,
     ) -> (String, Vec<Command>, String) {
@@ -7258,8 +7560,7 @@ impl BaseEditor {
                 let mut options = SdJwtOptions::default();
                 options.holder_public_jwk = Some(holder_key.to_public_jwk());
                 let output = issue_sd_jwt(&bindings, &options, &issuer_key);
-                let issued_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |elapsed| elapsed.as_secs()) as i64;
+                let issued_at = (crate::clock::unix_millis() / 1000) as i64;
                 let kb = output.attach_key_binding(&req.client_id, &req.nonce, issued_at, &holder_key);
 
                 (
@@ -7721,7 +8022,6 @@ impl BaseEditor {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn prepare_assistant_markdown(args: &str) -> Result<(String, ibis_formats::Opened, crate::ai_tools::OpenDocumentTarget), String> {
         let args: OpenMarkdownDocumentArgs = serde_json::from_str(args)
             .map_err(|error| format!("invalid arguments: {error}"))?;
@@ -7730,7 +8030,6 @@ impl BaseEditor {
         Ok((args.title, opened, args.target))
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn open_prepared_assistant_markdown(
         title: String,
         opened: ibis_formats::Opened,
@@ -8615,7 +8914,7 @@ impl BaseEditor {
         #[cfg(not(target_family = "wasm"))]
         let browser_box: Option<gpui::AnyElement> = None;
         #[cfg(target_family = "wasm")]
-        let pending_box = browser_pending.as_ref().map(|pending| {
+        let browser_pending_box = browser_pending.as_ref().map(|pending| {
             v_flex()
                 .gap_1()
                 .p_2()
@@ -8667,7 +8966,8 @@ impl BaseEditor {
                 .into_any_element()
         });
         #[cfg(not(target_family = "wasm"))]
-        let pending_box = panel.assistant_review.as_ref().map(|review| {
+        let browser_pending_box: Option<gpui::AnyElement> = None;
+        let review_box = panel.assistant_review.as_ref().map(|review| {
             let is_credential = review.credential.is_some();
             let apply = Button::new("ai-workbook-apply").primary().small()
                 .label(if is_credential { "署名して作成" } else { "適用" })
@@ -8767,12 +9067,8 @@ impl BaseEditor {
                 .children(check_trial)
                 .into_any_element()
         });
-        #[cfg(not(target_family = "wasm"))]
-        let awaiting_review = pending_box.is_some();
-        #[cfg(target_family = "wasm")]
-        let awaiting_review = false;
+        let awaiting_review = review_box.is_some();
 
-        #[cfg(not(target_family = "wasm"))]
         let (intro, quick_actions): (&str, Vec<(&'static str, &'static str, &'static str)>) =
             match kind {
                 AiDocKind::Xlsx => (
@@ -8836,33 +9132,6 @@ impl BaseEditor {
                     ],
                 ),
             };
-        #[cfg(target_family = "wasm")]
-        let (intro, quick_actions): (&str, Vec<(&'static str, &'static str, &'static str)>) = match kind {
-            AiDocKind::Xlsx => (
-                "表の要約や読み方の案を文章で受け取れます。返答は提案です。表は変わりません。コピーしてから貼り付けてください。",
-                vec![
-                    ("ai-quick-1", "選択範囲を要約", "選択範囲の内容を要約してください。選択がなければ、開いている表を要約してください。表は変えず、文章で答えてください。"),
-                    ("ai-quick-2", "読みやすさの案", "表を読みやすくする案を文章で提案してください。表は変えず、文章で答えてください。"),
-                    ("ai-quick-3", "気になる点", "表の内容で気になる点を文章で挙げてください。"),
-                ],
-            ),
-            AiDocKind::Pptx => (
-                "スライドの要約や言い換え案を文章で受け取れます。返答は提案です。スライドは変わりません。コピーしてから貼り付けてください。",
-                vec![
-                    ("ai-quick-1", "全体を要約", "プレゼンテーション全体の要点を要約してください。スライドは変えず、文章で答えてください。"),
-                    ("ai-quick-2", "このスライドの案", "いま開いているスライドの文章を、より分かりやすい案として書いてください。"),
-                    ("ai-quick-3", "ノートの案", "いま開いているスライドの発表用ノートの案を文章で書いてください。"),
-                ],
-            ),
-            AiDocKind::Docx => (
-                "文書の要約や校正案を受け取れます。選択範囲の書き換え案は、プレビューから文書に適用できます。",
-                vec![
-                    ("ai-quick-1", "文書を要約", "文書の要点を要約してください。文書は変えず、文章で答えてください。"),
-                    ("ai-quick-2", "校正の案", "誤字や読みにくさの改善案を文章で提案してください。"),
-                    ("ai-quick-3", "見出しの案", "見出しや章立ての案を文章で提案してください。"),
-                ],
-            ),
-        };
 
         #[cfg(target_os = "android")]
         let (intro, quick_actions) = if panel.connection_choice == ConnectionChoice::OnDevice {
@@ -9089,12 +9358,13 @@ impl BaseEditor {
             .children(json_lines_controls)
             .children(browser_box)
             .children(settings_box)
-            .children(pending_box)
+            .children(browser_pending_box)
+            .children(review_box)
             .children(report_refresh)
             .child(scrollable_msgs);
 
         #[cfg(target_family = "wasm")]
-        let rewrite_button = (kind == AiDocKind::Docx && !streaming).then(|| {
+        let rewrite_button = (kind == AiDocKind::Docx && !streaming && !awaiting_review).then(|| {
             Button::new("ai-rewrite-selection").outline().xsmall().label("選択範囲の書き換え案")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.submit_browser_assistant(
