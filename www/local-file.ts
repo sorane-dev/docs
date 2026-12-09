@@ -34,6 +34,7 @@ export const OPEN_EXTENSIONS = [
   'geojson', 'las', 'laz', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'gpkg', 'zip', 'lzh', '7z',
   'h5', 'hdf5', 'he5',
   'mdb', 'accdb', 'mde', 'accde', 'mdbx', 'sqlite', 'sqlite3', 'db',
+  'wav', 'mp3', 'm4a', 'aac', 'ogg', 'flac',
   'jsonld', 'jsonl', 'ndjson', 'yaml', 'yml', 'toml', 'ipynb', 'rdf', 'owl', 'ttl', 'nt', 'nq', 'trig', 'parquet', 'arrow', 'ipc', 'feather', 'sql',
 ] as const;
 
@@ -148,6 +149,7 @@ const OPEN_FILE_GROUPS = [
       'application/json': ['.json', '.jsonld', '.jsonl', '.ndjson', '.ipynb', '.sd-jwt'],
       'image/jpeg': ['.jpg', '.jpeg'],
       'image/png': ['.png'],
+      'audio/wav': ['.wav', '.mp3', '.m4a', '.aac', '.ogg', '.flac'],
       'application/octet-stream': ['.yaml', '.yml', '.toml', '.parquet', '.arrow', '.ipc', '.feather', '.sql', '.mdb', '.accdb', '.mde', '.accde', '.mdbx', '.sqlite', '.sqlite3', '.db', '.dcm', '.dicom', '.mdoc', '.heic', '.heif', '.cin', '.dpx', '.exr', '.psd', '.tga', '.jp2', '.j2k', '.j2c', '.jxl', '.lzh', '.7z'],
     },
   },

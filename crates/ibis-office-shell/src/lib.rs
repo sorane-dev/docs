@@ -192,7 +192,6 @@ pub mod format;
 pub mod font_list;
 pub mod font_setup;
 pub mod ocr_setup;
-#[cfg(not(target_family = "wasm"))]
 pub mod asr_setup;
 pub mod resource_list;
 pub mod font_setup_dialog;
@@ -202,7 +201,6 @@ pub mod sanitize_dialog;
 pub mod tabular_anonymize_dialog;
 pub mod distribution_dialog;
 pub mod ocr_setup_dialog;
-#[cfg(not(target_family = "wasm"))]
 pub mod asr_setup_dialog;
 pub mod fonts_late;
 pub mod replace_fonts;

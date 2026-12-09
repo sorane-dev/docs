@@ -86,7 +86,6 @@ pub(crate) fn menus(editor: &BaseEditor) -> Menus {
                 if crate::embed::font_prompt() {
                     entries.push(item("help.setup", "download").on(|this, window, cx| this.open_font_setup(window, cx)).into());
                     entries.push(item("help.ocr-setup", "download").on(|this, window, cx| this.open_ocr_setup(window, cx)).into());
-                    #[cfg(not(target_family = "wasm"))]
                     entries.push(item("help.asr-setup", "download").on(|this, window, cx| this.open_asr_setup(window, cx)).into());
                 }
                 // ソースコード (AGPL)… (K0036): the project's page on GitHub, so that the users of a fork's build also learn of ibis-office.

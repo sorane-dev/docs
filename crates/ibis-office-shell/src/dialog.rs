@@ -486,7 +486,6 @@ impl BaseEditor {
             "tabular_anonymize_dialog" => { self.tabular_anonymize_dialog_discard(); return; }
             "distribution_dialog" => { self.distribution_dialog_discard(); return; }
             "ocr_setup_dialog" => { self.ocr_setup_discard(); return; }
-            #[cfg(not(target_family = "wasm"))]
             "asr_setup_dialog" => { self.asr_setup_discard(); return; }
             "toolbar_customize_dialog" => { if let Some(s) = self.settings.as_mut() { s.customize = None; } self.close_child_dialog(); return; }
             "ai_connection_dialog" => { if let Some(s) = self.settings.as_mut() { s.ai_edit = None; } self.close_child_dialog(); return; }

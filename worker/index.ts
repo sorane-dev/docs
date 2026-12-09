@@ -10,6 +10,7 @@ import { serveServiceWorker } from './sw-headers';
 import { dispatchPublicPki } from './public-pki';
 import { dispatchEgovLaw } from './egov-law';
 import { dispatchOcrModels } from './ocr-models';
+import { dispatchAsrModels } from './asr-models';
 import { dispatchVcDirectPost } from './vc-direct-post';
 
 export { SpotTenantRelay };
@@ -37,6 +38,8 @@ export default {
     if (egovLawResponse) return egovLawResponse;
     const ocrModelsResponse = await dispatchOcrModels(request);
     if (ocrModelsResponse) return ocrModelsResponse;
+    const asrModelsResponse = await dispatchAsrModels(request);
+    if (asrModelsResponse) return asrModelsResponse;
     const vcDirectPostResponse = await dispatchVcDirectPost(request);
     if (vcDirectPostResponse) return vcDirectPostResponse;
 
