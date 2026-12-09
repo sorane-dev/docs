@@ -5,18 +5,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import {
-  assertRecipientMatches, createSignedManifest, decryptBlobBytes, encryptBlobBytes,
-  extractRecipientDidFromDocument, generateEncryptionKeyPair, generateSigningKeyPair,
-  openDeliveryEnvelope, sealDeliveryEnvelope, verifySignedManifest,
-} from '../www/spot/delivery-envelope.js';
-import {
-  collectInboxFromRelays, deliverEnvelopeToRelays, downloadEncryptedBlobFromRelays,
-  uploadEncryptedBlobToRelays,
-} from '../www/spot/delivery-client.js';
-import {
-  createMemoryBlobStore, createMemoryDeliveryRelayStore, dispatchDeliveryRelay,
-} from '../worker/delivery-relay.js';
+import { pathToFileURL } from 'node:url';
 
 export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
@@ -59,6 +48,25 @@ export function openMcp(binary, folder, extraArgs = []) {
 }
 
 export async function createLocalRecipient(title) {
+  const checkout = process.env.SORANE_SEND_DIR;
+  assert(checkout, 'Set SORANE_SEND_DIR to a sorane-dev/send checkout after running npm run build there.');
+  const fromSend = (path) => import(pathToFileURL(resolve(checkout, path)).href);
+  const [
+    {
+      assertRecipientMatches, createSignedManifest, decryptBlobBytes, encryptBlobBytes,
+      extractRecipientDidFromDocument, generateEncryptionKeyPair, generateSigningKeyPair,
+      keyHashFromDid, openDeliveryEnvelope, sealDeliveryEnvelope, verifySignedManifest,
+    },
+    {
+      collectInboxFromRelays, deliverEnvelopeToRelays, downloadEncryptedBlobFromRelays,
+      uploadEncryptedBlobToRelays,
+    },
+    { createMemoryBlobStore, createMemoryDeliveryRelayStore, dispatchDeliveryRelay },
+  ] = await Promise.all([
+    fromSend('protocol/delivery-envelope.js'),
+    fromSend('protocol/delivery-client.js'),
+    fromSend('worker/delivery-relay.js'),
+  ]);
   const sender = await generateSigningKeyPair();
   const recipient = await generateSigningKeyPair();
   const key = await generateEncryptionKeyPair('#recipient');
@@ -85,7 +93,9 @@ export async function createLocalRecipient(title) {
         filename, mimeType,
       });
       const upload = await uploadEncryptedBlobToRelays(manifest.relays, ref.blob_id, encryptedBytes, {
-        fetchImpl, auth: { rootPrivateJwk: sender.privateJwk, rootPublicJwk: sender.publicJwk },
+        fetchImpl,
+        auth: { rootPrivateJwk: sender.privateJwk, rootPublicJwk: sender.publicJwk },
+        recipientBuckets: [await keyHashFromDid(recipient.did)],
       });
       assert.equal(upload.succeeded.length, 1);
       const sealed = await sealDeliveryEnvelope({
@@ -102,7 +112,10 @@ export async function createLocalRecipient(title) {
       });
       assert.equal(received.docId, id);
       assert.deepEqual(received.payload.application, metadata);
-      const encrypted = await downloadEncryptedBlobFromRelays(manifest.relays, received.payload.blob_ref.blob_id, { fetchImpl });
+      const encrypted = await downloadEncryptedBlobFromRelays(manifest.relays, received.payload.blob_ref.blob_id, {
+        fetchImpl,
+        auth: { rootPrivateJwk: recipient.privateJwk, rootPublicJwk: recipient.publicJwk },
+      });
       const restored = await decryptBlobBytes(encrypted, received.payload.blob_ref);
       assert.equal(sha256(restored), received.payload.application.document_sha256);
       assert.deepEqual(restored, bytes);

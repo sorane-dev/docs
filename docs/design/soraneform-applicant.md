@@ -56,11 +56,13 @@
 
 合成の入構申請で、既存の XLSX 取り込み、開示済み Wallet 提示の読み取り、Binding IR の差分確認・適用・再抽出、soraneSend の暗号化送信をつなぐ。CLI はソース参照、記入反映、送信の各段階で確認を求める。提出先・送信鍵・リレーは試行ごとに生成する。原本のハッシュを照合し、反映済み XLSX を作業用フォルダーへ別名保存し、再度開いて項目値を照合する。提出後はテスト用の受信クライアントで署名を確認し、復号した XLSX と提出メタデータを照合する。
 
+[soraneSend のチェックアウト](https://github.com/sorane-dev/send)を用意し、
+そのリポジトリの指定する Node.js で配送モジュールをビルドします。
+
 ```sh
-npm ci
-./node_modules/.bin/tsc --target es2022 --module esnext --moduleResolution bundler \
-  --lib es2022,dom,dom.iterable --strict --skipLibCheck \
-  www/spot/delivery-envelope.ts www/spot/delivery-client.ts worker/delivery-relay.ts
+export SORANE_SEND_DIR=/path/to/send
+npm --prefix "$SORANE_SEND_DIR" ci
+npm --prefix "$SORANE_SEND_DIR" run build
 node scripts/walkthrough-soraneform.mjs /path/to/ibisOffice
 ```
 

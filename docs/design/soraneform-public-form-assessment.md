@@ -43,11 +43,14 @@
 
 両保護者を外勤とした合成シナリオを選んだ。勤務先が作成した原本の代わりに、標準様式に架空の発行事業所、氏名と生年月日を記入した2件を試用開始時に作成する。添付選択では、証明書の氏名と生年月日を選択先の保護者と照合する。添付不足や取り違えがある状態では確認画面へ進めない。試験提出では、申請書と証明書2件を一つの ZIP にまとめて暗号化し、ZIP と各 XLSX のハッシュを受取側で照合する。
 
+[soraneSend のチェックアウト](https://github.com/sorane-dev/send)を用意し、
+そのリポジトリの指定する Node.js で配送モジュールをビルドします。
+
 ```sh
+export SORANE_SEND_DIR=/path/to/send
+npm --prefix "$SORANE_SEND_DIR" ci
+npm --prefix "$SORANE_SEND_DIR" run build
 npm ci
-./node_modules/.bin/tsc --target es2022 --module esnext --moduleResolution bundler \
-  --lib es2022,dom,dom.iterable --strict --skipLibCheck \
-  www/spot/delivery-envelope.ts www/spot/delivery-client.ts worker/delivery-relay.ts
 node scripts/walkthrough-childcare-soraneform.mjs /path/to/public-blanks /path/to/ibisOffice
 ```
 
