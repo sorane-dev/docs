@@ -483,6 +483,7 @@ impl BaseEditor {
             "classification_dialog" => { self.classification_dialog_discard(); return; }
             "pdf_redaction_dialog" => { self.pdf_redaction_dialog_discard(); return; }
             "sanitize_dialog" => { self.sanitize_dialog_discard(); return; }
+            "tabular_anonymize_dialog" => { self.tabular_anonymize_dialog_discard(); return; }
             "distribution_dialog" => { self.distribution_dialog_discard(); return; }
             #[cfg(not(target_family = "wasm"))]
             "ocr_setup_dialog" => { self.ocr_setup_discard(); return; }

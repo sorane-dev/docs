@@ -2820,3 +2820,45 @@ shell.sanitize.opt-preserve-sensitivity	サニタイズ時も機密区分・配�
 shell.sanitize.export	サニタイズして別名保存…
 file.plaintext-downgrade.title	暗号化が解除されたファイルとして書き出されます
 file.plaintext-downgrade.message	この文書はパスワードまたは暗号化エンベロープで保護されていますが、選択した出力形式では暗号化が引き継がれず平文で書き出されます。続行しますか？
+file.anonymize-table	表データの匿名化…
+shell.anonymize.title	表データの匿名化（k-匿名性 / l-多様性）
+shell.anonymize.intro	現在のワークシートについて直接識別子・準識別子・要配慮属性を自動診断し、削除・仮名化・一般化（和暦年/都道府県/郵便番号上位桁/年齢階層/数値バケット）を行って k-匿名性・l-多様性を満たす安全な別ファイル（.xlsx / .csv）と監査 JSON を書き出します。
+shell.anonymize.workbook-only	表データの匿名化はワークブック（.xlsx / .csv）を開いているときに使用できます。PDF の匿名化には「情報公開用の墨塗り（PDF）…」をご利用ください。
+shell.anonymize.read-failed	ワークシートから表データを読み取れませんでした: {error}
+shell.anonymize.sheet-label	対象シート:
+shell.anonymize.summary-heading	ライブ匿名化プレビュー（出力見込み）
+shell.anonymize.badge.rows	行数: {in_rows} → {out_rows}（抑止 {suppressed}）
+shell.anonymize.badge.k	k-匿名性: 最小 k={min_k} / 目標 k={target_k}
+shell.anonymize.badge.l-some	l-多様性: 最小 l={min_l} / 目標 l={target_l}
+shell.anonymize.badge.l-none	l-多様性: 要配慮列なし
+shell.anonymize.badge.dlp	出力残留 DLP 検出: {count} 件
+shell.anonymize.target-k-label	目標 k-匿名性:
+shell.anonymize.target-l-label	目標 l-多様性:
+shell.anonymize.format-label	出力形式:
+shell.anonymize.preset-recommended	推奨に戻す
+shell.anonymize.preset-strict	厳格プリセット
+shell.anonymize.opt-suppress	k-匿名性（target_k 未満の同値類）に満たない行を自動抑止する
+shell.anonymize.opt-audit	非公開情報・ソルトを含まない監査証明書 JSON（*.audit.json）を同時保存する
+shell.anonymize.columns-heading	列ごとの診断と匿名化ルール（クリックで変換方式を切替）
+shell.anonymize.column-stats	一意数: {distinct}/{total} ({pct}%)
+shell.anonymize.role.direct	直接識別子
+shell.anonymize.role.quasi	準識別子 (QI)
+shell.anonymize.role.sensitive	要配慮属性
+shell.anonymize.role.non-sensitive	一般属性
+shell.anonymize.tf.keep	そのまま保持
+shell.anonymize.tf.drop	列を削除
+shell.anonymize.tf.redact	一律伏字
+shell.anonymize.tf.mask	一部マスク
+shell.anonymize.tf.pseudonymize	鍵付き仮名化
+shell.anonymize.tf.age-band-10	年齢階層 (10歳刻み)
+shell.anonymize.tf.age-band-20	年齢階層 (20歳刻み)
+shell.anonymize.tf.date-year	年のみ (YYYY)
+shell.anonymize.tf.date-ym	年月 (YYYY-MM)
+shell.anonymize.tf.postal-prefix	郵便番号上位桁
+shell.anonymize.tf.prefecture	都道府県のみ
+shell.anonymize.tf.bucket-1m	金額バケット (100万刻み)
+shell.anonymize.tf.bucket	数値バケット
+shell.anonymize.export	匿名化コピーを保存…
+shell.anonymize.saved	匿名化コピーを保存しました: {name}（{rows_out}/{rows_in} 行・最小 k={min_k}・残留 DLP {dlp} 件）
+shell.anonymize.wasm-note	エクスポート時には毎回ブラウザ内 CSPRNG による使い捨てソルトで再計算されます。
+shell.anonymize.preview-error	プレビュー計算エラー: {error}

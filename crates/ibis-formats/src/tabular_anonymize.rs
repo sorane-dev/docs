@@ -330,6 +330,74 @@ fn normalize_headers(raw: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// List worksheet names in `pres` that back spreadsheet grids, in slide order.
+pub fn list_presentation_sheet_names(pres: &ibis_doc_model::Presentation) -> Vec<String> {
+    pres.slides
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, slide)| {
+            sheet_of_slide(slide)?;
+            Some(
+                slide
+                    .name
+                    .clone()
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| format!("Sheet{}", idx + 1)),
+            )
+        })
+        .collect()
+}
+
+/// Extract a [`TabularDataset`] directly from an already-loaded [`ibis_doc_model::Presentation`].
+pub fn dataset_from_presentation(
+    pres: &ibis_doc_model::Presentation,
+    sheet_name: Option<&str>,
+    header_row_1based: usize,
+) -> Result<TabularDataset, String> {
+    let header_idx = header_row_1based.max(1) - 1;
+    let (resolved_name, sheet) = find_sheet_in_xlsx(pres, sheet_name)
+        .ok_or_else(|| "target worksheet not found in workbook".to_string())?;
+    if sheet.cells.is_empty() {
+        return Err("worksheet is empty".to_string());
+    }
+    let max_row = sheet.cells.iter().map(|c| c.row).max().unwrap_or(0);
+    let max_col = sheet.cells.iter().map(|c| c.column).max().unwrap_or(0);
+    let hdr_row = header_idx as u32;
+    if max_row < hdr_row {
+        return Err(format!(
+            "worksheet has max row {}, cannot read header at 1-based row {}",
+            max_row + 1,
+            hdr_row + 1
+        ));
+    }
+    let mut raw_headers: Vec<String> = (0..=max_col)
+        .map(|c| cell_to_string(sheet, hdr_row, c))
+        .collect();
+    while raw_headers.last().is_some_and(|h| h.trim().is_empty()) {
+        raw_headers.pop();
+    }
+    if raw_headers.is_empty() {
+        return Err("header row in worksheet is empty".to_string());
+    }
+    let width = raw_headers.len();
+    let headers = normalize_headers(raw_headers);
+    let mut rows = Vec::new();
+    for r in (hdr_row + 1)..=max_row {
+        let row: Vec<String> = (0..width)
+            .map(|c| cell_to_string(sheet, r, c as u32))
+            .collect();
+        if row.iter().all(|v| v.trim().is_empty()) {
+            continue;
+        }
+        rows.push(row);
+    }
+    Ok(TabularDataset {
+        sheet_name: resolved_name,
+        headers,
+        rows,
+    })
+}
+
 pub fn read_table_bytes(
     bytes: &[u8],
     format: TabularFormat,
@@ -372,47 +440,7 @@ pub fn read_table_bytes(
         }
         TabularFormat::Xlsx => {
             let pres = crate::read_xlsx(bytes).map_err(|e| e.to_string())?;
-            let (resolved_name, sheet) = find_sheet_in_xlsx(&pres, sheet_name)
-                .ok_or_else(|| "target worksheet not found in workbook".to_string())?;
-            if sheet.cells.is_empty() {
-                return Err("worksheet is empty".to_string());
-            }
-            let max_row = sheet.cells.iter().map(|c| c.row).max().unwrap_or(0);
-            let max_col = sheet.cells.iter().map(|c| c.column).max().unwrap_or(0);
-            let hdr_row = header_idx as u32;
-            if max_row < hdr_row {
-                return Err(format!(
-                    "worksheet has max row {}, cannot read header at 1-based row {}",
-                    max_row + 1,
-                    hdr_row + 1
-                ));
-            }
-            let mut raw_headers: Vec<String> = (0..=max_col)
-                .map(|c| cell_to_string(sheet, hdr_row, c))
-                .collect();
-            while raw_headers.last().is_some_and(|h| h.trim().is_empty()) {
-                raw_headers.pop();
-            }
-            if raw_headers.is_empty() {
-                return Err("header row in worksheet is empty".to_string());
-            }
-            let width = raw_headers.len();
-            let headers = normalize_headers(raw_headers);
-            let mut rows = Vec::new();
-            for r in (hdr_row + 1)..=max_row {
-                let row: Vec<String> = (0..width)
-                    .map(|c| cell_to_string(sheet, r, c as u32))
-                    .collect();
-                if row.iter().all(|v| v.trim().is_empty()) {
-                    continue;
-                }
-                rows.push(row);
-            }
-            Ok(TabularDataset {
-                sheet_name: resolved_name,
-                headers,
-                rows,
-            })
+            dataset_from_presentation(&pres, sheet_name, header_row_1based)
         }
     }
 }
@@ -1625,5 +1653,41 @@ mod tests {
         let back_csv = read_table_bytes(&csv_bytes, TabularFormat::Csv, None, 1).unwrap();
         assert_eq!(back_csv.headers, headers);
         assert_eq!(back_csv.rows, rows);
+    }
+
+    #[test]
+    fn presentation_sheet_listing_and_dataset_extraction_work() {
+        let b1 = write_table_bytes(
+            &["氏名".into(), "年齢".into()],
+            &[vec!["山田太郎".into(), "34".into()]],
+            TabularFormat::Xlsx,
+            "社員名簿",
+        )
+        .unwrap();
+        let b2 = write_table_bytes(
+            &["部署".into(), "年収".into()],
+            &[vec!["総務課".into(), "5000000".into()]],
+            TabularFormat::Xlsx,
+            "給与一覧",
+        )
+        .unwrap();
+        let mut pres = crate::read_xlsx(&b1).unwrap();
+        let pres2 = crate::read_xlsx(&b2).unwrap();
+        pres.slides.push(pres2.slides[0].clone());
+
+        let sheets = list_presentation_sheet_names(&pres);
+        assert_eq!(sheets, vec!["社員名簿", "給与一覧"]);
+
+        let ds_first = dataset_from_presentation(&pres, None, 1).unwrap();
+        assert_eq!(ds_first.sheet_name, "社員名簿");
+        assert_eq!(ds_first.headers, vec!["氏名", "年齢"]);
+        assert_eq!(ds_first.rows, vec![vec!["山田太郎", "34"]]);
+
+        let ds_second = dataset_from_presentation(&pres, Some("給与一覧"), 1).unwrap();
+        assert_eq!(ds_second.sheet_name, "給与一覧");
+        assert_eq!(ds_second.headers, vec!["部署", "年収"]);
+        assert_eq!(ds_second.rows, vec![vec!["総務課", "5000000"]]);
+
+        assert!(dataset_from_presentation(&pres, Some("存在しないシート"), 1).is_err());
     }
 }

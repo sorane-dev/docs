@@ -230,12 +230,13 @@ Markdown・CSV・JSON のように形式固有の署名・暗号化構造を持�
    - **Content DLP (`scan_content_dlp`, `mask_content_dlp`)**: 秘密鍵 PEM、クラウド API キー、JWT、認証情報代入、マイナンバー（12 桁チェックディジット検証）、クレジットカード（Luhn 検証）、口座番号、メールアドレス、日本の電話番号を高精度で検出し、`[REDACTED:...]` へ決定論的マスクする。
    - **ローカルループバック LLM 判定と送信前プリフライト (`ai_dlp.rs`)**: `127.0.0.1` / `localhost` / `[::1]` 等のローカルループバックエンドポイントへの AI 送信はデータ外部送出を伴わないため機密文書・保護文書でも許可し、外部クラウド AI 送信時のみ PEM／API キーを含む送信を即座に遮断し、PII／JWT／認証情報は送信直前に自動マスクする（プロンプト・添付・文書コンテキスト・MCP ツール実行結果すべてに適用）。
    - **MCP サーバー側 DLP ガード (`McpDlpMode`)**: 既定値 `block_confidential` により、外部 AI エージェント（`ibis-mcp` CLI / HTTP）が機密文書（Confidential / Restricted）の本文・構造を読み取るツール呼び出しを `dlp_blocked` で拒否する。`--mcp-dlp-mode mask_pii_on_read` で読取返却 JSON 内の PII/秘密情報を自動マスクでき、`--allow-confidential-mcp`（または `allow_all`）で明示解除できる（現ポリシーは `app_get_dlp_policy` で確認）。
-3. **ローカル残留・意図しない平文ダウングレード・履歴露出対策 (`crates/ibis-office-base/src/cache_cleanup.rs`, `crates/ibis-office-shell/src/{file_actions,recent_files,read_file,editor}.rs`)**:
+3. **ローカル残留・意図しない平文ダウングレード・履歴/クラッシュログ露出対策 (`crates/ibis-office-base/src/cache_cleanup.rs`, `crates/ibis-office-shell/src/{file_actions,host_editor,embed,recent_files,autorecover,crash_report,chrome_defaults,start_view,app,read_file,editor}.rs`)**:
    - 一時作業ディレクトリを `new_work_dir` + `TempDirGuard` へ統一し、エラー時・クラッシュ時を含め `clean_stale_ephemeral_exports_in` により 1 時間超の残留エクスポート／印刷一時ディレクトリ（`print-*`, `export-*`, `ibisoffice-export-*`, `ibisoffice-html-*`, `ibisoffice-foi-src-*`）を 1 GiB 閾値未満でも自動削除する。
-   - パスワード保護／`.age`／OpenPGP エンベロープ付き文書から HTML・PNG・GIF・テンプレート・マクロ除去・CSV 等へ暗号化なしで書き出す際、`confirm_plaintext_downgrade` が平文出力の確認ダイアログを表示する。
-   - `.age`/`.gpg`/`.pgp` エンベロープ文書および `Restricted`・`極秘`・`読後廃棄`・`持出禁止`・`機密性3`・`TLP:RED` 文書を `recent_files` 履歴へ一切記録せず、該当ラベル設定時には既存履歴からも除外する。
-4. **表データの統計的匿名化と `k`-匿名性／`l`-多様性検査 (`crates/ibis-formats/src/tabular_anonymize.rs`, `crates/ibis-doc-service/src/tools_anonymize.rs`)**:
+   - パスワード保護／`.age`／OpenPGP エンベロープ付き文書から HTML・PNG・GIF・テンプレート・マクロ除去・CSV 等へ暗号化なしで書き出す際、`confirm_plaintext_downgrade` がデスクトップ・Web（WASM）双方（`save_copy` / `browser_export_kind` / `export_workbook_html` を含む）で平文出力の確認ダイアログを表示する。
+   - `.age`/`.gpg`/`.pgp` エンベロープ文書および `Restricted`・`極秘`・`読後廃棄`・`持出禁止`・`機密性3`・`TLP:RED` 文書を `recent_files` 履歴へ一切記録せず、AutoRecover スナップショットおよび `Unsaved_*` 保持も `should_skip_autorecover` により抑止する。メニューバー・スタート画面からは「履歴をすべて消去」（`file.recent.clear`）を直接実行でき、`crash_report.rs` は OS ホームパスと Content DLP PII/シークレットを自動スクラブしてから共有・コピーする。
+4. **表データの統計的匿名化と `k`-匿名性／`l`-多様性検査 + GUI モーダル (`crates/ibis-formats/src/tabular_anonymize.rs`, `crates/ibis-doc-service/src/tools_anonymize.rs`, `crates/ibis-office-shell/src/tabular_anonymize_dialog.rs`)**:
    - `.csv`/`.tsv`/`.xlsx` の列ロール自動分類（直接識別子・準識別子・要配慮属性・非機密）および Content DLP スキャンに基づき、削除・マスク・CSPRNG 鍵付き SHA-256 仮名化・日付一般化（和暦 `令和`/`平成`/`昭和`/`大正`/`明治` 対応）・都道府県抽出（47 都道府県）・郵便番号上位桁・年齢階層・数値バケット化を実行し、`target_k` 未満の同値類行を自動抑止して匿名化後 `.csv`/`.xlsx`（数式インジェクション防止のリテラル文字列セル）と生 PII／ソルト非含有の監査 JSON（`sorane.docs.tabular_anonymization_audit.v1`）を書き出す。
+   - デスクトップおよび Web（WASM）のワークブック編集画面から `ファイル > 表データの匿名化…`（`file.anonymize-table`）を開き、対象シート選択・`target_k`/`target_l` 調整・列単位の変換方式クリック切替・リアルタイム `k`/`l`/残留 DLP プレビュー・使い捨て CSPRNG ソルトによる別名保存を実行できる。
 
 
 

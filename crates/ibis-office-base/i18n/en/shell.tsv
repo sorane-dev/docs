@@ -2822,3 +2822,45 @@ shell.sanitize.opt-preserve-sensitivity	Preserve classification & sensitivity me
 shell.sanitize.export	Sanitize & Save Copy…
 file.plaintext-downgrade.title	Exporting Without Encryption
 file.plaintext-downgrade.message	This document is protected by a password or encrypted envelope, which will NOT be preserved in the selected export format. The exported file will be readable as plaintext. Continue?
+file.anonymize-table	Anonymize Table Data…
+shell.anonymize.title	Tabular Data Anonymization (k-Anonymity / l-Diversity)
+shell.anonymize.intro	Inspects direct identifiers, quasi-identifiers, and sensitive attributes on the active worksheet, applies drop/pseudonymization/generalization rules to meet k-anonymity & l-diversity thresholds, and exports an anonymized .xlsx / .csv copy plus optional audit JSON.
+shell.anonymize.workbook-only	Tabular anonymization is available when a workbook (.xlsx / .csv) is open. For PDFs, use File > FOI PDF Redaction… instead.
+shell.anonymize.read-failed	Could not read table data from the worksheet: {error}
+shell.anonymize.sheet-label	Sheet:
+shell.anonymize.summary-heading	Live Anonymization Preview
+shell.anonymize.badge.rows	Rows: {in_rows} → {out_rows} (suppressed {suppressed})
+shell.anonymize.badge.k	k-Anonymity: min k={min_k} / target k={target_k}
+shell.anonymize.badge.l-some	l-Diversity: min l={min_l} / target l={target_l}
+shell.anonymize.badge.l-none	l-Diversity: N/A
+shell.anonymize.badge.dlp	Residual DLP Hits: {count}
+shell.anonymize.target-k-label	Target k:
+shell.anonymize.target-l-label	Target l:
+shell.anonymize.format-label	Export Format:
+shell.anonymize.preset-recommended	Reset Recommended
+shell.anonymize.preset-strict	Strict Preset
+shell.anonymize.opt-suppress	Suppress rows in equivalence classes smaller than target_k
+shell.anonymize.opt-audit	Also write a zero-PII / zero-salt audit certificate (*.audit.json)
+shell.anonymize.columns-heading	Per-Column Risk & Transform Rules (click rule badge to cycle)
+shell.anonymize.column-stats	Distinct: {distinct}/{total} ({pct}%)
+shell.anonymize.role.direct	Direct ID
+shell.anonymize.role.quasi	Quasi-ID
+shell.anonymize.role.sensitive	Sensitive
+shell.anonymize.role.non-sensitive	Non-Sensitive
+shell.anonymize.tf.keep	Keep
+shell.anonymize.tf.drop	Drop Column
+shell.anonymize.tf.redact	Redact
+shell.anonymize.tf.mask	Mask
+shell.anonymize.tf.pseudonymize	Pseudonymize
+shell.anonymize.tf.age-band-10	Age Band (10y)
+shell.anonymize.tf.age-band-20	Age Band (20y)
+shell.anonymize.tf.date-year	Year Only
+shell.anonymize.tf.date-ym	Year & Month
+shell.anonymize.tf.postal-prefix	Postal Prefix
+shell.anonymize.tf.prefecture	Prefecture Only
+shell.anonymize.tf.bucket-1m	Bucket (1M)
+shell.anonymize.tf.bucket	Numeric Bucket
+shell.anonymize.export	Save Anonymized Copy…
+shell.anonymize.saved	Saved anonymized copy: {name} ({rows_out}/{rows_in} rows, min k={min_k}, residual DLP={dlp})
+shell.anonymize.wasm-note	Final export recomputes pseudonymization with a fresh ephemeral browser CSPRNG salt.
+shell.anonymize.preview-error	Preview calculation error: {error}
