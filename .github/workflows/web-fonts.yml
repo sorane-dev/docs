@@ -69,6 +69,10 @@ jobs:
       - run: cargo test --locked -p ibis-doc-service --lib tools_extract
       - run: cargo test --locked -p ibis-doc-service --lib tools_sanitize
       - run: cargo test --locked -p ibis-formats --lib sanitize::tests
+      - name: Install Japanese fonts for PDF reason labels
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - name: Test Content DLP, FOI redaction, and tabular anonymization
         run: |
           cargo test --locked -p ibis-formats --lib -- content_dlp:: tabular_anonymize:: foi_workflow:: pdf_redaction::
