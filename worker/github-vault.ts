@@ -1635,5 +1635,63 @@ async function dispatchAuthenticatedGitHubRoutes(
     });
   }
 
+  if (pathname === '/api/github/file' && request.method === 'DELETE') {
+    if (!session.vault) return json({ error: 'No Vault repository selected.' }, 400);
+    const filePath = sanitizeRelativeFilePath(url.searchParams.get('path'));
+    if (!filePath) return json({ error: 'Invalid path parameter.' }, 400);
+    const message = (request.headers.get('X-Commit-Message') || `Delete ${filePath} via soraneDocs`).slice(0, 200);
+    const ifMatch = request.headers.get('If-Match')?.replace(/^"+|"+$/g, '').trim() || undefined;
+    const { owner, repo, branch } = session.vault;
+
+    let sha = ifMatch;
+    if (!sha) {
+      const existingRes = await githubFetch(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodeGitHubPath(filePath)}?ref=${encodeURIComponent(branch)}`,
+        session.accessToken,
+      );
+      if (existingRes.status === 404) {
+        return json({ ok: true, deleted: false });
+      }
+      if (!existingRes.ok) {
+        return json({ error: 'Failed to read file metadata from GitHub.' }, existingRes.status);
+      }
+      const existing = (await existingRes.json().catch(() => ({}))) as { sha?: string };
+      sha = existing.sha;
+    }
+    if (!sha) {
+      return json({ error: 'Missing blob SHA for delete.' }, 400);
+    }
+
+    const delRes = await githubFetch(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodeGitHubPath(filePath)}`,
+      session.accessToken,
+      {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message,
+          sha,
+          branch,
+        }),
+      },
+    );
+    if (delRes.status === 404) {
+      return json({ ok: true, deleted: false });
+    }
+    const delData = (await delRes.json().catch(() => ({}))) as {
+      commit?: { sha?: string; html_url?: string };
+      message?: string;
+    };
+    if (!delRes.ok) {
+      return json({ error: delData.message || 'Failed to delete file from GitHub.' }, delRes.status);
+    }
+    return json({
+      ok: true,
+      deleted: true,
+      commitSha: delData.commit?.sha ?? null,
+      commitUrl: delData.commit?.html_url ?? null,
+    });
+  }
+
   return json({ error: 'Not found.' }, 404);
 }

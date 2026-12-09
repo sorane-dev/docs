@@ -4,9 +4,7 @@
 //! Workspace session persistence (Vault-keyed layout & tab restore),
 //! daily note date formatting, and safe Vault-relative note path resolution.
 
-#[cfg(not(target_family = "wasm"))]
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -17,7 +15,6 @@ use crate::model::{
 
 #[cfg(not(target_family = "wasm"))]
 const SESSION_FILE_NAME: &str = "sorane-workspace-session.json";
-#[cfg(not(target_family = "wasm"))]
 const MAX_VAULT_SESSIONS: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +58,10 @@ pub struct WorkspaceSession {
     pub active_pane_index: usize,
     #[serde(default)]
     pub panes: Vec<PersistedPane>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_profile_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_base_view: Option<String>,
 }
 
 fn default_left_width() -> f32 {
@@ -71,7 +72,6 @@ fn default_right_width() -> f32 {
     DEFAULT_RIGHT_SIDEBAR_WIDTH
 }
 
-#[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct SessionStore {
     last_vault: Option<PathBuf>,
@@ -86,12 +86,32 @@ fn store_path() -> Option<PathBuf> {
     Some(base.join("ibisOffice").join(SESSION_FILE_NAME))
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn vault_key(root: &Path) -> String {
-    root.canonicalize()
-        .unwrap_or_else(|_| root.to_path_buf())
-        .to_string_lossy()
-        .into_owned()
+    #[cfg(not(target_family = "wasm"))]
+    {
+        root.canonicalize()
+            .unwrap_or_else(|_| root.to_path_buf())
+            .to_string_lossy()
+            .into_owned()
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        root.to_string_lossy().into_owned()
+    }
+}
+
+fn update_store_with_session(store: &mut SessionStore, session: &WorkspaceSession) {
+    store.last_vault = session.vault_root.clone();
+    store.last_session = Some(session.clone());
+    if let Some(root) = session.vault_root.as_deref() {
+        store.by_vault.insert(vault_key(root), session.clone());
+        while store.by_vault.len() > MAX_VAULT_SESSIONS {
+            let Some(oldest) = store.by_vault.keys().next().cloned() else {
+                break;
+            };
+            store.by_vault.remove(&oldest);
+        }
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -119,6 +139,30 @@ fn write_store(path: &Path, store: &SessionStore) {
 #[cfg(target_family = "wasm")]
 const WEB_SESSION_STORAGE_KEY: &str = "sorane.workspace.session.v1";
 
+#[cfg(target_family = "wasm")]
+fn parse_web_store_json(raw: &str) -> SessionStore {
+    if let Ok(store) = serde_json::from_str::<SessionStore>(raw)
+        && (store.last_session.is_some()
+            || store.last_vault.is_some()
+            || !store.by_vault.is_empty())
+    {
+        return store;
+    }
+    if let Ok(legacy) = serde_json::from_str::<WorkspaceSession>(raw) {
+        let mut store = SessionStore::default();
+        update_store_with_session(&mut store, &legacy);
+        return store;
+    }
+    SessionStore::default()
+}
+
+#[cfg(target_family = "wasm")]
+fn load_web_store() -> SessionStore {
+    ibis_office_shell::web::local_storage_get(WEB_SESSION_STORAGE_KEY)
+        .map(|raw| parse_web_store_json(&raw))
+        .unwrap_or_default()
+}
+
 /// Save the latest workspace session (both globally and keyed by `vault_root` when open).
 pub fn save_session(session: &WorkspaceSession) {
     #[cfg(not(target_family = "wasm"))]
@@ -126,25 +170,19 @@ pub fn save_session(session: &WorkspaceSession) {
         save_session_to(&path, session);
     }
     #[cfg(target_family = "wasm")]
-    if let Ok(json) = serde_json::to_string(session) {
-        ibis_office_shell::web::local_storage_set(WEB_SESSION_STORAGE_KEY, &json);
+    {
+        let mut store = load_web_store();
+        update_store_with_session(&mut store, session);
+        if let Ok(json) = serde_json::to_string(&store) {
+            ibis_office_shell::web::local_storage_set(WEB_SESSION_STORAGE_KEY, &json);
+        }
     }
 }
 
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn save_session_to(store_file: &Path, session: &WorkspaceSession) {
     let mut store = load_store(store_file);
-    store.last_vault = session.vault_root.clone();
-    store.last_session = Some(session.clone());
-    if let Some(root) = session.vault_root.as_deref() {
-        store.by_vault.insert(vault_key(root), session.clone());
-        while store.by_vault.len() > MAX_VAULT_SESSIONS {
-            let Some(oldest) = store.by_vault.keys().next().cloned() else {
-                break;
-            };
-            store.by_vault.remove(&oldest);
-        }
-    }
+    update_store_with_session(&mut store, session);
     write_store(store_file, &store);
 }
 
@@ -163,9 +201,13 @@ pub(crate) fn load_last_session() -> Option<LoadedSession> {
     }
     #[cfg(target_family = "wasm")]
     {
-        let raw = ibis_office_shell::web::local_storage_get(WEB_SESSION_STORAGE_KEY)?;
-        let session: WorkspaceSession = serde_json::from_str(&raw).ok()?;
-        if session.vault_root.is_none() && session.panes.iter().all(|p| p.tabs.is_empty()) {
+        let store = load_web_store();
+        let session = store.last_session?;
+        if session.vault_root.is_none()
+            && session.panes.iter().all(|p| p.tabs.is_empty())
+            && session.selected_profile_path.is_none()
+            && session.selected_base_view.is_none()
+        {
             return None;
         }
         Some(LoadedSession { session })
@@ -229,8 +271,8 @@ pub fn load_vault_session(root: &Path) -> Option<WorkspaceSession> {
     }
     #[cfg(target_family = "wasm")]
     {
-        let _ = root;
-        None
+        let store = load_web_store();
+        store.by_vault.get(&vault_key(root)).cloned()
     }
 }
 
@@ -253,7 +295,24 @@ pub fn recent_vault_roots() -> Vec<PathBuf> {
     }
     #[cfg(target_family = "wasm")]
     {
-        Vec::new()
+        let store = load_web_store();
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        if let Some(last) = store.last_vault {
+            let key = vault_key(&last);
+            if seen.insert(key) {
+                out.push(last);
+            }
+        }
+        for session in store.by_vault.values() {
+            if let Some(root) = session.vault_root.as_ref() {
+                let key = vault_key(root);
+                if seen.insert(key) {
+                    out.push(root.clone());
+                }
+            }
+        }
+        out
     }
 }
 
@@ -1064,6 +1123,8 @@ mod tests {
                     active_tab: 1,
                 },
             ],
+            selected_profile_path: None,
+            selected_base_view: None,
         };
 
         save_session_to(&store_file, &session);
@@ -1308,6 +1369,8 @@ mod tests {
                 split_ratio: None,
                 active_pane_index: 0,
                 panes: Vec::new(),
+                selected_profile_path: None,
+                selected_base_view: None,
             },
         );
         save_session_to(
@@ -1325,6 +1388,8 @@ mod tests {
                 split_ratio: None,
                 active_pane_index: 0,
                 panes: Vec::new(),
+                selected_profile_path: None,
+                selected_base_view: None,
             },
         );
         let roots = recent_vault_roots_from(&store_file);
