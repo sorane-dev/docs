@@ -233,6 +233,8 @@ impl LiveHost {
                     pinned: false,
                     live: true,
                     seen_serial: serial_in,
+                    sensitivity_guarded: false,
+                    sensitivity_summary: None,
                 };
                 self.service.documents.insert(id.clone(), open);
             }

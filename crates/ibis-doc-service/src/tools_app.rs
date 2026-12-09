@@ -288,6 +288,14 @@ fn open_document(service: &mut Service, args: &Value) -> Result<Value, ToolError
         let Some(source) = service.documents.get(from) else {
             return Err(ToolError::new("unsupported_revision", format!("{from} is not a document this server has open (a document open in the ibisOffice window is another program's: it cannot be read from here yet)")));
         };
+        let sensitivity_guarded = source.sensitivity_guarded;
+        let sensitivity_summary = source.sensitivity_summary.clone();
+        if sensitivity_guarded && service.mcp_dlp_mode == crate::McpDlpMode::BlockConfidential {
+            return Err(ToolError::new(
+                "dlp_blocked",
+                "blocked copying confidential document under MCP DLP policy block_confidential",
+            ));
+        }
         let mut document = Document::new(source.model.document.presentation().clone());
         document.set_file(Some(paths::shown(&source.path)));
         if source.model.document.is_dirty() {
@@ -310,6 +318,8 @@ fn open_document(service: &mut Service, args: &Value) -> Result<Value, ToolError
             pinned: source.pinned,
             live: false,
             seen_serial: 0,
+            sensitivity_guarded,
+            sensitivity_summary,
         };
         let id = service.new_document_id();
         let info = describe(&id, &open);
@@ -358,6 +368,22 @@ fn open_data(service: &mut Service, data: Vec<u8>, path: PathBuf, revision: Revi
     {
         return Err(ToolError::new("file_too_large", format!("the file would expand to {expanded} bytes (more than {} times its size)", service.limits.max_expansion)));
     }
+    let label = ibis_formats::sensitivity::inspect_bytes_sensitivity(
+        &data,
+        path.file_name().and_then(|s| s.to_str()),
+    );
+    let sensitivity_guarded = label.as_ref().is_some_and(|l| l.requires_dlp_guard());
+    let sensitivity_summary = label.as_ref().map(|l| l.format_badge_text());
+    if sensitivity_guarded && service.mcp_dlp_mode == crate::McpDlpMode::BlockConfidential {
+        return Err(ToolError::new(
+            "dlp_blocked",
+            format!(
+                "blocked opening confidential document '{}' ({}) under MCP DLP policy block_confidential; pass --mcp-dlp-mode mask_pii_on_read or --allow-confidential-mcp to allow",
+                paths::shown(&path),
+                sensitivity_summary.as_deref().unwrap_or("confidential"),
+            ),
+        ));
+    }
     let fingerprint = Fingerprint::of_file(&path, &data);
     let has_macros = Kind::has_macros(path.extension().and_then(|e| e.to_str()).unwrap_or(""));
     let is_table = path.extension().and_then(|e| e.to_str()).is_some_and(ibis_formats::Kind::is_text_table_extension);
@@ -382,6 +408,8 @@ fn open_data(service: &mut Service, data: Vec<u8>, path: PathBuf, revision: Revi
         model: crate::service::ToolDocument { kind, document, recorded_edits: None },
         source: std::sync::Arc::new(opened.source), path, fingerprint, signed, has_macros,
         revision, states, redo_states: Vec::new(), pinned, live: false, seen_serial: 0,
+        sensitivity_guarded,
+        sensitivity_summary,
     };
     let info = describe(&id, &open);
     service.documents.insert(id, open);

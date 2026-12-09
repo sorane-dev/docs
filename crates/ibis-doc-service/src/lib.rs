@@ -67,7 +67,7 @@ pub use catalog::{Access, Tool, catalog, document_tools};
 pub use error::ToolError;
 pub use live::{MAX_ASSISTANT_PROMPT, LiveDocument, LiveDocuments, LiveHost, LiveInfo, LivePolicy};
 pub use service::{RemoteLink, is_window_document_id};
-pub use service::{DraftToolContext, Limits, Service, run_draft_tool};
+pub use service::{DraftToolContext, Limits, McpDlpMode, Service, run_draft_tool};
 
 pub use tools_xlsx::WorkbookToolContext;
 

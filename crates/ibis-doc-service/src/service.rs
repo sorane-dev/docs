@@ -38,6 +38,37 @@ impl Default for Limits {
     }
 }
 
+/// Content-access DLP enforcement policy for the headless MCP document service.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum McpDlpMode {
+    /// Block reading or opening documents labeled Confidential/Restricted (default).
+    #[default]
+    BlockConfidential,
+    /// Allow reading labeled confidential docs while masking detected PII/secrets on read outputs.
+    MaskPiiOnRead,
+    /// Explicitly bypass server-side MCP DLP restrictions (--allow-confidential-mcp).
+    AllowAll,
+}
+
+impl McpDlpMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BlockConfidential => "block_confidential",
+            Self::MaskPiiOnRead => "mask_pii_on_read",
+            Self::AllowAll => "allow_all",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "block_confidential" | "block-confidential" | "block" => Some(Self::BlockConfidential),
+            "mask_pii_on_read" | "mask-pii-on-read" | "mask" => Some(Self::MaskPiiOnRead),
+            "allow_all" | "allow-all" | "allow" | "off" => Some(Self::AllowAll),
+            _ => None,
+        }
+    }
+}
+
 /// What the file was when it was opened: a saving over it checks that it is still that.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Fingerprint {
@@ -98,6 +129,10 @@ pub(crate) struct Open {
     pub live: bool,
     /// The document's `change_serial` as of the end of the last call (a live document changed in its window since is told by it).
     pub seen_serial: u64,
+    /// Whether this document carries a DLP-guarded Confidential/Restricted classification label.
+    pub sensitivity_guarded: bool,
+    /// Optional concise badge label of detected sensitivity classification.
+    pub sensitivity_summary: Option<String>,
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -186,6 +221,7 @@ pub struct Service {
     pub(crate) report_refresh: Option<crate::tools_sqlite::ReviewedReportRefresh>,
     /// The running ibisOffice (`--running-app`): a call on a document of its windows is made there.
     pub(crate) remote: Option<Box<dyn RemoteLink>>,
+    pub(crate) mcp_dlp_mode: McpDlpMode,
 }
 
 impl Service {
@@ -195,7 +231,16 @@ impl Service {
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             report_refresh: None,
             remote: None,
+            mcp_dlp_mode: McpDlpMode::BlockConfidential,
         }
+    }
+
+    pub fn set_mcp_dlp_mode(&mut self, mode: McpDlpMode) {
+        self.mcp_dlp_mode = mode;
+    }
+
+    pub fn mcp_dlp_mode(&self) -> McpDlpMode {
+        self.mcp_dlp_mode
     }
 
     /// The version `app_get_version` tells (the app's; the crate's own version when not set).
@@ -299,7 +344,45 @@ impl Service {
             }
             run_args = &stripped;
         }
+        if self.mcp_dlp_mode == McpDlpMode::BlockConfidential
+            && tool.returns_content
+            && name != "doc_inspect_risks"
+            && name != "doc_inspect_embedded_objects"
+        {
+            let folder = args.get("folder").and_then(Value::as_str);
+            for key in ["path", "path_a", "path_b"] {
+                if let Some(raw_path) = args.get(key).and_then(Value::as_str)
+                    && let Ok(located) = paths::locate(&self.allow_dirs, folder, raw_path, &[], true)
+                    && let Ok(meta) = std::fs::metadata(&located.real)
+                    && meta.is_file()
+                    && meta.len() <= self.limits.max_file_size
+                    && let Ok(bytes) = std::fs::read(&located.real)
+                    && let Some(label) = ibis_formats::sensitivity::inspect_bytes_sensitivity(
+                        &bytes,
+                        located.real.file_name().and_then(|s| s.to_str()),
+                    )
+                    && label.requires_dlp_guard()
+                {
+                    return Err(ToolError::new(
+                        "dlp_blocked",
+                        format!(
+                            "blocked reading confidential document '{}' ({}) under MCP DLP policy block_confidential; pass --mcp-dlp-mode mask_pii_on_read or --allow-confidential-mcp to allow",
+                            paths::shown(&located.real),
+                            label.format_badge_text(),
+                        ),
+                    ));
+                }
+            }
+        }
         let mut result = (tool.run)(self, run_args)?;
+        if self.mcp_dlp_mode == McpDlpMode::MaskPiiOnRead && tool.returns_content {
+            let masked_count = ibis_formats::content_dlp::mask_json_strings_dlp(&mut result);
+            if masked_count > 0
+                && let Some(map) = result.as_object_mut()
+            {
+                map.insert("dlp_masked_count".to_string(), serde_json::json!(masked_count));
+            }
+        }
         // Every result of a call on a document says which state it is of (so a position it names belongs to a version).
         if let Some(open) = document_id.as_ref().and_then(|id| self.documents.get_mut(id)) {
             open.follow_history(name, run_args);
