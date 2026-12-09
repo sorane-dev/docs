@@ -772,7 +772,10 @@ impl BaseEditor {
             Ok((_, text)) => text,
             Err(err) => return self.set_status(err, cx),
         };
+        #[cfg(not(target_family = "wasm"))]
         let base_dir = self.path.as_deref().and_then(|p| p.parent());
+        #[cfg(target_family = "wasm")]
+        let base_dir: Option<&std::path::Path> = None;
         let spec = ibis_formats::markdown::diagnose_markdown_specification(&md, base_dir, None);
         let stds = ibis_formats::markdown::standards::diagnose_standards_document(&md);
         let total = spec.diagnostics.len() + stds.diagnostics.len();
