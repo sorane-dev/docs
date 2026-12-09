@@ -82,6 +82,7 @@ pub fn catalog() -> &'static [Tool] {
         all.extend(crate::tools_archive::tools());
         all.extend(crate::tools_diff::tools());
         all.extend(crate::tools_vba::tools());
+        all.extend(crate::tools_spec::tools());
         all.extend(document_tools(ibis_formats::Kind::Document).copied());
         all.extend(tools_docx_read::tools());
         all.extend(tools_docx_layout::edit_tools());

@@ -238,19 +238,8 @@ pub const NOT_IN_THE_BROWSER: &[&str] = &[
     "file.export.png",
     "file.export.gif",
     "file.export.svg",
-    "file.export.odp",
     "pptx.export-slide-png",
     "pptx.export-all-slides-png",
-    "pptx.export-ppsx",
-    "pptx.export-potx",
-    "pptx.export-thmx",
-    "xlsx.export-csv",
-    "xlsx.export-csv-sjis",
-    "xlsx.export-tsv",
-    "xlsx.export-xls",
-    "xlsx.export-ods",
-    "xlsx.export-xltx",
-    "xlsx.export-without-macros",
 ];
 
 /// Whether the item `id` is not usable in this build: in the browser build, one of [`NOT_IN_THE_BROWSER`].
@@ -5118,12 +5107,7 @@ impl BaseEditor {
             Some(panel.modal_named("font_setup_dialog"))
         } else if let Some(panel) = self.classification_dialog(cx) {
             Some(panel.modal_named("classification_dialog"))
-        } else if let Some(panel) = {
-            #[cfg(not(target_family = "wasm"))]
-            { self.pdf_redaction_dialog(cx) }
-            #[cfg(target_family = "wasm")]
-            { None::<SidebarPanel> }
-        } {
+        } else if let Some(panel) = self.pdf_redaction_dialog(cx) {
             Some(panel.modal_named("pdf_redaction_dialog"))
         } else if let Some(panel) = {
             #[cfg(not(target_family = "wasm"))]

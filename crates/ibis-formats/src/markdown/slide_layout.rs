@@ -66,7 +66,7 @@ pub(super) struct SlidePalette {
 }
 
 /// Returns true if `name` matches one of the built-in theme / design-system presets.
-pub(super) fn is_builtin_theme_name(name: &str) -> bool {
+pub(crate) fn is_builtin_theme_name(name: &str) -> bool {
     matches!(
         name.trim().to_ascii_lowercase().as_str(),
         "modern"
@@ -460,7 +460,7 @@ pub(super) fn builtin_theme_fonts(name: &str) -> ThemeFonts {
 /// `design_system: dads` (and `gov-uk`, `uswds`, `carbon`, `material`, `nord`, `academic`)
 /// works identically in both Word documents (`.docx`) and PowerPoint decks (`.pptx`)
 /// without requiring an external folder on disk.
-pub(super) fn builtin_design_system_theme(name: &str) -> DesignSystemTheme {
+pub(crate) fn builtin_design_system_theme(name: &str) -> DesignSystemTheme {
     let palette = SlidePalette::resolve(None, Some(name), &[], None, None);
     let theme_colors = palette.to_ooxml_theme_colors();
     let theme_fonts = builtin_theme_fonts(name);
@@ -481,6 +481,7 @@ pub(super) fn builtin_design_system_theme(name: &str) -> DesignSystemTheme {
         text: if palette.is_dark { Rgb(0x1A1A1C) } else { palette.text },
         surface: if palette.is_dark { Rgb::WHITE } else { palette.surface },
         surface_subtle: if palette.is_dark { Rgb(0xF1F5F9) } else { palette.surface_subtle },
+        semantic: crate::design_system::SemanticColors::from_primary(palette.primary),
         body_font: theme_fonts.minor.latin.clone(),
         heading_font: theme_fonts.major.latin.clone(),
         east_asian_font: theme_fonts.minor.east_asian.clone(),
@@ -495,6 +496,8 @@ pub(super) fn builtin_design_system_theme(name: &str) -> DesignSystemTheme {
         heading_after: Some(76_200),    // 6 pt
         slide_size: None,
         classification: None,
+        document_profile: Some(crate::design_system::DocumentTemplateProfile::for_preset(name)),
+        presentation_profile: Some(crate::design_system::PresentationTemplateProfile::default()),
     }
 }
 
@@ -2523,6 +2526,181 @@ pub(crate) fn classification_badge_shape(
     );
     pill.text = Some(body);
     Shape::new(id, frame, ShapeKind::Auto(pill))
+}
+
+pub(crate) const DOCUMENT_META_BADGE_SHAPE_NAME: &str = "sorane:document-meta-badge";
+
+/// Top-left pill badges on PPTX cover/content slides rendering shared [`DocumentMeta`]
+/// (`doc_number`, `Normative`/`Informative`, `DRAFT`) with the active design system palette.
+pub(super) fn document_meta_badge_shapes(
+    meta: &super::document_template::DocumentMeta,
+    profile: &crate::design_system::PresentationTemplateProfile,
+    palette: &SlidePalette,
+    slide_size: EmuSize,
+    is_cover_slide: bool,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Vec<(ShapeId, Shape)> {
+    let mut specs: Vec<(String, Rgb, Rgb, Rgb)> = Vec::new();
+    if is_cover_slide {
+        if profile.show_doc_number_badge
+            && let Some(num) = meta.ds_number.as_deref()
+        {
+            specs.push((
+                num.to_string(),
+                palette.surface_subtle,
+                palette.primary,
+                palette.primary,
+            ));
+        }
+        if profile.show_normative_badge
+            && let Some(ns) = meta.normative_status
+        {
+            match ns {
+                super::document_template::NormativeStatus::Normative => specs.push((
+                    ns.label().to_string(),
+                    palette.primary,
+                    palette.primary,
+                    Rgb::WHITE,
+                )),
+                super::document_template::NormativeStatus::Informative => specs.push((
+                    ns.label().to_string(),
+                    Rgb::WHITE,
+                    palette.primary,
+                    palette.primary,
+                )),
+            }
+        }
+        if profile.show_draft_badge
+            && let Some(draft_text) = meta.effective_draft_badge()
+        {
+            specs.push((
+                draft_text,
+                super::document_template::DRAFT_BG,
+                super::document_template::DRAFT_BORDER,
+                super::document_template::DRAFT_TEXT,
+            ));
+        }
+    } else if profile.show_draft_badge
+        && let Some(draft_text) = meta.effective_draft_badge()
+    {
+        specs.push((
+            draft_text,
+            super::document_template::DRAFT_BG,
+            super::document_template::DRAFT_BORDER,
+            super::document_template::DRAFT_TEXT,
+        ));
+    }
+
+    if specs.is_empty() {
+        return Vec::new();
+    }
+
+    let font = palette.heading_font.as_deref().or(palette.body_font.as_deref());
+    let badge_h = 270_000i64;
+    let gap = 110_000i64;
+    let mut cursor_x = MARGIN_X;
+    let max_x = STANDARD_W - MARGIN_X - 2_200_000; // leave space on right for classification badge
+    let mut out = Vec::with_capacity(specs.len());
+
+    for (text, bg, border, fg) in specs {
+        let units = visual_text_units(&text).max(3.5);
+        let badge_w = ((units * 86_000.0) as i64 + 300_000).clamp(880_000, 3_400_000);
+        if cursor_x + badge_w > max_x && !out.is_empty() {
+            break;
+        }
+        let id = fresh_shape_id();
+        let frame = scale_rect(EmuRect::new(cursor_x, 72_000, badge_w, badge_h), slide_size);
+        let body = TextBody {
+            paragraphs: vec![Paragraph {
+                align: Some(TextAlign::Center),
+                runs: vec![Run {
+                    text,
+                    style: RunStyle {
+                        font_size: Some(950),
+                        bold: Some(true),
+                        font: font.map(str::to_string),
+                        color: Some(fg),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            anchor: VerticalAnchor::Middle,
+            insets: Insets {
+                left: 60_000,
+                right: 60_000,
+                top: 18_000,
+                bottom: 18_000,
+            },
+            ..TextBody::default()
+        };
+        let mut pill = AutoShape::new(
+            Geometry::RoundRect { radius: 48_000 },
+            Fill::Solid(Color::opaque(bg)),
+            Some(solid_stroke(border, 9_525)),
+        );
+        pill.text = Some(body);
+        out.push((id, Shape::new(id, frame, ShapeKind::Auto(pill))));
+        cursor_x += badge_w + gap;
+    }
+
+    out
+}
+
+pub(crate) const COVER_LOGO_SHAPE_NAME: &str = "sorane:cover-logo";
+
+/// Bottom-right organization logo on PPTX cover slide declared via `layouts.yaml` (`presentation.cover_logo`).
+pub(super) fn cover_logo_shape(
+    logo_path: &std::path::Path,
+    slide_size: EmuSize,
+    media_list: &mut Vec<ibis_doc_model::Media>,
+    id: ShapeId,
+) -> Option<Shape> {
+    let (format, bytes, px_w, px_h) = super::document_template::load_image_asset(logo_path)?;
+    let next_media_id = media_list.iter().map(|m| m.id.0).max().unwrap_or(0) + 1;
+    let media_id = ibis_doc_model::MediaId(next_media_id);
+    media_list.push(ibis_doc_model::Media {
+        id: media_id,
+        format,
+        data: bytes.into(),
+    });
+    let logo_h = 460_000i64;
+    let logo_w = (((logo_h as f64) * (px_w as f64) / (px_h.max(1) as f64)).round() as i64)
+        .clamp(320_000, 2_400_000);
+    let frame = scale_rect(
+        EmuRect::new(
+            STANDARD_W - MARGIN_X - logo_w,
+            STANDARD_H - 320_000 - logo_h,
+            logo_w,
+            logo_h,
+        ),
+        slide_size,
+    );
+    Some(Shape::new(
+        id,
+        frame,
+        ShapeKind::Picture(Picture {
+            media: media_id,
+            crop: ibis_doc_model::Crop::default(),
+            stroke: None,
+            corner: 0,
+            duotone: None,
+            clear: None,
+            luminance: None,
+            clip: None,
+            shadow: None,
+            reflection: None,
+            soft_edge: None,
+            alt_text: ibis_doc_model::AltText::default(),
+            decorative: true,
+            name: COVER_LOGO_SHAPE_NAME.to_string(),
+            geometry: None,
+            effects: ibis_doc_model::BlipEffects::default(),
+            tile: None,
+            artistic_effect: None,
+            fill_rect: None,
+        }),
+    ))
 }
 
 /// Compact classification header or footer bar displaying scope, purpose, and handling notice.

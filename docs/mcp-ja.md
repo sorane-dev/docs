@@ -200,7 +200,10 @@ LIMIT 20
 - `pdf_transform_pages`: 1 始まりのページ指定で抽出・並び替え・削除（未指定ページのオブジェクトを完全除去）・90 度単位の回転を行います。
 - `pdf_split`: 1 始まりのページ番号グループごとに複数の PDF ファイルへ分割します。
 - `app_list_pdf_redaction_candidates`: PDF 内の個人情報プリセット（`all_pii`、`my_number`、`phone`、`email`、`postal_code`、`bank_account`、`corporate_number`、`jp_name_field`、`jp_address_field`）や指定語句をスキャンし、ページ・座標矩形・推奨不開示理由（`5条1号` 等）付きで墨塗り候補を一覧化します。
-- `pdf_redact`: 情報公開用の不可逆 PDF 墨塗り。指定矩形（`boxes`）・語句（`queries`）・個人情報プリセット（`presets`）に該当する文字をグリフ単位で除去し、Form XObject の再帰墨塗り・埋め込み画像のピクセル黒塗り・交差注釈とメタデータ除去・完全再書き出しを行います。漏洩ゼロ自動検証（`verify` 既定有効）、黒塗り内への白字不開示理由印字（`reason_label` / `stamp_reason_labels`）、プライバシー安全な監査証明書 JSON 出力（`audit_path`）に対応します。
+- `pdf_redact`: 情報公開用の不可逆 PDF 墨塗り。指定矩形（`boxes`）・語句（`queries`）・個人情報プリセット（`presets`）・編集案（`project_path` `.sorane-redact.json`）に該当する文字をグリフ単位で除去し、Form XObject の再帰墨塗り・埋め込み/インライン画像のピクセル黒塗り・ベクターパス除去・CropBox 外の隠し要素除去・`/Thumb`/`/ActualText`/全注釈とメタデータ除去・完全再書き出しを行います。法令プロファイル（`law_profile` / `.sorane/foi-reasons.yaml`）、漏洩ゼロ自動検証（`verify` 既定有効）、黒塗り内への白字不開示理由印字（`reason_label` / `use_suggested_reasons`）、プライバシー安全な監査証明書 JSON（`audit_output_path`）、および不開示箇所一覧表（`schedule_csv_path` / `schedule_markdown_path` / `schedule_xlsx_path`）の出力に対応します。
+- `app_get_foi_readiness`: 開示前の第三者フォレンジック検品を実行し、単一リビジョン・非暗号・`/Info`/XMP/`/Thumb`/`/PieceInfo`/添付ファイル/フォーム/しおり/構造ツリー/注釈/`/ActualText`/残留 PII の有無をチェックリストで返します（生の個人情報は出力しません）。
+- `app_export_foi_review_pdf`: 原本文字を透かして確認できる決裁確認用の半透明赤枠プレビュー PDF（赤枠＋根拠条項バッジ＋レビュー専用バナー）を生成し、任意で編集案（`.sorane-redact.json`）および不開示箇所一覧表（`.csv`/`.md`/`.xlsx`）を同時出力します。
+- `app_export_foi_batch_redaction`: フォルダ（`input_dir`）またはファイル一覧（`input_paths`）の複数 PDF を一括墨塗り・漏洩ゼロ検証・開示前検品し、墨塗り済み PDF・個別 `*.audit.json`・統合 `batch-summary.json`・統合 `non-disclosure-schedule.{csv,md,xlsx}` を `output_dir` へ一括出力します。
 
 ### 提出前リスク検査とサニタイズ（`doc_*`）
 
@@ -229,6 +232,22 @@ LIMIT 20
 ### VBA マクロ静的解析・移行支援（`vba_inspect`）
 
 - `vba_inspect`: `.xlsm` / `.docm` / `.pptm` / `vbaProject.bin` から VBA モジュールとソースコードを抽出し、Win32 API・Shell・通信等のリスクフラグ検出と soraneDocs / Google Workspace での代替手段を提案します。
+
+### ソフトウェア設計書・国際標準化・自治体 FAQ（`app_*`）
+
+- `app_get_spec_diagnostics`: Markdown 仕様書・国際標準文書に対して、`REQ-*` トレーサビリティ、`ui-spec` ↔ `browser html annotate=true` の ID 突合、`state-table` 到達性、ISO/IEC・IETF（RFC 2119/8174）・ITU-T の規範語 linter、未定義 `[[REF]]` 検出を一括実行します。
+- `app_export_spec_redline_docx`: 改訂前後 2 つの Markdown 仕様書を比較し、Word ネイティブの変更履歴（`<w:ins>` / `<w:del>`）付き `.docx` を書き出します。
+- `app_export_standards_xml2rfc`: IETF Internet-Draft / RFC 向け Markdown から提出用 `xml2rfc v3` XML（`<bcp14>`・72 桁 ASCII `bitfield` `<artwork>`・Normative/Informative `<references>`）を生成します。
+- `app_get_standards_ballot_xlsx` / `app_export_standards_ballot_xlsx`: ISO/IEC Ballot Commenting Template（`.xlsx`）と構造化 `BallotComment` JSON の双方向変換（`ge`/`te`/`ed` 種別フィルタ対応）を行います。
+- `app_get_faq_lint` / `app_apply_faq_sync`: `sorane-faq/0.1` 自治体 FAQ Vault の品質検証（有効期限・必須メタデータ・ID 重複）、自治体標準 Excel（`.xlsx`）との ID ベース双方向同期、および `soraneSites` 向け Schema.org `FAQPage` JSON-LD・検索インデックス JSON・ハンドブック Markdown の一括書き出しを行います。
+- `app_export_ietf_rfc_markdown`: 既存の IETF RFC（`.txt`）または `xml2rfc v3`（`.xml`）を読み込み、ASCII パケットヘッダ・ボックス図を `ascii-art`（SVG 自動描画）へ昇格した soraneDocs Markdown（任意で `.docx` も同時生成）へ変換します。
+- `app_get_vault_impact`: Markdown Vault 全体を再帰スキャンし、`REQ-*`・`ADR-*`・`SCR-*`・`FAQ-*`・`RFC*`・`ISO*`/`IEC*`・`ITU*` の定義箇所・参照箇所・未解決参照・孤立定義および指定 `focus_id` の変更影響範囲を解析します。
+- `app_export_academic_markdown`: Pandoc 引用（`[@key1; @key2, p. 42]`）を BibTeX（`.bib` / インライン `bibtex`）から IEEE / APA / 日本 SIST 02 形式で解決し、Quarto / `pandoc-crossref` 相互参照（`{#fig:id}`・`{#tbl:id}`・`{#eq:id}`・`@fig:id`）を自動連番化します（任意で `.docx` 同時出力）。
+- `app_export_policy_shinkyu_docx` / `app_get_policy_lint`: 規程・契約書 Markdown の 2 列「現行｜改定案」新旧対照表 `.docx` 生成、および条文番号（`第N条` / `Article N`）の重複・飛び番・未定義参照・未置換 `{{variable}}` 検査を行います。
+- `app_export_reproducible_report`: Markdown 内の ```` ```sql source="./data.csv" render="table|chart" ```` を評価し、最新 CSV / TSV / JSONL から GFM 表・ネイティブ Office グラフ付き `.docx` を生成します。
+- `app_export_changelog_report`: Keep a Changelog（`CHANGELOG.md`）を解析し、顧客提出用の構造化リリースノート `.docx` を生成します。
+- `app_export_manual_profile`: Docusaurus / VitePress / Zenn コンテナ記法と `<kbd>` キートップ表記を正規化し、`:::answer` / `:::instructor-only` を講師版（`instructor`）と受講者版（`student`・解答マスク）へ 1 ソースから出し分けます。
+- `app_export_vault_tasks_xlsx`: Vault 全体の議事録・仕様書からアクションアイテム（`- [ ] @担当者 期日 #タグ`）を集約し、期限超過判定付きの進捗管理 `.xlsx` を出力します。
 
 ## ibisOffice で開いている文書
 

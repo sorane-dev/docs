@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-use super::{QColumn, QTable, QType};
+// Desktop also uses this parser for file catalogues, paging, and projected imports.
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
+use super::{QColumn, QTable, QType, RowEvent};
 use crate::CellValue;
 use serde::{
     Deserialize, Deserializer,
@@ -23,6 +25,29 @@ const MAX_CELLS: usize = 5_000_000;
 const MAX_TEXT_UNITS: usize = 32_767;
 const PRECISION_ERROR: &str = "Number exceeds spreadsheet precision";
 
+/// Read a browser-selected JSON Lines file with the same field order and types as desktop SQL.
+pub fn read_json_lines_bytes(bytes: &[u8]) -> Result<QTable, String> {
+    let limit = super::sql_source::MAX_MEMORY_INPUT_BYTES;
+    let over_limit = "JSON Lines source exceeds the browser's 64 MiB limit";
+    if bytes.len() > limit {
+        return Err(over_limit.into());
+    }
+    let mut table = QTable::default();
+    let mut remaining = limit;
+    stream_records(|| Ok(bytes), limit, &mut |event| {
+        match event {
+            RowEvent::Columns(columns) => table.columns = columns.to_vec(),
+            RowEvent::Row(row) => {
+                let row_bytes = super::sql_source::approximate_row_bytes(&row);
+                remaining = remaining.checked_sub(row_bytes).ok_or(over_limit)?;
+                table.rows.push(row);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(table)
+}
+
 /// Read one JSON object per line. Absent fields and nulls become empty cells.
 pub fn read_json_lines(path: &Path) -> Result<QTable, String> {
     if !path.is_file() {
@@ -39,14 +64,25 @@ pub fn read_json_lines(path: &Path) -> Result<QTable, String> {
 
 /// Reads a JSON Lines file line by line without holding the table (GitHub issue #263). The columns are the fields in the order they first appear in
 /// the file, so the file is read twice (the first time keeps only the names).
-pub(super) fn stream_json_lines(path: &Path, on_event: &mut dyn FnMut(super::RowEvent) -> Result<(), String>) -> Result<(), String> {
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn stream_json_lines(path: &Path, on_event: &mut dyn FnMut(RowEvent) -> Result<(), String>) -> Result<(), String> {
     if !path.is_file() {
         return Err("Select a local JSON Lines file".into());
     }
-    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    stream_records(
+        || File::open(path).map(BufReader::new).map_err(|error| error.to_string()),
+        super::sql_source::MAX_INPUT_BYTES as usize,
+        on_event,
+    ).map_err(|error| format!("{}: {error}", path.file_name().unwrap_or_default().to_string_lossy()))
+}
+
+fn stream_records<R: BufRead>(
+    reader: impl Fn() -> Result<R, String>,
+    max_bytes: usize,
+    on_event: &mut dyn FnMut(RowEvent) -> Result<(), String>,
+) -> Result<(), String> {
     let each = |on_fields: &mut dyn FnMut(Vec<(String, &RawValue)>, usize) -> Result<(), String>| -> Result<(), String> {
-        let reader = BufReader::new(File::open(path).map_err(|error| error.to_string())?);
-        visit_raw_lines(reader, super::sql_source::MAX_INPUT_BYTES as usize, |line, line_number| {
+        visit_raw_lines(reader()?, max_bytes, |line, line_number| {
             let fields = serde_json::from_slice::<Fields>(line)
                 .map_err(|error| record_error(line_number, error))?;
             on_fields(fields.0, line_number)
@@ -68,13 +104,12 @@ pub(super) fn stream_json_lines(path: &Path, on_event: &mut dyn FnMut(super::Row
             }
         }
         Ok(())
-    })
-    .map_err(|error| format!("{name}: {error}"))?;
+    })?;
     if names.is_empty() {
-        return Err(format!("{name}: JSON source contains no fields"));
+        return Err("JSON source contains no fields".into());
     }
     let columns: Vec<QColumn> = names.iter().map(|n| QColumn { name: n.clone(), ty: QType::Any }).collect();
-    on_event(super::RowEvent::Columns(&columns))?;
+    on_event(RowEvent::Columns(&columns))?;
     each(&mut |fields, line| {
         let mut row = vec![CellValue::Empty; names.len()];
         for (key, value) in fields {
@@ -84,9 +119,8 @@ pub(super) fn stream_json_lines(path: &Path, on_event: &mut dyn FnMut(super::Row
             })?;
             row[*column] = value;
         }
-        on_event(super::RowEvent::Row(row))
+        on_event(RowEvent::Row(row))
     })
-    .map_err(|error| format!("{name}: {error}"))
 }
 
 fn read_records(reader: impl BufRead) -> Result<QTable, String> {
@@ -161,6 +195,7 @@ pub struct JsonLinesPreviewCursor {
     total_lines: Option<usize>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl JsonLinesPreviewCursor {
     pub fn position(&self) -> JsonLinesSamplePosition {
         self.position
@@ -363,6 +398,7 @@ fn merge_type(previous: Option<QType>, next: QType) -> QType {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn visit_json_lines(
     path: &Path,
     selected: &[String],
@@ -1150,7 +1186,7 @@ fn exceeds_text_limit(text: &str) -> bool {
     text.encode_utf16().take(MAX_TEXT_UNITS + 1).count() > MAX_TEXT_UNITS
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
 
@@ -1582,7 +1618,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
 #[test]
 fn chooses_json_array_and_preserves_record_types() {
     let bytes = br#"{"packages":[{"code":"001","n":2},{"n":2.5,"extra":true}],"items":[1]}"#;

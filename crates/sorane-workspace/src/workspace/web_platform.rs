@@ -286,6 +286,81 @@ impl Folder {
         )
     }
 
+    pub fn with_renamed_entry(
+        &self,
+        old_rel: &str,
+        new_rel: &str,
+        is_dir: bool,
+    ) -> (Self, Vec<(String, String)>, usize) {
+        let prefix = format!("{old_rel}/");
+        let rewrite = |path: &str| -> String {
+            if is_dir {
+                if let Some(rest) = path.strip_prefix(&prefix) {
+                    format!("{new_rel}/{rest}")
+                } else {
+                    path.to_owned()
+                }
+            } else if path == old_rel {
+                new_rel.to_owned()
+            } else {
+                path.to_owned()
+            }
+        };
+        let files: Vec<String> = self.files.iter().map(|p| rewrite(p)).collect();
+        let mut contents = std::collections::BTreeMap::new();
+        let mut changed_files: Vec<(String, String)> = Vec::new();
+        let mut rewritten_links: usize = 0;
+        for (k, v) in &self.contents {
+            let new_key = rewrite(k);
+            let moved = new_key != *k;
+            let lower = new_key.to_ascii_lowercase();
+            let (updated, count) = if lower.ends_with(".md") || lower.ends_with(".markdown") {
+                crate::session::rewrite_markdown_links_for_rename(v, old_rel, new_rel, is_dir)
+            } else {
+                (v.clone(), 0)
+            };
+            rewritten_links += count;
+            if moved || count > 0 {
+                changed_files.push((new_key.clone(), updated.clone()));
+            }
+            contents.insert(new_key, updated);
+        }
+        (
+            Self::from_web_files(
+                self.root.clone(),
+                self.display_name.clone(),
+                files,
+                contents,
+            ),
+            changed_files,
+            rewritten_links,
+        )
+    }
+
+    pub fn with_removed_entry(&self, target_rel: &str, is_dir: bool) -> Self {
+        let prefix = format!("{target_rel}/");
+        let keep = |path: &str| -> bool {
+            if is_dir {
+                !path.starts_with(&prefix) && path != target_rel
+            } else {
+                path != target_rel
+            }
+        };
+        let files: Vec<String> = self.files.iter().filter(|p| keep(p)).cloned().collect();
+        let contents: std::collections::BTreeMap<String, String> = self
+            .contents
+            .iter()
+            .filter(|(k, _)| keep(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        Self::from_web_files(
+            self.root.clone(),
+            self.display_name.clone(),
+            files,
+            contents,
+        )
+    }
+
     pub fn content_for(&self, rel: &str) -> Option<&str> {
         self.contents.get(rel).map(String::as_str)
     }

@@ -299,6 +299,71 @@ test('GET /api/github/repos requires repository_selection=all on personal instal
   }
 });
 
+test('GET /api/github/repos paginates installation repositories beyond 100 items', async () => {
+  const sealed = await sealSession(
+    { accessToken: 'ghu_tok', login: 'masanork', vault: null, iat: Date.now() },
+    TEST_ENV.GITHUB_SESSION_SECRET,
+  );
+  const origFetch = globalThis.fetch;
+  const requestedPages = [];
+  const makeRepo = (idx) => ({
+    full_name: `masanork/repo-${String(idx).padStart(3, '0')}`,
+    name: `repo-${String(idx).padStart(3, '0')}`,
+    owner: { login: 'masanork' },
+    default_branch: 'main',
+    private: true,
+    updated_at: `2026-12-08T00:${String(Math.floor(idx / 60)).padStart(2, '0')}:${String(idx % 60).padStart(2, '0')}Z`,
+  });
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes('/user/installations?')) {
+      return new Response(
+        JSON.stringify({
+          installations: [
+            {
+              id: 77,
+              account: { login: 'masanork' },
+              repository_selection: 'all',
+              permissions: { contents: 'write' },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('/user/installations/77/repositories')) {
+      const page = Number(new URL(url).searchParams.get('page') || '1');
+      requestedPages.push(page);
+      const batch =
+        page === 1
+          ? Array.from({ length: 100 }, (_, i) => makeRepo(i + 1))
+          : page === 2
+            ? Array.from({ length: 5 }, (_, i) => makeRepo(101 + i))
+            : [];
+      return new Response(JSON.stringify({ repositories: batch }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  try {
+    const res = await dispatchGitHubVault(
+      new Request('https://docs.sorane.dev/api/github/repos', {
+        headers: { Cookie: `sorane_gh_session=${sealed}` },
+      }),
+      TEST_ENV,
+    );
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(requestedPages, [1, 2]);
+    assert.equal(body.repos.length, 105);
+    assert.equal(body.repos[0].fullName, 'masanork/repo-105');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 test('POST /api/github/repos/create fails with initFailed when index.md commit is rejected', async () => {
   const sealed = await sealSession(
     { accessToken: 'ghu_tok', login: 'masanork', vault: null, iat: Date.now() },

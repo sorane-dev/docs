@@ -13,7 +13,7 @@
 //! editor (format.rs).
 
 // The crates below the shell, under the names the shell's code uses (as in ibis-office-app).
-pub(crate) use ibis_office_base::clock;
+pub use ibis_office_base::clock;
 pub(crate) use ibis_office_render as render;
 
 /// The version the app shows (version.txt, given by build.rs for the platform built for).
@@ -126,6 +126,7 @@ pub mod chrome;
 pub mod links;
 pub mod markdown_split;
 pub mod markdown_view;
+mod assistant_document_links;
 pub mod busy_mark;
 pub mod scroll_glide;
 pub mod dialog;
@@ -197,7 +198,6 @@ pub mod asr_setup;
 pub mod resource_list;
 pub mod font_setup_dialog;
 pub mod classification_dialog;
-#[cfg(not(target_family = "wasm"))]
 pub mod pdf_redaction_dialog;
 #[cfg(not(target_family = "wasm"))]
 pub mod distribution_dialog;
@@ -260,6 +260,7 @@ pub mod keyboard_scroll;
 pub mod mobile_os;
 pub mod mobile_menu_sheet;
 pub mod mobile_viewer;
+pub mod speech;
 pub mod safe_area;
 pub mod text_field_registry;
 pub mod keyboard_kind;

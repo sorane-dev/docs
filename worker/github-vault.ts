@@ -918,7 +918,7 @@ async function dispatchAuthenticatedGitHubRoutes(
     let canCreateRepo = false;
     let repoSelection: string | null = null;
     let installSettingsUrl: string | null = null;
-    const instRes = await githubFetch('/user/installations?per_page=50', session.accessToken);
+    const instRes = await githubFetch('/user/installations?per_page=100', session.accessToken);
     if (instRes.status === 401) {
       return json(
         { error: 'GitHub の認証トークンが期限切れです。再ログインしてください。', reauthRequired: true },
@@ -949,46 +949,61 @@ async function dispatchAuthenticatedGitHubRoutes(
           personalInst.permissions?.administration === 'write';
         canCreateRepo = hasCreatePerm && personalInst.repository_selection !== 'selected';
       }
-      for (const inst of installations.slice(0, 10)) {
-        const repoRes = await githubFetch(
-          `/user/installations/${inst.id}/repositories?per_page=100`,
-          session.accessToken,
-        );
-        if (!repoRes.ok) continue;
-        const repoData = (await repoRes.json()) as {
-          repositories?: Array<{
-            full_name: string;
-            name: string;
-            owner: { login: string };
-            default_branch?: string;
-            private?: boolean;
-            updated_at?: string;
-          }>;
-        };
-        for (const r of repoData.repositories ?? []) {
-          collected.set(r.full_name, {
-            owner: r.owner.login,
-            repo: r.name,
-            fullName: r.full_name,
-            defaultBranch: r.default_branch || 'main',
-            private: Boolean(r.private),
-            updatedAt: r.updated_at || '',
-          });
+      const REPO_PAGE_SIZE = 100;
+      const MAX_REPO_PAGE_REQUESTS = 10;
+      let pageRequests = 0;
+      outer: for (const inst of installations) {
+        for (let page = 1; page <= MAX_REPO_PAGE_REQUESTS; page++) {
+          if (pageRequests >= MAX_REPO_PAGE_REQUESTS) break outer;
+          pageRequests += 1;
+          const repoRes = await githubFetch(
+            `/user/installations/${inst.id}/repositories?per_page=${REPO_PAGE_SIZE}&page=${page}`,
+            session.accessToken,
+          );
+          if (!repoRes.ok) break;
+          const repoData = (await repoRes.json()) as {
+            repositories?: Array<{
+              full_name: string;
+              name: string;
+              owner: { login: string };
+              default_branch?: string;
+              private?: boolean;
+              updated_at?: string;
+            }>;
+          };
+          const batch = repoData.repositories ?? [];
+          for (const r of batch) {
+            collected.set(r.full_name, {
+              owner: r.owner.login,
+              repo: r.name,
+              fullName: r.full_name,
+              defaultBranch: r.default_branch || 'main',
+              private: Boolean(r.private),
+              updatedAt: r.updated_at || '',
+            });
+          }
+          if (batch.length < REPO_PAGE_SIZE) break;
         }
       }
     }
 
     // 2. Fallback to /user/repos if installation list is empty (e.g., OAuth App mode).
     if (collected.size === 0) {
-      const userReposRes = await githubFetch('/user/repos?sort=updated&per_page=50', session.accessToken);
-      if (userReposRes.status === 401) {
-        return json(
-          { error: 'GitHub の認証トークンが期限切れです。再ログインしてください。', reauthRequired: true },
-          401,
-          { 'Set-Cookie': `${SESSION_COOKIE}=; Max-Age=0; ${cookieFlags(request)}` },
+      const REPO_PAGE_SIZE = 100;
+      const MAX_USER_REPO_PAGES = 10;
+      for (let page = 1; page <= MAX_USER_REPO_PAGES; page++) {
+        const userReposRes = await githubFetch(
+          `/user/repos?sort=updated&per_page=${REPO_PAGE_SIZE}&page=${page}`,
+          session.accessToken,
         );
-      }
-      if (userReposRes.ok) {
+        if (userReposRes.status === 401) {
+          return json(
+            { error: 'GitHub の認証トークンが期限切れです。再ログインしてください。', reauthRequired: true },
+            401,
+            { 'Set-Cookie': `${SESSION_COOKIE}=; Max-Age=0; ${cookieFlags(request)}` },
+          );
+        }
+        if (!userReposRes.ok) break;
         const list = (await userReposRes.json()) as Array<{
           full_name: string;
           name: string;
@@ -1007,6 +1022,7 @@ async function dispatchAuthenticatedGitHubRoutes(
             updatedAt: r.updated_at || '',
           });
         }
+        if (list.length < REPO_PAGE_SIZE) break;
       }
     }
 

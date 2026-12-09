@@ -189,7 +189,10 @@ The tools do not correspond one to one to the menu commands: they cover reading 
 - `pdf_transform_pages`: Extract, reorder, delete omitted pages (purging unreferenced objects), and/or rotate pages in 90-degree steps.
 - `pdf_split`: Split a PDF file into multiple output PDF files by 1-based page groups.
 - `app_list_pdf_redaction_candidates`: Scan a PDF with built-in PII presets (`all_pii`, `my_number`, `phone`, `email`, `postal_code`, `bank_account`, `corporate_number`, `jp_name_field`, `jp_address_field`) and/or custom queries, returning candidate matches with page numbers, bounding rectangles, and suggested FOI non-disclosure reasons (e.g. `5条1号`).
-- `pdf_redact`: Irreversible FOI PDF redaction—surgically removes matching glyphs (by `boxes`, text `queries`, or PII `presets`), recursively redacts Form XObjects, destructively blacks out overlapping embedded image pixels, strips intersecting annotations and metadata, and performs a full rewrite. Includes automatic post-redaction zero-leak verification (`verify` enabled by default), white non-disclosure reason-code stamping (`reason_label` / `stamp_reason_labels`), and privacy-safe audit certificate JSON output (`audit_path`).
+- `pdf_redact`: Irreversible FOI PDF redaction—surgically removes matching glyphs (by `boxes`, text `queries`, PII `presets`, or an editable `.sorane-redact.json` draft via `project_path`), recursively redacts Form XObjects, destructively blacks out overlapping embedded/inline image pixels, removes intersecting vector paths, purges off-CropBox hidden content, `/Thumb`, `/ActualText`, all `/Annots`, and metadata, and performs a single-revision full rewrite. Supports statutory `law_profile` / `.sorane/foi-reasons.yaml`, mandatory post-redaction zero-leak verification (`verify` enabled by default), white non-disclosure reason-code stamping (`reason_label` / `use_suggested_reasons`), privacy-safe audit certificate JSON (`audit_output_path`), and official Non-Disclosure Schedule export (`schedule_csv_path` / `schedule_markdown_path` / `schedule_xlsx_path`).
+- `app_get_foi_readiness`: Run an independent pre-disclosure forensic checklist verifying single-revision status, unencrypted status, absence of `/Info`, XMP `/Metadata`, `/Thumb`, `/PieceInfo`, `/EmbeddedFiles`, `/AcroForm`, `/Outlines`, `/StructTreeRoot`, `/Annots`, `/ActualText`, and zero residual PII (without echoing raw PII).
+- `app_export_foi_review_pdf`: Generate a non-destructive approval review PDF overlaying translucent crimson boxes, solid red borders, statutory reason pill tags, and a review-only warning banner while keeping original text readable underneath, with optional `.sorane-redact.json` draft and Non-Disclosure Schedule (`.csv`/`.md`/`.xlsx`) export.
+- `app_export_foi_batch_redaction`: Batch-redact a folder (`input_dir`) or list (`input_paths`) of PDFs with forensic FOI defaults, zero-leak verification, and readiness checks, writing redacted PDFs, per-file `*.audit.json`, `batch-summary.json`, and combined `non-disclosure-schedule.{csv,md,xlsx}` into `output_dir`.
 
 ### Pre-publication risk inspection & sanitization (`doc_*`)
 
@@ -218,6 +221,22 @@ The tools do not correspond one to one to the menu commands: they cover reading 
 ### Static VBA macro inspection (`vba_inspect`)
 
 - `vba_inspect`: Extract VBA modules/source from `.xlsm`, `.docm`, `.pptm`, or `vbaProject.bin`, flag Win32/Shell/network APIs, and suggest native `soraneDocs` / Google Workspace replacements.
+
+### Software specifications, international standards, and municipal FAQ (`app_*`)
+
+- `app_get_spec_diagnostics`: Run static diagnostics on Markdown specifications and international standards (`REQ-*` traceability, `ui-spec` ↔ `browser html annotate=true` ID cross-check, `state-table` reachability, ISO/IEC / IETF RFC 2119 & 8174 / ITU-T normative keyword linting, undefined `[[REF]]` citations).
+- `app_export_spec_redline_docx`: Compare an original and revised Markdown specification and write a Word (`.docx`) redline document with native Track Changes (`<w:ins>` / `<w:del>`).
+- `app_export_standards_xml2rfc`: Export an IETF Internet-Draft / RFC Markdown manuscript to submission-ready `xml2rfc v3` XML (`<bcp14>`, 72-column ASCII `bitfield` `<artwork>`, normative/informative `<references>`).
+- `app_get_standards_ballot_xlsx` / `app_export_standards_ballot_xlsx`: Round-trip ISO/IEC Ballot Commenting Template (`.xlsx`) workbooks to and from structured `BallotComment` JSON records (with optional `ge`/`te`/`ed` type filtering).
+- `app_get_faq_lint` / `app_apply_faq_sync`: Lint `sorane-faq/0.1` municipal FAQ Vaults or Excel sheets, synchronize bidirectionally with municipal standard `.xlsx` workbooks via ID-keyed merge, and export `soraneSites` bundles (Schema.org `FAQPage` JSON-LD, search index JSON, handbook Markdown).
+- `app_export_ietf_rfc_markdown`: Import a classic IETF RFC (`.txt`) or `xml2rfc v3` (`.xml`) into soraneDocs Rich Markdown with auto-upgraded `ascii-art` SVG diagrams, `[[RFCxxxx]]` links, and structured `references` blocks (optionally rendering directly to `.docx`).
+- `app_get_vault_impact`: Recursively scan a Markdown Vault to map cross-file definitions and references for `REQ-*`, `ADR-*`, `SCR-*`, `FAQ-*`, `RFC*`, `ISO*`/`IEC*`, and `ITU*`, flagging unresolved citations, orphan definitions, and `focus_id` change blast radius.
+- `app_export_academic_markdown`: Resolve Pandoc citations (`[@key1; @key2, p. 42]`) against BibTeX (`.bib` or inline `bibtex`) in IEEE, APA, or Japan SIST 02 format, auto-number Quarto/`pandoc-crossref` anchors (`{#fig:id}`, `{#tbl:id}`, `{#eq:id}`, `@fig:id`), and optionally render `.docx`.
+- `app_export_policy_shinkyu_docx` / `app_get_policy_lint`: Export a Japanese two-column "現行｜改定案" (Shinkyu Taishouhyou) `.docx` comparing two policy/contract Markdown revisions, and lint clause numbering (`第N条` / `Article N`), dangling clause references, and unresolved `{{placeholder}}` variables.
+- `app_export_reproducible_report`: Evaluate ```` ```sql source="./data.csv" render="table|chart" ```` fences against CSV/TSV/JSONL data to expand live GFM tables and editable Office charts into Markdown and `.docx`.
+- `app_export_changelog_report`: Parse a Keep a Changelog (`CHANGELOG.md`) manuscript and export customer-ready structured release notes as `.docx`.
+- `app_export_manual_profile`: Normalize Docusaurus/VitePress/Zenn alert containers and `<kbd>` keycaps, and filter single-source training manuals (`:::answer` / `:::instructor-only`) into `instructor` or `student` editions in Markdown and `.docx`.
+- `app_export_vault_tasks_xlsx`: Aggregate meeting-minutes and project tasks (`- [ ] @assignee due:YYYY-MM-DD #tag`) across a Markdown Vault, detect overdue items, and export an Excel (`.xlsx`) tracker.
 
 ## Documents open in ibisOffice
 

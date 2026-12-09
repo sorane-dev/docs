@@ -16,6 +16,7 @@ soraneDocs includes a built-in **AI Assistant** for document editing, sample exp
 ## 1. Built-in AI Assistant (Web / Desktop / Mobile)
 
 - **Launcher mode (before opening a file)**: Search and open Vault documents, launch built-in samples (including Ichitaro `.jtd`, Lawtext, Excel, Marp, and Mermaid), create new Markdown notes, and start electronic filing directly from chat.
+- Select **Open a sample** or **Vault documents** in the startup chat to list files without an AI connection. Select a document link to open it in the app. Use `[Knowledge Note](./help/samples/knowledge-note.md)` for a built-in sample or `[Minutes](./vault/notes/minutes.md)` for a file in the current local Vault. Web samples and cloud Vault files use the links provided by the list.
 - **Document mode**: Inspect and propose edits for DOCX, XLSX, PPTX, Markdown, and Mermaid. On Desktop, all edits are staged as **draft proposals for review** and apply as a single Undo step.
 - **Providers**: Web supports GitHub Copilot, Google Gemini (OAuth), and direct OpenAI-compatible / Gemini / Claude connections; Desktop additionally supports Amazon Bedrock (API key / AWS SSO).
 

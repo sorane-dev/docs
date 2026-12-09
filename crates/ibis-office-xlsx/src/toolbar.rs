@@ -1417,9 +1417,24 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = window;
-            self.status = Some(crate::shell::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve"));
-            cx.notify();
+            match ibis_formats::write_xls_report(self.presentation()) {
+                Ok((bytes, report)) => {
+                    let note = super::export_xls::note(&report).map(|s| s.to_string());
+                    let stem = self.name_parts().0;
+                    let name = format!("{}.xls", if stem.is_empty() { "Book1" } else { stem.as_str() });
+                    if !self.browser_export_noted(name.clone(), crate::shell::web::mime_for_file_name(&name), bytes, note.clone(), window, cx) {
+                        self.status = Some(match note {
+                            Some(n) => n.into(),
+                            None => crate::shell::i18n::format("_xlsx.exported-to-path", &[("path", &name)]).into(),
+                        });
+                        cx.notify();
+                    }
+                }
+                Err(e) => {
+                    self.status = Some(crate::shell::i18n::format("_xlsx.couldn-t-export-error", &[("error", &e)]).into());
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -1449,9 +1464,24 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = window;
-            self.status = Some(crate::shell::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve"));
-            cx.notify();
+            let bytes = match self.source.as_deref() {
+                Some(source) => ibis_odf::write_ods_with_source(self.presentation(), source),
+                None => ibis_odf::write_ods(self.presentation()),
+            };
+            match bytes {
+                Ok(bytes) => {
+                    let stem = self.name_parts().0;
+                    let name = format!("{}.ods", if stem.is_empty() { "Book1" } else { stem.as_str() });
+                    if !self.browser_export(name.clone(), crate::shell::web::mime_for_file_name(&name), bytes, window, cx) {
+                        self.status = Some(crate::shell::i18n::format("_xlsx.exported-to-path", &[("path", &name)]).into());
+                        cx.notify();
+                    }
+                }
+                Err(e) => {
+                    self.status = Some(crate::shell::i18n::format("_xlsx.couldn-t-export-error", &[("error", &e)]).into());
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -2905,7 +2935,7 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
             Err(back) => from_table = back,
         }
     }
-    // The browser version: SQL over CSV files, run on a database in memory (GitHub issue #263).
+    // The browser version: SQL over browser-selected files in a database in memory (GitHub issue #263).
     #[cfg(target_family = "wasm")]
     {
         let mut sql: MenuEntry = MenuItem::tr("xlsx.query-from-sql").icon("table_chart").on(|this, window, cx| this.open_sql_query_panel(None, window, cx)).into();

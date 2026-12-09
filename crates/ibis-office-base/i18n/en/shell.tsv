@@ -741,6 +741,10 @@ start.open-file	Open a file
 start.github-open	Open from GitHub
 start.samples-open	Open a sample
 start.samples-hide	Hide samples
+start.chat-samples	Samples
+start.chat-vault	Vault documents
+start.chat-vault-empty	No Vault documents are available. Open a folder or choose a location in Cloud connections.
+start.chat-link-unavailable	This document link is unavailable. Open the sample list or current Vault list again.
 start.new-sheet	New
 start.new-memo	Note
 start.new-word	Word
@@ -2686,6 +2690,7 @@ shell.classification.applied-renamed	Applied classification label "{label}" and 
 shell.classification.cleared	Cleared classification label
 shell.classification.pdf-saved	Saved labeled PDF: {name}
 shell.classification.error-empty	Select at least one tag or enter a distribution scope or purpose.
+file.pdf-pages	PDF Page Tools…
 file.pdf-redact	FOI PDF Redaction…
 shell.pdf-redact.title	FOI PDF Redaction
 shell.pdf-redact.intro	Irreversibly removes text glyphs, annotations, Form XObject text, and image pixels under selected regions, verifies zero residual leaks, and exports a redacted copy (the original PDF is untouched).
@@ -2750,3 +2755,27 @@ shell.distribution.export	Choose Output Folder & Create…
 shell.distribution.choose-dir	Choose output folder for distribution package
 shell.distribution.error-recipients	Enter at least one recipient.
 shell.distribution.saved	Created distribution package: {dir} ({count} recipient(s), {signed} signed)
+file.export.xml2rfc	IETF xml2rfc v3 (.xml)
+file.xml2rfc-exported	Exported xml2rfc v3 XML
+file.spec-diagnose	Diagnose Spec / Standards
+file.spec-diagnose-ok	Spec & Standards Diagnostics: 0 issues
+file.spec-diagnose-found	Spec & Standards Diagnostics: {count} issue(s) — {first}
+file.pdf-batch-redact	Batch FOI PDF Redaction (Folder)…
+shell.pdf-redact.law-profile	Statutory / Ordinance Profile (click to switch reason codes)
+shell.pdf-redact.reason-cycle-hint	Click a candidate's reason badge to cycle statutory codes per box
+shell.pdf-redact.save-draft	Save Draft…
+shell.pdf-redact.load-draft	Load Draft…
+shell.pdf-redact.draft-saved	Saved redaction draft (.sorane-redact.json): {name} ({count} item(s))
+shell.pdf-redact.draft-loaded	Loaded redaction draft: {name} ({count} item(s))
+shell.pdf-redact.draft-hash-mismatch	Warning: source PDF SHA-256 differs from when this draft was saved. Verify box positions before final export.
+shell.pdf-redact.review-preview	Export Approval Review PDF…
+shell.pdf-redact.review-saved	Saved translucent crimson review preview PDF: {name} (original text stays readable — DO NOT DISCLOSE)
+shell.pdf-redact.readiness-check	FOI Readiness Check
+shell.pdf-redact.readiness-pass	FOI readiness check passed ({pages} page(s): single revision, zero metadata/annotations/ActualText/residual PII).
+shell.pdf-redact.readiness-fail	FOI readiness check found issues (failed: {failed} / residual PII candidates: {pii}). Finalize redaction and re-check.
+shell.pdf-redact.opt-schedule	Export official Non-Disclosure Schedule (.csv / .xlsx)
+shell.pdf-redact.wasm-local-note	100% browser-local WASM processing (PDF bytes are never uploaded to any server)
+shell.pdf-redact.batch-title	Batch FOI PDF Redaction (Folder)
+shell.pdf-redact.batch-choose-dir	Choose folder containing PDFs to batch-redact
+shell.pdf-redact.batch-empty	No source PDF files found in the selected folder.
+shell.pdf-redact.batch-done	Batch redaction finished: {dir} ({ok}/{total} succeeded, {verified} zero-leak verified, {ready} FOI-ready, {boxes} box(es))

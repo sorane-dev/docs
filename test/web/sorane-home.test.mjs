@@ -31,9 +31,8 @@ test('sorane-start.js configures the featured samples and all bundled files exis
   const startView = win.ibisOfficeOptions?.startView;
   assert.ok(startView, 'startView config should be installed');
   assert.equal(win.ibisOfficeOptions?.defaultOpen, '/samples/slide-auto-layout-walkthrough.md');
-  assert.equal(startView.items.length, 17);
   assert.equal(startView.selectAction?.action, 'github-vault');
-  for (const name of [
+  const sampleNames = [
     'slide-auto-layout-walkthrough.md',
     'tech-architecture-showcase.md',
     'dynamic-motion-showcase.md',
@@ -51,7 +50,11 @@ test('sorane-start.js configures the featured samples and all bundled files exis
     'project-plan-sample.xml',
     'urban-comfort-analysis.xlsx',
     'anim_stress_test.pptx',
-  ]) {
+    'dads-ds-guideline-template.md',
+    'standards-protocol-showcase.md',
+  ];
+  assert.equal(startView.items.length, sampleNames.length);
+  for (const name of sampleNames) {
     assert.ok(startView.items.some((item) => item.url === `/samples/${name}`), `missing sample ${name}`);
     assert.ok(existsSync(new URL(`../../www/samples/${name}`, import.meta.url)), `file missing: ${name}`);
   }

@@ -1317,7 +1317,7 @@ impl BaseEditor {
         let mut seen = BTreeSet::new();
         if let Some(config) = crate::start_view::start_view_config() {
             for item in config.items {
-                if item.url.starts_with("/samples/") && seen.insert(item.url.clone()) {
+                if crate::start_view::is_sample_item_url(&item.url) && seen.insert(item.url.clone()) {
                     samples.push(harness::SampleCatalogEntry {
                         title: item.title,
                         name: item.name,
@@ -1917,6 +1917,81 @@ impl BaseEditor {
         }
     }
 
+    fn launcher_document_list(&self) -> serde_json::Value {
+        let locale = Self::current_help_locale();
+        let mut vault_files = Vec::new();
+        let gallery = Self::assistant_gallery_samples();
+        let mut samples = Vec::new();
+        let mut seen_sample_keys = BTreeSet::new();
+        if let Some(cfg) = crate::start_view::start_view_config() {
+            vault_files.extend(cfg.items.into_iter().filter(|item| !crate::start_view::is_sample_item_url(&item.url)).map(|item| {
+                json!({
+                    "title": item.title,
+                    "name": item.name,
+                    "subtitle": item.subtitle,
+                    "link": crate::assistant_document_links::web_href(&item.url),
+                    "url": item.url,
+                    "badge": item.badge,
+                })
+            }));
+        }
+        #[cfg(target_family = "wasm")]
+        for entry in gallery {
+            seen_sample_keys.insert(entry.location.clone());
+            samples.push(json!({
+                "title": entry.title,
+                "name": entry.name,
+                "subtitle": entry.subtitle,
+                "link": crate::assistant_document_links::web_href(&entry.location),
+                "url": entry.location,
+                "badge": entry.badge,
+                "openable_here": true,
+            }));
+        }
+        for builtin in sorane_github::assistant_harness::builtin_help_sample_entries(locale) {
+            if seen_sample_keys.insert(builtin.location.clone()) {
+                samples.push(json!({
+                    "title": builtin.title,
+                    "name": builtin.name,
+                    "subtitle": builtin.subtitle,
+                    "link": format!("./{}", builtin.location),
+                    "path": builtin.location,
+                    "badge": builtin.badge,
+                    "openable_here": true,
+                }));
+            }
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        if let Some(pane) = &self.folder_pane {
+            for rel in pane.folder.files().iter().take(60) {
+                vault_files.push(json!({ "path": rel, "name": rel, "link": crate::assistant_document_links::folder_href(rel) }));
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        let web_gallery: Vec<_> = gallery.into_iter()
+            .filter(|entry| !seen_sample_keys.contains(&entry.location))
+            .map(|entry| {
+                json!({
+                    "title": entry.title,
+                    "name": entry.name,
+                    "subtitle": entry.subtitle,
+                    "url": format!("https://docs.sorane.dev{}", entry.location),
+                    "badge": entry.badge,
+                    "openable_here": false,
+                })
+            })
+            .collect();
+        #[cfg(target_family = "wasm")]
+        let out = json!({ "vault_files": vault_files, "samples": samples });
+        #[cfg(not(target_family = "wasm"))]
+        let out = json!({
+            "vault_files": vault_files,
+            "samples": samples,
+            "web_gallery_samples": web_gallery,
+        });
+        out
+    }
+
     fn execute_launcher_tool(
         &mut self,
         call: &ToolCall,
@@ -1927,78 +2002,10 @@ impl BaseEditor {
         let name = call.function.name.as_str();
         let args = call.function.arguments.as_str();
         match name {
-            "list_vault_and_samples" => {
-                let locale = Self::current_help_locale();
-                let mut vault_files = Vec::new();
-                let gallery = Self::assistant_gallery_samples();
-                let mut samples = Vec::new();
-                let mut seen_sample_keys = BTreeSet::new();
-                if let Some(cfg) = crate::start_view::start_view_config() {
-                    vault_files.extend(cfg.items.into_iter().filter(|item| !item.url.starts_with("/samples/")).map(|item| {
-                        json!({
-                            "title": item.title,
-                            "name": item.name,
-                            "subtitle": item.subtitle,
-                            "url": item.url,
-                            "badge": item.badge,
-                        })
-                    }));
-                }
-                #[cfg(target_family = "wasm")]
-                for entry in gallery {
-                    seen_sample_keys.insert(entry.location.clone());
-                    samples.push(json!({
-                        "title": entry.title,
-                        "name": entry.name,
-                        "subtitle": entry.subtitle,
-                        "url": entry.location,
-                        "badge": entry.badge,
-                        "openable_here": true,
-                    }));
-                }
-                for builtin in sorane_github::assistant_harness::builtin_help_sample_entries(locale) {
-                    if seen_sample_keys.insert(builtin.location.clone()) {
-                        samples.push(json!({
-                            "title": builtin.title,
-                            "name": builtin.name,
-                            "subtitle": builtin.subtitle,
-                            "path": builtin.location,
-                            "badge": builtin.badge,
-                            "openable_here": true,
-                        }));
-                    }
-                }
-                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-                if let Some(pane) = &self.folder_pane {
-                    for rel in pane.folder.files().iter().take(60) {
-                        vault_files.push(json!({ "path": rel, "name": rel }));
-                    }
-                }
-                #[cfg(not(target_family = "wasm"))]
-                let web_gallery: Vec<_> = gallery.into_iter()
-                    .filter(|entry| !seen_sample_keys.contains(&entry.location))
-                    .map(|entry| {
-                        json!({
-                            "title": entry.title,
-                            "name": entry.name,
-                            "subtitle": entry.subtitle,
-                            "url": format!("https://docs.sorane.dev{}", entry.location),
-                            "badge": entry.badge,
-                            "openable_here": false,
-                        })
-                    })
-                    .collect();
-                #[cfg(target_family = "wasm")]
-                let out = json!({ "vault_files": vault_files, "samples": samples }).to_string();
-                #[cfg(not(target_family = "wasm"))]
-                let out = json!({
-                    "vault_files": vault_files,
-                    "samples": samples,
-                    "web_gallery_samples": web_gallery,
-                })
-                .to_string();
-                (out, "✓ list_vault_and_samples".to_string())
-            }
+            "list_vault_and_samples" => (
+                self.launcher_document_list().to_string(),
+                "✓ list_vault_and_samples".to_string(),
+            ),
             "search_vault" => {
                 let Ok(parsed) = serde_json::from_str::<crate::ai_tools::SearchVaultArgs>(args) else {
                     return (json!({ "error": "invalid_arguments" }).to_string(), "✗ search_vault".to_string());
@@ -2010,6 +2017,7 @@ impl BaseEditor {
                 if let Some(pane) = &self.folder_pane {
                     for hit in pane.folder.search_content(&parsed.query, limit) {
                         hits.push(json!({
+                            "link": crate::assistant_document_links::folder_href(&hit.path),
                             "path": hit.path,
                             "line": hit.line,
                             "excerpt": hit.excerpt,
@@ -2029,6 +2037,7 @@ impl BaseEditor {
                                 "title": item.title,
                                 "name": item.name,
                                 "subtitle": item.subtitle,
+                                "link": crate::assistant_document_links::web_href(&item.url),
                                 "url": item.url,
                             }));
                         }
@@ -8919,6 +8928,7 @@ impl BaseEditor {
                         12.,
                         fg,
                         border,
+                        None,
                     ))
                     .children(card_elements)
                     .children(replacement_ui)
@@ -8944,6 +8954,7 @@ impl BaseEditor {
                         12.,
                         cx.theme().foreground,
                         border,
+                        None,
                     ))
                     .child(
                         h_flex()
@@ -9234,12 +9245,82 @@ impl BaseEditor {
         })
     }
 
+    fn show_start_chat_documents(&mut self, samples: bool, cx: &mut Context<Self>) {
+        use crate::assistant_document_links::markdown_link;
+
+        let documents = self.launcher_document_list();
+        let key = if samples { "samples" } else { "vault_files" };
+        let mut links = documents[key].as_array().into_iter().flatten().filter_map(|entry| {
+            let href = entry["link"].as_str()?;
+            let name = entry["name"].as_str()?;
+            let label = if samples {
+                entry["title"].as_str().unwrap_or(name)
+            } else if href.starts_with("/api/github/") {
+                entry["subtitle"].as_str().filter(|path| !path.is_empty()).unwrap_or(name)
+            } else {
+                name
+            };
+            Some(format!("- {}", markdown_link(label, href)))
+        }).peekable();
+        let message = if links.peek().is_some() {
+            let heading = crate::i18n::text(if samples { "start.chat-samples" } else { "start.chat-vault" });
+            format!("**{heading}**\n\n{}", links.collect::<Vec<_>>().join("\n"))
+        } else {
+            crate::i18n::text("start.chat-vault-empty").to_string()
+        };
+        if let Some(panel) = self.ai_assistant.as_mut() {
+            panel.messages.push(UiMessage::new(UiMessageKind::Assistant, message));
+            // The hero is child zero. Bring the first links into view for long lists.
+            panel.scroll_handle.scroll_to_item(panel.messages.len());
+            cx.notify();
+        }
+    }
+
+    fn open_start_chat_document(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::assistant_document_links::DocumentLink;
+
+        if self.has_document {
+            return;
+        }
+        match DocumentLink::parse(href) {
+            Some(DocumentLink::Help(path)) => return self.open_builtin_help(&path, window, cx),
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            Some(DocumentLink::Folder(path)) if self.folder_pane.is_some() => {
+                return self.open_folder_file(&path, window, cx);
+            }
+            #[cfg(target_family = "wasm")]
+            Some(DocumentLink::WebSample(path)) => {
+                let target = DocumentLink::WebSample(path);
+                if let Some(sample) = Self::assistant_gallery_samples().into_iter().find(|sample| {
+                    DocumentLink::parse(&sample.location).as_ref() == Some(&target)
+                }) {
+                    return self.open_web_url(sample.location, sample.name, window, cx);
+                }
+            }
+            #[cfg(target_family = "wasm")]
+            Some(DocumentLink::CloudVault(path)) => {
+                let target = DocumentLink::CloudVault(path);
+                if let Some(item) = crate::start_view::start_view_config().into_iter().flat_map(|config| config.items).find(|item| {
+                    DocumentLink::parse(&item.url).as_ref() == Some(&target)
+                }) {
+                    return self.open_web_url(item.url, item.name, window, cx);
+                }
+            }
+            _ => {}
+        }
+        self.set_status(crate::i18n::text("start.chat-link-unavailable").to_string(), cx);
+    }
+
     pub(crate) fn render_start_chat_card(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         use gpui_kit::component::Disableable as _;
         let Some(panel) = self.ai_assistant.as_ref() else {
             return div().into_any_element();
         };
         let theme = cx.theme();
+        let editor = cx.weak_entity();
+        let open_document: crate::markdown_view::DocumentLinkHandler = std::rc::Rc::new(move |href, window, cx| {
+            let _ = editor.update(cx, |editor, cx| editor.open_start_chat_document(href, window, cx));
+        });
         let streaming = panel.streaming;
         #[cfg(not(target_os = "android"))]
         let show_settings = panel.show_settings;
@@ -9253,9 +9334,7 @@ impl BaseEditor {
         let on_device = panel.connection_choice == ConnectionChoice::OnDevice;
 
         let quick_chips = [
-            ("start-chat-sample", "サンプルを開く", "利用可能なサンプル一覧を見せて、おすすめのサンプルを開いてください"),
             ("start-chat-note", "メモを新しく書く", "新しいメモ（作業メモ）を Vault に作成して開いてください"),
-            ("start-chat-vault", "Vault を検索", "Vault にあるドキュメント一覧を教えてください"),
             ("start-chat-filing", "電子申請をはじめる", "電子申請・文書提出の画面を開いてください"),
         ];
 
@@ -9273,7 +9352,20 @@ impl BaseEditor {
                     })),
             );
         }
-        for (id, label, prompt_text) in quick_chips {
+        for (id, label, samples) in [
+            ("start-chat-sample", "start.samples-open", true),
+            ("start-chat-vault", "start.chat-vault", false),
+        ] {
+            chips_row = chips_row.child(
+                Button::new(id).outline().xsmall().label(crate::i18n::text(label))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_start_chat_documents(samples, cx))),
+            );
+        }
+        #[cfg(target_os = "android")]
+        let show_prompt_chips = !on_device;
+        #[cfg(not(target_os = "android"))]
+        let show_prompt_chips = true;
+        for (id, label, prompt_text) in quick_chips.into_iter().filter(|_| show_prompt_chips) {
             let prompt_owned = prompt_text.to_string();
             chips_row = chips_row.child(
                 Button::new(id)
@@ -9461,7 +9553,7 @@ impl BaseEditor {
                     .text_center()
                     .whitespace_normal()
                     .text_color(theme.muted_foreground)
-                    .child("ファイル操作を意識せず、サンプル・Vault 検索・新規メモ・電子申請・添付文書の分析をチャットから始められます。"),
+                .child("サンプルや Vault の文書を開き、文書の分析や電子申請についてチャットで相談できます。"),
             )
             .child(chips_row);
 
@@ -9469,7 +9561,7 @@ impl BaseEditor {
         let hero = hero.child(
             Button::new("start-open-local-document").outline().small().label("文書を開く")
                 .on_click(cx.listener(|this, _, window, cx| this.open_file(&crate::actions::Open, window, cx))),
-        ).when(!on_device, |hero| hero.child(chips_row));
+        ).child(chips_row);
         #[cfg(target_os = "android")]
         {
             card = card.child(self.android_chat_model_picker("android-start-chat-model", cx))
@@ -9548,6 +9640,7 @@ impl BaseEditor {
                     14.,
                     fg,
                     border,
+                    Some(&open_document),
                 ))
                 .children(card_elements)
                 .when(!msg.attachments.is_empty(), |col| {
@@ -9598,6 +9691,7 @@ impl BaseEditor {
                         14.,
                         cx.theme().foreground,
                         border,
+                        Some(&open_document),
                     ))
                     .child(
                         h_flex()

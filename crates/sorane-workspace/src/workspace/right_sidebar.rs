@@ -51,11 +51,9 @@ impl SoraneWorkspace {
                                     .text_color(theme.muted_foreground)
                                     .hover(|h| h.bg(theme.accent).text_color(theme.accent_foreground))
                                     .child(format!("#{tag}"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.left_sidebar_open = true;
-                                        this.left_panel = LeftPanelKind::Tags;
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         this.selected_tag = Some(tag_for_click.clone());
-                                        cx.notify();
+                                        this.set_left_panel(LeftPanelKind::Tags, window, cx);
                                     })),
                             );
                         }
@@ -84,6 +82,9 @@ impl SoraneWorkspace {
                         for (idx, bl) in backlinks.into_iter().enumerate() {
                             let full = vault.root().join(&bl.path);
                             let split_path = full.clone();
+                            let bl_line = bl.line;
+                            let bl_excerpt_active = bl.excerpt.clone();
+                            let bl_excerpt_split = bl.excerpt.clone();
                             content = content.child(
                                 v_flex()
                                     .id(SharedString::from(format!("ws-bl:{idx}:{}", bl.path)))
@@ -115,7 +116,13 @@ impl SoraneWorkspace {
                                                     .child("◫")
                                                     .on_click(cx.listener(move |this, _, window, cx| {
                                                         cx.stop_propagation();
-                                                        this.open_path_in_split_pane(split_path.clone(), window, cx);
+                                                        this.open_path_at_excerpt_in_split_pane(
+                                                            split_path.clone(),
+                                                            bl_line,
+                                                            bl_excerpt_split.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
                                                     })),
                                             ),
                                     )
@@ -127,7 +134,13 @@ impl SoraneWorkspace {
                                             .child(bl.excerpt),
                                     )
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_path_in_active_pane(full.clone(), window, cx);
+                                        this.open_path_at_excerpt_in_active_pane(
+                                            full.clone(),
+                                            bl_line,
+                                            bl_excerpt_active.clone(),
+                                            window,
+                                            cx,
+                                        );
                                     })),
                             );
                         }

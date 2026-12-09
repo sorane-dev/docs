@@ -15,8 +15,10 @@ use std::collections::HashMap;
 use ibis_calc::input::{parse_date_in_order, DateOrder};
 use ibis_calc::{CellError, CellValue};
 
-#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
 mod arrow_ipc_source;
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
+pub use arrow_ipc_source::read_arrow_ipc_bytes;
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use arrow_ipc_source::{read_arrow_ipc, read_arrow_ipc_dataset};
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -72,16 +74,24 @@ pub use db_workbook::{DbBackend, DbTableBinding, DbWorkbookBinding, append_acces
 #[cfg(all(feature = "report-profiling", all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux"))))]
 pub mod report_profile;
 mod book;
-#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
 mod parquet_source;
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
+pub use parquet_source::read_parquet_bytes;
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod csv_stream_source;
-#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-use parquet_source::RowEvent;
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
+/// The schema followed by the rows of a streamed SQL input.
+enum RowEvent<'a> {
+    Columns(&'a [QColumn]),
+    Row(Vec<CellValue>),
+}
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use csv_stream_source::MAX_TABLE_BYTES;
-#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
 mod json_lines_source;
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
+pub use json_lines_source::read_json_lines_bytes;
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod csv_source;
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]

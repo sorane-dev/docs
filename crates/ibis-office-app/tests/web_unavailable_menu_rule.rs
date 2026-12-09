@@ -9,19 +9,8 @@ use std::path::{Path, PathBuf};
 /// The function of an export that has no browser version, and the menu ids that call it.
 const FUNCTIONS: &[(&str, &[&str])] = &[
     ("export_png", &["file.export.png", "pptx.export-all-slides-png"]),
-    ("export_odp", &["file.export.odp"]),
     ("export_current_slide_png", &["pptx.export-slide-png"]),
     ("export_gif", &["file.export.gif"]),
-    ("export_ppsx", &["pptx.export-ppsx"]),
-    ("export_potx", &["pptx.export-potx"]),
-    ("export_thmx", &["pptx.export-thmx"]),
-    ("export_xltx", &["xlsx.export-xltx"]),
-    ("export_without_macros", &["xlsx.export-without-macros"]),
-    ("export_csv", &["xlsx.export-csv"]),
-    ("export_csv_sjis", &["xlsx.export-csv-sjis"]),
-    ("export_tsv", &["xlsx.export-tsv"]),
-    ("export_xls", &["xlsx.export-xls"]),
-    ("export_ods", &["xlsx.export-ods"]),
 ];
 /// Listed without a function of its own (a menu item with no handler: it never did anything).
 const NO_HANDLER: &[&str] = &["file.export.svg"];

@@ -22,6 +22,10 @@ import init, {
   language_code,
   provide_language_table,
   local_file_ready,
+  has_unsaved_documents,
+  pdf_page_rotations,
+  pdf_merge_files,
+  pdf_transform_pages,
   open_local_file,
   open_workspace_ifc,
   set_web_vault_tree,
@@ -43,16 +47,20 @@ import { SubsetLoader, subsetsOf, type BlockStore } from './subset-fetch.js';
 import type { IbisOfficeEvent } from './ibisoffice-host.js';
 
 import { BRAND_NAME } from './brand.js';
+import { installSpeechBridge } from './sorane-speech.js';
+
+installSpeechBridge();
 import { formatTimestampNoteName, suggestNoteFileNameFromContent } from './note-naming.js';
 import { loadWasm } from './wasm-loader.js';
 import { registerServiceWorker } from './pwa-register.js';
+import { showPdfPageTools } from './pdf-page-tools.js';
 import {
   OPEN_EXTENSIONS,
   handleFromDropItem,
   installLaunchQueue,
   pickLocalFile,
   saveLocalFile,
-  setCurrentHandle,
+  writeTrackedCsv,
   type PickedLocalFile,
 } from './local-file.js';
 import {
@@ -70,6 +78,7 @@ import {
 interface PickedFile {
   name: string;
   bytes: Uint8Array;
+  handle?: FileSystemFileHandle;
 }
 
 /**
@@ -155,7 +164,8 @@ declare global {
     /** HTML conversion from the embedded viewer. */
     ibisOfficeDownloadHtml: (name: string, bytes: Uint8Array) => void;
     /** Called from Rust for 保存 / 名前を付けて保存: in-place File System Access, a save picker, or a download. */
-    ibisOfficeSaveLocal: (name: string, mime: string, bytes: Uint8Array, saveAs: boolean) => Promise<string | null>;
+    ibisOfficeSaveTrackedCsv: typeof writeTrackedCsv;
+    ibisOfficeSaveLocal: (name: string, mime: string, bytes: Uint8Array, saveAs: boolean, original?: FileSystemFileHandle, destination?: { handle?: FileSystemFileHandle }) => Promise<string | null>;
     /** Optional hook installed by sorane-github-vault.js to commit saves directly to GitHub. */
     soraneSaveToGitHub?: (name: string, bytes: Uint8Array) => Promise<{ handled: boolean; name: string | null }>;
     /** Optional hook installed by sorane-google-vault.js to save directly to Google Drive. */
@@ -637,7 +647,7 @@ async function initialFile(): Promise<PickedFile | null> {
   const launched = await launchedFile;
   if (launched) {
     await rememberLocalOpen(launched);
-    return { name: launched.name, bytes: launched.bytes };
+    return launched;
   }
   const url = params.get('open');
   if (url) {
@@ -670,9 +680,19 @@ async function initialFile(): Promise<PickedFile | null> {
 /** Set when the page was started for a host (`?host=1`): `window.IbisOffice` is published here, before anything is awaited. */
 const hostLoader = installHostLoader(window, location.search);
 let hostSession: HostSession | null = null;
+let editorStarted = false;
 
-const launchedFile = hostLoader ? Promise.resolve(null) : installLaunchQueue(openLocalPicked);
-void registerServiceWorker({ japanese: (document.documentElement.lang || navigator.language).toLowerCase().startsWith('ja') }).catch((error) => {
+const launchedFile = hostLoader ? Promise.resolve(null) : installLaunchQueue((file) => {
+  // A browser permission prompt can deliver a file after the startup deadline
+  // while the Wasm editor is still initializing.
+  void waitForEditor(() => editorStarted && local_file_ready(), 'The editor did not become ready in time')
+    .then(() => openLocalPicked(file))
+    .catch((error) => console.warn('ibisOffice: could not open the launched file', error));
+});
+void registerServiceWorker({
+  japanese: (document.documentElement.lang || navigator.language).toLowerCase().startsWith('ja'),
+  hasUnsavedChanges: () => editorStarted && has_unsaved_documents(),
+}).catch((error) => {
   console.warn('ibisOffice: service worker was not registered', error);
 });
 
@@ -1044,6 +1064,12 @@ const WEB_STARTER_TEMPLATES: Record<string, { ext: string; content: string }> = 
 };
 
 window.ibisOfficeStartAction = (action: string) => {
+  if (action === 'pdf-page-tools') {
+    if (!hostLoader && window.self === window.top) {
+      showPdfPageTools({ pdf_page_rotations, pdf_merge_files, pdf_transform_pages }, ja);
+    }
+    return;
+  }
   if (action === 'clear-recents' || action.startsWith('open-recent:') || action.startsWith('remove-recent:')) {
     void handleRecentAction(action);
     return;
@@ -1054,7 +1080,7 @@ window.ibisOfficeStartAction = (action: string) => {
     const fileName = formatTimestampNoteName(starter.ext);
     queueMicrotask(() => {
       try {
-        open_local_file(fileName, bytes);
+        open_local_file(fileName, bytes, undefined);
       } catch (error) {
         console.warn('ibisOffice: could not create starter draft', error);
       }
@@ -1169,33 +1195,35 @@ window.ibisOfficeOpenFailed = openFailed;
 window.ibisOfficeEmbedAction = embedAction;
 window.soraneSuggestNoteFileName = suggestNoteFileNameFromContent;
 window.ibisOfficeSaveFile = saveFile;
-window.ibisOfficeSaveLocal = async (name, mime, bytes, saveAs) => {
+window.ibisOfficeSaveTrackedCsv = writeTrackedCsv;
+window.ibisOfficeSaveLocal = async (name, mime, bytes, saveAs, original, destination) => {
   const suggestedName = suggestNoteFileNameFromContent(name, bytes);
-  if (!saveAs && window.soraneSaveToGitHub) {
+  if (!saveAs && !original && window.soraneSaveToGitHub) {
     const githubResult = await window.soraneSaveToGitHub(suggestedName, bytes);
     if (githubResult.handled) {
       return githubResult.name;
     }
   }
-  if (!saveAs && window.soraneSaveToGoogleDrive) {
+  if (!saveAs && !original && window.soraneSaveToGoogleDrive) {
     const googleResult = await window.soraneSaveToGoogleDrive(suggestedName, bytes);
     if (googleResult.handled) {
       return googleResult.name;
     }
   }
-  const result = await saveLocalFile(suggestedName, mime, bytes, saveAs);
-  return result ? result.name : null;
+  const result = await saveLocalFile(suggestedName, mime, bytes, saveAs, window, original);
+  if (destination && result?.handle) destination.handle = result.handle;
+  return result?.name ?? null;
 };
 
 async function pickDocumentFile(): Promise<PickedFile | null> {
-  const picked = await pickLocalFile({ remember: true });
+  const picked = await pickLocalFile();
   if (!picked) return null;
   window.dispatchEvent(new CustomEvent('sorane:github-file-opened', { detail: null }));
   window.dispatchEvent(new CustomEvent('sorane:google-file-opened', { detail: null }));
   await rememberLocalOpen(picked);
   if (ifcWorkspace && extensionOf(picked.name) === 'ifc'
       && open_workspace_ifc(picked.name, picked.bytes)) return null;
-  return { name: picked.name, bytes: picked.bytes };
+  return picked;
 }
 
 function openLocalPicked(file: PickedLocalFile): void {
@@ -1203,7 +1231,7 @@ function openLocalPicked(file: PickedLocalFile): void {
   try {
     window.dispatchEvent(new CustomEvent('sorane:github-file-opened', { detail: null }));
     window.dispatchEvent(new CustomEvent('sorane:google-file-opened', { detail: null }));
-    open_local_file(file.name, file.bytes);
+    open_local_file(file.name, file.bytes, file.handle);
   } catch (error) {
     console.warn('ibisOffice: could not open the local file', error);
   }
@@ -1252,14 +1280,14 @@ async function handleRecentAction(action: string): Promise<void> {
       if (resolved.mode === 'handle') {
         window.dispatchEvent(new CustomEvent('sorane:github-file-opened', { detail: null }));
         await rememberLocalOpen(resolved.file);
-        open_local_file(resolved.file.name, resolved.file.bytes);
+        open_local_file(resolved.file.name, resolved.file.bytes, resolved.file.handle);
         return;
       }
       if (resolved.mode === 'picker') {
         if (resolved.file) {
           window.dispatchEvent(new CustomEvent('sorane:github-file-opened', { detail: null }));
           await rememberLocalOpen(resolved.file);
-          open_local_file(resolved.file.name, resolved.file.bytes);
+          open_local_file(resolved.file.name, resolved.file.bytes, resolved.file.handle);
         }
         return;
       }
@@ -1287,7 +1315,7 @@ async function openGithubRecent(github: RecentGithub): Promise<void> {
   }
   const url = `/api/github/file?path=${encodeURIComponent(github.path)}`;
   const file = await fetchSameOriginUrl(url);
-  open_local_file(file.name, file.bytes);
+  open_local_file(file.name, file.bytes, file.handle);
   window.dispatchEvent(new CustomEvent('sorane:github-file-opened', { detail: { path: github.path, name: file.name } }));
 }
 
@@ -1315,13 +1343,11 @@ function installLocalFileDrop(): void {
         const file = await handle.getFile();
         if (![...OPEN_EXTENSIONS].includes(extensionOf(file.name) as typeof OPEN_EXTENSIONS[number])) return;
         const picked = { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), handle };
-        setCurrentHandle(handle);
         openLocalPicked(picked);
         return;
       }
       const file = item.getAsFile();
       if (!file || ![...OPEN_EXTENSIONS].includes(extensionOf(file.name) as typeof OPEN_EXTENSIONS[number])) return;
-      setCurrentHandle(null);
       openLocalPicked({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
     })();
   });
@@ -1550,12 +1576,13 @@ if (!('gpu' in navigator)) {
     }
     if (file && topLevel && ifcWorkspace && !hostLoader && extensionOf(file.name) === 'ifc') {
       // Start in the workspace and wait for GPUI to create its window before opening the tab.
-      await run(base);
+      await run(base, undefined, undefined, undefined);
       await waitForEditor(local_file_ready, ja ? 'エディターの準備が間に合いませんでした' : 'The editor did not become ready in time');
-      open_local_file(file.name, file.bytes);
+      open_local_file(file.name, file.bytes, file.handle);
     } else {
-      await run(base, file?.name, file?.bytes);
+      await run(base, file?.name, file?.bytes, file?.handle);
     }
+    editorStarted = true;
     installLocalFileDrop();
     if (topLevel && !hostLoader) {
       installSlideThemeSwitcher(ja);

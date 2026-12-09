@@ -364,6 +364,8 @@ pub(crate) struct WebEditorState {
     /// Imports from XML or a report ZIP must save to a new XLSX.
     pub(crate) requires_new_xlsx: bool,
     pub(crate) open_generation: u64,
+    pub(crate) local_file_handle: wasm_bindgen::JsValue,
+    pub(crate) local_file_saving: bool,
     /// Opened through the device file picker, rather than a URL or a vault.
     device_file: bool,
     /// Exact input for comparison while this law has no edits.
@@ -811,6 +813,7 @@ pub struct BaseEditor {
     pub(crate) mobile_sheet: Option<crate::mobile_menu_sheet::MobileMenuSheet>,
     /// Optional toggle on tablet-sized mobile OS viewports to show the classic desktop menu bar.
     pub(crate) mobile_desktop_menu_bar: bool,
+    pub(crate) speech: crate::speech::SpeechState,
     /// A Standard-encrypted document remains read-only until saved as a copy.
     pub standard_read_only: bool,
     pub(crate) structured_preview: bool,
@@ -1226,6 +1229,7 @@ impl BaseEditor {
             mobile_last_tap: None,
             mobile_sheet: None,
             mobile_desktop_menu_bar: false,
+            speech: crate::speech::SpeechState::default(),
             vsdx_viewer,
             visio_draft: false,
             resumable_visio: Default::default(),
@@ -1396,6 +1400,7 @@ impl BaseEditor {
             self.commit_pending_edit(window, cx);
             self.close_menu(cx);
             self.mobile_sheet = None;
+            self.stop_voice_command_search(cx);
             window.dismiss_virtual_keyboard();
         } else {
             self.mobile_viewer_menu_open = false;
@@ -1403,6 +1408,7 @@ impl BaseEditor {
             self.mobile_page_picker_open = false;
             self.mobile_sheet = None;
             self.mobile_last_tap = None;
+            self.stop_read_aloud(cx);
         }
         self.phone_view_only = viewing;
         let model_read_only = viewing || self.read_only || self.standard_read_only || self.structured_preview || self.is_jtd_read_only();
@@ -1716,6 +1722,8 @@ impl BaseEditor {
             self.web.law_source = None;
             self.web.requires_new_xlsx = false;
             self.web.device_file = false;
+            self.web.local_file_handle = wasm_bindgen::JsValue::UNDEFINED;
+            self.web.local_file_saving = false;
         }
         #[cfg(any(target_os = "android", target_os = "ios", target_family = "wasm"))]
         {
@@ -1965,7 +1973,7 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         cx.spawn_in(window, async move |this, cx| {
-            let (name, data) = match crate::web::pick_file().await {
+            let (name, data, handle) = match crate::web::pick_local_file().await {
                 Ok(Some(file)) => file,
                 Ok(None) => return,
                 Err(err) => {
@@ -1973,7 +1981,7 @@ impl BaseEditor {
                     return;
                 }
             };
-            this.update_in(cx, |this, window, cx| this.open_web_document(name, data, WebDocumentOrigin::DevicePicker, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.open_web_document_task(name, data, WebDocumentOrigin::DevicePicker, handle, window, cx).detach()).ok();
         })
         .detach();
     }
@@ -2021,13 +2029,13 @@ impl BaseEditor {
     /// document. Initial links and the file picker use the same safe path.
     #[cfg(target_family = "wasm")]
     pub fn open_web_bytes(&mut self, name: String, data: Vec<u8>, initial: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let origin = if initial { WebDocumentOrigin::Startup } else { WebDocumentOrigin::Other };
-        self.open_web_document(name, data, origin, window, cx);
+        self.open_web_local_bytes(name, data, initial, wasm_bindgen::JsValue::UNDEFINED, window, cx);
     }
 
     #[cfg(target_family = "wasm")]
-    fn open_web_document(&mut self, name: String, data: Vec<u8>, origin: WebDocumentOrigin, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_web_document_task(name, data, origin, window, cx).detach();
+    pub fn open_web_local_bytes(&mut self, name: String, data: Vec<u8>, initial: bool, handle: wasm_bindgen::JsValue, window: &mut Window, cx: &mut Context<Self>) {
+        let origin = if initial { WebDocumentOrigin::Startup } else { WebDocumentOrigin::Other };
+        self.open_web_document_task(name, data, origin, handle, window, cx).detach();
     }
 
     #[cfg(target_family = "wasm")]
@@ -2035,12 +2043,12 @@ impl BaseEditor {
         &mut self, name: String, data: Vec<u8>, initial: bool, window: &mut Window, cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
         let origin = if initial { WebDocumentOrigin::Startup } else { WebDocumentOrigin::Other };
-        self.open_web_document_task(name, data, origin, window, cx)
+        self.open_web_document_task(name, data, origin, wasm_bindgen::JsValue::UNDEFINED, window, cx)
     }
 
     #[cfg(target_family = "wasm")]
     fn open_web_document_task(
-        &mut self, name: String, data: Vec<u8>, origin: WebDocumentOrigin, window: &mut Window, cx: &mut Context<Self>,
+        &mut self, name: String, data: Vec<u8>, origin: WebDocumentOrigin, handle: wasm_bindgen::JsValue, window: &mut Window, cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
         let initial = origin == WebDocumentOrigin::Startup;
         let device_file = origin == WebDocumentOrigin::DevicePicker;
@@ -2246,10 +2254,17 @@ impl BaseEditor {
                     Ok((opened, None))
                 }
                 Err(err) => Err(err),
-                // Editable XLSX links need the original package for Save As. Keep the
-                // existing startup path for the viewer and other linked formats.
+                Ok(None) if extension.is_some_and(|ext| ["csv", "tsv", "tab"].iter().any(|format| ext.eq_ignore_ascii_case(format))) => {
+                    ibis_formats::open_progressive_table_with(data, usize::MAX, None)
+                        .map(|(opened, _)| (opened, None)).map_err(|err| err.to_string())
+                }
+                // Editable Office documents need their original package for Save.
+                // View-only links and other formats can take the lightweight startup path.
                 Ok(None) if initial && !production_image && !crate::embed::show_download()
-                    && (crate::embed::is_view_only() || !extension.is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"))) => {
+                    && (crate::embed::is_view_only() || !extension.is_some_and(|ext| {
+                        ["docx", "docm", "xlsx", "xlsm", "pptx", "pptm"]
+                            .iter().any(|format| ext.eq_ignore_ascii_case(format))
+                    })) => {
                     let result = ibis_formats::read(&data).map_err(|e| e.to_string());
                     if result.as_ref().is_ok_and(crate::web::math_font::needed) {
                         crate::web::math_font::load(cx).await;
@@ -2326,6 +2341,9 @@ impl BaseEditor {
                     this.set_production_image_view(production_image, exposure);
                     this.image_provenance = image_provenance;
                     this.set_opened_source(std::sync::Arc::new(opened.source), production_image);
+                    if !is_tmpl && opened_import.is_none() {
+                        this.web.local_file_handle = handle;
+                    }
                     // (A presentation opens without the speaker notes, as a new one does.)
                     with_format!(this, file_opened(this));
                     if crate::host::is_connected() {
@@ -5954,6 +5972,7 @@ impl BaseEditor {
         // open documents, but it has hosts).
         self.host_sync_dirty();
         self.sync_context_menus(cx);
+        self.poll_speech_events(window, cx);
         #[cfg(not(target_family = "wasm"))]
         self.advance_window_switcher(window, cx);
         // The mock's layout (shell/chrome.rs): the title row, the menu bar
@@ -5987,9 +6006,10 @@ impl BaseEditor {
             #[cfg(target_family = "wasm")]
             let password_dialog_open = false;
             #[cfg(not(target_family = "wasm"))]
-            let pdf_redaction_open = self.pdf_redaction_dialog_is_open() || self.distribution_dialog_is_open();
+            let distribution_open = self.distribution_dialog_is_open();
             #[cfg(target_family = "wasm")]
-            let pdf_redaction_open = false;
+            let distribution_open = false;
+            let pdf_redaction_open = self.pdf_redaction_dialog_is_open() || distribution_open;
             if self.settings.is_some() || password_dialog_open || self.font_setup_is_open() || self.classification_dialog_is_open() || pdf_redaction_open || ocr_setup_open || card_scan_open {
                 let _ = self.render_sidebar(window, cx);
             }

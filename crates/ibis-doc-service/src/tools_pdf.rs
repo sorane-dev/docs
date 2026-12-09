@@ -6,12 +6,21 @@
 
 use std::fs;
 
+use ibis_formats::foi_workflow::{
+    BatchRedactionConfig, FoiLawProfile, FoiProjectEntry, FoiRedactionProject,
+    build_foi_schedule_xlsx, build_schedule_rows, execute_batch_pdf_redaction,
+    render_foi_schedule_csv, render_foi_schedule_markdown,
+};
+use ibis_formats::pdf_redaction::{
+    decode_pdf_image_for_redaction, generate_foi_review_preview_pdf, stamp_redaction_reason_labels,
+};
 use ibis_pdf::PdfContainer;
 use ibis_pdf::page_ops::{
     PageTransformSpec, RedactionBox, RedactionOptions, merge_pdfs, transform_pages,
 };
 use ibis_pdf::redaction::{
-    PiiPreset, redact_boxes_with_decoder, scan_redaction_candidates, verify_redaction,
+    PiiPreset, inspect_foi_readiness, redact_boxes_with_decoder, scan_redaction_candidates,
+    verify_redaction,
 };
 use ibis_pdf::scene::{PdfRect, collect_pages};
 use ibis_pdf::signature::{
@@ -24,6 +33,35 @@ use crate::catalog::{Access, Tool, boolean, integer, object, string};
 use crate::paths;
 use crate::service::Args;
 use crate::{Service, ToolError};
+
+fn resolve_foi_profile(
+    service: &Service,
+    args: &Value,
+    near_path: &std::path::Path,
+) -> Result<FoiLawProfile, ToolError> {
+    if let Some(yaml_raw) = args.get("law_profile_path").and_then(|v| v.as_str())
+        && !yaml_raw.trim().is_empty()
+    {
+        let p = paths::resolve(&service.allow_dirs, yaml_raw, &["yaml", "yml"], true)?;
+        let text = fs::read_to_string(&p)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", p.display())))?;
+        return FoiLawProfile::from_yaml_str(&text).map_err(ToolError::invalid);
+    }
+    if let Some(id) = args.get("law_profile").and_then(|v| v.as_str()) {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
+            return FoiLawProfile::builtin(trimmed).ok_or_else(|| {
+                ToolError::invalid(format!(
+                    "unknown law_profile `{trimmed}` (expected jp-national-foi, jp-appi, tokyo-foi, generic, or auto)"
+                ))
+            });
+        }
+    }
+    if let Some((_, custom)) = FoiLawProfile::discover_for_dir(near_path) {
+        return Ok(custom);
+    }
+    Ok(FoiLawProfile::jp_national_foi())
+}
 
 fn pdf_trust_anchors(service: &Service, args: &Value) -> Result<Vec<Vec<u8>>, ToolError> {
     use std::io::Read;
@@ -357,9 +395,34 @@ fn list_pdf_redaction_candidates(service: &mut Service, args: &Value) -> Result<
 fn redact(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, &["pdf"], true)?;
     let out_path = paths::resolve(&service.allow_dirs, args.str_arg("output_path")?, &["pdf"], false)?;
+    let profile = resolve_foi_profile(service, args, &path)?;
     let audit_out_path = match args.get("audit_output_path").and_then(|v| v.as_str()) {
         Some(raw) if !raw.trim().is_empty() => {
             Some(paths::resolve(&service.allow_dirs, raw, &["json"], false)?)
+        }
+        _ => None,
+    };
+    let schedule_csv_path = match args.get("schedule_csv_path").and_then(|v| v.as_str()) {
+        Some(raw) if !raw.trim().is_empty() => {
+            Some(paths::resolve(&service.allow_dirs, raw, &["csv"], false)?)
+        }
+        _ => None,
+    };
+    let schedule_md_path = match args.get("schedule_markdown_path").and_then(|v| v.as_str()) {
+        Some(raw) if !raw.trim().is_empty() => {
+            Some(paths::resolve(&service.allow_dirs, raw, &["md", "markdown"], false)?)
+        }
+        _ => None,
+    };
+    let schedule_xlsx_path = match args.get("schedule_xlsx_path").and_then(|v| v.as_str()) {
+        Some(raw) if !raw.trim().is_empty() => {
+            Some(paths::resolve(&service.allow_dirs, raw, &["xlsx"], false)?)
+        }
+        _ => None,
+    };
+    let project_path = match args.get("project_path").and_then(|v| v.as_str()) {
+        Some(raw) if !raw.trim().is_empty() => {
+            Some(paths::resolve(&service.allow_dirs, raw, &["json"], true)?)
         }
         _ => None,
     };
@@ -405,12 +468,13 @@ fn redact(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
         draw_black_box,
         redact_form_xobjects,
         redact_images,
+        ..RedactionOptions::foi_default()
     };
 
     let original_bytes =
         fs::read(&path).map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
     let source_sha256 = crate::tools_security::sha256_hex(&original_bytes);
-    let mut current_bytes = original_bytes;
+    let mut current_bytes = original_bytes.clone();
 
     let mut classification_stripped = false;
     if strip_classification_label {
@@ -444,11 +508,58 @@ fn redact(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let mut all_boxes: Vec<RedactionBox> = Vec::new();
     let mut labeled_boxes: Vec<(RedactionBox, String)> = Vec::new();
     let mut audit_entries: Vec<Value> = Vec::new();
+    let mut schedule_items: Vec<(usize, String, String, String)> = Vec::new();
     let mut forbidden_queries: Vec<String> = queries
         .iter()
         .filter(|q| !q.is_empty())
         .map(|q| (*q).to_string())
         .collect();
+
+    if let Some(ref proj_path) = project_path {
+        let raw_proj = fs::read_to_string(proj_path)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", proj_path.display())))?;
+        let project = FoiRedactionProject::from_json_str(&raw_proj).map_err(ToolError::invalid)?;
+        let ignore_mismatch = args
+            .get("ignore_source_hash_mismatch")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !ignore_mismatch && !project.verify_source_sha256(&original_bytes) {
+            return Err(ToolError::invalid(
+                "project_path source_sha256 does not match the current PDF; re-review the draft or pass ignore_source_hash_mismatch=true",
+            ));
+        }
+        for entry in project.entries.iter().filter(|e| e.selected) {
+            let rbox = entry.to_redaction_box();
+            let reason = if !entry.reason.trim().is_empty() {
+                Some(entry.reason.trim().to_string())
+            } else {
+                default_reason_label
+                    .clone()
+                    .or_else(|| use_suggested_reasons.then(|| profile.reason_for_category(&entry.category).to_string()))
+            };
+            if let Some(ref lbl) = reason {
+                labeled_boxes.push((rbox, lbl.clone()));
+            }
+            schedule_items.push((
+                rbox.page_1based,
+                entry.category.clone(),
+                reason.clone().unwrap_or_else(|| profile.reason_for_category(&entry.category).to_string()),
+                entry.note.clone(),
+            ));
+            audit_entries.push(json!({
+                "page": rbox.page_1based,
+                "rect": {
+                    "x0": (rbox.rect.x0 * 100.0).round() / 100.0,
+                    "y0": (rbox.rect.y0 * 100.0).round() / 100.0,
+                    "x1": (rbox.rect.x1 * 100.0).round() / 100.0,
+                    "y1": (rbox.rect.y1 * 100.0).round() / 100.0,
+                },
+                "category": entry.category,
+                "reason": reason,
+            }));
+            all_boxes.push(rbox);
+        }
+    }
 
     if !queries.is_empty() || !presets.is_empty() {
         let candidates = scan_redaction_candidates(
@@ -466,12 +577,19 @@ fn redact(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
             if !forbidden_queries.iter().any(|q| q == &c.matched_text) {
                 forbidden_queries.push(c.matched_text);
             }
+            let profile_reason = profile.reason_for_category(&c.category).to_string();
             let reason = default_reason_label
                 .clone()
-                .or_else(|| use_suggested_reasons.then(|| c.suggested_reason.clone()));
+                .or_else(|| use_suggested_reasons.then_some(profile_reason.clone()));
             if let Some(ref lbl) = reason {
                 labeled_boxes.push((rbox, lbl.clone()));
             }
+            schedule_items.push((
+                rbox.page_1based,
+                c.category.clone(),
+                reason.clone().unwrap_or(profile_reason),
+                String::new(),
+            ));
             audit_entries.push(json!({
                 "page": rbox.page_1based,
                 "rect": {
@@ -524,6 +642,14 @@ fn redact(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
             if let Some(ref lbl) = box_reason {
                 labeled_boxes.push((rbox, lbl.clone()));
             }
+            schedule_items.push((
+                rbox.page_1based,
+                "box".to_string(),
+                box_reason
+                    .clone()
+                    .unwrap_or_else(|| profile.default_manual_reason.clone()),
+                String::new(),
+            ));
             audit_entries.push(json!({
                 "page": rbox.page_1based,
                 "rect": {
@@ -544,7 +670,7 @@ fn redact(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
             &current_bytes,
             &all_boxes,
             opts,
-            Some(&ibis_formats::pdf_redaction::decode_pdf_image_for_redaction),
+            Some(&decode_pdf_image_for_redaction),
         )
         .map_err(|e| ToolError::invalid(e.to_string()))?;
         current_bytes = next_bytes;
@@ -596,7 +722,7 @@ fn redact(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
 
     let reason_labels_applied = if draw_black_box && !labeled_boxes.is_empty() {
         current_bytes =
-            ibis_formats::pdf_redaction::stamp_redaction_reason_labels(&current_bytes, &labeled_boxes)
+            stamp_redaction_reason_labels(&current_bytes, &labeled_boxes)
                 .map_err(ToolError::invalid)?;
         labeled_boxes.len()
     } else {
@@ -607,11 +733,35 @@ fn redact(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
         .map_err(|e| ToolError::new("internal", format!("{}: {e}", out_path.display())))?;
     let output_sha256 = crate::tools_security::sha256_hex(&current_bytes);
 
+    let source_filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let schedule_rows = build_schedule_rows(source_filename, &schedule_items, &profile);
+    let mut schedule_written = serde_json::Map::new();
+    if let Some(ref csv_path) = schedule_csv_path {
+        let bytes = render_foi_schedule_csv(&schedule_rows, &profile);
+        fs::write(csv_path, bytes)
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", csv_path.display())))?;
+        schedule_written.insert("csv".to_string(), json!(csv_path.display().to_string()));
+    }
+    if let Some(ref md_path) = schedule_md_path {
+        let md = render_foi_schedule_markdown("不開示箇所一覧表", &schedule_rows, &profile);
+        fs::write(md_path, md)
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", md_path.display())))?;
+        schedule_written.insert("markdown".to_string(), json!(md_path.display().to_string()));
+    }
+    if let Some(ref xlsx_path) = schedule_xlsx_path {
+        let xlsx = build_foi_schedule_xlsx(&schedule_rows, &profile)
+            .map_err(|e| ToolError::new("internal", e))?;
+        fs::write(xlsx_path, xlsx)
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", xlsx_path.display())))?;
+        schedule_written.insert("xlsx".to_string(), json!(xlsx_path.display().to_string()));
+    }
+
     let audit_written = if let Some(ref audit_path) = audit_out_path {
         let cert = json!({
             "schema": "sorane.docs.pdf_redaction_audit.v1",
             "created_unix": crate::clock::unix_seconds(),
-            "source_filename": path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+            "law_profile": profile.id,
+            "source_filename": source_filename,
             "source_sha256": source_sha256,
             "output_filename": out_path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
             "output_sha256": output_sha256,
@@ -619,8 +769,10 @@ fn redact(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
             "removed_text_ops": report.removed_text_ops,
             "removed_glyphs": report.removed_glyphs,
             "removed_annots": report.removed_annots,
+            "removed_vector_paths": report.removed_vector_paths,
             "redacted_form_xobjects": report.redacted_form_xobjects,
             "redacted_images": report.redacted_images,
+            "stripped_hidden_entries": report.stripped_hidden_entries,
             "boxes_applied": report.boxes_applied,
             "reason_labels_applied": reason_labels_applied,
             "strip_metadata": strip_metadata,
@@ -640,20 +792,428 @@ fn redact(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     Ok(json!({
         "written": out_path.display().to_string(),
         "bytes": current_bytes.len(),
+        "law_profile": profile.id,
         "source_sha256": source_sha256,
         "output_sha256": output_sha256,
         "redacted_pages": report.redacted_pages,
         "removed_text_ops": report.removed_text_ops,
         "removed_glyphs": report.removed_glyphs,
         "removed_annots": report.removed_annots,
+        "removed_vector_paths": report.removed_vector_paths,
         "redacted_form_xobjects": report.redacted_form_xobjects,
         "redacted_images": report.redacted_images,
+        "stripped_hidden_entries": report.stripped_hidden_entries,
         "boxes_applied": report.boxes_applied,
         "reason_labels_applied": reason_labels_applied,
         "strip_metadata": strip_metadata,
         "classification_stripped": classification_stripped,
         "verification": verification_json,
         "audit_written": audit_written,
+        "schedule_written": Value::Object(schedule_written),
+    }))
+}
+
+fn get_foi_readiness(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, &["pdf"], true)?;
+    let bytes =
+        fs::read(&path).map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let queries: Vec<&str> = args
+        .get("queries")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    let preset_names: Vec<&str> = args
+        .get("presets")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_else(|| vec!["all_pii"]);
+    let presets = PiiPreset::parse_list(&preset_names);
+
+    let report = inspect_foi_readiness(&bytes, &presets, &queries)
+        .map_err(|e| ToolError::invalid(e.to_string()))?;
+
+    // Privacy-safe summary of residual PII candidates (page + category only, no raw PII text).
+    let mut residual_by_cat: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let mut residual_locations = Vec::with_capacity(report.residual_pii_candidates.len());
+    for c in &report.residual_pii_candidates {
+        *residual_by_cat.entry(c.category.clone()).or_insert(0) += 1;
+        residual_locations.push(json!({
+            "page": c.page_1based,
+            "category": c.category,
+        }));
+    }
+
+    Ok(json!({
+        "path": path.display().to_string(),
+        "ready": report.ready,
+        "page_count": report.page_count,
+        "revision_count": report.revision_count,
+        "is_encrypted": report.is_encrypted,
+        "has_info_dict": report.has_info_dict,
+        "has_xmp_metadata": report.has_xmp_metadata,
+        "has_embedded_files": report.has_embedded_files,
+        "has_acroform": report.has_acroform,
+        "has_outlines": report.has_outlines,
+        "has_struct_tree": report.has_struct_tree,
+        "pages_with_thumbnails": report.pages_with_thumbnails,
+        "pages_with_page_metadata": report.pages_with_page_metadata,
+        "pages_with_piece_info": report.pages_with_piece_info,
+        "remaining_annotations": report.remaining_annotations,
+        "actual_text_entries": report.actual_text_entries,
+        "residual_pii_count": report.residual_pii_candidates.len(),
+        "residual_pii_by_category": residual_by_cat,
+        "residual_pii_locations": residual_locations,
+        "checks": report.checks.iter().map(|c| json!({
+            "id": c.id,
+            "passed": c.passed,
+            "detail": c.detail,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+fn export_foi_review_pdf(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, &["pdf"], true)?;
+    let out_path = paths::resolve(&service.allow_dirs, args.str_arg("output_path")?, &["pdf"], false)?;
+    let profile = resolve_foi_profile(service, args, &path)?;
+    let project_out_path = match args.get("project_output_path").and_then(|v| v.as_str()) {
+        Some(raw) if !raw.trim().is_empty() => {
+            Some(paths::resolve(&service.allow_dirs, raw, &["json"], false)?)
+        }
+        _ => None,
+    };
+    let schedule_csv_path = match args.get("schedule_csv_path").and_then(|v| v.as_str()) {
+        Some(raw) if !raw.trim().is_empty() => {
+            Some(paths::resolve(&service.allow_dirs, raw, &["csv"], false)?)
+        }
+        _ => None,
+    };
+    let schedule_md_path = match args.get("schedule_markdown_path").and_then(|v| v.as_str()) {
+        Some(raw) if !raw.trim().is_empty() => {
+            Some(paths::resolve(&service.allow_dirs, raw, &["md", "markdown"], false)?)
+        }
+        _ => None,
+    };
+    let schedule_xlsx_path = match args.get("schedule_xlsx_path").and_then(|v| v.as_str()) {
+        Some(raw) if !raw.trim().is_empty() => {
+            Some(paths::resolve(&service.allow_dirs, raw, &["xlsx"], false)?)
+        }
+        _ => None,
+    };
+
+    let original_bytes =
+        fs::read(&path).map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let pages_filter: Option<Vec<usize>> = args
+        .get("pages")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_u64().map(|n| n as usize)).collect());
+    let queries: Vec<&str> = args
+        .get("queries")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    let has_explicit_boxes = args
+        .get("boxes")
+        .and_then(|v| v.as_array())
+        .is_some_and(|a| !a.is_empty());
+    let preset_names: Vec<&str> = args
+        .get("presets")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_else(|| {
+            if queries.is_empty() && !has_explicit_boxes {
+                vec!["all_pii"]
+            } else {
+                Vec::new()
+            }
+        });
+    let presets = PiiPreset::parse_list(&preset_names);
+    let header_banner = args
+        .get("header_banner")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut labeled_boxes: Vec<(RedactionBox, String)> = Vec::new();
+    let mut project_entries: Vec<FoiProjectEntry> = Vec::new();
+    let mut schedule_items: Vec<(usize, String, String, String)> = Vec::new();
+
+    if !queries.is_empty() || !presets.is_empty() {
+        let candidates = scan_redaction_candidates(
+            &original_bytes,
+            pages_filter.as_deref(),
+            &queries,
+            &presets,
+        )
+        .map_err(|e| ToolError::invalid(e.to_string()))?;
+        for c in candidates {
+            let reason = profile.reason_for_category(&c.category).to_string();
+            let rbox = RedactionBox {
+                page_1based: c.page_1based,
+                rect: c.rect,
+            };
+            labeled_boxes.push((rbox, reason.clone()));
+            project_entries.push(FoiProjectEntry {
+                page_1based: c.page_1based,
+                rect: [c.rect.x0, c.rect.y0, c.rect.x1, c.rect.y1],
+                category: c.category.clone(),
+                reason: reason.clone(),
+                note: String::new(),
+                selected: true,
+            });
+            schedule_items.push((c.page_1based, c.category, reason, String::new()));
+        }
+    }
+
+    if let Some(boxes_val) = args.get("boxes").and_then(|v| v.as_array()) {
+        for b in boxes_val {
+            let page_1based = b
+                .get("page")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| ToolError::invalid("each box requires integer 'page'"))?
+                as usize;
+            let x0 = b.get("x0").and_then(|v| v.as_f64()).ok_or_else(|| ToolError::invalid("box missing x0"))? as f32;
+            let y0 = b.get("y0").and_then(|v| v.as_f64()).ok_or_else(|| ToolError::invalid("box missing y0"))? as f32;
+            let x1 = b.get("x1").and_then(|v| v.as_f64()).ok_or_else(|| ToolError::invalid("box missing x1"))? as f32;
+            let y1 = b.get("y1").and_then(|v| v.as_f64()).ok_or_else(|| ToolError::invalid("box missing y1"))? as f32;
+            let reason = b
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| profile.default_manual_reason.clone());
+            let note = b
+                .get("note")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let rbox = RedactionBox {
+                page_1based,
+                rect: PdfRect { x0, y0, x1, y1 },
+            };
+            labeled_boxes.push((rbox, reason.clone()));
+            project_entries.push(FoiProjectEntry {
+                page_1based,
+                rect: [x0, y0, x1, y1],
+                category: "manual".to_string(),
+                reason: reason.clone(),
+                note: note.clone(),
+                selected: true,
+            });
+            schedule_items.push((page_1based, "manual".to_string(), reason, note));
+        }
+    }
+
+    let preview_bytes =
+        generate_foi_review_preview_pdf(&original_bytes, &labeled_boxes, header_banner)
+            .map_err(ToolError::invalid)?;
+    fs::write(&out_path, &preview_bytes)
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", out_path.display())))?;
+
+    let source_filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let project_written = if let Some(ref proj_path) = project_out_path {
+        let project = FoiRedactionProject::new(
+            &profile.id,
+            source_filename,
+            &original_bytes,
+            crate::clock::unix_seconds(),
+            project_entries,
+        );
+        let json_str = project
+            .to_json_pretty()
+            .map_err(|e| ToolError::new("internal", e))?;
+        fs::write(proj_path, json_str)
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", proj_path.display())))?;
+        Some(proj_path.display().to_string())
+    } else {
+        None
+    };
+
+    let schedule_rows = build_schedule_rows(source_filename, &schedule_items, &profile);
+    let mut schedule_written = serde_json::Map::new();
+    if let Some(ref csv_path) = schedule_csv_path {
+        fs::write(csv_path, render_foi_schedule_csv(&schedule_rows, &profile))
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", csv_path.display())))?;
+        schedule_written.insert("csv".to_string(), json!(csv_path.display().to_string()));
+    }
+    if let Some(ref md_path) = schedule_md_path {
+        fs::write(
+            md_path,
+            render_foi_schedule_markdown("不開示箇所一覧表（決裁確認案）", &schedule_rows, &profile),
+        )
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", md_path.display())))?;
+        schedule_written.insert("markdown".to_string(), json!(md_path.display().to_string()));
+    }
+    if let Some(ref xlsx_path) = schedule_xlsx_path {
+        let xlsx = build_foi_schedule_xlsx(&schedule_rows, &profile)
+            .map_err(|e| ToolError::new("internal", e))?;
+        fs::write(xlsx_path, xlsx)
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", xlsx_path.display())))?;
+        schedule_written.insert("xlsx".to_string(), json!(xlsx_path.display().to_string()));
+    }
+
+    Ok(json!({
+        "written": out_path.display().to_string(),
+        "bytes": preview_bytes.len(),
+        "law_profile": profile.id,
+        "boxes_marked": labeled_boxes.len(),
+        "review_only_non_destructive": true,
+        "project_written": project_written,
+        "schedule_written": Value::Object(schedule_written),
+    }))
+}
+
+fn export_foi_batch_redaction(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let out_dir = paths::resolve_output_dir(&service.allow_dirs, args.str_arg("output_dir")?)?;
+
+    let mut pdf_paths: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(raw_dir) = args.get("input_dir").and_then(|v| v.as_str())
+        && !raw_dir.trim().is_empty()
+    {
+        let in_dir = paths::resolve_output_dir(&service.allow_dirs, raw_dir)?;
+        if !in_dir.is_dir() {
+            return Err(ToolError::invalid(format!(
+                "input_dir `{}` is not a directory",
+                in_dir.display()
+            )));
+        }
+        let entries = fs::read_dir(&in_dir)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", in_dir.display())))?;
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+            {
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if !name.ends_with("-redacted.pdf") {
+                    pdf_paths.push(p);
+                }
+            }
+        }
+        pdf_paths.sort();
+    }
+    if let Some(arr) = args.get("input_paths").and_then(|v| v.as_array()) {
+        for item in arr {
+            let raw = item
+                .as_str()
+                .ok_or_else(|| ToolError::invalid("each input_paths item must be a string"))?;
+            let p = paths::resolve(&service.allow_dirs, raw, &["pdf"], true)?;
+            if !pdf_paths.contains(&p) {
+                pdf_paths.push(p);
+            }
+        }
+    }
+    if pdf_paths.is_empty() {
+        return Err(ToolError::invalid(
+            "no input PDF files found (provide input_dir or non-empty input_paths)",
+        ));
+    }
+
+    let profile = resolve_foi_profile(service, args, &pdf_paths[0])?;
+    let queries: Vec<String> = args
+        .get("queries")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let preset_names: Vec<&str> = args
+        .get("presets")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_else(|| vec!["all_pii"]);
+    let presets = PiiPreset::parse_list(&preset_names);
+    let stamp_reason_labels = args
+        .get("stamp_reason_labels")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let strip_classification_label = args
+        .get("strip_classification_label")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let write_xlsx_schedule = args
+        .get("write_xlsx_schedule")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    let mut inputs = Vec::with_capacity(pdf_paths.len());
+    for p in &pdf_paths {
+        let name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("document.pdf")
+            .to_string();
+        let bytes =
+            fs::read(p).map_err(|e| ToolError::invalid(format!("{}: {e}", p.display())))?;
+        inputs.push((name, bytes));
+    }
+
+    let config = BatchRedactionConfig {
+        presets,
+        queries,
+        profile: profile.clone(),
+        stamp_reason_labels,
+        strip_classification_label,
+        created_unix: crate::clock::unix_seconds(),
+    };
+    let batch = execute_batch_pdf_redaction(&inputs, &config);
+
+    fs::create_dir_all(&out_dir)
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", out_dir.display())))?;
+
+    for file in &batch.files {
+        if let Some(ref pdf_bytes) = file.redacted_pdf {
+            let dest = out_dir.join(&file.summary.redacted_filename);
+            fs::write(&dest, pdf_bytes)
+                .map_err(|e| ToolError::new("internal", format!("{}: {e}", dest.display())))?;
+        }
+        if let Some(ref audit_json) = file.audit_json {
+            let dest = out_dir.join(&file.summary.audit_filename);
+            fs::write(&dest, audit_json)
+                .map_err(|e| ToolError::new("internal", format!("{}: {e}", dest.display())))?;
+        }
+    }
+
+    let summary_path = out_dir.join("batch-summary.json");
+    let summary_bytes = serde_json::to_vec_pretty(&batch.summary)
+        .map_err(|e| ToolError::new("internal", e.to_string()))?;
+    fs::write(&summary_path, &summary_bytes)
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", summary_path.display())))?;
+
+    let csv_path = out_dir.join("non-disclosure-schedule.csv");
+    fs::write(&csv_path, render_foi_schedule_csv(&batch.schedule_rows, &profile))
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", csv_path.display())))?;
+
+    let md_path = out_dir.join("non-disclosure-schedule.md");
+    fs::write(
+        &md_path,
+        render_foi_schedule_markdown("一括不開示箇所一覧表", &batch.schedule_rows, &profile),
+    )
+    .map_err(|e| ToolError::new("internal", format!("{}: {e}", md_path.display())))?;
+
+    let xlsx_written = if write_xlsx_schedule {
+        let xlsx_path = out_dir.join("non-disclosure-schedule.xlsx");
+        let xlsx_bytes = build_foi_schedule_xlsx(&batch.schedule_rows, &profile)
+            .map_err(|e| ToolError::new("internal", e))?;
+        fs::write(&xlsx_path, xlsx_bytes)
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", xlsx_path.display())))?;
+        Some(xlsx_path.display().to_string())
+    } else {
+        None
+    };
+
+    Ok(json!({
+        "output_dir": out_dir.display().to_string(),
+        "batch_summary_written": summary_path.display().to_string(),
+        "schedule_csv_written": csv_path.display().to_string(),
+        "schedule_markdown_written": md_path.display().to_string(),
+        "schedule_xlsx_written": xlsx_written,
+        "summary": batch.summary,
     }))
 }
 
@@ -839,17 +1399,128 @@ pub(crate) fn tools() -> Vec<Tool> {
                         ("draw_black_box", boolean("Draw solid black boxes over redacted areas (default true).")),
                         ("redact_form_xobjects", boolean("Recursively redact text/images inside intersecting Form XObjects instead of refusing (default true).")),
                         ("redact_images", boolean("Destructively black out intersecting pixels of Image XObjects (JPEG/PNG/Flate/Raw) instead of refusing (default true).")),
+                        ("law_profile", string("Statutory/ordinance reason profile: jp-national-foi, jp-appi, tokyo-foi, generic, or auto (discovers .sorane/foi-reasons.yaml).")),
+                        ("law_profile_path", string("Optional path to a custom .yaml/.yml FOI reason profile (sorane.foi.reasons.v1).")),
+                        ("project_path", string("Optional path to a .sorane-redact.json editable redaction draft (sorane.docs.foi_redaction_project.v1).")),
+                        ("ignore_source_hash_mismatch", boolean("Allow applying project_path even if the PDF SHA-256 changed since the draft was saved (default false).")),
                         ("reason_label", string("Optional default FOI non-disclosure reason text stamped in white inside every black box (e.g. '5条1号', '非開示').")),
-                        ("use_suggested_reasons", boolean("When reason_label is omitted, stamp each preset's default FOI reason code (e.g. '5条1号' / '5条2号イ') inside its black box (default false).")),
+                        ("use_suggested_reasons", boolean("When reason_label is omitted, stamp each preset's statutory reason code from law_profile inside its black box (default false).")),
                         ("strip_classification_label", boolean("Remove any Sorane-managed classification banner/metadata before redaction (default false).")),
                         ("verify", boolean("Run post-redaction leak verification re-scanning every page before stamping reason labels (default true).")),
                         ("strict_verify", boolean("Refuse to write output_path if post-redaction verification detects any remaining text inside redacted boxes or forbidden queries (default true).")),
                         ("audit_output_path", string("Optional .json path to write a privacy-safe FOI redaction audit certificate (sorane.docs.pdf_redaction_audit.v1, omitting raw redacted PII).")),
+                        ("schedule_csv_path", string("Optional .csv path to write a UTF-8 BOM official Non-Disclosure Schedule (不開示箇所一覧表).")),
+                        ("schedule_markdown_path", string("Optional .md path to write a Markdown official Non-Disclosure Schedule (不開示箇所一覧表).")),
+                        ("schedule_xlsx_path", string("Optional .xlsx path to write an Excel official Non-Disclosure Schedule (不開示箇所一覧表).")),
                     ],
                     &["path", "output_path"],
                 )
             },
             run: redact,
+        },
+        Tool {
+            name: "app_get_foi_readiness",
+            description: "Run an independent pre-disclosure forensic checklist on a PDF prior to Freedom of Information release: verifies single-revision clean rewrite, unencrypted status, absence of /Info, XMP /Metadata, /Thumb thumbnails, /PieceInfo, /EmbeddedFiles, /AcroForm, /Outlines, /StructTreeRoot, /Annots, Marked Content /ActualText, and zero residual PII or forbidden query hits.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable PDF file path to inspect before public disclosure.")),
+                        (
+                            "presets",
+                            json!({
+                                "type": "array",
+                                "description": "PII presets to scan for residual leaks (default ['all_pii']).",
+                                "items": {"type": "string"}
+                            }),
+                        ),
+                        (
+                            "queries",
+                            json!({"type": "array", "items": {"type": "string"}, "description": "Optional forbidden literal strings that must not appear in the PDF."}),
+                        ),
+                    ],
+                    &["path"],
+                )
+            },
+            run: get_foi_readiness,
+        },
+        Tool {
+            name: "app_export_foi_review_pdf",
+            description: "Generate a non-destructive Freedom of Information approval review PDF (決裁確認用プレビュー) overlaying translucent crimson boxes, solid red borders, statutory reason pill tags, and a review-only warning banner while keeping original text fully readable underneath. Optionally writes an editable .sorane-redact.json project draft and official Non-Disclosure Schedule (.md/.csv/.xlsx).",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Source PDF file path.")),
+                        ("output_path", string("Destination approval review preview PDF file path.")),
+                        (
+                            "presets",
+                            json!({
+                                "type": "array",
+                                "description": "PII presets to highlight (defaults to ['all_pii'] when queries and boxes are omitted).",
+                                "items": {"type": "string"}
+                            }),
+                        ),
+                        ("queries", json!({"type": "array", "items": {"type": "string"}})),
+                        ("pages", json!({"type": "array", "items": {"type": "integer", "minimum": 1}})),
+                        (
+                            "boxes",
+                            json!({
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": ["page", "x0", "y0", "x1", "y1"],
+                                    "properties": {
+                                        "page": {"type": "integer", "minimum": 1},
+                                        "x0": {"type": "number"},
+                                        "y0": {"type": "number"},
+                                        "x1": {"type": "number"},
+                                        "y1": {"type": "number"},
+                                        "reason": {"type": "string"},
+                                        "note": {"type": "string"}
+                                    }
+                                }
+                            }),
+                        ),
+                        ("law_profile", string("Statutory reason profile: jp-national-foi, jp-appi, tokyo-foi, generic, or auto.")),
+                        ("law_profile_path", string("Optional custom .yaml/.yml FOI reason profile path.")),
+                        ("header_banner", string("Optional custom top review-only banner text.")),
+                        ("project_output_path", string("Optional .json path to write a privacy-safe .sorane-redact.json draft project.")),
+                        ("schedule_csv_path", string("Optional .csv path to write a UTF-8 BOM Non-Disclosure Schedule.")),
+                        ("schedule_markdown_path", string("Optional .md path to write a Markdown Non-Disclosure Schedule.")),
+                        ("schedule_xlsx_path", string("Optional .xlsx path to write an Excel Non-Disclosure Schedule.")),
+                    ],
+                    &["path", "output_path"],
+                )
+            },
+            run: export_foi_review_pdf,
+        },
+        Tool {
+            name: "app_export_foi_batch_redaction",
+            description: "Batch-redact multiple PDFs in a folder or explicit file list using forensic FOI defaults, mandatory zero-leak verification, and pre-disclosure readiness checks. Writes redacted PDFs, per-file privacy-safe *.audit.json certificates, batch-summary.json, and combined non-disclosure-schedule.{csv,md,xlsx} into output_dir.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("input_dir", string("Optional source folder containing PDF files to batch-redact.")),
+                        ("input_paths", json!({"type": "array", "items": {"type": "string"}, "description": "Optional explicit list of source PDF paths."})),
+                        ("output_dir", string("Destination directory (created inside allowed folders) for redacted PDFs, audit JSONs, batch-summary.json, and combined schedules.")),
+                        ("presets", json!({"type": "array", "items": {"type": "string"}, "description": "PII presets (default ['all_pii'])."})),
+                        ("queries", json!({"type": "array", "items": {"type": "string"}})),
+                        ("law_profile", string("Statutory reason profile: jp-national-foi, jp-appi, tokyo-foi, generic, or auto.")),
+                        ("law_profile_path", string("Optional custom .yaml/.yml FOI reason profile path.")),
+                        ("stamp_reason_labels", boolean("Stamp white statutory reason codes inside redacted black boxes (default true).")),
+                        ("strip_classification_label", boolean("Strip Sorane-managed classification banners/metadata before redaction (default false).")),
+                        ("write_xlsx_schedule", boolean("Also emit combined non-disclosure-schedule.xlsx alongside CSV and Markdown (default true).")),
+                    ],
+                    &["output_dir"],
+                )
+            },
+            run: export_foi_batch_redaction,
         },
     ]
 }
@@ -1062,6 +1733,104 @@ mod tests {
         assert_eq!(audit_json["verification"]["verified_zero_leak"], true);
         assert_eq!(audit_json["entries"].as_array().unwrap().len(), 2);
         assert_eq!(audit_json["entries"][0]["reason"], "5条1号");
+    }
+
+    #[test]
+    fn foi_review_project_readiness_and_batch_mcp_tools_e2e() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("case-a.pdf");
+        let src2 = dir.path().join("case-b.pdf");
+        let review_pdf = dir.path().join("case-a-review.pdf");
+        let project_json = dir.path().join("case-a.sorane-redact.json");
+        let final_pdf = dir.path().join("case-a-disclosed.pdf");
+        let sched_csv = dir.path().join("schedule.csv");
+        let sched_xlsx = dir.path().join("schedule.xlsx");
+        let batch_out = dir.path().join("batch-out");
+
+        fs::write(&src, minimal_pdf("CaseA TEL 090-1111-2222 End")).unwrap();
+        fs::write(&src2, minimal_pdf("CaseB Mail citizen@example.jp End")).unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+
+        // 1. Pre-redaction readiness check must fail (residual PII present).
+        let before = svc
+            .call("app_get_foi_readiness", &json!({ "path": src.to_str().unwrap() }))
+            .unwrap();
+        assert_eq!(before["ready"], false);
+        assert_eq!(before["residual_pii_count"], 1);
+        assert!(!before.to_string().contains("090-1111-2222"));
+
+        // 2. Export translucent crimson review preview PDF + .sorane-redact.json draft + schedules under tokyo-foi.
+        let rev = svc
+            .call(
+                "app_export_foi_review_pdf",
+                &json!({
+                    "path": src.to_str().unwrap(),
+                    "output_path": review_pdf.to_str().unwrap(),
+                    "law_profile": "tokyo-foi",
+                    "project_output_path": project_json.to_str().unwrap(),
+                    "schedule_csv_path": sched_csv.to_str().unwrap(),
+                    "schedule_xlsx_path": sched_xlsx.to_str().unwrap(),
+                }),
+            )
+            .unwrap();
+        assert_eq!(rev["law_profile"], "tokyo-foi");
+        assert_eq!(rev["boxes_marked"], 1);
+        assert!(review_pdf.is_file());
+        assert!(project_json.is_file());
+        assert!(sched_csv.is_file());
+        assert!(sched_xlsx.is_file());
+        let proj_text = fs::read_to_string(&project_json).unwrap();
+        assert!(proj_text.contains("7条2号"));
+        assert!(!proj_text.contains("090-1111-2222"));
+
+        // 3. Apply approved .sorane-redact.json draft in pdf_redact and verify readiness == true!
+        let applied = svc
+            .call(
+                "pdf_redact",
+                &json!({
+                    "path": src.to_str().unwrap(),
+                    "output_path": final_pdf.to_str().unwrap(),
+                    "law_profile": "tokyo-foi",
+                    "project_path": project_json.to_str().unwrap(),
+                }),
+            )
+            .unwrap();
+        assert_eq!(applied["boxes_applied"], 1);
+        assert_eq!(applied["verification"]["verified_zero_leak"], true);
+
+        let after = svc
+            .call("app_get_foi_readiness", &json!({ "path": final_pdf.to_str().unwrap() }))
+            .unwrap();
+        assert_eq!(after["ready"], true, "readiness checks: {after}");
+        assert_eq!(after["residual_pii_count"], 0);
+
+        // 4. Batch-redact a dedicated folder containing both PDFs.
+        let batch_in = dir.path().join("batch-in");
+        fs::create_dir_all(&batch_in).unwrap();
+        fs::copy(&src, batch_in.join("case-a.pdf")).unwrap();
+        fs::copy(&src2, batch_in.join("case-b.pdf")).unwrap();
+
+        let batch = svc
+            .call(
+                "app_export_foi_batch_redaction",
+                &json!({
+                    "input_dir": batch_in.to_str().unwrap(),
+                    "output_dir": batch_out.to_str().unwrap(),
+                    "law_profile": "jp-appi",
+                }),
+            )
+            .unwrap();
+        assert_eq!(batch["summary"]["total_files"], 2);
+        assert_eq!(batch["summary"]["succeeded_files"], 2);
+        assert_eq!(batch["summary"]["verified_zero_leak_files"], 2);
+        assert_eq!(batch["summary"]["foi_ready_files"], 2);
+        assert!(batch_out.join("batch-summary.json").is_file());
+        assert!(batch_out.join("non-disclosure-schedule.csv").is_file());
+        assert!(batch_out.join("non-disclosure-schedule.md").is_file());
+        assert!(batch_out.join("non-disclosure-schedule.xlsx").is_file());
+        assert!(batch_out.join("case-a-redacted.pdf").is_file());
+        assert!(batch_out.join("case-b-redacted.pdf").is_file());
     }
 }
 

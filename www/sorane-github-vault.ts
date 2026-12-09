@@ -44,6 +44,8 @@ declare global {
   interface Window {
     soraneRecordRecent?: (input: RecentOpenInput) => Promise<void>;
     soraneSaveToGitHub?: (name: string, bytes: Uint8Array) => Promise<{ handled: boolean; name: string | null }>;
+    soranePersistWebVaultFile?: (relPath: string, bytes: Uint8Array) => void;
+    soraneSilentVaultSave?: (name: string, bytes: Uint8Array) => void;
     soraneSuggestNoteFileName?: (rawName: string, bytes: Uint8Array) => string;
     ibisOfficeAiModels?: (copilotToken?: string) => Promise<string>;
     ibisOfficeAiStream?: (body: string, csrf: string, onLine: (line: string) => void, copilotToken?: string) => Promise<void>;
@@ -312,7 +314,7 @@ if (!params.has('host')) {
     dialog.append(searchInput);
 
     const repoList = document.createElement('div');
-    repoList.style.cssText = 'display:flex;flex-direction:column;gap:6px;max-height:190px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;padding:8px';
+    repoList.style.cssText = 'display:flex;flex-direction:column;gap:6px;max-height:240px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;padding:8px';
     dialog.append(repoList);
 
     const manualForm = document.createElement('form');
@@ -517,8 +519,20 @@ if (!params.has('host')) {
     let allRepos: GitHubRepoSummary[] = [];
     function renderRepos(filterText: string) {
       repoList.innerHTML = '';
-      const q = filterText.trim().toLowerCase();
-      const filtered = allRepos.filter((r) => !q || r.fullName.toLowerCase().includes(q));
+      const tokens = filterText.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const filtered = allRepos.filter((r) => {
+        if (!tokens.length) return true;
+        const hay = r.fullName.toLowerCase();
+        return tokens.every((tok) => hay.includes(tok));
+      });
+      if (allRepos.length > 0) {
+        const countLine = document.createElement('div');
+        countLine.style.cssText = 'font-size:11px;color:#64748b;padding:0 2px 2px';
+        countLine.textContent = tokens.length
+          ? `${filtered.length} / ${allRepos.length} 件を表示`
+          : `全 ${allRepos.length} 件（更新順）`;
+        repoList.append(countLine);
+      }
       if (!filtered.length) {
         const empty = document.createElement('div');
         empty.style.cssText = 'color:#64748b;font-size:12px;padding:6px';
@@ -758,6 +772,40 @@ if (!params.has('host')) {
   }
 
   window.soraneSaveToGitHub = saveToGitHub;
+
+  window.soranePersistWebVaultFile = (relPath: string, bytes: Uint8Array) => {
+    const cleanPath = (relPath || '').trim().replace(/^\/+/, '');
+    if (!cleanPath) return;
+    if (session.loggedIn && session.vault) {
+      const headers: Record<string, string> = {
+        'X-Commit-Message': `Update ${cleanPath}`,
+      };
+      if (openedRepoFile?.path === cleanPath && openedRepoFile.etag) {
+        headers['If-Match'] = openedRepoFile.etag;
+      }
+      void fetch(`/api/github/file?path=${encodeURIComponent(cleanPath)}`, {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers,
+        body: bytes as unknown as BodyInit,
+      })
+        .then(async (res) => {
+          const data = (await res.json().catch(() => ({}))) as { sha?: string };
+          if (res.ok && data.sha) {
+            const savedName = cleanPath.split('/').pop() || cleanPath;
+            if (!openedRepoFile || openedRepoFile.path === cleanPath) {
+              openedRepoFile = { path: cleanPath, name: savedName, etag: `"${data.sha}"` };
+            }
+            void refreshRepoTree();
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+    if (typeof window.soraneSilentVaultSave === 'function') {
+      window.soraneSilentVaultSave(cleanPath, bytes);
+    }
+  };
 
   // Keep supporting ibisoffice:download if dispatched by embed/export callers.
   window.addEventListener('ibisoffice:download', (event: Event) => {

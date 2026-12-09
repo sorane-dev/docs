@@ -105,12 +105,41 @@ pub struct ColorTokens {
     pub link: Option<String>,
     #[serde(default)]
     pub visited_link: Option<String>,
+    /// Optional semantic status colours for callouts, alerts, and status badges.
+    #[serde(default)]
+    pub info: Option<String>,
+    #[serde(default)]
+    pub success: Option<String>,
+    #[serde(default)]
+    pub warning: Option<String>,
+    #[serde(default)]
+    pub danger: Option<String>,
     /// Ordered accent palette mapped to OOXML `accent1`..`accent6`.
     #[serde(default)]
     pub accents: Vec<String>,
     /// Optional chart series colour sequence override (falls back to `accents`).
     #[serde(default)]
     pub chart: Vec<String>,
+}
+
+/// Resolved semantic status colours (info / success / warning / danger) derived from design tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SemanticColors {
+    pub info: Rgb,
+    pub success: Rgb,
+    pub warning: Rgb,
+    pub danger: Rgb,
+}
+
+impl SemanticColors {
+    pub fn from_primary(primary: Rgb) -> Self {
+        Self {
+            info: primary,
+            success: Rgb(0x197A4B),
+            warning: Rgb(0xB45309),
+            danger: Rgb(0xC62828),
+        }
+    }
 }
 
 /// Typography size scale (values in points; YAML also accepts `pt`, `px`, `rem` strings).
@@ -239,7 +268,405 @@ pub struct DesignTokens {
     pub classification: Option<ClassificationLabelTokens>,
 }
 
-/// Slide layout declaration entry (`layouts.yaml`, format definition and loading only in this increment).
+/// Cover-page decorative accent style for templated DOCX documents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverAccentStyle {
+    /// DS-671.1-inspired vertical white-to-primary gradient graphic with organic dither at bottom.
+    #[default]
+    BottomGradientDither,
+    /// Full-width solid brand bar along the top of the cover page (GOV.UK / Material style).
+    TopSolidBar,
+    /// Vertical primary accent stripe on the left side of the cover header block (USWDS / Carbon style).
+    LeftAccentStripe,
+    /// Clean horizontal accent rule below the cover metadata block (Academic / Minimal style).
+    MinimalRule,
+    /// No cover accent graphic.
+    None,
+}
+
+/// Chapter heading (H1) decorative layout style for templated DOCX documents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChapterHeadingStyle {
+    /// DS-671.1-inspired oversized chapter numeral stacked above the bold chapter title.
+    #[default]
+    OversizedNumeralStack,
+    /// Bold chapter title underlined with a solid primary accent rule (GOV.UK / USWDS style).
+    BottomRule,
+    /// Bold chapter title with a vertical primary accent bar on the left (Carbon style).
+    LeftAccentBar,
+    /// Clean typographic chapter heading without extra borders.
+    Plain,
+}
+
+/// Section heading (H2) rule style for templated DOCX documents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SectionRuleStyle {
+    /// DS-671.1 signature dotted primary rule above H2.
+    #[default]
+    TopDotted,
+    /// Solid primary rule above H2.
+    TopSolid,
+    /// Subtle solid rule below H2.
+    BottomThin,
+    /// No border rule on H2.
+    None,
+}
+
+/// Visual styling preset for Markdown tables in templated DOCX documents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TableVisualStyle {
+    /// Subtle primary-tinted header with bold primary text and 1.5pt primary bottom accent line.
+    #[default]
+    TintHeaderAccentBottom,
+    /// High-contrast solid primary header with white bold text (GOV.UK / Carbon style).
+    SolidHeader,
+    /// Clean booktabs-style horizontal rules only without vertical borders (Academic / Editorial style).
+    MinimalHorizontal,
+}
+
+/// Declarative DOCX document template profile in `styles.yaml` (`document:` section).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct DocumentProfileConfig {
+    #[serde(default)]
+    pub cover_accent: Option<CoverAccentStyle>,
+    #[serde(default)]
+    pub chapter_heading: Option<ChapterHeadingStyle>,
+    #[serde(default)]
+    pub section_rule: Option<SectionRuleStyle>,
+    #[serde(default)]
+    pub table_style: Option<TableVisualStyle>,
+    #[serde(default)]
+    pub toc_title: Option<String>,
+    #[serde(default)]
+    pub footer_page_prefix: Option<String>,
+    #[serde(default)]
+    pub margin_top_mm: Option<f64>,
+    #[serde(default)]
+    pub margin_bottom_mm: Option<f64>,
+    #[serde(default)]
+    pub margin_left_mm: Option<f64>,
+    #[serde(default)]
+    pub margin_right_mm: Option<f64>,
+    #[serde(default)]
+    pub body_size_pt: Option<f64>,
+    #[serde(default)]
+    pub line_height: Option<f64>,
+    /// Optional relative path (inside the design system directory) to a cover logo image (PNG/JPEG).
+    #[serde(default)]
+    pub cover_logo: Option<String>,
+    /// Optional cover logo display height in millimetres (default 12mm).
+    #[serde(default)]
+    pub cover_logo_height_mm: Option<f64>,
+    /// Optional relative path (inside the design system directory) to a custom cover bottom/accent graphic (PNG/JPEG).
+    #[serde(default)]
+    pub cover_background: Option<String>,
+}
+
+/// Resolved DOCX document template profile combining built-in preset defaults and `styles.yaml` overrides.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentTemplateProfile {
+    pub cover_accent: CoverAccentStyle,
+    pub chapter_heading: ChapterHeadingStyle,
+    pub section_rule: SectionRuleStyle,
+    pub table_style: TableVisualStyle,
+    pub toc_title: String,
+    pub footer_page_prefix: String,
+    pub margin_top_emu: Emu,
+    pub margin_bottom_emu: Emu,
+    pub margin_left_emu: Emu,
+    pub margin_right_emu: Emu,
+    pub body_size_hp: u32,
+    pub line_height_240: u32,
+    pub cover_logo: Option<PathBuf>,
+    pub cover_logo_height_emu: Emu,
+    pub cover_background: Option<PathBuf>,
+}
+
+impl Default for DocumentTemplateProfile {
+    fn default() -> Self {
+        Self::for_preset("dads")
+    }
+}
+
+impl DocumentTemplateProfile {
+    /// Built-in document template profile tailored to each design system preset.
+    pub fn for_preset(name: &str) -> Self {
+        let mm = |v: f64| -> Emu { (v * EMU_PER_MM).round() as Emu };
+        let default_logo_h = mm(12.0);
+        match name.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "dads" | "digital-agency" => Self {
+                cover_accent: CoverAccentStyle::BottomGradientDither,
+                chapter_heading: ChapterHeadingStyle::OversizedNumeralStack,
+                section_rule: SectionRuleStyle::TopDotted,
+                table_style: TableVisualStyle::TintHeaderAccentBottom,
+                toc_title: "CONTENTS".to_string(),
+                footer_page_prefix: "page ".to_string(),
+                margin_top_emu: mm(22.0),
+                margin_bottom_emu: mm(22.0),
+                margin_left_emu: mm(18.0),
+                margin_right_emu: mm(18.0),
+                body_size_hp: 950,
+                line_height_240: 360,
+                cover_logo: None,
+                cover_logo_height_emu: default_logo_h,
+                cover_background: None,
+            },
+            "gov-uk" | "govuk" => Self {
+                cover_accent: CoverAccentStyle::TopSolidBar,
+                chapter_heading: ChapterHeadingStyle::BottomRule,
+                section_rule: SectionRuleStyle::BottomThin,
+                table_style: TableVisualStyle::SolidHeader,
+                toc_title: "Contents".to_string(),
+                footer_page_prefix: "Page ".to_string(),
+                margin_top_emu: mm(22.0),
+                margin_bottom_emu: mm(22.0),
+                margin_left_emu: mm(20.0),
+                margin_right_emu: mm(20.0),
+                body_size_hp: 1050,
+                line_height_240: 348,
+                cover_logo: None,
+                cover_logo_height_emu: default_logo_h,
+                cover_background: None,
+            },
+            "uswds" => Self {
+                cover_accent: CoverAccentStyle::LeftAccentStripe,
+                chapter_heading: ChapterHeadingStyle::BottomRule,
+                section_rule: SectionRuleStyle::TopSolid,
+                table_style: TableVisualStyle::TintHeaderAccentBottom,
+                toc_title: "Contents".to_string(),
+                footer_page_prefix: "Page ".to_string(),
+                margin_top_emu: mm(22.0),
+                margin_bottom_emu: mm(22.0),
+                margin_left_emu: mm(20.0),
+                margin_right_emu: mm(20.0),
+                body_size_hp: 1000,
+                line_height_240: 348,
+                cover_logo: None,
+                cover_logo_height_emu: default_logo_h,
+                cover_background: None,
+            },
+            "carbon" => Self {
+                cover_accent: CoverAccentStyle::LeftAccentStripe,
+                chapter_heading: ChapterHeadingStyle::LeftAccentBar,
+                section_rule: SectionRuleStyle::TopSolid,
+                table_style: TableVisualStyle::SolidHeader,
+                toc_title: "Contents".to_string(),
+                footer_page_prefix: String::new(),
+                margin_top_emu: mm(20.0),
+                margin_bottom_emu: mm(20.0),
+                margin_left_emu: mm(18.0),
+                margin_right_emu: mm(18.0),
+                body_size_hp: 950,
+                line_height_240: 348,
+                cover_logo: None,
+                cover_logo_height_emu: default_logo_h,
+                cover_background: None,
+            },
+            "material" | "m3" => Self {
+                cover_accent: CoverAccentStyle::TopSolidBar,
+                chapter_heading: ChapterHeadingStyle::Plain,
+                section_rule: SectionRuleStyle::BottomThin,
+                table_style: TableVisualStyle::TintHeaderAccentBottom,
+                toc_title: "Contents".to_string(),
+                footer_page_prefix: String::new(),
+                margin_top_emu: mm(22.0),
+                margin_bottom_emu: mm(22.0),
+                margin_left_emu: mm(20.0),
+                margin_right_emu: mm(20.0),
+                body_size_hp: 1000,
+                line_height_240: 348,
+                cover_logo: None,
+                cover_logo_height_emu: default_logo_h,
+                cover_background: None,
+            },
+            "academic" | "editorial" => Self {
+                cover_accent: CoverAccentStyle::MinimalRule,
+                chapter_heading: ChapterHeadingStyle::BottomRule,
+                section_rule: SectionRuleStyle::None,
+                table_style: TableVisualStyle::MinimalHorizontal,
+                toc_title: "Table of Contents".to_string(),
+                footer_page_prefix: String::new(),
+                margin_top_emu: mm(25.0),
+                margin_bottom_emu: mm(25.0),
+                margin_left_emu: mm(22.0),
+                margin_right_emu: mm(22.0),
+                body_size_hp: 1050,
+                line_height_240: 360,
+                cover_logo: None,
+                cover_logo_height_emu: default_logo_h,
+                cover_background: None,
+            },
+            _ => Self {
+                cover_accent: CoverAccentStyle::MinimalRule,
+                chapter_heading: ChapterHeadingStyle::BottomRule,
+                section_rule: SectionRuleStyle::TopSolid,
+                table_style: TableVisualStyle::TintHeaderAccentBottom,
+                toc_title: "CONTENTS".to_string(),
+                footer_page_prefix: "page ".to_string(),
+                margin_top_emu: mm(22.0),
+                margin_bottom_emu: mm(22.0),
+                margin_left_emu: mm(18.0),
+                margin_right_emu: mm(18.0),
+                body_size_hp: 1000,
+                line_height_240: 360,
+                cover_logo: None,
+                cover_logo_height_emu: default_logo_h,
+                cover_background: None,
+            },
+        }
+    }
+
+    /// Overlay declarative overrides from `styles.yaml`, resolving relative asset paths against `root`.
+    pub fn apply_override_with_root(
+        &mut self,
+        cfg: &DocumentProfileConfig,
+        root: &Path,
+    ) -> Result<(), Error> {
+        if let Some(v) = cfg.cover_accent {
+            self.cover_accent = v;
+        }
+        if let Some(v) = cfg.chapter_heading {
+            self.chapter_heading = v;
+        }
+        if let Some(v) = cfg.section_rule {
+            self.section_rule = v;
+        }
+        if let Some(v) = cfg.table_style {
+            self.table_style = v;
+        }
+        if let Some(v) = cfg.toc_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            self.toc_title = v.to_string();
+        }
+        if let Some(v) = &cfg.footer_page_prefix {
+            self.footer_page_prefix = v.clone();
+        }
+        if let Some(v) = cfg.margin_top_mm.filter(|&m| m >= 5.0 && m <= 60.0) {
+            self.margin_top_emu = (v * EMU_PER_MM).round() as Emu;
+        }
+        if let Some(v) = cfg.margin_bottom_mm.filter(|&m| m >= 5.0 && m <= 60.0) {
+            self.margin_bottom_emu = (v * EMU_PER_MM).round() as Emu;
+        }
+        if let Some(v) = cfg.margin_left_mm.filter(|&m| m >= 5.0 && m <= 60.0) {
+            self.margin_left_emu = (v * EMU_PER_MM).round() as Emu;
+        }
+        if let Some(v) = cfg.margin_right_mm.filter(|&m| m >= 5.0 && m <= 60.0) {
+            self.margin_right_emu = (v * EMU_PER_MM).round() as Emu;
+        }
+        if let Some(v) = cfg.body_size_pt.filter(|&p| p >= 6.0 && p <= 24.0) {
+            self.body_size_hp = (v * 100.0).round() as u32;
+        }
+        if let Some(v) = cfg.line_height.filter(|&l| l >= 1.0 && l <= 3.0) {
+            self.line_height_240 = (v * 240.0).round() as u32;
+        }
+        if let Some(h) = cfg.cover_logo_height_mm.filter(|&mm| mm >= 4.0 && mm <= 40.0) {
+            self.cover_logo_height_emu = (h * EMU_PER_MM).round() as Emu;
+        }
+        if let Some(rel) = cfg.cover_logo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            self.cover_logo = Some(resolve_design_system_asset(root, rel, "styles.yaml:document.cover_logo")?);
+        }
+        if let Some(rel) = cfg.cover_background.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            self.cover_background = Some(resolve_design_system_asset(
+                root,
+                rel,
+                "styles.yaml:document.cover_background",
+            )?);
+        }
+        Ok(())
+    }
+}
+
+/// Declarative PPTX presentation template profile in `layouts.yaml` (`presentation:` section).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct PresentationProfileConfig {
+    #[serde(default)]
+    pub show_doc_number_badge: Option<bool>,
+    #[serde(default)]
+    pub show_normative_badge: Option<bool>,
+    #[serde(default)]
+    pub show_draft_badge: Option<bool>,
+    #[serde(default)]
+    pub footer_doc_title: Option<bool>,
+    /// Optional relative path (inside the design system directory) to a cover logo image (PNG/JPEG).
+    #[serde(default)]
+    pub cover_logo: Option<String>,
+}
+
+/// Resolved PPTX presentation template profile combining defaults and `layouts.yaml` overrides.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresentationTemplateProfile {
+    pub show_doc_number_badge: bool,
+    pub show_normative_badge: bool,
+    pub show_draft_badge: bool,
+    pub footer_doc_title: bool,
+    pub cover_logo: Option<PathBuf>,
+}
+
+impl Default for PresentationTemplateProfile {
+    fn default() -> Self {
+        Self {
+            show_doc_number_badge: true,
+            show_normative_badge: true,
+            show_draft_badge: true,
+            footer_doc_title: true,
+            cover_logo: None,
+        }
+    }
+}
+
+impl PresentationTemplateProfile {
+    pub fn apply_override_with_root(
+        &mut self,
+        cfg: &PresentationProfileConfig,
+        root: &Path,
+    ) -> Result<(), Error> {
+        if let Some(v) = cfg.show_doc_number_badge {
+            self.show_doc_number_badge = v;
+        }
+        if let Some(v) = cfg.show_normative_badge {
+            self.show_normative_badge = v;
+        }
+        if let Some(v) = cfg.show_draft_badge {
+            self.show_draft_badge = v;
+        }
+        if let Some(v) = cfg.footer_doc_title {
+            self.footer_doc_title = v;
+        }
+        if let Some(rel) = cfg.cover_logo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            self.cover_logo = Some(resolve_design_system_asset(
+                root,
+                rel,
+                "layouts.yaml:presentation.cover_logo",
+            )?);
+        }
+        Ok(())
+    }
+}
+
+fn resolve_design_system_asset(root: &Path, rel: &str, field: &str) -> Result<PathBuf, Error> {
+    let p = Path::new(rel);
+    if p.is_absolute()
+        || p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir))
+    {
+        return Err(Error::new(format!(
+            "{field} のパスはデザインシステムディレクトリ内の相対パスで指定してください: '{rel}'"
+        )));
+    }
+    let full = root.join(p);
+    if !full.is_file() {
+        return Err(Error::new(format!(
+            "{field} で指定されたアセットが見つかりません: {}",
+            full.display()
+        )));
+    }
+    Ok(full)
+}
+
+/// Slide layout declaration entry (`layouts.yaml`).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct LayoutEntry {
     pub name: String,
@@ -251,14 +678,16 @@ pub struct LayoutEntry {
     pub description: Option<String>,
 }
 
-/// `layouts.yaml` schema (loaded and validated; slide-layout mapping is deferred to a later increment).
+/// `layouts.yaml` schema (supports slide layout declarations and optional `presentation:` template profile).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct LayoutsConfig {
     #[serde(default)]
     pub layouts: Vec<LayoutEntry>,
+    #[serde(default)]
+    pub presentation: Option<PresentationProfileConfig>,
 }
 
-/// DOCX style mapping entry (`styles.yaml`, format definition and loading only in this increment).
+/// DOCX style mapping entry (`styles.yaml`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct StyleMappingEntry {
     #[serde(default)]
@@ -269,11 +698,13 @@ pub struct StyleMappingEntry {
     pub description: Option<String>,
 }
 
-/// `styles.yaml` schema (loaded and validated; DOCX style remapping is deferred to a later increment).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+/// `styles.yaml` schema (supports DOCX style mappings and optional `document:` template profile).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct StylesConfig {
     #[serde(default)]
     pub styles: BTreeMap<String, StyleMappingEntry>,
+    #[serde(default)]
+    pub document: Option<DocumentProfileConfig>,
 }
 
 /// A resolved, loaded design system directory.
@@ -283,9 +714,9 @@ pub struct DesignSystem {
     pub root: PathBuf,
     pub scope: DesignSystemScope,
     pub tokens: DesignTokens,
-    /// Loaded from `layouts.yaml` if present (format-only in this increment).
+    /// Loaded from `layouts.yaml` if present.
     pub layouts: Option<LayoutsConfig>,
-    /// Loaded from `styles.yaml` if present (format-only in this increment).
+    /// Loaded from `styles.yaml` if present.
     pub styles: Option<StylesConfig>,
     /// Path to optional `base.pptx` if present (not applied as a generation base in this increment).
     pub base_pptx: Option<PathBuf>,
@@ -307,6 +738,7 @@ pub struct DesignSystemTheme {
     pub text: Rgb,
     pub surface: Rgb,
     pub surface_subtle: Rgb,
+    pub semantic: SemanticColors,
     pub body_font: Option<String>,
     pub heading_font: Option<String>,
     pub east_asian_font: Option<String>,
@@ -326,6 +758,10 @@ pub struct DesignSystemTheme {
     pub heading_after: Option<Emu>,
     pub slide_size: Option<EmuSize>,
     pub classification: Option<ClassificationThemeStyle>,
+    /// Resolved DOCX document template profile (built-in preset + optional `styles.yaml` overrides).
+    pub document_profile: Option<DocumentTemplateProfile>,
+    /// Resolved PPTX presentation template profile (defaults + optional `layouts.yaml` overrides).
+    pub presentation_profile: Option<PresentationTemplateProfile>,
 }
 
 // ============================================================================
@@ -650,7 +1086,19 @@ pub fn load_from_dir(name: &str, root: &Path, scope: DesignSystemScope) -> Resul
 impl DesignSystem {
     /// Computes the OOXML theme, DOCX style, PPTX typography, and chart colour mapping for this design system.
     pub fn theme(&self) -> Result<DesignSystemTheme, Error> {
-        self.tokens.to_theme()
+        let mut theme = self.tokens.to_theme()?;
+        let mut doc_profile = DocumentTemplateProfile::for_preset(&self.name);
+        if let Some(cfg) = self.styles.as_ref().and_then(|s| s.document.as_ref()) {
+            doc_profile.apply_override_with_root(cfg, &self.root)?;
+        }
+        theme.document_profile = Some(doc_profile);
+
+        let mut pres_profile = PresentationTemplateProfile::default();
+        if let Some(cfg) = self.layouts.as_ref().and_then(|l| l.presentation.as_ref()) {
+            pres_profile.apply_override_with_root(cfg, &self.root)?;
+        }
+        theme.presentation_profile = Some(pres_profile);
+        Ok(theme)
     }
 }
 
@@ -1072,6 +1520,21 @@ impl DesignTokens {
             None => None,
         };
 
+        let parse_opt_sem = |field: &str, raw: &Option<String>, fallback: Rgb| -> Result<Rgb, Error> {
+            match raw.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(hex) => parse_hex_color(hex)
+                    .ok_or_else(|| Error::new(format!("tokens.yaml の色 '{field}' が不正です: '{hex}'"))),
+                None => Ok(fallback),
+            }
+        };
+        let default_sem = SemanticColors::from_primary(primary);
+        let semantic = SemanticColors {
+            info: parse_opt_sem("colors.info", &self.colors.info, default_sem.info)?,
+            success: parse_opt_sem("colors.success", &self.colors.success, default_sem.success)?,
+            warning: parse_opt_sem("colors.warning", &self.colors.warning, default_sem.warning)?,
+            danger: parse_opt_sem("colors.danger", &self.colors.danger, default_sem.danger)?,
+        };
+
         Ok(DesignSystemTheme {
             theme_colors,
             theme_fonts,
@@ -1081,6 +1544,7 @@ impl DesignTokens {
             text,
             surface,
             surface_subtle,
+            semantic,
             body_font,
             heading_font,
             east_asian_font,
@@ -1102,6 +1566,8 @@ impl DesignTokens {
             heading_after,
             slide_size,
             classification,
+            document_profile: None,
+            presentation_profile: None,
         })
     }
 }
@@ -1552,6 +2018,7 @@ pub fn import_dads_css(css: &str) -> Result<DesignTokens, Error> {
             visited_link,
             accents,
             chart,
+            ..ColorTokens::default()
         },
         typography: TypographyTokens {
             font_family,
@@ -1747,6 +2214,264 @@ fn fmt_num(v: f64) -> String {
         let s = format!("{v:.2}");
         s.trim_end_matches('0').trim_end_matches('.').to_string()
     }
+}
+
+// ============================================================================
+// W3C Design Tokens Community Group (DTCG `.tokens.json`) importer
+// ============================================================================
+
+/// Import a W3C Design Tokens Community Group (DTCG) `.tokens.json` document into [`DesignTokens`].
+///
+/// Supports:
+/// - Nested token groups with `$type` inheritance
+/// - Alias references (`"{color.brand.primary}"`) with cycle detection
+/// - Both string values (`"#0017C1"`, `"16px"`) and DTCG structured objects
+///   (`{ "hex": "#0017C1" }`, `{ "value": 16, "unit": "px" }`)
+pub fn import_dtcg_json(json: &str) -> Result<DesignTokens, Error> {
+    let root: serde_json::Value = serde_json::from_str(json)
+        .map_err(|e| Error::new(format!("DTCG JSON の解析に失敗しました: {e}")))?;
+    let Some(obj) = root.as_object() else {
+        return Err(Error::new("DTCG JSON のルートはオブジェクトである必要があります"));
+    };
+
+    // Flatten leaf tokens into `dot.path -> (effective_type, raw_value)`
+    let mut flat: BTreeMap<String, (Option<String>, serde_json::Value)> = BTreeMap::new();
+    collect_dtcg_tokens(obj, "", None, &mut flat);
+
+    if flat.is_empty() {
+        return Err(Error::new(
+            "DTCG JSON から `$value` を持つトークンが見つかりませんでした",
+        ));
+    }
+
+    let resolve_val = |key: &str| -> Option<(Option<String>, serde_json::Value)> {
+        let mut cur_key = key.to_string();
+        let mut seen = HashSet::new();
+        for _ in 0..16 {
+            if !seen.insert(cur_key.clone()) {
+                return None;
+            }
+            let (ty, val) = flat.get(&cur_key)?;
+            if let Some(s) = val.as_str()
+                && let Some(inner) = s.trim().strip_prefix('{').and_then(|r| r.strip_suffix('}'))
+            {
+                cur_key = inner.trim().to_string();
+                continue;
+            }
+            return Some((ty.clone(), val.clone()));
+        }
+        None
+    };
+
+    let mut tokens = DesignTokens {
+        name: obj
+            .get("$name")
+            .or_else(|| obj.get("name"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        source: Some(TokenSourceMeta {
+            note: Some("Imported from W3C DTCG .tokens.json".to_string()),
+            ..TokenSourceMeta::default()
+        }),
+        ..DesignTokens::default()
+    };
+
+    let mut accent_candidates: Vec<String> = Vec::new();
+    for path in flat.keys() {
+        let Some((ty, val)) = resolve_val(path) else {
+            continue;
+        };
+        let low = path.to_ascii_lowercase().replace(['-', ' '], "_");
+        let is_color = ty.as_deref() == Some("color") || low.contains("color");
+        let is_font = ty.as_deref() == Some("fontFamily") || low.contains("font_family") || low.ends_with(".font");
+        let is_dim = matches!(ty.as_deref(), Some("dimension" | "fontSize"))
+            || low.contains("font_size")
+            || low.contains("spacing");
+
+        if is_color && let Some(hex) = dtcg_extract_color(&val) {
+            if tokens.colors.primary.is_none()
+                && (low.ends_with("primary") || low.contains("brand_primary") || low.contains("color.primary"))
+            {
+                tokens.colors.primary = Some(hex);
+            } else if tokens.colors.secondary.is_none()
+                && (low.ends_with("secondary") || low.contains("brand_secondary"))
+            {
+                tokens.colors.secondary = Some(hex);
+            } else if tokens.colors.surface_subtle.is_none()
+                && (low.contains("surface_subtle") || low.contains("bg_subtle") || low.contains("background_subtle"))
+            {
+                tokens.colors.surface_subtle = Some(hex);
+            } else if tokens.colors.surface.is_none()
+                && (low.ends_with("surface") || low.ends_with("background") || low.ends_with("bg"))
+            {
+                tokens.colors.surface = Some(hex);
+            } else if tokens.colors.text_muted.is_none()
+                && (low.contains("text_muted") || low.contains("text_secondary") || low.contains("muted"))
+            {
+                tokens.colors.text_muted = Some(hex);
+            } else if tokens.colors.text.is_none()
+                && (low.ends_with(".text") || low.ends_with("text_primary") || low.ends_with("foreground"))
+            {
+                tokens.colors.text = Some(hex);
+            } else if tokens.colors.info.is_none() && low.contains("info") {
+                tokens.colors.info = Some(hex);
+            } else if tokens.colors.success.is_none() && low.contains("success") {
+                tokens.colors.success = Some(hex);
+            } else if tokens.colors.warning.is_none() && low.contains("warning") {
+                tokens.colors.warning = Some(hex);
+            } else if tokens.colors.danger.is_none()
+                && (low.contains("danger") || low.contains("error"))
+            {
+                tokens.colors.danger = Some(hex);
+            } else if low.contains("accent") {
+                accent_candidates.push(hex);
+            }
+            continue;
+        }
+
+        if is_font && let Some(font_name) = dtcg_extract_font_family(&val) {
+            if tokens.typography.heading_font_family.is_none()
+                && (low.contains("heading") || low.contains("display"))
+            {
+                tokens.typography.heading_font_family = Some(font_name);
+            } else if tokens.typography.mono_font_family.is_none()
+                && (low.contains("mono") || low.contains("code"))
+            {
+                tokens.typography.mono_font_family = Some(font_name);
+            } else if tokens.typography.font_family.is_none() {
+                tokens.typography.font_family = Some(font_name);
+            }
+            continue;
+        }
+
+        if is_dim && let Some(pt) = dtcg_extract_pt(&val) {
+            if low.contains("body") && tokens.typography.sizes.body.is_none() {
+                tokens.typography.sizes.body = Some(pt);
+            } else if low.ends_with("h1") && tokens.typography.sizes.h1.is_none() {
+                tokens.typography.sizes.h1 = Some(pt);
+            } else if low.ends_with("h2") && tokens.typography.sizes.h2.is_none() {
+                tokens.typography.sizes.h2 = Some(pt);
+            } else if low.ends_with("h3") && tokens.typography.sizes.h3.is_none() {
+                tokens.typography.sizes.h3 = Some(pt);
+            } else if low.contains("spacing") {
+                tokens.spacing.scale.insert(path.clone(), pt);
+            }
+            continue;
+        }
+
+        if (low.contains("line_height") || low.contains("lineheight"))
+            && tokens.typography.line_height.is_none()
+            && let Some(n) = val.as_f64().filter(|&x| (1.0..=3.0).contains(&x))
+        {
+            tokens.typography.line_height = Some(n);
+        }
+    }
+
+    if !accent_candidates.is_empty() {
+        tokens.colors.accents = accent_candidates;
+    }
+
+    Ok(tokens)
+}
+
+fn collect_dtcg_tokens(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    prefix: &str,
+    inherited_type: Option<&str>,
+    out: &mut BTreeMap<String, (Option<String>, serde_json::Value)>,
+) {
+    let group_type = obj
+        .get("$type")
+        .and_then(|v| v.as_str())
+        .or(inherited_type);
+
+    if let Some(val) = obj.get("$value") {
+        if !prefix.is_empty() {
+            out.insert(
+                prefix.to_string(),
+                (group_type.map(str::to_string), val.clone()),
+            );
+        }
+        return;
+    }
+
+    for (k, v) in obj {
+        if k.starts_with('$') {
+            continue;
+        }
+        if let Some(child) = v.as_object() {
+            let next_prefix = if prefix.is_empty() {
+                k.clone()
+            } else {
+                format!("{prefix}.{k}")
+            };
+            collect_dtcg_tokens(child, &next_prefix, group_type, out);
+        }
+    }
+}
+
+fn dtcg_extract_color(val: &serde_json::Value) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        let trimmed = s.trim();
+        if parse_hex_color(trimmed).is_some() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(obj) = val.as_object()
+        && let Some(hex) = obj.get("hex").and_then(|v| v.as_str())
+        && parse_hex_color(hex.trim()).is_some()
+    {
+        return Some(hex.trim().to_string());
+    }
+    None
+}
+
+fn dtcg_extract_font_family(val: &serde_json::Value) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        let first = s.split(',').next()?.trim().trim_matches(['"', '\'']);
+        return (!first.is_empty()).then(|| first.to_string());
+    }
+    if let Some(arr) = val.as_array()
+        && let Some(first) = arr.first().and_then(|v| v.as_str())
+    {
+        let trimmed = first.trim().trim_matches(['"', '\'']);
+        return (!trimmed.is_empty()).then(|| trimmed.to_string());
+    }
+    None
+}
+
+fn dtcg_extract_pt(val: &serde_json::Value) -> Option<f64> {
+    if let Some(n) = val.as_f64() {
+        return Some(n);
+    }
+    if let Some(s) = val.as_str() {
+        let trimmed = s.trim();
+        if let Some(v) = trimmed.strip_suffix("pt") {
+            return v.trim().parse::<f64>().ok();
+        }
+        if let Some(v) = trimmed.strip_suffix("px") {
+            return v.trim().parse::<f64>().ok().map(|n| n * 0.75);
+        }
+        if let Some(v) = trimmed.strip_suffix("rem") {
+            return v.trim().parse::<f64>().ok().map(|n| n * 12.0);
+        }
+        if let Some(v) = trimmed.strip_suffix("mm") {
+            return v.trim().parse::<f64>().ok().map(|n| n * 72.0 / 25.4);
+        }
+        return trimmed.parse::<f64>().ok();
+    }
+    if let Some(obj) = val.as_object()
+        && let Some(n) = obj.get("value").and_then(|v| v.as_f64())
+    {
+        let unit = obj.get("unit").and_then(|v| v.as_str()).unwrap_or("pt");
+        return match unit {
+            "px" => Some(n * 0.75),
+            "rem" => Some(n * 12.0),
+            "mm" => Some(n * 72.0 / 25.4),
+            _ => Some(n),
+        };
+    }
+    None
 }
 
 #[cfg(test)]

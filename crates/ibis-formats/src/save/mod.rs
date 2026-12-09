@@ -382,8 +382,13 @@ fn open_progressive_impl(
         original_csv_format = Some(crate::csv::original_csv_format(&text, encoding, delimiter));
         let mut iter = crate::csv::CsvRecordIter::new(&text, delimiter);
 
+        let effective_first_chunk = if cfg!(target_family = "wasm") {
+            1_048_576
+        } else {
+            first_chunk_rows
+        };
         let mut first = Vec::new();
-        while first.len() < first_chunk_rows {
+        while first.len() < effective_first_chunk {
             if let Some(record) = iter.next() {
                 first.push(record);
             } else {

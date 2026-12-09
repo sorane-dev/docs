@@ -224,8 +224,12 @@ pub fn fetch_user(access_token: &str) -> Result<GitHubUser, String> {
     parse_user_response(&res.body)
 }
 
+const REPO_PAGE_SIZE: usize = 100;
+const MAX_REPO_PAGES: usize = 10;
+const MAX_TOTAL_REPOS: usize = 1000;
+
 pub fn fetch_repo_catalog(access_token: &str, login: &str) -> Result<RepoCatalog, String> {
-    let inst_url = format!("{GITHUB_API_BASE}/user/installations?per_page=50");
+    let inst_url = format!("{GITHUB_API_BASE}/user/installations?per_page=100");
     let inst_res = curl_json("GET", &inst_url, Some(access_token), None)?;
     if inst_res.status == 401 {
         return Err("GitHub の認証トークンが期限切れです。再ログインしてください。".to_string());
@@ -237,37 +241,67 @@ pub fn fetch_repo_catalog(access_token: &str, login: &str) -> Result<RepoCatalog
 
     if inst_res.status < 400 {
         installations = parse_installations_response(&inst_res.body)?;
-        for inst in installations.iter().take(10) {
-            let repo_url = format!(
-                "{GITHUB_API_BASE}/user/installations/{}/repositories?per_page=100",
-                inst.id
-            );
-            let repo_res = curl_json("GET", &repo_url, Some(access_token), None)?;
-            if repo_res.status < 400 {
-                if let Ok(list) = parse_installation_repos_response(&repo_res.body) {
-                    for r in list {
-                        if seen_names.insert(r.full_name.clone()) {
-                            repos.push(r);
-                        }
+        'inst_loop: for inst in &installations {
+            for page in 1..=MAX_REPO_PAGES {
+                if repos.len() >= MAX_TOTAL_REPOS {
+                    break 'inst_loop;
+                }
+                let repo_url = format!(
+                    "{GITHUB_API_BASE}/user/installations/{}/repositories?per_page={REPO_PAGE_SIZE}&page={page}",
+                    inst.id
+                );
+                let repo_res = curl_json("GET", &repo_url, Some(access_token), None)?;
+                if repo_res.status >= 400 {
+                    break;
+                }
+                let Ok(list) = parse_installation_repos_response(&repo_res.body) else {
+                    break;
+                };
+                let fetched_count = list.len();
+                for r in list {
+                    if repos.len() >= MAX_TOTAL_REPOS {
+                        break;
                     }
+                    if seen_names.insert(r.full_name.clone()) {
+                        repos.push(r);
+                    }
+                }
+                if fetched_count < REPO_PAGE_SIZE {
+                    break;
                 }
             }
         }
     }
 
     if repos.is_empty() {
-        let user_repos_url = format!("{GITHUB_API_BASE}/user/repos?sort=updated&per_page=50");
-        let user_res = curl_json("GET", &user_repos_url, Some(access_token), None)?;
-        if user_res.status == 401 {
-            return Err("GitHub の認証トークンが期限切れです。再ログインしてください。".to_string());
-        }
-        if user_res.status < 400 {
-            if let Ok(list) = parse_user_repos_response(&user_res.body) {
-                for r in list {
-                    if seen_names.insert(r.full_name.clone()) {
-                        repos.push(r);
-                    }
+        for page in 1..=MAX_REPO_PAGES {
+            if repos.len() >= MAX_TOTAL_REPOS {
+                break;
+            }
+            let user_repos_url = format!(
+                "{GITHUB_API_BASE}/user/repos?sort=updated&per_page={REPO_PAGE_SIZE}&page={page}"
+            );
+            let user_res = curl_json("GET", &user_repos_url, Some(access_token), None)?;
+            if user_res.status == 401 {
+                return Err("GitHub の認証トークンが期限切れです。再ログインしてください。".to_string());
+            }
+            if user_res.status >= 400 {
+                break;
+            }
+            let Ok(list) = parse_user_repos_response(&user_res.body) else {
+                break;
+            };
+            let fetched_count = list.len();
+            for r in list {
+                if repos.len() >= MAX_TOTAL_REPOS {
+                    break;
                 }
+                if seen_names.insert(r.full_name.clone()) {
+                    repos.push(r);
+                }
+            }
+            if fetched_count < REPO_PAGE_SIZE {
+                break;
             }
         }
     }
@@ -609,6 +643,28 @@ pub fn git_commit_and_push(
 #[cfg(not(target_family = "wasm"))]
 pub use desktop::*;
 
+/// Filter GitHub repositories by case-insensitive whitespace-separated tokens against `full_name`.
+pub fn filter_repos<'a>(
+    repos: &'a [sorane_github::GitHubRepo],
+    query: &str,
+) -> Vec<&'a sorane_github::GitHubRepo> {
+    let tokens: Vec<String> = query
+        .split_whitespace()
+        .map(|t| t.to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return repos.iter().collect();
+    }
+    repos
+        .iter()
+        .filter(|repo| {
+            let haystack = repo.full_name.to_ascii_lowercase();
+            tokens.iter().all(|tok| haystack.contains(tok))
+        })
+        .collect()
+}
+
 #[cfg(target_family = "wasm")]
 mod wasm_stub {
     use std::path::{Path, PathBuf};
@@ -841,5 +897,31 @@ mod tests {
             .unwrap()
             .success());
         assert!(verify_clone.join("local-note.md").is_file());
+    }
+
+    #[test]
+    fn filter_repos_matches_multi_token_case_insensitively() {
+        let mk = |full_name: &str| {
+            let (owner, repo) = full_name.split_once('/').unwrap();
+            sorane_github::GitHubRepo {
+                owner: owner.to_string(),
+                repo: repo.to_string(),
+                full_name: full_name.to_string(),
+                private: true,
+                default_branch: "main".to_string(),
+                clone_url: String::new(),
+                updated_at: String::new(),
+            }
+        };
+        let repos = vec![
+            mk("sorane-dev/docs"),
+            mk("sorane-dev/send"),
+            mk("masanork/notes-2026"),
+        ];
+        assert_eq!(filter_repos(&repos, "").len(), 3);
+        let hits = filter_repos(&repos, "SORANE doc");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].full_name, "sorane-dev/docs");
+        assert!(filter_repos(&repos, "nonexistent").is_empty());
     }
 }
