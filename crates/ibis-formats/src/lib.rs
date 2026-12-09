@@ -110,6 +110,7 @@ pub mod sensitivity;
 pub mod classification_taxonomy;
 pub mod classification_stamp;
 mod pdf_banner_render;
+pub use pdf_banner_render::{has_cjk_pdf_banner_font, register_pdf_banner_font};
 pub mod pdf_redaction;
 pub mod foi_workflow;
 pub mod distribution;

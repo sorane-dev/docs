@@ -1851,7 +1851,6 @@ impl BaseEditor {
         self.watch.asked = None;
         self.watch.known = None;
         self.autorecover_off = false;
-        #[cfg(not(target_family = "wasm"))]
         self.start_autorecover_timer(window, cx);
         // A file with macros (.docm, .xlsm, .pptm) opens and saves with
         // them as they are; they never run.

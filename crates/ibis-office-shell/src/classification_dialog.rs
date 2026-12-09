@@ -458,6 +458,66 @@ impl BaseEditor {
             return;
         }
 
+        #[cfg(target_family = "wasm")]
+        if let Some(pdf_bytes) = self.presentation().pdf_bytes.clone() {
+            let base_name = self
+                .current_file_name_str()
+                .unwrap_or_else(|| "document.pdf".to_string());
+            let suggested = if want_rename {
+                label
+                    .suggested_filename(&base_name)
+                    .unwrap_or_else(|| base_name.clone())
+            } else {
+                base_name
+            };
+            self.sensitivity_label = Some(label.clone());
+            if label.requires_dlp_guard() {
+                self.ai_dlp_override = false;
+            }
+            self.close_classification_dialog(window, cx);
+            crate::web::local_fonts_start();
+            cx.spawn_in(window, async move |this, cx| {
+                crate::web::ensure_pdf_banner_cjk_font().await;
+                let stamped = ibis_formats::sensitivity::apply_classification_label(
+                    &pdf_bytes,
+                    Some(&suggested),
+                    &opts,
+                );
+                let _ = this.update_in(cx, |this, window, cx| match stamped {
+                    Ok((out_bytes, _)) => {
+                        let status_msg = tformat(
+                            "shell.classification.pdf-saved",
+                            &[("name", &suggested)],
+                        );
+                        let status_after = status_msg.clone();
+                        let waiting = this.download_gated(
+                            suggested,
+                            "application/pdf".to_string(),
+                            out_bytes,
+                            crate::host::LocalSaveKind::Export,
+                            Some(Box::new(move |this, _window, cx| {
+                                this.set_status(status_after, cx);
+                            })),
+                            window,
+                            cx,
+                        );
+                        if !waiting {
+                            this.set_status(status_msg, cx);
+                        }
+                    }
+                    Err(err) => {
+                        this.show_alert(
+                            text("shell.classification.title"),
+                            err.into(),
+                            cx,
+                        );
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+
         // Editable DOCX / PPTX / XLSX / Markdown: apply directly in-memory and mark dirty.
         let _report =
             apply_classification_to_presentation(self.document.presentation_mut(), &opts);

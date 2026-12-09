@@ -354,6 +354,7 @@ impl BaseEditor {
                         }
                         if !same_revision { return; }
                         this.document.mark_clean();
+                        this.is_recovered = false;
                         this.cleanup_active_autorecover_file();
                         this.set_status(crate::i18n::text("_shell.saved").to_string(), cx);
                         then(this, window, cx);
@@ -399,6 +400,8 @@ impl BaseEditor {
                         this.current_csv_original = Some(bytes.into());
                         this.document.begin_csv_edit_tracking();
                         this.document.mark_clean();
+                        this.is_recovered = false;
+                        this.cleanup_active_autorecover_file();
                         this.set_status(crate::i18n::text("_shell.saved").to_string(), cx);
                         then(this, window, cx);
                     }

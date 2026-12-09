@@ -73,6 +73,14 @@ import {
   type RecentGithub,
   type RecentOpenInput,
 } from './recent-files.js';
+import {
+  deleteAutoRecoverSnapshot,
+  getAutoRecoverSnapshot,
+  listAutoRecoverSnapshots,
+  putAutoRecoverSnapshot,
+  renameAutoRecoverSnapshot,
+  type AutoRecoverMeta,
+} from './autorecover.js';
 
 /** A file chosen by the user or loaded at startup. */
 interface PickedFile {
@@ -142,6 +150,12 @@ declare global {
     ibisOfficeIccSave: (name: string, bytes: Uint8Array) => void;
     ibisOfficeIccForget: () => void;
     ibisOfficeIccLoad: () => Promise<PickedFile | null>;
+    /** Standalone browser AutoRecover snapshots kept in a dedicated IndexedDB (bypassed in host mode). */
+    ibisOfficeAutoRecoverPut: (name: string, bytes: Uint8Array, modifiedMs: number) => Promise<void>;
+    ibisOfficeAutoRecoverList: () => Promise<AutoRecoverMeta[]>;
+    ibisOfficeAutoRecoverGet: (name: string) => Promise<Uint8Array | null>;
+    ibisOfficeAutoRecoverDelete: (name: string) => Promise<void>;
+    ibisOfficeAutoRecoverRename: (oldName: string, newName: string, modifiedMs: number) => Promise<boolean>;
     /** Called from Rust for セットアップ (the fonts that can be downloaded; kept in IndexedDB in chunks). */
     ibisOfficeFontFetchText: (url: string) => Promise<string>;
     ibisOfficeFontsInstalled: () => Promise<{ file: string; size: number }[]>;
@@ -1142,6 +1156,26 @@ window.ibisOfficePickDesignTokens = (maxBytes) => pickFile('.json', maxBytes);
 window.ibisOfficeIccSave = iccSave;
 window.ibisOfficeIccForget = iccForget;
 window.ibisOfficeIccLoad = iccLoad;
+window.ibisOfficeAutoRecoverPut = (name, bytes, modifiedMs) => {
+  if (hostLoader) return Promise.resolve();
+  return putAutoRecoverSnapshot(name, bytes, modifiedMs);
+};
+window.ibisOfficeAutoRecoverList = () => {
+  if (hostLoader) return Promise.resolve([]);
+  return listAutoRecoverSnapshots();
+};
+window.ibisOfficeAutoRecoverGet = (name) => {
+  if (hostLoader) return Promise.resolve(null);
+  return getAutoRecoverSnapshot(name);
+};
+window.ibisOfficeAutoRecoverDelete = (name) => {
+  if (hostLoader) return Promise.resolve();
+  return deleteAutoRecoverSnapshot(name);
+};
+window.ibisOfficeAutoRecoverRename = (oldName, newName, modifiedMs) => {
+  if (hostLoader) return Promise.resolve(false);
+  return renameAutoRecoverSnapshot(oldName, newName, modifiedMs);
+};
 window.ibisOfficeFontFetchText = fontFetchText;
 window.ibisOfficeSubsetsInfo = () => {
   // A host that turned font downloads off (`features.fontDownload`) gets none of the blocks.

@@ -382,6 +382,7 @@ pub fn load_downloaded_fonts_in_background(cx: &mut gpui_kit::App) {
     cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
         for file in fonts_installed_by_size().await {
             let Some(bytes) = font_load_one(&file).await else { continue };
+            let _ = ibis_formats::register_pdf_banner_font(file.clone(), bytes.clone(), 0);
             cx.update(|cx| {
                 crate::fonts_late::fonts_arrived(cx, &arrivals, vec![bytes]);
             });
@@ -666,4 +667,106 @@ pub async fn fetch_transition_sound(id: &str) -> bool {
     };
     ibis_formats::transition_sounds::provide(id, bytes);
     true
+}
+
+/// Ensure a CJK-capable vector font is registered for WASM PDF classification banners and FOI reason labels.
+/// Checks already-registered fonts first, then local PC fonts (`queryLocalFonts` if granted), and finally
+/// the downloadable CJK fallback font (`BIZUDGothic-Regular.ttf`).
+pub async fn ensure_pdf_banner_cjk_font() {
+    if ibis_formats::has_cjk_pdf_banner_font() {
+        return;
+    }
+    const LOCAL_CJK_CANDIDATES: &[&str] = &[
+        "BIZ UDPGothic",
+        "Hiragino Sans",
+        "Hiragino Kaku Gothic ProN",
+        "Yu Gothic",
+        "Meiryo",
+        "Noto Sans CJK JP",
+        "Noto Sans JP",
+    ];
+    for family in LOCAL_CJK_CANDIDATES {
+        if let Some((bytes, ps_name)) = local_font_face(family, 400.0, false).await {
+            let label = if ps_name.is_empty() { *family } else { ps_name.as_str() };
+            for idx in 0..4 {
+                if ibis_formats::register_pdf_banner_font(label, bytes.clone(), idx)
+                    && ibis_formats::has_cjk_pdf_banner_font()
+                {
+                    return;
+                }
+            }
+        }
+    }
+    if let Some((id, bytes)) = pdf_fallback_font(&[]).await {
+        let _ = ibis_formats::register_pdf_banner_font(id, bytes, 0);
+    }
+}
+
+// ---- Standalone browser AutoRecover IndexedDB bridge (`www/autorecover.ts`) -----------------------------------------------
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = ibisOfficeAutoRecoverPut)]
+    fn autorecover_put_js(name: &str, bytes: &[u8], modified_ms: f64) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeAutoRecoverList)]
+    fn autorecover_list_js() -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeAutoRecoverGet)]
+    fn autorecover_get_js(name: &str) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeAutoRecoverDelete)]
+    fn autorecover_delete_js(name: &str) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeAutoRecoverRename)]
+    fn autorecover_rename_js(old_name: &str, new_name: &str, modified_ms: f64) -> Result<js_sys::Promise, JsValue>;
+}
+
+pub async fn autorecover_put(name: &str, bytes: &[u8], modified_ms: u64) -> Result<(), String> {
+    let promise = autorecover_put_js(name, bytes, modified_ms as f64).map_err(describe)?;
+    wasm_bindgen_futures::JsFuture::from(promise).await.map_err(describe)?;
+    Ok(())
+}
+
+pub async fn autorecover_list() -> Vec<(String, u64, u64)> {
+    let Ok(promise) = autorecover_list_js() else { return Vec::new() };
+    let Ok(value) = wasm_bindgen_futures::JsFuture::from(promise).await else { return Vec::new() };
+    js_sys::Array::from(&value)
+        .iter()
+        .filter_map(|item| {
+            let name = js_sys::Reflect::get(&item, &JsValue::from_str("name")).ok()?.as_string()?;
+            let modified_ms = js_sys::Reflect::get(&item, &JsValue::from_str("modifiedMs"))
+                .ok()
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0)
+                .max(0.0) as u64;
+            let size_bytes = js_sys::Reflect::get(&item, &JsValue::from_str("sizeBytes"))
+                .ok()
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0)
+                .max(0.0) as u64;
+            Some((name, modified_ms, size_bytes))
+        })
+        .collect()
+}
+
+pub async fn autorecover_get(name: &str) -> Result<Option<Vec<u8>>, String> {
+    let promise = autorecover_get_js(name).map_err(describe)?;
+    let value = wasm_bindgen_futures::JsFuture::from(promise).await.map_err(describe)?;
+    if value.is_null() || value.is_undefined() {
+        return Ok(None);
+    }
+    Ok(Some(js_sys::Uint8Array::new(&value).to_vec()))
+}
+
+pub fn autorecover_delete(name: &str) {
+    if let Ok(promise) = autorecover_delete_js(name) {
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+        });
+    }
+}
+
+pub fn autorecover_rename(old_name: &str, new_name: &str, modified_ms: u64) {
+    if let Ok(promise) = autorecover_rename_js(old_name, new_name, modified_ms as f64) {
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+        });
+    }
 }

@@ -2839,6 +2839,7 @@ mod web {
         // Fonts must be registered before init/open_editor populate their font
         // lists.
         let font_data = vec![Cow::Borrowed(UI_FONT)];
+        let _ = ibis_formats::register_pdf_banner_font("IBM Plex Sans", UI_FONT.to_vec(), 0);
         let app = Application::with_platform(platform)
             .with_http_client(http_client)
             .with_assets(crate::shell::icons::Assets::new(asset_base.unwrap_or_default()))
