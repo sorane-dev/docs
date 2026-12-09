@@ -981,9 +981,7 @@ impl BaseEditor {
             footer,
         ))
     }
-    #[cfg(not(target_family = "wasm"))]
-    pub fn write_merge_recipient_list(&self, path: &std::path::Path) -> Result<(), String> {
-        self.check_standard_output(path).map_err(|e| e.to_string())?;
+    fn merge_recipient_list_bytes(&self) -> Result<Vec<u8>, String> {
         let m = self
             .merge_state()
             .ok_or_else(|| tr("docx.merge-panel.there-no-recipient-list").to_string())?;
@@ -996,9 +994,14 @@ impl BaseEditor {
             .map(|r| r.iter().map(text_cell).collect())
             .collect::<Vec<Vec<String>>>();
         let text = ibis_doc_model::merge::serialize_table(&fields, &records);
-        let bytes =
-            ibis_formats::csv::workbook_from_file(&text, &tr("merge.flow.recipients"), '\t')
-                .map_err(|e| e.to_string())?;
+        ibis_formats::csv::workbook_from_file(&text, &tr("merge.flow.recipients"), '\t')
+            .map_err(|e| e.to_string())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub fn write_merge_recipient_list(&self, path: &std::path::Path) -> Result<(), String> {
+        self.check_standard_output(path).map_err(|e| e.to_string())?;
+        let bytes = self.merge_recipient_list_bytes()?;
         crate::shell::save::write_replacing(path, &bytes).map_err(|e| e.to_string())
     }
 
@@ -1029,6 +1032,17 @@ impl BaseEditor {
             .detach();
         }
         #[cfg(target_family = "wasm")]
-        let _ = (w, cx);
+        {
+            match self.merge_recipient_list_bytes() {
+                Ok(bytes) => {
+                    let name = "recipients.xlsx".to_string();
+                    if !self.browser_export(name.clone(), crate::shell::web::mime_for_file_name(&name), bytes, w, cx) {
+                        self.status = Some(tr("merge.review.list-saved").into());
+                        cx.notify();
+                    }
+                }
+                Err(err) => self.tell_save_failure(&err, cx),
+            }
+        }
     }
 }

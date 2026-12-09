@@ -267,34 +267,17 @@ impl BaseEditor {
 
     /// Prompts user to pick a `.crtx` file and applies it to the selected chart.
     pub(crate) fn prompt_apply_chart_template_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(target_family = "wasm")]
-        let _ = (window, cx);
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false, extensions: Vec::new(),
-                multiple: false,
-                prompt: Some(crate::shell::i18n::text("fix.chart-template.select-chart-template").into()),
-            });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                let Ok(bytes) = std::fs::read(&path) else { return };
-                this.update_in(cx, |this, window, cx| {
-                    if let Err(err) = this.apply_chart_template_bytes(&bytes, window, cx) {
-                        this.status = Some(err.into());
-                    } else {
-                        let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Template");
-                        this.status = Some(crate::shell::i18n::format("_xlsx.applied-template-name", &[("name", &name)]).into());
-                        this.wb_mut().panels.chart_template = None;
-                        this.sidebar_open = true;
-                    }
-                    cx.notify();
-                }).ok();
-            })
-            .detach();
-        }
+        self.pick_file_bytes(Some(crate::shell::i18n::text("fix.chart-template.select-chart-template").into()), Vec::new(), window, cx, |this, name, bytes, window, cx| {
+            if let Err(err) = this.apply_chart_template_bytes(&bytes, window, cx) {
+                this.status = Some(err.into());
+            } else {
+                let stem = std::path::Path::new(&name).file_stem().and_then(|s| s.to_str()).unwrap_or("Template");
+                this.status = Some(crate::shell::i18n::format("_xlsx.applied-template-name", &[("name", &stem)]).into());
+                this.wb_mut().panels.chart_template = None;
+                this.sidebar_open = true;
+            }
+            cx.notify();
+        });
     }
 
     /// Renders the sidebar panel for グラフ テンプレート.
