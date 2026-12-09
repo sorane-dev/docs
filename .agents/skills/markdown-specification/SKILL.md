@@ -44,6 +44,7 @@ Run the built-in MCP tools (via `ibis-mcp` or the AI Assistant) before handing o
 - **`app_export_policy_shinkyu_docx` / `app_get_policy_lint`**: Export Japanese two-column "現行｜改定案" (Shinkyu Taishouhyou) `.docx` tables and lint clause numbering (`第N条` / `Article N`), clause references, and unresolved `{{placeholder}}` variables.
 - **`app_export_reproducible_report`**: Evaluate ```` ```sql source="./data.csv" render="table|chart" ```` fences against CSV/TSV/JSONL data to generate live GFM tables and editable Office charts in `.docx`.
 - **`app_export_changelog_report` / `app_export_manual_profile` / `app_export_vault_tasks_xlsx`**: Export Keep a Changelog release notes to `.docx`, normalize Docusaurus/VitePress/Zenn containers & `<kbd>` keycaps with `instructor`/`student` profiles, and aggregate Vault meeting-minutes action items into an `.xlsx` tracker.
+- **`app_export_docx_structured_markdown`**: Reverse-migrate legacy `.docx` specs or policies into structured soraneDocs Markdown (heading promotion, `rev-history`/`raci`/`slo`/`terms` YAML upgrade, CriticMarkup handling, image extraction to `assets/`). Note that OSS containers, `<kbd>`, `manual_profile`, inline BibTeX/Quarto crossrefs, and local `sql source=` blocks also render automatically when opening `.md` in soraneDocs.
 
 Open the manuscript in Split view to verify labels, tables, and diagrams. For DOCX or PPTX handoff, reopen the exported document and verify previews.
 

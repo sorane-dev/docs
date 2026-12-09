@@ -67,9 +67,14 @@ fn width_for(shape: &Shape) -> u32 {
 
 /// Write `<out_dir>/<name>.html` for the document in `presentation`; `sheet` is the 1-based sheet of a workbook (the first when `None`).
 pub(crate) fn export_html(presentation: &Presentation, out_dir: &Path, name: &str, english: bool, sheet: Option<usize>) -> Result<std::path::PathBuf, String> {
-    // One folder for each export: two exports at once in a process (the checks run in threads) would else clear each other's pictures.
-    static EXPORTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let scratch = ibis_doc_model::app_temp::app_temp_dir().join(format!("ibisoffice-html-{}-{}", std::process::id(), EXPORTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let scratch = ibis_doc_model::app_temp::new_work_dir("ibisoffice-html").map_err(|e| e.to_string())?;
+    let _guard = TempDirGuard(scratch.clone());
     let raster = |shape: &Shape, members: &[Shape]| rasterize(presentation, shape, members, width_for(shape), &scratch);
     let html = if presentation.flow.is_some() {
         ibis_formats::docx_convert::export_html_with(presentation.flow.as_ref().expect("a document"), &raster)
@@ -80,7 +85,7 @@ pub(crate) fn export_html(presentation: &Presentation, out_dir: &Path, name: &st
         let labels = ibis_formats::slides_html::Labels::default();
         ibis_formats::slides_html::slides_to_html_with(presentation, name, if english { "en" } else { "ja" }, &labels, &raster).map_err(|e| format!("{e:?}"))?
     };
-    let _ = std::fs::remove_dir_all(&scratch);
+    drop(_guard);
     let path = out_dir.join(format!("{name}.html"));
     std::fs::write(&path, html).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)

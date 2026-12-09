@@ -596,7 +596,7 @@ impl BaseEditor {
         let Some(edit) = self.outline_edit().cloned() else { return false };
         let lines = self.outline_lines();
         let Some(line) = lines.get(edit.line) else { return false };
-        let command = modifiers.platform || (modifiers.control && !cfg!(target_os = "macos"));
+        let command = modifiers.platform || (modifiers.control && !crate::shell::app::is_mac());
         let len = line.text.chars().count();
         let shift = modifiers.shift;
         let set = |this: &mut Self, line: usize, caret: usize, extend: bool, window: &mut Window, cx: &mut Context<Self>| {

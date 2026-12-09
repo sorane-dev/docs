@@ -35,9 +35,11 @@ mod tools_building;
 mod tools_binding;
 mod tools_ontology;
 mod tools_prefill;
+mod tools_query_reports;
 mod tools_pdf;
 mod tools_sanitize;
 mod tools_security;
+mod tools_anonymize;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod tools_sanitization_copy;
 #[cfg(target_os = "macos")]
@@ -49,16 +51,20 @@ mod tools_diff;
 mod tools_vba;
 mod tools_delivery;
 mod tools_spec;
+mod tools_a11y;
 mod wallet_dcql;
 mod wallet_direct_post;
 pub use tools_prefill::{
     review_prefill, reviewed_prefill_command, reviewed_prefill_command_with_options,
 };
+pub use tools_query_reports::{
+    ReportParameterControl, ReportParameterKind, batch_query_report_definitions,
+    query_report_definition, report_parameter_controls,
+};
 pub use tools_wallet::run_cli as compare_presentation;
 mod tools_xlsx_read;
 mod tools_xlsx_set;
 mod tools_xlsx_struct;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod tools_xlsx_sql;
 mod tools_xlsx_chart;
 
@@ -66,7 +72,7 @@ pub use catalog::{Access, Tool, catalog, document_tools};
 pub use error::ToolError;
 pub use live::{MAX_ASSISTANT_PROMPT, LiveDocument, LiveDocuments, LiveHost, LiveInfo, LivePolicy};
 pub use service::{RemoteLink, is_window_document_id};
-pub use service::{DraftToolContext, Limits, Service, run_draft_tool};
+pub use service::{DraftToolContext, Limits, McpDlpMode, Service, run_draft_tool};
 
 pub use tools_xlsx::WorkbookToolContext;
 
@@ -75,5 +81,5 @@ mod tools_reconcile;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod tools_sqlite;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub use tools_sqlite::{DATASET_EXTENSIONS, DESKTOP_TEXT_DATASET_LIMIT, JSON_LINES_RANGE_SQL, ReportParameterControl, ReportParameterKind, SqliteReportBatch, SqliteTableExport, report_parameter_controls, batch_query_report_definitions, is_sqlite, prepare_selected_datasets_export, prepare_selected_json_lines_preview, prepare_selected_query_refresh, prepare_selected_report_batch, query_report_definition, prepare_selected_sqlite_export, run_selected_datasets_tool, run_selected_sqlite_tool, sqlite_tools, trial_selected_report_checks};
+pub use tools_sqlite::{DATASET_EXTENSIONS, DESKTOP_TEXT_DATASET_LIMIT, JSON_LINES_RANGE_SQL, SqliteReportBatch, SqliteTableExport, is_sqlite, prepare_selected_datasets_export, prepare_selected_json_lines_preview, prepare_selected_query_refresh, prepare_selected_report_batch, prepare_selected_sqlite_export, run_selected_datasets_tool, run_selected_sqlite_tool, sqlite_tools, trial_selected_report_checks};
 pub use ibis_doc_model::comparison_view;

@@ -199,7 +199,6 @@ fn choice_label(setting: LanguageSetting) -> SharedString {
 }
 
 /// Changes the auto-recovery's config and keeps it.
-#[cfg(not(target_family = "wasm"))]
 fn autorecover_update(change: impl FnOnce(&mut crate::autorecover::AutoRecoverConfig)) {
     let mut c = crate::autorecover::load_autorecover_config();
     change(&mut c);
@@ -787,8 +786,38 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = cx;
-            v_flex().gap_2().child(panel_note(text("settings.save.web")))
+            use crate::autorecover::load_autorecover_config;
+            if crate::host::is_connected() || crate::embed::is_view_only() {
+                let _ = cx;
+                return v_flex().gap_2().child(panel_note(text("settings.save.web")));
+            }
+            v_flex()
+                .gap_2()
+                .child(settings_checkbox("settings-autorecover", text("settings.save.autorecover"), Binding::saved_by(|_| load_autorecover_config().enabled, |on, _| autorecover_update(|c| c.enabled = on)), cx))
+                .child(control_row(
+                    text("settings.save.interval"),
+                    settings_number(
+                        "settings-interval",
+                        crate::chrome::SpinnerSpec::new(1., 3).range(1., 120.).decimals(0),
+                        Binding::saved_by(|_| load_autorecover_config().interval_minutes, |minutes: u32, _| autorecover_update(|c| c.interval_minutes = minutes.clamp(1, 120))),
+                        cx,
+                    )
+                    .unit(text("settings.save.minutes")),
+                ))
+                .child(settings_checkbox("settings-keep-unsaved", text("settings.save.keep-unsaved"), Binding::saved_by(|_| load_autorecover_config().keep_last_unsaved, |on, _| autorecover_update(|c| c.keep_last_unsaved = on)), cx))
+                .child(control_row(
+                    text("settings.save.export-resolution"),
+                    settings_number(
+                        "settings-export-resolution",
+                        crate::chrome::SpinnerSpec::new(1., 3).range(1., EXPORT_DPI_MAX as f32).decimals(0),
+                        Binding::saved_by(|_| export_dpi(), |dpi: u32, _| crate::settings::set(EXPORT_DPI_KEY, &dpi.max(1).to_string())),
+                        cx,
+                    )
+                    .every_edit()
+                    .unit(text("settings.save.dpi")),
+                ))
+                .child(panel_note(text("settings.save.export-resolution-note")))
+                .child(panel_note(text("settings.save.web")))
         }
     }
 

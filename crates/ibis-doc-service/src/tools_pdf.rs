@@ -333,10 +333,16 @@ fn split(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     Ok(json!({ "outputs": results }))
 }
 
+fn unlock_pdf_for_foi(bytes: Vec<u8>, args: &Value) -> Result<Vec<u8>, ToolError> {
+    let pw = args.get("password").and_then(|v| v.as_str()).unwrap_or("");
+    PdfContainer::decrypt_to_unencrypted(&bytes, pw).map_err(|e| ToolError::invalid(e.to_string()))
+}
+
 fn list_pdf_redaction_candidates(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, &["pdf"], true)?;
-    let bytes = fs::read(&path)
+    let raw_bytes = fs::read(&path)
         .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let bytes = unlock_pdf_for_foi(raw_bytes, args)?;
 
     let pages_filter: Option<Vec<usize>> = args
         .get("pages")
@@ -474,7 +480,7 @@ fn redact(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let original_bytes =
         fs::read(&path).map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
     let source_sha256 = crate::tools_security::sha256_hex(&original_bytes);
-    let mut current_bytes = original_bytes.clone();
+    let mut current_bytes = unlock_pdf_for_foi(original_bytes.clone(), args)?;
 
     let mut classification_stripped = false;
     if strip_classification_label {
@@ -903,6 +909,7 @@ fn export_foi_review_pdf(service: &mut Service, args: &Value) -> Result<Value, T
 
     let original_bytes =
         fs::read(&path).map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let working_bytes = unlock_pdf_for_foi(original_bytes.clone(), args)?;
     let pages_filter: Option<Vec<usize>> = args
         .get("pages")
         .and_then(|v| v.as_array())
@@ -940,7 +947,7 @@ fn export_foi_review_pdf(service: &mut Service, args: &Value) -> Result<Value, T
 
     if !queries.is_empty() || !presets.is_empty() {
         let candidates = scan_redaction_candidates(
-            &original_bytes,
+            &working_bytes,
             pages_filter.as_deref(),
             &queries,
             &presets,
@@ -1006,7 +1013,7 @@ fn export_foi_review_pdf(service: &mut Service, args: &Value) -> Result<Value, T
     }
 
     let preview_bytes =
-        generate_foi_review_preview_pdf(&original_bytes, &labeled_boxes, header_banner)
+        generate_foi_review_preview_pdf(&working_bytes, &labeled_boxes, header_banner)
             .map_err(ToolError::invalid)?;
     fs::write(&out_path, &preview_bytes)
         .map_err(|e| ToolError::new("internal", format!("{}: {e}", out_path.display())))?;
@@ -1328,6 +1335,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                 object(
                     &[
                         ("path", string("Readable PDF file path.")),
+                        ("password", string("Optional password to unlock an encrypted source PDF before scanning.")),
                         (
                             "presets",
                             json!({
@@ -1360,6 +1368,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                     &[
                         ("path", string("Source PDF file path.")),
                         ("output_path", string("Destination redacted PDF file path.")),
+                        ("password", string("Optional password to unlock an encrypted source PDF before redacting into an unencrypted public PDF.")),
                         (
                             "presets",
                             json!({
@@ -1398,7 +1407,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                         ("strip_metadata", boolean("Strip /Info metadata and prior revisions (default true).")),
                         ("draw_black_box", boolean("Draw solid black boxes over redacted areas (default true).")),
                         ("redact_form_xobjects", boolean("Recursively redact text/images inside intersecting Form XObjects instead of refusing (default true).")),
-                        ("redact_images", boolean("Destructively black out intersecting pixels of Image XObjects (JPEG/PNG/Flate/Raw) instead of refusing (default true).")),
+                        ("redact_images", boolean("Destructively black out intersecting pixels of Image XObjects (JPEG/PNG/Flate/CCITT/JBIG2/JPEG2000/SMask) instead of refusing (default true).")),
                         ("law_profile", string("Statutory/ordinance reason profile: jp-national-foi, jp-appi, tokyo-foi, generic, or auto (discovers .sorane/foi-reasons.yaml).")),
                         ("law_profile_path", string("Optional path to a custom .yaml/.yml FOI reason profile (sorane.foi.reasons.v1).")),
                         ("project_path", string("Optional path to a .sorane-redact.json editable redaction draft (sorane.docs.foi_redaction_project.v1).")),
@@ -1455,6 +1464,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                     &[
                         ("path", string("Source PDF file path.")),
                         ("output_path", string("Destination approval review preview PDF file path.")),
+                        ("password", string("Optional password to unlock an encrypted source PDF before scanning and generating the review preview.")),
                         (
                             "presets",
                             json!({
@@ -1832,5 +1842,98 @@ mod tests {
         assert!(batch_out.join("case-a-redacted.pdf").is_file());
         assert!(batch_out.join("case-b-redacted.pdf").is_file());
     }
+
+    #[test]
+    fn foi_mcp_unlocks_password_encrypted_pdf_into_clean_unencrypted_disclosed_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let enc_path = dir.path().join("locked.pdf");
+        let review_pdf = dir.path().join("locked-review.pdf");
+        let project_json = dir.path().join("locked.sorane-redact.json");
+        let out_pdf = dir.path().join("locked-disclosed.pdf");
+
+        let plain = minimal_pdf("CaseLocked TEL 090-8888-7777 End");
+        let mut seed = 0x3Cu8;
+        let mut rng = |buf: &mut [u8]| {
+            for b in buf.iter_mut() {
+                seed = seed.wrapping_mul(37).wrapping_add(11);
+                *b = seed;
+            }
+        };
+        let encrypted = PdfContainer::encrypt_bytes_aes256(
+            plain,
+            "open-pw",
+            Some("owner-pw"),
+            ibis_pdf::Permissions::ALL,
+            true,
+            &mut rng,
+        )
+        .unwrap();
+        fs::write(&enc_path, &encrypted).unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+
+        // Without password, scanning must reject the encrypted PDF.
+        assert!(
+            svc.call(
+                "app_list_pdf_redaction_candidates",
+                &json!({ "path": enc_path.to_str().unwrap() }),
+            )
+            .is_err()
+        );
+
+        // With password, scanning finds the phone number.
+        let scanned = svc
+            .call(
+                "app_list_pdf_redaction_candidates",
+                &json!({
+                    "path": enc_path.to_str().unwrap(),
+                    "password": "open-pw",
+                }),
+            )
+            .unwrap();
+        assert_eq!(scanned["total_candidates"], 1);
+
+        // Review preview + draft project hash matches the raw on-disk encrypted PDF.
+        let rev = svc
+            .call(
+                "app_export_foi_review_pdf",
+                &json!({
+                    "path": enc_path.to_str().unwrap(),
+                    "output_path": review_pdf.to_str().unwrap(),
+                    "password": "open-pw",
+                    "project_output_path": project_json.to_str().unwrap(),
+                }),
+            )
+            .unwrap();
+        assert_eq!(rev["boxes_marked"], 1);
+        assert!(review_pdf.is_file());
+        assert!(project_json.is_file());
+
+        // Redact using the approved draft + password -> clean unencrypted public PDF.
+        let redacted = svc
+            .call(
+                "pdf_redact",
+                &json!({
+                    "path": enc_path.to_str().unwrap(),
+                    "output_path": out_pdf.to_str().unwrap(),
+                    "password": "open-pw",
+                    "project_path": project_json.to_str().unwrap(),
+                }),
+            )
+            .unwrap();
+        assert_eq!(redacted["boxes_applied"], 1);
+        assert_eq!(redacted["verification"]["verified_zero_leak"], true);
+
+        let readiness = svc
+            .call(
+                "app_get_foi_readiness",
+                &json!({ "path": out_pdf.to_str().unwrap() }),
+            )
+            .unwrap();
+        assert_eq!(readiness["ready"], true, "readiness: {readiness}");
+        assert_eq!(readiness["is_encrypted"], false);
+        assert_eq!(readiness["residual_pii_count"], 0);
+    }
 }
+
 

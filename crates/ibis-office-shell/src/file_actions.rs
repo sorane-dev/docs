@@ -13,15 +13,16 @@ use crate::format::with_format;
 
 use crate::editor::BaseEditor;
 
+const MAX_BOM_INPUT_BYTES: usize = 32 * 1024 * 1024;
+
 #[cfg(not(target_family = "wasm"))]
 fn read_bounded_file(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
     use std::io::Read;
-    const LIMIT: u64 = 32 * 1024 * 1024;
     let mut data = Vec::new();
     std::fs::File::open(path)
-        .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut data))
+        .and_then(|file| file.take(MAX_BOM_INPUT_BYTES as u64 + 1).read_to_end(&mut data))
         .map_err(|err| format!("{}: {err}", path.display()))?;
-    if data.len() as u64 > LIMIT {
+    if data.len() > MAX_BOM_INPUT_BYTES {
         return Err(format!("{} exceeds the 32 MiB input limit", path.display()));
     }
     let name = path
@@ -32,28 +33,62 @@ fn read_bounded_file(path: &std::path::Path) -> Result<(String, Vec<u8>), String
     Ok((name, data))
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
+fn check_bounded_bytes(name: String, data: Vec<u8>) -> Result<(String, Vec<u8>), String> {
+    if data.len() > MAX_BOM_INPUT_BYTES {
+        return Err(format!("{name} exceeds the 32 MiB input limit"));
+    }
+    Ok((name, data))
+}
+
 fn read_verified_bom_source(source: &crate::read_file::BomSource) -> Result<(String, Vec<u8>), String> {
     use sha2::{Digest, Sha256};
+    #[cfg(not(target_family = "wasm"))]
     let (name, bytes) = read_bounded_file(&source.path)?;
+    #[cfg(target_family = "wasm")]
+    let (name, bytes) = check_bounded_bytes(source.name.clone(), (*source.bytes).clone())?;
     if <[u8; 32]>::from(Sha256::digest(&bytes)) != source.digest {
         return Err(crate::i18n::text("xlsx.cbom-source-changed").to_string());
     }
     Ok((name, bytes))
 }
 
-#[cfg(not(target_family = "wasm"))]
-fn compare_cbom_files(source: &crate::read_file::BomSource, path: &std::path::Path) -> Result<ibis_formats::Opened, String> {
+fn compare_cbom_named_bytes(
+    source: &crate::read_file::BomSource,
+    new_name: &str,
+    new_bytes: &[u8],
+) -> Result<ibis_formats::Opened, String> {
     let (old_name, old) = read_verified_bom_source(source)?;
-    let (new_name, new) = read_bounded_file(path)?;
-    let report = ibis_formats::sbom_review::compare_cbom_xlsx([(&old_name, &old), (&new_name, &new)])?;
+    let report = ibis_formats::sbom_review::compare_cbom_xlsx([(&old_name, &old), (new_name, new_bytes)])?;
     ibis_formats::open(report).map_err(|err| err.to_string())
 }
 
 #[cfg(not(target_family = "wasm"))]
+fn compare_cbom_files(source: &crate::read_file::BomSource, path: &std::path::Path) -> Result<ibis_formats::Opened, String> {
+    let (new_name, new) = read_bounded_file(path)?;
+    compare_cbom_named_bytes(source, &new_name, &new)
+}
+
 fn build_cbom_migration_ledger(source: &crate::read_file::BomSource) -> Result<ibis_formats::Opened, String> {
     let (name, bytes) = read_verified_bom_source(source)?;
     let report = ibis_formats::sbom_review::cbom_migration_xlsx((&name, &bytes))?;
+    ibis_formats::open(report).map_err(|err| err.to_string())
+}
+
+fn reconcile_cbom_with_named_bytes(
+    source: &crate::read_file::BomSource,
+    loaded: &[(String, Vec<u8>)],
+) -> Result<ibis_formats::Opened, String> {
+    let (bom_name, bom_bytes) = read_verified_bom_source(source)?;
+    let refs: Vec<(&str, &[u8])> = loaded
+        .iter()
+        .take(32)
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let report = ibis_formats::sbom_review::reconcile_cbom_with_files_xlsx(
+        (&bom_name, &bom_bytes),
+        &refs,
+    )?;
     ibis_formats::open(report).map_err(|err| err.to_string())
 }
 
@@ -62,20 +97,38 @@ fn reconcile_cbom_with_paths(
     source: &crate::read_file::BomSource,
     paths: &[std::path::PathBuf],
 ) -> Result<ibis_formats::Opened, String> {
-    let (bom_name, bom_bytes) = read_verified_bom_source(source)?;
     let mut loaded = Vec::with_capacity(paths.len());
     for path in paths.iter().take(32) {
         loaded.push(read_bounded_file(path)?);
     }
-    let refs: Vec<(&str, &[u8])> = loaded
-        .iter()
-        .map(|(n, b)| (n.as_str(), b.as_slice()))
-        .collect();
-    let report = ibis_formats::sbom_review::reconcile_cbom_with_files_xlsx(
-        (&bom_name, &bom_bytes),
-        &refs,
-    )?;
-    ibis_formats::open(report).map_err(|err| err.to_string())
+    reconcile_cbom_with_named_bytes(source, &loaded)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn open_generated_workbook(
+    _this: &mut BaseEditor,
+    opened: ibis_formats::Opened,
+    _window: &mut Window,
+    cx: &mut Context<BaseEditor>,
+) {
+    crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
+        editor.show_new(opened, next_new_file_name(ibis_formats::Kind::Workbook), window, cx)
+    });
+}
+
+#[cfg(target_family = "wasm")]
+fn open_generated_workbook(
+    this: &mut BaseEditor,
+    opened: ibis_formats::Opened,
+    window: &mut Window,
+    cx: &mut Context<BaseEditor>,
+) {
+    let setup: crate::window_editors::WindowSetup = Box::new(move |editor, window, cx| {
+        editor.show_new(opened, next_new_file_name(ibis_formats::Kind::Workbook), window, cx);
+    });
+    if let Err(setup) = crate::window_editors::try_open_tab_via_factory(setup, cx) {
+        setup(this, window, cx);
+    }
 }
 
 /// The new, empty file of `kind`. A drawing's model is its own blank (the page); its source is the blank package that stands behind every file the shell writes itself.
@@ -141,8 +194,7 @@ impl BaseEditor {
             editor.show_new(opened, name, window, cx);
             editor.visio_draft = true;
         };
-        #[cfg(not(target_family = "wasm"))]
-        if self.has_document {
+        if self.has_document && (cfg!(not(target_family = "wasm")) || crate::window_editors::has_window_factory(cx)) {
             crate::app::open_tab_or_window_with(cx, show);
             return;
         }
@@ -243,8 +295,7 @@ impl BaseEditor {
             }
         };
         let name: SharedString = crate::i18n::text("_shell.document-1-md");
-        #[cfg(not(target_family = "wasm"))]
-        if self.has_document {
+        if self.has_document && (cfg!(not(target_family = "wasm")) || crate::window_editors::has_window_factory(cx)) {
             crate::app::open_tab_or_window_with(cx, move |editor, window, cx| editor.show_new(opened, name, window, cx));
             return;
         }
@@ -296,8 +347,7 @@ impl BaseEditor {
             }
         };
         let name: SharedString = file_name.to_string().into();
-        #[cfg(not(target_family = "wasm"))]
-        if self.has_document {
+        if self.has_document && (cfg!(not(target_family = "wasm")) || crate::window_editors::has_window_factory(cx)) {
             crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
                 editor.show_new(opened, name, window, cx);
                 editor.is_help_document = true;
@@ -327,12 +377,10 @@ impl BaseEditor {
             .and_then(|name| name.to_str())
             .unwrap_or("Document");
         let name: SharedString = format!("{stem}.docx").into();
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let _ = window;
+        if cfg!(not(target_family = "wasm")) || crate::window_editors::has_window_factory(cx) {
             crate::app::open_tab_or_window_with(cx, move |editor, window, cx| editor.show_new(opened, name, window, cx));
+            return;
         }
-        #[cfg(target_family = "wasm")]
         self.show_new(opened, name, window, cx);
     }
 
@@ -350,117 +398,185 @@ impl BaseEditor {
         self.document.reset_history();
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub fn can_compare_cbom(&self) -> bool {
         self.bom_source.as_ref().is_some_and(|source| source.has_crypto_assets)
     }
 
     /// Compare the imported CBOM with a second file in a separate workbook.
-    #[cfg(not(target_family = "wasm"))]
     pub fn compare_open_cbom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(source) = self.bom_source.clone().filter(|source| source.has_crypto_assets) else { return };
         self.commit_edit(window, cx);
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            extensions: vec!["json".into()],
-            multiple: false,
-            prompt: Some(crate::i18n::text("xlsx.cbom-select-new").into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let result = cx.background_executor().spawn(async move {
-                // XLSX construction needs more stack than macOS dispatch workers provide.
-                std::thread::Builder::new().name("cbom-comparison".into()).stack_size(8 * 1024 * 1024)
-                    .spawn(move || compare_cbom_files(&source, &path))
-                    .map_err(|error| error.to_string())?
-                    .join().map_err(|_| "CBOM comparison worker failed".to_string())?
-            }).await;
-            this.update_in(cx, |this, _, cx| match result {
-                Ok(opened) => crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
-                    editor.show_new(opened, next_new_file_name(ibis_formats::Kind::Workbook), window, cx)
-                }),
-                Err(error) => this.set_status(crate::i18n::format("xlsx.cbom-compare-failed", &[("error", &error)]), cx),
-            }).ok();
-        }).detach();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                extensions: vec!["json".into()],
+                multiple: false,
+                prompt: Some(crate::i18n::text("xlsx.cbom-select-new").into()),
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else { return };
+                let Some(path) = paths.into_iter().next() else { return };
+                let result = cx.background_executor().spawn(async move {
+                    // XLSX construction needs more stack than macOS dispatch workers provide.
+                    std::thread::Builder::new().name("cbom-comparison".into()).stack_size(8 * 1024 * 1024)
+                        .spawn(move || compare_cbom_files(&source, &path))
+                        .map_err(|error| error.to_string())?
+                        .join().map_err(|_| "CBOM comparison worker failed".to_string())?
+                }).await;
+                this.update_in(cx, |this, window, cx| match result {
+                    Ok(opened) => open_generated_workbook(this, opened, window, cx),
+                    Err(error) => this.set_status(crate::i18n::format("xlsx.cbom-compare-failed", &[("error", &error)]), cx),
+                }).ok();
+            }).detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            cx.spawn_in(window, async move |this, cx| {
+                let picked = crate::web::pick_files(".json").await;
+                let result = match picked {
+                    Ok(mut files) => {
+                        let Some((name, data)) = files.drain(..).next() else { return };
+                        check_bounded_bytes(name, data)
+                            .and_then(|(new_name, new_bytes)| compare_cbom_named_bytes(&source, &new_name, &new_bytes))
+                    }
+                    Err(err) => Err(err),
+                };
+                this.update_in(cx, |this, window, cx| match result {
+                    Ok(opened) => open_generated_workbook(this, opened, window, cx),
+                    Err(error) => this.set_status(crate::i18n::format("xlsx.cbom-compare-failed", &[("error", &error)]), cx),
+                }).ok();
+            }).detach();
+        }
     }
 
     /// Generate a PQC migration assessment and carry-forward ledger workbook from the open CBOM.
-    #[cfg(not(target_family = "wasm"))]
     pub fn open_cbom_migration_ledger(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(source) = self.bom_source.clone().filter(|source| source.has_crypto_assets) else {
             return;
         };
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_executor().spawn(async move {
-                std::thread::Builder::new().name("cbom-migration".into()).stack_size(8 * 1024 * 1024)
-                    .spawn(move || build_cbom_migration_ledger(&source))
-                    .map_err(|error| error.to_string())?
-                    .join().map_err(|_| "CBOM migration worker failed".to_string())?
-            }).await;
-            this.update_in(cx, |this, _, cx| match result {
-                Ok(opened) => crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
-                    editor.show_new(opened, next_new_file_name(ibis_formats::Kind::Workbook), window, cx)
-                }),
-                Err(error) => this.set_status(crate::i18n::format("xlsx.cbom-migration-failed", &[("error", &error)]), cx),
-            }).ok();
-        }).detach();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            cx.spawn_in(window, async move |this, cx| {
+                let result = cx.background_executor().spawn(async move {
+                    std::thread::Builder::new().name("cbom-migration".into()).stack_size(8 * 1024 * 1024)
+                        .spawn(move || build_cbom_migration_ledger(&source))
+                        .map_err(|error| error.to_string())?
+                        .join().map_err(|_| "CBOM migration worker failed".to_string())?
+                }).await;
+                this.update_in(cx, |this, window, cx| match result {
+                    Ok(opened) => open_generated_workbook(this, opened, window, cx),
+                    Err(error) => this.set_status(crate::i18n::format("xlsx.cbom-migration-failed", &[("error", &error)]), cx),
+                }).ok();
+            }).detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            match build_cbom_migration_ledger(&source) {
+                Ok(opened) => open_generated_workbook(self, opened, window, cx),
+                Err(error) => self.set_status(crate::i18n::format("xlsx.cbom-migration-failed", &[("error", &error)]), cx),
+            }
+        }
     }
 
     /// Reconcile the open CBOM against one or more observed PKI / cryptographic files.
-    #[cfg(not(target_family = "wasm"))]
     pub fn reconcile_open_cbom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(source) = self.bom_source.clone().filter(|source| source.has_crypto_assets) else {
             return;
         };
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            extensions: ibis_formats::pki::EXTENSIONS.iter().map(|e| (*e).into()).collect(),
-            multiple: true,
-            prompt: Some(crate::i18n::text("xlsx.cbom-select-artifacts").into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else { return };
-            if paths.is_empty() {
-                return;
-            }
-            let result = cx.background_executor().spawn(async move {
-                std::thread::Builder::new().name("cbom-reconcile".into()).stack_size(8 * 1024 * 1024)
-                    .spawn(move || reconcile_cbom_with_paths(&source, &paths))
-                    .map_err(|error| error.to_string())?
-                    .join().map_err(|_| "CBOM reconciliation worker failed".to_string())?
-            }).await;
-            this.update_in(cx, |this, _, cx| match result {
-                Ok(opened) => crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
-                    editor.show_new(opened, next_new_file_name(ibis_formats::Kind::Workbook), window, cx)
-                }),
-                Err(error) => this.set_status(crate::i18n::format("xlsx.cbom-reconcile-failed", &[("error", &error)]), cx),
-            }).ok();
-        }).detach();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                extensions: ibis_formats::pki::EXTENSIONS.iter().map(|e| (*e).into()).collect(),
+                multiple: true,
+                prompt: Some(crate::i18n::text("xlsx.cbom-select-artifacts").into()),
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else { return };
+                if paths.is_empty() {
+                    return;
+                }
+                let result = cx.background_executor().spawn(async move {
+                    std::thread::Builder::new().name("cbom-reconcile".into()).stack_size(8 * 1024 * 1024)
+                        .spawn(move || reconcile_cbom_with_paths(&source, &paths))
+                        .map_err(|error| error.to_string())?
+                        .join().map_err(|_| "CBOM reconciliation worker failed".to_string())?
+                }).await;
+                this.update_in(cx, |this, window, cx| match result {
+                    Ok(opened) => open_generated_workbook(this, opened, window, cx),
+                    Err(error) => this.set_status(crate::i18n::format("xlsx.cbom-reconcile-failed", &[("error", &error)]), cx),
+                }).ok();
+            }).detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let accept = ibis_formats::pki::EXTENSIONS
+                .iter()
+                .map(|ext| format!(".{ext}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            cx.spawn_in(window, async move |this, cx| {
+                let picked = crate::web::pick_files(&accept).await;
+                let result = match picked {
+                    Ok(files) => {
+                        if files.is_empty() {
+                            return;
+                        }
+                        let mut loaded = Vec::with_capacity(files.len().min(32));
+                        let mut size_err = None;
+                        for (name, data) in files.into_iter().take(32) {
+                            match check_bounded_bytes(name, data) {
+                                Ok(pair) => loaded.push(pair),
+                                Err(err) => {
+                                    size_err = Some(err);
+                                    break;
+                                }
+                            }
+                        }
+                        match size_err {
+                            Some(err) => Err(err),
+                            None => reconcile_cbom_with_named_bytes(&source, &loaded),
+                        }
+                    }
+                    Err(err) => Err(err),
+                };
+                this.update_in(cx, |this, window, cx| match result {
+                    Ok(opened) => open_generated_workbook(this, opened, window, cx),
+                    Err(error) => this.set_status(crate::i18n::format("xlsx.cbom-reconcile-failed", &[("error", &error)]), cx),
+                }).ok();
+            }).detach();
+        }
     }
 
     /// Show today's findings that require attention without editing the source.
-    #[cfg(not(target_family = "wasm"))]
     pub fn open_sbom_action_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_edit(window, cx);
         let review = self.presentation().clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_executor().spawn(async move {
-                ibis_formats::sbom_review::open_action_queue(&review)
-            }).await;
-            this.update_in(cx, |this, _, cx| match result {
-                Ok(opened) => crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
-                    editor.show_new(opened, next_new_file_name(ibis_formats::Kind::Workbook), window, cx)
-                }),
-                Err(error) => this.set_status(crate::i18n::format("xlsx.show-sbom-actions-failed", &[("error", &error)]), cx),
-            }).ok();
-        }).detach();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            cx.spawn_in(window, async move |this, cx| {
+                let result = cx.background_executor().spawn(async move {
+                    ibis_formats::sbom_review::open_action_queue(&review)
+                }).await;
+                this.update_in(cx, |this, window, cx| match result {
+                    Ok(opened) => open_generated_workbook(this, opened, window, cx),
+                    Err(error) => this.set_status(crate::i18n::format("xlsx.show-sbom-actions-failed", &[("error", &error)]), cx),
+                }).ok();
+            }).detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            match ibis_formats::sbom_review::open_action_queue(&review) {
+                Ok(opened) => open_generated_workbook(self, opened, window, cx),
+                Err(error) => self.set_status(crate::i18n::format("xlsx.show-sbom-actions-failed", &[("error", &error)]), cx),
+            }
+        }
     }
 
     /// Open a refreshed review as a new workbook, keeping the source and its edits open.
-    #[cfg(not(target_family = "wasm"))]
     pub fn refresh_sbom_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_edit(window, cx);
         let is_cbom_ledger = ibis_formats::sbom_review::can_refresh_cbom_migration(self.presentation());
@@ -468,37 +584,62 @@ impl BaseEditor {
             return;
         }
         let previous = self.presentation().clone();
-        let prompt_key = if is_cbom_ledger {
-            "xlsx.cbom-select-new"
-        } else {
-            "xlsx.refresh-sbom-review"
-        };
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            extensions: vec!["json".into()],
-            multiple: false,
-            prompt: Some(crate::i18n::text(prompt_key).into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let result = cx.background_executor().spawn(async move {
-                let (name, data) = read_bounded_file(&path)?;
-                let bytes = if is_cbom_ledger {
-                    ibis_formats::sbom_review::refresh_cbom_migration_xlsx(&previous, (&name, &data))?
-                } else {
-                    ibis_formats::sbom_review::refresh_xlsx(&previous, (&name, &data))?
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let prompt_key = if is_cbom_ledger {
+                "xlsx.cbom-select-new"
+            } else {
+                "xlsx.refresh-sbom-review"
+            };
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                extensions: vec!["json".into()],
+                multiple: false,
+                prompt: Some(crate::i18n::text(prompt_key).into()),
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else { return };
+                let Some(path) = paths.into_iter().next() else { return };
+                let result = cx.background_executor().spawn(async move {
+                    let (name, data) = read_bounded_file(&path)?;
+                    let bytes = if is_cbom_ledger {
+                        ibis_formats::sbom_review::refresh_cbom_migration_xlsx(&previous, (&name, &data))?
+                    } else {
+                        ibis_formats::sbom_review::refresh_xlsx(&previous, (&name, &data))?
+                    };
+                    ibis_formats::open(bytes).map_err(|err| err.to_string())
+                }).await;
+                this.update_in(cx, |this, window, cx| match result {
+                    Ok(opened) => open_generated_workbook(this, opened, window, cx),
+                    Err(error) => this.set_status(crate::i18n::format("xlsx.refresh-sbom-review-failed", &[("error", &error)]), cx),
+                }).ok();
+            }).detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            cx.spawn_in(window, async move |this, cx| {
+                let picked = crate::web::pick_files(".json").await;
+                let result = match picked {
+                    Ok(mut files) => {
+                        let Some((name, data)) = files.drain(..).next() else { return };
+                        check_bounded_bytes(name, data).and_then(|(name, data)| {
+                            let bytes = if is_cbom_ledger {
+                                ibis_formats::sbom_review::refresh_cbom_migration_xlsx(&previous, (&name, &data))?
+                            } else {
+                                ibis_formats::sbom_review::refresh_xlsx(&previous, (&name, &data))?
+                            };
+                            ibis_formats::open(bytes).map_err(|err| err.to_string())
+                        })
+                    }
+                    Err(err) => Err(err),
                 };
-                ibis_formats::open(bytes).map_err(|err| err.to_string())
-            }).await;
-            this.update_in(cx, |this, _, cx| match result {
-                Ok(opened) => crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
-                    editor.show_new(opened, next_new_file_name(ibis_formats::Kind::Workbook), window, cx)
-                }),
-                Err(error) => this.set_status(crate::i18n::format("xlsx.refresh-sbom-review-failed", &[("error", &error)]), cx),
-            }).ok();
-        }).detach();
+                this.update_in(cx, |this, window, cx| match result {
+                    Ok(opened) => open_generated_workbook(this, opened, window, cx),
+                    Err(error) => this.set_status(crate::i18n::format("xlsx.refresh-sbom-review-failed", &[("error", &error)]), cx),
+                }).ok();
+            }).detach();
+        }
     }
 
     /// ファイル > 新規 > テンプレートから新規作成… (New from Template...)
@@ -521,9 +662,28 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = window;
-            self.status = Some(crate::i18n::text("_shell.not-available-in-the-browser-version-yet").into());
-            cx.notify();
+            self.pick_file_bytes(Some(crate::i18n::text("pptx.new-from-template").into()), Vec::new(), window, cx, |this, tmpl_name, bytes, window, cx| {
+                match ibis_odf::open(bytes) {
+                    Ok(opened) => {
+                        let name: SharedString = next_new_file_name(ibis_formats::Kind::of(&opened.presentation));
+                        let show = move |editor: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                            editor.load(opened.presentation, name, window, cx);
+                            editor.set_loaded_source(std::sync::Arc::new(opened.source));
+                            editor.document.set_file(None);
+                            editor.document.reset_history();
+                            editor.set_status(crate::i18n::text("file.new-from-template-done").to_string(), cx);
+                        };
+                        if this.has_document && crate::window_editors::has_window_factory(cx) {
+                            crate::app::open_tab_or_window_with(cx, show);
+                        } else {
+                            show(this, window, cx);
+                        }
+                    }
+                    Err(err) => {
+                        this.fail_loading(crate::i18n::format("file.open-failed", &[("name", &tmpl_name), ("error", &err.to_string())]), cx);
+                    }
+                }
+            });
         }
     }
 
@@ -561,7 +721,9 @@ impl BaseEditor {
                     this.path = None;
                     this.document.set_file(None);
                     this.document.reset_history();
-                    this.recent_files = crate::recent_files::add(&path);
+                    this.opened_from_encrypted_envelope = loaded.opened_from_encrypted_envelope;
+                    this.sensitivity_label = loaded.sensitivity_label;
+                    this.record_recent_file(&path);
                     crate::app::set_app_menus(cx);
                     this.set_status(crate::i18n::text("file.new-from-template-done").to_string(), cx);
                     crate::timing::document_loaded(window);
@@ -644,6 +806,9 @@ impl BaseEditor {
             return self.visio_bytes();
         }
         let source = self.source.clone().ok_or(crate::i18n::text("_shell.this-file-cannot-be-saved-yet").to_string())?;
+        if let Some(result) = crate::format::with_format!(self, source_bytes_for_name(self, self.file_name.as_deref().unwrap_or(""), &source)) {
+            return result.map(|output| output.bytes);
+        }
         let bytes = source.save(&self.presentation_for_save(), ibis_formats::SaveOptions::default()).map_err(|e| e.to_string())?;
         Ok(self.without_signatures(bytes, false).0)
     }
@@ -801,24 +966,22 @@ impl BaseEditor {
     }
 
     /// ファイル > パスワードで保護…: the window that sets the password (or takes it off).
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn protect_with_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let had = self.protection_password.is_some();
         self.ask_password_to_set(had, window, cx);
     }
 
-    /// (The Web version does not protect files with a password yet.)
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn protect_with_password(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.set_status(crate::i18n::text("_shell.not-available-in-the-browser-version-yet").to_string(), cx);
-    }
-
     /// The password of the file set (`Some`) or taken off (`None`), and the file saved so (the
     /// password is in what is saved).
-    #[cfg(not(target_family = "wasm"))]
     pub fn set_protection(&mut self, password: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_pending_edit(window, cx);
+        #[cfg(not(target_family = "wasm"))]
         self.confirm_signature_output(crate::save::RefusedWay::Save, window, cx, move |this, window, cx| this.set_protection_confirmed(password, window, cx));
+        #[cfg(target_family = "wasm")]
+        {
+            self.protection_password = password;
+            self.set_status(crate::i18n::text("_shell.the-password-is-applied-when-you-save-the-file").to_string(), cx);
+        }
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -877,9 +1040,21 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = (prompt, extensions);
+            let _ = prompt;
+            let accept = extensions
+                .iter()
+                .map(|ext| ext.trim().trim_start_matches('.'))
+                .filter(|ext| !ext.is_empty())
+                .map(|ext| format!(".{ext}"))
+                .collect::<Vec<_>>()
+                .join(",");
             cx.spawn_in(window, async move |this, cx| {
-                let Ok(Some((name, data))) = crate::web::pick_file().await else { return };
+                let picked = if accept.is_empty() {
+                    crate::web::pick_file().await
+                } else {
+                    crate::web::pick_files(&accept).await.map(|files| files.into_iter().next())
+                };
+                let Ok(Some((name, data))) = picked else { return };
                 this.update_in(cx, |this, window, cx| on_picked(this, name, data, window, cx)).ok();
             })
             .detach();
@@ -901,7 +1076,54 @@ impl BaseEditor {
         if self.refuse_as(way, cx) {
             return;
         }
-        self.confirm_signature_output(way, window, cx, move |this, window, cx| this.ask_path_confirmed(way, name, window, cx, then));
+        self.confirm_signature_output(way, window, cx, move |this, window, cx| {
+            this.confirm_plaintext_downgrade(way, name.clone(), window, cx, move |this, window, cx| {
+                this.ask_path_confirmed(way, name, window, cx, then);
+            });
+        });
+    }
+
+    pub(crate) fn confirm_plaintext_downgrade(
+        &mut self,
+        way: crate::save::RefusedWay,
+        target_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if !export_drops_protection(
+            way,
+            &target_name,
+            self.protection_password.is_some(),
+            self.presentation().pdf_protection.is_some(),
+            self.opened_from_encrypted_envelope,
+        ) {
+            return then(self, window, cx);
+        }
+        let handle = window.window_handle();
+        let then = std::rc::Rc::new(std::cell::RefCell::new(Some(then)));
+        self.ask_with_buttons(
+            crate::i18n::text("file.plaintext-downgrade.title"),
+            crate::i18n::text("file.plaintext-downgrade.message"),
+            crate::i18n::text("shell.save-loss.continue"),
+            crate::i18n::text("_shell.cancel"),
+            std::rc::Rc::new(move |_this: &mut Self, cx: &mut Context<Self>| {
+                let then = then.clone();
+                cx.spawn(async move |this, cx| {
+                    cx.update_window(handle, |_, window, cx| {
+                        this.update(cx, |this, cx| {
+                            if let Some(then) = then.borrow_mut().take() {
+                                then(this, window, cx);
+                            }
+                        })
+                        .ok();
+                    })
+                    .ok();
+                })
+                .detach();
+            }),
+            cx,
+        );
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -961,16 +1183,18 @@ impl BaseEditor {
             if !self.refuse_as(crate::save::RefusedWay::Copy, cx) {
                 let (stem, ext) = self.name_parts();
                 let name = crate::i18n::format("file.copy-name", &[("name", &stem), ("ext", &ext)]);
-                match self.host_bytes(window, cx) {
-                    Ok(bytes) => {
-                        // After the host's `beforeLocalSave` where it has one (K0130; the copy is `save`: the document itself).
-                        let after: crate::local_save::AfterLocalSave = Box::new(|this, _, cx| this.set_status(crate::i18n::text("_shell.copy-saved").to_string(), cx));
-                        if !self.download_gated(name, "application/octet-stream".into(), bytes, crate::host::LocalSaveKind::Save, Some(after), window, cx) {
-                            self.set_status(crate::i18n::text("_shell.copy-saved").to_string(), cx);
+                self.confirm_plaintext_downgrade(crate::save::RefusedWay::Copy, name.clone(), window, cx, move |this, window, cx| {
+                    match this.host_bytes(window, cx) {
+                        Ok(bytes) => {
+                            // After the host's `beforeLocalSave` where it has one (K0130; the copy is `save`: the document itself).
+                            let after: crate::local_save::AfterLocalSave = Box::new(|this, _, cx| this.set_status(crate::i18n::text("_shell.copy-saved").to_string(), cx));
+                            if !this.download_gated(name, "application/octet-stream".into(), bytes, crate::host::LocalSaveKind::Save, Some(after), window, cx) {
+                                this.set_status(crate::i18n::text("_shell.copy-saved").to_string(), cx);
+                            }
                         }
+                        Err(error) => this.tell_save_failure(&error, cx),
                     }
-                    Err(error) => self.tell_save_failure(&error, cx),
-                }
+                });
             }
             return;
         }
@@ -1037,14 +1261,7 @@ impl BaseEditor {
         let own_args = with_format!(self, export_args(self));
         let export_password = (!printing).then(|| self.protection_password.clone()).flatten();
         Ok(Box::new(move || {
-            struct TempDirGuard(std::path::PathBuf);
-            impl Drop for TempDirGuard {
-                fn drop(&mut self) {
-                    let _ = std::fs::remove_dir_all(&self.0);
-                }
-            }
-            let dir = ibis_doc_model::app_temp::app_temp_dir().join(format!("ibisoffice-export-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = ibis_doc_model::app_temp::new_work_dir("ibisoffice-export").map_err(|e| e.to_string())?;
             let _guard = TempDirGuard(dir.clone());
             let out = dir.join("out");
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
@@ -1128,8 +1345,8 @@ impl BaseEditor {
         let (stem, ext) = self.name_parts();
         let own_args = with_format!(self, export_args(self));
         Ok(Box::new(move || {
-            let dir = ibis_doc_model::app_temp::app_temp_dir().join(format!("ibisoffice-html-job-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = ibis_doc_model::app_temp::new_work_dir("ibisoffice-html-job").map_err(|e| e.to_string())?;
+            let _guard = TempDirGuard(dir.clone());
             let out = dir.join("out");
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             let file = dir.join(format!("{stem}.{ext}"));
@@ -1147,7 +1364,7 @@ impl BaseEditor {
             }
             let made = std::fs::read(out.join(format!("{stem}.html"))).map_err(|e| e.to_string())?;
             crate::save::write_replacing(&target, &made).map_err(|e| crate::i18n::format("file.cannot-write", &[("path", &target.display()), ("error", &e)]))?;
-            let _ = std::fs::remove_dir_all(&dir);
+            drop(_guard);
             Ok(target)
         }))
     }
@@ -1173,8 +1390,8 @@ impl BaseEditor {
         let own_args = with_format!(self, export_args(self));
         let use_slide_size = self.kind() == ibis_formats::Kind::Presentation;
         Ok(Box::new(move || {
-            let dir = ibis_doc_model::app_temp::app_temp_dir().join(format!("ibisoffice-export-png-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = ibis_doc_model::app_temp::new_work_dir("ibisoffice-export-png").map_err(|e| e.to_string())?;
+            let _guard = TempDirGuard(dir.clone());
             let out = dir.join("out");
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             let file = dir.join(format!("{stem}.{ext}"));
@@ -1221,7 +1438,7 @@ impl BaseEditor {
                     crate::save::write_replacing(&dest, &data).map_err(|e| crate::i18n::format("file.cannot-write", &[("path", &dest.display()), ("error", &e)]))?;
                 }
             }
-            let _ = std::fs::remove_dir_all(&dir);
+            drop(_guard);
             Ok(png)
         }))
     }
@@ -1239,8 +1456,8 @@ impl BaseEditor {
         let own_args = with_format!(self, export_args(self));
         let delay_ms = ((seconds_per_slide.unwrap_or(2.0).max(0.1)) * 1000.0) as u64;
         Ok(Box::new(move || {
-            let dir = ibis_doc_model::app_temp::app_temp_dir().join(format!("ibisoffice-export-gif-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = ibis_doc_model::app_temp::new_work_dir("ibisoffice-export-gif").map_err(|e| e.to_string())?;
+            let _guard = TempDirGuard(dir.clone());
             let out = dir.join("out");
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             let file = dir.join(format!("{stem}.{ext}"));
@@ -1278,7 +1495,7 @@ impl BaseEditor {
                 encoder.encode_frame(frame).map_err(|e| e.to_string())?;
             }
 
-            let _ = std::fs::remove_dir_all(&dir);
+            drop(_guard);
             Ok(gif_path)
         }))
     }
@@ -1337,7 +1554,174 @@ impl BaseEditor {
             });
         }
         #[cfg(target_family = "wasm")]
-        self.report(Err(crate::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve").into()), cx);
+        {
+            with_format!(self, prepare_print_or_export(self, cx));
+            if self.refuse_as(crate::save::RefusedWay::Export, cx) {
+                return;
+            }
+            if self.confirm_signature_loss(crate::signature::SignatureWay::Export, window, cx, |this, window, cx| this.export_png(window, cx)) {
+                return;
+            }
+            self.web_export_slides_png(None, window, cx);
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn web_export_slide_indices(&self) -> Vec<usize> {
+        let p = self.presentation();
+        let count = p.slides.len();
+        if p.flow.is_some() || p.workbook.is_some() {
+            (0..count).collect()
+        } else {
+            let shown: Vec<usize> = (0..count).filter(|&i| !p.slides[i].hidden).collect();
+            if shown.is_empty() { (0..count).collect() } else { shown }
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn web_export_slides_png(&mut self, single_slide_1based: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let (stem, _) = self.name_parts();
+        let safe_stem = if stem.is_empty() { "document".to_string() } else { stem };
+        let (jobs, download_name) = if let Some(one_based) = single_slide_1based {
+            let p = self.presentation();
+            let Some(page_idx) = one_based.checked_sub(1) else {
+                return self.report(Err(crate::i18n::text("_shell.could-not-create-the-png").to_string()), cx);
+            };
+            let Some(slide) = p.slides.get(page_idx).cloned() else {
+                return self.report(Err(crate::i18n::text("_shell.could-not-create-the-png").to_string()), cx);
+            };
+            let size = p.size_of(&slide);
+            let name = crate::i18n::format("_shell.stem-slide-slide-index-png", &[("stem", &safe_stem), ("slide_index", &one_based)]);
+            (vec![(slide, page_idx, size, 1920u32)], name)
+        } else {
+            let indices = self.web_export_slide_indices();
+            let p = self.presentation();
+            let jobs: Vec<_> = indices
+                .into_iter()
+                .filter_map(|idx| p.slides.get(idx).cloned().map(|s| (s.clone(), idx, p.size_of(&s), 1920u32)))
+                .collect();
+            if jobs.is_empty() {
+                return self.report(Err(crate::i18n::text("_shell.could-not-create-the-png").to_string()), cx);
+            }
+            let name = if jobs.len() == 1 {
+                format!("{safe_stem}.png")
+            } else {
+                format!("{safe_stem}-png.zip")
+            };
+            (jobs, name)
+        };
+        let multi = jobs.len() > 1;
+        let answers = self.rasterize_slides(jobs, cx);
+        self.report(Ok(crate::i18n::text("_shell.exporting-png").into()), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let waiting = Box::pin(futures::future::join_all(answers));
+            let limit = Box::pin(cx.background_executor().timer(std::time::Duration::from_secs(60)));
+            let captured: Vec<Option<crate::html_raster::RasterPixels>> = match futures::future::select(waiting, limit).await {
+                futures::future::Either::Left((made, _)) => made.into_iter().map(|r| r.ok().flatten()).collect(),
+                futures::future::Either::Right(_) => Vec::new(),
+            };
+            let pngs: Vec<Vec<u8>> = captured
+                .into_iter()
+                .flatten()
+                .filter_map(|px_buf| crate::html_raster::encode_rgba_to_png(&px_buf.rgba, px_buf.width, px_buf.height))
+                .collect();
+            let result: Result<Vec<u8>, String> = if pngs.is_empty() {
+                Err(crate::i18n::text("_shell.could-not-create-the-png").to_string())
+            } else if !multi {
+                Ok(pngs.into_iter().next().expect("checked non-empty"))
+            } else {
+                let mut writer = ibis_ooxml::zip::Writer::new();
+                let mut write_res = Ok(());
+                for (i, png) in pngs.iter().enumerate() {
+                    let entry = format!("{safe_stem}-{:02}.png", i + 1);
+                    if let Err(err) = writer.add(&entry, ibis_ooxml::zip::EntryMeta::new(), png) {
+                        write_res = Err(err.to_string());
+                        break;
+                    }
+                }
+                match write_res {
+                    Ok(()) => writer.finish().map_err(|e| e.to_string()),
+                    Err(err) => Err(err),
+                }
+            };
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(bytes) => {
+                    if !this.browser_export(download_name.clone(), crate::web::mime_for_file_name(&download_name), bytes, window, cx) {
+                        this.report(Ok(crate::i18n::format("file.png-done", &[("path", &download_name)])), cx);
+                    }
+                }
+                Err(err) => this.report(Err(err), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn web_export_slides_gif(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (stem, _) = self.name_parts();
+        let safe_stem = if stem.is_empty() { "document".to_string() } else { stem };
+        let indices = self.web_export_slide_indices();
+        let p = self.presentation();
+        let jobs: Vec<_> = indices
+            .into_iter()
+            .filter_map(|idx| p.slides.get(idx).cloned().map(|s| (s.clone(), idx, p.size_of(&s), 960u32)))
+            .collect();
+        if jobs.is_empty() {
+            return self.report(Err(crate::i18n::text("_shell.could-not-create-the-gif").to_string()), cx);
+        }
+        let download_name = format!("{safe_stem}.gif");
+        let answers = self.rasterize_slides(jobs, cx);
+        self.report(Ok(crate::i18n::text("_shell.exporting-gif").into()), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let waiting = Box::pin(futures::future::join_all(answers));
+            let limit = Box::pin(cx.background_executor().timer(std::time::Duration::from_secs(60)));
+            let captured: Vec<Option<crate::html_raster::RasterPixels>> = match futures::future::select(waiting, limit).await {
+                futures::future::Either::Left((made, _)) => made.into_iter().map(|r| r.ok().flatten()).collect(),
+                futures::future::Either::Right(_) => Vec::new(),
+            };
+            let frames: Vec<image::RgbaImage> = captured
+                .into_iter()
+                .flatten()
+                .filter_map(|px_buf| image::RgbaImage::from_raw(px_buf.width, px_buf.height, px_buf.rgba))
+                .collect();
+            let result: Result<Vec<u8>, String> = if frames.is_empty() {
+                Err(crate::i18n::text("_shell.could-not-create-the-gif").to_string())
+            } else {
+                let max_w = frames.iter().map(|f| f.width()).max().unwrap_or(1).max(1);
+                let max_h = frames.iter().map(|f| f.height()).max().unwrap_or(1).max(1);
+                let mut gif_bytes = Vec::new();
+                let encode_res: Result<(), String> = (|| {
+                    use image::codecs::gif::{GifEncoder, Repeat};
+                    use image::{Delay, Frame};
+                    let mut encoder = GifEncoder::new(&mut gif_bytes);
+                    encoder.set_repeat(Repeat::Infinite).map_err(|e| e.to_string())?;
+                    for img in frames {
+                        let canvas = if img.width() == max_w && img.height() == max_h {
+                            img
+                        } else {
+                            let mut padded = image::RgbaImage::from_pixel(max_w, max_h, image::Rgba([255, 255, 255, 255]));
+                            image::imageops::overlay(&mut padded, &img, 0, 0);
+                            padded
+                        };
+                        let frame = Frame::from_parts(canvas, 0, 0, Delay::from_saturating_duration(std::time::Duration::from_millis(2000)));
+                        encoder.encode_frame(frame).map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
+                })();
+                encode_res.map(|()| gif_bytes)
+            };
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(bytes) => {
+                    if !this.browser_export(download_name.clone(), crate::web::mime_for_file_name(&download_name), bytes, window, cx) {
+                        this.report(Ok(crate::i18n::format("file.gif-done", &[("path", &download_name)])), cx);
+                    }
+                }
+                Err(err) => this.report(Err(err), cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     #[cfg(target_family = "wasm")]
@@ -1393,8 +1777,6 @@ impl BaseEditor {
     pub fn export_current_slide_png(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_pending_edit(window, cx);
         let slide_index = self.presentation().slide_index(self.current_slide).map_or(0, |i| i + 1);
-        #[cfg(target_family = "wasm")]
-        let _ = slide_index;
         #[cfg(not(target_family = "wasm"))]
         {
             let (stem, _) = self.name_parts();
@@ -1413,7 +1795,16 @@ impl BaseEditor {
             });
         }
         #[cfg(target_family = "wasm")]
-        self.report(Err(crate::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve").into()), cx);
+        {
+            with_format!(self, prepare_print_or_export(self, cx));
+            if self.refuse_as(crate::save::RefusedWay::Export, cx) {
+                return;
+            }
+            if self.confirm_signature_loss(crate::signature::SignatureWay::Export, window, cx, |this, window, cx| this.export_current_slide_png(window, cx)) {
+                return;
+            }
+            self.web_export_slides_png(Some(slide_index), window, cx);
+        }
     }
 
     /// スライド > すべてのスライドを画像として書き出し…: all slides as PNG pictures.
@@ -1442,7 +1833,16 @@ impl BaseEditor {
             });
         }
         #[cfg(target_family = "wasm")]
-        self.report(Err(crate::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve").into()), cx);
+        {
+            with_format!(self, prepare_print_or_export(self, cx));
+            if self.refuse_as(crate::save::RefusedWay::Export, cx) {
+                return;
+            }
+            if self.confirm_signature_loss(crate::signature::SignatureWay::Export, window, cx, |this, window, cx| this.export_gif(window, cx)) {
+                return;
+            }
+            self.web_export_slides_gif(window, cx);
+        }
     }
 
     /// ファイル > 書き出し > PowerPoint スライドショー（.ppsx）: save as a .ppsx slide show.
@@ -1650,7 +2050,8 @@ impl BaseEditor {
         #[cfg(target_os = "macos")]
         {
             let (stem, _) = self.name_parts();
-            let pdf = ibis_doc_model::app_temp::app_temp_dir().join(format!("{stem}.pdf"));
+            let dir = ibis_doc_model::app_temp::new_work_dir("print").unwrap_or_else(|_| ibis_doc_model::app_temp::app_temp_dir());
+            let pdf = dir.join(format!("{stem}.pdf"));
             let job = match self.write_pdf_with(pdf, true) {
                 Ok(job) => job,
                 Err(err) => return self.report(Err(crate::i18n::format("file.print-failed", &[("error", &err)])), cx),
@@ -1707,6 +2108,87 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         self.web_print_pdf(window, cx);
+    }
+}
+
+/// Removes an ephemeral export work directory automatically on drop (including early error returns).
+#[cfg(not(target_family = "wasm"))]
+struct TempDirGuard(std::path::PathBuf);
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Returns `true` when exporting or copying `target_name` via `way` would write an unencrypted
+/// copy from a password-protected document or `.age`/OpenPGP encrypted envelope.
+pub(crate) fn export_drops_protection(
+    way: crate::save::RefusedWay,
+    target_name: &str,
+    has_protection_password: bool,
+    has_pdf_protection: bool,
+    opened_from_encrypted_envelope: bool,
+) -> bool {
+    if !(has_protection_password || has_pdf_protection || opened_from_encrypted_envelope) {
+        return false;
+    }
+    if opened_from_encrypted_envelope {
+        // Decrypted `.age` / OpenPGP envelopes are never silently re-wrapped when exporting or copying.
+        return true;
+    }
+    let ext = std::path::Path::new(target_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match way {
+        crate::save::RefusedWay::Copy => {
+            // `save_copy` preserves OOXML/PDF protection when copying within protected formats.
+            !matches!(ext.as_str(), "docx" | "docm" | "xlsx" | "xlsm" | "pptx" | "pptm" | "pdf")
+        }
+        crate::save::RefusedWay::Export => {
+            // Only OOXML -> PDF export re-applies password encryption (`write_pdf_with` AES-256).
+            !(ext == "pdf" && has_protection_password && !has_pdf_protection)
+        }
+        crate::save::RefusedWay::Save | crate::save::RefusedWay::Print => false,
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod plaintext_downgrade_tests {
+    use super::export_drops_protection;
+    use crate::save::RefusedWay;
+
+    #[test]
+    fn unprotected_documents_never_trigger_downgrade_warning() {
+        for ext in ["html", "png", "pdf", "txt", "csv", "odp"] {
+            assert!(!export_drops_protection(RefusedWay::Export, &format!("doc.{ext}"), false, false, false));
+            assert!(!export_drops_protection(RefusedWay::Copy, &format!("doc.{ext}"), false, false, false));
+        }
+    }
+
+    #[test]
+    fn password_protected_ooxml_preserves_pdf_export_and_ooxml_copy_only() {
+        assert!(!export_drops_protection(RefusedWay::Export, "report.pdf", true, false, false));
+        assert!(!export_drops_protection(RefusedWay::Copy, "report.docx", true, false, false));
+        for ext in ["html", "png", "gif", "odp", "potx", "xltx", "thmx", "txt", "md", "csv"] {
+            assert!(
+                export_drops_protection(RefusedWay::Export, &format!("report.{ext}"), true, false, false),
+                "exporting .{ext} must trigger downgrade confirmation"
+            );
+        }
+        assert!(export_drops_protection(RefusedWay::Copy, "notes.txt", true, false, false));
+    }
+
+    #[test]
+    fn pdf_protection_and_encrypted_envelopes_warn_on_downgrading_exports() {
+        assert!(export_drops_protection(RefusedWay::Export, "slide.png", false, true, false));
+        assert!(export_drops_protection(RefusedWay::Export, "slide.pdf", false, true, false));
+        assert!(!export_drops_protection(RefusedWay::Copy, "slide.pdf", false, true, false));
+        assert!(export_drops_protection(RefusedWay::Export, "secret.pdf", true, false, true));
+        assert!(export_drops_protection(RefusedWay::Copy, "secret.docx", true, false, true));
     }
 }
 
@@ -1801,6 +2283,17 @@ pub fn export_program() -> Result<std::path::PathBuf, String> {
     Ok(current)
 }
 
+
+/// Pack named byte slices into a ZIP archive in memory.
+pub fn pack_zip_entries(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
+    let mut writer = ibis_ooxml::zip::Writer::new();
+    for (name, bytes) in entries {
+        writer
+            .add(name, ibis_ooxml::zip::EntryMeta::new(), bytes)
+            .map_err(|e| e.to_string())?;
+    }
+    writer.finish().map_err(|e| e.to_string())
+}
 
 #[cfg(not(target_family = "wasm"))]
 fn i18n_status(on: bool) -> String {

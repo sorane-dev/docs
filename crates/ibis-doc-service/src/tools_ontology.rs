@@ -34,7 +34,7 @@ use ibis_formats::base_view::{
     suggest_property_merges,
     synthesize_entity_record, synthesize_instant_base, update_markdown_frontmatter_props,
 };
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
 use ibis_formats::base_view::{csv_text_to_qtable, vault_ontology_to_qtables_with_taxonomy};
 use ibis_formats::classification_taxonomy::ClassificationTaxonomy;
 use serde_json::{Value, json};
@@ -113,7 +113,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             schema: &schema_prepare_extraction,
             run: prepare_extraction_schema,
         },
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
         Tool {
             name: "app_query_vault_sql",
             description: "Run a read-only SQLite/Turso SELECT query across materialized Vault ontology tables (`vault_objects`, `vault_props`, `vault_entities`) and optional external CSV datasets under --allow-dir.",
@@ -1678,7 +1678,7 @@ fn execute_ontology_action(svc: &mut Service, args: &Value) -> Result<Value, Too
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
 fn schema_query_vault_sql() -> Value {
     object(
         &[
@@ -1714,11 +1714,11 @@ fn schema_query_vault_sql() -> Value {
     )
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
 fn query_vault_sql(svc: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let vault_root = resolve_vault_dir(svc, args)?;
     let sql = args.str_arg("sql")?;
-    ibis_doc_model::query::validate_sqlite_select(sql)
+    ibis_doc_model::query::validate_select(sql)
         .map_err(|err| ToolError::new("invalid_sql", err))?;
     let max_rows = args.opt_usize("limit")?.unwrap_or(100).clamp(1, 1000);
 
@@ -1787,10 +1787,9 @@ fn query_vault_sql(svc: &mut Service, args: &Value) -> Result<Value, ToolError> 
         }
     }
 
-    let result = ibis_doc_model::query::sqlite_query_datasets(
+    let result = ibis_doc_model::query::query_datasets_in_memory(
         &tables,
         sql,
-        &[],
         max_rows,
         512 * 1024,
     )
@@ -2127,7 +2126,7 @@ mod tests {
         );
         assert!(prefill_out.is_file());
 
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
         {
             // 14. Query Vault ontology tables JOINed with an external CSV dataset via Turso SQL
             let sales_csv = root.join("data/sales.csv");

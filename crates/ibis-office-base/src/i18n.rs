@@ -380,8 +380,32 @@ pub fn show(language: Language) {
     set_language(language);
 }
 
+/// Whether the current platform uses macOS Command/Option shortcut conventions (native macOS or a browser running on macOS/iPadOS).
+pub fn is_mac_platform() -> bool {
+    #[cfg(target_family = "wasm")]
+    {
+        static IS_MAC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *IS_MAC.get_or_init(|| {
+            use wasm_bindgen::JsValue;
+            let navigator = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("navigator")).ok();
+            let field = |name: &str| {
+                navigator
+                    .as_ref()
+                    .and_then(|nav| js_sys::Reflect::get(nav, &JsValue::from_str(name)).ok())
+                    .and_then(|val| val.as_string())
+                    .unwrap_or_default()
+            };
+            field("platform").contains("Mac") || field("userAgent").contains("Mac")
+        })
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        cfg!(target_os = "macos")
+    }
+}
+
 fn resolve_text(raw: &'static str) -> SharedString {
-    let localized = localize_keys(raw, cfg!(target_os = "macos"));
+    let localized = localize_keys(raw, is_mac_platform());
     if localized.contains("{brand}") {
         SharedString::from(localized.replace("{brand}", crate::brand::PRODUCT_NAME))
     } else {

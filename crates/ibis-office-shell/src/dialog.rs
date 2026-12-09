@@ -427,7 +427,6 @@ impl BaseEditor {
         if matches!(self.dialog.key, Some("print_panel" | "doc_print_panel" | "xlsx_print_panel")) {
             self.cancel_print_cmyk(cx);
         }
-        #[cfg(not(target_family = "wasm"))]
         if self.dialog.key == Some("dicom_dialog") && self.dicom_close_tags(false, cx) {
             return;
         }
@@ -472,20 +471,19 @@ impl BaseEditor {
             "recover_unsaved_panel" => { self.recover_unsaved = None; return; }
             "replace_fonts_panel" => { self.replace_fonts = None; return; }
             "rename_file_panel" => { self.rename_file = None; return; }
-            #[cfg(not(target_family = "wasm"))]
             "dicom_dialog" => { self.dicom_dialog = None; return; }
             #[cfg(target_os = "macos")]
             "card_scan_dialog" => { self.card_scan = None; return; }
             #[cfg(any(target_os = "android", target_os = "ios"))]
             "mobile_card_scan_dialog" => { self.mobile_card_scan = None; return; }
-            #[cfg(not(target_family = "wasm"))]
             "password_dialog" => { self.password_dialog = None; return; }
             "host_file_dialog" => { self.host_fd_discard(); return; }
             "zoom_dialog" => { self.zoom_dialog_open = false; return; }
             "font_setup_dialog" => { self.font_setup_discard(); return; }
             "classification_dialog" => { self.classification_dialog_discard(); return; }
             "pdf_redaction_dialog" => { self.pdf_redaction_dialog_discard(); return; }
-            #[cfg(not(target_family = "wasm"))]
+            "sanitize_dialog" => { self.sanitize_dialog_discard(); return; }
+            "tabular_anonymize_dialog" => { self.tabular_anonymize_dialog_discard(); return; }
             "distribution_dialog" => { self.distribution_dialog_discard(); return; }
             #[cfg(not(target_family = "wasm"))]
             "ocr_setup_dialog" => { self.ocr_setup_discard(); return; }
@@ -748,7 +746,6 @@ impl BaseEditor {
                 Some("settings_dialog") => crate::settings_dialog::DIALOG_WIDTH,
                 Some("toolbar_customize_dialog") => crate::toolbar_customize::DIALOG_WIDTH,
                 Some("host_file_dialog") => crate::host_file_dialog::DIALOG_WIDTH,
-                #[cfg(not(target_family = "wasm"))]
                 Some("dicom_dialog") => crate::dicom_dialog::DIALOG_WIDTH,
                 _ => 520.,
             };

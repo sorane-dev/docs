@@ -77,6 +77,37 @@ impl BaseEditor {
             self.set_status(text("shell.host.export-not-allowed").to_string(), cx);
             return;
         }
+        if self.kind() == ibis_formats::Kind::Pdf
+            && let Some(raw) = self.presentation().pdf_bytes.clone()
+        {
+            if self.presentation().pdf_protection.as_ref().is_some_and(|p| !p.print) {
+                return failed(self, &text("pdf.print-not-allowed"), cx);
+            }
+            let (stem, ext) = self.name_parts();
+            if raw.starts_with(b"%PDF-") {
+                let bytes = raw.to_vec();
+                let made: PdfFuture = Box::pin(async move {
+                    Ok(WebPdf {
+                        bytes,
+                        missing_glyphs: 0,
+                        pictures_skipped: false,
+                    })
+                });
+                self.web_pdf_deliver(purpose, stem, made, window, cx);
+                return;
+            }
+            let job = crate::format::PdfJob {
+                bytes: raw.to_vec(),
+                slides: None,
+                format: "pdf",
+                args: None,
+            };
+            let file_name = format!("{stem}.{ext}");
+            crate::web::local_fonts_start();
+            let made: PdfFuture = crate::app_hooks::web_pdf(job, file_name, Vec::new());
+            self.web_pdf_deliver(purpose, stem, made, window, cx);
+            return;
+        }
         let job = match with_format!(self, pdf_job(self, printing)) {
             Ok(job) => job,
             Err(error) => return failed(self, &error, cx),
@@ -85,6 +116,26 @@ impl BaseEditor {
         let (stem, ext) = self.name_parts();
         let file_name = format!("{stem}.{ext}");
         // The fonts of the PC are asked for at the click too (the browser's permission prompt wants it).
+        crate::web::local_fonts_start();
+        let made: PdfFuture = crate::app_hooks::web_pdf(job, file_name, extra);
+        self.web_pdf_deliver(purpose, stem, made, window, cx);
+    }
+
+    /// Build and deliver (export or print) a vector PDF from already-prepared document `bytes` (e.g. mail-merge output).
+    pub fn web_pdf_from_bytes(&mut self, purpose: Purpose, stem: String, ext: &str, bytes: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
+        let printing = purpose == Purpose::Print;
+        if !printing && !crate::host::export_allowed("pdf") {
+            self.set_status(text("shell.host.export-not-allowed").to_string(), cx);
+            return;
+        }
+        let job = crate::format::PdfJob {
+            bytes,
+            slides: None,
+            format: "pdf",
+            args: None,
+        };
+        let extra = with_format!(self, export_args(self));
+        let file_name = format!("{stem}.{ext}");
         crate::web::local_fonts_start();
         let made: PdfFuture = crate::app_hooks::web_pdf(job, file_name, extra);
         self.web_pdf_deliver(purpose, stem, made, window, cx);
@@ -174,9 +225,35 @@ impl BaseEditor {
             let _ = (tab, opened);
             return;
         }
+        // Preserve password protection on PDF export (avoid silent plaintext downgrade).
+        let bytes = if let Some(mut password) = self.protection_password.clone() {
+            let mut rng_failed = false;
+            let sealed = ibis_pdf::PdfContainer::encrypt_bytes_aes256(
+                made.bytes,
+                &password,
+                None,
+                ibis_pdf::Permissions::ALL,
+                true,
+                &mut |buf| {
+                    if getrandom::fill(buf).is_err() {
+                        rng_failed = true;
+                    }
+                },
+            );
+            zeroize::Zeroize::zeroize(&mut password);
+            if rng_failed {
+                return self.report(Err(text("_shell.passwords-cannot-be-set-in-this-environment").to_string()), cx);
+            }
+            match sealed {
+                Ok(data) => data,
+                Err(error) => return self.report(Err(error.to_string()), cx),
+            }
+        } else {
+            made.bytes
+        };
         // The host's file window (the PDF goes to its storage; `features.export` decides) or the download; with the window the PDF is not
         // yet written.
-        if self.browser_export_noted(name, "application/pdf", made.bytes, note.clone(), window, cx) {
+        if self.browser_export_noted(name, "application/pdf", bytes, note.clone(), window, cx) {
             return;
         }
         self.report(Ok(note.unwrap_or_else(|| text("shell.web-pdf.exported").to_string())), cx);

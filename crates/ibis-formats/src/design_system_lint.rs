@@ -621,6 +621,21 @@ pub struct RestyleReport {
     pub runs_reset: usize,
 }
 
+/// Resolve a built-in or custom design system theme by name.
+pub fn resolve_design_system_theme(
+    design_system_name: &str,
+    base_dir: Option<&Path>,
+    system_design_systems_dir: Option<&Path>,
+) -> Result<DesignSystemTheme, Error> {
+    match crate::design_system::load(design_system_name, base_dir, system_design_systems_dir) {
+        Ok(ds) => ds.theme(),
+        Err(_) if crate::markdown::slide_layout::is_builtin_theme_name(design_system_name) => {
+            Ok(crate::markdown::slide_layout::builtin_design_system_theme(design_system_name))
+        }
+        Err(err) => Err(err),
+    }
+}
+
 /// Non-destructively restyle an existing `.docx` package with a built-in or custom design system.
 ///
 /// Updates OOXML theme colours & fonts, `Normal` / `Heading1`..`Heading6` styles (including
@@ -632,13 +647,7 @@ pub fn restyle_docx_with_design_system(
     system_design_systems_dir: Option<&Path>,
     options: &RestyleOptions,
 ) -> Result<(Vec<u8>, RestyleReport), Error> {
-    let theme = match crate::design_system::load(design_system_name, base_dir, system_design_systems_dir) {
-        Ok(ds) => ds.theme()?,
-        Err(_) if crate::markdown::slide_layout::is_builtin_theme_name(design_system_name) => {
-            crate::markdown::slide_layout::builtin_design_system_theme(design_system_name)
-        }
-        Err(err) => return Err(err),
-    };
+    let theme = resolve_design_system_theme(design_system_name, base_dir, system_design_systems_dir)?;
 
     let mut opened = crate::save::open(docx_bytes.to_vec())?;
     opened.presentation.theme_colors = theme.theme_colors.clone();
@@ -669,3 +678,389 @@ pub fn restyle_docx_with_design_system(
         },
     ))
 }
+
+fn srgb_to_linear(v: u8) -> f64 {
+    let s = f64::from(v) / 255.0;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(v: f64) -> u8 {
+    let clamped = v.clamp(0.0, 1.0);
+    let s = if clamped <= 0.0031308 {
+        12.92 * clamped
+    } else {
+        1.055 * clamped.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// Simulate Protanopia (P型色覚) in linear sRGB (Viénot, Brettel & Mollon 1999).
+pub fn simulate_protanopia(c: Rgb) -> Rgb {
+    let (r, g, b) = (srgb_to_linear(c.r()), srgb_to_linear(c.g()), srgb_to_linear(c.b()));
+    let nr = 0.152286 * r + 1.052583 * g - 0.204868 * b;
+    let ng = 0.114503 * r + 0.786281 * g + 0.099216 * b;
+    let nb = -0.003882 * r - 0.048116 * g + 1.051998 * b;
+    Rgb::from_rgb(linear_to_srgb(nr), linear_to_srgb(ng), linear_to_srgb(nb))
+}
+
+/// Simulate Deuteranopia (D型色覚) in linear sRGB (Viénot, Brettel & Mollon 1999).
+pub fn simulate_deuteranopia(c: Rgb) -> Rgb {
+    let (r, g, b) = (srgb_to_linear(c.r()), srgb_to_linear(c.g()), srgb_to_linear(c.b()));
+    let nr = 0.367322 * r + 0.860646 * g - 0.227968 * b;
+    let ng = 0.280085 * r + 0.672501 * g + 0.047413 * b;
+    let nb = -0.011820 * r + 0.042940 * g + 0.968881 * b;
+    Rgb::from_rgb(linear_to_srgb(nr), linear_to_srgb(ng), linear_to_srgb(nb))
+}
+
+fn rgb_distance(a: Rgb, b: Rgb) -> f64 {
+    let dr = f64::from(a.r()) - f64::from(b.r());
+    let dg = f64::from(a.g()) - f64::from(b.g());
+    let db = f64::from(a.b()) - f64::from(b.b());
+    (dr * dr + dg * dg + db * db).sqrt()
+}
+
+/// Check Color Universal Design (CUD / WCAG 1.4.1) distinguishability of a theme's chart palette
+/// under Protanopia (P型) and Deuteranopia (D型) colour vision deficiency.
+pub fn lint_chart_palette_cud(theme: &DesignSystemTheme) -> Vec<DesignSystemDiagnostic> {
+    let colors: &[Rgb] = &theme.chart_colors[..theme.chart_colors.len().min(6)];
+    let mut confusable_pairs = Vec::new();
+    for i in 0..colors.len() {
+        for j in (i + 1)..colors.len() {
+            let p_dist = rgb_distance(simulate_protanopia(colors[i]), simulate_protanopia(colors[j]));
+            let d_dist = rgb_distance(simulate_deuteranopia(colors[i]), simulate_deuteranopia(colors[j]));
+            if p_dist < 42.0 || d_dist < 42.0 {
+                confusable_pairs.push(format!(
+                    "系列{} (#{:06X}) × 系列{} (#{:06X})",
+                    i + 1,
+                    colors[i].0,
+                    j + 1,
+                    colors[j].0
+                ));
+            }
+        }
+    }
+    if confusable_pairs.is_empty() {
+        return Vec::new();
+    }
+    vec![DesignSystemDiagnostic {
+        code: "DS-CUD-001".to_string(),
+        severity: LintSeverity::Warning,
+        message: format!(
+            "グラフ系列パレットに P型・D型色覚で識別しにくい色の組み合わせがあります: {}",
+            confusable_pairs.join("、")
+        ),
+        suggestion: Some(
+            "カラーユニバーサルデザイン（WCAG 1.4.1）に配慮し、明度差を広げるか、データラベル・線種・マーカー形状を併用してください。"
+                .to_string(),
+        ),
+    }]
+}
+
+/// Lint a PowerPoint [`ibis_doc_model::Presentation`] for WCAG 2.1 AA / DS-671-2 accessibility:
+/// - Missing slide title (`DS-PPTX-001`, WCAG 2.4.2)
+/// - Missing or placeholder image Alt Text (`DS-PPTX-002`, WCAG 1.1.1)
+/// - Small slide text < 14pt (`DS-PPTX-003`)
+/// - Table missing header row option (`DS-PPTX-004`, WCAG 1.3.1)
+/// - Theme contrast & chart CUD checks when `theme` is provided
+pub fn lint_presentation(
+    presentation: &ibis_doc_model::Presentation,
+    theme: Option<&DesignSystemTheme>,
+    design_system_name: &str,
+) -> DesignSystemLintReport {
+    let mut diags = Vec::new();
+    if let Some(t) = theme {
+        diags.extend(lint_theme_contrast(t));
+        diags.extend(lint_chart_palette_cud(t));
+    }
+
+    let mut missing_title_slides = Vec::new();
+    let mut missing_alt_count = 0usize;
+    let mut placeholder_alt_count = 0usize;
+    let mut small_text_slides = BTreeSet::new();
+    let mut table_no_header_count = 0usize;
+
+    let slide_h = presentation.slide_size.height.max(1);
+
+    for (idx, slide) in presentation.slides.iter().enumerate() {
+        if slide.hidden {
+            continue;
+        }
+        let slide_no = idx + 1;
+        let mut has_title = false;
+
+        for shape in &slide.shapes {
+            if slide.hidden_shapes.contains(&shape.id) {
+                continue;
+            }
+            if let Some(ph) = slide.placeholders.get(&shape.id)
+                && matches!(ph.placeholder.normalized(), "title" | "ctrTitle")
+                && shape
+                    .text_body()
+                    .is_some_and(|tb| !tb.text().trim().is_empty())
+            {
+                has_title = true;
+            }
+
+            if let Some(tb) = shape.text_body() {
+                let text = tb.text();
+                if !text.trim().is_empty() {
+                    let top_ratio = shape.frame.y as f64 / slide_h as f64;
+                    let is_chrome = top_ratio < 0.08 || top_ratio > 0.88;
+                    for p in &tb.paragraphs {
+                        for run in &p.runs {
+                            let sz = run.style.font_size.unwrap_or(0);
+                            if sz >= 2000 && top_ratio < 0.55 {
+                                has_title = true;
+                            }
+                            if !is_chrome && sz > 0 && sz < 1400 && !run.text.trim().is_empty() {
+                                small_text_slides.insert(slide_no);
+                            }
+                        }
+                    }
+                }
+            }
+
+            match &shape.kind {
+                ibis_doc_model::ShapeKind::Picture(pic) if !pic.decorative => {
+                    let alt = slide
+                        .shape_alt_texts
+                        .get(&shape.id)
+                        .unwrap_or(&pic.alt_text);
+                    let desc = alt.description.trim();
+                    let title = alt.title.trim();
+                    if desc.is_empty() && title.is_empty() {
+                        missing_alt_count += 1;
+                    } else {
+                        let effective = if !desc.is_empty() { desc } else { title };
+                        if is_placeholder_alt_text(effective) {
+                            placeholder_alt_count += 1;
+                        }
+                    }
+                }
+                ibis_doc_model::ShapeKind::Table(tbl) if tbl.rows.len() >= 2 => {
+                    if !tbl.style_options.first_row {
+                        table_no_header_count += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if !has_title {
+            missing_title_slides.push(slide_no.to_string());
+        }
+    }
+
+    if !missing_title_slides.is_empty() {
+        diags.push(DesignSystemDiagnostic {
+            code: "DS-PPTX-001".to_string(),
+            severity: LintSeverity::Warning,
+            message: format!(
+                "スライドタイトルが検出できないスライドがあります（スライド {}）。",
+                missing_title_slides.join(", ")
+            ),
+            suggestion: Some(
+                "WCAG 2.4.2（ページタイトル）準拠のため、各スライドに固有のタイトルを設定してください。"
+                    .to_string(),
+            ),
+        });
+    }
+    if missing_alt_count > 0 || placeholder_alt_count > 0 {
+        diags.push(DesignSystemDiagnostic {
+            code: "DS-PPTX-002".to_string(),
+            severity: LintSeverity::Warning,
+            message: format!(
+                "スライド画像の代替テキスト課題（未設定 {missing_alt_count} 件、ファイル名/番号のみ {placeholder_alt_count} 件）。"
+            ),
+            suggestion: Some(
+                "非装飾画像には内容を説明する Alt Text を設定し、背景等の装飾画像には装飾フラグを設定してください（WCAG 1.1.1）。"
+                    .to_string(),
+            ),
+        });
+    }
+    if !small_text_slides.is_empty() {
+        let list: Vec<String> = small_text_slides.into_iter().map(|n| n.to_string()).collect();
+        diags.push(DesignSystemDiagnostic {
+            code: "DS-PPTX-003".to_string(),
+            severity: LintSeverity::Info,
+            message: format!(
+                "14pt 未満の小さい文字が本文領域で使用されています（スライド {}）。",
+                list.join(", ")
+            ),
+            suggestion: Some(
+                "投影・画面共有時の視認性確保のため、本文は 14pt 以上（推奨 16〜18pt）にしてください。"
+                    .to_string(),
+            ),
+        });
+    }
+    if table_no_header_count > 0 {
+        diags.push(DesignSystemDiagnostic {
+            code: "DS-PPTX-004".to_string(),
+            severity: LintSeverity::Warning,
+            message: format!(
+                "先頭行見出し（firstRow）が未設定のスライド表が {table_no_header_count} 件あります。"
+            ),
+            suggestion: Some("表の見出し行を有効にしてください（WCAG 1.3.1）。".to_string()),
+        });
+    }
+
+    DesignSystemLintReport::from_diagnostics(design_system_name, diags)
+}
+
+fn is_default_sheet_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("Sheet")
+        .or_else(|| trimmed.strip_prefix("sheet"))
+        .or_else(|| trimmed.strip_prefix("シート"))
+    {
+        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit());
+    }
+    false
+}
+
+/// Lint an Excel workbook [`ibis_doc_model::Presentation`] for WCAG 2.1 AA / DS-671-2 accessibility:
+/// - Default/non-descriptive sheet tab names (`DS-XLSX-001`, WCAG 2.4.2)
+/// - Merged cells breaking screen-reader navigation (`DS-XLSX-002`, WCAG 1.3.1)
+/// - Multi-row data sheets lacking frozen header panes (`DS-XLSX-003`)
+pub fn lint_workbook(
+    presentation: &ibis_doc_model::Presentation,
+    theme: Option<&DesignSystemTheme>,
+    design_system_name: &str,
+) -> DesignSystemLintReport {
+    let mut diags = Vec::new();
+    if let Some(t) = theme {
+        diags.extend(lint_theme_contrast(t));
+        diags.extend(lint_chart_palette_cud(t));
+    }
+
+    let mut default_named_sheets = Vec::new();
+    let mut merged_sheets = Vec::new();
+    let mut unfrozen_large_sheets = Vec::new();
+
+    let mut inspect_sheet = |sheet_name: &str, sheet: &ibis_doc_model::Sheet| {
+        if !sheet.merges.is_empty() {
+            merged_sheets.push(format!("{sheet_name} ({}箇所)", sheet.merges.len()));
+        }
+        let max_row = sheet.cells.iter().map(|c| c.row).max().unwrap_or(0);
+        if max_row >= 5 && sheet.frozen.is_none() {
+            unfrozen_large_sheets.push(sheet_name.to_string());
+        }
+    };
+
+    if let Some(wb) = presentation.workbook.as_ref() {
+        for ws in &wb.sheets {
+            if is_default_sheet_name(&ws.name) {
+                default_named_sheets.push(ws.name.clone());
+            }
+            if let Some(hidden) = ws.hidden.as_deref() {
+                inspect_sheet(&ws.name, hidden);
+            }
+        }
+    }
+
+    for slide in &presentation.slides {
+        let name = slide.name.as_deref().unwrap_or("Sheet");
+        if presentation.workbook.is_none() && is_default_sheet_name(name) {
+            default_named_sheets.push(name.to_string());
+        }
+        for shape in &slide.shapes {
+            if let ibis_doc_model::ShapeKind::Sheet(sheet) = &shape.kind {
+                inspect_sheet(name, sheet);
+            }
+        }
+    }
+
+    if !default_named_sheets.is_empty() {
+        diags.push(DesignSystemDiagnostic {
+            code: "DS-XLSX-001".to_string(),
+            severity: LintSeverity::Warning,
+            message: format!(
+                "既定名のままのシートがあります: {}",
+                default_named_sheets.join(", ")
+            ),
+            suggestion: Some(
+                "WCAG 2.4.2 / DS-671-2 準拠のため、シート内容を表す具体的な名称に変更してください。"
+                    .to_string(),
+            ),
+        });
+    }
+    if !merged_sheets.is_empty() {
+        diags.push(DesignSystemDiagnostic {
+            code: "DS-XLSX-002".to_string(),
+            severity: LintSeverity::Warning,
+            message: format!(
+                "セル結合を含むシートがあります: {}",
+                merged_sheets.join("、")
+            ),
+            suggestion: Some(
+                "機械判読性・スクリーンリーダーの行列読み上げを保つため、セル結合を解除し1セル1データの正規化表にしてください（WCAG 1.3.1 / 統計表作成指針）。"
+                    .to_string(),
+            ),
+        });
+    }
+    if !unfrozen_large_sheets.is_empty() {
+        diags.push(DesignSystemDiagnostic {
+            code: "DS-XLSX-003".to_string(),
+            severity: LintSeverity::Info,
+            message: format!(
+                "複数行データを持つシートで見出し行固定（ウィンドウ枠の固定）が未設定です: {}",
+                unfrozen_large_sheets.join(", ")
+            ),
+            suggestion: Some("先頭見出し行を固定すると閲覧・画面拡大時の文脈把握が向上します。".to_string()),
+        });
+    }
+
+    DesignSystemLintReport::from_diagnostics(design_system_name, diags)
+}
+
+/// Inject WCAG 1.1.1 SVG accessibility attributes (`role="img"`, `<title>`, and optional `<desc>`)
+/// into a rendered SVG document if not already present.
+pub fn inject_svg_accessibility(svg: &str, title: &str, description: Option<&str>) -> String {
+    let title_trimmed = title.trim();
+    if title_trimmed.is_empty() {
+        return svg.to_string();
+    }
+    let Some(svg_start) = svg.find("<svg") else {
+        return svg.to_string();
+    };
+    let Some(rel_end) = svg[svg_start..].find('>') else {
+        return svg.to_string();
+    };
+    let open_end = svg_start + rel_end;
+    let open_tag = &svg[svg_start..open_end];
+
+    let escape_xml = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+
+    let mut out = String::with_capacity(svg.len() + title_trimmed.len() + 96);
+    out.push_str(&svg[..open_end]);
+    if !open_tag.contains("role=") {
+        out.push_str(r#" role="img""#);
+    }
+    if !open_tag.contains("aria-label=") {
+        out.push_str(&format!(r#" aria-label="{}""#, escape_xml(title_trimmed)));
+    }
+    out.push('>');
+
+    let body = &svg[open_end + 1..];
+    if !body.contains("<title") {
+        out.push_str(&format!("<title>{}</title>", escape_xml(title_trimmed)));
+    }
+    if let Some(desc) = description.map(str::trim).filter(|s| !s.is_empty())
+        && !body.contains("<desc")
+    {
+        out.push_str(&format!("<desc>{}</desc>", escape_xml(desc)));
+    }
+    out.push_str(body);
+    out
+}
+

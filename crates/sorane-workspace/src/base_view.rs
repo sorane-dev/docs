@@ -20,7 +20,7 @@ use ibis_formats::base_view::{
 use crate::workspace::SoraneWorkspace;
 
 /// Evaluated SQL preview table rendered inside the Live Base SQL panel.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_family = "wasm"))]
 #[derive(Clone, Debug, Default)]
 pub struct VaultSqlPreview {
     pub columns: Vec<String>,
@@ -35,7 +35,7 @@ pub struct BaseViewUiState {
     pub full_width: bool,
     pub show_health_panel: bool,
     pub show_ai_extract_panel: bool,
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_family = "wasm"))]
     pub show_sql_panel: bool,
     pub selected_view_path: Option<String>,
     pub layout: BaseViewLayout,
@@ -47,9 +47,9 @@ pub struct BaseViewUiState {
     pub ai_extract_json_input: Entity<InputState>,
     pub ai_extract_plan: Option<ibis_formats::base_view::ExtractionDiffPlan>,
     pub ai_extract_error: Option<String>,
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_family = "wasm"))]
     pub sql_input: Entity<InputState>,
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_family = "wasm"))]
     pub sql_result: Option<VaultSqlPreview>,
     pub selected_row_path: Option<String>,
     pub bulk_selected_paths: std::collections::BTreeSet<String>,
@@ -70,7 +70,7 @@ impl BaseViewUiState {
             InputState::new(window, cx)
                 .placeholder("AI の抽出提案 JSON（```json ... ``` も可）を貼り付けてプレビュー…")
         });
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_family = "wasm"))]
         let sql_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx)
                 .placeholder("SELECT * FROM vault_objects / vault_props / vault_entities …");
@@ -96,7 +96,7 @@ impl BaseViewUiState {
             full_width: false,
             show_health_panel: false,
             show_ai_extract_panel: false,
-            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_family = "wasm"))]
             show_sql_panel: false,
             selected_view_path: None,
             layout: BaseViewLayout::Table,
@@ -108,9 +108,9 @@ impl BaseViewUiState {
             ai_extract_json_input,
             ai_extract_plan: None,
             ai_extract_error: None,
-            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_family = "wasm"))]
             sql_input,
-            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_family = "wasm"))]
             sql_result: None,
             selected_row_path: None,
             bulk_selected_paths: std::collections::BTreeSet::new(),
@@ -512,7 +512,7 @@ pub fn render_live_base_view(
                     this.export_active_ontology_jsonld(window, cx);
                 })),
         );
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_family = "wasm"))]
     let action_group = action_group.child(
         div()
             .id("base-sql-toggle-btn")
@@ -1110,7 +1110,7 @@ pub fn render_live_base_view(
         filter_bar = filter_bar.child(ai_box);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_family = "wasm"))]
     if ws.base_view.show_sql_panel {
         let presets: &[(&str, &str)] = &[
             (

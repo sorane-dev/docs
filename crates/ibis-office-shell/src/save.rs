@@ -354,6 +354,7 @@ impl BaseEditor {
                         }
                         if !same_revision { return; }
                         this.document.mark_clean();
+                        this.is_recovered = false;
                         this.cleanup_active_autorecover_file();
                         this.set_status(crate::i18n::text("_shell.saved").to_string(), cx);
                         then(this, window, cx);
@@ -399,6 +400,8 @@ impl BaseEditor {
                         this.current_csv_original = Some(bytes.into());
                         this.document.begin_csv_edit_tracking();
                         this.document.mark_clean();
+                        this.is_recovered = false;
+                        this.cleanup_active_autorecover_file();
                         this.set_status(crate::i18n::text("_shell.saved").to_string(), cx);
                         then(this, window, cx);
                     }
@@ -671,7 +674,7 @@ impl BaseEditor {
                 window.set_window_title(&format!("{name} - Docs"));
             }
             self.file_name = Some(name);
-            self.recent_files = crate::recent_files::add(&path);
+            self.record_recent_file(&path);
             self.set_file_path(Some(path.clone()));
             self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&path);
             self.watch.asked = None;
@@ -704,7 +707,7 @@ impl BaseEditor {
                 window.set_window_title(&format!("{name} - Docs"));
             }
             self.file_name = Some(name);
-            self.recent_files = crate::recent_files::add(&path);
+            self.record_recent_file(&path);
             self.set_file_path(Some(path.clone()));
             self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&path);
             self.watch.asked = None;
@@ -738,7 +741,13 @@ impl BaseEditor {
                     }
                     // Write file-backed documents to disk directly when no step needs their full bytes.
                     if source.is_file_backed() && !self.signature.present && self.protection_password.is_none() {
-                        crate::format::with_format!(self, backup_before_write(self, &path));
+                        if !crate::autorecover::should_skip_autorecover(
+                            Some(&path),
+                            self.sensitivity_label.as_ref(),
+                            self.opened_from_encrypted_envelope,
+                        ) {
+                            crate::format::with_format!(self, backup_before_write(self, &path));
+                        }
                         backed_up = true;
                         streamed_hash = stream_save(&source, &self.presentation_for_save(), &path)?;
                     }
@@ -754,7 +763,13 @@ impl BaseEditor {
         let other_kind = self.path.as_deref().and_then(|own| own.extension()).map(|e| e.to_ascii_lowercase()) != path.extension().map(|e| e.to_ascii_lowercase());
         let (bytes, signatures_removed) = self.without_signatures(bytes, other_kind);
         // 常にバックアップ コピーを作成する: what the file is now is kept, where the format has the option.
-        if !backed_up {
+        if !backed_up
+            && !crate::autorecover::should_skip_autorecover(
+                Some(&path),
+                self.sensitivity_label.as_ref(),
+                self.opened_from_encrypted_envelope,
+            )
+        {
             crate::format::with_format!(self, backup_before_write(self, &path));
         }
         // Protected with the password the file has (パスワードを使用して暗号化).
@@ -785,7 +800,7 @@ impl BaseEditor {
         let name: SharedString = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into();
         self.file_name = Some(name);
         // A newly created file becomes recent as soon as its first save succeeds.
-        self.recent_files = crate::recent_files::add(&path);
+        self.record_recent_file(&path);
         self.set_file_path(Some(path.clone()));
         self.image_provenance = None;
         if self.manages_window_title() {
@@ -809,9 +824,8 @@ impl BaseEditor {
         Ok(())
     }
 
-    /// Update tracked file metadata after an in-place rename on disk (e.g., H1 auto-rename)
+    /// Update tracked file metadata after an in-place rename (e.g., H1 auto-rename)
     /// without clearing `is_dirty()`.
-    #[cfg(not(target_family = "wasm"))]
     pub fn retarget_renamed_path(&mut self, new_path: std::path::PathBuf) {
         let name: SharedString = new_path
             .file_name()
@@ -820,8 +834,11 @@ impl BaseEditor {
             .into();
         self.file_name = Some(name);
         self.set_file_path(Some(new_path.clone()));
-        self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&new_path);
-        self.watch.asked = None;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&new_path);
+            self.watch.asked = None;
+        }
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -913,7 +930,6 @@ pub fn save_failure_message(detail: &str) -> String {
 }
 
 /// `package` protected with `password`: an OOXML package kept encrypted in a compound file.
-#[cfg(not(target_family = "wasm"))]
 pub(crate) fn protect(package: &[u8], password: &str) -> Result<Vec<u8>, String> {
     // The OS's random generator (getrandom: BCryptGenRandom on Windows, which has no /dev/urandom; #M146).
     let mut failed = false;

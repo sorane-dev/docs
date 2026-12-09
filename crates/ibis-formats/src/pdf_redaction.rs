@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 
 use ibis_pdf::PdfContainer;
 use ibis_pdf::page_ops::RedactionBox;
-use ibis_pdf::redaction::{DecodedRgbImage, stamp_redaction_labels_overlay_pdf};
+use ibis_pdf::redaction::{
+    DecodedRgbImage, generate_foi_review_vector_overlay_pdf, stamp_redaction_labels_overlay_pdf,
+};
 use ibis_pdf::scene::{PageInfo, PdfRect, collect_pages};
 
 use crate::pdf_banner_render::{
@@ -22,17 +24,62 @@ use crate::pdf_banner_render::{
 pub const DEFAULT_FOI_REVIEW_BANNER: &str =
     "【決裁確認用・未確定プレビュー / FOI APPROVAL REVIEW ONLY — DO NOT DISCLOSE】";
 
-/// Decode a compressed PDF Image XObject stream (JPEG `/DCTDecode`, PNG, TIFF,
-/// WebP, BMP) into top-down 8-bit RGB bytes for destructive pixel redaction.
+/// Decode a compressed PDF Image XObject stream (JPEG `/DCTDecode`, JPEG 2000
+/// `/JPXDecode`, PNG, TIFF, WebP, BMP) into top-down 8-bit RGB bytes for
+/// destructive pixel redaction.
 pub fn decode_pdf_image_for_redaction(raw_bytes: &[u8]) -> Option<DecodedRgbImage> {
-    let img = image::load_from_memory(raw_bytes).ok()?;
-    let rgb = img.to_rgb8();
-    let (width, height) = rgb.dimensions();
-    Some(DecodedRgbImage {
-        width,
-        height,
-        rgb: rgb.into_raw(),
-    })
+    if let Ok(img) = image::load_from_memory(raw_bytes) {
+        let rgb = img.to_rgb8();
+        let (width, height) = rgb.dimensions();
+        return Some(DecodedRgbImage {
+            width,
+            height,
+            rgb: rgb.into_raw(),
+        });
+    }
+    // Fallback to pure-Rust JPEG 2000 (/JPXDecode) decoder (`j2k-rs`).
+    if let Ok(preview) = j2k_rs::decode::decode_srgb_preview(raw_bytes, 64_000_000) {
+        let count = (preview.width as usize).checked_mul(preview.height as usize)?;
+        let rgb = match (preview.color_space, preview.channels) {
+            (j2k_rs::ColorSpace::Gray, 1) => {
+                let mut out = Vec::with_capacity(count * 3);
+                for &g in preview.data.iter().take(count) {
+                    out.extend_from_slice(&[g, g, g]);
+                }
+                out
+            }
+            (j2k_rs::ColorSpace::Gray, 2) => {
+                let mut out = Vec::with_capacity(count * 3);
+                for px in preview.data.chunks_exact(2).take(count) {
+                    out.extend_from_slice(&[px[0], px[0], px[0]]);
+                }
+                out
+            }
+            (j2k_rs::ColorSpace::Rgb, 3) => {
+                if preview.data.len() >= count * 3 {
+                    preview.data[..count * 3].to_vec()
+                } else {
+                    return None;
+                }
+            }
+            (j2k_rs::ColorSpace::Rgb, 4) => {
+                let mut out = Vec::with_capacity(count * 3);
+                for px in preview.data.chunks_exact(4).take(count) {
+                    out.extend_from_slice(&px[..3]);
+                }
+                out
+            }
+            _ => return None,
+        };
+        if rgb.len() == count * 3 {
+            return Some(DecodedRgbImage {
+                width: preview.width,
+                height: preview.height,
+                rgb,
+            });
+        }
+    }
+    None
 }
 
 /// Convert a PDF user-space rectangle (bottom-left origin) to top-down visual
@@ -146,6 +193,10 @@ pub fn stamp_redaction_reason_labels(
 /// reason-code pill tags (e.g. `"5条1号"`), and a top review-only warning banner so
 /// supervisors and legal reviewers can verify every planned mask before approving
 /// permanent black-out.
+///
+/// On platforms without `krilla` / system fonts (such as WASM), automatically falls
+/// back to [`generate_foi_review_vector_overlay_pdf`] (pure-PDF `/ExtGState` translucent
+/// crimson boxes + red outlines + top review stripe).
 pub fn generate_foi_review_preview_pdf(
     original_pdf_bytes: &[u8],
     labeled_boxes: &[(RedactionBox, String)],
@@ -200,7 +251,9 @@ pub fn generate_foi_review_preview_pdf(
     }
 
     let Some(rendered) = render_foi_review_overlay_pdf(&overlay_specs, banner)? else {
-        return Ok(original_pdf_bytes.to_vec());
+        let plain_boxes: Vec<RedactionBox> = labeled_boxes.iter().map(|(b, _)| *b).collect();
+        return generate_foi_review_vector_overlay_pdf(original_pdf_bytes, &plain_boxes)
+            .map_err(|e| e.to_string());
     };
 
     stamp_redaction_labels_overlay_pdf(original_pdf_bytes, &rendered.pdf_bytes, &page_overlay_map)
@@ -226,6 +279,24 @@ mod tests {
         assert_eq!(decoded.height, 8);
         assert_eq!(decoded.rgb.len(), 8 * 8 * 3);
         assert!(decoded.rgb[0] > 240);
+    }
+
+    #[test]
+    fn decodes_jp2_stream_for_destructive_pdf_image_redaction() {
+        let pixels = vec![245u8; 8 * 8 * 3];
+        let jp2 = j2k_rs::encode_jp2(
+            &pixels,
+            8,
+            8,
+            j2k_rs::PixelFormat::Rgb8,
+            &j2k_rs::EncodeOptions::default(),
+        )
+        .unwrap();
+        let decoded = decode_pdf_image_for_redaction(&jp2).expect("decode jp2");
+        assert_eq!(decoded.width, 8);
+        assert_eq!(decoded.height, 8);
+        assert_eq!(decoded.rgb.len(), 8 * 8 * 3);
+        assert!(decoded.rgb[0] > 220);
     }
 
     #[cfg(all(not(target_family = "wasm"), feature = "form-pdf"))]

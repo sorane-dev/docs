@@ -696,6 +696,29 @@ fn apply_pdf_watermark(service: &mut Service, args: &Value) -> Result<Value, Too
 }
 
 
+fn get_dlp_policy(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    crate::edit::only_known(args, &[])?;
+    let guarded: Vec<Value> = service
+        .documents
+        .iter()
+        .filter(|(_, open)| open.sensitivity_guarded)
+        .map(|(id, open)| {
+            json!({
+                "document_id": id,
+                "path": paths::shown(&open.path),
+                "sensitivity_summary": open.sensitivity_summary,
+            })
+        })
+        .collect();
+    let mode = service.mcp_dlp_mode();
+    Ok(json!({
+        "mcp_dlp_mode": mode.as_str(),
+        "blocks_confidential_documents": mode == crate::McpDlpMode::BlockConfidential,
+        "masks_pii_on_read": mode == crate::McpDlpMode::MaskPiiOnRead,
+        "open_guarded_documents": guarded,
+    }))
+}
+
 mod distribution;
 mod envelope;
 
@@ -704,6 +727,14 @@ use envelope::*;
 
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
+        Tool {
+            name: "app_get_dlp_policy",
+            description: "Return the active server-side MCP DLP enforcement policy (block_confidential, mask_pii_on_read, or allow_all) and any currently open sensitivity-guarded documents.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| object(&[], &[]),
+            run: get_dlp_policy,
+        },
         Tool {
             name: "app_get_password_strength",
             description: "Assess a candidate document password's entropy and weaknesses, or generate a high-entropy CSPRNG password (compact96, standard128, high256) compatible with Office Agile AES-256 and PDF AES-256 R=6.",
@@ -1897,5 +1928,121 @@ tags:
             .unwrap();
         assert_eq!(verify["verification"]["verified"], true);
         assert_eq!(verify["verification"]["crypto_valid"], true);
+    }
+
+    #[test]
+    fn mcp_dlp_policy_blocks_confidential_and_masks_on_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_plain = dir.path().join("draft.docx");
+        let confidential = dir.path().join("secret-c2.docx");
+
+        let api_key = format!("sk-proj-{}1234567890", "AbCdEfGhIjKlMnOpQr");
+        let email = "hanako@example.go.jp";
+        let mynum = "123456789018";
+        let secret_body = format!("連絡先: {email} / 番号: {mynum} / key={api_key}");
+
+        // Build minimal DOCX directly with PII text, then label it 機密性2 (Confidential).
+        let mut w = ibis_ooxml::zip::Writer::new();
+        w.add(
+            "[Content_Types].xml",
+            ibis_ooxml::zip::EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#,
+        )
+        .unwrap();
+        w.add(
+            "_rels/.rels",
+            ibis_ooxml::zip::EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#,
+        )
+        .unwrap();
+        let doc_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>{secret_body}</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        w.add(
+            "word/document.xml",
+            ibis_ooxml::zip::EntryMeta::new(),
+            doc_xml.as_bytes(),
+        )
+        .unwrap();
+        fs::write(&src_plain, w.finish().unwrap()).unwrap();
+
+        let mut setup = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        let policy = setup.call("app_get_dlp_policy", &json!({})).unwrap();
+        assert_eq!(policy["mcp_dlp_mode"], "block_confidential");
+        assert_eq!(policy["blocks_confidential_documents"], true);
+        assert_eq!(policy["masks_pii_on_read"], false);
+
+        setup
+            .call(
+                "app_set_sensitivity_label",
+                &json!({
+                    "path": src_plain.to_string_lossy(),
+                    "output_path": confidential.to_string_lossy(),
+                    "profile": "nco-gov",
+                    "tags": ["機密性2"],
+                }),
+            )
+            .unwrap();
+
+        // 1. Default BlockConfidential refuses app_open_document AND direct app_get_document_markdown.
+        let mut blocked_svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        let err_open = blocked_svc
+            .call("app_open_document", &json!({ "path": confidential.to_string_lossy() }))
+            .unwrap_err();
+        assert_eq!(err_open.code, "dlp_blocked");
+
+        let err_extract = blocked_svc
+            .call("app_get_document_markdown", &json!({ "path": confidential.to_string_lossy() }))
+            .unwrap_err();
+        assert_eq!(err_extract.code, "dlp_blocked");
+
+        // 2. MaskPiiOnRead allows opening and redacts PII/API key on read outputs.
+        let mut masked_svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        masked_svc.set_mcp_dlp_mode(crate::McpDlpMode::MaskPiiOnRead);
+        let masked_open = masked_svc
+            .call("app_open_document", &json!({ "path": confidential.to_string_lossy() }))
+            .unwrap();
+        let masked_id = masked_open["document_id"].as_str().unwrap();
+
+        let pol_masked = masked_svc.call("app_get_dlp_policy", &json!({})).unwrap();
+        assert_eq!(pol_masked["mcp_dlp_mode"], "mask_pii_on_read");
+        assert_eq!(pol_masked["masks_pii_on_read"], true);
+        assert_eq!(pol_masked["open_guarded_documents"].as_array().unwrap().len(), 1);
+
+        let read_masked = masked_svc
+            .call("docx_get_text", &json!({ "document_id": masked_id, "format": "plain" }))
+            .unwrap();
+        let rendered = read_masked["text"].as_str().unwrap();
+        assert!(!rendered.contains(email), "raw email leaked: {rendered}");
+        assert!(!rendered.contains(mynum), "raw mynum leaked: {rendered}");
+        assert!(!rendered.contains(&api_key), "raw api_key leaked: {rendered}");
+        assert!(rendered.contains("[REDACTED:EMAIL]"));
+        assert!(rendered.contains("[REDACTED:MY_NUMBER]"));
+        assert!(rendered.contains("[REDACTED:CLOUD_API_KEY]"));
+        assert!(read_masked["dlp_masked_count"].as_u64().unwrap() >= 3);
+
+        // 3. AllowAll bypasses both open block and masking.
+        let mut allow_svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        allow_svc.set_mcp_dlp_mode(crate::McpDlpMode::AllowAll);
+        let allow_open = allow_svc
+            .call("app_open_document", &json!({ "path": confidential.to_string_lossy() }))
+            .unwrap();
+        let allow_id = allow_open["document_id"].as_str().unwrap();
+        let read_raw = allow_svc
+            .call("docx_get_text", &json!({ "document_id": allow_id, "format": "plain" }))
+            .unwrap();
+        let rendered_raw = read_raw["text"].as_str().unwrap();
+        assert!(rendered_raw.contains(email));
+        assert!(rendered_raw.contains(mynum));
+        assert!(rendered_raw.contains(&api_key));
     }
 }

@@ -2,13 +2,17 @@
 
 //! Read-only navigation of structured records and document outlines.
 
-use std::{fmt, io::Read, ops::Range, path::PathBuf, sync::Arc};
+#[cfg(not(target_family = "wasm"))]
+use std::{io::Read, path::PathBuf};
+use std::{fmt, ops::Range, sync::Arc};
 
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::component::Disableable as _;
+#[cfg(not(target_family = "wasm"))]
+use gpui_kit::component::Root;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Root, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::de::{Deserializer, MapAccess, SeqAccess, Visitor};
@@ -660,6 +664,11 @@ impl View {
                     editor,
                     navigate_outline_heading(editor, paragraph, toggle_body, cx)
                 );
+                #[cfg(target_family = "wasm")]
+                {
+                    editor.web.structured_view = None;
+                    cx.notify();
+                }
                 true
             })
             .unwrap_or(false);
@@ -1099,10 +1108,10 @@ impl Render for View {
                             .text_lg()
                             .child(self.title.clone()),
                     )
-                    .when(cfg!(not(target_family = "wasm")), |row| {
+                    .children({
                         #[cfg(not(target_family = "wasm"))]
                         {
-                            row.children(self.table.as_ref().map(|_| {
+                            self.table.as_ref().map(|_| {
                                 Button::new("structured-bom-table")
                                     .outline()
                                     .xsmall()
@@ -1123,11 +1132,34 @@ impl Render for View {
                                             }
                                         }
                                     }))
-                            }))
+                            })
                         }
                         #[cfg(target_family = "wasm")]
                         {
-                            row
+                            let is_bom = self
+                                .source
+                                .as_ref()
+                                .is_some_and(|source| source.inventory.is_some());
+                            self.editor.as_ref().map(|_| {
+                                Button::new("structured-web-back")
+                                    .outline()
+                                    .xsmall()
+                                    .label(crate::i18n::text(if is_bom {
+                                        "structured.show-inventory"
+                                    } else {
+                                        "_shell.close"
+                                    }))
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        if let Some((editor, _, file_id)) = &view.editor {
+                                            let _ = editor.update(cx, |editor, cx| {
+                                                if editor.file_id == *file_id {
+                                                    editor.web.structured_view = None;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }
+                                    }))
+                            })
                         }
                     })
                     .children((lines && !is_csv && self.document_tree.is_some()).then(|| {
@@ -1785,6 +1817,127 @@ pub(crate) fn create_csv_view(
 
 pub(crate) fn has_row_schema(path: &std::path::Path) -> bool {
     row_schema::sidecar(path).is_some()
+}
+
+#[cfg(target_family = "wasm")]
+fn create_inline_view(
+    title: SharedString,
+    source: Option<Arc<Source>>,
+    tree: Tree,
+    editor: Option<EditorTarget>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<View> {
+    cx.new(|cx| {
+        if let Some((owner, _, _)) = &editor
+            && let Some(owner) = owner.upgrade()
+        {
+            cx.observe(&owner, |_: &mut View, _, cx| cx.notify())
+                .detach();
+        }
+        let search = cx.new(|cx| {
+            let key = match source.as_ref() {
+                Some(source) if source.inventory.is_some() => "structured.search-bom",
+                Some(source) if source.csv.is_some() => "structured.search-columns",
+                _ => "structured.search",
+            };
+            InputState::new(window, cx).placeholder(crate::i18n::text(key))
+        });
+        let subscription = cx.subscribe(&search, |view: &mut View, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                view.search(cx);
+            }
+        });
+        let matching = source
+            .as_ref()
+            .filter(|source| source.lines)
+            .map(|source| (0..source.records.len()).collect())
+            .unwrap_or_default();
+        let mut view = View {
+            title,
+            source,
+            tree,
+            editor,
+            search,
+            matching,
+            query: String::new(),
+            hits: None,
+            record: 0,
+            record_scroll: UniformListScrollHandle::default(),
+            tree_scroll: UniformListScrollHandle::default(),
+            selected: None,
+            document_tree: None,
+            _subscription: subscription,
+        };
+        if view
+            .source
+            .as_ref()
+            .is_some_and(|source| !source.records.is_empty())
+        {
+            view.select_record(0, cx);
+        }
+        view
+    })
+}
+
+#[cfg(target_family = "wasm")]
+impl crate::editor::BaseEditor {
+    pub(crate) fn open_bom_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.bom_source.clone() else {
+            return;
+        };
+        if source.bytes.len() as u64 > MAX_BYTES {
+            self.show_alert(
+                crate::i18n::text("structured.open"),
+                crate::i18n::text("structured.size-limit"),
+                cx,
+            );
+            return;
+        }
+        {
+            use sha2::{Digest, Sha256};
+            if <[u8; 32]>::from(Sha256::digest(source.bytes.as_slice())) != source.digest {
+                self.show_alert(
+                    crate::i18n::text("structured.open"),
+                    crate::i18n::text("structured.bom-changed"),
+                    cx,
+                );
+                return;
+            }
+        }
+        let mut parsed = Source::new((*source.bytes).clone(), false);
+        parsed.inventory = cyclonedx::Inventory::read(&parsed);
+        let owner = (cx.weak_entity(), window.window_handle(), self.file_id);
+        let title: SharedString = source.name.into();
+        let view = create_inline_view(
+            title,
+            Some(Arc::new(parsed)),
+            Tree::default(),
+            Some(owner),
+            window,
+            cx,
+        );
+        self.web.structured_view = Some(view);
+        cx.notify();
+    }
+
+    pub(crate) fn open_structured_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(flow) = self.presentation().flow.as_ref() else {
+            return;
+        };
+        let tree = Tree::outline(flow);
+        let owner = (cx.weak_entity(), window.window_handle(), self.file_id);
+        let view = create_inline_view(
+            crate::i18n::text("structured.outline"),
+            None,
+            tree,
+            Some(owner),
+            window,
+            cx,
+        );
+        self.web.structured_view = Some(view);
+        cx.notify();
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]

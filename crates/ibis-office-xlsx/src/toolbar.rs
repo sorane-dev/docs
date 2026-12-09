@@ -20,7 +20,7 @@ use crate::table_compare::recipe::ComparisonRecipeExtCrate as _;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::prefill_panel::PrefillPanelCrate as _;
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
 fn selected_formula(editor: &BaseEditor) -> Option<(&str, u32, u32, &str)> {
     if editor.selection.is_some() || editor.cell_edit().is_some() || editor.formula_hidden_here() {
         return None;
@@ -2830,13 +2830,12 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr(if wb_protected { "xlsx.unprotect-workbook" } else { "xlsx.protect-workbook" }).icon("lock").on(|this, window, cx| this.open_protect_workbook_panel(window, cx)).into());
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr("xlsx.allow-edit-ranges").icon("lock").on(|this, window, cx| this.open_allow_edit_ranges_panel(window, cx)).into());
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(crate::shell::pii_check::pii_check_item().into());
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(crate::shell::submission_copy::menu_item().into());
-    #[cfg(not(target_family = "wasm"))]
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(crate::shell::dicom_dialog::insert_medical_image_item().into());
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr("review.accessibility-check").icon("accessibility").on(|this, window, cx| this.open_xlsx_accessibility_panel(window, cx)).into());
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::new("xlsx.ai-assistant", "Assistant...").icon("chat").on(|this, window, cx| this.open_ai_assistant_panel(window, cx)).into());
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
     {
         let explain_formula = |this: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>, _acp: bool| {
             let Some((sheet, row, column, formula)) = selected_formula(this) else { return };
@@ -3376,49 +3375,46 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
             Err(back) => recover_entry = back,
         }
     }
-    #[cfg(not(target_family = "wasm"))]
-    {
-        if editor.can_compare_cbom() {
-            for (anchor, item) in [
-                ("file.open", MenuItem::tr("xlsx.cbom-compare").icon("compare_arrows")
-                    .on(|this, window, cx| this.compare_open_cbom(window, cx))),
-                ("xlsx.cbom-compare", MenuItem::tr("xlsx.cbom-migration").icon("assignment")
-                    .on(|this, window, cx| this.open_cbom_migration_ledger(window, cx))),
-                ("xlsx.cbom-migration", MenuItem::tr("xlsx.cbom-reconcile").icon("fact_check")
-                    .on(|this, window, cx| this.reconcile_open_cbom(window, cx))),
-            ] {
-                let mut entry = item.into();
-                for (_, entries) in menus.menus.iter_mut() {
-                    match insert_after(entries, anchor, entry) {
-                        Ok(()) => break,
-                        Err(back) => entry = back,
-                    }
-                }
-            }
-        }
-        if ibis_formats::sbom_review::can_refresh_cbom_migration(editor.presentation()) {
-            let mut entry = MenuItem::tr("xlsx.refresh-cbom-migration").icon("refresh")
-                .on(|this, window, cx| this.refresh_sbom_review(window, cx)).into();
+    if editor.can_compare_cbom() {
+        for (anchor, item) in [
+            ("file.open", MenuItem::tr("xlsx.cbom-compare").icon("compare_arrows")
+                .on(|this, window, cx| this.compare_open_cbom(window, cx))),
+            ("xlsx.cbom-compare", MenuItem::tr("xlsx.cbom-migration").icon("assignment")
+                .on(|this, window, cx| this.open_cbom_migration_ledger(window, cx))),
+            ("xlsx.cbom-migration", MenuItem::tr("xlsx.cbom-reconcile").icon("fact_check")
+                .on(|this, window, cx| this.reconcile_open_cbom(window, cx))),
+        ] {
+            let mut entry = item.into();
             for (_, entries) in menus.menus.iter_mut() {
-                match insert_after(entries, "file.open", entry) {
+                match insert_after(entries, anchor, entry) {
                     Ok(()) => break,
                     Err(back) => entry = back,
                 }
             }
         }
-        if ibis_formats::sbom_review::can_refresh(editor.presentation()) {
-            for (anchor, item) in [
-                ("file.open", MenuItem::tr("xlsx.refresh-sbom-review").icon("refresh")
-                    .on(|this, window, cx| this.refresh_sbom_review(window, cx))),
-                ("xlsx.refresh-sbom-review", MenuItem::tr("xlsx.show-sbom-actions").icon("filter_list")
-                    .on(|this, window, cx| this.open_sbom_action_queue(window, cx))),
-            ] {
-                let mut entry = item.into();
-                for (_, entries) in menus.menus.iter_mut() {
-                    match insert_after(entries, anchor, entry) {
-                        Ok(()) => break,
-                        Err(back) => entry = back,
-                    }
+    }
+    if ibis_formats::sbom_review::can_refresh_cbom_migration(editor.presentation()) {
+        let mut entry = MenuItem::tr("xlsx.refresh-cbom-migration").icon("refresh")
+            .on(|this, window, cx| this.refresh_sbom_review(window, cx)).into();
+        for (_, entries) in menus.menus.iter_mut() {
+            match insert_after(entries, "file.open", entry) {
+                Ok(()) => break,
+                Err(back) => entry = back,
+            }
+        }
+    }
+    if ibis_formats::sbom_review::can_refresh(editor.presentation()) {
+        for (anchor, item) in [
+            ("file.open", MenuItem::tr("xlsx.refresh-sbom-review").icon("refresh")
+                .on(|this, window, cx| this.refresh_sbom_review(window, cx))),
+            ("xlsx.refresh-sbom-review", MenuItem::tr("xlsx.show-sbom-actions").icon("filter_list")
+                .on(|this, window, cx| this.open_sbom_action_queue(window, cx))),
+        ] {
+            let mut entry = item.into();
+            for (_, entries) in menus.menus.iter_mut() {
+                match insert_after(entries, anchor, entry) {
+                    Ok(()) => break,
+                    Err(back) => entry = back,
                 }
             }
         }
@@ -5532,7 +5528,6 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
     menus.connect("shape.wedgeRectCallout", |this, window, cx| { this.begin_sheet_insert(crate::shell::editor::Tool::Shape("wedgeRectCallout"), window, cx); });
     menus.connect("shape.heart", |this, window, cx| { this.begin_sheet_insert(crate::shell::editor::Tool::Shape("heart"), window, cx); });
     menus.connect("xlsx.insert-picture", |this, window, cx| { this.pick_sheet_picture(window, cx); });
-    #[cfg(not(target_family = "wasm"))]
     menus.connect("insert.medical-image", |this, window, cx| this.insert_medical_image(window, cx));
     menus.connect("xlsx.insert-picture-over-cells", |this, window, cx| { this.pick_sheet_picture(window, cx); });
     menus.connect("xlsx.insert-picture-in-cell", |this, window, cx| { this.pick_sheet_pictures_in_cells(window, cx); });

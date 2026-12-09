@@ -695,17 +695,16 @@ pub use query::{
     JSON_LINES_RANGE_SQL, SqliteTableExport, prepare_selected_datasets_export,
     prepare_selected_json_lines_preview, prepare_selected_sqlite_export,
 };
-pub(crate) use query::LIST_QUERY_REPORTS;
 use query::*;
+pub(crate) use crate::tools_query_reports::{
+    batch_query_report_definitions, check_report_budget, parse_scalar, query_report_definition,
+    report_parameter_controls, sql_params, validate_report_checks,
+};
 pub use reports::{
-    ReportParameterControl, ReportParameterKind, SqliteReportBatch,
-    batch_query_report_definitions, prepare_selected_query_refresh, prepare_selected_report_batch,
-    query_report_definition, report_parameter_controls, trial_selected_report_checks,
+    SqliteReportBatch, prepare_selected_query_refresh, prepare_selected_report_batch,
+    trial_selected_report_checks,
 };
-pub(crate) use reports::{
-    ReviewedReportRefresh, SET_QUERY_REPORT_CHECKS, SET_QUERY_REPORT_COMPARISON,
-    check_report_budget,
-};
+pub(crate) use reports::ReviewedReportRefresh;
 use reports::*;
 
 #[cfg(test)]

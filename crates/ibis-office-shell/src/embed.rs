@@ -180,13 +180,16 @@ impl BaseEditor {
     pub(crate) fn export_workbook_html(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_pending_edit(window, cx);
         let (stem, _) = self.name_parts();
-        let stem = if stem.is_empty() { "document" } else { &stem };
-        match ibis_formats::html_export::export_workbook_html(self.presentation(), stem) {
-            Ok(bytes) => if let Err(error) = crate::web::download_html(&format!("{stem}.html"), bytes) {
-                self.set_status(crate::i18n::format("file.save-failed", &[("error", &format!("{error:?}"))]), cx);
-            },
-            Err(error) => self.set_status(crate::i18n::format("file.save-failed", &[("error", &error.to_string())]), cx),
-        }
+        let stem = if stem.is_empty() { "document".to_string() } else { stem };
+        let file_name = format!("{stem}.html");
+        self.confirm_plaintext_downgrade(crate::save::RefusedWay::Export, file_name.clone(), window, cx, move |this, _window, cx| {
+            match ibis_formats::html_export::export_workbook_html(this.presentation(), &stem) {
+                Ok(bytes) => if let Err(error) = crate::web::download_html(&file_name, bytes) {
+                    this.set_status(crate::i18n::format("file.save-failed", &[("error", &format!("{error:?}"))]), cx);
+                },
+                Err(error) => this.set_status(crate::i18n::format("file.save-failed", &[("error", &error.to_string())]), cx),
+            }
+        });
     }
 
     /// The close button: the embedding page is told to close the preview.

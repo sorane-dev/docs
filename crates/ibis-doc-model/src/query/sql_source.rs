@@ -536,6 +536,165 @@ pub fn run_sql_in_memory(inputs: &[(String, QTable)], sql: &str, checks: &[SqlCh
     run
 }
 
+/// Maximum number of dataset tables allowed in a single [`query_datasets_in_memory`] call
+/// (e.g., Vault ontology tables plus attached CSV datasets).
+pub const MAX_IN_MEMORY_DATASET_TABLES: usize = 12;
+
+/// Rows returned by [`query_datasets_in_memory`] for JSON/UI consumers (Live Base View, MCP Vault SQL).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InMemorySqlRows {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<serde_json::Value>>,
+    pub truncated: bool,
+}
+
+/// Runs a single read-only `SELECT` (or `WITH ... SELECT`) query over in-memory tables
+/// using Turso's WASM-safe [`MemoryOnlyIo`] clock and `'now'` rewriting.
+pub fn query_datasets_in_memory(
+    tables: &[(String, QTable)],
+    sql: &str,
+    max_rows: usize,
+    max_bytes: usize,
+) -> Result<InMemorySqlRows, String> {
+    use serde_json::Value as Json;
+    validate_select(sql)?;
+    if tables.is_empty() || tables.len() > MAX_IN_MEMORY_DATASET_TABLES {
+        return Err(format!("Give 1 to {MAX_IN_MEMORY_DATASET_TABLES} inputs"));
+    }
+    let mut total = 0usize;
+    for (index, (alias, table)) in tables.iter().enumerate() {
+        if !valid_alias(alias) {
+            return Err(format!("The input name {alias} cannot be a table name"));
+        }
+        if tables[..index].iter().any(|(other, _)| other.eq_ignore_ascii_case(alias)) {
+            return Err(format!("The input name {alias} is used twice"));
+        }
+        let size = approximate_bytes(table);
+        if size > MAX_MEMORY_INPUT_BYTES {
+            return Err(format!(
+                "{alias}: the table is about {} MiB, over the {} MiB limit of one input in memory",
+                size >> 20,
+                MAX_MEMORY_INPUT_BYTES >> 20
+            ));
+        }
+        total += size;
+        if total > MAX_MEMORY_TOTAL_BYTES {
+            return Err(format!(
+                "The input tables are over {} MiB together (the limit of one query in memory)",
+                MAX_MEMORY_TOTAL_BYTES >> 20
+            ));
+        }
+    }
+
+    let io: Arc<dyn turso_core::IO> = Arc::new(MemoryOnlyIo::default());
+    let options = OpenOptions::new(Arc::new(SqliteDialect)).flags(OpenFlags::Create);
+    let database = Database::open(io, ":memory:", options).map_err(|error| error.to_string())?;
+    let connection = database.connect().map_err(|error| error.to_string())?;
+    for (alias, table) in tables {
+        load_input(&connection, alias, table)?;
+    }
+    connection.set_query_only(true);
+    connection.set_load_extension_enabled(false);
+    let step_budget = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let budget_counter = step_budget.clone();
+    connection.set_progress_handler(
+        1_000,
+        Some(Box::new(move || {
+            budget_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 5_000
+        })),
+    );
+
+    let rewritten_sql = match ibis_calc::eval::convert::now_unix_seconds() {
+        Some(seconds) => super::sql_now::with_time(sql, seconds),
+        None => sql.to_string(),
+    };
+
+    let outcome = (|| -> Result<InMemorySqlRows, String> {
+        let mut stmt = connection.prepare(&rewritten_sql).map_err(|error| error.to_string())?;
+        let width = stmt.num_columns();
+        if !(1..=256).contains(&width) {
+            return Err("SQLite query must return between 1 and 256 columns".into());
+        }
+        let columns: Vec<String> = (0..width)
+            .map(|i| stmt.get_column_name(i).into_owned())
+            .collect();
+        let header_bytes = serde_json::to_string(&columns).map_err(|e| e.to_string())?.len();
+        let mut remaining = max_bytes
+            .checked_sub(header_bytes)
+            .ok_or("SQLite column names exceed the result size limit")?;
+        let mut rows = Vec::new();
+        let mut truncated = false;
+        while let Some(row) = stmt
+            .run_one_step_blocking(|| Ok(()), || Ok(()))
+            .map_err(|error| {
+                if step_budget.load(std::sync::atomic::Ordering::Relaxed) >= 5_000 {
+                    "SQLite query exceeded the execution step limit".into()
+                } else {
+                    error.to_string()
+                }
+            })?
+        {
+            if rows.len() >= max_rows {
+                truncated = true;
+                break;
+            }
+            let mut values = Vec::with_capacity(width);
+            let mut text_room = remaining;
+            let mut text_exceeded = false;
+            for i in 0..width {
+                let json_val = match row.get_value(i).as_ref() {
+                    ValueRef::Null => Json::Null,
+                    ValueRef::Numeric(Numeric::Integer(v)) => Json::from(v),
+                    ValueRef::Numeric(Numeric::Float(v)) => {
+                        let v: f64 = v.into();
+                        serde_json::Number::from_f64(v).map_or(Json::Null, Json::Number)
+                    }
+                    ValueRef::Text(t) => {
+                        let s = t.as_str();
+                        let Some(room) = text_room.checked_sub(s.len()) else {
+                            text_exceeded = true;
+                            break;
+                        };
+                        text_room = room;
+                        Json::String(s.to_string())
+                    }
+                    ValueRef::Blob(b) => {
+                        let mut hex = String::with_capacity(2 + b.len() * 2);
+                        hex.push_str("0x");
+                        for byte in b {
+                            use std::fmt::Write as _;
+                            let _ = write!(hex, "{byte:02x}");
+                        }
+                        let Some(room) = text_room.checked_sub(hex.len()) else {
+                            text_exceeded = true;
+                            break;
+                        };
+                        text_room = room;
+                        Json::String(hex)
+                    }
+                };
+                values.push(json_val);
+            }
+            if text_exceeded {
+                truncated = true;
+                break;
+            }
+            let size = serde_json::to_string(&values).map_err(|e| e.to_string())?.len() + 1;
+            if size > remaining {
+                truncated = true;
+                break;
+            }
+            remaining -= size;
+            rows.push(values);
+        }
+        Ok(InMemorySqlRows { columns, rows, truncated })
+    })();
+
+    drop(connection);
+    drop(database);
+    outcome
+}
+
 /// Loads the inputs into the database, runs the `SELECT` and the checks.
 fn execute(connection: &Arc<Connection>, inputs: &[(String, SqlData)], sql: &str, checks: &[SqlCheck], limit: Option<usize>) -> Result<SqlRun, String> {
     let connection = connection.clone();
@@ -864,5 +1023,64 @@ b\"
         assert_eq!(run.table.rows[0][2], n(qtys.iter().cloned().fold(f64::MIN, f64::max)));
         let CellValue::Number(mean) = run.table.rows[0][3] else { panic!("avg") };
         assert!((mean - qtys.iter().sum::<f64>() / qtys.len() as f64).abs() < 1e-9);
+    }
+
+    #[test]
+    fn query_datasets_in_memory_joins_vault_tables() {
+        let vault_objects = (
+            "vault_objects".into(),
+            table(&["path", "title", "kind"], vec![vec![t("a.md"), t("Note A"), t("markdown")], vec![t("b.md"), t("Note B"), t("markdown")]]),
+        );
+        let vault_props = (
+            "vault_props".into(),
+            table(&["path", "key", "value_num"], vec![vec![t("a.md"), t("amount"), n(40.0)], vec![t("b.md"), t("amount"), n(60.0)]]),
+        );
+        let vault_entities = (
+            "vault_entities".into(),
+            table(&["canonical_label", "path"], vec![vec![t("Sorane"), t("a.md")], vec![t("Sorane"), t("b.md")]]),
+        );
+        let sales = (
+            "sales".into(),
+            table(&["org", "revenue"], vec![vec![t("Sorane"), n(500.0)]]),
+        );
+        let sql = "SELECT e.canonical_label, COUNT(DISTINCT o.path) AS docs, SUM(p.value_num) AS sidecar_amount, MAX(s.revenue) AS revenue FROM vault_entities e JOIN vault_objects o ON o.path = e.path JOIN vault_props p ON p.path = e.path AND p.key = 'amount' JOIN sales s ON s.org = e.canonical_label GROUP BY e.canonical_label";
+        let res = query_datasets_in_memory(&[vault_objects, vault_props, vault_entities, sales], sql, 100, 64 * 1024).unwrap();
+        assert_eq!(res.columns, vec!["canonical_label", "docs", "sidecar_amount", "revenue"]);
+        assert!(!res.truncated);
+        assert_eq!(res.rows.len(), 1);
+        assert_eq!(res.rows[0][0], serde_json::json!("Sorane"));
+        assert_eq!(res.rows[0][1], serde_json::json!(2));
+        assert_eq!(res.rows[0][2], serde_json::json!(100.0));
+        assert_eq!(res.rows[0][3], serde_json::json!(500.0));
+    }
+
+    #[test]
+    fn query_datasets_in_memory_enforces_read_only_and_limits() {
+        // Reject mutating and multi-statement queries.
+        for bad_sql in ["DELETE FROM orders", "INSERT INTO orders VALUES (9,9,9)", "SELECT 1; SELECT 2"] {
+            assert!(query_datasets_in_memory(&[orders()], bad_sql, 10, 4096).is_err(), "{bad_sql:?} must fail");
+        }
+        // Row limit truncation.
+        let res_rows = query_datasets_in_memory(&[orders()], "SELECT id, amount FROM orders ORDER BY id", 2, 64 * 1024).unwrap();
+        assert!(res_rows.truncated);
+        assert_eq!(res_rows.rows.len(), 2);
+
+        // Byte limit truncation.
+        let wide = (
+            "wide".into(),
+            table(&["txt"], vec![vec![t("aaaaaaaaaa")], vec![t("bbbbbbbbbb")], vec![t("cccccccccc")]]),
+        );
+        let res_bytes = query_datasets_in_memory(&[wide], "SELECT txt FROM wide", 10, 32).unwrap();
+        assert!(res_bytes.truncated);
+        assert_eq!(res_bytes.rows.len(), 1);
+
+        // More than 4 tables (up to MAX_IN_MEMORY_DATASET_TABLES = 12).
+        let six: Vec<(String, QTable)> = (0..6)
+            .map(|i| (format!("t{i}"), table(&["v"], vec![vec![n(i as f64)]])))
+            .collect();
+        let join_six = "SELECT t0.v + t5.v FROM t0 CROSS JOIN t1 CROSS JOIN t2 CROSS JOIN t3 CROSS JOIN t4 CROSS JOIN t5";
+        let res_six = query_datasets_in_memory(&six, join_six, 10, 4096).unwrap();
+        assert_eq!(res_six.rows.len(), 1);
+        assert_eq!(res_six.rows[0][0], serde_json::json!(5.0));
     }
 }

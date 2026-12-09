@@ -815,5 +815,98 @@ ds_number: DS-999
     assert!(codes.contains(&"DS-A11Y-008"), "expected missing lang info: {codes:?}");
 }
 
+#[test]
+fn pptx_xlsx_cud_and_svg_accessibility_checks() {
+    use ibis_doc_model::{
+        CellRange, CellValue, EmuRect, Presentation, Shape, ShapeId, ShapeKind, Sheet, Slide,
+        SlideId, TextBody, TextStyle, Workbook, WorkbookSheet,
+    };
+    use ibis_formats::design_system_lint::{
+        inject_svg_accessibility, lint_chart_palette_cud, lint_presentation, lint_workbook,
+        resolve_design_system_theme,
+    };
+
+    // 1. CUD chart palette check detects confusable isoluminant red/green pair
+    let mut bad_theme = resolve_design_system_theme("dads", None, None).expect("dads theme");
+    bad_theme.chart_colors = vec![Rgb(0xB84A39), Rgb(0x6B8235)];
+    let cud = lint_chart_palette_cud(&bad_theme);
+    assert!(
+        cud.iter().any(|d| d.code == "DS-CUD-001"),
+        "expected DS-CUD-001 for red/green pair: {cud:?}"
+    );
+
+    // 2. PPTX lint catches missing slide title + small body text
+    let mut pres = Presentation::default();
+    let mut slide = Slide::new(SlideId(1));
+    let mut tb = TextBody::plain("小さい本文テキスト", TextStyle::default());
+    tb.paragraphs[0].runs[0].style.font_size = Some(1000); // 10pt < 14pt
+    slide.shapes.push(Shape::new(
+        ShapeId(1),
+        EmuRect::new(500_000, 2_000_000, 4_000_000, 1_000_000),
+        ShapeKind::TextBox(tb),
+    ));
+    pres.slides.push(slide);
+    let pptx_report = lint_presentation(&pres, None, "dads");
+    let pptx_codes: Vec<&str> = pptx_report.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(pptx_codes.contains(&"DS-PPTX-001"), "expected missing slide title: {pptx_codes:?}");
+    assert!(pptx_codes.contains(&"DS-PPTX-003"), "expected small slide text info: {pptx_codes:?}");
+
+    // 3. XLSX lint catches default sheet name, merged cells, and unfrozen multi-row table
+    let mut sheet = Sheet::default();
+    let cells: Vec<ibis_doc_model::SheetCell> = (0..7u32)
+        .map(|r| ibis_doc_model::SheetCell {
+            row: r,
+            column: 0,
+            value: CellValue::Text(format!("Row {r}")),
+            text: format!("Row {r}"),
+            kind: ibis_doc_model::CellKind::Text,
+            formula: None,
+            style: 0,
+            phonetic: None,
+            runs: None,
+        })
+        .collect();
+    sheet.cells = cells.into();
+    sheet.merges.push(CellRange {
+        first_row: 0,
+        first_column: 0,
+        last_row: 0,
+        last_column: 2,
+    });
+    let mut wb = Workbook::default();
+    wb.sheets.push(WorkbookSheet {
+        name: "Sheet1".to_string(),
+        state: ibis_doc_model::SheetState::Visible,
+        slide: Some(SlideId(1)),
+        hidden: None,
+        other: false,
+    });
+    let mut wb_pres = Presentation::default();
+    wb_pres.workbook = Some(std::sync::Arc::new(wb));
+    let mut sheet_slide = Slide::new(SlideId(1));
+    sheet_slide.name = Some("Sheet1".to_string());
+    sheet_slide.shapes.push(Shape::new(
+        ShapeId(1),
+        EmuRect::new(0, 0, 10_000_000, 10_000_000),
+        ShapeKind::Sheet(std::sync::Arc::new(sheet)),
+    ));
+    wb_pres.slides.push(sheet_slide);
+    let xlsx_report = lint_workbook(&wb_pres, None, "dads");
+    let xlsx_codes: Vec<&str> = xlsx_report.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(xlsx_codes.contains(&"DS-XLSX-001"), "expected default sheet name: {xlsx_codes:?}");
+    assert!(xlsx_codes.contains(&"DS-XLSX-002"), "expected merged cell warning: {xlsx_codes:?}");
+    assert!(xlsx_codes.contains(&"DS-XLSX-003"), "expected unfrozen header info: {xlsx_codes:?}");
+
+    // 4. SVG accessibility injection adds role="img", aria-label, <title>, and <desc>
+    let raw_svg = r#"<svg viewBox="0 0 100 50"><rect width="100" height="50"/></svg>"#;
+    let accessible_svg =
+        inject_svg_accessibility(raw_svg, "システム構成図", Some("3層アーキテクチャの概要"));
+    assert!(accessible_svg.contains(r#"role="img""#));
+    assert!(accessible_svg.contains(r#"aria-label="システム構成図""#));
+    assert!(accessible_svg.contains("<title>システム構成図</title>"));
+    assert!(accessible_svg.contains("<desc>3層アーキテクチャの概要</desc>"));
+}
+
+
 
 

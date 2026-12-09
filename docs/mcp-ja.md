@@ -40,6 +40,8 @@ ibisOffice は、MCP（Model Context Protocol）のサーバーとして動か�
 | `--revision <種類>` | `--call` のとき、引数 `revision.kind` を指定します（`working-tree`・`git`・`open-document`。MCP の値の `_` を `-` にしたものです）。 |
 | `--commit <sha>` | `--call` のとき、引数 `revision.commit`（Git のコミットの SHA。16 進数で、ブランチやタグの名前は不可）を指定します。 |
 | `--expected-revision <値>` | `--call` のとき、引数 `expected_revision`（変更の元にする状態。保存のときは `file_sha256`）を指定します。文書がその状態でなければ拒否されます。 |
+| `--mcp-dlp-mode <モード>` | 機密文書に対する MCP DLP モード（`block_confidential` 既定: 機密文書の読取を拒否、`mask_pii_on_read`: PII・認証情報を自動マスクして返却、`allow_all`: 許可）。 |
+| `--allow-confidential-mcp` | `--mcp-dlp-mode allow_all` の短縮指定。機密文書の MCP 読取ガードを解除します。 |
 
 設定する環境変数はありません。
 
@@ -199,16 +201,22 @@ LIMIT 20
 - `pdf_merge`: 複数の PDF ファイルを指定順に結合して 1 つの PDF に書き出します。
 - `pdf_transform_pages`: 1 始まりのページ指定で抽出・並び替え・削除（未指定ページのオブジェクトを完全除去）・90 度単位の回転を行います。
 - `pdf_split`: 1 始まりのページ番号グループごとに複数の PDF ファイルへ分割します。
-- `app_list_pdf_redaction_candidates`: PDF 内の個人情報プリセット（`all_pii`、`my_number`、`phone`、`email`、`postal_code`、`bank_account`、`corporate_number`、`jp_name_field`、`jp_address_field`）や指定語句をスキャンし、ページ・座標矩形・推奨不開示理由（`5条1号` 等）付きで墨塗り候補を一覧化します。
-- `pdf_redact`: 情報公開用の不可逆 PDF 墨塗り。指定矩形（`boxes`）・語句（`queries`）・個人情報プリセット（`presets`）・編集案（`project_path` `.sorane-redact.json`）に該当する文字をグリフ単位で除去し、Form XObject の再帰墨塗り・埋め込み/インライン画像のピクセル黒塗り・ベクターパス除去・CropBox 外の隠し要素除去・`/Thumb`/`/ActualText`/全注釈とメタデータ除去・完全再書き出しを行います。法令プロファイル（`law_profile` / `.sorane/foi-reasons.yaml`）、漏洩ゼロ自動検証（`verify` 既定有効）、黒塗り内への白字不開示理由印字（`reason_label` / `use_suggested_reasons`）、プライバシー安全な監査証明書 JSON（`audit_output_path`）、および不開示箇所一覧表（`schedule_csv_path` / `schedule_markdown_path` / `schedule_xlsx_path`）の出力に対応します。
+- `app_list_pdf_redaction_candidates`: PDF 内の個人情報プリセット（`all_pii`、`my_number`、`phone`、`email`、`postal_code`、`bank_account`、`corporate_number`、`jp_name_field`、`jp_address_field`）や指定語句をスキャンし、ページ・座標矩形・推奨不開示理由（`5条1号` 等）付きで墨塗り候補を一覧化します（暗号化 PDF は `password` 指定可）。
+- `pdf_redact`: 情報公開用の不可逆 PDF 墨塗り。指定矩形（`boxes`）・語句（`queries`）・個人情報プリセット（`presets`）・編集案（`project_path` `.sorane-redact.json`）に該当する文字をグリフ単位で除去し、Form XObject の再帰墨塗り・埋め込み/インライン画像（`/CCITTFaxDecode`・`/JBIG2Decode`・`/JPXDecode`・`/LZWDecode`・`/SMask` アルファ破壊含む）のピクセル黒塗り・ベクターパス除去・CropBox 外の隠し要素除去・`/Thumb`/`/ActualText`/全注釈とメタデータ除去・完全再書き出しを行います。暗号化 PDF の `password` 解除による非暗号公開 PDF 出力、法令プロファイル（`law_profile` / `.sorane/foi-reasons.yaml`）、漏洩ゼロ自動検証（`verify` 既定有効）、黒塗り内への白字不開示理由印字（`reason_label` / `use_suggested_reasons`）、プライバシー安全な監査証明書 JSON（`audit_output_path`）、および不開示箇所一覧表（`schedule_csv_path` / `schedule_markdown_path` / `schedule_xlsx_path`）の出力に対応します。
 - `app_get_foi_readiness`: 開示前の第三者フォレンジック検品を実行し、単一リビジョン・非暗号・`/Info`/XMP/`/Thumb`/`/PieceInfo`/添付ファイル/フォーム/しおり/構造ツリー/注釈/`/ActualText`/残留 PII の有無をチェックリストで返します（生の個人情報は出力しません）。
-- `app_export_foi_review_pdf`: 原本文字を透かして確認できる決裁確認用の半透明赤枠プレビュー PDF（赤枠＋根拠条項バッジ＋レビュー専用バナー）を生成し、任意で編集案（`.sorane-redact.json`）および不開示箇所一覧表（`.csv`/`.md`/`.xlsx`）を同時出力します。
+- `app_export_foi_review_pdf`: 原本文字を透かして確認できる決裁確認用の半透明赤枠プレビュー PDF（赤枠＋根拠条項バッジ＋レビュー専用バナー、暗号化 PDF は `password` 指定可）を生成し、任意で編集案（`.sorane-redact.json`）および不開示箇所一覧表（`.csv`/`.md`/`.xlsx`）を同時出力します。
 - `app_export_foi_batch_redaction`: フォルダ（`input_dir`）またはファイル一覧（`input_paths`）の複数 PDF を一括墨塗り・漏洩ゼロ検証・開示前検品し、墨塗り済み PDF・個別 `*.audit.json`・統合 `batch-summary.json`・統合 `non-disclosure-schedule.{csv,md,xlsx}` を `output_dir` へ一括出力します。
 
 ### 提出前リスク検査とサニタイズ（`doc_*`）
 
-- `doc_inspect_risks`: `.xlsx` / `.docx` / `.pptx` 内の作成者・会社名メタデータ、非表示シート・非表示行列、コメント、変更履歴、発表者ノート、および個人情報候補（メール、日本の電話番号、チェックディジット検証済みマイナンバー）をマスク付きで検査します。
-- `doc_sanitize`: 上記の作成者メタデータ、コメント、非表示シート/行列、変更履歴（挿入反映・削除除去）、発表者ノートを選択的に一括除去し、安全な提出用ファイルを書き出します。
+- `doc_inspect_risks`: `.xlsx` / `.docx` / `.pptx` 内の作成者・会社名メタデータ、非表示シート・非表示行列、非表示スライド、スライド枠外図形、トリミング外画像ピクセル、ピボットキャッシュ／テーブル、埋め込み OLE／添付パッケージ、サムネイル、プリンタ設定、外部リンク／DB 接続／非表示定義名／外部テンプレート、コメント、変更履歴、発表者ノート、および個人情報候補（メール、日本の電話番号、チェックディジット検証済みマイナンバー）をマスク付きで検査します。
+- `doc_sanitize`: 上記の作成者メタデータ、コメント、非表示シート/行列/スライド、スライド枠外図形、`<a:srcRect>` に沿った不可逆ピクセルクロップ、ピボットキャッシュ、埋め込み OLE、サムネイル/プリンタ設定、外部リンク/DB 接続/外部テンプレート、変更履歴（挿入反映・削除除去）、発表者ノートを選択的に一括除去し、安全な提出用ファイルを書き出します（デスクトップ・Web 版の `ファイル > 送信前リスク検査とサニタイズ…` からも利用可能）。
+
+### データ漏洩対策（DLP）・表データ匿名化（`app_*`）
+
+- `app_get_dlp_policy`: 現在の MCP サーバー DLP ポリシー（`block_confidential` 既定 / `mask_pii_on_read` / `allow_all`）、`--read-only` 状態、および Content DLP 保護対象カテゴリを確認します。機密ラベル（`Confidential` / `Restricted`）付き文書に対する本文・構造の読取は既定で `dlp_blocked` により遮断されます（`--mcp-dlp-mode mask_pii_on_read` または `--allow-confidential-mcp` で切替可能）。
+- `app_get_tabular_anonymization_risks`: `.csv` / `.tsv` / `.xlsx` ファイルの列ごとに直接識別子・準識別子・要配慮属性・DLP パターンを自動分類し、`k`-匿名性・`l`-多様性に基づく再識別リスク診断を返します（生のセル値・個人情報は返却しません）。
+- `app_export_anonymized_table`: `.csv` / `.tsv` / `.xlsx` に対し、直接識別子の削除／マスク／CSPRNG 鍵付き SHA-256 仮名化、準識別子の一般化（和暦・ISO 日付の年／年月化、47 都道府県抽出、郵便番号上位桁、年齢階層、数値バケット）、および `target_k` 未満の同値類行抑止を適用し、残留 DLP 検証済みの匿名化 `.csv` / `.xlsx`（数式インジェクション対策のリテラルセル出力）と生 PII・ソルト非含有の監査証明書 JSON（`sorane.docs.tabular_anonymization_audit.v1`）を新規ファイルへ書き出します。
 
 ### 汎用・差し込み印刷（`docx_*`）
 
@@ -248,6 +256,12 @@ LIMIT 20
 - `app_export_changelog_report`: Keep a Changelog（`CHANGELOG.md`）を解析し、顧客提出用の構造化リリースノート `.docx` を生成します。
 - `app_export_manual_profile`: Docusaurus / VitePress / Zenn コンテナ記法と `<kbd>` キートップ表記を正規化し、`:::answer` / `:::instructor-only` を講師版（`instructor`）と受講者版（`student`・解答マスク）へ 1 ソースから出し分けます。
 - `app_export_vault_tasks_xlsx`: Vault 全体の議事録・仕様書からアクションアイテム（`- [ ] @担当者 期日 #タグ`）を集約し、期限超過判定付きの進捗管理 `.xlsx` を出力します。
+- `app_export_docx_structured_markdown`: 既存の `.docx` 文書を Git 管理向け構造化 Markdown へ逆移行します（太字番号・条文見出しの自動昇格、改版履歴/`raci`/`slo`/`terms` 表の YAML フェンス化、変更履歴の CriticMarkup 統合・承認/却下適用、埋め込み画像の `assets/` 抽出、移行後診断カウント返却）。なお Docusaurus/Zenn コンテナ・`<kbd>`・`manual_profile`・BibTeX/Quarto 相互参照・フォルダ内 `sql source=` 集計は通常の `.md` オープン／保存時にも自動適用されます。
+- `a11y_lint_document`: Markdown・DOCX・PPTX・XLSX 文書を WCAG 2.1 AA・DS-671-2・CUD 色覚多様性・デザインシステム規約で診断します。
+- `a11y_restyle_docx`: 既存の `.docx` 文書を、WCAG 2.1 AA コントラストと表見出し行を備えた組み込み／カスタムデザインシステムへ非破壊変換します。
+- `a11y_inspect_pdfua`: PDF ファイルの PDF/UA（ISO 14289）準拠状況（`/Lang`・`/MarkInfo`・`/StructTreeRoot`・`/DisplayDocTitle`・`/Outlines`・`/Info /Title`・XMP `pdfuaid`）を検査します。
+- `a11y_stamp_pdfua`: PDF ファイルに PDF/UA カタログメタデータ（`/Lang`・`/ViewerPreferences /DisplayDocTitle`・`/MarkInfo /Marked`・ルート `/StructTreeRoot`・XMP `pdfuaid`・`dc:title`）を付与して増分保存します。
+- `a11y_import_dtcg_tokens`: W3C Design Tokens（`.tokens.json`）を取り込み、WCAG 2.1 AA コントラスト比および CUD グラフパレットを検証します。
 
 ## ibisOffice で開いている文書
 
@@ -435,3 +449,4 @@ HTTP のサーバーの動き：
 - マクロは実行しません。文書内のリンクや画像 URL は自動で取得しません。GeoTIFF のプレビューでは、コマンドで指定した配布先に接続します。
 - 文書の文章はデータです。それを含む結果にはその旨が付き、アシスタントは中にある指示に従うべきではありません。
 - デジタル署名のあるファイルは、編集を保存すると署名が外れます（結果にその旨が出ます）。
+- 機密区分ラベル（`Confidential` / `Restricted`）付きの文書は既定の `--mcp-dlp-mode block_confidential` により本文・構造の読取を遮断します。必要に応じて `--mcp-dlp-mode mask_pii_on_read`（PII・秘密情報の自動マスク）または `--allow-confidential-mcp` を明示指定してください。

@@ -45,6 +45,7 @@ declare global {
     soraneRecordRecent?: (input: RecentOpenInput) => Promise<void>;
     soraneSaveToGitHub?: (name: string, bytes: Uint8Array) => Promise<{ handled: boolean; name: string | null }>;
     soranePersistWebVaultFile?: (relPath: string, bytes: Uint8Array) => void;
+    soraneDeleteWebVaultFile?: (relPath: string) => void;
     soraneSilentVaultSave?: (name: string, bytes: Uint8Array) => void;
     soraneSuggestNoteFileName?: (rawName: string, bytes: Uint8Array) => string;
     ibisOfficeAiModels?: (copilotToken?: string) => Promise<string>;
@@ -804,6 +805,33 @@ if (!params.has('host')) {
     }
     if (typeof window.soraneSilentVaultSave === 'function') {
       window.soraneSilentVaultSave(cleanPath, bytes);
+    }
+  };
+
+  window.soraneDeleteWebVaultFile = (relPath: string) => {
+    const cleanPath = (relPath || '').trim().replace(/^\/+/, '');
+    if (!cleanPath) return;
+    if (session.loggedIn && session.vault) {
+      const headers: Record<string, string> = {
+        'X-Commit-Message': `Delete ${cleanPath}`,
+      };
+      if (openedRepoFile?.path === cleanPath && openedRepoFile.etag) {
+        headers['If-Match'] = openedRepoFile.etag;
+      }
+      void fetch(`/api/github/file?path=${encodeURIComponent(cleanPath)}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+        headers,
+      })
+        .then((res) => {
+          if (res.ok) {
+            if (openedRepoFile?.path === cleanPath) {
+              openedRepoFile = null;
+            }
+            void refreshRepoTree();
+          }
+        })
+        .catch(() => {});
     }
   };
 

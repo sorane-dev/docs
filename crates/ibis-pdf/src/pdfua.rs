@@ -4,12 +4,37 @@
 //! PDF/UA (ISO 14289) accessibility metadata & tagged-structure inspection
 //! (complementary to [`crate::pdfa`]).
 
-use crate::{CosObj, PdfContainer, Result, xref::decode_stream_bytes_with_limit};
+use crate::{CosDict, CosObj, CosString, PdfContainer, Result, StreamData, xref::decode_stream_bytes_with_limit};
 
 const PDFUA_NS: &str = "http://www.aiim.org/pdfua/ns/id/";
 const DC_NS: &str = "http://purl.org/dc/elements/1.1/";
 const RDF_NS: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const METADATA_LIMIT: usize = 1024 * 1024;
+
+/// Options for [`stamp_metadata`] when writing PDF/UA accessibility metadata onto a PDF.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PdfUaStampOptions {
+    /// Document title written to XMP `dc:title` (WCAG 2.4.2 / PDF/UA §7.1).
+    pub title: String,
+    /// BCP 47 document natural language written to catalog `/Lang` (e.g. `"ja-JP"`, `"en-US"`).
+    pub lang: String,
+    /// PDF/UA part identifier in XMP `pdfuaid:part` (default `"1"` for PDF/UA-1).
+    pub pdfua_part: String,
+    /// When `true`, creates a minimal `/StructTreeRoot` (with a root `/Document` structure element)
+    /// and `/MarkInfo << /Marked true >>` if not already present.
+    pub ensure_struct_tree: bool,
+}
+
+impl Default for PdfUaStampOptions {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            lang: "ja-JP".to_string(),
+            pdfua_part: "1".to_string(),
+            ensure_struct_tree: true,
+        }
+    }
+}
 
 /// Summary of PDF/UA accessibility indicators found in a PDF document.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -120,6 +145,127 @@ pub fn inspect(pdf: &mut PdfContainer) -> Result<PdfUaReport> {
     Ok(report)
 }
 
+/// Stamp PDF/UA-1 / PDF/UA-2 catalog metadata (`/Lang`, `/ViewerPreferences /DisplayDocTitle`,
+/// `/MarkInfo /Marked`, optional root `/StructTreeRoot`, and XMP `/Metadata` with `pdfuaid:part`
+/// and `dc:title`) onto a [`PdfContainer`].
+///
+/// Persist the changes via `pdf.save(SaveMode::Incremental)`.
+pub fn stamp_metadata(pdf: &mut PdfContainer, opts: &PdfUaStampOptions) -> Result<PdfUaReport> {
+    let (catalog_id, mut catalog) = pdf.catalog()?;
+
+    if !opts.lang.trim().is_empty() {
+        catalog.set(
+            b"Lang",
+            CosObj::Str(CosString::Literal(opts.lang.trim().as_bytes().to_vec())),
+        );
+    }
+
+    let mut vp = match catalog.get(b"ViewerPreferences") {
+        Some(obj) => match pdf.deref(obj) {
+            Ok(CosObj::Dict(d)) => d,
+            _ => CosDict::new(),
+        },
+        None => CosDict::new(),
+    };
+    vp.set(b"DisplayDocTitle", CosObj::Bool(true));
+    catalog.set(b"ViewerPreferences", CosObj::Dict(vp));
+
+    if opts.ensure_struct_tree {
+        let mut mark_info = match catalog.get(b"MarkInfo") {
+            Some(obj) => match pdf.deref(obj) {
+                Ok(CosObj::Dict(d)) => d,
+                _ => CosDict::new(),
+            },
+            None => CosDict::new(),
+        };
+        mark_info.set(b"Marked", CosObj::Bool(true));
+        catalog.set(b"MarkInfo", CosObj::Dict(mark_info));
+
+        if catalog.get(b"StructTreeRoot").is_none() {
+            let mut root_dict = CosDict::new();
+            root_dict.set(b"Type", CosObj::Name(b"StructTreeRoot".to_vec()));
+            let root_id = pdf.alloc_object(CosObj::Dict(root_dict));
+
+            let mut doc_elem = CosDict::new();
+            doc_elem.set(b"Type", CosObj::Name(b"StructElem".to_vec()));
+            doc_elem.set(b"S", CosObj::Name(b"Document".to_vec()));
+            doc_elem.set(b"P", CosObj::Ref(root_id));
+            let doc_elem_id = pdf.alloc_object(CosObj::Dict(doc_elem));
+
+            let mut updated_root = CosDict::new();
+            updated_root.set(b"Type", CosObj::Name(b"StructTreeRoot".to_vec()));
+            updated_root.set(b"K", CosObj::Array(vec![CosObj::Ref(doc_elem_id)]));
+            pdf.set_object(root_id, CosObj::Dict(updated_root));
+
+            catalog.set(b"StructTreeRoot", CosObj::Ref(root_id));
+        }
+    }
+
+    let xmp_xml = build_pdfua_xmp(
+        opts.title.trim(),
+        opts.lang.trim(),
+        if opts.pdfua_part.trim().is_empty() {
+            "1"
+        } else {
+            opts.pdfua_part.trim()
+        },
+    );
+    let xmp_bytes = xmp_xml.into_bytes();
+    let mut meta_dict = CosDict::new();
+    meta_dict.set(b"Type", CosObj::Name(b"Metadata".to_vec()));
+    meta_dict.set(b"Subtype", CosObj::Name(b"XML".to_vec()));
+    meta_dict.set(b"Length", CosObj::Int(xmp_bytes.len() as i64));
+    let meta_id = pdf.alloc_object(CosObj::Stream {
+        dict: meta_dict,
+        data: StreamData::Owned {
+            bytes: xmp_bytes,
+            encoded: false,
+        },
+    });
+    catalog.set(b"Metadata", CosObj::Ref(meta_id));
+
+    pdf.set_object(catalog_id, CosObj::Dict(catalog));
+    inspect(pdf)
+}
+
+fn escape_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn build_pdfua_xmp(title: &str, lang: &str, part: &str) -> String {
+    let title_xml = if title.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "      <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:title>\n",
+            escape_xml(title)
+        )
+    };
+    let lang_xml = if lang.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "      <dc:language><rdf:Bag><rdf:li>{}</rdf:li></rdf:Bag></dc:language>\n",
+            escape_xml(lang)
+        )
+    };
+    format!(
+        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
+<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n\
+  <rdf:RDF xmlns:rdf=\"{RDF_NS}\">\n\
+    <rdf:Description rdf:about=\"\" xmlns:dc=\"{DC_NS}\" xmlns:pdfuaid=\"{PDFUA_NS}\">\n\
+{title_xml}{lang_xml}      <pdfuaid:part>{}</pdfuaid:part>\n\
+    </rdf:Description>\n\
+  </rdf:RDF>\n\
+</x:xmpmeta>\n\
+<?xpacket end=\"w\"?>",
+        escape_xml(part)
+    )
+}
+
 fn decode_pdf_string(raw: &[u8]) -> String {
     if raw.len() >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
         let units: Vec<u16> = raw[2..]
@@ -224,5 +370,43 @@ mod tests {
         assert!(report.display_doc_title);
         assert!(report.has_title);
         assert!(report.meets_baseline(), "issues: {:?}", report.issues());
+    }
+
+    #[test]
+    fn stamps_pdfua_metadata_and_survives_incremental_save() {
+        let minimal_pdf = build_test_pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>",
+            ],
+            None,
+        );
+        let mut container = PdfContainer::from_bytes(minimal_pdf).expect("open pdf");
+        let stamped = stamp_metadata(
+            &mut container,
+            &PdfUaStampOptions {
+                title: "DS-671.2 アクセシビリティ導入ガイドブック".to_string(),
+                lang: "ja-JP".to_string(),
+                pdfua_part: "1".to_string(),
+                ensure_struct_tree: true,
+            },
+        )
+        .expect("stamp pdfua");
+        assert!(stamped.meets_baseline(), "issues: {:?}", stamped.issues());
+        assert_eq!(stamped.declared_profile(), Some("PDF/UA-1"));
+
+        let saved = container
+            .save(crate::SaveMode::Incremental)
+            .expect("incremental save");
+        let mut reopened = PdfContainer::from_bytes(saved).expect("reopen stamped pdf");
+        let after = inspect(&mut reopened).expect("inspect reopened pdfua");
+        assert!(after.meets_baseline(), "issues after save: {:?}", after.issues());
+        assert_eq!(after.lang.as_deref(), Some("ja-JP"));
+        assert_eq!(after.declared_profile(), Some("PDF/UA-1"));
+        assert!(after.has_title);
+        assert!(after.marked);
+        assert!(after.has_struct_tree);
+        assert!(after.display_doc_title);
     }
 }

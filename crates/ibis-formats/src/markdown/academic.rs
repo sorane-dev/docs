@@ -436,75 +436,81 @@ pub fn process_academic_markdown(
         }
 
         // 3a. Resolve bracketed Pandoc citations: [@key1; @key2, p. 42]
-        let mut s = String::with_capacity(line.len() + 16);
-        let bytes = line.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'[' && bytes.get(i + 1) == Some(&b'@') {
-                if let Some(rel_end) = line[i + 1..].find(']') {
-                    let inner = &line[i + 1..i + 1 + rel_end];
-                    let parts: Vec<&str> = inner.split(';').collect();
-                    let mut rendered_items = Vec::new();
-                    for part in parts {
-                        let pt = part.trim();
-                        if let Some(after_at) = pt.strip_prefix('@') {
-                            let (key_raw, locator) = match after_at.find([',', ' ']) {
-                                Some(sep) => (&after_at[..sep], after_at[sep..].trim()),
-                                None => (after_at, ""),
-                            };
-                            let key = key_raw.trim();
-                            if let Some(entry) = bib_map.get(key) {
-                                citations_resolved += 1;
-                                let idx = *cited_index.entry(key.to_owned()).or_insert_with(|| {
-                                    cited_order.push(key.to_owned());
-                                    cited_order.len()
-                                });
-                                let item = match style {
-                                    CitationStyle::Ieee => {
-                                        if locator.is_empty() {
-                                            format!("{idx}")
-                                        } else {
-                                            format!("{idx}{locator}")
-                                        }
-                                    }
-                                    CitationStyle::Apa => {
-                                        let yr = entry.field("year").unwrap_or("n.d.");
-                                        let sur = entry.first_author_surname();
-                                        if locator.is_empty() {
-                                            format!("{sur}, {yr}")
-                                        } else {
-                                            format!("{sur}, {yr}{locator}")
-                                        }
-                                    }
-                                    CitationStyle::Sist02 => {
-                                        if locator.is_empty() {
-                                            format!("{idx})")
-                                        } else {
-                                            format!("{idx}){locator}")
-                                        }
-                                    }
+        // Only run when BibTeX entries or an explicit bibliography were provided so unrelated `[@...]` brackets are untouched.
+        let s = if bib_entries_loaded > 0 || external_bibtex.is_some() {
+            let mut buf = String::with_capacity(line.len() + 16);
+            let bytes = line.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'[' && bytes.get(i + 1) == Some(&b'@') {
+                    if let Some(rel_end) = line[i + 1..].find(']') {
+                        let inner = &line[i + 1..i + 1 + rel_end];
+                        let parts: Vec<&str> = inner.split(';').collect();
+                        let mut rendered_items = Vec::new();
+                        for part in parts {
+                            let pt = part.trim();
+                            if let Some(after_at) = pt.strip_prefix('@') {
+                                let (key_raw, locator) = match after_at.find([',', ' ']) {
+                                    Some(sep) => (&after_at[..sep], after_at[sep..].trim()),
+                                    None => (after_at, ""),
                                 };
-                                rendered_items.push(item);
-                            } else {
-                                unresolved_citations_set.insert(key.to_owned());
-                                rendered_items.push(format!("?{key}"));
+                                let key = key_raw.trim();
+                                if let Some(entry) = bib_map.get(key) {
+                                    citations_resolved += 1;
+                                    let idx = *cited_index.entry(key.to_owned()).or_insert_with(|| {
+                                        cited_order.push(key.to_owned());
+                                        cited_order.len()
+                                    });
+                                    let item = match style {
+                                        CitationStyle::Ieee => {
+                                            if locator.is_empty() {
+                                                format!("{idx}")
+                                            } else {
+                                                format!("{idx}{locator}")
+                                            }
+                                        }
+                                        CitationStyle::Apa => {
+                                            let yr = entry.field("year").unwrap_or("n.d.");
+                                            let sur = entry.first_author_surname();
+                                            if locator.is_empty() {
+                                                format!("{sur}, {yr}")
+                                            } else {
+                                                format!("{sur}, {yr}{locator}")
+                                            }
+                                        }
+                                        CitationStyle::Sist02 => {
+                                            if locator.is_empty() {
+                                                format!("{idx})")
+                                            } else {
+                                                format!("{idx}){locator}")
+                                            }
+                                        }
+                                    };
+                                    rendered_items.push(item);
+                                } else {
+                                    unresolved_citations_set.insert(key.to_owned());
+                                    rendered_items.push(format!("?{key}"));
+                                }
                             }
                         }
+                        let joined = match style {
+                            CitationStyle::Ieee => format!("[{}]", rendered_items.join(", ")),
+                            CitationStyle::Apa => format!("({})", rendered_items.join("; ")),
+                            CitationStyle::Sist02 => rendered_items.join(", "),
+                        };
+                        buf.push_str(&joined);
+                        i = i + 1 + rel_end + 1;
+                        continue;
                     }
-                    let joined = match style {
-                        CitationStyle::Ieee => format!("[{}]", rendered_items.join(", ")),
-                        CitationStyle::Apa => format!("({})", rendered_items.join("; ")),
-                        CitationStyle::Sist02 => rendered_items.join(", "),
-                    };
-                    s.push_str(&joined);
-                    i = i + 1 + rel_end + 1;
-                    continue;
                 }
+                let ch = line[i..].chars().next().unwrap();
+                buf.push(ch);
+                i += ch.len_utf8();
             }
-            let ch = line[i..].chars().next().unwrap();
-            s.push(ch);
-            i += ch.len_utf8();
-        }
+            buf
+        } else {
+            line.clone()
+        };
 
         // 3b. Resolve Quarto cross-references: @fig:id, @tbl:id, @eq:id, @sec:id
         let mut resolved = String::with_capacity(s.len() + 16);

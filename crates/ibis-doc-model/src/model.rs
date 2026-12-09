@@ -2680,6 +2680,17 @@ impl Presentation {
         self.media.iter().find(|m| m.id == id)
     }
 
+    /// Replace an existing media item's format and bytes in place. Returns `true` if `id` existed.
+    pub fn replace_media(&mut self, id: MediaId, format: MediaFormat, data: impl Into<Arc<[u8]>>) -> bool {
+        if let Some(item) = self.media.iter_mut().find(|m| m.id == id) {
+            item.format = format;
+            item.data = data.into();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn slide(&self, id: SlideId) -> Option<&Slide> {
         self.slides.iter().find(|s| s.id == id)
     }
@@ -2753,6 +2764,15 @@ mod tests {
         let shape = p.new_shape_id();
         assert_ne!(media.0, shape.0);
         assert_eq!(p.media(media).map(|m| &*m.data), Some(&[1u8, 2, 3][..]));
+    }
+
+    #[test]
+    fn replace_media_updates_bytes_and_format() {
+        let mut p = Presentation::new();
+        let media = p.add_media(MediaFormat::Png, vec![1, 2, 3]);
+        assert!(p.replace_media(media, MediaFormat::Jpeg, vec![9, 8, 7, 6]));
+        assert_eq!(p.media(media).map(|m| (m.format, &*m.data)), Some((MediaFormat::Jpeg, &[9u8, 8, 7, 6][..])));
+        assert!(!p.replace_media(MediaId(999_999), MediaFormat::Png, vec![0]));
     }
 
     #[test]
