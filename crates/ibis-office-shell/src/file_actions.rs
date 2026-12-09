@@ -813,24 +813,22 @@ impl BaseEditor {
     }
 
     /// ファイル > パスワードで保護…: the window that sets the password (or takes it off).
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn protect_with_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let had = self.protection_password.is_some();
         self.ask_password_to_set(had, window, cx);
     }
 
-    /// (The Web version does not protect files with a password yet.)
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn protect_with_password(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.set_status(crate::i18n::text("_shell.not-available-in-the-browser-version-yet").to_string(), cx);
-    }
-
     /// The password of the file set (`Some`) or taken off (`None`), and the file saved so (the
     /// password is in what is saved).
-    #[cfg(not(target_family = "wasm"))]
     pub fn set_protection(&mut self, password: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_pending_edit(window, cx);
+        #[cfg(not(target_family = "wasm"))]
         self.confirm_signature_output(crate::save::RefusedWay::Save, window, cx, move |this, window, cx| this.set_protection_confirmed(password, window, cx));
+        #[cfg(target_family = "wasm")]
+        {
+            self.protection_password = password;
+            self.set_status(crate::i18n::text("_shell.the-password-is-applied-when-you-save-the-file").to_string(), cx);
+        }
     }
 
     #[cfg(not(target_family = "wasm"))]

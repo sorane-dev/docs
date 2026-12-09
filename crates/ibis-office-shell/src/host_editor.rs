@@ -283,6 +283,13 @@ impl BaseEditor {
         if removed {
             self.signatures_removed();
         }
+        let bytes = if let Some(ref password) = self.protection_password
+            && bytes.starts_with(b"PK\x03\x04")
+        {
+            crate::save::protect(&bytes, password)?
+        } else {
+            bytes
+        };
         Ok(bytes)
     }
 
