@@ -465,7 +465,7 @@ impl SoraneWorkspace {
         if editor.has_git_workspace() {
             policy.show_left_pane = true;
         }
-        if editor.is_ai_assistant_open() {
+        if editor.is_ai_assistant_open() || editor.ai_panel_is_open() {
             policy.show_right_sidebar = true;
         }
         policy
@@ -735,7 +735,7 @@ impl SoraneWorkspace {
         let vault = self.vault.clone();
         let currently_open = editor.read(cx).is_ai_assistant_open();
         if currently_open {
-            editor.update(cx, |e, cx| e.close_ai_assistant_panel(cx));
+            editor.update(cx, |e, cx| e.hide_ai_assistant_panel(cx));
             if let Some(tab) = self.pane_mut(self.active_pane).and_then(|p| p.active_mut()) {
                 tab.right_sidebar_override = None;
             }
@@ -772,10 +772,24 @@ impl SoraneWorkspace {
         let Some(editor) = self.active_editor(cx) else {
             return;
         };
-        let currently_shown = {
+        let (ai_open, currently_shown) = {
             let e = editor.read(cx);
-            e.embedded_chrome.is_none_or(|p| p.show_right_sidebar) && e.sidebar_open
+            (
+                e.is_ai_assistant_open() || e.ai_panel_is_open(),
+                e.embedded_chrome.is_none_or(|p| p.show_right_sidebar) && e.sidebar_open,
+            )
         };
+        if ai_open {
+            if let Some(tab) = self.pane_mut(self.active_pane).and_then(|p| p.active_mut()) {
+                tab.right_sidebar_override = Some(true);
+            }
+            editor.update(cx, |e, cx| {
+                e.show_document_sidebar();
+                cx.notify();
+            });
+            cx.notify();
+            return;
+        }
         let next = !currently_shown;
         if let Some(tab) = self.pane_mut(self.active_pane).and_then(|p| p.active_mut()) {
             tab.right_sidebar_override = Some(next);

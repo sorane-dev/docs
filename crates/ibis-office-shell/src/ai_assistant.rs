@@ -311,6 +311,10 @@ pub struct AiAssistantState {
     copilot_device_polling: bool,
     #[cfg(not(target_family = "wasm"))]
     copilot_device_generation: u64,
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    upstream_model_input: Entity<InputState>,
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    upstream_custom_model: bool,
     pub show_tool_logs: bool,
     pub messages: Vec<UiMessage>,
     pub history: Vec<ChatMessage>,
@@ -323,8 +327,8 @@ pub struct AiAssistantState {
     pub streaming_text: String,
     pub run_id: u64,
     pub scroll_handle: ScrollHandle,
+    glide: crate::scroll_glide::Glide,
     pub pending_old_lawtext: Option<(String, String)>,
-    pub _prompt_subscription: Subscription,
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     analysis_sources: Option<(u64, Vec<std::path::PathBuf>)>,
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -1516,23 +1520,27 @@ impl BaseEditor {
         self.assistant_sidebar_suspended = false;
         self.ai_panel = None;
         self.variant_input = None;
+        if self.has_document
+            && let Some(mut policy) = self.embedded_chrome
+            && !policy.show_right_sidebar
+        {
+            policy.show_right_sidebar = true;
+            self.embedded_chrome = Some(policy);
+        }
+        while self.dialog.active && self.settings.is_some() {
+            let was = self.dialog.parent.is_some();
+            self.close_dialog(window, cx);
+            if !was {
+                break;
+            }
+        }
         if self.ai_assistant.is_none() {
             let cfg = AiConfig::load_saved();
             let prompt_input = cx.new(|cx| {
                 TextareaState::new(window, cx)
-                    .auto_grow(2, 8)
-                    .submit_on_enter(true)
-                    .placeholder("指示を入力（Enterで送信、Shift+Enterで改行）")
+                    .auto_grow_keeping(1, 5)
+                    .placeholder(crate::i18n::text("shell.ai.panel.placeholder"))
             });
-            let _prompt_subscription = cx.subscribe_in(
-                &prompt_input,
-                window,
-                |this, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
-                        this.send_ai_assistant_prompt(window, cx);
-                    }
-                },
-            );
             let base_url_input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .default_value(cfg.base_url)
@@ -1555,6 +1563,30 @@ impl BaseEditor {
                     .placeholder("github_pat_... (Copilot Requests: Read-only)")
                     .masked(true)
             });
+            #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+            let upstream_model_input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(crate::i18n::text("shell.ai.panel.model-placeholder"))
+            });
+            #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+            cx.subscribe_in(&upstream_model_input, window, |this, field, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let typed = field.read(cx).value().trim().to_string();
+                    if let Some(selected) = crate::ai::connection::selected()
+                        && !typed.is_empty()
+                    {
+                        crate::ai::connection::set_last_model(&selected.id, &typed);
+                    }
+                    if let Some(panel) = this.ai_assistant.as_mut() {
+                        panel.upstream_custom_model = false;
+                        if panel.connection.as_ref().is_some_and(|c| c.is_upstream()) {
+                            panel.connection = None;
+                        }
+                    }
+                    cx.notify();
+                }
+            })
+            .detach();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let agent_name_input = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -1640,6 +1672,10 @@ impl BaseEditor {
                 copilot_device_polling: false,
                 #[cfg(not(target_family = "wasm"))]
                 copilot_device_generation: 0,
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                upstream_model_input,
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                upstream_custom_model: false,
                 #[cfg(not(target_family = "wasm"))]
                 show_tool_logs: self.assistant_output.is_some(),
                 #[cfg(target_family = "wasm")]
@@ -1651,8 +1687,8 @@ impl BaseEditor {
                 streaming_text: String::new(),
                 run_id: 0,
                 scroll_handle: ScrollHandle::new(),
+                glide: crate::scroll_glide::Glide::default(),
                 pending_old_lawtext: None,
-                _prompt_subscription,
                 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
                 analysis_sources: None,
                 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -1702,6 +1738,90 @@ impl BaseEditor {
         cx.notify();
     }
 
+    /// Hide the AI Assistant sidebar while preserving its conversation history.
+    pub fn hide_ai_assistant_panel(&mut self, cx: &mut Context<Self>) {
+        self.assistant_sidebar_suspended = true;
+        self.sidebar_open = false;
+        cx.notify();
+    }
+
+    /// Unified AI Assistant toggle used by the Window > Sidebar menu, keyboard shortcut, and titlebar button.
+    /// In embedded workspaces (`SoraneWorkspace`), Web/Mobile builds, or when the Sorane assistant panel is active,
+    /// toggles `sorane_assistant_panel` while keeping conversation history; in standalone `BaseEditor`, delegates
+    /// to `toggle_ai_panel`.
+    pub fn toggle_unified_ai_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let use_sorane_panel = self.embedded_chrome.is_some()
+            || cfg!(any(target_family = "wasm", target_os = "android", target_os = "ios"))
+            || self.is_ai_assistant_open();
+        if use_sorane_panel {
+            if self.is_ai_assistant_open() {
+                self.hide_ai_assistant_panel(cx);
+            } else {
+                self.open_ai_assistant_panel(window, cx);
+            }
+            window.refresh();
+        } else {
+            self.toggle_ai_panel(window, cx);
+        }
+    }
+
+    /// Whether the Sorane AI Assistant conversation has content below the visible scroll viewport.
+    pub fn sorane_ai_can_scroll_down(&self) -> bool {
+        let Some(panel) = self.ai_assistant.as_ref() else {
+            return false;
+        };
+        let scroll = &panel.scroll_handle;
+        scroll.max_offset().y > px(1.) && -scroll.offset().y < scroll.max_offset().y - px(1.)
+    }
+
+    /// Scroll the Sorane AI Assistant conversation smoothly to the bottom via `scroll_glide`.
+    pub fn sorane_ai_scroll_to_bottom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.weak_entity();
+        let Some(panel) = self.ai_assistant.as_mut() else {
+            return;
+        };
+        let scroll = panel.scroll_handle.clone();
+        panel.glide.to_end(&scroll, window, cx, move |_, app| {
+            weak.update(app, |_, cx| cx.notify()).ok();
+        });
+    }
+
+    fn wrap_assistant_prompt_actions(
+        &self,
+        id: &'static str,
+        input: &Entity<TextareaState>,
+        child: impl IntoElement,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let field = input.clone();
+        let enter = cx.listener(move |this, action: &gpui_kit::component::input::Enter, window, cx| {
+            let composing = field.update(cx, |state, cx| {
+                EntityInputHandler::marked_text_range(state, window, cx)
+                    .is_some_and(|r| !r.is_empty())
+            });
+            if crate::ai::connection::enter_sends(action.shift) && !action.secondary && !composing {
+                cx.stop_propagation();
+                this.send_ai_assistant_prompt(window, cx);
+            } else {
+                cx.propagate();
+            }
+        });
+        let escape = cx.listener(|this, _: &gpui_kit::component::input::Escape, _window, cx| {
+            if this.ai_assistant.as_ref().is_some_and(|p| p.streaming) {
+                cx.stop_propagation();
+                this.stop_ai_assistant(cx);
+            } else {
+                cx.propagate();
+            }
+        });
+        div()
+            .id(id)
+            .w_full()
+            .capture_action(enter)
+            .capture_action(escape)
+            .child(child)
+    }
+
     fn toggle_ai_assistant_settings(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.ai_assistant.as_mut() {
             p.show_settings = !p.show_settings;
@@ -1721,8 +1841,10 @@ impl BaseEditor {
             return;
         }
         let was_open = self.sidebar_open;
+        let was_suspended = self.assistant_sidebar_suspended;
         self.open_ai_assistant_panel(window, cx);
         self.sidebar_open = was_open;
+        self.assistant_sidebar_suspended = was_suspended;
     }
 
     pub(crate) fn open_start_history(&mut self, cx: &mut Context<Self>) {
@@ -2914,13 +3036,8 @@ impl BaseEditor {
                 panel.connecting = false;
                 match result.and_then(crate::mobile_google::install_session) {
                     Ok(()) => {
-                        let choice = if cfg!(target_os = "android") {
-                            ConnectionChoice::GoogleOAuth
-                        } else {
-                            ConnectionChoice::Auto
-                        };
-                        panel.connection_choice = choice;
-                        panel.connection = choice.load().ok();
+                        panel.connection_choice = ConnectionChoice::GoogleOAuth;
+                        panel.connection = ConnectionChoice::GoogleOAuth.load().ok();
                         panel.history.clear();
                         panel.history_checkpoint = None;
                         panel.pending_old_lawtext = None;
@@ -3496,13 +3613,6 @@ impl BaseEditor {
         }
     }
 
-    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    fn connect_ai_assistant(&mut self, cx: &mut Context<Self>) {
-        if let Some(panel) = &self.ai_assistant {
-            self.connect_ai_assistant_to(panel.connection_choice, cx);
-        }
-    }
-
     #[cfg(not(target_family = "wasm"))]
     fn connect_ai_assistant_to(&mut self, choice: ConnectionChoice, cx: &mut Context<Self>) {
         let Some(panel) = self.ai_assistant.as_mut() else {
@@ -3534,14 +3644,18 @@ impl BaseEditor {
                 panel.connecting = false;
                 match result {
                     Ok(connection) => {
-                        if panel.connection.as_ref() != Some(&connection) {
-                            panel.history.clear();
-                            panel.history_checkpoint = None;
-                            panel.pending_old_lawtext = None;
+                        if connection.is_upstream() {
+                            panel.connection = None;
+                            panel.connection_choice = ConnectionChoice::Auto;
+                        } else {
+                            if panel.connection.as_ref() != Some(&connection) {
+                                panel.history.clear();
+                                panel.history_checkpoint = None;
+                                panel.pending_old_lawtext = None;
+                            }
+                            panel.connection = Some(connection);
+                            panel.connection_choice = choice;
                         }
-                        panel.connection = Some(connection);
-                        #[cfg(target_os = "android")]
-                        { panel.connection_choice = choice; }
                         panel.show_settings = false;
                     }
                     Err(error) => panel.connection_error = Some(error),
@@ -3553,18 +3667,87 @@ impl BaseEditor {
     }
 
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    fn save_ai_assistant_settings(&mut self, cx: &mut Context<Self>) {
-        let Some(p) = self.ai_assistant.as_ref() else {
+    fn save_copilot_pat_and_connect(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.ai_assistant.as_mut() else {
             return;
         };
-        let cfg = AiConfig {
-            base_url: p.base_url_input.read(cx).value().trim().to_string(),
-            model: p.model_input.read(cx).value().trim().to_string(),
-            api_key: p.api_key_input.read(cx).value().trim().to_string(),
+        let token = panel.copilot_token_input.read(cx).value().clone();
+        crate::ai_client::save_copilot_token(&token);
+        panel.connection_choice = ConnectionChoice::GitHubCopilot;
+        panel.connection = None;
+        self.connect_ai_assistant_to(ConnectionChoice::GitHubCopilot, cx);
+    }
+
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    fn select_upstream_ai_connection(&mut self, id: String, cx: &mut Context<Self>) {
+        crate::ai::connection::select(&id);
+        if let Some(panel) = self.ai_assistant.as_mut() {
+            if panel.connecting {
+                return;
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if panel.selected_agent.is_some() {
+                panel.acp_session = None;
+                panel.selected_agent = None;
+                crate::ai_assistant_acp::save_selected_agent(None);
+            }
+            panel.connection_choice = ConnectionChoice::Auto;
+            panel.connection = None;
+            panel.connection_error = None;
+            panel.upstream_custom_model = false;
+            panel.pending_old_lawtext = None;
+        }
+        if let Some(selected) = crate::ai::connection::selected() {
+            self.ai_models_ensure(&selected, cx);
+        }
+        cx.notify();
+    }
+
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    fn select_special_ai_connection(&mut self, choice: ConnectionChoice, cx: &mut Context<Self>) {
+        let Some(panel) = self.ai_assistant.as_mut() else {
+            return;
         };
-        cfg.save();
-        crate::ai_client::save_copilot_token(&p.copilot_token_input.read(cx).value());
-        self.connect_ai_assistant(cx);
+        if panel.connecting {
+            return;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if panel.selected_agent.is_some() {
+            panel.acp_session = None;
+            panel.selected_agent = None;
+            crate::ai_assistant_acp::save_selected_agent(None);
+        }
+        panel.connection_choice = choice;
+        panel.connection = None;
+        panel.connection_error = None;
+        panel.upstream_custom_model = false;
+        panel.pending_old_lawtext = None;
+        match choice {
+            ConnectionChoice::GoogleOAuth => {
+                if crate::mobile_google::account().is_some() {
+                    panel.connection = ConnectionChoice::GoogleOAuth.load().ok();
+                } else {
+                    panel.show_settings = true;
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    {
+                        panel.settings_tab = AssistantSettingsTab::Builtin;
+                    }
+                }
+            }
+            ConnectionChoice::GitHubCopilot => {
+                if crate::ai_client::copilot_token_source_label().is_some() {
+                    self.connect_ai_assistant_to(ConnectionChoice::GitHubCopilot, cx);
+                    return;
+                }
+                panel.show_settings = true;
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                {
+                    panel.settings_tab = AssistantSettingsTab::Builtin;
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -3679,6 +3862,9 @@ impl BaseEditor {
         #[cfg(not(target_os = "android"))]
         if let Some(panel) = self.ai_assistant.as_mut() {
             panel.connection = None;
+            if panel.connection_choice == ConnectionChoice::GitHubCopilot {
+                panel.connection_choice = ConnectionChoice::Auto;
+            }
             panel.connection_error = None;
         }
         cx.notify();
@@ -4356,6 +4542,7 @@ impl BaseEditor {
         }
         panel.prompt_input.update(cx, |input, cx| input.set_value("", window, cx));
         self.submit_ai_assistant_text(prompt, window, cx);
+        self.sorane_ai_scroll_to_bottom(window, cx);
         Ok(())
     }
 
@@ -4541,12 +4728,18 @@ impl BaseEditor {
             let connection = panel.connection.clone()
                 .ok_or_else(|| "モデル選択からログインしてください。".to_string());
             #[cfg(not(target_os = "android"))]
-            let connection = panel.connection.clone().map_or_else(|| ConnectionChoice::Auto.load(), Ok);
+            let connection = panel
+                .connection
+                .clone()
+                .map_or_else(|| panel.connection_choice.load(), Ok);
             match connection {
                 Ok(connection) => {
-                    // Keep this conversation bound to the same account across app-wide sign-in changes.
+                    // Keep this conversation bound to non-upstream accounts (Copilot / Google OAuth)
+                    // while letting upstream 設定 > AI changes apply live.
                     #[cfg(not(target_family = "wasm"))]
-                    {
+                    if connection.is_upstream() {
+                        panel.connection = None;
+                    } else {
                         panel.connection = Some(connection.clone());
                     }
                     connection
@@ -4748,6 +4941,28 @@ impl BaseEditor {
         let external_mcp_config = (!formula_only)
             .then(crate::ai_assistant_mcp::load_config)
             .flatten();
+        let send_log_chars: usize = messages_to_send
+            .iter()
+            .filter_map(|m| m.content.as_deref())
+            .map(|s| s.chars().count())
+            .sum();
+        let (provider_label, _) = connection.caption();
+        let send_log_host = connection
+            .endpoint()
+            .map(str::to_string)
+            .unwrap_or(provider_label);
+        let send_log_range = if formula_only {
+            "selection"
+        } else if launcher_only {
+            "instruction"
+        } else {
+            "document"
+        };
+        crate::ai::send_log::record(&crate::ai::send_log::Entry {
+            host: send_log_host,
+            characters: send_log_chars,
+            range: send_log_range.to_string(),
+        });
         cx.spawn_in(window, async move |this, cx| {
             use crate::ai_history as history;
             let mut tools = tools;
@@ -5055,19 +5270,30 @@ impl BaseEditor {
                                 p.assistant_history_start = None;
                                 if let Some(turn) = draft.take() {
                                     let pending_review = AssistantReview::has_changes(&turn, &turn_commands);
+                                    let mut auto_apply = false;
                                     if pending_review {
                                         let review = AssistantReview::build(
                                             turn, std::mem::take(&mut turn_commands), &edit_labels, history_start, false,
                                         ).expect("a changed draft has a review");
-                                        if trace {
+                                        auto_apply = !trace
+                                            && !review.gui_only
+                                            && review.credential.is_none()
+                                            && review.turn.source_edit.is_none()
+                                            && !review.commands.is_empty()
+                                            && report_check_changes(&review.turn).is_empty()
+                                            && crate::ai::connection::apply_mode() == crate::ai::connection::ApplyMode::Auto;
+                                        if trace && !auto_apply {
                                             emit(json!({"event":"review","run_id":run_id,"preview":review.preview}));
                                         }
                                         p.assistant_review = Some(review);
                                     } else {
                                         editor.finish_assistant_navigation(&turn, cx);
                                     }
+                                    if auto_apply {
+                                        let _ = editor.finish_assistant_review(true, cx);
+                                    }
                                     if trace {
-                                        emit(json!({"event":"completed","run_id":run_id,"review":pending_review}));
+                                        emit(json!({"event":"completed","run_id":run_id,"review":pending_review && !auto_apply}));
                                     }
                                 } else if trace {
                                     emit(json!({"event":"completed","run_id":run_id,"review":false}));
@@ -8340,6 +8566,20 @@ impl BaseEditor {
             return None;
         }
         let kind = self.ai_doc_kind();
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+        let (upstream_list, upstream_selected) = (
+            crate::ai::connection::list(),
+            crate::ai::connection::selected(),
+        );
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+        if self.ai_assistant.as_ref().is_some_and(|panel| {
+            panel.connection.is_none()
+                && panel.connection_choice == ConnectionChoice::Auto
+                && !crate::ai_client::has_explicit_provider_env_vars()
+        }) && let Some(selected) = upstream_selected.as_ref()
+        {
+            self.ai_models_ensure(selected, cx);
+        }
         let panel = self.ai_assistant.as_ref()?;
         #[cfg(target_family = "wasm")]
         let cfg = AiConfig::load();
@@ -8355,14 +8595,18 @@ impl BaseEditor {
             .count();
         let scroll_handle = panel.scroll_handle.clone();
         let prompt_input = panel.prompt_input.clone();
-        #[cfg(not(target_os = "android"))]
+        #[cfg(target_family = "wasm")]
         let base_url_input = panel.base_url_input.clone();
-        #[cfg(not(target_os = "android"))]
+        #[cfg(target_family = "wasm")]
         let model_input = panel.model_input.clone();
-        #[cfg(not(target_os = "android"))]
+        #[cfg(target_family = "wasm")]
         let api_key_input = panel.api_key_input.clone();
         #[cfg(not(target_os = "android"))]
         let copilot_token_input = panel.copilot_token_input.clone();
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+        let upstream_model_input = panel.upstream_model_input.clone();
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+        let upstream_custom_model = panel.upstream_custom_model;
         #[cfg(target_family = "wasm")]
         let browser_models = panel.browser_models.clone();
         #[cfg(target_family = "wasm")]
@@ -8375,40 +8619,261 @@ impl BaseEditor {
             .as_deref()
             .and_then(|id| crate::ai_assistant_acp::find_external_agent(Some(id)));
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-        let connection = {
-            let base_box = || v_flex().w_full().gap_1().text_xs().whitespace_normal();
+        let (panel_header, model_section): (Option<AnyElement>, Option<AnyElement>) = {
+            let disabled = streaming || panel.connecting || panel.assistant_review.is_some();
+            let active_special = match panel.connection_choice {
+                ConnectionChoice::GitHubCopilot => Some(ConnectionChoice::GitHubCopilot),
+                ConnectionChoice::GoogleOAuth => Some(ConnectionChoice::GoogleOAuth),
+                _ => None,
+            };
+            let env_override =
+                active_special.is_none() && crate::ai_client::has_explicit_provider_env_vars();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let external = active_external_agent.as_ref().map(|agent| {
-                base_box()
+            let has_external = active_external_agent.is_some();
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let has_external = false;
+            let has_review = panel.assistant_review.is_some();
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+            let has_report_refresh = panel.report_refresh_handoff.as_ref().is_some_and(|handoff| {
+                !streaming && !has_review && handoff.file_id == self.file_id
+                    && self.presentation().workbook.as_ref()
+                        .and_then(|book| book.query_reports.get(&handoff.table)) == Some(&handoff.definition)
+            });
+            #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+            let has_report_refresh = false;
+            let has_configured_connection = has_external
+                || active_special.is_some()
+                || env_override
+                || upstream_selected.is_some()
+                || panel.connection.is_some()
+                || panel.connection_choice.load().is_ok();
+            if !has_configured_connection
+                && messages.is_empty()
+                && streaming_text.is_empty()
+                && !streaming
+                && !show_settings
+                && !has_review
+                && !has_report_refresh
+            {
+                let empty_body = v_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .text_center()
+                    .p_3()
+                    .pt_6()
+                    .child(crate::chrome::icon(
+                        "auto_awesome",
+                        32.,
+                        crate::palette::rgb(crate::ai::panel::AI_COLOR).into(),
+                    ))
                     .child(
                         div()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("接続先：{}（外部エージェント）", agent.name)),
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(crate::i18n::text("shell.ai.panel.empty-title")),
                     )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(crate::palette::rgb(crate::chrome::TEXT_SECONDARY))
+                            .child(crate::i18n::text("shell.ai.panel.empty-note")),
+                    )
+                    .child(
+                        crate::chrome::primary_button("sorane-ai-connect")
+                            .label(crate::i18n::text("shell.ai.panel.connect"))
+                            .on_click(|_, _, cx| {
+                                crate::settings_dialog::open_at(
+                                    crate::settings_dialog::CATEGORY_AI,
+                                    cx,
+                                );
+                            }),
+                    )
+                    .child(
+                        crate::chrome::action_button("sorane-ai-more-auth")
+                            .label("Copilot / Google / 外部エージェント…")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_ai_assistant_settings(cx);
+                            })),
+                    )
+                    .into_any_element();
+                return Some(
+                    SidebarPanel {
+                        title: crate::i18n::text("sidebar.ai-assistant"),
+                        body: empty_body,
+                    }
+                    .fill(),
+                );
+            }
+
+            let mut conn_items: Vec<crate::chrome::DropdownItem> = upstream_list
+                .iter()
+                .map(|c| {
+                    let id = c.id.clone();
+                    let label = if upstream_list.iter().filter(|other| other.name == c.name).count() > 1 {
+                        format!("{}  {}", c.name, c.host())
+                    } else {
+                        c.name.clone()
+                    };
+                    let label = if c.env.is_some_and(|var| !crate::ai::connection::env_is_set(var)) {
+                        crate::i18n::format("shell.ai.panel.no-variable", &[("label", &label)])
+                    } else {
+                        label
+                    };
+                    let is_checked = !has_external
+                        && active_special.is_none()
+                        && upstream_selected.as_ref().is_some_and(|sel| sel.id == c.id);
+                    crate::chrome::DropdownItem::new(label)
+                        .checked(is_checked)
+                        .on_select(std::rc::Rc::new(move |editor, _, cx| {
+                            editor.select_upstream_ai_connection(id.clone(), cx);
+                        }))
+                })
+                .collect();
+            let google_account = crate::mobile_google::account();
+            if google_account.is_some() || active_special == Some(ConnectionChoice::GoogleOAuth) {
+                let label = if let Some((ref email, _)) = google_account {
+                    format!("Google Gemini ({email})")
+                } else {
+                    "Google Gemini（Google ログイン）".to_string()
+                };
+                conn_items.push(
+                    crate::chrome::DropdownItem::new(label)
+                        .checked(!has_external && active_special == Some(ConnectionChoice::GoogleOAuth))
+                        .on_select(std::rc::Rc::new(|editor, _, cx| {
+                            editor.select_special_ai_connection(ConnectionChoice::GoogleOAuth, cx);
+                        })),
+                );
+            }
+            let copilot_label = if let Some(src) = crate::ai_client::copilot_token_source_label() {
+                format!("GitHub Copilot ({src})")
+            } else {
+                "GitHub Copilot".to_string()
+            };
+            conn_items.push(
+                crate::chrome::DropdownItem::new(copilot_label)
+                    .checked(!has_external && active_special == Some(ConnectionChoice::GitHubCopilot))
+                    .on_select(std::rc::Rc::new(|editor, _, cx| {
+                        editor.select_special_ai_connection(ConnectionChoice::GitHubCopilot, cx);
+                    })),
+            );
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                let supports_external = self.presentation().workbook.is_some()
+                    || self.presentation().flow.is_some()
+                    || !self.presentation().slides.is_empty();
+                if supports_external {
+                    let external_agents = crate::ai_assistant_acp::available_external_agents();
+                    for agent in external_agents {
+                        let id = agent.id.clone();
+                        let checked = active_external_agent
+                            .as_ref()
+                            .is_some_and(|active| active.id == id);
+                        conn_items.push(
+                            crate::chrome::DropdownItem::new(format!("{}（外部エージェント）", agent.name))
+                                .checked(checked)
+                                .on_select(std::rc::Rc::new(move |editor, _, cx| {
+                                    editor.select_assistant_agent(Some(id.clone()), cx);
+                                })),
+                        );
+                    }
+                    conn_items.push(
+                        crate::chrome::DropdownItem::new("外部エージェントを管理…")
+                            .on_select(std::rc::Rc::new(|editor, _, cx| {
+                                editor.open_external_agent_settings(cx);
+                            })),
+                    );
+                }
+            }
+            conn_items.push(
+                crate::chrome::DropdownItem::new(crate::i18n::text("shell.ai.panel.connection-settings"))
+                    .icon("settings")
+                    .on_select(std::rc::Rc::new(|_, _, cx| {
+                        crate::settings_dialog::open_at(crate::settings_dialog::CATEGORY_AI, cx);
+                    })),
+            );
+
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let external_label = active_external_agent
+                .as_ref()
+                .map(|agent| format!("{}（外部エージェント）", agent.name));
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let external_label: Option<String> = None;
+            let current_conn_label = if let Some(label) = external_label {
+                label
+            } else if let Some(special) = active_special {
+                panel
+                    .connection
+                    .as_ref()
+                    .map(|c| c.caption().0)
+                    .unwrap_or_else(|| special.label().to_string())
+            } else if env_override {
+                ConnectionChoice::Auto
+                    .load()
+                    .map(|c| c.caption().0)
+                    .unwrap_or_else(|_| "環境変数設定".to_string())
+            } else if let Some(sel) = &upstream_selected {
+                if sel.name.trim().is_empty() {
+                    sel.service.default_name().to_string()
+                } else {
+                    sel.name.clone()
+                }
+            } else if let Ok(fallback) = ConnectionChoice::Auto.load() {
+                fallback.caption().0
+            } else {
+                "接続を選択…".to_string()
+            };
+
+            let editor = cx.weak_entity();
+            let picker = crate::chrome::control_action_row(
+                "",
+                crate::chrome::Dropdown::new(
+                    "sorane-ai-connection",
+                    current_conn_label,
+                    conn_items,
+                    &editor,
+                )
+                .searchable(false)
+                .fill_width()
+                .disabled(disabled),
+                [crate::chrome::action_button("sorane-ai-gear")
+                    .icon(crate::icons::Material("settings"))
+                    .tooltip(crate::i18n::text("shell.ai.panel.connection-settings"))
+                    .on_click(|_, _, cx| {
+                        crate::settings_dialog::open_at(crate::settings_dialog::CATEGORY_AI, cx);
+                    })],
+            );
+
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let external_model_info = active_external_agent.as_ref().map(|agent| {
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .text_xs()
+                    .whitespace_normal()
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("コマンド：{}", agent.command_line_display())),
                     )
+                    .into_any_element()
             });
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            let external: Option<gpui_kit::Div> = None;
-            if let Some(external_view) = external {
-                external_view
-            } else {
-                match panel
-                    .connection
-                    .clone()
-                    .map_or_else(|| ConnectionChoice::Auto.load(), Ok)
-                {
+            let external_model_info: Option<AnyElement> = None;
+
+            let model_section = if external_model_info.is_some() {
+                external_model_info
+            } else if active_special.is_some() || env_override || upstream_selected.is_none() {
+                let mut col = v_flex().w_full().gap_1().text_xs().whitespace_normal();
+                let resolved = if let Some(conn) = panel.connection.clone() {
+                    Ok(conn)
+                } else {
+                    panel.connection_choice.load()
+                };
+                match resolved {
                     Ok(active) => {
-                        let (provider, model) = active.caption();
-                        base_box()
-                            .child(
-                                div()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!("接続先：{provider}")),
-                            )
+                        let (_provider, model) = active.caption();
+                        col = col
                             .children(active.endpoint().map(|endpoint| {
                                 div()
                                     .text_color(cx.theme().muted_foreground)
@@ -8418,12 +8883,118 @@ impl BaseEditor {
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(format!("モデル：{model}")),
-                            )
+                            );
+                        Some(col.into_any_element())
                     }
-                    Err(error) => base_box().child(format!("接続設定：{error}")),
+                    Err(error) => {
+                        if upstream_selected.is_none()
+                            && active_special.is_none()
+                            && !env_override
+                        {
+                            None
+                        } else {
+                            Some(col.child(format!("接続設定：{error}")).into_any_element())
+                        }
+                    }
                 }
-            }
+            } else if let Some(sel) = &upstream_selected {
+                let mut col = v_flex().w_full().gap_1();
+                let (_label, preview_model, warning) =
+                    crate::ai_client::preview_connection_summary(sel);
+                let known = crate::ai::models::known(&sel.id);
+                if upstream_custom_model {
+                    col = col.child(
+                        crate::chrome::transient_text_field(&upstream_model_input).full_width(),
+                    );
+                } else {
+                    let sel_id = sel.id.clone();
+                    let default_model = crate::ai::connection::default_model_of(sel);
+                    let in_use = crate::ai::models::model_in_use(sel, &default_model);
+                    let mut model_items: Vec<crate::chrome::DropdownItem> =
+                        crate::ai::models::choices(sel)
+                            .into_iter()
+                            .map(|name| {
+                                let (id, value) = (sel_id.clone(), name.clone());
+                                crate::chrome::DropdownItem::new(name.clone())
+                                    .checked(name == in_use)
+                                    .on_select(std::rc::Rc::new(move |editor, _, cx| {
+                                        crate::ai::connection::set_last_model(&id, &value);
+                                        if let Some(panel) = editor.ai_assistant.as_mut() {
+                                            panel.upstream_custom_model = false;
+                                            if panel
+                                                .connection
+                                                .as_ref()
+                                                .is_some_and(|c| c.is_upstream())
+                                            {
+                                                panel.connection = None;
+                                            }
+                                        }
+                                        cx.notify();
+                                    }))
+                            })
+                            .collect();
+                    let prefill_model = in_use.clone();
+                    model_items.push(
+                        crate::chrome::DropdownItem::new(crate::i18n::text(
+                            "shell.ai.panel.model-other",
+                        ))
+                        .icon("edit")
+                        .on_select(std::rc::Rc::new(
+                            move |editor, window, cx| {
+                                if let Some(panel) = editor.ai_assistant.as_mut() {
+                                    panel.upstream_custom_model = true;
+                                    let field = panel.upstream_model_input.clone();
+                                    let fill = prefill_model.clone();
+                                    field.update(cx, |state, cx| {
+                                        if !fill.is_empty() && state.value().trim().is_empty() {
+                                            state.set_value(fill, window, cx);
+                                        }
+                                        state.focus(window, cx);
+                                    });
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    );
+                    let model_label = if known == Some(crate::ai::models::Models::Loading) {
+                        crate::i18n::text("shell.ai.panel.model-loading")
+                    } else if !in_use.is_empty() {
+                        in_use.into()
+                    } else {
+                        preview_model.into()
+                    };
+                    col = col.child(crate::chrome::dropdown_row(
+                        "",
+                        crate::chrome::Dropdown::new(
+                            "sorane-ai-model",
+                            model_label,
+                            model_items,
+                            &editor,
+                        )
+                        .searchable(false)
+                        .fill_width()
+                        .disabled(disabled),
+                    ));
+                }
+                if let Some(warn) = warning {
+                    col = col.child(div().text_xs().text_color(cx.theme().danger).child(warn));
+                } else if matches!(known, Some(crate::ai::models::Models::Failed(_))) {
+                    col = col.child(
+                        div()
+                            .text_xs()
+                            .text_color(crate::palette::rgb(crate::chrome::TEXT_SECONDARY))
+                            .child(crate::i18n::text("shell.ai.panel.model-list-failed")),
+                    );
+                }
+                Some(col.into_any_element())
+            } else {
+                None
+            };
+
+            (Some(picker.into_any_element()), model_section)
         };
+        #[cfg(any(target_family = "wasm", target_os = "android"))]
+        let panel_header: Option<AnyElement> = None;
         #[cfg(target_family = "wasm")]
         let model_caption = {
             let label = browser_models
@@ -8554,29 +9125,11 @@ impl BaseEditor {
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         let settings_box = show_settings.then(|| {
             use gpui_kit::component::Disableable as _;
-            let choice = panel.connection_choice;
             let disabled = streaming || panel.connecting || panel.assistant_review.is_some();
-            let saved = AiConfig::load_saved();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let settings_tab = panel.settings_tab;
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             let settings_tab = ();
-            let options: Vec<_> = ConnectionChoice::ALL
-                .into_iter()
-                .map(|option| {
-                    crate::chrome::DropdownItem::new(option.option_label(&saved))
-                        .checked(choice == option)
-                        .on_select(std::rc::Rc::new(move |editor, _, cx| {
-                            if let Some(panel) = editor.ai_assistant.as_mut()
-                                && !panel.connecting
-                            {
-                                panel.connection_choice = option;
-                                panel.connection_error = None;
-                                cx.notify();
-                            }
-                        }))
-                })
-                .collect();
             let box_ui = v_flex()
                 .gap_2()
                 .p_2()
@@ -8584,10 +9137,6 @@ impl BaseEditor {
                 .border_1()
                 .border_color(cx.theme().border)
                 .bg(cx.theme().secondary.opacity(0.4));
-            #[cfg(not(target_family = "wasm"))]
-            let box_ui = box_ui.child(self.render_mobile_google_settings(
-                "assistant-mobile-google-login", "assistant-mobile-google-logout", cx,
-            ));
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let box_ui = box_ui.child(
                 h_flex()
@@ -8846,175 +9395,166 @@ impl BaseEditor {
                     );
             }
             let _ = settings_tab;
-            box_ui
+            let device_flow = panel.copilot_device_flow.clone();
+            let device_polling = panel.copilot_device_polling;
+            let source_label = crate::ai_client::copilot_token_source_label();
+            let mut copilot_sec = v_flex()
+                .gap_2()
+                .pt_1()
+                .border_t_1()
+                .border_color(cx.theme().border)
                 .child(
-                    crate::chrome::Dropdown::new(
-                        "ai-assistant-connection",
-                        choice.label(),
-                        options,
-                        &cx.weak_entity(),
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("GitHub Copilot 認証"),
+                )
+                .children(source_label.map(|label| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("現在の認証: {label}"))
+                }));
+            if let Some(flow) = device_flow {
+                let verify_url = flow.verification_uri.clone();
+                copilot_sec = copilot_sec
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("認証コード（コピー済み）: {}", flow.user_code)),
                     )
-                    .searchable(false)
-                    .fill_width()
-                    .disabled(disabled),
-                )
-                .child(
-                    Button::new("ai-assistant-connect")
-                        .primary()
-                        .small()
-                        .label(if panel.connecting {
-                            "確認中…"
-                        } else {
-                            "接続"
-                        })
-                        .disabled(disabled)
-                        .on_click(cx.listener(|this, _, _, cx| this.connect_ai_assistant(cx))),
-                )
-                .children(
-                    panel
-                        .connection_error
-                        .as_ref()
-                        .map(|error| div().text_xs().child(error.clone())),
-                )
-                .when(choice == ConnectionChoice::GitHubCopilot, |settings| {
-                    let source_label = crate::ai_client::copilot_token_source_label();
-                    let device_flow = panel.copilot_device_flow.clone();
-                    let device_polling = panel.copilot_device_polling;
-                    let mut sec = settings
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("GitHub Copilot 認証"),
-                        )
-                        .children(source_label.map(|label| {
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("現在の認証: {label}"))
-                        }));
-                    if let Some(flow) = device_flow {
-                        let verify_url = flow.verification_uri.clone();
-                        sec = sec
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("認証コード（コピー済み）: {}", flow.user_code)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("ブラウザで GitHub にコードを入力して承認すると自動で接続します。"),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("ai-copilot-open-device-url")
-                                            .primary()
-                                            .xsmall()
-                                            .label("認証ページを開く")
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                cx.open_url(&verify_url);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("ai-copilot-cancel-device")
-                                            .ghost()
-                                            .xsmall()
-                                            .label("キャンセル")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.cancel_copilot_device_sign_in(cx);
-                                            })),
-                                    ),
-                            );
-                    } else {
-                        sec = sec.child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    Button::new("ai-copilot-device-signin")
-                                        .primary()
-                                        .small()
-                                        .disabled(disabled || device_polling)
-                                        .label(if device_polling {
-                                            "コード取得中…"
-                                        } else {
-                                            "GitHub Copilot にサインイン"
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.start_copilot_device_sign_in(cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("ai-copilot-signout")
-                                        .ghost()
-                                        .small()
-                                        .disabled(disabled)
-                                        .label("サインアウト")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.sign_out_copilot_session(cx);
-                                        })),
-                                ),
-                        );
-                    }
-                    sec.child(
+                    .child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("または、Account permissions で Copilot Requests (Read-only) を付与した Fine-grained PAT (github_pat_...) を入力:"),
+                            .child("ブラウザで GitHub にコードを入力して承認すると自動で接続します。"),
                     )
-                    .child(Input::new(&copilot_token_input).small())
                     .child(
                         h_flex()
                             .gap_2()
                             .child(
-                                Button::new("ai-assistant-save-copilot-token")
-                                    .outline()
-                                    .small()
-                                    .disabled(disabled)
-                                    .label("PAT を保存して接続")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_ai_assistant_settings(cx);
+                                Button::new("ai-copilot-open-device-url")
+                                    .primary()
+                                    .xsmall()
+                                    .label("認証ページを開く")
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.open_url(&verify_url);
                                     })),
                             )
                             .child(
-                                Button::new("ai-assistant-create-pat")
+                                Button::new("ai-copilot-cancel-device")
                                     .ghost()
-                                    .small()
-                                    .label("GitHub で PAT を作成")
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.open_url(sorane_github::GITHUB_FINE_GRAINED_PAT_NEW_URL);
+                                    .xsmall()
+                                    .label("キャンセル")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_copilot_device_sign_in(cx);
                                     })),
                             ),
-                    )
-                })
-                .when(
-                    matches!(choice, ConnectionChoice::Auto | ConnectionChoice::OpenAi),
-                    |settings| {
-                        settings
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("OpenAI 互換 API の保存設定"),
-                            )
-                            .child(Input::new(&base_url_input).small())
-                            .child(Input::new(&model_input).small())
-                            .child(Input::new(&api_key_input).small())
-                            .child(
-                                Button::new("ai-assistant-save-settings")
-                                    .outline()
-                                    .small()
-                                    .disabled(disabled)
-                                    .label("保存して接続")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_ai_assistant_settings(cx);
-                                    })),
-                            )
-                    },
+                    );
+            } else {
+                copilot_sec = copilot_sec.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("ai-copilot-device-signin")
+                                .primary()
+                                .small()
+                                .disabled(disabled || device_polling)
+                                .label(if device_polling {
+                                    "コード取得中…"
+                                } else {
+                                    "GitHub Copilot にサインイン"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.start_copilot_device_sign_in(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("ai-copilot-signout")
+                                .ghost()
+                                .small()
+                                .disabled(disabled)
+                                .label("サインアウト")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.sign_out_copilot_session(cx);
+                                })),
+                        ),
+                );
+            }
+            copilot_sec = copilot_sec
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("または、Account permissions で Copilot Requests (Read-only) を付与した Fine-grained PAT (github_pat_...) を入力:"),
+                )
+                .child(Input::new(&copilot_token_input).small())
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("ai-assistant-save-copilot-token")
+                                .outline()
+                                .small()
+                                .disabled(disabled)
+                                .label("PAT を保存して接続")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.save_copilot_pat_and_connect(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("ai-assistant-create-pat")
+                                .ghost()
+                                .small()
+                                .label("GitHub で PAT を作成")
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.open_url(sorane_github::GITHUB_FINE_GRAINED_PAT_NEW_URL);
+                                })),
+                        ),
+                );
+
+            box_ui
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("接続設定（OpenAI / Claude / Gemini / ローカル LLM / Bedrock）"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("API キー・エンドポイント・AWS プロファイル / SSO は「設定 > AI」で管理しています。"),
+                        )
+                        .child(
+                            Button::new("ai-assistant-open-ai-settings")
+                                .outline()
+                                .small()
+                                .disabled(disabled)
+                                .label("設定 > AI を開く")
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    crate::settings_dialog::open_at(
+                                        crate::settings_dialog::CATEGORY_AI,
+                                        cx,
+                                    );
+                                })),
+                        ),
+                )
+                .child(self.render_mobile_google_settings(
+                    "assistant-mobile-google-login",
+                    "assistant-mobile-google-logout",
+                    cx,
+                ))
+                .child(copilot_sec)
+                .children(
+                    panel
+                        .connection_error
+                        .as_ref()
+                        .map(|error| div().text_xs().text_color(cx.theme().danger).child(error.clone())),
                 )
         });
         #[cfg(target_family = "wasm")]
@@ -9581,76 +10121,163 @@ impl BaseEditor {
             );
         }
 
+        let theme = cx.theme().clone();
+        let can_scroll_down = self.sorane_ai_can_scroll_down();
+        let to_bottom = div()
+            .id("ai-assistant-to-bottom")
+            .absolute()
+            .bottom_2()
+            .right_3()
+            .size(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md()
+            .cursor_pointer()
+            .hover(|d| d.bg(theme.secondary))
+            .active(|d| d.bg(theme.secondary_active))
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(crate::i18n::text(
+                    "shell.ai.panel.to-bottom",
+                ))
+                .build(window, cx)
+            })
+            .child(crate::chrome::icon("arrow_downward", 20., theme.foreground))
+            .on_click(cx.listener(|this, _, window, cx| this.sorane_ai_scroll_to_bottom(window, cx)));
         let scrollable_msgs = div()
             .id("ai-assistant-msg-scroll")
-            .max_h(px(460.0))
+            .size_full()
             .overflow_y_scroll()
             .track_scroll(&scroll_handle)
             .child(msg_list);
+        let conversation = div()
+            .id("ai-assistant-conversation")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+            .child(scrollable_msgs)
+            .when(can_scroll_down, |d| d.child(to_bottom));
 
-        let content = v_flex()
-            .gap_2();
+        let top_controls = v_flex().w_full().flex_none().gap_2();
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-        let content = content.child(connection);
+        let top_controls = top_controls.children(model_section);
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        let content = content.when(self.folder_pane.is_none(), |content| {
-            content.child(Button::new("ai-open-folder").outline().xsmall().label(crate::i18n::text("file.open-folder"))
-                .on_click(cx.listener(|editor, _, window, cx| editor.pick_folder(window, cx))))
-        }).when_some(self.folder_pane.as_ref(), |content, pane| {
-            content.child(v_flex().gap_1().text_xs().text_color(cx.theme().muted_foreground)
-                .child(format!("{} · {}", crate::i18n::text("folder.reference"), pane.folder.name()))
-                .child(crate::i18n::text("folder.model-disclosure"))
-                .child(crate::chrome::Checkbox::new("ai-workspace-instructions")
-                    .label(crate::i18n::text("ai.workspace-instructions"))
-                    .checked(pane.use_agent_instructions)
-                    .disabled(streaming)
-                    .on_click(cx.listener(|editor, checked: &bool, _, cx| {
-                        if let Some(pane) = editor.folder_pane.as_mut() {
-                            pane.use_agent_instructions = *checked;
-                            cx.notify();
-                        }
-                    })))
-                .child(crate::chrome::Checkbox::new("ai-workspace-memory")
-                    .label(crate::i18n::text("ai.workspace-memory"))
-                    .checked(pane.use_agent_memory)
-                    .disabled(streaming)
-                    .on_click(cx.listener(|editor, checked: &bool, _, cx| {
-                        if let Some(pane) = editor.folder_pane.as_mut() {
-                            pane.use_agent_memory = *checked;
-                            cx.notify();
-                        }
-                    }))))
-        });
+        let top_controls = top_controls
+            .when(self.folder_pane.is_none(), |col| {
+                col.child(
+                    Button::new("ai-open-folder")
+                        .outline()
+                        .xsmall()
+                        .label(crate::i18n::text("file.open-folder"))
+                        .on_click(cx.listener(|editor, _, window, cx| editor.pick_folder(window, cx))),
+                )
+            })
+            .when_some(self.folder_pane.as_ref(), |col, pane| {
+                col.child(
+                    v_flex()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!(
+                            "{} · {}",
+                            crate::i18n::text("folder.reference"),
+                            pane.folder.name()
+                        ))
+                        .child(crate::i18n::text("folder.model-disclosure"))
+                        .child(
+                            crate::chrome::Checkbox::new("ai-workspace-instructions")
+                                .label(crate::i18n::text("ai.workspace-instructions"))
+                                .checked(pane.use_agent_instructions)
+                                .disabled(streaming)
+                                .on_click(cx.listener(|editor, checked: &bool, _, cx| {
+                                    if let Some(pane) = editor.folder_pane.as_mut() {
+                                        pane.use_agent_instructions = *checked;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(
+                            crate::chrome::Checkbox::new("ai-workspace-memory")
+                                .label(crate::i18n::text("ai.workspace-memory"))
+                                .checked(pane.use_agent_memory)
+                                .disabled(streaming)
+                                .on_click(cx.listener(|editor, checked: &bool, _, cx| {
+                                    if let Some(pane) = editor.folder_pane.as_mut() {
+                                        pane.use_agent_memory = *checked;
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                )
+            });
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        let report_refresh = panel.report_refresh_handoff.as_ref().filter(|handoff| {
-            !streaming && !awaiting_review && handoff.file_id == self.file_id
-                && self.presentation().workbook.as_ref()
-                    .and_then(|book| book.query_reports.get(&handoff.table)) == Some(&handoff.definition)
-        }).map(|handoff| {
-            let button = Button::new("assistant-report-refresh-handoff").small()
-                .label(format!("このファイルで {} の更新プレビューへ", handoff.table))
-                .on_click(cx.listener(|this, _, _, cx| this.open_reviewed_report_refresh(cx)));
-            #[cfg(all(feature = "scenarios", any(target_os = "macos", target_os = "linux")))]
-            let button = crate::scenario::button_probe::observe(button, "assistant-report-refresh-handoff".into());
-            button.into_any_element()
-        });
+        let report_refresh = panel
+            .report_refresh_handoff
+            .as_ref()
+            .filter(|handoff| {
+                !streaming
+                    && !awaiting_review
+                    && handoff.file_id == self.file_id
+                    && self
+                        .presentation()
+                        .workbook
+                        .as_ref()
+                        .and_then(|book| book.query_reports.get(&handoff.table))
+                        == Some(&handoff.definition)
+            })
+            .map(|handoff| {
+                let button = Button::new("assistant-report-refresh-handoff")
+                    .small()
+                    .label(format!("このファイルで {} の更新プレビューへ", handoff.table))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_reviewed_report_refresh(cx)));
+                #[cfg(all(feature = "scenarios", any(target_os = "macos", target_os = "linux")))]
+                let button = crate::scenario::button_probe::observe(
+                    button,
+                    "assistant-report-refresh-handoff".into(),
+                );
+                button.into_any_element()
+            });
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         let report_refresh: Option<AnyElement> = None;
-        let content = content
+        let top_controls = top_controls
             .child(header)
             .children(sqlite_controls)
             .children(json_lines_preview_controls)
             .children(json_lines_controls)
             .children(browser_box)
-            .children(settings_box)
+            .children(settings_box.map(|el| {
+                div()
+                    .id("ai-assistant-settings-scroll")
+                    .w_full()
+                    .max_h(px(260.))
+                    .overflow_y_scroll()
+                    .flex_none()
+                    .child(el)
+            }))
             .children(browser_pending_box)
-            .children(review_box)
-            .children(report_refresh)
-            .child(scrollable_msgs);
+            .children(review_box.map(|el| {
+                div()
+                    .id("ai-assistant-review-scroll")
+                    .w_full()
+                    .max_h(px(280.))
+                    .overflow_y_scroll()
+                    .flex_none()
+                    .child(el)
+            }))
+            .children(report_refresh);
 
         #[cfg(target_family = "wasm")]
         let rewrite_button = (kind == AiDocKind::Docx && !streaming && !awaiting_review).then(|| {
-            Button::new("ai-rewrite-selection").outline().xsmall().label("選択範囲の書き換え案")
+            Button::new("ai-rewrite-selection")
+                .outline()
+                .xsmall()
+                .label("選択範囲の書き換え案")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.submit_browser_assistant(
                         "選択した文章を、意味を変えずに読みやすく書き換えてください。書き換えた本文だけを、見出し・説明・Markdownの装飾を付けずに返してください。".into(),
@@ -9666,23 +10293,49 @@ impl BaseEditor {
             let skills = self.available_assistant_skills();
             (!skills.is_empty()).then(|| {
                 let selected = panel.selected_skill.as_ref();
-                let mut options = vec![crate::chrome::DropdownItem::new(crate::i18n::text("ai.skill-none"))
-                    .checked(selected.is_none())
-                    .on_select(std::rc::Rc::new(|editor, _, cx| editor.select_assistant_skill(None, cx)))];
+                let mut options = vec![crate::chrome::DropdownItem::new(crate::i18n::text(
+                    "ai.skill-none",
+                ))
+                .checked(selected.is_none())
+                .on_select(std::rc::Rc::new(|editor, _, cx| {
+                    editor.select_assistant_skill(None, cx)
+                }))];
                 options.extend(skills.into_iter().map(|skill| {
                     let name = skill.name.clone();
                     let prefix = if skill.builtin { "[内蔵] " } else { "" };
-                    crate::chrome::DropdownItem::new(format!("{prefix}{name} — {}", skill.description))
-                        .checked(selected.is_some_and(|s| s.metadata.name == name))
-                        .on_select(std::rc::Rc::new(move |editor, _, cx| editor.select_assistant_skill(Some(&name), cx)))
+                    crate::chrome::DropdownItem::new(format!(
+                        "{prefix}{name} — {}",
+                        skill.description
+                    ))
+                    .checked(selected.is_some_and(|s| s.metadata.name == name))
+                    .on_select(std::rc::Rc::new(move |editor, _, cx| {
+                        editor.select_assistant_skill(Some(&name), cx)
+                    }))
                 }));
-                let label = selected.map(|skill| skill.metadata.name.clone().into())
+                let label = selected
+                    .map(|skill| skill.metadata.name.clone().into())
                     .unwrap_or_else(|| crate::i18n::text("ai.skills"));
-                v_flex().gap_1()
-                    .child(crate::chrome::Dropdown::new("ai-skill-picker", label, options, &cx.weak_entity())
-                        .fill_width().disabled(streaming || awaiting_review))
-                    .children(selected.map(|skill| div().id("ai-skill-preview").max_h(px(110.0))
-                        .overflow_y_scroll().text_xs().whitespace_normal().child(skill.instructions.clone())))
+                v_flex()
+                    .gap_1()
+                    .child(
+                        crate::chrome::Dropdown::new(
+                            "ai-skill-picker",
+                            label,
+                            options,
+                            &cx.weak_entity(),
+                        )
+                        .fill_width()
+                        .disabled(streaming || awaiting_review),
+                    )
+                    .children(selected.map(|skill| {
+                        div()
+                            .id("ai-skill-preview")
+                            .max_h(px(110.0))
+                            .overflow_y_scroll()
+                            .text_xs()
+                            .whitespace_normal()
+                            .child(skill.instructions.clone())
+                    }))
             })
         };
         let attachment_chips = (!panel.pending_attachments.is_empty()).then(|| {
@@ -9734,172 +10387,147 @@ impl BaseEditor {
             att_row
         });
         let composer_control_size = px(ibis_office_base::touch_mode::control_size(32.));
+        let action_btn = {
+            use gpui_kit::component::Disableable as _;
+            if streaming {
+                crate::chrome::action_button("ai-assistant-stop")
+                    .label(crate::i18n::text("shell.ai.panel.stop"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.stop_ai_assistant(cx);
+                    }))
+                    .into_any_element()
+            } else {
+                crate::chrome::primary_button("ai-assistant-send")
+                    .label(crate::i18n::text("shell.ai.panel.send"))
+                    .disabled(awaiting_review)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.send_ai_assistant_prompt(window, cx);
+                    }))
+                    .into_any_element()
+            }
+        };
+        let voice_controls = h_flex().gap_2().items_center();
+        #[cfg(target_family = "wasm")]
+        let voice_controls = voice_controls.when(!streaming && !awaiting_review, |row| {
+            row.child(
+                Button::new("ai-assistant-voice")
+                    .outline()
+                    .small()
+                    .h(composer_control_size)
+                    .min_h(composer_control_size)
+                    .min_w(composer_control_size)
+                    .accessibility_label("音声入力")
+                    .tooltip("音声入力")
+                    .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(16.)))
+                    .on_click(cx.listener(|_, _, _, _| {
+                        crate::web::trigger_start_action("open-gemini-live");
+                    })),
+            )
+        });
+        #[cfg(target_os = "android")]
+        let voice_controls = voice_controls.when(
+            !streaming && !awaiting_review && panel.connection_choice == ConnectionChoice::GoogleOAuth,
+            |row| {
+                let live_active = panel.android_live_voice.active;
+                let live_muted = panel.android_live_voice.muted;
+                let row = if live_active {
+                    row.child(
+                        Button::new("ai-assistant-voice-mute")
+                            .outline()
+                            .small()
+                            .h(composer_control_size)
+                            .min_h(composer_control_size)
+                            .min_w(composer_control_size)
+                            .label(if live_muted { "解除" } else { "ミュート" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_android_live_mute(cx);
+                            })),
+                    )
+                } else {
+                    row
+                };
+                let voice_label = if live_active {
+                    "音声入力を停止"
+                } else {
+                    "音声入力"
+                };
+                row.child(
+                    Button::new("ai-assistant-voice")
+                        .when(live_active, |b| b.danger())
+                        .when(!live_active, |b| b.outline())
+                        .small()
+                        .h(composer_control_size)
+                        .min_h(composer_control_size)
+                        .min_w(composer_control_size)
+                        .accessibility_label(voice_label)
+                        .tooltip(voice_label)
+                        .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(16.)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_android_live_voice(cx);
+                        })),
+                )
+            },
+        );
         let footer = v_flex()
+            .flex_none()
+            .w_full()
+            .gap_2()
             .children(rewrite_button)
             .children(attachment_chips)
-            .gap_2()
-            .w_full()
-            .px_1()
-            .pb_1()
-            .child(Textarea::new(&prompt_input).small())
             .children(skill_picker)
+            .child(self.wrap_assistant_prompt_actions(
+                "ai-assistant-input",
+                &prompt_input,
+                crate::chrome::text_area_field(&prompt_input),
+                cx,
+            ))
             .child(
                 h_flex()
                     .w_full()
-                    .justify_end()
                     .gap_2()
-                    .when(streaming, |row| {
-                        row.child(
-                            Button::new("ai-assistant-stop")
-                                .danger()
-                                .small()
-                                .h(composer_control_size)
-                                .min_h(composer_control_size)
-                                .min_w(composer_control_size)
-                                .label("停止")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.stop_ai_assistant(cx);
-                                })),
-                        )
-                    })
-                    .when(!streaming && !awaiting_review, |row| {
-                        #[cfg(any(target_os = "linux", target_os = "macos"))]
-                        let row = {
-                            let external_agents = crate::ai_assistant_acp::available_external_agents();
-                            let supports_external = self.presentation().workbook.is_some()
-                                || self.presentation().flow.is_some()
-                                || !self.presentation().slides.is_empty();
-                            if supports_external && !external_agents.is_empty() {
-                                let selected_id = panel.selected_agent.clone();
-                                let current_label: SharedString = selected_id
-                                    .as_deref()
-                                    .and_then(|id| external_agents.iter().find(|a| a.id == id))
-                                    .map(|a| a.name.clone().into())
-                                    .unwrap_or_else(|| "内蔵アシスタント".into());
-                                let mut items = vec![
-                                    crate::chrome::DropdownItem::new("内蔵アシスタント")
-                                        .checked(selected_id.is_none())
-                                        .on_select(std::rc::Rc::new(|editor, _, cx| {
-                                            editor.select_assistant_agent(None, cx);
-                                        })),
-                                ];
-                                for agent in external_agents {
-                                    let id = agent.id.clone();
-                                    let checked = selected_id.as_deref() == Some(id.as_str());
-                                    items.push(
-                                        crate::chrome::DropdownItem::new(agent.name)
-                                            .checked(checked)
-                                            .on_select(std::rc::Rc::new(move |editor, _, cx| {
-                                                editor.select_assistant_agent(Some(id.clone()), cx);
-                                            })),
-                                    );
-                                }
-                                items.push(
-                                    crate::chrome::DropdownItem::new("外部エージェントを管理…")
-                                        .on_select(std::rc::Rc::new(|editor, _, cx| {
-                                            editor.open_external_agent_settings(cx);
-                                        })),
-                                );
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(crate::palette::rgb(crate::chrome::TEXT_SECONDARY))
+                            .child(crate::ai::panel::send_key_guide()),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .when(!streaming && !awaiting_review, |row| {
                                 row.child(
-                                    div().flex_1().min_w_0().child(
-                                        crate::chrome::Dropdown::new(
-                                            "ai-agent-picker",
-                                            current_label,
-                                            items,
-                                            &cx.weak_entity(),
-                                        )
-                                        .searchable(false)
-                                        .fill_width(),
-                                    ),
-                                )
-                            } else {
-                                row
-                            }
-                        };
-                        let row = row.child(
-                            crate::chrome::action_button("ai-assistant-attach")
-                                .outline()
-                                .small()
-                                .h(composer_control_size)
-                                .min_h(composer_control_size)
-                                .min_w(composer_control_size)
-                                .accessibility_label("ファイルを添付")
-                                .tooltip("ファイルを添付")
-                                .icon(gpui_kit::component::Icon::new(crate::icons::Material("attachment")).size(px(16.)))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.pick_chat_attachments(window, cx);
-                                })),
-                        );
-                        #[cfg(target_family = "wasm")]
-                        let row = row.child(
-                            Button::new("ai-assistant-voice")
-                                .outline()
-                                .small()
-                                .h(composer_control_size)
-                                .min_h(composer_control_size)
-                                .min_w(composer_control_size)
-                                .accessibility_label("音声入力")
-                                .tooltip("音声入力")
-                                .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(16.)))
-                                .on_click(cx.listener(|_, _, _, _| {
-                                    crate::web::trigger_start_action("open-gemini-live");
-                                })),
-                        );
-                        #[cfg(target_os = "android")]
-                        let row = row.when(panel.connection_choice == ConnectionChoice::GoogleOAuth, |row| {
-                            let live_active = panel.android_live_voice.active;
-                            let live_muted = panel.android_live_voice.muted;
-                            let row = if live_active {
-                                row.child(
-                                    Button::new("ai-assistant-voice-mute")
+                                    crate::chrome::action_button("ai-assistant-attach")
                                         .outline()
                                         .small()
                                         .h(composer_control_size)
                                         .min_h(composer_control_size)
                                         .min_w(composer_control_size)
-                                        .label(if live_muted { "解除" } else { "ミュート" })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_android_live_mute(cx);
+                                        .accessibility_label("ファイルを添付")
+                                        .tooltip("ファイルを添付")
+                                        .icon(
+                                            gpui_kit::component::Icon::new(crate::icons::Material(
+                                                "attachment",
+                                            ))
+                                            .size(px(16.)),
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.pick_chat_attachments(window, cx);
                                         })),
                                 )
-                            } else {
-                                row
-                            };
-                            let voice_label = if live_active { "音声入力を停止" } else { "音声入力" };
-                            row.child(
-                                Button::new("ai-assistant-voice")
-                                    .when(live_active, |b| b.danger())
-                                    .when(!live_active, |b| b.outline())
-                                    .small()
-                                    .h(composer_control_size)
-                                    .min_h(composer_control_size)
-                                    .min_w(composer_control_size)
-                                    .accessibility_label(voice_label)
-                                    .tooltip(voice_label)
-                                    .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(16.)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_android_live_voice(cx);
-                                    })),
-                            )
-                        });
-                        row.child(
-                            Button::new("ai-assistant-send")
-                                .primary()
-                                .small()
-                                .h(composer_control_size)
-                                .min_h(composer_control_size)
-                                .min_w(composer_control_size)
-                                .label("送信")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.send_ai_assistant_prompt(window, cx);
-                                })),
-                        )
-                    }),
+                            })
+                            .child(voice_controls)
+                            .child(action_btn),
+                    ),
             );
 
         #[cfg(target_os = "android")]
         let footer = if panel.android_live_voice.active && !panel.android_live_voice.status.is_empty() {
             v_flex()
+                .flex_none()
+                .w_full()
                 .gap_2()
                 .child(
                     div()
@@ -9909,14 +10537,24 @@ impl BaseEditor {
                 )
                 .child(footer)
         } else {
-            v_flex().child(footer)
+            footer
         };
 
-        let body = v_flex().gap_3().child(content).child(footer);
+        let body = v_flex()
+            .size_full()
+            .gap_2()
+            .child(top_controls)
+            .child(conversation)
+            .child(footer);
 
-        Some(SidebarPanel {
-            title: "Assistant".into(),
+        let panel = SidebarPanel {
+            title: crate::i18n::text("sidebar.ai-assistant"),
             body: body.into_any_element(),
+        }
+        .fill();
+        Some(match panel_header {
+            Some(h) => panel.header(h),
+            None => panel,
         })
     }
 
@@ -10197,17 +10835,54 @@ impl BaseEditor {
 
         #[cfg(not(any(target_family = "wasm", target_os = "android", target_os = "ios")))]
         if show_settings {
+            let summary = if panel.connection_choice == ConnectionChoice::GitHubCopilot {
+                Some(("GitHub Copilot".to_string(), "選択中".to_string(), None))
+            } else if panel.connection_choice == ConnectionChoice::GoogleOAuth {
+                Some(("Google Gemini（Google ログイン）".to_string(), "選択中".to_string(), None))
+            } else if !crate::ai_client::has_explicit_provider_env_vars() {
+                crate::ai::connection::selected()
+                    .as_ref()
+                    .map(crate::ai_client::preview_connection_summary)
+            } else {
+                None
+            };
             card = card.child(
-                div()
+                v_flex()
                     .flex_shrink_0()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .gap_2()
                     .p_2()
                     .rounded_md()
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.background)
-                    .child("環境変数または設定ダイアログの AI プロバイダ設定を使用して応答します。"),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(match summary {
+                                Some((name, model, None)) => {
+                                    format!("現在の接続先: {name} · {model}")
+                                }
+                                Some((name, model, Some(warn))) => {
+                                    format!("現在の接続先: {name} · {model}（{warn}）")
+                                }
+                                None => {
+                                    "環境変数または設定 > AI の接続設定を使用して応答します。".into()
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("start-chat-open-ai-settings")
+                            .outline()
+                            .small()
+                            .label("設定 > AI を開く")
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                crate::settings_dialog::open_at(
+                                    crate::settings_dialog::CATEGORY_AI,
+                                    cx,
+                                );
+                            })),
+                    ),
             );
         }
 
@@ -10544,6 +11219,7 @@ impl BaseEditor {
         let attach_btn = (!on_device).then_some(attach_btn);
         #[cfg(not(target_os = "android"))]
         let attach_btn = Some(attach_btn);
+        let start_prompt_input = panel.prompt_input.clone();
         composer = composer.child(
             h_flex()
                 .w_full()
@@ -10553,7 +11229,12 @@ impl BaseEditor {
                 .pb_1()
                 .children(attach_btn)
                 .children(voice_btn)
-                .child(div().flex_1().min_w_0().child(Textarea::new(&panel.prompt_input).small()))
+                .child(div().flex_1().min_w_0().child(self.wrap_assistant_prompt_actions(
+                    "start-chat-input",
+                    &start_prompt_input,
+                    Textarea::new(&start_prompt_input).small(),
+                    cx,
+                )))
                 .child(action_btn),
         );
 

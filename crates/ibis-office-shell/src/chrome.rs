@@ -1900,7 +1900,7 @@ impl BaseEditor {
             // The Draw button is the leftmost (3 screens alike); in a narrow window it goes first, then コメントを表示 (`title_buttons_hidden`).
             let (hide_draw, hide_comments) = self.title_buttons_hidden(f32::from(window.viewport_size().width));
             let format_buttons_hidden = self.title_format_buttons_hidden(f32::from(window.viewport_size().width));
-            let ai_handler: Handler = Rc::new(|this: &mut BaseEditor, window, cx| this.toggle_ai_panel(window, cx));
+            let ai_handler: Handler = Rc::new(|this: &mut BaseEditor, window, cx| this.toggle_unified_ai_panel(window, cx));
             let mobile_insert: Handler = Rc::new(|this: &mut BaseEditor, window, cx| this.open_mobile_sheet_menu(MenuId::Insert, window, cx));
             let mobile_format: Handler = Rc::new(|this: &mut BaseEditor, window, cx| this.open_mobile_sheet_menu(MenuId::Format, window, cx));
             let mobile_search: Handler = Rc::new(|this: &mut BaseEditor, window, cx| this.open_mobile_sheet_search(window, cx));
@@ -1911,7 +1911,7 @@ impl BaseEditor {
                         .child(title_button("mobile-tablet-format", "text_format", "menu.format", Some(mobile_format), &editor))
                         .child(title_button("mobile-tablet-search", "search", "_shell.search-menus", Some(mobile_search), &editor))
                 })
-                .children(crate::ai::available().then(|| title_button_face("ai-assistant", crate::ai::panel::title_face(self.ai_panel.is_some() && self.sidebar_open), "shell.ai.title-button", Some(ai_handler), &editor)))
+                .children(crate::ai::available().then(|| title_button_face("ai-assistant", crate::ai::panel::title_face((self.ai_panel.is_some() && self.sidebar_open) || self.is_ai_assistant_open()), "shell.ai.title-button", Some(ai_handler), &editor)))
                 .when(!hide_draw, |d| d.child(self.render_draw_button(cx)))
                 .when(!hide_comments, |d| d.child(match &show_comments {
                     Some((true, h)) => title_button_icon("show-comments", fill_icon("comment", 20.0, rgb(ICON).into()), "_shell.hide-comments", Some(h.clone()), &editor),
@@ -2475,6 +2475,9 @@ impl BaseEditor {
         // The right pane closed (its button, its ×): the AIアシスタント goes with it.
         if !self.sidebar_open && self.ai_panel.is_some() {
             self.ai_panel = None;
+        }
+        if self.has_document && !self.sidebar_open && self.ai_assistant.is_some() {
+            self.assistant_sidebar_suspended = true;
         }
         let panel = if self.sidebar_open || !on_request {
             self.choose_dialog_panel(window, cx)

@@ -128,7 +128,7 @@ pub fn by_format(this: &mut BaseEditor, id: &'static str, window: &mut gpui_kit:
 }
 /// AIアシスタント (#229): the panel the shell itself draws in the right pane (no screen has a panel function for it).
 pub fn open_ai_assistant(this: &mut BaseEditor, _: &'static str, window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<BaseEditor>) {
-    this.toggle_ai_panel(window, cx);
+    this.toggle_unified_ai_panel(window, cx);
 }
 /// The comments pane is the one the title row's コメントを表示 button toggles (each screen's own).
 pub fn open_comments(this: &mut BaseEditor, _: &'static str, window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<BaseEditor>) {
@@ -188,11 +188,12 @@ impl SidebarDef {
         }
         if self.id == "sidebar.ai-assistant" {
             item.shortcut = Some(crate::ai::panel::shortcut());
-            item.checked = editor.ai_panel_is_open();
+            item.checked = editor.ai_panel_is_open() || editor.is_ai_assistant_open();
         } else if let Some(inner) = item.handler.clone() {
             // Another sidebar chosen: the AIアシスタント, which takes the right pane while it is open, gives it up.
             let handler: Handler = std::rc::Rc::new(move |this, window, cx| {
                 this.ai_panel = None;
+                this.assistant_sidebar_suspended = true;
                 inner(this, window, cx)
             });
             item.handler = Some(handler);

@@ -442,6 +442,8 @@ pub struct Target {
     pub tools: Vec<ToolDef>,
     /// Bedrock's region (what its signature names).
     pub region: String,
+    /// Optional AWS CLI profile name for Bedrock (`AWS_PROFILE` / `default` when empty).
+    pub aws_profile: String,
     /// What an OpenAI-compatible connection is told (Responses or Chat Completions, the reasoning effort).
     pub openai: OpenAiOptions,
     /// K0110: the host stands in for the AI (the browser's): nothing else of the target is used.
@@ -496,7 +498,7 @@ pub fn start(target: &Target, messages: &[ChatMsg]) -> Result<Stream, TestError>
     let plan = if matches!(target.service, Service::OpenAi | Service::Compat) {
         Plan::OpenAi(OpenAiSpec { base: checked.url.clone(), model: target.model.clone(), key: target.key.clone(), messages: messages.to_vec(), tools: target.tools.clone(), options: target.openai.clone(), switched: false, dropped_reasoning: false })
     } else if target.service == Service::Bedrock {
-        Plan::Bedrock { base: checked, model: target.model.clone(), region: target.region.clone(), body: bedrock_body(messages, &target.tools) }
+        Plan::Bedrock { base: checked, model: target.model.clone(), region: target.region.clone(), aws_profile: target.aws_profile.clone(), body: bedrock_body(messages, &target.tools) }
     } else {
         Plan::Ready(stream_request(target.service, &checked.url, &target.model, &target.key, messages, &target.tools))
     };
@@ -535,7 +537,7 @@ enum Plan {
     /// An OpenAI-compatible send: the request is made from this each time (it is made again when the service's answer says what to change).
     OpenAi(OpenAiSpec),
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
-    Bedrock { base: super::connection::CheckedUrl, model: String, region: String, body: String },
+    Bedrock { base: super::connection::CheckedUrl, model: String, region: String, aws_profile: String, body: String },
 }
 
 /// An OpenAI-compatible send.
@@ -749,25 +751,122 @@ fn run(service: Service, model: &str, key: &str, plan: Plan, tx: Sender<Item>, c
 
 #[cfg(not(target_family = "wasm"))]
 fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bool, tx: &Sender<Item>, cancel: &Arc<AtomicBool>, shared: &Arc<Mutex<Option<std::process::Child>>>) -> Attempt {
-    let request = match plan {
-        Plan::Ready(request) => request.clone(),
-        Plan::OpenAi(spec) => openai_request(spec),
-        Plan::Bedrock { base, model, region, body } => {
-            use super::aws::{self, CredentialsError, SystemSource};
-            let region = aws::region_or_default(region, &SystemSource);
-            match aws::bedrock_request(base, model, "converse-stream", &region, body.clone(), true, crate::clock::unix_millis() / 1000, &SystemSource) {
-                Ok(request) => request,
-                Err(error) => {
-                    let (summary, detail) = match error {
-                        CredentialsError::NotFound(profile) => ("shell.ai.error.aws-credentials", profile),
-                        CredentialsError::SsoLoginNeeded(profile) => ("shell.ai.error.aws-sso-login", profile),
-                        CredentialsError::Network(why) => ("shell.ai.error.network", why),
-                    };
-                    let _ = tx.send(Item::Error(TestError { models: Vec::new(), summary, detail }));
+    if let Plan::Bedrock { base, model: bedrock_model, region, aws_profile, body } = plan {
+        use super::aws::{self, CredentialsError, SystemSource};
+        let region = aws::region_for_profile(region, aws_profile, &SystemSource);
+        let request = match aws::bedrock_request(base, bedrock_model, "converse-stream", &region, aws_profile, body.clone(), true, crate::clock::unix_millis() / 1000, &SystemSource) {
+            Ok(request) => request,
+            Err(error) => {
+                let (summary, detail) = match error {
+                    CredentialsError::NotFound(profile) => ("shell.ai.error.aws-credentials", profile),
+                    CredentialsError::SsoLoginNeeded(profile) => ("shell.ai.error.aws-sso-login", profile),
+                    CredentialsError::Network(why) => ("shell.ai.error.network", why),
+                };
+                let _ = tx.send(Item::Error(TestError { models: Vec::new(), summary, detail }));
+                return Attempt::Done;
+            }
+        };
+        let mut response = match aws::open_stream(&request) {
+            Ok(response) => response,
+            Err(error) => {
+                let _ = tx.send(Item::Error(error));
+                return Attempt::Done;
+            }
+        };
+        let status = response.status().as_u16() as u32;
+        if !(200..300).contains(&status) {
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                if cancel.load(Ordering::SeqCst) {
                     return Attempt::Done;
+                }
+                match response.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let take = (65_536usize.saturating_sub(raw.len())).min(n);
+                        raw.extend_from_slice(&chunk[..take]);
+                        if raw.len() >= 65_536 {
+                            break;
+                        }
+                    }
+                }
+            }
+            if cancel.load(Ordering::SeqCst) {
+                return Attempt::Done;
+            }
+            return Attempt::Http { status, body: String::from_utf8_lossy(&raw).into_owned() };
+        }
+        let mut frames: Vec<u8> = Vec::new();
+        let mut finished = false;
+        let mut failed = false;
+        let mut chunk = [0u8; 4096];
+        let mut calls: Vec<ToolCall> = Vec::new();
+        let mut emitted = false;
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                return Attempt::Done;
+            }
+            match response.read(&mut chunk) {
+                Ok(0) => break,
+                Err(error) => {
+                    if !finished && !emitted {
+                        let _ = tx.send(Item::Error(TestError { models: Vec::new(), summary: "shell.ai.error.network", detail: error.to_string() }));
+                        return Attempt::Done;
+                    }
+                    break;
+                }
+                Ok(n) => {
+                    frames.extend_from_slice(&chunk[..n]);
+                    let pieces: Vec<Piece> = aws::take_frames(&mut frames).iter().flat_map(aws::converse_pieces).collect();
+                    for piece in pieces {
+                        match piece {
+                            Piece::Text(text) => {
+                                emitted = true;
+                                let _ = tx.send(Item::Text(text));
+                            }
+                            Piece::Call { index, id, name, args } => {
+                                emitted = true;
+                                while calls.len() <= index {
+                                    calls.push(ToolCall { id: String::new(), name: String::new(), args: String::new() });
+                                }
+                                let call = &mut calls[index];
+                                if let Some(id) = id {
+                                    call.id = id;
+                                }
+                                if let Some(name) = name {
+                                    call.name = name;
+                                }
+                                call.args.push_str(&args);
+                            }
+                            Piece::Done => finished = true,
+                            Piece::Failed(message) => {
+                                let _ = tx.send(Item::Error(TestError { models: Vec::new(), summary: "shell.ai.error.service", detail: super::client::redact(&message, key) }));
+                                finished = true;
+                                failed = true;
+                            }
+                        }
+                    }
                 }
             }
         }
+        if cancel.load(Ordering::SeqCst) || failed {
+            return Attempt::Done;
+        }
+        let _ = finished;
+        for (n, call) in calls.iter_mut().enumerate() {
+            if call.id.is_empty() {
+                call.id = format!("call_{n}");
+            }
+        }
+        calls.retain(|c| !c.name.is_empty());
+        let _ = tx.send(Item::Done(calls));
+        return Attempt::Answered;
+    }
+    let request = match plan {
+        Plan::Ready(request) => request.clone(),
+        Plan::OpenAi(spec) => openai_request(spec),
+        Plan::Bedrock { .. } => unreachable!(),
     };
     let mut child = match curl_command().spawn() {
         Ok(child) => child,
@@ -1097,7 +1196,7 @@ mod tests {
     use super::*;
 
     fn target(service: Service, url: &str) -> Target {
-        Target { service, base_url: url.to_string(), model: "m".into(), key: "sk-test-STREAM".into(), tools: Vec::new(), region: String::new(), openai: Default::default(), host: None }
+        Target { service, base_url: url.to_string(), model: "m".into(), key: "sk-test-STREAM".into(), tools: Vec::new(), region: String::new(), aws_profile: String::new(), openai: Default::default(), host: None }
     }
 
     fn collect(stream: &Stream) -> (String, Option<TestError>, bool) {

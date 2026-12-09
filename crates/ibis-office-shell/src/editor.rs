@@ -6062,7 +6062,7 @@ impl Render for BaseEditor {
                     && !this.show_running()
                     && crate::text_keys::shortcut_of(ks).is_some_and(|k| crate::text_keys::parse_shortcut(crate::ai::panel::shortcut()) == Some(k))
                 {
-                    this.toggle_ai_panel(window, cx);
+                    this.toggle_unified_ai_panel(window, cx);
                     cx.stop_propagation();
                     return;
                 }

@@ -441,6 +441,8 @@ pub struct TestTarget {
     pub key: String,
     /// Bedrock's region.
     pub region: String,
+    /// Bedrock's AWS profile name (`""` = automatic `AWS_PROFILE` / `default`).
+    pub aws_profile: String,
     /// How an OpenAI-compatible connection talks (Responses is tried when it is chosen, or when left to itself and the service says the model needs it).
     pub format: super::connection::ApiFormat,
     /// The connection (it remembers that the service wanted Responses).
@@ -625,13 +627,14 @@ fn test_bedrock(target: &TestTarget, checked: &super::connection::CheckedUrl, st
     }
     let body = serde_json::json!({"messages": [{"role": "user", "content": [{"text": PING}]}], "inferenceConfig": {"maxTokens": 16}}).to_string();
     let now = crate::clock::unix_millis() / 1000;
-    let region = aws::region_or_default(&target.region, &SystemSource);
-    let request = aws::bedrock_request(checked, model, "converse", &region, body, false, now, &SystemSource).map_err(|e| match e {
+    let region = aws::region_for_profile(&target.region, &target.aws_profile, &SystemSource);
+    let mut request = aws::bedrock_request(checked, model, "converse", &region, &target.aws_profile, body, false, now, &SystemSource).map_err(|e| match e {
         CredentialsError::NotFound(profile) => TestError { models: Vec::new(), summary: "shell.ai.error.aws-credentials", detail: profile },
         CredentialsError::SsoLoginNeeded(profile) => TestError { models: Vec::new(), summary: "shell.ai.error.aws-sso-login", detail: profile },
         CredentialsError::Network(why) => TestError { models: Vec::new(), summary: "shell.ai.error.network", detail: why },
     })?;
-    let answer = run(&request)?;
+    request.max_seconds = target.max_seconds;
+    let answer = aws::send_request(&request)?;
     if !(200..300).contains(&answer.status) {
         return Err(naming_model(model, http_failure(&answer, "")));
     }
@@ -935,7 +938,7 @@ mod tests {
     use super::*;
 
     fn target(service: Service, url: &str, model: &str, key: &str) -> TestTarget {
-        TestTarget { service, base_url: url.to_string(), model: model.to_string(), key: key.to_string(), region: String::new(), format: Default::default(), connection_id: None, max_seconds: 8 }
+        TestTarget { service, base_url: url.to_string(), model: model.to_string(), key: key.to_string(), region: String::new(), aws_profile: String::new(), format: Default::default(), connection_id: None, max_seconds: 8 }
     }
 
     fn ok_script() -> Script {

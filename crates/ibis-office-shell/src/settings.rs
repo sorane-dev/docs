@@ -13,6 +13,8 @@ pub fn migrate_on_startup() {
     ibis_office_base::settings::migrate_legacy_keys();
     // The fork's plain-text AI key goes into the vault and out of the file (#229).
     crate::ai::connection::migrate_legacy_key();
+    #[cfg(not(target_family = "wasm"))]
+    crate::ai_client::migrate_legacy_bedrock_settings();
     let previous=get("app.last-started-version");
     let current=env!("IBIS_VERSION");
     migrate(previous.as_deref(),current);

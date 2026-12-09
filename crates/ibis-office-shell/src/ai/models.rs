@@ -95,6 +95,7 @@ impl BaseEditor {
             model: String::new(),
             key: credentials.key,
             region: connection.region.clone(),
+            aws_profile: connection.aws_profile.clone(),
             format: Default::default(),
             connection_id: Some(id.clone()),
             max_seconds: 10,
@@ -130,7 +131,7 @@ mod model_choice_tests {
     use crate::ai::connection::{ApiFormat, Status};
 
     fn connection(id: &str, service: Service) -> Connection {
-        Connection { id: id.into(), name: id.into(), service, base_url: String::new(), env: None, status: Status::Untested, region: String::new(), api_format: ApiFormat::Auto, reasoning: String::new() }
+        Connection { id: id.into(), name: id.into(), service, base_url: String::new(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: ApiFormat::Auto, reasoning: String::new() }
     }
 
     /// K0138 T10, T11, T12, T15 (R5, R6, R7, R8): the choices are the service's own list once read, the built-in candidates before and when it could not be; a connection's list is its own; the model sent is the

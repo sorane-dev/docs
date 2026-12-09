@@ -1815,6 +1815,12 @@ shell.ai.web-unavailable	ผู้ช่วย AI ไม่รองรับใ
 shell.ai.service.bedrock	Amazon Bedrock
 shell.ai.dialog.region	ภูมิภาค
 shell.ai.dialog.aws-note	ข้อมูลรับรอง AWS จะถูกอ่านเมื่อใช้การเชื่อมต่อ จากสภาพแวดล้อม (AWS_ACCESS_KEY_ID และอื่นๆ) โปรไฟล์ (AWS_PROFILE) หรือการเข้าสู่ระบบด้วย aws sso login และจะไม่ถูกเก็บไว้
+shell.ai.dialog.aws-profile	โปรไฟล์ AWS
+shell.ai.dialog.aws-profile-auto	อัตโนมัติ (AWS_PROFILE / default)
+shell.ai.dialog.aws-sso-signin	ลงชื่อเข้าใช้ AWS SSO
+shell.ai.dialog.aws-sso-signing-in	กำลังรอการยืนยันในเบราว์เซอร์...
+shell.ai.dialog.aws-sso-code	รหัสยืนยัน (คัดลอกแล้ว): {code}
+shell.ai.dialog.aws-sso-done	ลงชื่อเข้าใช้ AWS SSO แล้ว
 shell.ai.error.aws-credentials	เชื่อมต่อไม่ได้ ไม่พบข้อมูลรับรอง AWS
 shell.ai.error.aws-sso-login	เชื่อมต่อไม่ได้ โปรดเข้าสู่ระบบ AWS (aws sso login)
 shell.ai.error.no-model	เชื่อมต่อไม่ได้ โปรดป้อนโมเดล
