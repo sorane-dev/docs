@@ -2559,6 +2559,32 @@ impl BaseEditor {
                 Ok(None) if extension.is_some_and(ibis_formats::production_image::is_jxl_extension) => {
                     crate::web::open_jxl(&data).await.map(|opened| (opened, None))
                 }
+                Ok(None) if extension.is_some_and(|ext| {
+                    ["wav", "mp3", "m4a", "aac", "ogg", "flac"]
+                        .iter()
+                        .any(|a| ext.eq_ignore_ascii_case(a))
+                }) => {
+                    let installed = crate::web::asr_models_installed().await;
+                    crate::asr_setup::set_web_installed_models(installed);
+                    if !crate::asr_setup::are_models_installed() {
+                        Err("音声認識モデル（Whisper-tiny）が未導入です。「ヘルプ > 音声認識モデルのセットアップ…」からダウンロードしてください。".to_string())
+                    } else {
+                        match crate::web::asr_transcribe_audio(&data, extension, None).await {
+                            Ok(transcript) => {
+                                let body = if transcript.markdown.trim().is_empty() {
+                                    transcript.text
+                                } else {
+                                    transcript.markdown
+                                };
+                                let md = format!("# {name}\n\n{body}\n");
+                                ibis_formats::markdown::open_markdown(md.into_bytes())
+                                    .map(|opened| (opened, None))
+                                    .map_err(|e| e.to_string())
+                            }
+                            Err(err) => Err(err),
+                        }
+                    }
+                }
                 Ok(None) => {
                     let mut preview = ibis_formats::production_image::open_with_exposure(extension, &data);
                     if preview.as_ref().is_err_and(|error| error == DPX_NEEDS_COLOR) {

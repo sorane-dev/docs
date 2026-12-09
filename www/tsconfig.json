@@ -20,6 +20,7 @@
     "sqlite-worker-logic.ts",
     "sqlite-worker.ts",
     "c2pa-worker.ts",
+    "asr-worker.ts",
     "worker-pool.ts",
     "model-store.ts",
     "boot.ts",

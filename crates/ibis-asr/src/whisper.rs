@@ -66,6 +66,48 @@ impl WhisperEngine {
         })
     }
 
+    /// Load encoder, decoder, and tokenizer from in-memory bytes (used by WASM Web Worker).
+    pub fn from_bytes(
+        encoder_bytes: &[u8],
+        decoder_bytes: &[u8],
+        tokenizer_json: &[u8],
+    ) -> Result<Self> {
+        let enc_spec = spec_for(ModelKind::Encoder);
+        let dec_spec = spec_for(ModelKind::Decoder);
+        let tok_spec = spec_for(ModelKind::Tokenizer);
+
+        crate::models::verify_sha256_bytes(encoder_bytes, enc_spec.sha256)?;
+        crate::models::verify_sha256_bytes(decoder_bytes, dec_spec.sha256)?;
+        crate::models::verify_sha256_bytes(tokenizer_json, tok_spec.sha256)?;
+
+        let mut enc_reader = std::io::Cursor::new(encoder_bytes);
+        let encoder = tract_onnx::onnx()
+            .model_for_read(&mut enc_reader)
+            .map_err(|e| Error::new(format!("Whisper encoder parse failed: {e}")))?
+            .with_input_fact(
+                0,
+                InferenceFact::dt_shape(f32::datum_type(), tvec!(1, N_MELS, N_FRAMES)),
+            )
+            .map_err(|e| Error::new(format!("Whisper encoder input fact failed: {e}")))?
+            .into_optimized()
+            .map_err(|e| Error::new(format!("Whisper encoder optimize failed: {e}")))?
+            .into_runnable()
+            .map_err(|e| Error::new(format!("Whisper encoder runnable failed: {e}")))?;
+
+        let mut dec_reader = std::io::Cursor::new(decoder_bytes);
+        let decoder_model = tract_onnx::onnx()
+            .model_for_read(&mut dec_reader)
+            .map_err(|e| Error::new(format!("Whisper decoder parse failed: {e}")))?;
+
+        let tokenizer = WhisperTokenizer::from_bytes(tokenizer_json)?;
+
+        Ok(Self {
+            encoder,
+            decoder_model,
+            tokenizer,
+        })
+    }
+
     /// Decode and transcribe an audio file in memory (WAV, MP3, AAC/M4A, FLAC, OGG).
     pub fn transcribe_audio_bytes(
         &self,

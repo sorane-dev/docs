@@ -86,11 +86,14 @@ import {
 } from './autorecover.js';
 import { WorkerPoolClient } from './worker-pool.js';
 import {
+  CORE_ASR_MODELS,
   CORE_OCR_MODELS,
+  buildAsrModelUrls,
   buildOcrModelUrls,
   checkStorageQuota,
   clearModels,
   downloadAndStoreModel,
+  importLocalAsrModel,
   importLocalOcrModel,
   listInstalledModels,
 } from './model-store.js';
@@ -138,6 +141,8 @@ interface EmbedOptions {
   defaultOpen?: string;
   /** Optional mirror base URL for on-demand NDLOCR-Lite v2 ONNX models (defaults to `/api/ocr-models` with NDL fallback). */
   ocrModelBaseUrl?: string;
+  /** Optional mirror base URL for on-demand Whisper-tiny ONNX models (defaults to `/api/asr-models` with Hugging Face fallback). */
+  asrModelBaseUrl?: string;
 }
 
 declare global {
@@ -172,6 +177,15 @@ declare global {
     ibisOfficeOcrModelImport: (rawName: string, bytes: Uint8Array) => Promise<string>;
     ibisOfficeOcrModelsRemove: () => Promise<void>;
     ibisOfficeOcrRecognizeRgba: (width: number, height: number, rgba: Uint8Array) => Promise<string>;
+    /** Whisper-tiny IndexedDB model store and dedicated Web Worker bridges. */
+    ibisOfficeAsrModelsInstalled: () => Promise<string[]>;
+    ibisOfficeAsrCheckQuota: (requiredBytes: number) => Promise<void>;
+    ibisOfficeAsrModelDownload: (file: string, expectedSha256: string, approxSize: number) => Promise<number>;
+    ibisOfficeAsrDownloadProgress: () => number;
+    ibisOfficeAsrDownloadCancel: () => void;
+    ibisOfficeAsrModelImport: (rawName: string, bytes: Uint8Array) => Promise<string>;
+    ibisOfficeAsrModelsRemove: () => Promise<void>;
+    ibisOfficeAsrTranscribeAudio: (bytes: Uint8Array, extHint: string, language: string) => Promise<string>;
     /** Called from Rust for the SQL query's files (several at once; the browser asks for a user action each time). */
     ibisOfficePickFiles: (accept: string) => Promise<PickedFile[]>;
     /** Called from Rust for the CMYK profile setting (ICC file picker, kept in IndexedDB). */
@@ -1332,6 +1346,75 @@ window.ibisOfficeOcrRecognizeRgba = async (width, height, rgba) => {
   return ocrWorkerPool.call<string>(
     'recognize',
     { width, height, rgba: copy },
+    { transfer: [copy.buffer] },
+  );
+};
+
+const asrWorkerPool = new WorkerPoolClient({
+  createWorker: () => new Worker(new URL('./asr-worker.js', import.meta.url), { type: 'module' }),
+  idleTtlMs: 180_000,
+});
+let asrDownloadAbort: AbortController | null = null;
+let asrDownloadReceived = 0;
+
+window.ibisOfficeAsrModelsInstalled = async () => {
+  const metas = await listInstalledModels('asr');
+  const byFile = new Map(metas.map((m) => [m.file, m]));
+  return CORE_ASR_MODELS
+    .filter((spec) => {
+      const rec = byFile.get(spec.filename);
+      return rec && rec.sha256.toLowerCase() === spec.sha256.toLowerCase() && rec.size > 0;
+    })
+    .map((spec) => spec.filename);
+};
+window.ibisOfficeAsrCheckQuota = (requiredBytes) => checkStorageQuota(requiredBytes);
+window.ibisOfficeAsrModelDownload = async (file, expectedSha256, approxSize) => {
+  asrDownloadReceived = 0;
+  const controller = new AbortController();
+  asrDownloadAbort = controller;
+  try {
+    const customBase = window.ibisOfficeOptions?.asrModelBaseUrl;
+    const meta = await downloadAndStoreModel({
+      namespace: 'asr',
+      file,
+      urls: buildAsrModelUrls(file, customBase),
+      expectedSha256: expectedSha256 || undefined,
+      approxSizeBytes: approxSize,
+      signal: controller.signal,
+      onProgress: (received) => {
+        asrDownloadReceived = received;
+      },
+    });
+    return meta.size;
+  } finally {
+    if (asrDownloadAbort === controller) {
+      asrDownloadAbort = null;
+    }
+  }
+};
+window.ibisOfficeAsrDownloadProgress = () => asrDownloadReceived;
+window.ibisOfficeAsrDownloadCancel = () => {
+  asrDownloadAbort?.abort();
+  asrDownloadAbort = null;
+};
+window.ibisOfficeAsrModelImport = async (rawName, bytes) => {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const meta = await importLocalAsrModel(rawName, copy);
+  return meta.file;
+};
+window.ibisOfficeAsrModelsRemove = async () => {
+  asrDownloadAbort?.abort();
+  asrDownloadAbort = null;
+  asrWorkerPool.terminate('ASR models removed');
+  await clearModels('asr');
+};
+window.ibisOfficeAsrTranscribeAudio = async (bytes, extHint, language) => {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return asrWorkerPool.call<string>(
+    'transcribeAudio',
+    { bytes: copy, extHint, language },
     { transfer: [copy.buffer] },
   );
 };

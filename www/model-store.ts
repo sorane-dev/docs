@@ -46,6 +46,30 @@ export const CORE_OCR_MODELS: readonly OcrModelSpec[] = Object.freeze([
   },
 ]);
 
+export const CORE_ASR_MODELS: readonly (OcrModelSpec & { readonly directUrl: string })[] = Object.freeze([
+  {
+    id: 'whisper-tiny-encoder',
+    filename: 'whisper_tiny_encoder.onnx',
+    sha256: '6642befb640f950d4a8cbbd17834d59e7e75f575b81ccf213e06b050623ab1dd',
+    approxSizeBytes: 33_500_000,
+    directUrl: 'https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/encoder_model.onnx',
+  },
+  {
+    id: 'whisper-tiny-decoder',
+    filename: 'whisper_tiny_decoder.onnx',
+    sha256: 'ab79e3f2a9a3d98f159f853a3172120a38af7eb5f7863d706aa7d39c228f009e',
+    approxSizeBytes: 118_500_000,
+    directUrl: 'https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/decoder_model.onnx',
+  },
+  {
+    id: 'whisper-tiny-tokenizer',
+    filename: 'tokenizer.json',
+    sha256: '27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566',
+    approxSizeBytes: 2_500_000,
+    directUrl: 'https://huggingface.co/onnx-community/whisper-tiny/resolve/main/tokenizer.json',
+  },
+]);
+
 export interface ModelRecordMeta {
   namespace: string;
   file: string;
@@ -408,4 +432,33 @@ export function buildOcrModelUrls(filename: string, customBaseUrl?: string): str
     return [`${base}/${filename}`];
   }
   return [`/api/ocr-models/${filename}`, `${NDL_DIRECT_BASE_URL}/${filename}`];
+}
+
+export function buildAsrModelUrls(filename: string, customBaseUrl?: string): string[] {
+  if (customBaseUrl && customBaseUrl.trim() !== '') {
+    const base = customBaseUrl.trim().replace(/\/+$/, '');
+    return [`${base}/${filename}`];
+  }
+  const spec = CORE_ASR_MODELS.find((m) => m.filename === filename);
+  return spec ? [`/api/asr-models/${filename}`, spec.directUrl] : [`/api/asr-models/${filename}`];
+}
+
+export async function importLocalAsrModel(
+  rawFilename: string,
+  bytes: Uint8Array,
+  options?: { api?: ModelStoreIdb; subtle?: SubtleCrypto },
+): Promise<ModelRecordMeta> {
+  const baseName = rawFilename.split(/[/\\]/).pop() ?? rawFilename;
+  const spec = CORE_ASR_MODELS.find((m) => m.filename === baseName);
+  if (spec) {
+    return storeVerifiedModelBytes('asr', spec.filename, bytes, spec.sha256, options);
+  }
+  const actualSha = await computeSha256Hex(bytes, options?.subtle);
+  const byHash = CORE_ASR_MODELS.find((m) => m.sha256.toLowerCase() === actualSha.toLowerCase());
+  if (!byHash) {
+    throw new Error(
+      `Unrecognized Whisper-tiny model file (${baseName}, sha256=${actualSha.slice(0, 12)}…)`,
+    );
+  }
+  return storeVerifiedModelBytes('asr', byHash.filename, bytes, byHash.sha256, options);
 }

@@ -80,6 +80,17 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex_lower(&Sha256::digest(bytes))
 }
 
+pub fn verify_sha256_bytes(bytes: &[u8], expected_hex: &str) -> Result<()> {
+    let actual = sha256_hex(bytes);
+    if actual.eq_ignore_ascii_case(expected_hex) {
+        Ok(())
+    } else {
+        Err(Error::new(format!(
+            "SHA-256 mismatch: expected {expected_hex}, got {actual}"
+        )))
+    }
+}
+
 pub fn verify_sha256_file(path: &Path, expected_hex: &str) -> Result<()> {
     let mut file = std::fs::File::open(path)
         .map_err(|e| Error::new(format!("failed to open {}: {e}", path.display())))?;

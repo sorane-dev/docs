@@ -45,6 +45,12 @@ impl WhisperTokenizer {
         Self::from_json_str(&data)
     }
 
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let data = std::str::from_utf8(bytes)
+            .map_err(|e| Error::new(format!("invalid UTF-8 in tokenizer.json: {e}")))?;
+        Self::from_json_str(data)
+    }
+
     pub fn from_json_str(json: &str) -> Result<Self> {
         let parsed: TokenizerJson = serde_json::from_str(json)
             .map_err(|e| Error::new(format!("invalid tokenizer.json: {e}")))?;

@@ -1152,3 +1152,126 @@ pub async fn ocr_recognize_rgba(
             .collect(),
     })
 }
+
+// ---- Whisper-tiny IndexedDB Model Store & Web Worker bridges (`www/model-store.ts`, `www/asr-worker.ts`) ----
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = ibisOfficeAsrModelsInstalled)]
+    fn asr_models_installed_js() -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeAsrCheckQuota)]
+    fn asr_check_quota_js(required_bytes: f64) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeAsrModelDownload)]
+    fn asr_model_download_js(
+        file: &str,
+        expected_sha256: &str,
+        approx_size: f64,
+    ) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(js_name = ibisOfficeAsrDownloadProgress)]
+    fn asr_download_progress_js() -> f64;
+    #[wasm_bindgen(js_name = ibisOfficeAsrDownloadCancel)]
+    fn asr_download_cancel_js();
+    #[wasm_bindgen(catch, js_name = ibisOfficeAsrModelImport)]
+    fn asr_model_import_js(raw_name: &str, bytes: &[u8]) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeAsrModelsRemove)]
+    fn asr_models_remove_js() -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeAsrTranscribeAudio)]
+    fn asr_transcribe_audio_js(
+        bytes: &[u8],
+        ext_hint: &str,
+        language: &str,
+    ) -> Result<js_sys::Promise, JsValue>;
+}
+
+pub async fn asr_models_installed() -> Vec<String> {
+    let Ok(promise) = asr_models_installed_js() else {
+        return Vec::new();
+    };
+    let Ok(value) = wasm_bindgen_futures::JsFuture::from(promise).await else {
+        return Vec::new();
+    };
+    js_sys::Array::from(&value)
+        .iter()
+        .filter_map(|item| item.as_string())
+        .collect()
+}
+
+pub async fn asr_check_quota(required_bytes: u64) -> Result<(), String> {
+    let promise = asr_check_quota_js(required_bytes as f64).map_err(describe)?;
+    wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map_err(describe)?;
+    Ok(())
+}
+
+pub async fn asr_model_download(
+    file: &str,
+    expected_sha256: &str,
+    approx_size: u64,
+) -> Result<u64, String> {
+    let promise =
+        asr_model_download_js(file, expected_sha256, approx_size as f64).map_err(describe)?;
+    let value = wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map_err(describe)?;
+    Ok(value.as_f64().unwrap_or(0.0).max(0.0) as u64)
+}
+
+pub fn asr_download_progress() -> u64 {
+    asr_download_progress_js().max(0.0) as u64
+}
+
+pub fn asr_download_cancel() {
+    asr_download_cancel_js();
+}
+
+pub async fn asr_model_import(raw_name: &str, bytes: &[u8]) -> Result<String, String> {
+    let promise = asr_model_import_js(raw_name, bytes).map_err(describe)?;
+    let value = wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map_err(describe)?;
+    value
+        .as_string()
+        .ok_or_else(|| "invalid imported ASR model filename".to_string())
+}
+
+pub async fn asr_models_remove() -> Result<(), String> {
+    let promise = asr_models_remove_js().map_err(describe)?;
+    wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map_err(describe)?;
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+pub struct WebAsrTranscriptSegment {
+    pub start_secs: f32,
+    pub end_secs: f32,
+    pub text: String,
+}
+
+#[derive(serde::Deserialize)]
+pub struct WebAsrTranscript {
+    pub language: Option<String>,
+    pub text: String,
+    pub markdown: String,
+    pub segments: Vec<WebAsrTranscriptSegment>,
+}
+
+pub async fn asr_transcribe_audio(
+    bytes: &[u8],
+    ext_hint: Option<&str>,
+    language: Option<&str>,
+) -> Result<WebAsrTranscript, String> {
+    let promise =
+        asr_transcribe_audio_js(bytes, ext_hint.unwrap_or(""), language.unwrap_or(""))
+            .map_err(describe)?;
+    let value = wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map_err(describe)?;
+    let json = value
+        .as_string()
+        .ok_or_else(|| "ASR worker returned non-string response".to_string())?;
+    serde_json::from_str(&json).map_err(|e| format!("invalid ASR worker JSON: {e}"))
+}
+
