@@ -37,6 +37,12 @@ Write scope and rationale in prose. Use tables for comparisons and requirement l
 
 | Content | Fence |
 | --- | --- |
+| Screen UI & item specs | `browser html annotate=true` (auto-overlays callout pins on `data-spec-id`) paired with `ui-spec` (`screen-spec`) |
+| State machines | `state-table` (checked for unreachable/undefined states) |
+| Revision log & governance | `rev-history`, `adr`, `roadmap`, `raci`, `slo`, `stride`, `incident` |
+| Protobuf / GraphQL / Events / Tests | `protobuf` (`proto`), `graphql`, `asyncapi`, `test-vectors` |
+| Protocol & ASCII diagrams | `ascii-art` / `aasvg` / `ditaa` / `rfc-diagram` (Pure-Rust SVG for packet bitfields & boxes) |
+| International standards | `terms` (ISO 10241-1), `references`, `itu-header`, `iana`, `conformance` (`standard_body: ISO \| IEC \| IETF \| ITU-T` for SDO linter & `xml2rfc v3`) |
 | Business process | `bpmn-yaml` or `bpmn` for BPMN 2.0 XML |
 | API contract | `openapi operation=submitApplication` |
 | Data contract | `json-schema` |
@@ -47,9 +53,20 @@ Write scope and rationale in prose. Use tables for comparisons and requirement l
 | C4 architecture views | `structurizr view=IntakeContext` with exported Structurizr workspace JSON |
 | Signal timing | `wavedrom` with WaveJSON |
 
-On desktop, an empty fence with `src=api/openapi.yaml` can reference a supported file inside the manuscript folder. Use inline source in the Web editor. Traceability reference checks run on desktop. For a review of one requirement, show its API operation or decision table beside a concrete acceptance scenario and link to the ADR from its traceability row.
+On desktop, an empty fence with `src=api/openapi.yaml` can reference a supported file inside the manuscript folder. Use inline source in the Web editor (`https://docs.sorane.dev`). Traceability reference checks run on desktop. For a review of one requirement, show its API operation or decision table beside a concrete acceptance scenario and link to the ADR from its traceability row.
 
-## 4. Output formats
+## 4. Domain conventions (academic, policy, data reports, OSS, training, migration)
+
+| Domain / Workflow | Syntax & Usage | Activation |
+| --- | --- | --- |
+| Academic papers & books (Pandoc / Quarto / BibTeX) | ```` ```bibtex ```` fence or `bibliography: refs.bib` + `citation_style: ieee \| apa \| sist02`, citations `[@key1, p. 42]`, anchors `{#fig:id}`, `{#tbl:id}`, `{#eq:id}` ↔ `@fig:id` | **Auto-rendered on open** / `app_export_academic_markdown` |
+| Legal policies & contracts | `## 第N条` / `## Article N` clause numbering, reference & `{{var}}` linting; two-column "現行｜改定案" DOCX | `app_get_policy_lint`, `app_export_policy_shinkyu_docx` |
+| Reproducible data reports | ```` ```sql source="./monthly.csv" render="table\|chart" chart_type="bar" ```` over CSV/TSV/JSONL | **Auto-rendered when opened from folder** / `app_export_reproducible_report` |
+| OSS dialects & Changelogs | Docusaurus/VitePress (`:::info`, `:::tip`, `:::warning`, `:::danger`), Zenn (`:::message`, `:::message alert`), `CHANGELOG.md` → Release Notes DOCX | **Auto-rendered on open** / `app_export_changelog_report` |
+| Training manuals & Vault tasks | `<kbd>Ctrl</kbd>+<kbd>S</kbd>`, `:::answer` / `:::instructor-only` + `manual_profile: instructor \| student`, Vault tasks `- [ ] @owner 2026-12-20 #tag` → `.xlsx` | Keycaps/profiles **auto-rendered on open**; tasks via `app_export_vault_tasks_xlsx` |
+| Existing Word (`.docx`) migration | Promotes numbered/clause headings, upgrades rev-history/RACI/SLO/terms tables, preserves CriticMarkup, extracts images to `assets/` | `app_export_docx_structured_markdown` |
+
+## 5. Output formats
 
 - **DOCX specifications.** Use ordinary Markdown. Inspect the layout in Split view, then reopen the DOCX and export it back to Markdown when source recovery matters. Software design fences preserve an SVG preview and the original fence.
 - **PPTX review slides.** Set `marp: true` and separate slides with `---`. Narrow a large specification to the operation, decision, or view relevant to each slide. [Marp Slides](marp-slides.md)

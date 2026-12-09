@@ -9,6 +9,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ibis_formats::markdown::academic::{CitationStyle, process_academic_markdown};
+use ibis_formats::markdown::docx_migrate::{
+    DocxMigrationOptions, TrackChangesMode, migrate_docx_to_structured_markdown,
+};
 use ibis_formats::markdown::faq_dataset::{
     FaqRecord, export_faq_dataset_xlsx, export_faq_handbook_markdown, export_faq_schema_org_jsonld,
     export_faq_search_index_json, import_faq_dataset_xlsx, lint_faq_dataset, merge_faq_records,
@@ -28,7 +31,7 @@ use ibis_formats::markdown::{
 };
 use serde_json::{Value, json};
 
-use crate::catalog::{Access, Tool, object, string};
+use crate::catalog::{Access, Tool, boolean, object, string};
 use crate::paths;
 use crate::service::Args;
 use crate::{Service, ToolError};
@@ -756,6 +759,85 @@ fn export_vault_tasks_tool(service: &mut Service, args: &Value) -> Result<Value,
     }))
 }
 
+fn export_docx_structured_markdown(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let input_path =
+        paths::resolve(&service.allow_dirs, args.str_arg("input_path")?, &["docx"], true)?;
+    let output_path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("output_path")?,
+        MD_EXTS,
+        false,
+    )?;
+
+    let track_changes = args
+        .opt_str("track_changes")?
+        .map(TrackChangesMode::parse)
+        .unwrap_or(TrackChangesMode::CriticMarkup);
+    let promote_numbered_headings = args.opt_bool("promote_headings")?.unwrap_or(true);
+    let upgrade_structured_tables = args.opt_bool("upgrade_tables")?.unwrap_or(true);
+    let extract_images = args.opt_bool("extract_images")?.unwrap_or(true);
+    let raw_subdir = args.opt_str("assets_subdir")?.unwrap_or("assets");
+    let clean_subdir = sanitize_path_segment(raw_subdir);
+
+    let opts = DocxMigrationOptions {
+        track_changes,
+        promote_numbered_headings,
+        upgrade_structured_tables,
+        merge_critic_substitutions: true,
+        extract_images_subdir: extract_images.then(|| clean_subdir.clone()),
+    };
+
+    let docx_bytes = fs::read(&input_path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", input_path.display())))?;
+    let res = migrate_docx_to_structured_markdown(&docx_bytes, &opts)
+        .map_err(|e| ToolError::invalid(format!("DOCX migration failed: {e}")))?;
+
+    fs::write(&output_path, res.markdown.as_bytes())
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", output_path.display())))?;
+
+    let mut extracted_files = Vec::new();
+    if extract_images && !res.assets.is_empty() {
+        let out_parent = output_path
+            .parent()
+            .ok_or_else(|| ToolError::invalid("output_path has no parent folder"))?;
+        let assets_dir_candidate = out_parent.join(&clean_subdir);
+        let assets_dir = paths::resolve_output_dir(
+            &service.allow_dirs,
+            &assets_dir_candidate.display().to_string(),
+        )?;
+        fs::create_dir_all(&assets_dir)
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", assets_dir.display())))?;
+        for asset in &res.assets {
+            let file_candidate = assets_dir.join(&asset.filename);
+            let target = paths::resolve(
+                &service.allow_dirs,
+                &file_candidate.display().to_string(),
+                &[],
+                false,
+            )?;
+            fs::write(&target, &asset.bytes)
+                .map_err(|e| ToolError::new("internal", format!("{}: {e}", target.display())))?;
+            extracted_files.push(target.display().to_string());
+        }
+    }
+
+    Ok(json!({
+        "input_path": input_path.display().to_string(),
+        "written": output_path.display().to_string(),
+        "bytes": res.markdown.len(),
+        "extracted_files": extracted_files,
+        "headings_promoted": res.headings_promoted,
+        "tables_upgraded": res.tables_upgraded,
+        "critic_substitutions_merged": res.critic_substitutions_merged,
+        "tracked_changes_found": res.tracked_changes_found,
+        "comments_found": res.comments_found,
+        "math_expressions_found": res.math_expressions_found,
+        "images_extracted": res.images_extracted,
+        "spec_diagnostics_count": res.spec_diagnostics_count,
+        "policy_issues_count": res.policy_issues_count,
+    }))
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -1033,6 +1115,27 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: export_vault_tasks_tool,
+        },
+        Tool {
+            name: "app_export_docx_structured_markdown",
+            description: "Reverse-migrate a Word (.docx) document into structured soraneDocs Markdown (promoting numbered/clause bold headings, upgrading rev-history/raci/slo/terms tables to YAML blocks, converting tracked changes to/from CriticMarkup, extracting embedded images into assets/, and reporting diagnostics).",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("input_path", string("Readable .docx file path to migrate.")),
+                        ("output_path", string("Destination .md / .markdown file path.")),
+                        ("track_changes", json!({"enum": ["critic_markup", "accept", "reject"], "description": "How to handle Word tracked changes (default: critic_markup)."})),
+                        ("promote_headings", boolean("Promote bold numbered/clause lines to Markdown headings (default: true).")),
+                        ("upgrade_tables", boolean("Upgrade matching GFM tables to rev-history/raci/slo/terms YAML blocks (default: true).")),
+                        ("extract_images", boolean("Extract embedded data-URI images into assets_subdir (default: true).")),
+                        ("assets_subdir", string("Subdirectory relative to output_path for extracted images (default: 'assets').")),
+                    ],
+                    &["input_path", "output_path"],
+                )
+            },
+            run: export_docx_structured_markdown,
         },
     ]
 }
@@ -1649,5 +1752,93 @@ mod tests {
         assert_eq!(tsk["report"]["completed_tasks"], 1);
         assert_eq!(tsk["report"]["overdue_tasks"], 1);
         assert_eq!(tsk["report"]["tasks_by_assignee"]["tanaka"], 2);
+    }
+
+    #[test]
+    fn docx_structured_markdown_migration_mcp_tool_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let allow = vec![dir.path().canonicalize().unwrap()];
+        let mut svc = Service::new(&allow, false, Limits::default());
+
+        // 1x1 transparent PNG
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+        let legacy_md = format!(
+            concat!(
+                "**1. システム概要**\n\n",
+                "**第1条（目的）**\n\n",
+                "本システムは {{--旧仕様--}}{{++新仕様++}} を適用する{{>>Alice: 確認済<<}}。数式 $E = mc^2$。\n\n",
+                "| 版数 | 日付 | 作成者 | 変更内容 | 承認 |\n",
+                "| --- | --- | --- | --- | --- |\n",
+                "| 1.0 | 2026-12-01 | 担当A | 初版作成 | TL |\n\n",
+                "| タスク | DX推進課 | 開発チーム | SRE |\n",
+                "| --- | --- | --- | --- |\n",
+                "| リリース判定 | A | R | C |\n\n",
+                "| 用語 | 定義 |\n",
+                "| --- | --- |\n",
+                "| COSE | CBOR ベースの署名仕様 |\n\n",
+                "![architecture](data:image/png;base64,{png})\n"
+            ),
+            png = png_b64
+        );
+
+        let opened = ibis_formats::markdown::open_markdown(legacy_md.into_bytes())
+            .expect("open synthetic legacy DOCX source");
+        let docx_bytes = opened
+            .source
+            .save(&opened.presentation, ibis_formats::SaveOptions::default())
+            .expect("save synthetic legacy DOCX");
+        let docx_path = dir.path().join("legacy-spec.docx");
+        fs::write(&docx_path, &docx_bytes).unwrap();
+
+        // 1. Default CriticMarkup migration
+        let out_md = dir.path().join("migrated-spec.md");
+        let res = svc
+            .call(
+                "app_export_docx_structured_markdown",
+                &json!({
+                    "input_path": docx_path.display().to_string(),
+                    "output_path": out_md.display().to_string(),
+                }),
+            )
+            .expect("app_export_docx_structured_markdown succeeds");
+
+        assert!(res["headings_promoted"].as_u64().unwrap() >= 2, "res={res}");
+        let upgraded = res["tables_upgraded"].as_array().unwrap();
+        assert!(upgraded.iter().any(|v| v == "rev-history"), "res={res}");
+        assert!(upgraded.iter().any(|v| v == "raci"), "res={res}");
+        assert!(upgraded.iter().any(|v| v == "terms"), "res={res}");
+        assert!(res["critic_substitutions_merged"].as_u64().unwrap() >= 1, "res={res}");
+        assert!(res["comments_found"].as_u64().unwrap() >= 1, "res={res}");
+        assert!(res["math_expressions_found"].as_u64().unwrap() >= 1, "res={res}");
+        assert_eq!(res["images_extracted"], 1, "res={res}");
+
+        let extracted_png = dir.path().join("assets/img-001.png");
+        assert!(extracted_png.exists(), "extracted image missing");
+
+        let migrated_text = fs::read_to_string(&out_md).unwrap();
+        assert!(migrated_text.contains("## 1. システム概要"), "md={migrated_text}");
+        assert!(migrated_text.contains("## 第1条（目的）"), "md={migrated_text}");
+        assert!(migrated_text.contains("{~~旧仕様~>新仕様~~}"), "md={migrated_text}");
+        assert!(migrated_text.contains("```rev-history"), "md={migrated_text}");
+        assert!(migrated_text.contains("```raci"), "md={migrated_text}");
+        assert!(migrated_text.contains("```terms"), "md={migrated_text}");
+        assert!(migrated_text.contains("assets/img-001.png"), "md={migrated_text}");
+        assert!(!migrated_text.contains("data:image/png;base64,"), "base64 must be externalized");
+
+        // 2. Accept tracked changes mode
+        let out_accepted = dir.path().join("migrated-accepted.md");
+        svc.call(
+            "app_export_docx_structured_markdown",
+            &json!({
+                "input_path": docx_path.display().to_string(),
+                "output_path": out_accepted.display().to_string(),
+                "track_changes": "accept",
+            }),
+        )
+        .expect("accept mode succeeds");
+        let accepted_text = fs::read_to_string(&out_accepted).unwrap();
+        assert!(accepted_text.contains("新仕様"), "accepted_text={accepted_text}");
+        assert!(!accepted_text.contains("旧仕様"), "accepted_text={accepted_text}");
+        assert!(!accepted_text.contains("{--"), "accepted_text={accepted_text}");
     }
 }

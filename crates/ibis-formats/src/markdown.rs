@@ -51,6 +51,7 @@ pub(crate) mod slide_layout;
 mod ascii_art;
 mod dynamic_slides;
 pub mod academic;
+pub mod docx_migrate;
 pub mod faq_dataset;
 pub mod legal_policy;
 pub mod oss_manual;
@@ -460,6 +461,105 @@ pub fn open_markdown_with_design_system_dirs(
     open_markdown_flow(data, base_dir, system_design_systems_dir, MarkdownTarget::Document)
 }
 
+fn extract_simple_frontmatter_str(raw_text: &str, key: &str) -> Option<String> {
+    let trimmed = raw_text.trim_start_matches(['\u{feff}', '\n', '\r']);
+    let (fm, _) = roundtrip::frontmatter(trimmed)?;
+    let prefix = format!("{key}:");
+    for line in fm.lines() {
+        if let Some(rest) = line.trim().strip_prefix(&prefix) {
+            let val = rest.trim().trim_matches('"').trim_matches('\'').trim();
+            if !val.is_empty() {
+                return Some(val.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn preprocess_extended_markdown(
+    raw_text: &str,
+    base_dir: Option<&std::path::Path>,
+) -> Option<String> {
+    let mut owned: Option<String> = tech_slides::prepare_markdown_for_handout_docx(raw_text);
+
+    // Pass A: OSS dialects (Docusaurus/VitePress/Zenn), <kbd>, and :::answer/:::instructor-only manual_profile
+    {
+        let cur = owned.as_deref().unwrap_or(raw_text);
+        let has_oss_or_manual = cur.contains("<kbd>")
+            || cur.contains(":::info")
+            || cur.contains(":::tip")
+            || cur.contains(":::warning")
+            || cur.contains(":::danger")
+            || cur.contains(":::caution")
+            || cur.contains(":::message")
+            || cur.contains(":::answer")
+            || cur.contains(":::instructor-only")
+            || cur
+                .lines()
+                .any(|l| {
+                    let lt = l.trim();
+                    lt == ":::note" || lt.starts_with(":::note ")
+                });
+        if has_oss_or_manual {
+            let profile = extract_simple_frontmatter_str(cur, "manual_profile");
+            let res = oss_manual::normalize_markdown_dialects(cur, profile.as_deref());
+            if res.containers_converted > 0
+                || res.keycaps_converted > 0
+                || res.training_blocks_processed > 0
+            {
+                owned = Some(res.markdown);
+            }
+        }
+    }
+
+    // Pass B: Academic BibTeX (inline ```bibtex or frontmatter bibliography:) + Quarto cross-references
+    {
+        let cur = owned.as_deref().unwrap_or(raw_text);
+        let bib_rel = extract_simple_frontmatter_str(cur, "bibliography");
+        let ext_bib = bib_rel.as_deref().and_then(|rel| {
+            let p = std::path::Path::new(rel);
+            if p.components()
+                .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir))
+            {
+                return None;
+            }
+            base_dir.and_then(|dir| std::fs::read_to_string(dir.join(p)).ok())
+        });
+        let has_academic = ext_bib.is_some()
+            || cur.contains("```bibtex")
+            || cur.contains("```bib\n")
+            || cur.contains("```bib\r")
+            || cur.contains("{#fig:")
+            || cur.contains("{#tbl:")
+            || cur.contains("{#eq:")
+            || cur.contains("{#sec:");
+        if has_academic {
+            let res = academic::process_academic_markdown(cur, ext_bib.as_deref(), None);
+            if res.citations_resolved > 0
+                || res.crossrefs_resolved > 0
+                || res.bib_entries_loaded > 0
+                || res.markdown != cur
+            {
+                owned = Some(res.markdown);
+            }
+        }
+    }
+
+    // Pass C: Reproducible SQL data blocks (only when base_dir is available)
+    if let Some(dir) = base_dir {
+        let cur = owned.as_deref().unwrap_or(raw_text);
+        if (cur.contains("```sql ") || cur.contains("```data-query")) && cur.contains("source=") {
+            let preloaded = std::collections::BTreeMap::new();
+            let res = reproducible::render_reproducible_markdown(cur, Some(dir), &preloaded);
+            if res.queries_executed > 0 {
+                owned = Some(res.markdown);
+            }
+        }
+    }
+
+    owned
+}
+
 fn open_markdown_flow(
     data: Vec<u8>,
     base_dir: Option<&std::path::Path>,
@@ -468,8 +568,8 @@ fn open_markdown_flow(
 ) -> Result<Opened, Error> {
     let raw_text = std::str::from_utf8(&data).map_err(|_| Error::new("Markdown ファイルが UTF-8 ではありません"))?;
     let raw_text = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text);
-    let handout_buf = tech_slides::prepare_markdown_for_handout_docx(raw_text);
-    let text = handout_buf.as_deref().unwrap_or(raw_text);
+    let preprocessed_buf = preprocess_extended_markdown(raw_text, base_dir);
+    let text = preprocessed_buf.as_deref().unwrap_or(raw_text);
 
     let base_docx_bytes = roundtrip::document_frontmatter(text.trim_start_matches(['\n', '\r']))
         .filter(|frame| !frame.damaged)
@@ -558,6 +658,8 @@ pub fn reparse_markdown_document_with_source_map(
     base_dir: Option<&std::path::Path>,
 ) -> Result<(FlowDocument, MarkdownSourceMap), Error> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let preprocessed_buf = preprocess_extended_markdown(text, base_dir);
+    let text = preprocessed_buf.as_deref().unwrap_or(text);
     let opened = crate::save::open(crate::blank::blank_file(crate::Kind::Document)?)?;
     let fallback_baseline = opened.presentation;
     let mut doc = (**fallback_baseline
@@ -19036,5 +19138,99 @@ contact: 内線 1234
             doc_md.contains("classification_tags: [機密性2, 完全性2, 複製禁止]"),
             "doc_md={doc_md}"
         );
+    }
+
+    #[test]
+    fn markdown_auto_preprocess_dialects_academic_and_reproducible_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("sales.csv"),
+            "dept,amount\nDX,120\nDX,180\nSRE,90\n",
+        )
+        .unwrap();
+
+        let src = concat!(
+            "---\n",
+            "title: 統合自動プレプロセス検証\n",
+            "manual_profile: student\n",
+            "citation_style: sist02\n",
+            "---\n\n",
+            "# 第1章 はじめに\n\n",
+            "保存は <kbd>Ctrl</kbd>+<kbd>S</kbd> です。[@knuth1984] と @fig:arch を参照。\n\n",
+            "システム構成図 {#fig:arch}\n\n",
+            ":::message alert\n",
+            "本番データに直接接続しないでください。\n",
+            ":::\n\n",
+            ":::answer\n",
+            "秘密の模範解答\n",
+            ":::\n\n",
+            ":::instructor-only\n",
+            "講師用の時間配分メモ\n",
+            ":::\n\n",
+            "```bibtex\n",
+            "@article{knuth1984,\n",
+            "  author = {Knuth, Donald E.},\n",
+            "  title = {Literate Programming},\n",
+            "  journal = {Comput. J.},\n",
+            "  year = {1984}\n",
+            "}\n",
+            "```\n\n",
+            "```sql source=\"./sales.csv\" render=\"table\" title=\"部門別売上\"\n",
+            "SELECT dept, SUM(amount) AS total FROM sales GROUP BY dept ORDER BY total DESC\n",
+            "```\n",
+        );
+
+        let opened = open_markdown_with_base_dir(src.as_bytes().to_vec(), Some(dir.path()))
+            .expect("open_markdown_with_base_dir succeeds");
+        let flow = opened.presentation.flow.as_deref().expect("flow");
+        let mut all_text = String::new();
+        for b in &flow.body {
+            match b {
+                Block::Paragraph(p) => {
+                    all_text.push_str(&p.text());
+                    all_text.push('\n');
+                }
+                Block::Table(t) => {
+                    for row in &t.rows {
+                        for cell in &row.cells {
+                            for block in &cell.blocks {
+                                if let Block::Paragraph(p) = block {
+                                    all_text.push_str(&p.text());
+                                    all_text.push(' ');
+                                }
+                            }
+                        }
+                        all_text.push('\n');
+                    }
+                }
+            }
+        }
+
+        assert!(all_text.contains("[Ctrl]+[S]"), "expected kbd keycaps: {all_text}");
+        assert!(all_text.contains("図 1"), "expected Quarto crossref 図 1: {all_text}");
+        assert!(all_text.contains("1)"), "expected SIST 02 citation 1): {all_text}");
+        assert!(all_text.contains("参考文献"), "expected auto-generated bibliography: {all_text}");
+        assert!(all_text.contains("[ 解答欄 ]"), "expected student masked answer: {all_text}");
+        assert!(!all_text.contains("秘密の模範解答"), "answer must be hidden in student profile");
+        assert!(!all_text.contains("講師用の時間配分メモ"), "instructor-only must be stripped");
+        assert!(all_text.contains("300"), "expected SQL aggregated total 300: {all_text}");
+
+        let docx = opened
+            .source
+            .save(&opened.presentation, crate::SaveOptions::default())
+            .expect("save auto-preprocessed DOCX");
+        assert!(docx.len() > 4_000, "saved docx unexpectedly small");
+
+        // Regression check: MyST `:::{warning}` must still work natively without collision
+        let myst_src = ":::{warning}\nMyST warning body.\n:::\n";
+        let opened_myst = open_markdown(myst_src.as_bytes().to_vec()).unwrap();
+        let exported_myst = export_docx_to_markdown(
+            &opened_myst
+                .source
+                .save(&opened_myst.presentation, crate::SaveOptions::default())
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(exported_myst.contains("> [!WARNING]"), "exported_myst={exported_myst}");
     }
 }

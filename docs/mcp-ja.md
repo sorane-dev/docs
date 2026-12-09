@@ -256,6 +256,7 @@ LIMIT 20
 - `app_export_changelog_report`: Keep a Changelog（`CHANGELOG.md`）を解析し、顧客提出用の構造化リリースノート `.docx` を生成します。
 - `app_export_manual_profile`: Docusaurus / VitePress / Zenn コンテナ記法と `<kbd>` キートップ表記を正規化し、`:::answer` / `:::instructor-only` を講師版（`instructor`）と受講者版（`student`・解答マスク）へ 1 ソースから出し分けます。
 - `app_export_vault_tasks_xlsx`: Vault 全体の議事録・仕様書からアクションアイテム（`- [ ] @担当者 期日 #タグ`）を集約し、期限超過判定付きの進捗管理 `.xlsx` を出力します。
+- `app_export_docx_structured_markdown`: 既存の `.docx` 文書を Git 管理向け構造化 Markdown へ逆移行します（太字番号・条文見出しの自動昇格、改版履歴/`raci`/`slo`/`terms` 表の YAML フェンス化、変更履歴の CriticMarkup 統合・承認/却下適用、埋め込み画像の `assets/` 抽出、移行後診断カウント返却）。なお Docusaurus/Zenn コンテナ・`<kbd>`・`manual_profile`・BibTeX/Quarto 相互参照・フォルダ内 `sql source=` 集計は通常の `.md` オープン／保存時にも自動適用されます。
 - `a11y_lint_document`: Markdown・DOCX・PPTX・XLSX 文書を WCAG 2.1 AA・DS-671-2・CUD 色覚多様性・デザインシステム規約で診断します。
 - `a11y_restyle_docx`: 既存の `.docx` 文書を、WCAG 2.1 AA コントラストと表見出し行を備えた組み込み／カスタムデザインシステムへ非破壊変換します。
 - `a11y_inspect_pdfua`: PDF ファイルの PDF/UA（ISO 14289）準拠状況（`/Lang`・`/MarkInfo`・`/StructTreeRoot`・`/DisplayDocTitle`・`/Outlines`・`/Info /Title`・XMP `pdfuaid`）を検査します。
