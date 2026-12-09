@@ -824,7 +824,6 @@ pub struct BaseEditor {
     pub update_log: bool,
     /// The window has been rendered at least once (the セットアップ dialog of the startup check does not open before the first frame).
     pub rendered_once: bool,
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) bom_source: Option<crate::read_file::BomSource>,
     /// Preserve the original path even after creating an editable copy.
     #[cfg(not(target_family = "wasm"))]
@@ -1232,7 +1231,6 @@ impl BaseEditor {
             is_help_document: false,
             structured_code_view: None,
             structured_source: None,
-            #[cfg(not(target_family = "wasm"))]
             bom_source: None,
             #[cfg(not(target_family = "wasm"))]
             standard_source_path: None,
@@ -1702,8 +1700,7 @@ impl BaseEditor {
         self.resumable_visio = Default::default();
         self.structured_preview = false;
         self.is_help_document = false;
-        #[cfg(not(target_family = "wasm"))]
-        { self.bom_source = None; }
+        self.bom_source = None;
         #[cfg(target_family = "wasm")]
         {
             self.web.law_source = None;
@@ -2284,6 +2281,7 @@ impl BaseEditor {
             let mut image_provenance = None;
             let mut law_source = None;
             let mut opened_import = None;
+            let mut bom_source = None;
             let mut structured_source = None;
             let mut read_only_preview = false;
             let common = crate::read_file::open_document_bytes(name.as_ref(), None, &data);
@@ -2292,25 +2290,38 @@ impl BaseEditor {
                     opened_import = editable_import;
                     if is_law {
                         law_source = Some(std::sync::Arc::new(data));
-                    } else if let Some(ext) = extension
-                        && (bom_format.is_some()
-                            || ext.eq_ignore_ascii_case("md")
-                            || ext.eq_ignore_ascii_case("markdown"))
+                    } else if bom_format.is_some()
+                        || extension.is_some_and(|ext| {
+                            ext.eq_ignore_ascii_case("md")
+                                || ext.eq_ignore_ascii_case("markdown")
+                        })
                     {
-                        let modes = Self::available_structured_modes(ext, &data);
-                        let active_mode = if bom_format.is_some() {
-                            crate::structured_code_view::StructuredViewMode::Table
-                        } else {
-                            crate::structured_code_view::StructuredViewMode::Document
-                        };
-                        structured_source = Some(crate::structured_code_view::StructuredSource {
-                            name: name.clone(),
-                            extension: ext.to_string(),
-                            bytes: std::sync::Arc::new(data),
-                            document_preview: None,
-                            available_modes: modes,
-                            active_mode,
-                        });
+                        let raw = std::sync::Arc::new(data);
+                        if bom_format == Some(ibis_formats::sbom_review::ReportFormat::CycloneDx) {
+                            use sha2::{Digest, Sha256};
+                            bom_source = Some(crate::read_file::BomSource {
+                                name: name.to_string(),
+                                bytes: raw.clone(),
+                                digest: Sha256::digest(raw.as_slice()).into(),
+                                has_crypto_assets: ibis_formats::sbom_review::is_cbom_inventory(&opened.presentation),
+                            });
+                        }
+                        if let Some(ext) = extension {
+                            let modes = Self::available_structured_modes(ext, raw.as_slice());
+                            let active_mode = if bom_format.is_some() {
+                                crate::structured_code_view::StructuredViewMode::Table
+                            } else {
+                                crate::structured_code_view::StructuredViewMode::Document
+                            };
+                            structured_source = Some(crate::structured_code_view::StructuredSource {
+                                name: name.clone(),
+                                extension: ext.to_string(),
+                                bytes: raw,
+                                document_preview: None,
+                                available_modes: modes,
+                                active_mode,
+                            });
+                        }
                     }
                     Ok((opened, None))
                 }
@@ -2471,6 +2482,7 @@ impl BaseEditor {
                         this.sidebar_open = false;
                     }
                     this.web.law_source = law_source;
+                    this.bom_source = bom_source;
                     this.structured_source = structured_source;
                     this.web.requires_new_xlsx = matches!(
                         opened_import,
@@ -4100,7 +4112,6 @@ impl BaseEditor {
         let document_memory=self.document_memory.clone();
         let standard_read_only = self.standard_read_only;
         let structured_preview = self.structured_preview;
-        #[cfg(not(target_family = "wasm"))]
         let bom_source = self.bom_source.clone();
         #[cfg(not(target_family = "wasm"))]
         let standard_source_path = self.standard_source_path.clone();
@@ -4150,8 +4161,9 @@ impl BaseEditor {
                 editor.current_csv_slide = current_csv_slide;
                 editor.standard_read_only = standard_read_only;
                 editor.structured_preview = structured_preview;
+                editor.bom_source = bom_source;
                 #[cfg(not(target_family = "wasm"))]
-                { editor.standard_source_path = standard_source_path; editor.bom_source = bom_source; }
+                { editor.standard_source_path = standard_source_path; }
                 editor.protection_password = protection_password;
                 editor.sensitivity_label = sensitivity_label;
                 editor.ai_dlp_override = ai_dlp_override;

@@ -6,11 +6,15 @@
 #[cfg(not(target_family = "wasm"))]
 use crate::timing;
 
-/// The disk identity of the CycloneDX file used to generate a workbook.
-#[cfg(not(target_family = "wasm"))]
+/// The source identity of the CycloneDX file used to generate a workbook.
 #[derive(Clone)]
 pub(crate) struct BomSource {
+    #[cfg(not(target_family = "wasm"))]
     pub path: std::path::PathBuf,
+    #[cfg(target_family = "wasm")]
+    pub name: String,
+    #[cfg(target_family = "wasm")]
+    pub bytes: std::sync::Arc<Vec<u8>>,
     pub digest: [u8; 32],
     pub has_crypto_assets: bool,
 }

@@ -3375,49 +3375,46 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
             Err(back) => recover_entry = back,
         }
     }
-    #[cfg(not(target_family = "wasm"))]
-    {
-        if editor.can_compare_cbom() {
-            for (anchor, item) in [
-                ("file.open", MenuItem::tr("xlsx.cbom-compare").icon("compare_arrows")
-                    .on(|this, window, cx| this.compare_open_cbom(window, cx))),
-                ("xlsx.cbom-compare", MenuItem::tr("xlsx.cbom-migration").icon("assignment")
-                    .on(|this, window, cx| this.open_cbom_migration_ledger(window, cx))),
-                ("xlsx.cbom-migration", MenuItem::tr("xlsx.cbom-reconcile").icon("fact_check")
-                    .on(|this, window, cx| this.reconcile_open_cbom(window, cx))),
-            ] {
-                let mut entry = item.into();
-                for (_, entries) in menus.menus.iter_mut() {
-                    match insert_after(entries, anchor, entry) {
-                        Ok(()) => break,
-                        Err(back) => entry = back,
-                    }
-                }
-            }
-        }
-        if ibis_formats::sbom_review::can_refresh_cbom_migration(editor.presentation()) {
-            let mut entry = MenuItem::tr("xlsx.refresh-cbom-migration").icon("refresh")
-                .on(|this, window, cx| this.refresh_sbom_review(window, cx)).into();
+    if editor.can_compare_cbom() {
+        for (anchor, item) in [
+            ("file.open", MenuItem::tr("xlsx.cbom-compare").icon("compare_arrows")
+                .on(|this, window, cx| this.compare_open_cbom(window, cx))),
+            ("xlsx.cbom-compare", MenuItem::tr("xlsx.cbom-migration").icon("assignment")
+                .on(|this, window, cx| this.open_cbom_migration_ledger(window, cx))),
+            ("xlsx.cbom-migration", MenuItem::tr("xlsx.cbom-reconcile").icon("fact_check")
+                .on(|this, window, cx| this.reconcile_open_cbom(window, cx))),
+        ] {
+            let mut entry = item.into();
             for (_, entries) in menus.menus.iter_mut() {
-                match insert_after(entries, "file.open", entry) {
+                match insert_after(entries, anchor, entry) {
                     Ok(()) => break,
                     Err(back) => entry = back,
                 }
             }
         }
-        if ibis_formats::sbom_review::can_refresh(editor.presentation()) {
-            for (anchor, item) in [
-                ("file.open", MenuItem::tr("xlsx.refresh-sbom-review").icon("refresh")
-                    .on(|this, window, cx| this.refresh_sbom_review(window, cx))),
-                ("xlsx.refresh-sbom-review", MenuItem::tr("xlsx.show-sbom-actions").icon("filter_list")
-                    .on(|this, window, cx| this.open_sbom_action_queue(window, cx))),
-            ] {
-                let mut entry = item.into();
-                for (_, entries) in menus.menus.iter_mut() {
-                    match insert_after(entries, anchor, entry) {
-                        Ok(()) => break,
-                        Err(back) => entry = back,
-                    }
+    }
+    if ibis_formats::sbom_review::can_refresh_cbom_migration(editor.presentation()) {
+        let mut entry = MenuItem::tr("xlsx.refresh-cbom-migration").icon("refresh")
+            .on(|this, window, cx| this.refresh_sbom_review(window, cx)).into();
+        for (_, entries) in menus.menus.iter_mut() {
+            match insert_after(entries, "file.open", entry) {
+                Ok(()) => break,
+                Err(back) => entry = back,
+            }
+        }
+    }
+    if ibis_formats::sbom_review::can_refresh(editor.presentation()) {
+        for (anchor, item) in [
+            ("file.open", MenuItem::tr("xlsx.refresh-sbom-review").icon("refresh")
+                .on(|this, window, cx| this.refresh_sbom_review(window, cx))),
+            ("xlsx.refresh-sbom-review", MenuItem::tr("xlsx.show-sbom-actions").icon("filter_list")
+                .on(|this, window, cx| this.open_sbom_action_queue(window, cx))),
+        ] {
+            let mut entry = item.into();
+            for (_, entries) in menus.menus.iter_mut() {
+                match insert_after(entries, anchor, entry) {
+                    Ok(()) => break,
+                    Err(back) => entry = back,
                 }
             }
         }
