@@ -75,13 +75,33 @@ fn run_inputs(inputs: &[(SqlInput, PathBuf)], sql: &str, checks: &[SqlCheck]) ->
     Ok(run.table)
 }
 
-/// The browser version reads a CSV or TSV (UTF-8, UTF-16 or Shift_JIS, as the text import does) from the bytes the browser gave; the other kinds need files.
+#[cfg(target_family = "wasm")]
+const WEB_INPUT_KINDS: &[SqlInputKind] = &[
+    SqlInputKind::Csv,
+    SqlInputKind::Parquet,
+    SqlInputKind::ArrowIpc,
+    SqlInputKind::JsonLines,
+];
+
+#[cfg(target_family = "wasm")]
+fn web_input_extensions() -> String {
+    WEB_INPUT_KINDS.iter()
+        .flat_map(|kind| kind.extensions().iter().map(|ext| format!(".{ext}")))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Read supported SQL inputs from the browser's file picker.
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 fn read_input_bytes(input: &SqlInput, data: &[u8]) -> Result<QTable, String> {
     use ibis_doc_model::query::{QColumn, QType};
     use ibis_doc_model::CellValue;
-    if input.kind != SqlInputKind::Csv {
-        return Err(text("query.sql-web-csv-only").to_string());
+    match input.kind {
+        SqlInputKind::Parquet => return query::read_parquet_bytes(data),
+        SqlInputKind::ArrowIpc => return query::read_arrow_ipc_bytes(data),
+        SqlInputKind::JsonLines => return query::read_json_lines_bytes(data),
+        SqlInputKind::Csv => {}
+        _ => return Err(crate::shell::i18n::format("query.sql-unknown-file", &[("name", &input.name)])),
     }
     let text_data = ibis_formats::csv::decode(data).map_err(|error| error.to_string())?;
     let delimiter = if input.name.to_lowercase().ends_with(".tsv") { '\t' } else { ',' };
@@ -201,7 +221,7 @@ impl BaseEditor {
     fn add_sql_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let document_id = self.file_id;
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(files) = crate::web::pick_files(".csv,.tsv,.txt").await else { return };
+            let Ok(files) = crate::web::pick_files(&web_input_extensions()).await else { return };
             this.update_in(cx, |this, window, cx| {
                 if this.file_id == document_id {
                     for (name, data) in files {
@@ -216,12 +236,9 @@ impl BaseEditor {
 
     #[cfg(target_family = "wasm")]
     fn add_sql_input_bytes(&mut self, name: String, data: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(kind) = SqlInputKind::of_file(&name) else {
+        let Some(kind) = SqlInputKind::of_file(&name).filter(|kind| WEB_INPUT_KINDS.contains(kind)) else {
             return self.sql_panel_message(crate::shell::i18n::format("query.sql-unknown-file", &[("name", &name)]), cx);
         };
-        if kind != SqlInputKind::Csv {
-            return self.sql_panel_message(text("query.sql-web-csv-only").to_string(), cx);
-        }
         let Some(panel) = self.sheet_state().and_then(|s| s.panels.sql_query.as_ref()) else { return };
         if panel.inputs.len() >= query::MAX_INPUTS {
             return self.sql_panel_message(crate::shell::i18n::format("query.sql-too-many", &[("max", &query::MAX_INPUTS.to_string())]), cx);
@@ -351,7 +368,7 @@ impl BaseEditor {
             // In the browser the files are asked for once, several at a time, and each input takes the file of its name (as on the desktop).
             #[cfg(target_family = "wasm")]
             if inputs.iter().any(|(_, data)| data.is_none()) {
-                let Ok(files) = crate::web::pick_files(".csv,.tsv,.txt").await else { return };
+                let Ok(files) = crate::web::pick_files(&web_input_extensions()).await else { return };
                 if files.is_empty() {
                     return;
                 }
@@ -543,7 +560,7 @@ mod tests {
     }
 
     /// GitHub issue #263, the browser version: the bytes of two CSV files (what the browser's file picker gives) are joined and grouped on a database in memory, as the run in
-    /// Chrome did (East 150.5, West 10), refreshed over changed bytes, and what is not a CSV, over the limit or not a SELECT is refused.
+    /// Chrome did (East 150.5, West 10), refreshed over changed bytes, with a check that can stop the update.
     #[test]
     fn csv_bytes_are_joined_and_grouped_in_memory() {
         let orders = Arc::new(b"id,store_id,amount
@@ -581,10 +598,51 @@ mod tests {
         let sjis = Arc::new(vec![110u8, 97, 109, 101, 10, 0x82, 0xa0, 10]);
         let one = vec![(input("t", "t.csv", SqlInputKind::Csv), sjis)];
         assert_eq!(run_inputs_in_memory(&one, "SELECT name FROM t", &[]).unwrap().rows[0][0], CellValue::Text("あ".into()));
-        // Refused: a kind the browser cannot read, a statement that is not a SELECT.
+        // Refused: malformed Parquet and a statement that changes the input.
         let parquet = vec![(input("t", "t.parquet", SqlInputKind::Parquet), Arc::new(Vec::new()))];
         assert!(run_inputs_in_memory(&parquet, "SELECT 1 FROM t", &[]).is_err());
         assert!(run_inputs_in_memory(&inputs, "DELETE FROM orders", &[]).is_err());
+    }
+
+    #[test]
+    fn parquet_and_csv_are_joined_in_memory() {
+        let parquet = include_bytes!("../tests/data/sql-facts.parquet");
+        let inputs = [
+            (input("facts", "facts.parquet", SqlInputKind::Parquet), Arc::new(parquet.to_vec())),
+            (input("labels", "labels.csv", SqlInputKind::Csv), Arc::new(b"code,label\nk01,East\nk00,West\nk02,North\n".to_vec())),
+        ];
+        let table = run_inputs_in_memory(&inputs, "SELECT f.code, l.label, f.amount FROM facts f JOIN labels l ON 'k' || f.code = l.code ORDER BY f.code", &[]).unwrap();
+        assert_eq!(table.rows, [
+            vec![CellValue::Text("00".into()), CellValue::Text("West".into()), CellValue::Number(0.0)],
+            vec![CellValue::Text("01".into()), CellValue::Text("East".into()), CellValue::Number(1.5)],
+            vec![CellValue::Text("02".into()), CellValue::Text("North".into()), CellValue::Empty],
+        ]);
+    }
+
+    #[test]
+    fn arrow_files_and_streams_join_json_lines_in_memory() {
+        let file = include_bytes!("../tests/data/sql-codes.feather").as_slice();
+        let stream = include_bytes!("../tests/data/sql-codes.arrow").as_slice();
+        let labels = Arc::new(br#"{"label":"East","code":"01"}
+{"label":"West","code":"00"}
+{"code":"02"}"#.to_vec());
+        for (name, data) in [("codes.feather", file), ("codes.arrow", stream)] {
+            let inputs = [
+                (input("codes", name, SqlInputKind::ArrowIpc), Arc::new(data.to_vec())),
+                (input("labels", "labels.ndjson", SqlInputKind::JsonLines), labels.clone()),
+            ];
+            let table = run_inputs_in_memory(&inputs, "SELECT c.code, l.label, c.quantity FROM codes c JOIN labels l ON c.code = l.code ORDER BY c.code", &[]).unwrap();
+            assert_eq!(table.rows, [
+                vec![CellValue::Text("00".into()), CellValue::Text("West".into()), CellValue::Number(2.0)],
+                vec![CellValue::Text("01".into()), CellValue::Text("East".into()), CellValue::Number(3.0)],
+                vec![CellValue::Text("02".into()), CellValue::Empty, CellValue::Empty],
+            ]);
+        }
+        let definition = input("labels", "labels.jsonl", SqlInputKind::JsonLines);
+        let table = super::read_input_bytes(&definition, &labels).unwrap();
+        assert_eq!(table.columns.iter().map(|col| col.name.as_str()).collect::<Vec<_>>(), ["label", "code"]);
+        let error = super::read_input_bytes(&definition, b"{\"code\":1}\n[]").unwrap_err();
+        assert!(error.contains("Line 2"), "{error}");
     }
 
     /// K0149 T10 (the browser's SQL panel): the CSV bytes a table is made of are typed as the setting says: off, `007` stays the text `007`; on, a number is a number; an empty field is empty.

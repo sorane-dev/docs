@@ -77,6 +77,29 @@ pub fn silent_vault_save(name: &str, bytes: &[u8]) {
     }
 }
 
+pub fn persist_web_vault_file(rel_path: &str, bytes: &[u8]) {
+    use wasm_bindgen::JsCast as _;
+    if let Ok(fun) =
+        js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("soranePersistWebVaultFile"))
+        && let Ok(fun) = fun.dyn_into::<js_sys::Function>()
+    {
+        let arr = js_sys::Uint8Array::from(bytes);
+        let _ = fun.call2(&JsValue::NULL, &JsValue::from_str(rel_path), &arr.into());
+        return;
+    }
+    silent_vault_save(rel_path, bytes);
+}
+
+pub fn delete_web_vault_file(rel_path: &str) {
+    use wasm_bindgen::JsCast as _;
+    if let Ok(fun) =
+        js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("soraneDeleteWebVaultFile"))
+        && let Ok(fun) = fun.dyn_into::<js_sys::Function>()
+    {
+        let _ = fun.call1(&JsValue::NULL, &JsValue::from_str(rel_path));
+    }
+}
+
 pub fn local_storage_get(key: &str) -> Option<String> {
     let storage = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("localStorage")).ok()?;
     if storage.is_null() || storage.is_undefined() {
@@ -90,17 +113,37 @@ pub fn local_storage_get(key: &str) -> Option<String> {
     val.as_string()
 }
 
+pub fn local_storage_try_set(key: &str, value: &str) -> Result<(), String> {
+    let storage = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("localStorage"))
+        .map_err(describe)?;
+    if storage.is_null() || storage.is_undefined() {
+        return Err("localStorage is unavailable".into());
+    }
+    let set_item = js_sys::Reflect::get(&storage, &JsValue::from_str("setItem"))
+        .map_err(describe)?
+        .dyn_into::<js_sys::Function>()
+        .map_err(|_| "localStorage.setItem is not a function".to_string())?;
+    set_item
+        .call2(&storage, &JsValue::from_str(key), &JsValue::from_str(value))
+        .map_err(describe)?;
+    Ok(())
+}
+
 pub fn local_storage_set(key: &str, value: &str) {
+    let _ = local_storage_try_set(key, value);
+}
+
+pub fn local_storage_remove(key: &str) {
     let Ok(storage) = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("localStorage")) else {
         return;
     };
     if storage.is_null() || storage.is_undefined() {
         return;
     }
-    if let Ok(set_item) = js_sys::Reflect::get(&storage, &JsValue::from_str("setItem"))
-        .and_then(|v| v.dyn_into::<js_sys::Function>())
+    if let Ok(fn_val) = js_sys::Reflect::get(&storage, &JsValue::from_str("removeItem"))
+        && let Ok(remove_item) = fn_val.dyn_into::<js_sys::Function>()
     {
-        let _ = set_item.call2(&storage, &JsValue::from_str(key), &JsValue::from_str(value));
+        let _ = remove_item.call1(&storage, &JsValue::from_str(key));
     }
 }
 
@@ -129,7 +172,13 @@ extern "C" {
     fn icc_load_js() -> Result<js_sys::Promise, JsValue>;
 }
 
+pub type PickedLocalFile = (String, Vec<u8>, JsValue);
+
 async fn named_bytes(promise: Result<js_sys::Promise, JsValue>) -> Result<Option<(String, Vec<u8>)>, String> {
+    Ok(named_file(promise).await?.map(|(name, bytes, _)| (name, bytes)))
+}
+
+async fn named_file(promise: Result<js_sys::Promise, JsValue>) -> Result<Option<PickedLocalFile>, String> {
     let describe = |err: JsValue| err.as_string().unwrap_or_else(|| format!("{err:?}"));
     let value = wasm_bindgen_futures::JsFuture::from(promise.map_err(describe)?).await.map_err(describe)?;
     if value.is_null() || value.is_undefined() {
@@ -138,7 +187,7 @@ async fn named_bytes(promise: Result<js_sys::Promise, JsValue>) -> Result<Option
     let field = |name: &str| js_sys::Reflect::get(&value, &JsValue::from_str(name)).map_err(describe);
     let name = field("name")?.as_string().unwrap_or_default();
     let bytes = js_sys::Uint8Array::new(&field("bytes")?).to_vec();
-    Ok(Some((name, bytes)))
+    Ok(Some((name, bytes, field("handle")?)))
 }
 
 /// Let the user choose an ICC profile file; its name and contents, or `None` if cancelled.
@@ -186,6 +235,10 @@ pub async fn pick_file() -> Result<Option<(String, Vec<u8>)>, String> {
     named_bytes(pick_file_js()).await
 }
 
+pub async fn pick_local_file() -> Result<Option<PickedLocalFile>, String> {
+    named_file(pick_file_js()).await
+}
+
 /// Fetch a same-origin file URL via the page host; returns its name and bytes.
 pub async fn fetch_url(url: &str) -> Result<(String, Vec<u8>), String> {
     named_bytes(fetch_url_js(url))
@@ -229,7 +282,9 @@ extern "C" {
     /// shows 名前を付けて保存, or falls back to a download. Resolves to the
     /// saved name, or `null` when cancelled.
     #[wasm_bindgen(catch, js_name = ibisOfficeSaveLocal)]
-    fn save_local_js(name: &str, mime: &str, bytes: &[u8], save_as: bool) -> Result<js_sys::Promise, JsValue>;
+    fn save_local_js(name: &str, mime: &str, bytes: &[u8], save_as: bool, original: &JsValue, destination: &js_sys::Object) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeSaveTrackedCsv)]
+    fn save_tracked_csv_js(handle: &JsValue, original: &[u8], bytes: &[u8]) -> Result<js_sys::Promise, JsValue>;
 }
 
 /// The browser saves `bytes` as the file `name` of type `mime` (the browser version's way to export, as the desktop's save dialog).
@@ -252,6 +307,7 @@ pub fn mime_for_file_name(name: &str) -> &'static str {
         "pptx" | "pptm" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "ppsx" | "ppsm" => "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
         "potx" | "potm" => "application/vnd.openxmlformats-officedocument.presentationml.template",
+        "thmx" => "application/vnd.ms-officetheme",
         "md" | "markdown" => "text/markdown",
         "lawtext" | "txt" => "text/plain; charset=utf-8",
         "xml" | "mspdi" => "application/xml; charset=utf-8",
@@ -261,18 +317,32 @@ pub fn mime_for_file_name(name: &str) -> &'static str {
         "ods" | "ots" => "application/vnd.oasis.opendocument.spreadsheet",
         "odp" | "otp" => "application/vnd.oasis.opendocument.presentation",
         "epub" => "application/epub+zip",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "png" => "image/png",
+        "gif" => "image/gif",
         _ => "application/octet-stream",
     }
 }
 
 /// Save the open document in the browser (in place when a file handle is kept).
 /// `None` means the user cancelled the picker.
-pub async fn save_local(name: &str, mime: &str, bytes: &[u8], save_as: bool) -> Result<Option<String>, String> {
-    let value = wasm_bindgen_futures::JsFuture::from(save_local_js(name, mime, bytes, save_as).map_err(describe)?).await.map_err(describe)?;
+pub async fn save_local(name: &str, mime: &str, bytes: &[u8], save_as: bool, original: &JsValue) -> Result<Option<(String, JsValue)>, String> {
+    let destination = js_sys::Object::new();
+    let value = wasm_bindgen_futures::JsFuture::from(save_local_js(name, mime, bytes, save_as, original, &destination).map_err(describe)?).await.map_err(describe)?;
     if value.is_null() || value.is_undefined() {
         return Ok(None);
     }
-    Ok(Some(value.as_string().unwrap_or_else(|| name.to_string())))
+    let handle = js_sys::Reflect::get(&destination, &JsValue::from_str("handle")).map_err(describe)?;
+    Ok(Some((value.as_string().unwrap_or_else(|| name.to_string()), handle)))
+}
+
+pub async fn save_tracked_csv(handle: &JsValue, original: &[u8], bytes: &[u8]) -> Result<(), String> {
+    let saved = wasm_bindgen_futures::JsFuture::from(save_tracked_csv_js(handle, original, bytes).map_err(describe)?)
+        .await.map_err(describe)?;
+    if saved.as_bool() == Some(true) { Ok(()) } else {
+        Err(crate::i18n::text("file.csv-error.external-change").to_string())
+    }
 }
 
 /// Current local `(year, month 1..=12, day 1..=31, hour 0..=23, minute 0..=59)` in the browser.
@@ -336,6 +406,7 @@ pub fn load_downloaded_fonts_in_background(cx: &mut gpui_kit::App) {
     cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
         for file in fonts_installed_by_size().await {
             let Some(bytes) = font_load_one(&file).await else { continue };
+            let _ = ibis_formats::register_pdf_banner_font(file.clone(), bytes.clone(), 0);
             cx.update(|cx| {
                 crate::fonts_late::fonts_arrived(cx, &arrivals, vec![bytes]);
             });
@@ -620,4 +691,106 @@ pub async fn fetch_transition_sound(id: &str) -> bool {
     };
     ibis_formats::transition_sounds::provide(id, bytes);
     true
+}
+
+/// Ensure a CJK-capable vector font is registered for WASM PDF classification banners and FOI reason labels.
+/// Checks already-registered fonts first, then local PC fonts (`queryLocalFonts` if granted), and finally
+/// the downloadable CJK fallback font (`BIZUDGothic-Regular.ttf`).
+pub async fn ensure_pdf_banner_cjk_font() {
+    if ibis_formats::has_cjk_pdf_banner_font() {
+        return;
+    }
+    const LOCAL_CJK_CANDIDATES: &[&str] = &[
+        "BIZ UDPGothic",
+        "Hiragino Sans",
+        "Hiragino Kaku Gothic ProN",
+        "Yu Gothic",
+        "Meiryo",
+        "Noto Sans CJK JP",
+        "Noto Sans JP",
+    ];
+    for family in LOCAL_CJK_CANDIDATES {
+        if let Some((bytes, ps_name)) = local_font_face(family, 400.0, false).await {
+            let label = if ps_name.is_empty() { *family } else { ps_name.as_str() };
+            for idx in 0..4 {
+                if ibis_formats::register_pdf_banner_font(label, bytes.clone(), idx)
+                    && ibis_formats::has_cjk_pdf_banner_font()
+                {
+                    return;
+                }
+            }
+        }
+    }
+    if let Some((id, bytes)) = pdf_fallback_font(&[]).await {
+        let _ = ibis_formats::register_pdf_banner_font(id, bytes, 0);
+    }
+}
+
+// ---- Standalone browser AutoRecover IndexedDB bridge (`www/autorecover.ts`) -----------------------------------------------
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = ibisOfficeAutoRecoverPut)]
+    fn autorecover_put_js(name: &str, bytes: &[u8], modified_ms: f64) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeAutoRecoverList)]
+    fn autorecover_list_js() -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeAutoRecoverGet)]
+    fn autorecover_get_js(name: &str) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeAutoRecoverDelete)]
+    fn autorecover_delete_js(name: &str) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeAutoRecoverRename)]
+    fn autorecover_rename_js(old_name: &str, new_name: &str, modified_ms: f64) -> Result<js_sys::Promise, JsValue>;
+}
+
+pub async fn autorecover_put(name: &str, bytes: &[u8], modified_ms: u64) -> Result<(), String> {
+    let promise = autorecover_put_js(name, bytes, modified_ms as f64).map_err(describe)?;
+    wasm_bindgen_futures::JsFuture::from(promise).await.map_err(describe)?;
+    Ok(())
+}
+
+pub async fn autorecover_list() -> Vec<(String, u64, u64)> {
+    let Ok(promise) = autorecover_list_js() else { return Vec::new() };
+    let Ok(value) = wasm_bindgen_futures::JsFuture::from(promise).await else { return Vec::new() };
+    js_sys::Array::from(&value)
+        .iter()
+        .filter_map(|item| {
+            let name = js_sys::Reflect::get(&item, &JsValue::from_str("name")).ok()?.as_string()?;
+            let modified_ms = js_sys::Reflect::get(&item, &JsValue::from_str("modifiedMs"))
+                .ok()
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0)
+                .max(0.0) as u64;
+            let size_bytes = js_sys::Reflect::get(&item, &JsValue::from_str("sizeBytes"))
+                .ok()
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0)
+                .max(0.0) as u64;
+            Some((name, modified_ms, size_bytes))
+        })
+        .collect()
+}
+
+pub async fn autorecover_get(name: &str) -> Result<Option<Vec<u8>>, String> {
+    let promise = autorecover_get_js(name).map_err(describe)?;
+    let value = wasm_bindgen_futures::JsFuture::from(promise).await.map_err(describe)?;
+    if value.is_null() || value.is_undefined() {
+        return Ok(None);
+    }
+    Ok(Some(js_sys::Uint8Array::new(&value).to_vec()))
+}
+
+pub fn autorecover_delete(name: &str) {
+    if let Ok(promise) = autorecover_delete_js(name) {
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+        });
+    }
+}
+
+pub fn autorecover_rename(old_name: &str, new_name: &str, modified_ms: u64) {
+    if let Ok(promise) = autorecover_rename_js(old_name, new_name, modified_ms as f64) {
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+        });
+    }
 }

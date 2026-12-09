@@ -211,6 +211,18 @@ jobs:
           grep -F 'scenario result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/native-card-evidence.log"
       - name: Test offline image Content Credentials
         run: cargo test --locked -p ibis-office-shell --lib --no-default-features image_provenance
+      - name: Test privacy, DLP, backup exclusion, and tabular anonymization
+        if: matrix.platform == 'macos-arm64'
+        run: |
+          cargo test --locked -p ibis-office-shell --lib --no-default-features -- \
+            autorecover::autorecover_dlp_tests:: \
+            backup_copy::backup_dlp_tests:: \
+            backup_save::backup_save_dlp_tests:: \
+            crash_report::tests:: \
+            file_actions::plaintext_downgrade_tests:: \
+            recent_files::tests:: \
+            sanitize_dialog::tests:: \
+            tabular_anonymize_dialog::tests::
       - name: Test ShareGPT JSONL record warnings
         if: matrix.platform == 'macos-arm64'
         run: cargo test --locked -p ibis-formats --test structured_preview sharegpt_index_flags_the_same_empty_response_as_the_summary -- --exact

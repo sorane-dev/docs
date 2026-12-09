@@ -417,11 +417,6 @@ pub fn init(cx: &mut App) {
         // Windows: cmd is the Windows key, so the same two as Ctrl (as the docx screen binds alt-ctrl-c / alt-ctrl-v).
         KeyBinding::new("alt-ctrl-c", pptx::slide_view::CopyTextFormat, Some(pptx::slide_view::CONTEXT)),
         KeyBinding::new("alt-ctrl-v", pptx::slide_view::PasteTextFormat, Some(pptx::slide_view::CONTEXT)),
-        // PowerPoint for Windows' own keys for 書式のコピー / 貼り付け (Ctrl+Shift+C / Ctrl+Shift+V); a Mac has ⌥⌘C / ⌥⌘V only.
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-shift-c", pptx::slide_view::CopyTextFormat, Some(pptx::slide_view::CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-shift-v", pptx::slide_view::PasteTextFormat, Some(pptx::slide_view::CONTEXT)),
         KeyBinding::new("home", FirstSlide, Some(editor::WORKSPACE_CONTEXT)),
         KeyBinding::new("end", LastSlide, Some(editor::WORKSPACE_CONTEXT)),
         KeyBinding::new("home", FirstSlide, Some(editor::LIST_CONTEXT)),
@@ -492,7 +487,13 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-down",sheet_ui::ExtendJumpDown,Some(editor::SHEET_CONTEXT)),
         KeyBinding::new("ctrl-shift-left",sheet_ui::ExtendJumpLeft,Some(editor::SHEET_CONTEXT)),
         KeyBinding::new("ctrl-shift-right",sheet_ui::ExtendJumpRight,Some(editor::SHEET_CONTEXT)),
-    ]);}
+    ]);} else {
+        // PowerPoint for Windows' own keys for 書式のコピー / 貼り付け (Ctrl+Shift+C / Ctrl+Shift+V); a Mac has ⌥⌘C / ⌥⌘V only.
+        cx.bind_keys([
+            KeyBinding::new("ctrl-shift-c", pptx::slide_view::CopyTextFormat, Some(pptx::slide_view::CONTEXT)),
+            KeyBinding::new("ctrl-shift-v", pptx::slide_view::PasteTextFormat, Some(pptx::slide_view::CONTEXT)),
+        ]);
+    }
     // Switching between the open windows (menu bar redesign, stage 4): Ctrl+Tab lists them, Ctrl+F6 and Ctrl+Shift+F6 step
     // through them (Windows and Linux; Office's own keys). On a Mac the system's Window menu has the ⌘` and ⌘⇧` keys. The
     // browser has one document and no windows to switch.
@@ -2525,6 +2526,60 @@ mod web {
         }
     }
 
+    fn pdf_tool_pages(bytes: &[u8]) -> Result<Vec<ibis_pdf::scene::PageInfo>, JsValue> {
+        let mut pdf = ibis_pdf::PdfContainer::from_bytes(bytes)
+            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        if pdf.is_encrypted() {
+            return Err(JsValue::from_str("Encrypted PDFs are not supported by page tools."));
+        }
+        ibis_pdf::scene::collect_pages(&mut pdf)
+            .map_err(|error| JsValue::from_str(&error.to_string()))
+    }
+
+    #[wasm_bindgen]
+    pub fn pdf_page_rotations(bytes: &[u8]) -> Result<Vec<u16>, JsValue> {
+        Ok(pdf_tool_pages(bytes)?.into_iter().map(|page| page.rotate).collect())
+    }
+
+    #[wasm_bindgen]
+    pub fn pdf_merge_files(files: js_sys::Array) -> Result<Vec<u8>, JsValue> {
+        let files: Vec<Vec<u8>> = files.iter().map(|file| js_sys::Uint8Array::new(&file).to_vec()).collect();
+        if files.len() < 2 {
+            return Err(JsValue::from_str("Select at least two PDFs."));
+        }
+        for file in &files {
+            pdf_tool_pages(file)?;
+        }
+        let inputs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+        ibis_pdf::page_ops::merge_pdfs(&inputs)
+            .map_err(|error| JsValue::from_str(&error.to_string()))
+    }
+
+    /// Extract the listed pages, or rotate them in a copy of the entire PDF.
+    /// A missing rotation extracts pages in the requested order.
+    #[wasm_bindgen]
+    pub fn pdf_transform_pages(bytes: &[u8], pages: &[u32], rotation: Option<i32>) -> Result<Vec<u8>, JsValue> {
+        use ibis_pdf::page_ops::PageTransformSpec;
+        let count = pdf_tool_pages(bytes)?.len();
+        if pages.is_empty() || pages.iter().any(|&page| page == 0 || page as usize > count) {
+            return Err(JsValue::from_str("Select page numbers within the PDF."));
+        }
+        let specs: Vec<PageTransformSpec> = if let Some(degrees) = rotation {
+            let selected: std::collections::HashSet<_> = pages.iter().copied().collect();
+            (1..=count).map(|page| PageTransformSpec {
+                page_1based: page,
+                rotate_delta_deg: if selected.contains(&(page as u32)) { degrees } else { 0 },
+            }).collect()
+        } else {
+            pages.iter().map(|&page| PageTransformSpec {
+                page_1based: page as usize,
+                rotate_delta_deg: 0,
+            }).collect()
+        };
+        ibis_pdf::page_ops::transform_pages(bytes, &specs, false)
+            .map_err(|error| JsValue::from_str(&error.to_string()))
+    }
+
     /// Whether the workspace or standalone editor can accept local files.
     #[wasm_bindgen]
     pub fn local_file_ready() -> bool {
@@ -2535,16 +2590,29 @@ mod web {
         .unwrap_or(false)
     }
 
+    /// Whether reloading the page would discard changes in any open document.
+    #[wasm_bindgen]
+    pub fn has_unsaved_documents() -> bool {
+        with_app(|cx| {
+            with_workspace(cx, |workspace, _, cx| workspace.has_unsaved_documents(cx))
+                .or_else(|| {
+                    crate::shell::host_editor::with_editor(cx, |editor, _, _| editor.is_dirty())
+                })
+                .unwrap_or(false)
+        })
+        .unwrap_or(false)
+    }
+
     /// Open a local file in the running editor (a second launch, a drop, or
     /// File System Access after startup).
     #[wasm_bindgen]
-    pub fn open_local_file(name: String, bytes: Vec<u8>) -> Result<(), JsValue> {
+    pub fn open_local_file(name: String, bytes: Vec<u8>, handle: JsValue) -> Result<(), JsValue> {
         let opened = with_app(|cx| {
             let mut name_opt = Some(name);
             let mut bytes_opt = Some(bytes);
             if with_workspace(cx, |ws, window, cx| {
                 if let (Some(n), Some(b)) = (name_opt.take(), bytes_opt.take()) {
-                    ws.open_web_bytes_tab(n, b, window, cx);
+                    ws.open_web_local_tab(n, b, handle.clone(), window, cx);
                 }
             })
             .is_some()
@@ -2555,7 +2623,7 @@ mod web {
                 return Some(());
             };
             crate::shell::host_editor::with_editor(cx, |editor, window, cx| {
-                editor.open_web_bytes(n, b, false, window, cx);
+                editor.open_web_local_bytes(n, b, false, handle, window, cx);
             })
         });
         if opened.flatten().is_some() { Ok(()) } else { Err(JsValue::from_str("the editor is not running")) }
@@ -2740,7 +2808,7 @@ mod web {
     /// `ibisoffice:open-error` on the window for a read failure (`detail.name` and
     /// `detail.error`). Without a file the editor opens its start view.
     #[wasm_bindgen]
-    pub async fn run(asset_base: Option<String>, file_name: Option<String>, file: Option<Vec<u8>>) -> Result<(), JsValue> {
+    pub async fn run(asset_base: Option<String>, file_name: Option<String>, file: Option<Vec<u8>>, handle: JsValue) -> Result<(), JsValue> {
         if APPLICATION.with(|app| app.borrow().is_some()) || STARTING.with(|starting| starting.replace(true)) {
             return Err(JsValue::from_str("The editor is already running"));
         }
@@ -2772,6 +2840,7 @@ mod web {
         // Fonts must be registered before init/open_editor populate their font
         // lists.
         let font_data = vec![Cow::Borrowed(UI_FONT)];
+        let _ = ibis_formats::register_pdf_banner_font("IBM Plex Sans", UI_FONT.to_vec(), 0);
         let app = Application::with_platform(platform)
             .with_http_client(http_client)
             .with_assets(crate::shell::icons::Assets::new(asset_base.unwrap_or_default()))
@@ -2788,7 +2857,7 @@ mod web {
                 sorane_workspace::install(cx);
             }
             if let Some((name, data)) = initial_file {
-                super::open_window_with(cx, move |editor, window, cx| editor.open_web_bytes(name, data, true, window, cx));
+                super::open_window_with(cx, move |editor, window, cx| editor.open_web_local_bytes(name, data, true, handle, window, cx));
             } else {
                 super::open_editor(None, None, cx);
             }

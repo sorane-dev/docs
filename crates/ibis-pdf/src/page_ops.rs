@@ -31,16 +31,25 @@ pub struct RedactionBox {
 /// Options controlling PDF redaction and metadata sanitization.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RedactionOptions {
-    /// Remove `/Info` trailer dictionary and `/Metadata` / `/PieceInfo` from `/Root`.
+    /// Remove `/Info` trailer dictionary, `/Metadata`, `/Thumb`, `/PieceInfo`, `/ActualText`, and `/Alt`.
     pub strip_metadata: bool,
     /// Paint solid black rectangles over the redacted areas.
     pub draw_black_box: bool,
     /// Recursively rewrite intersecting Form XObjects instead of refusing (default `false`;
     /// enable for FOI redaction on documents containing Form XObjects).
     pub redact_form_xobjects: bool,
-    /// Destructively black out intersecting pixels of Image XObjects (default `false`;
-    /// enable for FOI redaction on scanned PDFs).
+    /// Destructively black out intersecting pixels of Image XObjects and inline images
+    /// (default `false`; enable for FOI redaction on scanned PDFs).
     pub redact_images: bool,
+    /// Remove ALL `/Annots` across every page (including non-intersecting comments,
+    /// `/FileAttachment`, `/URI`, and `/Widget` annotations) during FOI disclosure.
+    pub strip_all_annotations: bool,
+    /// Remove vector subpaths (`m`/`l`/`c`/`v`/`y`/`h`/`re`) painted over redacted areas
+    /// (eliminating vector stamps/hanko, handwritten signatures, and outlined text).
+    pub redact_vector_paths: bool,
+    /// Purge hidden off-page text, images, and paths located outside `/CropBox` (within `/MediaBox`)
+    /// without painting black margins on the visible page.
+    pub redact_outside_cropbox: bool,
 }
 
 impl Default for RedactionOptions {
@@ -50,20 +59,27 @@ impl Default for RedactionOptions {
             draw_black_box: true,
             redact_form_xobjects: false,
             redact_images: false,
+            strip_all_annotations: false,
+            redact_vector_paths: false,
+            redact_outside_cropbox: false,
         }
     }
 }
 
 impl RedactionOptions {
-    /// Preset for Freedom of Information (情報公開) redaction: strips metadata, draws
-    /// opaque black boxes, recursively redacts Form XObjects, and destructively blacks
-    /// out intersecting Image XObject pixels.
+    /// Preset for Freedom of Information (情報公開) redaction: strips metadata and hidden
+    /// page entries (`/Thumb`, `/PieceInfo`, `/ActualText`), purges all annotations, draws
+    /// opaque black boxes, recursively redacts Form XObjects, destructively blacks out
+    /// intersecting image pixels, removes intersecting vector paths, and purges off-CropBox content.
     pub fn foi_default() -> Self {
         Self {
             strip_metadata: true,
             draw_black_box: true,
             redact_form_xobjects: true,
             redact_images: true,
+            strip_all_annotations: true,
+            redact_vector_paths: true,
+            redact_outside_cropbox: true,
         }
     }
 }
@@ -77,6 +93,8 @@ pub struct RedactionReport {
     pub removed_annots: usize,
     pub redacted_form_xobjects: usize,
     pub redacted_images: usize,
+    pub removed_vector_paths: usize,
+    pub stripped_hidden_entries: usize,
     pub boxes_applied: usize,
 }
 
@@ -299,6 +317,7 @@ fn copy_page_into_builder(
     page_info: &PageInfo,
     pages_root_id: ObjectId,
     rotate_delta_deg: i32,
+    strip_metadata: bool,
     id_map: &mut HashMap<ObjectId, ObjectId>,
 ) -> Result<ObjectId> {
     let new_page_id = builder.clone_object(src, page_info.object_id, id_map, true)?;
@@ -322,6 +341,30 @@ fn copy_page_into_builder(
     {
         let cloned_res = builder.clone_value(src, res, id_map, false)?;
         page_dict.set(b"Resources".to_vec(), cloned_res);
+    }
+
+    if strip_metadata {
+        // Purge per-page hidden/forensic entries that could leak pre-redaction thumbnails,
+        // editor private data, XMP metadata, article beads, scripts, or structure links.
+        for key in [
+            b"Thumb".as_slice(),
+            b"Metadata",
+            b"PieceInfo",
+            b"B",
+            b"AA",
+            b"StructParents",
+            b"Tabs",
+            b"Trans",
+            b"PresSteps",
+            b"SeparationInfo",
+            b"VP",
+            b"Measure",
+            b"ID",
+            b"PZ",
+            b"DPart",
+        ] {
+            page_dict.remove(key);
+        }
     }
 
     let new_rot = (page_info.rotate as i32 + rotate_delta_deg).rem_euclid(360);
@@ -350,7 +393,7 @@ pub fn merge_pdfs(inputs: &[&[u8]]) -> Result<Vec<u8>> {
         let pages = collect_pages(&mut src)?;
         let mut id_map = HashMap::new();
         for page_info in &pages {
-            let pid = copy_page_into_builder(&mut builder, &mut src, page_info, pages_root_id, 0, &mut id_map)?;
+            let pid = copy_page_into_builder(&mut builder, &mut src, page_info, pages_root_id, 0, false, &mut id_map)?;
             kids.push(CosObj::Ref(pid));
         }
     }
@@ -412,6 +455,7 @@ pub fn transform_pages(
             page_info,
             pages_root_id,
             spec.rotate_delta_deg,
+            strip_metadata,
             &mut id_map,
         )?;
         kids.push(CosObj::Ref(pid));

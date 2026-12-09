@@ -159,7 +159,15 @@ Markdown・CSV・JSON のように形式固有の署名・暗号化構造を持�
 | `app_get_encrypted_envelope` | Read | `.age` / `.gpg` / `.pgp` / `.asc` 暗号化エンベロープの復号なしヘッダ検査 |
 | `app_export_decrypted_envelope` | File | `.age` / OpenPGP v6 AES-256-GCM エンベロープの復号エクスポート |
 | `app_list_pdf_redaction_candidates` | Read | PDF 内の個人情報プリセット（マイナンバー／電話番号／メール／郵便番号／口座番号／法人番号／氏名・住所欄）および指定語句をスキャンし、候補・ページ・矩形・推奨不開示理由（例: `5条1号`）を一覧化 |
-| `pdf_redact` | File | 情報公開用の不可逆 PDF 墨塗り（グリフ単位の文字列分割除去・Form XObject 再帰墨塗り・画像ピクセル黒塗り・注釈/メタデータ除去・漏洩ゼロ自動検証・白字不開示理由印字・プライバシー安全な監査証明書 JSON 出力） |
+| `pdf_redact` | File | 情報公開用の不可逆 PDF 墨塗り（グリフ単位除去・Form XObject/画像/ベクターパス除去・CropBox 外不可視除去・`/Thumb`/`/ActualText`/全注釈除去・法令プロファイル／`.sorane-redact.json` 読込・漏洩ゼロ自動検証・白字不開示理由印字・監査証明書 JSON および不開示箇所一覧表 `.csv`/`.md`/`.xlsx` 出力） |
+| `app_get_foi_readiness` | Read | 開示前の第三者フォレンジック検品（単一リビジョン・非暗号・`/Info`/XMP/`/Thumb`/`/PieceInfo`/添付/フォーム/しおり/構造ツリー/注釈/`/ActualText`/残留 PII を一括検査） |
+| `app_export_foi_review_pdf` | File | 決裁確認用の半透明赤枠プレビュー PDF（原本文字が透けて読める非破壊プレビュー＋根拠条項バッジ＋レビュー専用バナー）、編集案 `.sorane-redact.json`、および不開示箇所一覧表（`.csv`/`.md`/`.xlsx`）を出力 |
+| `app_export_foi_batch_redaction` | File | フォルダまたは複数 PDF の一括墨塗り・漏洩ゼロ検証・開示前検品・個別 `*.audit.json`・統合 `batch-summary.json`・統合不開示箇所一覧表（`.csv`/`.md`/`.xlsx`）を一括出力 |
+| `doc_inspect_risks` | Read | OOXML（`.xlsx`/`.docx`/`.pptx`）の作成者・コメント・変更履歴・非表示シート/行列・非表示スライド・スライド外図形・トリミング外ピクセル・ピボットキャッシュ・OLE 埋込・サムネイル・プリンタ設定・外部リンク/DB 接続・発表者ノート・マスク済み PII 候補を一括検査 |
+| `doc_sanitize` | File | 上記 15 種の潜在漏洩経路（不可逆画像クロップ・ピボット/OLE 除去・非表示要素・外部リンク/テンプレート除去等、任意オプション対応）を選択的に無害化し新規コピー保存 |
+| `app_get_dlp_policy` | Read | 現在の MCP サーバー DLP モード（`block_confidential` 既定 / `mask_pii_on_read` / `allow_all`）、`--read-only` 状態、および Content DLP 保護対象カテゴリの取得 |
+| `app_get_tabular_anonymization_risks` | Read | `.csv`/`.tsv`/`.xlsx` の直接識別子・準識別子・要配慮属性・DLP パターン・`k`-匿名性/`l`-多様性リスク診断（生セル値・生 PII 非返却） |
+| `app_export_anonymized_table` | File | 直接識別子の削除／CSPRNG 鍵付き SHA-256 仮名化・和暦/都道府県/郵便番号上位桁/年齢階層/数値バケット一般化・`k`-匿名性満たない行の抑止・残留 DLP 検証・非公開情報非含有監査 JSON 出力を伴う安全な `.csv`/`.xlsx` 書き出し |
 
 ---
 
@@ -189,23 +197,47 @@ Markdown・CSV・JSON のように形式固有の署名・暗号化構造を持�
 
 ---
 
-## 10. 情報公開用の不可逆 PDF 墨塗り（テキスト・Form XObject・画像ピクセル除去と漏洩ゼロ検証）
+## 10. 情報公開用の不可逆 PDF 墨塗り（フォレンジック強化・決裁ワークフロー・一括処理・WASM ローカル実行）
 
-単なる黒矩形の重ね描きではコピー＆ペーストや PDF テキスト抽出で元文字が露出する「墨塗り事故」が起きる。`soraneDocs` は文字データ・Form XObject・埋め込み画像・注釈・隠しメタデータまで不可逆に破壊し、書き出し直後に自動検証する情報公開（FOI）対応 PDF 墨塗りパイプラインを提供する。
+単なる黒矩形の重ね描きではコピー＆ペーストや PDF テキスト抽出、サムネイル・`/ActualText`・ベクター図形・CropBox 外の隠し要素から元情報が露出する「墨塗り事故」が起きる。`soraneDocs` は文字・Form XObject・画像・ベクター図形・隠しメタデータまで不可逆に破壊し、書き出し直後に自動検証および第三者検品を行う情報公開（FOI）対応 PDF 墨塗りパイプラインを提供する。
 
-1. **グリフ単位の外科的テキスト除去（横書き・縦書き `/Identity-V` 対応）(`crates/ibis-pdf/src/redaction.rs`, `page_ops.rs`)**:
-   - 従来のオペレータ丸ごと削除ではなく、Type0/CIDFont（2 バイト CID、横書き `/DW` + `/W` および縦書き `/Identity-V`・`/WMode 1`・`/DW2` + `/W2`）および 1 バイトフォント（`/Widths`・`/FirstChar`）のメトリクスを解析し、`Tj` / `TJ` / `'` / `"` の文字列をグリフ境界ごとに計算する。
+1. **グリフ単位の外科的テキスト除去（横書き・縦書き `/Identity-V`・Standard 14 AFM 対応）(`crates/ibis-pdf/src/redaction.rs`, `page_ops.rs`)**:
+   - Type0/CIDFont（2 バイト CID、横書き `/DW` + `/W` および縦書き `/Identity-V`・`/WMode 1`・`/DW2` + `/W2`）および 1 バイトフォント（`/Widths`・`/FirstChar`、および `/Widths` 省略時の Standard 14 Helvetica/Times AFM フォールバック）のメトリクスを解析し、`Tj` / `TJ` / `'` / `"` の文字列をグリフ境界ごとに計算する。
    - 墨塗り矩形と交差する文字コードだけをストリームから物理的に除去し、同じ行・同じ縦列の非墨塗り文字列は `TJ` のカーニング補正（1000 分の 1 em 単位）で元の位置を保ったまま残す。
-2. **Form XObject 再帰墨塗り & 埋め込み／インライン画像のピクセル破壊 (`redact_boxes_with_decoder`, `pdf_redaction.rs`)**:
-   - **Form XObject**: `/Subtype /Form` の変換行列（`/Matrix`）とページ CTM を合成し、内部のテキスト・ネストされた Form XObject・画像を再帰的に墨塗りする。複数ページで共有される XObject はページごとに複製して他ページへの副作用を防ぐ。
-   - **埋め込み画像 & インライン画像（`BI ... ID ... EI`）**: 画像配置時の CTM を逆変換してピクセル座標へ写像し、Raw / FlateDecode（PNG 予測子 10〜15 含む）および `image::load_from_memory` 経由（JPEG 等）のデコード済みピクセル矩形を完全な黒（RGB `0` / Gray `0` / CMYK `0,0,0,255`）で上書きし、`FlateDecode` で再圧縮して差し替える（インライン画像は安全な Image XObject `/XO_SoraneRI_*` へ昇格して元ストリームを残さない）。
-   - **注釈・メタデータ完全除去**: 墨塗り領域と交差する `/Annots` を削除し、`/Info`・`/Metadata`（XMP）・`/StructTreeRoot`・`/Outlines`・`/PieceInfo` 等を除去して PDF を完全再書き出し（増分更新を使わないため旧リビジョンも残留しない）。
-3. **日本語・ASCII PII プリセット検出、OCR 連携、不開示理由の白字印字 (`scan_redaction_candidates`, `scan_page_text_index_candidates`, `stamp_redaction_reason_labels`)**:
-   - 純 Rust（ReDoS 耐性・正規表現エンジン非依存）で `my_number`（12 桁チェックディジット検証付き）・`corporate_number`（13 桁チェックディジット検証付き）・`phone`・`email`・`postal_code`・`bank_account`・`jp_name_field`・`jp_address_field` および `all_pii` プリセットを検出し、情報公開法の推奨不開示理由（`5条1号`、`5条2号イ`、`非開示` 等）を候補ごとに提案する。スキャン PDF では OCR 出力（`PageTextIndex`）に対しても同一スキャナを実行できる。
-   - `krilla` サブセット埋め込み日本語ゴシックフォントを用いて、黒塗り矩形の中央に白字で不開示理由（例: `5条1号`）を自動フィット描画する（日本語フォント未導入環境では ASCII フォールバック）。
-4. **必須の漏洩ゼロ検証 & プライバシー安全な監査証明書 (`verify_redaction`, `tools_pdf.rs`, `pdf_redaction_dialog.rs`, `ibis-office-pdf/src/editor.rs`)**:
-   - **検証順序**: 墨塗り完了後、白字理由ラベルを印字する**前**に `verify_redaction` を必ず実行し、出力 PDF をテキスト再抽出して「禁止語句の再出現 0 件」「墨塗り矩形内の残留文字 0 件」「メタデータ除去済み」を確認する。検証に失敗した場合はエラーとして出力を中断する。
-   - **監査証明書 (`sorane.docs.pdf_redaction_audit.v1`)**: 原本・出力の SHA-256、墨塗りページ・矩形・カテゴリ・不開示理由・除去件数・検証結果を JSON 出力する。**墨塗りされた生の個人情報・語句は証明書へ一切記録しない**。
-   - **デスクトップ UI（対話ダイアログ＋ページ上ドラッグ矩形指定＆ライブプレビュー＋OCR 検出）**: PDF を開いた状態で `ファイル > 情報公開用の墨塗り（PDF）…` からダイアログを開き、PII プリセット切替・追加語句入力・候補ごとの個別 ON/OFF に加え、「ページ上で矩形を追加…」から PDF キャンバス上で直接ドラッグして印影・手書き欄・スキャン箇所の手動墨塗り矩形を追加し、赤枠オーバーレイでプレビューしながら原本非破壊の開示用コピー（例: `議事録-redacted.pdf` と `*.audit.json`）を保存できる。スキャンページではフローティングバーから OCR 候補検出も実行できる。
+2. **フォレンジック漏洩経路の徹底遮断 (`RedactionOptions::foi_default()`)**:
+   - **Form XObject & スキャン画像ピクセル／透過マスク破壊**: `/Subtype /Form` の再帰墨塗り（共有 XObject のページ別複製含む）と、Raw/Flate（PNG 予測子含む）/JPEG に加え、役所スキャン文書で多用される `/CCITTFaxDecode`（Group 3/4 FAX 圧縮）・`/JBIG2Decode`（`/JBIG2Globals` 含む）・`/JPXDecode`（JPEG 2000）・`/LZWDecode`・1/2/4-bit・`/Indexed`・インライン画像（`BI...ID...EI`）の交差ピクセル黒塗り破壊を行う。さらに `/SMask`・`/Mask` を持つ透過画像では墨塗り領域のアルファ値も不透明（`255`）で破壊し、非墨塗り領域の透過を保ちつつ黒塗り下の文字・印影のシルエット残存を防ぐ。
+   - **暗号化／パスワード付き PDF の自動復号と非暗号公開出力 (`PdfContainer::decrypt_to_unencrypted`)**: 閲覧パスワードまたは権限パスワード付きの内部資料（RC4-40/128・AES-128・AES-256 R6）を指定パスワードまたは空ユーザーパスワードで復号したうえで墨塗りし、単一リビジョンの非暗号公開 PDF として書き出す。
+   - **ベクターパス（印影・手書き署名・図面注記）除去**: 墨塗り矩形と交差するパス描画（`m`/`l`/`c`/`v`/`y`/`h`/`re` + `S`/`f`/`B` 系）を物理的に削除する（クリッピングパス `W`/`W*` およびページ面積 75% 超の全面背景塗りは保持）。
+   - **ページ内隠し要素・注釈・Marked Content・CropBox 外の完全パージ**: ページ辞書の `/Thumb`（縮小サムネイル画像）・`/Metadata`・`/PieceInfo`・`/B`・`/AA`・`/StructParents` 等、全 `/Annots`、Marked Content `BDC` および `/Resources /Properties` 内の `/ActualText`/`/Alt`/`/E`、さらに `/MediaBox \ /CropBox` 領域（表示外に切り抜かれた隠しテキスト・画像）を黒枠なしで不可逆除去し、単一リビジョンへ完全再書き出しする。
+3. **法令・自治体条例プロファイル、決裁用半透明赤枠プレビュー PDF、編集案 & 不開示箇所一覧表 (`crates/ibis-formats/src/foi_workflow.rs`, `pdf_redaction.rs`)**:
+   - **法令・条例プロファイル**: 組み込み 4 種（`jp-national-foi` 行政機関情報公開法 / `jp-appi` 個人情報保護法 / `tokyo-foi` 東京都情報公開条例 / `generic` 汎用）に加え、ワークスペースの `.sorane/foi-reasons.yaml`（`sorane.foi.reasons.v1`）を自動探索して PII 種別ごとの根拠条項コードを割り当てる。
+   - **決裁確認用・半透明赤枠プレビュー PDF (`generate_foi_review_preview_pdf` / `generate_foi_review_vector_overlay_pdf` / `app_export_foi_review_pdf`)**: 確定前の決裁・法務レビュー向けに、原本のテキストを一切破壊せず半透明の赤塗り＋赤枠＋根拠条項バッジ＋ページ上部「決裁確認用・未確定プレビュー」警告バナーを重ねた確認用 PDF を生成する。Web/WASM やフォントレス環境では pure-`ibis-pdf`（`/ExtGState` 半透明赤塗り＋赤枠＋上部赤帯）へ自動フォールバックする。
+   - **墨塗り編集案 (`.sorane-redact.json`, `sorane.docs.foi_redaction_project.v1`)**: 生の個人情報を含まず座標・種別・根拠条項・選択状態・原本 SHA-256 のみを保存し、修正や再読込・確定墨塗りへの適用時に原本変更（SHA-256 不一致）を検知できる。
+   - **不開示箇所一覧表 (`render_foi_schedule_markdown`, `render_foi_schedule_csv`, `build_foi_schedule_xlsx`)**: 条項別集計と通番付き明細を Markdown・Excel 互換 UTF-8 BOM 付き CSV・`.xlsx`（数式インジェクション防止のリテラルセル）で出力する。
+4. **必須の漏洩ゼロ検証、開示前第三者検品、一括処理 & デスクトップ／Web（WASM）UI（Office 文書ワンステップ対応）**:
+   - **漏洩ゼロ検証 & 第三者検品 (`verify_redaction`, `inspect_foi_readiness`, `app_get_foi_readiness`)**: 白字理由ラベル印字前に `verify_redaction` で禁止語句 0 件・墨塗り矩形内残留文字 0 件を検証し、さらに `inspect_foi_readiness` で単一リビジョン・非暗号・`/Info`/XMP/`/Thumb`/`/PieceInfo`/添付/フォーム/しおり/構造ツリー/注釈/`/ActualText`/残留 PII の 8 項目を一括検品できる。
+   - **一括フォルダ墨塗り (`execute_batch_pdf_redaction` / `app_export_foi_batch_redaction` / デスクトップ `ファイル > 一括 PDF 墨塗り（フォルダ）…`)**: 複数 PDF に対して一括墨塗り・漏洩ゼロ検証・開示前検品を実行し、墨塗り済み PDF・個別 `*.audit.json`・統合 `batch-summary.json`・統合 `non-disclosure-schedule.{csv,md,xlsx}` を出力する。
+   - **Office 文書からのワンステップ墨塗り & デスクトップ／Web（WASM）ローカル完結 UI (`pdf_redaction_dialog.rs`, `ibis-office-pdf/src/editor.rs`)**: PDF だけでなく `.docx` / `.xlsx` / `.pptx` / `.jtd` / `.md` 等を開いた状態からそのまま `ファイル > 情報公開用の墨塗り（PDF）…` を起動でき、内部で自動 PDF 化して墨塗りダイアログへ直結する（デスクトップ・Web/WASM 両対応、原本ファイルは変更しない）。法令プロファイル切替チップ・候補ごとの根拠条項クリック切替・ページ上ドラッグ矩形指定＆ライブ赤枠プレビュー（PDF 時）・OCR 候補検出（デスクトップ）・編集案保存/読込・決裁用半透明赤枠プレビュー PDF 出力（デスクトップ＆WASM）・開示前検品・不開示箇所一覧表同時出力に対応し、Web 版（`docs.sorane.dev`）でも文書データをサーバへ一切送信せずブラウザ内 WASM で完結する。
+
+---
+
+## 11. 包括的情報漏洩対策（OOXML 盲点封じ・Content DLP / MCP DLP・ローカル残留対策・表データ匿名化）
+
+1. **OOXML サニタイズ盲点封じと GUI サニタイズダイアログ (`crates/ibis-formats/src/sanitize/ooxml_hardening.rs`, `crates/ibis-office-shell/src/sanitize_dialog.rs`)**:
+   - `<a:srcRect>` でトリミングされた JPEG/PNG/GIF/WebP 画像の見えない外枠ピクセルの不可逆クロップ（`crop_images_irreversibly`）、Excel ピボットキャッシュ／テーブル（`xl/pivotCache/*`, `xl/pivotTables/*`）、埋め込み OLE／添付パッケージ（`*/embeddings/*`）、PowerPoint 非表示スライド（`show="0"`）と専属ノート、スライド枠外図形、サムネイル（`docProps/thumbnail.*`）、プリンタ設定（`*/printerSettings/*`）、外部ブックリンク／DB 接続設定／クエリテーブル／非表示 `definedName`／Word 外部 `attachedTemplate` を検出・完全除去する。
+   - デスクトップ／Web（WASM）の `ファイル > 送信前リスク検査とサニタイズ…`（`file.sanitize`）から潜在リスク一覧の確認と選択的無害化コピー書き出しを実行できる。
+2. **コンテンツ DLP スキャナとローカル LLM／MCP DLP ガード (`crates/ibis-formats/src/content_dlp.rs`, `crates/ibis-office-shell/src/ai_dlp.rs`, `crates/ibis-doc-service/src/service.rs`)**:
+   - **Content DLP (`scan_content_dlp`, `mask_content_dlp`)**: 秘密鍵 PEM、クラウド API キー、JWT、認証情報代入、マイナンバー（12 桁チェックディジット検証）、クレジットカード（Luhn 検証）、口座番号、メールアドレス、日本の電話番号を高精度で検出し、`[REDACTED:...]` へ決定論的マスクする。
+   - **ローカルループバック LLM 判定と送信前プリフライト (`ai_dlp.rs`)**: `127.0.0.1` / `localhost` / `[::1]` 等のローカルループバックエンドポイントへの AI 送信はデータ外部送出を伴わないため機密文書・保護文書でも許可し、外部クラウド AI 送信時のみ PEM／API キーを含む送信を即座に遮断し、PII／JWT／認証情報は送信直前に自動マスクする（プロンプト・添付・文書コンテキスト・MCP ツール実行結果すべてに適用）。
+   - **MCP サーバー側 DLP ガード (`McpDlpMode`)**: 既定値 `block_confidential` により、外部 AI エージェント（`ibis-mcp` CLI / HTTP）が機密文書（Confidential / Restricted）の本文・構造を読み取るツール呼び出しを `dlp_blocked` で拒否する。`--mcp-dlp-mode mask_pii_on_read` で読取返却 JSON 内の PII/秘密情報を自動マスクでき、`--allow-confidential-mcp`（または `allow_all`）で明示解除できる（現ポリシーは `app_get_dlp_policy` で確認）。
+3. **ローカル残留・意図しない平文ダウングレード・履歴/クラッシュログ露出対策 (`crates/ibis-office-base/src/cache_cleanup.rs`, `crates/ibis-office-shell/src/{file_actions,host_editor,embed,recent_files,autorecover,backup_copy,backup_save,save,crash_report,chrome_defaults,start_view,app,read_file,editor}.rs`)**:
+   - 一時作業ディレクトリを `new_work_dir` + `TempDirGuard` へ統一し、エラー時・クラッシュ時を含め `clean_stale_ephemeral_exports_in` により 1 時間超の残留エクスポート／印刷一時ディレクトリ（`print-*`, `export-*`, `ibisoffice-export-*`, `ibisoffice-html-*`, `ibisoffice-foi-src-*`）を 1 GiB 閾値未満でも自動削除する。
+   - パスワード保護／`.age`／OpenPGP エンベロープ付き文書から HTML・PNG・GIF・テンプレート・マクロ除去・CSV 等へ暗号化なしで書き出す際、`confirm_plaintext_downgrade` がデスクトップ・Web（WASM）双方（`save_copy` / `browser_export_kind` / `export_workbook_html` を含む）で平文出力の確認ダイアログを表示する。
+   - `.age`/`.gpg`/`.pgp` エンベロープ文書および `Restricted`・`極秘`・`読後廃棄`・`持出禁止`・`機密性3`・`TLP:RED` 文書は、`recent_files` 履歴への記録・AutoRecover スナップショット・`Unsaved_*` 保持（`should_skip_autorecover`）に加え、「常にバックアップコピーを作成」設定が有効でも `.wbk`/`.xlk`/`.xlsx` 自動バックアップ（`backup_copy.rs` / `backup_save.rs` / `save.rs`）を作成しない。メニューバー・スタート画面からは「履歴をすべて消去」（`file.recent.clear`）を直接実行でき、`crash_report.rs` は OS ホームパスと Content DLP PII/シークレットを自動スクラブしてから共有・コピーする。
+4. **表データの統計的匿名化と `k`-匿名性／`l`-多様性検査 + GUI モーダル (`crates/ibis-formats/src/tabular_anonymize.rs`, `crates/ibis-doc-service/src/tools_anonymize.rs`, `crates/ibis-office-shell/src/tabular_anonymize_dialog.rs`)**:
+   - `.csv`/`.tsv`/`.xlsx` の列ロール自動分類（直接識別子・準識別子・要配慮属性・非機密）および Content DLP スキャンに基づき、削除・マスク・CSPRNG 鍵付き SHA-256 仮名化・日付一般化（和暦 `令和`/`平成`/`昭和`/`大正`/`明治` 対応）・都道府県抽出（47 都道府県）・郵便番号上位桁・年齢階層・数値バケット化を実行し、`target_k` 未満の同値類行を自動抑止して匿名化後 `.csv`/`.xlsx`（数式インジェクション防止のリテラル文字列セル）と生 PII／ソルト非含有の監査 JSON（`sorane.docs.tabular_anonymization_audit.v1`）を書き出す。
+   - デスクトップおよび Web（WASM）のワークブック編集画面から `ファイル > 表データの匿名化…`（`file.anonymize-table`）を開き、対象シート選択・`target_k`/`target_l` 調整・列単位の変換方式クリック切替・リアルタイム `k`/`l`/残留 DLP プレビュー・使い捨て CSPRNG ソルトによる別名保存を実行できる。
+
+
 
 

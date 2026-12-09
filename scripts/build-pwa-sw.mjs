@@ -66,12 +66,12 @@ const manifestPath = join(www, 'pkg/ibis_office_app_bg.manifest.json');
 const wasmManifest = JSON.parse(await readFile(manifestPath, 'utf8'));
 if (wasmManifest.single?.sha256) {
   // The compressed singleton is enough; the four uncompressed chunks are ~70 MiB more.
-  urls.add(`./pkg/wasm-br.${wasmManifest.single.sha256}.bin`);
   urls.add(`./pkg/br/${wasmManifest.single.sha256}.wasm`);
+  bytes += await fileBytes(join(www, 'pkg', `wasm-br.${wasmManifest.single.sha256}.bin`));
 } else if (wasmManifest.chunks?.length && wasmManifest.chunks.every((c) => c.br?.sha256)) {
   for (const chunk of wasmManifest.chunks) {
-    urls.add(`./pkg/wasm-br.${chunk.br.sha256}.bin`);
     urls.add(`./pkg/br/${chunk.br.sha256}.wasm`);
+    bytes += await fileBytes(join(www, 'pkg', `wasm-br.${chunk.br.sha256}.bin`));
   }
 } else {
   for (const chunk of wasmManifest.chunks ?? []) {
@@ -114,15 +114,28 @@ for (const url of urls) {
 }
 existing.sort();
 
+const fallbackChunks = [];
+for (const chunk of wasmManifest.chunks ?? []) {
+  if (!chunk?.file) continue;
+  const url = './pkg/' + chunk.file;
+  if (urls.has(url)) continue;
+  const path = join(www, url.replace(/^\.\//, ''));
+  const size = await fileBytes(path);
+  if (size > 0) fallbackChunks.push(url);
+}
+fallbackChunks.sort();
+
 const revisionSource = JSON.stringify({
   wasm: wasmManifest.sha256,
-  urls: existing.filter((url) => !url.includes('/pkg/br/')),
+  urls: existing,
+  fallbackChunks,
 });
 const revision = createHash('sha256').update(revisionSource).digest('hex').slice(0, 16);
 const precache = {
   version: '1',
   revision,
   urls: existing,
+  fallbackChunks,
   bytes,
   wasm: wasmManifest.sha256,
 };

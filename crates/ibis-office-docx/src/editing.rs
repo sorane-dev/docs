@@ -192,10 +192,11 @@ actions!(
 pub fn key_bindings() -> Vec<KeyBinding> {
     let c = Some(TEXT_CONTEXT);
     let p = Some(super::find::FIND_PANEL_CONTEXT);
-    let m = |k: &str| if cfg!(target_os = "macos") { format!("cmd-{k}") } else { format!("ctrl-{k}") };
-    let word = |k: &str| if cfg!(target_os = "macos") { format!("alt-{k}") } else { format!("ctrl-{k}") };
-    let outline = |k: &str| if cfg!(target_os = "macos") { format!("ctrl-shift-{k}") } else { format!("alt-shift-{k}") };
-    vec![
+    let mac = crate::shell::app::is_mac();
+    let m = |k: &str| if mac { format!("cmd-{k}") } else { format!("ctrl-{k}") };
+    let word = |k: &str| if mac { format!("alt-{k}") } else { format!("ctrl-{k}") };
+    let outline = |k: &str| if mac { format!("ctrl-shift-{k}") } else { format!("alt-shift-{k}") };
+    let mut keys = vec![
         KeyBinding::new(&word("backspace"), DeleteWordBackward, c),
         KeyBinding::new(&word("delete"), DeleteWordForward, c),
         KeyBinding::new("pageup", PageUp, c),
@@ -205,14 +206,14 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(&m("1"), LineSpacingSingle, c),
         KeyBinding::new(&m("5"), LineSpacingOneAndHalf, c),
         KeyBinding::new(&m("2"), LineSpacingDouble, c),
-        KeyBinding::new(&(if cfg!(target_os = "macos") { "alt-cmd-1" } else { "alt-ctrl-1" }), ApplyHeading1, c),
-        KeyBinding::new(&(if cfg!(target_os = "macos") { "alt-cmd-2" } else { "alt-ctrl-2" }), ApplyHeading2, c),
-        KeyBinding::new(&(if cfg!(target_os = "macos") { "alt-cmd-3" } else { "alt-ctrl-3" }), ApplyHeading3, c),
+        KeyBinding::new(if mac { "alt-cmd-1" } else { "alt-ctrl-1" }, ApplyHeading1, c),
+        KeyBinding::new(if mac { "alt-cmd-2" } else { "alt-ctrl-2" }, ApplyHeading2, c),
+        KeyBinding::new(if mac { "alt-cmd-3" } else { "alt-ctrl-3" }, ApplyHeading3, c),
         KeyBinding::new(&m("shift-n"), ApplyNormalStyle, c),
         KeyBinding::new(&m("shift-d"), ToggleDoubleUnderline, c),
         KeyBinding::new(&m("shift-w"), ToggleWordUnderline, c),
-        KeyBinding::new(&(if cfg!(target_os = "macos") { "alt-cmd-f" } else { "alt-ctrl-f" }), InsertFootnote, c),
-        KeyBinding::new(&(if cfg!(target_os = "macos") { "alt-cmd-e" } else { "alt-ctrl-e" }), InsertEndnote, c),
+        KeyBinding::new(if mac { "alt-cmd-f" } else { "alt-ctrl-f" }, InsertFootnote, c),
+        KeyBinding::new(if mac { "alt-cmd-e" } else { "alt-ctrl-e" }, InsertEndnote, c),
         KeyBinding::new(&m("shift-l"), ToggleBulletList, c),
         KeyBinding::new(&m("shift-m"), ToggleMarkdownSource, c),
         KeyBinding::new(&m("shift-m"), ToggleMarkdownSource, Some(crate::markdown_source::MARKDOWN_SOURCE_CONTEXT)),
@@ -248,10 +249,10 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-home", SelectLineStart, c),
         KeyBinding::new("shift-end", SelectLineEnd, c),
         // ⌘← ⌘→ are the line's start and end on a Mac; Ctrl+← Ctrl+→ are the words' on Windows and Linux (as Word's), where Home and End are the line's.
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-left" } else { "home" }, LineStart, c),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-right" } else { "end" }, LineEnd, c),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-left" } else { "shift-home" }, SelectLineStart, c),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-right" } else { "shift-end" }, SelectLineEnd, c),
+        KeyBinding::new(if mac { "cmd-left" } else { "home" }, LineStart, c),
+        KeyBinding::new(if mac { "cmd-right" } else { "end" }, LineEnd, c),
+        KeyBinding::new(if mac { "cmd-shift-left" } else { "shift-home" }, SelectLineStart, c),
+        KeyBinding::new(if mac { "cmd-shift-right" } else { "shift-end" }, SelectLineEnd, c),
         KeyBinding::new(&m("up"), DocumentStart, c),
         KeyBinding::new(&m("down"), DocumentEnd, c),
         KeyBinding::new(&m("home"), DocumentStart, c),
@@ -288,21 +289,12 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(&m("f"), OpenFind, c),
         KeyBinding::new(&m("k"), OpenLink, c),
         // Replace: ⇧⌘H on a Mac, Ctrl+H on Windows and Linux (Ctrl+Shift+H is the hidden text's, as Word's).
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-h" } else { "ctrl-h" }, OpenFind, c),
-        // ⌘G / ⇧⌘G are Mac only (Windows and Linux: F3 / Shift+F3; Ctrl+G is not Find Next).
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-g", FindNext, c),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-g", FindPrevious, c),
+        KeyBinding::new(if mac { "cmd-shift-h" } else { "ctrl-h" }, OpenFind, c),
         KeyBinding::new("f3", FindNext, c),
         KeyBinding::new("shift-f3", FindPrevious, c),
         // The same keys with the focus in the find panel's fields.
         KeyBinding::new(&m("f"), OpenFind, p),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-h" } else { "ctrl-h" }, OpenFind, p),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-g", FindNext, p),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-g", FindPrevious, p),
+        KeyBinding::new(if mac { "cmd-shift-h" } else { "ctrl-h" }, OpenFind, p),
         KeyBinding::new("f3", FindNext, p),
         KeyBinding::new("shift-f3", FindPrevious, p),
         KeyBinding::new("alt-cmd-g", OpenGoTo, c),
@@ -314,8 +306,6 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-c", CopyFormat, c),
         KeyBinding::new("alt-cmd-v", PasteFormat, c),
         KeyBinding::new("alt-ctrl-v", PasteFormat, c),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-shift-v", PasteFormat, c),
         KeyBinding::new("escape", CancelFormatBrush, c),
         KeyBinding::new(&m("shift-8"), ToggleFormattingMarks, c),
         KeyBinding::new(&m("8"), ToggleFormattingMarks, c),
@@ -332,11 +322,20 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(&m("shift-f11"), UnlockField, c),
         KeyBinding::new("ctrl-shift-f11", UnlockField, c),
         KeyBinding::new("ctrl-shift-h", ToggleHidden, c),
-        // ⇧⌘X is a Mac key (Ctrl+Shift+X is Word for Windows' XML tag view; hidden text is Ctrl+Shift+H).
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-x", ToggleHidden, c),
-        KeyBinding::new(if cfg!(target_os = "macos") { "alt-cmd-s" } else { "alt-ctrl-s" }, ToggleSplit, None),
-    ]
+        KeyBinding::new(if mac { "alt-cmd-s" } else { "alt-ctrl-s" }, ToggleSplit, None),
+    ];
+    if mac {
+        // ⌘G / ⇧⌘G are Mac only (Windows and Linux: F3 / Shift+F3; Ctrl+G is not Find Next); ⇧⌘X is Mac hidden text.
+        keys.extend([
+            KeyBinding::new("cmd-g", FindNext, c),
+            KeyBinding::new("cmd-shift-g", FindPrevious, c),
+            KeyBinding::new("cmd-g", FindNext, p),
+            KeyBinding::new("cmd-shift-g", FindPrevious, p),
+            KeyBinding::new("ctrl-shift-v", PasteFormat, c),
+            KeyBinding::new("cmd-shift-x", ToggleHidden, c),
+        ]);
+    }
+    keys
 }
 
 /// A line of text on a page, from the layout (points from the page's
@@ -2701,28 +2700,10 @@ impl BaseEditor {
 
     /// 画像コンテンツ コントロールの差し替えファイルを選択して実行
     pub(crate) fn doc_pick_replace_picture_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false,
-                extensions: Vec::new(),
-                multiple: false,
-                prompt: Some(crate::shell::i18n::text("_shell.insert")),
-            });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                let Ok(data) = std::fs::read(&path) else { return };
-                let format = ibis_doc_model::MediaFormat::from_path(&path.to_string_lossy());
-                this.update(cx, |this, cx| {
-                    this.replace_picture_control_around_caret(data, format, false, cx);
-                }).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        let _ = (window, cx);
+        self.pick_file_bytes(Some(crate::shell::i18n::text("_shell.insert")), Vec::new(), window, cx, |this, name, data, _, cx| {
+            let format = ibis_doc_model::MediaFormat::from_path(&name);
+            this.replace_picture_control_around_caret(data, format, false, cx);
+        });
     }
 
     /// 文書パーツギャラリー コンテンツ コントロールの新規挿入 (DOCX-FORM-008):
@@ -4544,7 +4525,18 @@ impl BaseEditor {
             .detach();
         }
         #[cfg(target_family = "wasm")]
-        self.compare_law_with_browser_file(window, cx);
+        {
+            self.pick_file_bytes(Some(crate::shell::i18n::text("_shell.open")), Vec::new(), window, cx, |this, name, data, window, cx| {
+                if crate::shell::editor::BaseEditor::is_law_comparison_bytes(&name, &data)
+                    || (this.has_web_law_source()
+                        && std::str::from_utf8(&data).ok().and_then(|s| ibis_lawtext::parse_law_input(s).ok()).is_some())
+                {
+                    this.compare_law_with_picked_bytes(name, data, window, cx);
+                } else {
+                    this.compare_with_bytes(&data, cx);
+                }
+            });
+        }
     }
 
     /// 比較の設定: `which` 0 formatting, 1 case, 2 tables, 3 white space, 4 headers, 5 footnotes, 6 comments, 7 fields.
@@ -4567,13 +4559,20 @@ impl BaseEditor {
 
     /// The changes from the document in the file at `path` to this one, as tracked changes.
     pub fn compare_with_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        let data = std::fs::read(path).ok();
-        #[cfg(not(target_family = "wasm"))] // the web build has no read_file (no protected files are opened there)
-        if let Some(message) = data.as_deref().and_then(crate::shell::read_file::protected_message) {
+        let Some(data) = std::fs::read(path).ok() else {
+            self.status = Some(crate::shell::i18n::text("docx.merge-panel.cannot-read-file").into());
+            return cx.notify();
+        };
+        self.compare_with_bytes(&data, cx);
+    }
+
+    /// The changes from the document in `data` to this one, as tracked changes.
+    pub fn compare_with_bytes(&mut self, data: &[u8], cx: &mut Context<Self>) {
+        if let Some(message) = crate::shell::read_file::protected_message(data) {
             self.status = Some(message.into());
             return cx.notify();
         }
-        let original = data.and_then(|data| ibis_odf::read(&data).ok()).and_then(|p| p.flow);
+        let original = ibis_odf::read(data).ok().and_then(|p| p.flow);
         let Some(original) = original else {
             self.status = Some(crate::shell::i18n::text("docx.merge-panel.cannot-read-file").into());
             return cx.notify();
@@ -4602,21 +4601,13 @@ impl BaseEditor {
 
     /// 校閲 > 比較 > 比較結果を新しい文書として作成… (Word's Compare into New Document)
     pub(crate) fn pick_compare_file_new_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, extensions: Vec::new(), multiple: false, prompt: Some(crate::shell::i18n::text("_shell.open")) });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                this.update(cx, |this, cx| this.compare_with_file_new_doc(&path, cx)).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        let _ = (window, cx);
+        self.pick_file_bytes(Some(crate::shell::i18n::text("_shell.open")), Vec::new(), window, cx, |this, _, data, _, cx| {
+            this.compare_with_bytes_new_doc(&data, cx);
+        });
     }
 
     /// Compares this document with `path` and opens the result as a new document ("比較結果" / Compare Result).
+    #[allow(dead_code)]
     pub(crate) fn compare_with_file_new_doc(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         #[cfg(not(target_family = "wasm"))]
         {
@@ -4626,32 +4617,41 @@ impl BaseEditor {
         self.compare_with_file(path, cx);
     }
 
+    /// Compares this document with `data` and renames it as a new comparison result document.
+    pub(crate) fn compare_with_bytes_new_doc(&mut self, data: &[u8], cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.path = None;
+        }
+        self.file_name = Some(crate::shell::i18n::text("docx.compare.result-title").into());
+        self.compare_with_bytes(data, cx);
+    }
+
     /// 校閲 > 文書の結合 (DOCX-REVIEW-016 / docx.combine):
     /// The file picked is combined with this document; revisions from both authors are preserved.
     pub(crate) fn pick_combine_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, extensions: Vec::new(), multiple: false, prompt: Some(crate::shell::i18n::text("_shell.open")) });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                this.update(cx, |this, cx| this.combine_with_file(&path, cx)).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        let _ = (window, cx);
+        self.pick_file_bytes(Some(crate::shell::i18n::text("_shell.open")), Vec::new(), window, cx, |this, _, data, _, cx| {
+            this.combine_with_bytes(&data, cx);
+        });
     }
 
     /// Combines the document in the file at `path` with this one, merging revisions and comments.
     pub fn combine_with_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        let data = std::fs::read(path).ok();
+        let Some(data) = std::fs::read(path).ok() else {
+            self.status = Some(crate::shell::i18n::text("docx.merge-panel.cannot-read-file").into());
+            return cx.notify();
+        };
+        self.combine_with_bytes(&data, cx);
+    }
+
+    /// Combines the document in `data` with this one, merging revisions and comments.
+    pub fn combine_with_bytes(&mut self, data: &[u8], cx: &mut Context<Self>) {
         #[cfg(not(target_family = "wasm"))] // the web build has no read_file (no protected files are opened there)
-        if let Some(message) = data.as_deref().and_then(crate::shell::read_file::protected_message) {
+        if let Some(message) = crate::shell::read_file::protected_message(data) {
             self.status = Some(message.into());
             return cx.notify();
         }
-        let other = data.and_then(|data| ibis_odf::read(&data).ok()).and_then(|p| p.flow);
+        let other = ibis_odf::read(data).ok().and_then(|p| p.flow);
         let Some(other) = other else {
             self.status = Some(crate::shell::i18n::text("docx.merge-panel.cannot-read-file").into());
             return cx.notify();
@@ -5301,20 +5301,10 @@ impl BaseEditor {
 
     /// 画像 > ファイルから…: pick a picture file and insert it.
     pub(crate) fn doc_pick_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, extensions: Vec::new(), multiple: false, prompt: Some(crate::shell::i18n::text("_shell.insert")) });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                let Ok(data) = std::fs::read(&path) else { return };
-                let format = ibis_doc_model::MediaFormat::from_path(&path.to_string_lossy());
-                this.update(cx, |this, cx| this.doc_insert_picture(data, format, cx)).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        let _ = (window, cx);
+        self.pick_file_bytes(Some(crate::shell::i18n::text("_shell.insert")), Vec::new(), window, cx, |this, name, data, _, cx| {
+            let format = ibis_doc_model::MediaFormat::from_path(&name);
+            this.doc_insert_picture(data, format, cx);
+        });
     }
 
     /// Replace the picture at `at` with new image `data`.
@@ -5382,41 +5372,19 @@ impl BaseEditor {
 
     /// 図の箇条書き…: pick a picture file for the bullets.
     pub(crate) fn doc_pick_picture_bullet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, extensions: Vec::new(), multiple: false, prompt: Some(crate::shell::i18n::text("docx.bullet.picture").to_string().into()) });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                let Ok(data) = std::fs::read(&path) else { return };
-                let format = ibis_doc_model::MediaFormat::from_path(&path.to_string_lossy());
-                this.update(cx, |this, cx| this.apply_picture_bullet(data, format, cx)).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        let _ = (window, cx);
+        self.pick_file_bytes(Some(crate::shell::i18n::text("docx.bullet.picture")), Vec::new(), window, cx, |this, name, data, _, cx| {
+            let format = ibis_doc_model::MediaFormat::from_path(&name);
+            this.apply_picture_bullet(data, format, cx);
+        });
     }
 
     /// 画像の変更…: pick a picture file and replace the picture at the caret.
     pub(crate) fn doc_pick_replacement_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((target, _, _)) = self.picture_at_caret() else { return };
-        #[cfg(target_family = "wasm")]
-        let _ = target;
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, extensions: Vec::new(), multiple: false, prompt: Some(crate::shell::i18n::text("_docx.change-picture").to_string().into()) });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                let Ok(data) = std::fs::read(&path) else { return };
-                let format = ibis_doc_model::MediaFormat::from_path(&path.to_string_lossy());
-                this.update(cx, |this, cx| this.doc_replace_picture(target, data, format, true, cx)).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        let _ = (window, cx);
+        self.pick_file_bytes(Some(crate::shell::i18n::text("_docx.change-picture")), Vec::new(), window, cx, move |this, name, data, _, cx| {
+            let format = ibis_doc_model::MediaFormat::from_path(&name);
+            this.doc_replace_picture(target, data, format, true, cx);
+        });
     }
 }
 
@@ -8000,9 +7968,20 @@ impl BaseEditor {
             if self.is_git_markdown_preview() {
                 return ibis_formats::markdown::heading_fragment(doc, name);
             }
-            let path = self.file_path()?;
-            let extension = path.extension()?.to_str()?;
-            if !extension.eq_ignore_ascii_case("md") && !extension.eq_ignore_ascii_case("markdown") {
+            let is_md = self.source.as_ref().is_some_and(|s| s.original_markdown().is_some())
+                || self
+                    .file_name
+                    .as_deref()
+                    .and_then(|n| std::path::Path::new(n).extension())
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"));
+            #[cfg(not(target_family = "wasm"))]
+            let is_md = is_md
+                || self
+                    .file_path()
+                    .and_then(|p| p.extension().and_then(|e| e.to_str()).map(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")))
+                    .unwrap_or(false);
+            if !is_md {
                 return None;
             }
             ibis_formats::markdown::heading_fragment(doc, name)

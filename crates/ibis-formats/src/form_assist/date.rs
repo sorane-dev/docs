@@ -113,41 +113,20 @@ pub fn format_date_ja(date: SimpleDate) -> String {
     }
 }
 
-/// Helper to return current local/UTC date as `"YYYY-MM-DD"` on native platforms.
+/// Helper to return current UTC date as `"YYYY-MM-DD"`.
 pub fn current_date_ymd() -> Option<String> {
-    #[cfg(not(target_family = "wasm"))]
-    {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_secs() as i64;
-        let (year, m, d, _, _, _) = civil_datetime_from_unix(secs);
-        Some(format!("{year:04}-{m:02}-{d:02}"))
-    }
-    #[cfg(target_family = "wasm")]
-    {
-        None
-    }
+    let secs = crate::clock::unix_secs()?;
+    let (year, m, d, _, _, _) = civil_datetime_from_unix(secs);
+    Some(format!("{year:04}-{m:02}-{d:02}"))
 }
 
 /// Helper to return current UTC timestamp as ISO-8601 `"YYYY-MM-DDTHH:MM:SSZ"`.
 pub fn current_utc_timestamp_iso() -> String {
-    #[cfg(not(target_family = "wasm"))]
-    {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let (year, m, d, hh, mm, ss) = civil_datetime_from_unix(secs);
-        format!("{year:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
-    }
-    #[cfg(target_family = "wasm")]
-    {
-        "1970-01-01T00:00:00Z".to_string()
-    }
+    let secs = crate::clock::unix_secs().unwrap_or(0);
+    let (year, m, d, hh, mm, ss) = civil_datetime_from_unix(secs);
+    format!("{year:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn civil_datetime_from_unix(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400) as u32;

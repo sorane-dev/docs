@@ -73,6 +73,11 @@ fn mcp_catalog_names_follow_the_naming_rule() {
         "vba_inspect",
         "delivery_validate_school_record",
         "delivery_build_thread_card",
+        "a11y_lint_document",
+        "a11y_restyle_docx",
+        "a11y_import_dtcg_tokens",
+        "a11y_inspect_pdfua",
+        "a11y_stamp_pdfua",
     ];
     let mut seen = std::collections::HashSet::new();
     for tool in catalog() {

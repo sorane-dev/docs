@@ -699,56 +699,267 @@ pub fn inspect_age_header(input: &[u8]) -> Result<AgeHeaderSummary, String> {
     })
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn hkdf_sha256_32(ikm: &[u8], salt: &[u8], info: &[u8]) -> [u8; 32] {
-    use ring::hkdf;
-    struct Key32;
-    impl hkdf::KeyType for Key32 {
-        fn len(&self) -> usize {
-            32
-        }
-    }
-    let s = hkdf::Salt::new(hkdf::HKDF_SHA256, salt);
-    let prk = s.extract(ikm);
+    let hk = hkdf::Hkdf::<Sha256>::new(Some(salt), ikm);
     let mut out = [0u8; 32];
-    prk.expand(&[info], Key32)
-        .expect("HKDF expand 32")
-        .fill(&mut out)
-        .expect("HKDF fill 32");
+    hk.expand(info, &mut out).expect("HKDF expand 32");
     out
 }
 
-#[cfg(not(target_family = "wasm"))]
-fn chacha20poly1305_seal(key: &[u8; 32], nonce12: [u8; 12], plaintext: &[u8]) -> Result<Vec<u8>, String> {
-    use ring::aead;
-    let unbound = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, key)
-        .map_err(|_| "invalid ChaCha20-Poly1305 key".to_string())?;
-    let key = aead::LessSafeKey::new(unbound);
-    let mut buf = plaintext.to_vec();
-    key.seal_in_place_append_tag(
-        aead::Nonce::assume_unique_for_key(nonce12),
-        aead::Aad::empty(),
-        &mut buf,
-    )
-    .map_err(|_| "ChaCha20-Poly1305 seal failed".to_string())?;
-    Ok(buf)
+fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    use hmac::{Hmac, Mac};
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC key");
+    mac.update(data);
+    mac.finalize().into_bytes().into()
 }
 
-#[cfg(not(target_family = "wasm"))]
+fn hmac_sha256_verify(key: &[u8], data: &[u8], expected: &[u8]) -> bool {
+    use hmac::{Hmac, Mac};
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC key");
+    mac.update(data);
+    mac.verify_slice(expected).is_ok()
+}
+
+// ---------------------------------------------------------------------------
+// RFC 8439 ChaCha20-Poly1305 AEAD (constant-time pure Rust)
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn chacha20_quarter_round(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
+    s[a] = s[a].wrapping_add(s[b]);
+    s[d] = (s[d] ^ s[a]).rotate_left(16);
+    s[c] = s[c].wrapping_add(s[d]);
+    s[b] = (s[b] ^ s[c]).rotate_left(12);
+    s[a] = s[a].wrapping_add(s[b]);
+    s[d] = (s[d] ^ s[a]).rotate_left(8);
+    s[c] = s[c].wrapping_add(s[d]);
+    s[b] = (s[b] ^ s[c]).rotate_left(7);
+}
+
+fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
+    let init = [
+        0x6170_7865,
+        0x3320_646e,
+        0x7962_2d32,
+        0x6b20_6574,
+        u32::from_le_bytes(key[0..4].try_into().unwrap()),
+        u32::from_le_bytes(key[4..8].try_into().unwrap()),
+        u32::from_le_bytes(key[8..12].try_into().unwrap()),
+        u32::from_le_bytes(key[12..16].try_into().unwrap()),
+        u32::from_le_bytes(key[16..20].try_into().unwrap()),
+        u32::from_le_bytes(key[20..24].try_into().unwrap()),
+        u32::from_le_bytes(key[24..28].try_into().unwrap()),
+        u32::from_le_bytes(key[28..32].try_into().unwrap()),
+        counter,
+        u32::from_le_bytes(nonce[0..4].try_into().unwrap()),
+        u32::from_le_bytes(nonce[4..8].try_into().unwrap()),
+        u32::from_le_bytes(nonce[8..12].try_into().unwrap()),
+    ];
+    let mut x = init;
+    for _ in 0..10 {
+        chacha20_quarter_round(&mut x, 0, 4, 8, 12);
+        chacha20_quarter_round(&mut x, 1, 5, 9, 13);
+        chacha20_quarter_round(&mut x, 2, 6, 10, 14);
+        chacha20_quarter_round(&mut x, 3, 7, 11, 15);
+        chacha20_quarter_round(&mut x, 0, 5, 10, 15);
+        chacha20_quarter_round(&mut x, 1, 6, 11, 12);
+        chacha20_quarter_round(&mut x, 2, 7, 8, 13);
+        chacha20_quarter_round(&mut x, 3, 4, 9, 14);
+    }
+    let mut out = [0u8; 64];
+    for i in 0..16 {
+        let w = x[i].wrapping_add(init[i]).to_le_bytes();
+        out[i * 4..i * 4 + 4].copy_from_slice(&w);
+    }
+    out
+}
+
+fn chacha20_xor(key: &[u8; 32], mut counter: u32, nonce: &[u8; 12], data: &mut [u8]) {
+    for chunk in data.chunks_mut(64) {
+        let block = chacha20_block(key, counter, nonce);
+        for (dst, &k) in chunk.iter_mut().zip(block.iter()) {
+            *dst ^= k;
+        }
+        counter = counter.wrapping_add(1);
+    }
+}
+
+fn poly1305_mac(otk: &[u8; 32], msg: &[u8]) -> [u8; 16] {
+    let t0 = u32::from_le_bytes(otk[0..4].try_into().unwrap());
+    let t1 = u32::from_le_bytes(otk[4..8].try_into().unwrap());
+    let t2 = u32::from_le_bytes(otk[8..12].try_into().unwrap());
+    let t3 = u32::from_le_bytes(otk[12..16].try_into().unwrap());
+
+    let r0 = (t0 & 0x03ff_ffff) as u64;
+    let r1 = (((t0 >> 26) | (t1 << 6)) & 0x03ff_ff03) as u64;
+    let r2 = (((t1 >> 20) | (t2 << 12)) & 0x03ff_c0ff) as u64;
+    let r3 = (((t2 >> 14) | (t3 << 18)) & 0x03f0_3fff) as u64;
+    let r4 = ((t3 >> 8) & 0x000f_ffff) as u64;
+
+    let s1 = r1 * 5;
+    let s2 = r2 * 5;
+    let s3 = r3 * 5;
+    let s4 = r4 * 5;
+
+    let (mut h0, mut h1, mut h2, mut h3, mut h4) = (0u64, 0u64, 0u64, 0u64, 0u64);
+
+    for chunk in msg.chunks(16) {
+        let mut block = [0u8; 16];
+        let hibit: u64 = if chunk.len() == 16 {
+            block.copy_from_slice(chunk);
+            1 << 24
+        } else {
+            block[..chunk.len()].copy_from_slice(chunk);
+            block[chunk.len()] = 1;
+            0
+        };
+        h0 += (u32::from_le_bytes(block[0..4].try_into().unwrap()) & 0x03ff_ffff) as u64;
+        h1 += ((u32::from_le_bytes(block[3..7].try_into().unwrap()) >> 2) & 0x03ff_ffff) as u64;
+        h2 += ((u32::from_le_bytes(block[6..10].try_into().unwrap()) >> 4) & 0x03ff_ffff) as u64;
+        h3 += ((u32::from_le_bytes(block[9..13].try_into().unwrap()) >> 6) & 0x03ff_ffff) as u64;
+        h4 += ((u32::from_le_bytes(block[12..16].try_into().unwrap()) >> 8) as u64) | hibit;
+
+        let d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1;
+        let d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2;
+        let d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3;
+        let d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4;
+        let d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0;
+
+        let mut c = d0 >> 26;
+        h0 = d0 & 0x03ff_ffff;
+        let d1 = d1 + c;
+        c = d1 >> 26;
+        h1 = d1 & 0x03ff_ffff;
+        let d2 = d2 + c;
+        c = d2 >> 26;
+        h2 = d2 & 0x03ff_ffff;
+        let d3 = d3 + c;
+        c = d3 >> 26;
+        h3 = d3 & 0x03ff_ffff;
+        let d4 = d4 + c;
+        c = d4 >> 26;
+        h4 = d4 & 0x03ff_ffff;
+        h0 += c * 5;
+        c = h0 >> 26;
+        h0 &= 0x03ff_ffff;
+        h1 += c;
+    }
+
+    let mut c = h1 >> 26;
+    h1 &= 0x03ff_ffff;
+    h2 += c;
+    c = h2 >> 26;
+    h2 &= 0x03ff_ffff;
+    h3 += c;
+    c = h3 >> 26;
+    h3 &= 0x03ff_ffff;
+    h4 += c;
+    c = h4 >> 26;
+    h4 &= 0x03ff_ffff;
+    h0 += c * 5;
+    c = h0 >> 26;
+    h0 &= 0x03ff_ffff;
+    h1 += c;
+
+    let mut g0 = h0 + 5;
+    c = g0 >> 26;
+    g0 &= 0x03ff_ffff;
+    let mut g1 = h1 + c;
+    c = g1 >> 26;
+    g1 &= 0x03ff_ffff;
+    let mut g2 = h2 + c;
+    c = g2 >> 26;
+    g2 &= 0x03ff_ffff;
+    let mut g3 = h3 + c;
+    c = g3 >> 26;
+    g3 &= 0x03ff_ffff;
+    let g4 = h4.wrapping_add(c).wrapping_sub(1 << 26);
+
+    let mask = ((g4 >> 63) as u64).wrapping_sub(1);
+    h0 = (h0 & !mask) | (g0 & mask);
+    h1 = (h1 & !mask) | (g1 & mask);
+    h2 = (h2 & !mask) | (g2 & mask);
+    h3 = (h3 & !mask) | (g3 & mask);
+    h4 = (h4 & !mask) | (g4 & mask);
+
+    let f0 = (h0 | (h1 << 26)) & 0xffff_ffff;
+    let f1 = ((h1 >> 6) | (h2 << 20)) & 0xffff_ffff;
+    let f2 = ((h2 >> 12) | (h3 << 14)) & 0xffff_ffff;
+    let f3 = ((h3 >> 18) | (h4 << 8)) & 0xffff_ffff;
+
+    let mut f = f0 + u32::from_le_bytes(otk[16..20].try_into().unwrap()) as u64;
+    let o0 = (f as u32).to_le_bytes();
+    f = f1 + u32::from_le_bytes(otk[20..24].try_into().unwrap()) as u64 + (f >> 32);
+    let o1 = (f as u32).to_le_bytes();
+    f = f2 + u32::from_le_bytes(otk[24..28].try_into().unwrap()) as u64 + (f >> 32);
+    let o2 = (f as u32).to_le_bytes();
+    f = f3 + u32::from_le_bytes(otk[28..32].try_into().unwrap()) as u64 + (f >> 32);
+    let o3 = (f as u32).to_le_bytes();
+
+    let mut tag = [0u8; 16];
+    tag[0..4].copy_from_slice(&o0);
+    tag[4..8].copy_from_slice(&o1);
+    tag[8..12].copy_from_slice(&o2);
+    tag[12..16].copy_from_slice(&o3);
+    tag
+}
+
+fn poly1305_aead_tag(key: &[u8; 32], nonce12: &[u8; 12], aad: &[u8], ciphertext: &[u8]) -> [u8; 16] {
+    let block0 = chacha20_block(key, 0, nonce12);
+    let mut otk = [0u8; 32];
+    otk.copy_from_slice(&block0[0..32]);
+
+    let aad_pad = (16 - (aad.len() % 16)) % 16;
+    let ct_pad = (16 - (ciphertext.len() % 16)) % 16;
+    let mut mac_data = Vec::with_capacity(aad.len() + aad_pad + ciphertext.len() + ct_pad + 16);
+    mac_data.extend_from_slice(aad);
+    mac_data.resize(mac_data.len() + aad_pad, 0);
+    mac_data.extend_from_slice(ciphertext);
+    mac_data.resize(mac_data.len() + ct_pad, 0);
+    mac_data.extend_from_slice(&(aad.len() as u64).to_le_bytes());
+    mac_data.extend_from_slice(&(ciphertext.len() as u64).to_le_bytes());
+    poly1305_mac(&otk, &mac_data)
+}
+
+fn chacha20poly1305_seal_aad(
+    key: &[u8; 32],
+    nonce12: [u8; 12],
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Vec<u8> {
+    let mut ct = plaintext.to_vec();
+    chacha20_xor(key, 1, &nonce12, &mut ct);
+    let tag = poly1305_aead_tag(key, &nonce12, aad, &ct);
+    ct.extend_from_slice(&tag);
+    ct
+}
+
+fn chacha20poly1305_open_aad(
+    key: &[u8; 32],
+    nonce12: [u8; 12],
+    aad: &[u8],
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, String> {
+    use subtle::ConstantTimeEq as _;
+    if ciphertext.len() < 16 {
+        return Err("ChaCha20-Poly1305 ciphertext too short".to_string());
+    }
+    let (ct, tag) = ciphertext.split_at(ciphertext.len() - 16);
+    let expected = poly1305_aead_tag(key, &nonce12, aad, ct);
+    if !bool::from(expected.ct_eq(tag)) {
+        return Err("ChaCha20-Poly1305 decryption failed (wrong key or tampered ciphertext)".to_string());
+    }
+    let mut plain = ct.to_vec();
+    chacha20_xor(key, 1, &nonce12, &mut plain);
+    Ok(plain)
+}
+
+fn chacha20poly1305_seal(key: &[u8; 32], nonce12: [u8; 12], plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    Ok(chacha20poly1305_seal_aad(key, nonce12, b"", plaintext))
+}
+
 fn chacha20poly1305_open(key: &[u8; 32], nonce12: [u8; 12], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
-    use ring::aead;
-    let unbound = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, key)
-        .map_err(|_| "invalid ChaCha20-Poly1305 key".to_string())?;
-    let key = aead::LessSafeKey::new(unbound);
-    let mut buf = ciphertext.to_vec();
-    let plain = key
-        .open_in_place(
-            aead::Nonce::assume_unique_for_key(nonce12),
-            aead::Aad::empty(),
-            &mut buf,
-        )
-        .map_err(|_| "ChaCha20-Poly1305 decryption failed (wrong key or tampered ciphertext)".to_string())?;
-    Ok(plain.to_vec())
+    chacha20poly1305_open_aad(key, nonce12, b"", ciphertext)
 }
 
 fn stream_nonce(counter: u64, is_final: bool) -> [u8; 12] {
@@ -771,7 +982,6 @@ fn push_wrapped_b64(out: &mut Vec<u8>, data: &[u8]) {
 
 /// Encrypt `plaintext` using `age-encryption.org/v1` for one or more recipients
 /// (`age1...` and/or `ssh-ed25519 ...`).
-#[cfg(not(target_family = "wasm"))]
 pub fn encrypt_age(
     plaintext: &[u8],
     recipients: &[AgeRecipient],
@@ -839,10 +1049,9 @@ pub fn encrypt_age(
 
     header.extend_from_slice(b"---");
     let hmac_key_bytes = hkdf_sha256_32(&file_key, b"", b"header");
-    let hmac_key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &hmac_key_bytes);
-    let mac = ring::hmac::sign(&hmac_key, &header);
+    let mac = hmac_sha256(&hmac_key_bytes, &header);
     header.push(b' ');
-    header.extend_from_slice(STANDARD_NO_PAD.encode(mac.as_ref()).as_bytes());
+    header.extend_from_slice(STANDARD_NO_PAD.encode(mac).as_bytes());
     header.push(b'\n');
 
     // STREAM payload
@@ -873,7 +1082,6 @@ pub fn encrypt_age(
 
 /// Decrypt an `age-encryption.org/v1` ciphertext using an `AGE-SECRET-KEY-1...`
 /// secret key OR a 64-hex-char Ed25519 seed (matching an `ssh-ed25519` stanza).
-#[cfg(not(target_family = "wasm"))]
 pub fn decrypt_age(ciphertext: &[u8], identity_secret: &str) -> Result<Vec<u8>, String> {
     let parsed = parse_age_file(ciphertext)?;
     let trimmed = identity_secret.trim();
@@ -920,16 +1128,13 @@ pub fn decrypt_age(ciphertext: &[u8], identity_secret: &str) -> Result<Vec<u8>, 
         }
     } else if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
         // 32-byte Ed25519 seed -> derive ssh-ed25519 public blob + X25519 scalar!
-        use ring::signature::{Ed25519KeyPair, KeyPair as _};
         let mut seed = [0u8; 32];
         for (i, slot) in seed.iter_mut().enumerate() {
             *slot = u8::from_str_radix(&trimmed[i * 2..i * 2 + 2], 16)
                 .map_err(|_| "invalid Ed25519 seed hex".to_string())?;
         }
-        let kp = Ed25519KeyPair::from_seed_unchecked(&seed)
-            .map_err(|_| "invalid Ed25519 seed".to_string())?;
-        let mut ed_pub = [0u8; 32];
-        ed_pub.copy_from_slice(kp.public_key().as_ref());
+        let signing_key = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let ed_pub: [u8; 32] = signing_key.verifying_key().to_bytes();
         let my_x_pub = ed25519_pub_to_x25519(&ed_pub)?;
         let my_x_sk = ed25519_seed_to_x25519_scalar(&seed);
 
@@ -986,9 +1191,9 @@ pub fn decrypt_age(ciphertext: &[u8], identity_secret: &str) -> Result<Vec<u8>, 
 
     // Verify header MAC in constant time before decrypting payload.
     let hmac_key_bytes = hkdf_sha256_32(&file_key, b"", b"header");
-    let hmac_key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &hmac_key_bytes);
-    ring::hmac::verify(&hmac_key, &parsed.header_without_mac, &parsed.mac)
-        .map_err(|_| "age header MAC verification failed (tampered header)".to_string())?;
+    if !hmac_sha256_verify(&hmac_key_bytes, &parsed.header_without_mac, &parsed.mac) {
+        return Err("age header MAC verification failed (tampered header)".to_string());
+    }
 
     if parsed.payload.len() < 16 + STREAM_TAG_SIZE {
         return Err("truncated age STREAM payload".to_string());
@@ -1016,7 +1221,7 @@ pub fn decrypt_age(ciphertext: &[u8], identity_secret: &str) -> Result<Vec<u8>, 
     Ok(plaintext)
 }
 
-#[cfg(all(test, not(target_family = "wasm")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1128,5 +1333,48 @@ mod tests {
 
         let mut rng = lcg_random(0x2026_A6E2);
         assert!(encrypt_age(b"hello", &[], false, &mut rng).is_err());
+    }
+
+    #[test]
+    fn rfc8439_section_2_8_2_chacha20_poly1305_test_vector() {
+        let key: [u8; 32] = [
+            0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d,
+            0x8e, 0x8f, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b,
+            0x9c, 0x9d, 0x9e, 0x9f,
+        ];
+        let nonce: [u8; 12] = [
+            0x07, 0x00, 0x00, 0x00, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
+        ];
+        let aad: [u8; 12] = [
+            0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7,
+        ];
+        let plaintext = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+        let expected_ct: [u8; 114] = [
+            0xd3, 0x1a, 0x8d, 0x34, 0x64, 0x8e, 0x60, 0xdb, 0x7b, 0x86, 0xaf, 0xbc, 0x53, 0xef,
+            0x7e, 0xc2, 0xa4, 0xad, 0xed, 0x51, 0x29, 0x6e, 0x08, 0xfe, 0xa9, 0xe2, 0xb5, 0xa7,
+            0x36, 0xee, 0x62, 0xd6, 0x3d, 0xbe, 0xa4, 0x5e, 0x8c, 0xa9, 0x67, 0x12, 0x82, 0xfa,
+            0xfb, 0x69, 0xda, 0x92, 0x72, 0x8b, 0x1a, 0x71, 0xde, 0x0a, 0x9e, 0x06, 0x0b, 0x29,
+            0x05, 0xd6, 0xa5, 0xb6, 0x7e, 0xcd, 0x3b, 0x36, 0x92, 0xdd, 0xbd, 0x7f, 0x2d, 0x77,
+            0x8b, 0x8c, 0x98, 0x03, 0xae, 0xe3, 0x28, 0x09, 0x1b, 0x58, 0xfa, 0xb3, 0x24, 0xe4,
+            0xfa, 0xd6, 0x75, 0x94, 0x55, 0x85, 0x80, 0x8b, 0x48, 0x31, 0xd7, 0xbc, 0x3f, 0xf4,
+            0xde, 0xf0, 0x8e, 0x4b, 0x7a, 0x9d, 0xe5, 0x76, 0xd2, 0x65, 0x86, 0xce, 0xc6, 0x4b,
+            0x61, 0x16,
+        ];
+        let expected_tag: [u8; 16] = [
+            0x1a, 0xe1, 0x0b, 0x59, 0x4f, 0x09, 0xe2, 0x6a, 0x7e, 0x90, 0x2e, 0xcb, 0xd0, 0x60,
+            0x06, 0x91,
+        ];
+
+        let sealed = chacha20poly1305_seal_aad(&key, nonce, &aad, plaintext);
+        assert_eq!(&sealed[..plaintext.len()], &expected_ct);
+        assert_eq!(&sealed[plaintext.len()..], &expected_tag);
+
+        let opened = chacha20poly1305_open_aad(&key, nonce, &aad, &sealed).unwrap();
+        assert_eq!(opened, plaintext);
+
+        // Mutating AAD must reject the tag.
+        let mut bad_aad = aad;
+        bad_aad[0] ^= 0x01;
+        assert!(chacha20poly1305_open_aad(&key, nonce, &bad_aad, &sealed).is_err());
     }
 }

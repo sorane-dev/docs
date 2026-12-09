@@ -1491,14 +1491,9 @@ fn encode_ber_len(out: &mut Vec<u8>, len: usize) {
 }
 
 fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
-    #[cfg(not(target_family = "wasm"))]
-    {
-        let mut bytes = [0; N];
-        getrandom::fill(&mut bytes).map_err(|_| "OS random generator unavailable")?;
-        Ok(bytes)
-    }
-    #[cfg(target_family = "wasm")]
-    Err("Passport card transport requires a native random generator".into())
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|_| "OS random generator unavailable")?;
+    Ok(bytes)
 }
 
 #[cfg(test)]

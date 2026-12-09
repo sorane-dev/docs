@@ -1425,7 +1425,6 @@ pub(crate) fn menus(_editor: &BaseEditor, menus: &mut Menus) {
     menus.connect("docx.inspect-document", |this, window, cx| this.open_doc_inspect_panel(window, cx));
     menus.connect("review.compatibility-check", |this, window, cx| this.open_doc_compatibility_panel(window, cx));
     menus.connect("review.pii-check", |this, _, cx| this.pii_check(cx));
-    #[cfg(not(target_family = "wasm"))]
     menus.connect("insert.medical-image", |this, window, cx| this.insert_medical_image(window, cx));
     menus.connect("docx.print-settings", |this, window, cx| this.open_doc_print_panel(window, cx));
     menus.connect("docx.options.print.update-fields", |this, _, cx| this.toggle_update_fields_before_printing(cx));
@@ -2577,7 +2576,7 @@ pub(crate) fn menus(_editor: &BaseEditor, menus: &mut Menus) {
             sub.items.push(MenuItem::tr("docx.text.small-caps").checked(text_style.as_ref().is_some_and(|s| s.small_caps)).disabled(!editing)
                 .on(|this, _, cx| this.toggle_small_caps(cx)).into());
             sub.items.push(MenuItem::tr("docx.text.hidden").checked(text_style.as_ref().is_some_and(|s| s.hidden))
-                .shortcut(if cfg!(target_os = "macos") { "⌘⇧X" } else { "Ctrl+Shift+H" })
+                .shortcut(if crate::shell::app::is_mac() { "⌘⇧X" } else { "Ctrl+Shift+H" })
                 .disabled(!editing)
                 .on(|this, _, cx| this.toggle_hidden(cx)).into());
             sub.items.push(MenuItem::tr("docx.text.outline").checked(text_style.as_ref().is_some_and(|s| s.outline)).disabled(!editing)
@@ -3233,9 +3232,8 @@ pub(crate) fn menus(_editor: &BaseEditor, menus: &mut Menus) {
         if can_edit_review {
             menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.inspect-document").icon("find_in_page").on(|this, window, cx| this.open_doc_inspect_panel(window, cx)).into());
             menus.items_mut(MenuId::Tools).push(crate::shell::pii_check::pii_check_item().into());
-            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
             menus.items_mut(MenuId::Tools).push(crate::shell::submission_copy::menu_item().into());
-            #[cfg(not(target_family = "wasm"))]
             menus.items_mut(MenuId::Tools).push(crate::shell::dicom_dialog::insert_medical_image_item().into());
             menus.items_mut(MenuId::Tools).push(MenuItem::tr("review.compatibility-check").icon("rule").on(|this, window, cx| this.open_doc_compatibility_panel(window, cx)).into());
             menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.template.attach").icon("extension").on(|this, window, cx| this.open_docx_template_panel(window, cx)).into());
@@ -3948,7 +3946,7 @@ pub(crate) fn menus(_editor: &BaseEditor, menus: &mut Menus) {
     table_menu.push(MenuItem::tr("docx.table.to-text").disabled(!_editor.can_table_to_text()).on(|this,_,cx|this.table_to_text(cx)).into());
     table_menu.push(MenuItem::tr("docx.table.from-text").disabled(!_editor.can_text_to_table()).on(|this,_,cx|this.text_to_table(cx)).into());
     table_menu.push(MenuItem::tr("docx.cell.split-grid").disabled(!_editor.can_split_cell_grid()).on(|this,_,cx|this.split_cell_grid(cx)).into());
-    table_menu.push(MenuItem::tr("docx.table.split").shortcut(if cfg!(target_os = "macos") { "⇧⌘↩" } else { "Ctrl+Shift+Enter" }).disabled(!_editor.can_split_table()).on(|this,_,cx|this.split_table(cx)).into());
+    table_menu.push(MenuItem::tr("docx.table.split").shortcut(if crate::shell::app::is_mac() { "⇧⌘↩" } else { "Ctrl+Shift+Enter" }).disabled(!_editor.can_split_table()).on(|this,_,cx|this.split_table(cx)).into());
     table_menu.push(
         crate::shell::chrome::Submenu::tr(
             "docx.table.sort",

@@ -304,6 +304,16 @@ impl BaseEditor {
             self.set_status(crate::i18n::text("structured-preview.read-only").to_string(), cx);
             return;
         }
+        if self.web.local_file_saving { return; }
+        let save_as = save_as || self.web.requires_new_xlsx
+            || self.structured_source.as_ref().is_some_and(|source|
+                source.document_preview.is_some()
+                    && source.active_mode == crate::structured_code_view::StructuredViewMode::Table);
+        let handle = self.web.local_file_handle.clone();
+        if !save_as && self.current_csv_format.is_some() && !handle.is_undefined() && !handle.is_null() {
+            self.save_web_tracked_csv(handle, window, cx, then);
+            return;
+        }
         let name = self.file_name.clone().map(|n| n.to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "document".to_string());
         let mime = crate::web::mime_for_file_name(&name).to_string();
         let bytes = match self.host_bytes(window, cx) {
@@ -313,19 +323,38 @@ impl BaseEditor {
                 return;
             }
         };
-        let save_as = save_as || self.web.requires_new_xlsx
-            || self.structured_source.as_ref().is_some_and(|source|
-                source.document_preview.is_some()
-                    && source.active_mode == crate::structured_code_view::StructuredViewMode::Table);
+        let csv = self.host_text_format(Some(&name)).map(|format| (format, self.current_slide));
+        let file_id = self.file_id;
+        let revision = self.document.revision();
+        self.web.local_file_saving = true;
         cx.spawn_in(window, async move |this, cx| {
-            let result = crate::web::save_local(&name, &mime, &bytes, save_as).await;
+            let result = crate::web::save_local(&name, &mime, &bytes, save_as, &handle).await;
             this.update_in(cx, |this, window, cx| {
+                if this.file_id != file_id { return; }
+                this.web.local_file_saving = false;
                 match result {
-                    Ok(Some(saved_name)) => {
+                    Ok(Some((saved_name, saved_handle))) => {
+                        let same_revision = this.document.revision() == revision;
+                        this.web.local_file_handle = saved_handle;
+                        if let Some((csv, slide)) = csv {
+                            let writable = !this.web.local_file_handle.is_undefined() && !this.web.local_file_handle.is_null();
+                            this.current_csv_format = None;
+                            this.current_csv_original = None;
+                            this.current_csv_slide = None;
+                            if writable && same_revision && let Ok((text, encoding)) = ibis_formats::csv::decode_with_choice(&bytes, ibis_formats::csv::TextEncoding::Auto) {
+                                let delimiter = if csv == "tsv" { '\t' } else { ',' };
+                                this.current_csv_format = Some(ibis_formats::csv::original_csv_format(&text, encoding, delimiter));
+                                this.current_csv_original = Some(bytes.into());
+                                this.current_csv_slide = Some(slide);
+                                this.document.begin_csv_edit_tracking();
+                            }
+                        }
                         if !saved_name.is_empty() {
                             this.file_name = Some(saved_name.into());
                         }
+                        if !same_revision { return; }
                         this.document.mark_clean();
+                        this.is_recovered = false;
                         this.cleanup_active_autorecover_file();
                         this.set_status(crate::i18n::text("_shell.saved").to_string(), cx);
                         then(this, window, cx);
@@ -337,6 +366,52 @@ impl BaseEditor {
             .ok();
         })
         .detach();
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn save_web_tracked_csv(&mut self, handle: wasm_bindgen::JsValue, window: &mut Window, cx: &mut Context<Self>, then: Box<dyn FnOnce(&mut Self, &mut Window, &mut Context<Self>)>) {
+        let (Some(original), Some(format), Some(slide)) =
+            (self.current_csv_original.clone(), self.current_csv_format, self.current_csv_slide)
+        else {
+            self.set_status(crate::i18n::text("file.csv-error.missing-data").to_string(), cx);
+            return;
+        };
+        if self.current_slide != slide {
+            self.set_status(crate::i18n::text("file.csv-error.wrong-sheet").to_string(), cx);
+            return;
+        }
+        let bytes = match ibis_formats::csv::rewrite_tracked_csv_checked(&original, &original, format, &self.document, slide) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.set_status(crate::i18n::text(error.i18n_key()).to_string(), cx);
+                return;
+            }
+        };
+        self.web.local_file_saving = true;
+        let file_id = self.file_id;
+        let revision = self.document.revision();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = crate::web::save_tracked_csv(&handle, &original, &bytes).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.file_id != file_id { return; }
+                this.web.local_file_saving = false;
+                match result {
+                    Ok(()) if this.document.revision() == revision => {
+                        this.current_csv_original = Some(bytes.into());
+                        this.document.begin_csv_edit_tracking();
+                        this.document.mark_clean();
+                        this.is_recovered = false;
+                        this.cleanup_active_autorecover_file();
+                        this.set_status(crate::i18n::text("_shell.saved").to_string(), cx);
+                        then(this, window, cx);
+                    }
+                    // Keep the later edits and the old journal. The next same-file
+                    // save will detect the changed baseline and can be saved as a copy.
+                    Ok(()) => this.set_status(crate::i18n::text("file.csv-error.external-change").to_string(), cx),
+                    Err(error) => this.set_status(crate::i18n::format("file.save-failed", &[("error", &error)]), cx),
+                }
+            });
+        }).detach();
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -599,7 +674,7 @@ impl BaseEditor {
                 window.set_window_title(&format!("{name} - Docs"));
             }
             self.file_name = Some(name);
-            self.recent_files = crate::recent_files::add(&path);
+            self.record_recent_file(&path);
             self.set_file_path(Some(path.clone()));
             self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&path);
             self.watch.asked = None;
@@ -632,7 +707,7 @@ impl BaseEditor {
                 window.set_window_title(&format!("{name} - Docs"));
             }
             self.file_name = Some(name);
-            self.recent_files = crate::recent_files::add(&path);
+            self.record_recent_file(&path);
             self.set_file_path(Some(path.clone()));
             self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&path);
             self.watch.asked = None;
@@ -666,7 +741,13 @@ impl BaseEditor {
                     }
                     // Write file-backed documents to disk directly when no step needs their full bytes.
                     if source.is_file_backed() && !self.signature.present && self.protection_password.is_none() {
-                        crate::format::with_format!(self, backup_before_write(self, &path));
+                        if !crate::autorecover::should_skip_autorecover(
+                            Some(&path),
+                            self.sensitivity_label.as_ref(),
+                            self.opened_from_encrypted_envelope,
+                        ) {
+                            crate::format::with_format!(self, backup_before_write(self, &path));
+                        }
                         backed_up = true;
                         streamed_hash = stream_save(&source, &self.presentation_for_save(), &path)?;
                     }
@@ -682,7 +763,13 @@ impl BaseEditor {
         let other_kind = self.path.as_deref().and_then(|own| own.extension()).map(|e| e.to_ascii_lowercase()) != path.extension().map(|e| e.to_ascii_lowercase());
         let (bytes, signatures_removed) = self.without_signatures(bytes, other_kind);
         // 常にバックアップ コピーを作成する: what the file is now is kept, where the format has the option.
-        if !backed_up {
+        if !backed_up
+            && !crate::autorecover::should_skip_autorecover(
+                Some(&path),
+                self.sensitivity_label.as_ref(),
+                self.opened_from_encrypted_envelope,
+            )
+        {
             crate::format::with_format!(self, backup_before_write(self, &path));
         }
         // Protected with the password the file has (パスワードを使用して暗号化).
@@ -713,7 +800,7 @@ impl BaseEditor {
         let name: SharedString = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into();
         self.file_name = Some(name);
         // A newly created file becomes recent as soon as its first save succeeds.
-        self.recent_files = crate::recent_files::add(&path);
+        self.record_recent_file(&path);
         self.set_file_path(Some(path.clone()));
         self.image_provenance = None;
         if self.manages_window_title() {
@@ -737,9 +824,8 @@ impl BaseEditor {
         Ok(())
     }
 
-    /// Update tracked file metadata after an in-place rename on disk (e.g., H1 auto-rename)
+    /// Update tracked file metadata after an in-place rename (e.g., H1 auto-rename)
     /// without clearing `is_dirty()`.
-    #[cfg(not(target_family = "wasm"))]
     pub fn retarget_renamed_path(&mut self, new_path: std::path::PathBuf) {
         let name: SharedString = new_path
             .file_name()
@@ -748,8 +834,11 @@ impl BaseEditor {
             .into();
         self.file_name = Some(name);
         self.set_file_path(Some(new_path.clone()));
-        self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&new_path);
-        self.watch.asked = None;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&new_path);
+            self.watch.asked = None;
+        }
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -841,7 +930,6 @@ pub fn save_failure_message(detail: &str) -> String {
 }
 
 /// `package` protected with `password`: an OOXML package kept encrypted in a compound file.
-#[cfg(not(target_family = "wasm"))]
 pub(crate) fn protect(package: &[u8], password: &str) -> Result<Vec<u8>, String> {
     // The OS's random generator (getrandom: BCryptGenRandom on Windows, which has no /dev/urandom; #M146).
     let mut failed = false;

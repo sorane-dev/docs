@@ -208,46 +208,41 @@ pub(crate) fn compare_presentations(orig: &Presentation, rev: &Presentation) -> 
 impl BaseEditor {
     /// 校閲 > プレゼンテーションの比較: ファイル選択ダイアログを開いて比較を実行
     pub(crate) fn pick_compare_presentation_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false,
-                extensions: vec!["pptx".into()],
-                multiple: false,
-                prompt: Some(crate::shell::i18n::text("_shell.open")),
-            });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                this.update(cx, |this, cx| this.compare_presentation_with_file(&path, cx)).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        let _ = (window, cx);
+        self.pick_file_bytes(Some(crate::shell::i18n::text("_shell.open")), vec!["pptx".into()], window, cx, |this, name, data, _, cx| {
+            let label = std::path::Path::new(&name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
+            this.compare_presentation_with_bytes(label, &data, cx);
+        });
     }
 
     /// 比較対象のプレゼンテーション ファイルを読み込んで差分を解析
     pub fn compare_presentation_with_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-        let data = std::fs::read(path).ok();
+        let Some(data) = std::fs::read(path).ok() else {
+            self.status = Some(text("pptx.compare.cannot-read").into());
+            cx.notify();
+            return;
+        };
+        let label = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string_lossy().to_string());
+        self.compare_presentation_with_bytes(label, &data, cx);
+    }
+
+    /// 比較対象のプレゼンテーション バイト列から差分を解析
+    pub fn compare_presentation_with_bytes(&mut self, label: String, data: &[u8], cx: &mut Context<Self>) {
         #[cfg(not(target_family = "wasm"))] // the web build has no read_file (no protected files are opened there)
-        if let Some(message) = data.as_deref().and_then(crate::shell::read_file::protected_message) {
+        if let Some(message) = crate::shell::read_file::protected_message(data) {
             self.status = Some(message.into());
             cx.notify();
             return;
         }
-        let rev = data.as_deref().and_then(|d| ibis_odf::read(d).ok());
+        let rev = ibis_odf::read(data).ok();
         let Some(rev_pres) = rev else {
             self.status = Some(text("pptx.compare.cannot-read").into());
             cx.notify();
             return;
         };
         let diffs = compare_presentations(self.presentation(), &rev_pres);
-        let path_str = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string_lossy().to_string());
         if let Some(s) = self.pptx_mut() {
             s.compare_panel = Some(ComparePanel {
-                file_path: path_str,
+                file_path: label,
                 diffs,
                 selected_diff: None,
             });

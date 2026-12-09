@@ -1038,7 +1038,79 @@ fn hash_by_openpgp_algo(algo: u8, data: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+fn verify_ed25519_raw(pub_bytes: &[u8], msg: &[u8], sig_bytes: &[u8]) -> Result<(), String> {
+    use ed25519_dalek::Verifier as _;
+    let pk32: [u8; 32] = pub_bytes
+        .try_into()
+        .map_err(|_| "invalid Ed25519 public key length".to_string())?;
+    let sig64: [u8; 64] = sig_bytes
+        .try_into()
+        .map_err(|_| "invalid Ed25519 signature length".to_string())?;
+    let vk = ed25519_dalek::VerifyingKey::from_bytes(&pk32)
+        .map_err(|_| "invalid Ed25519 public key".to_string())?;
+    let sig = ed25519_dalek::Signature::from_bytes(&sig64);
+    vk.verify(msg, &sig)
+        .map_err(|_| "Ed25519 cryptographic signature verification failed".to_string())
+}
+
+fn verify_rsa_pkcs1_raw(
+    n_bytes: &[u8],
+    e_bytes: &[u8],
+    hash_algo_id: u8,
+    msg: &[u8],
+    sig_bytes: &[u8],
+) -> Result<(), String> {
+    use rsa::traits::PublicKeyParts as _;
+    let n = rsa::BigUint::from_bytes_be(n_bytes);
+    let e = rsa::BigUint::from_bytes_be(e_bytes);
+    let key = rsa::RsaPublicKey::new(n, e).map_err(|_| "invalid RSA public key".to_string())?;
+    let bits = key.n().bits();
+    if !(2048..=8192).contains(&bits) {
+        return Err(format!("unsupported RSA key size ({bits} bits)"));
+    }
+    let key_len = key.size();
+    if sig_bytes.len() > key_len {
+        return Err("RSA signature longer than modulus".to_string());
+    }
+    let sig_padded = pad_left(sig_bytes, key_len);
+    match hash_algo_id {
+        8 => {
+            let d = Sha256::digest(msg);
+            key.verify(rsa::Pkcs1v15Sign::new::<Sha256>(), &d, &sig_padded)
+        }
+        9 => {
+            let d = Sha384::digest(msg);
+            key.verify(rsa::Pkcs1v15Sign::new::<Sha384>(), &d, &sig_padded)
+        }
+        10 => {
+            let d = Sha512::digest(msg);
+            key.verify(rsa::Pkcs1v15Sign::new::<Sha512>(), &d, &sig_padded)
+        }
+        other => return Err(format!("unsupported RSA hash algorithm {other}")),
+    }
+    .map_err(|_| "RSA cryptographic signature verification failed".to_string())
+}
+
+fn verify_ecdsa_p256_raw(point: &[u8], msg: &[u8], rs: &[u8]) -> Result<(), String> {
+    use p256::ecdsa::signature::Verifier as _;
+    let vk = p256::ecdsa::VerifyingKey::from_sec1_bytes(point)
+        .map_err(|_| "invalid ECDSA P-256 public key".to_string())?;
+    let sig = p256::ecdsa::Signature::from_slice(rs)
+        .map_err(|_| "invalid ECDSA P-256 signature".to_string())?;
+    vk.verify(msg, &sig)
+        .map_err(|_| "ECDSA P-256 cryptographic signature verification failed".to_string())
+}
+
+fn verify_ecdsa_p384_raw(point: &[u8], msg: &[u8], rs: &[u8]) -> Result<(), String> {
+    use p384::ecdsa::signature::Verifier as _;
+    let vk = p384::ecdsa::VerifyingKey::from_sec1_bytes(point)
+        .map_err(|_| "invalid ECDSA P-384 public key".to_string())?;
+    let sig = p384::ecdsa::Signature::from_slice(rs)
+        .map_err(|_| "invalid ECDSA P-384 signature".to_string())?;
+    vk.verify(msg, &sig)
+        .map_err(|_| "ECDSA P-384 cryptographic signature verification failed".to_string())
+}
+
 fn verify_openpgp_against_key(
     message: &[u8],
     sig: &OpenPgpSignatureInfo,
@@ -1072,57 +1144,36 @@ fn verify_openpgp_against_key(
                 combined.extend_from_slice(&s);
                 combined
             };
-            ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, pub32)
-                .verify(&digest, &sig64)
-                .map_err(|_| "Ed25519 cryptographic signature verification failed".to_string())
+            verify_ed25519_raw(pub32, &digest, &sig64)
         }
         OpenPgpKeyMaterial::Rsa { n, e } => {
             let mut pos = 0usize;
             let raw_sig = read_mpi(&sig.sig_raw, &mut pos)?;
-            let sig_padded = pad_left(&raw_sig, n.len());
-            let alg = match sig.hash_algo_id {
-                8 => &ring::signature::RSA_PKCS1_2048_8192_SHA256,
-                9 => &ring::signature::RSA_PKCS1_2048_8192_SHA384,
-                10 => &ring::signature::RSA_PKCS1_2048_8192_SHA512,
-                other => return Err(format!("unsupported RSA hash algorithm {other}")),
-            };
-            let rsa_key = ring::signature::RsaPublicKeyComponents {
-                n: n.as_slice(),
-                e: e.as_slice(),
-            };
-            rsa_key
-                .verify(alg, &signed_payload, &sig_padded)
-                .map_err(|_| "RSA cryptographic signature verification failed".to_string())
+            verify_rsa_pkcs1_raw(n.as_slice(), e.as_slice(), sig.hash_algo_id, &signed_payload, &raw_sig)
         }
         OpenPgpKeyMaterial::EcdsaP256(point) => {
+            if sig.hash_algo_id != 8 {
+                return Err(format!("unsupported ECDSA P-256 hash algorithm {}", sig.hash_algo_id));
+            }
             let mut pos = 0usize;
             let r = pad_left(&read_mpi(&sig.sig_raw, &mut pos)?, 32);
             let s = pad_left(&read_mpi(&sig.sig_raw, &mut pos)?, 32);
             let mut rs = Vec::with_capacity(64);
             rs.extend_from_slice(&r);
             rs.extend_from_slice(&s);
-            let alg = match sig.hash_algo_id {
-                8 => &ring::signature::ECDSA_P256_SHA256_FIXED,
-                other => return Err(format!("unsupported ECDSA P-256 hash algorithm {other}")),
-            };
-            ring::signature::UnparsedPublicKey::new(alg, point.as_slice())
-                .verify(&signed_payload, &rs)
-                .map_err(|_| "ECDSA P-256 cryptographic signature verification failed".to_string())
+            verify_ecdsa_p256_raw(point.as_slice(), &signed_payload, &rs)
         }
         OpenPgpKeyMaterial::EcdsaP384(point) => {
+            if sig.hash_algo_id != 9 {
+                return Err(format!("unsupported ECDSA P-384 hash algorithm {}", sig.hash_algo_id));
+            }
             let mut pos = 0usize;
             let r = pad_left(&read_mpi(&sig.sig_raw, &mut pos)?, 48);
             let s = pad_left(&read_mpi(&sig.sig_raw, &mut pos)?, 48);
             let mut rs = Vec::with_capacity(96);
             rs.extend_from_slice(&r);
             rs.extend_from_slice(&s);
-            let alg = match sig.hash_algo_id {
-                9 => &ring::signature::ECDSA_P384_SHA384_FIXED,
-                other => return Err(format!("unsupported ECDSA P-384 hash algorithm {other}")),
-            };
-            ring::signature::UnparsedPublicKey::new(alg, point.as_slice())
-                .verify(&signed_payload, &rs)
-                .map_err(|_| "ECDSA P-384 cryptographic signature verification failed".to_string())
+            verify_ecdsa_p384_raw(point.as_slice(), &signed_payload, &rs)
         }
         OpenPgpKeyMaterial::Unsupported => {
             Err(format!("unsupported OpenPGP key algorithm {}", key.algorithm))
@@ -1162,7 +1213,6 @@ fn write_mpi(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(trimmed);
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn build_v4_ed25519_pubkey_body(pub32: &[u8; 32], created_unix: u32) -> Vec<u8> {
     let mut body = Vec::with_capacity(64);
     body.push(4); // v4
@@ -1177,19 +1227,16 @@ fn build_v4_ed25519_pubkey_body(pub32: &[u8; 32], created_unix: u32) -> Vec<u8> 
     body
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn sign_openpgp_v4_ed25519_raw(
     message: &[u8],
     seed32: &[u8; 32],
     sig_type: u8,
     created_unix: u32,
 ) -> Result<(Vec<u8>, String), String> {
-    use ring::signature::{Ed25519KeyPair, KeyPair as _};
+    use ed25519_dalek::Signer as _;
 
-    let kp = Ed25519KeyPair::from_seed_unchecked(seed32)
-        .map_err(|_| "invalid Ed25519 seed".to_string())?;
-    let mut pub32 = [0u8; 32];
-    pub32.copy_from_slice(kp.public_key().as_ref());
+    let signing_key = ed25519_dalek::SigningKey::from_bytes(seed32);
+    let pub32: [u8; 32] = signing_key.verifying_key().to_bytes();
     let pub_body = build_v4_ed25519_pubkey_body(&pub32, created_unix);
     let key_summary = parse_public_key_packet(&pub_body, false)?;
     let fp_bytes: Vec<u8> = (0..key_summary.fingerprint.len())
@@ -1229,8 +1276,7 @@ fn sign_openpgp_v4_ed25519_raw(
     to_hash.extend_from_slice(&(hashed_header.len() as u32).to_be_bytes());
 
     let digest = Sha256::digest(&to_hash);
-    let sig = kp.sign(&digest);
-    let sig_bytes = sig.as_ref();
+    let sig_bytes = signing_key.sign(&digest).to_bytes();
 
     // Unhashed subpacket: issuer key ID (tag 16)
     let mut unhashed_sub = Vec::new();
@@ -1253,18 +1299,13 @@ fn sign_openpgp_v4_ed25519_raw(
 
 /// Export an RFC 4880 v4 Ed25519 public key block (`-----BEGIN PGP PUBLIC KEY BLOCK-----`)
 /// from a 32-byte Ed25519 seed, UID string, and creation timestamp.
-#[cfg(not(target_family = "wasm"))]
 pub fn export_openpgp_ed25519_public_key(
     seed32: &[u8; 32],
     user_id: &str,
     created_unix: u32,
 ) -> Result<(String, String), String> {
-    use ring::signature::{Ed25519KeyPair, KeyPair as _};
-
-    let kp = Ed25519KeyPair::from_seed_unchecked(seed32)
-        .map_err(|_| "invalid Ed25519 seed".to_string())?;
-    let mut pub32 = [0u8; 32];
-    pub32.copy_from_slice(kp.public_key().as_ref());
+    let signing_key = ed25519_dalek::SigningKey::from_bytes(seed32);
+    let pub32: [u8; 32] = signing_key.verifying_key().to_bytes();
     let pub_body = build_v4_ed25519_pubkey_body(&pub32, created_unix);
     let summary = parse_public_key_packet(&pub_body, false)?;
 
@@ -1280,7 +1321,6 @@ pub fn export_openpgp_ed25519_public_key(
 }
 
 /// Create an ASCII-armored RFC 4880 v4 Ed25519 detached signature (`-----BEGIN PGP SIGNATURE-----`).
-#[cfg(not(target_family = "wasm"))]
 pub fn sign_openpgp_ed25519_detached(
     message: &[u8],
     seed32: &[u8; 32],
@@ -1292,7 +1332,6 @@ pub fn sign_openpgp_ed25519_detached(
 
 /// Create an RFC 4880 Cleartext Signed Message (`-----BEGIN PGP SIGNED MESSAGE-----`)
 /// ideal for plain-text or Markdown documents.
-#[cfg(not(target_family = "wasm"))]
 pub fn sign_openpgp_ed25519_cleartext(
     text: &str,
     seed32: &[u8; 32],
@@ -1480,18 +1519,15 @@ fn match_ssh_allowed_signers(pubkey_blob: &[u8], allowed_text: &str) -> Option<S
 
 /// Export an OpenSSH `ssh-ed25519` public key line (`ssh-ed25519 AAAA... comment`)
 /// and its `SHA256:...` fingerprint from a 32-byte Ed25519 seed.
-#[cfg(not(target_family = "wasm"))]
 pub fn export_ssh_ed25519_public_key(
     seed32: &[u8; 32],
     comment: &str,
 ) -> Result<(String, String), String> {
-    use ring::signature::{Ed25519KeyPair, KeyPair as _};
-
-    let kp = Ed25519KeyPair::from_seed_unchecked(seed32)
-        .map_err(|_| "invalid Ed25519 seed".to_string())?;
+    let sk = ed25519_dalek::SigningKey::from_bytes(seed32);
+    let pk_bytes = sk.verifying_key().to_bytes();
     let mut pub_blob = Vec::new();
     write_ssh_string(&mut pub_blob, b"ssh-ed25519");
-    write_ssh_string(&mut pub_blob, kp.public_key().as_ref());
+    write_ssh_string(&mut pub_blob, &pk_bytes);
     let fp = format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(&pub_blob)));
     let line = if comment.trim().is_empty() {
         format!("ssh-ed25519 {}", STANDARD.encode(&pub_blob))
@@ -1503,24 +1539,23 @@ pub fn export_ssh_ed25519_public_key(
 
 /// Create an armored OpenSSH `SSHSIG` detached signature (`-----BEGIN SSH SIGNATURE-----`)
 /// interoperable with `ssh-keygen -Y verify`.
-#[cfg(not(target_family = "wasm"))]
 pub fn sign_sshsig_ed25519(
     message: &[u8],
     seed32: &[u8; 32],
     namespace: &str,
 ) -> Result<(String, String), String> {
-    use ring::signature::{Ed25519KeyPair, KeyPair as _};
+    use ed25519_dalek::Signer as _;
 
     let ns = if namespace.trim().is_empty() {
         "file"
     } else {
         namespace.trim()
     };
-    let kp = Ed25519KeyPair::from_seed_unchecked(seed32)
-        .map_err(|_| "invalid Ed25519 seed".to_string())?;
+    let sk = ed25519_dalek::SigningKey::from_bytes(seed32);
+    let pk_bytes = sk.verifying_key().to_bytes();
     let mut pub_blob = Vec::new();
     write_ssh_string(&mut pub_blob, b"ssh-ed25519");
-    write_ssh_string(&mut pub_blob, kp.public_key().as_ref());
+    write_ssh_string(&mut pub_blob, &pk_bytes);
     let fp = format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(&pub_blob)));
 
     let msg_hash = Sha512::digest(message);
@@ -1531,10 +1566,10 @@ pub fn sign_sshsig_ed25519(
     write_ssh_string(&mut signed_data, b"sha512");
     write_ssh_string(&mut signed_data, &msg_hash);
 
-    let sig = kp.sign(&signed_data);
+    let sig = sk.sign(&signed_data).to_bytes();
     let mut sig_blob = Vec::new();
     write_ssh_string(&mut sig_blob, b"ssh-ed25519");
-    write_ssh_string(&mut sig_blob, sig.as_ref());
+    write_ssh_string(&mut sig_blob, &sig);
 
     let mut wire = Vec::new();
     wire.extend_from_slice(b"SSHSIG");
@@ -1633,69 +1668,52 @@ pub fn verify_sshsig(
     }
 
     let mut crypto_valid = false;
-    #[cfg(not(target_family = "wasm"))]
-    {
-        match sshsig_signed_data(message, &info) {
-            Ok(signed_data) => {
-                let verify_res: Result<(), String> = (|| {
-                    let mut kpos = 0usize;
-                    let ktype = read_ssh_string(&info.pubkey_blob, &mut kpos)?;
-                    let mut spos = 0usize;
-                    let stype = read_ssh_string(&info.sig_blob, &mut spos)?;
-                    let sdata = read_ssh_string(&info.sig_blob, &mut spos)?;
+    match sshsig_signed_data(message, &info) {
+        Ok(signed_data) => {
+            let verify_res: Result<(), String> = (|| {
+                let mut kpos = 0usize;
+                let ktype = read_ssh_string(&info.pubkey_blob, &mut kpos)?;
+                let mut spos = 0usize;
+                let stype = read_ssh_string(&info.sig_blob, &mut spos)?;
+                let sdata = read_ssh_string(&info.sig_blob, &mut spos)?;
 
-                    match (ktype, stype) {
-                        (b"ssh-ed25519", b"ssh-ed25519") => {
-                            let pk = read_ssh_string(&info.pubkey_blob, &mut kpos)?;
-                            ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, pk)
-                                .verify(&signed_data, sdata)
-                                .map_err(|_| "SSHSIG Ed25519 verification failed".to_string())
-                        }
-                        (b"ecdsa-sha2-nistp256", b"ecdsa-sha2-nistp256") => {
-                            let _curve = read_ssh_string(&info.pubkey_blob, &mut kpos)?;
-                            let point = read_ssh_string(&info.pubkey_blob, &mut kpos)?;
-                            let mut rpos = 0usize;
-                            let r = pad_left(read_ssh_string(sdata, &mut rpos)?, 32);
-                            let s = pad_left(read_ssh_string(sdata, &mut rpos)?, 32);
-                            let mut rs = Vec::with_capacity(64);
-                            rs.extend_from_slice(&r);
-                            rs.extend_from_slice(&s);
-                            ring::signature::UnparsedPublicKey::new(
-                                &ring::signature::ECDSA_P256_SHA256_FIXED,
-                                point,
-                            )
-                            .verify(&signed_data, &rs)
-                            .map_err(|_| "SSHSIG ECDSA P-256 verification failed".to_string())
-                        }
-                        (b"ssh-rsa", b"rsa-sha2-256" | b"rsa-sha2-512") => {
-                            let e = read_ssh_string(&info.pubkey_blob, &mut kpos)?;
-                            let n = read_ssh_string(&info.pubkey_blob, &mut kpos)?;
-                            let alg = if stype == b"rsa-sha2-512" {
-                                &ring::signature::RSA_PKCS1_2048_8192_SHA512
-                            } else {
-                                &ring::signature::RSA_PKCS1_2048_8192_SHA256
-                            };
-                            let rsa = ring::signature::RsaPublicKeyComponents { n, e };
-                            rsa.verify(alg, &signed_data, sdata)
-                                .map_err(|_| "SSHSIG RSA verification failed".to_string())
-                        }
-                        _ => Err(format!(
-                            "unsupported SSHSIG key/signature pair ({} / {})",
-                            info.key_type, info.signature_type
-                        )),
+                match (ktype, stype) {
+                    (b"ssh-ed25519", b"ssh-ed25519") => {
+                        let pk = read_ssh_string(&info.pubkey_blob, &mut kpos)?;
+                        verify_ed25519_raw(pk, &signed_data, sdata)
+                            .map_err(|_| "SSHSIG Ed25519 verification failed".to_string())
                     }
-                })();
-                match verify_res {
-                    Ok(()) => crypto_valid = true,
-                    Err(e) => errors.push(e),
+                    (b"ecdsa-sha2-nistp256", b"ecdsa-sha2-nistp256") => {
+                        let _curve = read_ssh_string(&info.pubkey_blob, &mut kpos)?;
+                        let point = read_ssh_string(&info.pubkey_blob, &mut kpos)?;
+                        let mut rpos = 0usize;
+                        let r = pad_left(read_ssh_string(sdata, &mut rpos)?, 32);
+                        let s = pad_left(read_ssh_string(sdata, &mut rpos)?, 32);
+                        let mut rs = Vec::with_capacity(64);
+                        rs.extend_from_slice(&r);
+                        rs.extend_from_slice(&s);
+                        verify_ecdsa_p256_raw(point, &signed_data, &rs)
+                            .map_err(|_| "SSHSIG ECDSA P-256 verification failed".to_string())
+                    }
+                    (b"ssh-rsa", b"rsa-sha2-256" | b"rsa-sha2-512") => {
+                        let e = read_ssh_string(&info.pubkey_blob, &mut kpos)?;
+                        let n = read_ssh_string(&info.pubkey_blob, &mut kpos)?;
+                        let hash_algo_id = if stype == b"rsa-sha2-512" { 10 } else { 8 };
+                        verify_rsa_pkcs1_raw(n, e, hash_algo_id, &signed_data, sdata)
+                            .map_err(|_| "SSHSIG RSA verification failed".to_string())
+                    }
+                    _ => Err(format!(
+                        "unsupported SSHSIG key/signature pair ({} / {})",
+                        info.key_type, info.signature_type
+                    )),
                 }
+            })();
+            match verify_res {
+                Ok(()) => crypto_valid = true,
+                Err(e) => errors.push(e),
             }
-            Err(e) => errors.push(e),
         }
-    }
-    #[cfg(target_family = "wasm")]
-    {
-        warnings.push("cryptographic SSHSIG verification is unavailable on wasm".to_string());
+        Err(e) => errors.push(e),
     }
 
     let mut signer_identity = None;
@@ -1827,25 +1845,15 @@ pub fn verify_openpgp_detached(
                 if let Some(key) = matched_key {
                     key_fingerprint = Some(key.fingerprint.clone());
                     signer_identity = key_info.user_ids.first().cloned();
-                    #[cfg(not(target_family = "wasm"))]
-                    {
-                        match verify_openpgp_against_key(&effective_msg, &sig, key) {
-                            Ok(()) => {
-                                crypto_valid = true;
-                                trusted_signer_matched = Some(true);
-                            }
-                            Err(e) => {
-                                trusted_signer_matched = Some(false);
-                                errors.push(e);
-                            }
+                    match verify_openpgp_against_key(&effective_msg, &sig, key) {
+                        Ok(()) => {
+                            crypto_valid = true;
+                            trusted_signer_matched = Some(true);
                         }
-                    }
-                    #[cfg(target_family = "wasm")]
-                    {
-                        let _ = effective_msg;
-                        warnings.push(
-                            "cryptographic OpenPGP verification is unavailable on wasm".to_string(),
-                        );
+                        Err(e) => {
+                            trusted_signer_matched = Some(false);
+                            errors.push(e);
+                        }
                     }
                 }
             }
@@ -1894,7 +1902,7 @@ pub fn verify_detached_signature(
     }
 }
 
-#[cfg(all(test, not(target_family = "wasm")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

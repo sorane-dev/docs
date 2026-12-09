@@ -57,6 +57,7 @@ pub struct Folder {
     display_name: String,
     files: Vec<String>,
     contents: std::collections::BTreeMap<String, String>,
+    binary_contents: std::collections::BTreeMap<String, Arc<[u8]>>,
     tags_by_file: std::collections::BTreeMap<String, Vec<String>>,
     outgoing_by_file: std::collections::BTreeMap<String, Vec<String>>,
     backlinks_by_file: std::collections::BTreeMap<String, Vec<BacklinkHit>>,
@@ -198,6 +199,7 @@ impl Folder {
             root: root.to_path_buf(),
             files: Vec::new(),
             contents: std::collections::BTreeMap::new(),
+            binary_contents: std::collections::BTreeMap::new(),
             tags_by_file: std::collections::BTreeMap::new(),
             outgoing_by_file: std::collections::BTreeMap::new(),
             backlinks_by_file: std::collections::BTreeMap::new(),
@@ -222,8 +224,24 @@ impl Folder {
     pub fn from_web_files(
         root: PathBuf,
         display_name: String,
+        files: Vec<String>,
+        contents: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        Self::from_web_files_with_binaries(
+            root,
+            display_name,
+            files,
+            contents,
+            std::collections::BTreeMap::new(),
+        )
+    }
+
+    pub fn from_web_files_with_binaries(
+        root: PathBuf,
+        display_name: String,
         mut files: Vec<String>,
         contents: std::collections::BTreeMap<String, String>,
+        binary_contents: std::collections::BTreeMap<String, Arc<[u8]>>,
     ) -> Self {
         files.sort();
         files.dedup();
@@ -232,6 +250,7 @@ impl Folder {
             display_name,
             files,
             contents,
+            binary_contents,
             tags_by_file: std::collections::BTreeMap::new(),
             outgoing_by_file: std::collections::BTreeMap::new(),
             backlinks_by_file: std::collections::BTreeMap::new(),
@@ -253,6 +272,10 @@ impl Folder {
         };
         folder.rebuild_index();
         folder
+    }
+
+    pub fn is_connected_web_vault(&self) -> bool {
+        self.root.to_string_lossy().starts_with("sorane-web://")
     }
 
     /// Open the bundled synthetic Research Vault purely in memory for zero-install Web demos.
@@ -277,12 +300,183 @@ impl Folder {
             files.push(rel_path.clone());
         }
         let mut contents = self.contents.clone();
+        let mut binary_contents = self.binary_contents.clone();
+        binary_contents.remove(&rel_path);
         contents.insert(rel_path, content);
-        Self::from_web_files(
+        Self::from_web_files_with_binaries(
             self.root.clone(),
             self.display_name.clone(),
             files,
             contents,
+            binary_contents,
+        )
+    }
+
+    pub fn with_hydrated_bytes(&self, rel_path: String, bytes: Vec<u8>) -> Self {
+        let mut files = self.files.clone();
+        if !files.contains(&rel_path) {
+            files.push(rel_path.clone());
+        }
+        let mut contents = self.contents.clone();
+        let mut binary_contents = self.binary_contents.clone();
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            binary_contents.remove(&rel_path);
+            contents.insert(rel_path, text.to_owned());
+        } else {
+            contents.remove(&rel_path);
+            binary_contents.insert(rel_path, Arc::from(bytes.into_boxed_slice()));
+        }
+        Self::from_web_files_with_binaries(
+            self.root.clone(),
+            self.display_name.clone(),
+            files,
+            contents,
+            binary_contents,
+        )
+    }
+
+    pub fn with_renamed_entry(
+        &self,
+        old_rel: &str,
+        new_rel: &str,
+        is_dir: bool,
+    ) -> (Self, Vec<(String, Vec<u8>)>, Vec<String>, usize) {
+        let prefix = format!("{old_rel}/");
+        let rewrite = |path: &str| -> String {
+            if is_dir {
+                if let Some(rest) = path.strip_prefix(&prefix) {
+                    format!("{new_rel}/{rest}")
+                } else {
+                    path.to_owned()
+                }
+            } else if path == old_rel {
+                new_rel.to_owned()
+            } else {
+                path.to_owned()
+            }
+        };
+        let mut deleted_old_paths: Vec<String> = Vec::new();
+        let files: Vec<String> = self
+            .files
+            .iter()
+            .map(|p| {
+                let next = rewrite(p);
+                if next != *p {
+                    deleted_old_paths.push(p.clone());
+                }
+                next
+            })
+            .collect();
+        let mut contents = std::collections::BTreeMap::new();
+        let mut binary_contents = std::collections::BTreeMap::new();
+        let mut changed_files: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut rewritten_links: usize = 0;
+        for (k, v) in &self.contents {
+            let new_key = rewrite(k);
+            let moved = new_key != *k;
+            if moved && !deleted_old_paths.contains(k) {
+                deleted_old_paths.push(k.clone());
+            }
+            let lower = new_key.to_ascii_lowercase();
+            let (updated, count) = if lower.ends_with(".md") || lower.ends_with(".markdown") {
+                crate::session::rewrite_markdown_links_for_rename(v, old_rel, new_rel, is_dir)
+            } else {
+                (v.clone(), 0)
+            };
+            rewritten_links += count;
+            if moved || count > 0 {
+                changed_files.push((new_key.clone(), updated.as_bytes().to_vec()));
+            }
+            contents.insert(new_key, updated);
+        }
+        for (k, v) in &self.binary_contents {
+            let new_key = rewrite(k);
+            if new_key != *k {
+                if !deleted_old_paths.contains(k) {
+                    deleted_old_paths.push(k.clone());
+                }
+                changed_files.push((new_key.clone(), v.to_vec()));
+            }
+            binary_contents.insert(new_key, v.clone());
+        }
+        (
+            Self::from_web_files_with_binaries(
+                self.root.clone(),
+                self.display_name.clone(),
+                files,
+                contents,
+                binary_contents,
+            ),
+            changed_files,
+            deleted_old_paths,
+            rewritten_links,
+        )
+    }
+
+    pub fn removed_entries_for(
+        &self,
+        target_rel: &str,
+        is_dir: bool,
+    ) -> Vec<(String, Option<Vec<u8>>)> {
+        let prefix = format!("{target_rel}/");
+        let matches = |path: &str| -> bool {
+            if is_dir {
+                path.starts_with(&prefix) || path == target_rel
+            } else {
+                path == target_rel
+            }
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for p in &self.files {
+            if matches(p) && seen.insert(p.clone()) {
+                out.push((p.clone(), self.bytes_for(p)));
+            }
+        }
+        for k in self.contents.keys() {
+            if matches(k) && seen.insert(k.clone()) {
+                out.push((k.clone(), self.bytes_for(k)));
+            }
+        }
+        for k in self.binary_contents.keys() {
+            if matches(k) && seen.insert(k.clone()) {
+                out.push((k.clone(), self.bytes_for(k)));
+            }
+        }
+        if out.is_empty() && !is_dir {
+            out.push((target_rel.to_owned(), None));
+        }
+        out
+    }
+
+    pub fn with_removed_entry(&self, target_rel: &str, is_dir: bool) -> Self {
+        let prefix = format!("{target_rel}/");
+        let keep = |path: &str| -> bool {
+            if is_dir {
+                !path.starts_with(&prefix) && path != target_rel
+            } else {
+                path != target_rel
+            }
+        };
+        let files: Vec<String> = self.files.iter().filter(|p| keep(p)).cloned().collect();
+        let contents: std::collections::BTreeMap<String, String> = self
+            .contents
+            .iter()
+            .filter(|(k, _)| keep(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let binary_contents: std::collections::BTreeMap<String, Arc<[u8]>> = self
+            .binary_contents
+            .iter()
+            .filter(|(k, _)| keep(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        Self::from_web_files_with_binaries(
+            self.root.clone(),
+            self.display_name.clone(),
+            files,
+            contents,
+            binary_contents,
         )
     }
 
@@ -290,8 +484,23 @@ impl Folder {
         self.contents.get(rel).map(String::as_str)
     }
 
+    pub fn binary_for(&self, rel: &str) -> Option<&Arc<[u8]>> {
+        self.binary_contents.get(rel)
+    }
+
+    pub fn bytes_for(&self, rel: &str) -> Option<Vec<u8>> {
+        if let Some(bin) = self.binary_contents.get(rel) {
+            return Some(bin.to_vec());
+        }
+        self.contents.get(rel).map(|s| s.as_bytes().to_vec())
+    }
+
     pub fn cached_contents(&self) -> &std::collections::BTreeMap<String, String> {
         &self.contents
+    }
+
+    pub fn cached_binaries(&self) -> &std::collections::BTreeMap<String, Arc<[u8]>> {
+        &self.binary_contents
     }
 
     fn rebuild_index(&mut self) {
@@ -306,11 +515,16 @@ impl Folder {
         self.binding_specs.clear();
         self.extracted_sources.clear();
 
-        let file_pairs: Vec<(&str, &[u8])> = self
+        let mut file_pairs: Vec<(&str, &[u8])> = self
             .contents
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_bytes()))
             .collect();
+        for (k, v) in &self.binary_contents {
+            if !self.contents.contains_key(k) {
+                file_pairs.push((k.as_str(), v.as_ref()));
+            }
+        }
         let indexed = ibis_formats::base_view::index_in_memory_vault_files(&file_pairs);
         self.classification_taxonomy =
             ibis_formats::classification_taxonomy::ClassificationTaxonomy::resolve_from_in_memory_files(
@@ -343,17 +557,17 @@ impl Folder {
             }
         }
         if !spec_pairs.is_empty() {
-            for (rel, content) in &self.contents {
-                let ext = Path::new(rel)
+            for (rel, raw_bytes) in &file_pairs {
+                let ext = Path::new(*rel)
                     .extension()
                     .and_then(|e| e.to_str())
                     .map(str::to_ascii_lowercase)
                     .unwrap_or_default();
-                if ext == "xml"
+                if matches!(ext.as_str(), "xml" | "xlsx")
                     && let Some(src) = ibis_formats::binding_ir::extract_vault_source_bytes(
                         rel,
                         &ext,
-                        content.as_bytes(),
+                        raw_bytes,
                         &spec_pairs,
                     )
                 {
@@ -362,6 +576,23 @@ impl Folder {
             }
         }
         self.binding_specs = spec_pairs.into_iter().map(|(_, s)| s).collect();
+
+        for (rel, bin) in &self.binary_contents {
+            if self.contents.contains_key(rel) {
+                continue;
+            }
+            let ext = Path::new(rel)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            if matches!(ext.as_str(), "sd-jwt" | "mdoc")
+                && let Some(summary) =
+                    ibis_formats::form_assist::parse_credential_bytes(rel, &ext, bin.as_ref())
+            {
+                self.credentials.push(summary);
+            }
+        }
 
         for (rel, content) in &self.contents {
             let ext = Path::new(rel)
@@ -584,7 +815,7 @@ impl Folder {
         _tags: &[String],
         _title: Option<&str>,
     ) -> Result<PathBuf, String> {
-        Err("WASM Vault ではサイドカー書き戻しは未対応です".to_owned())
+        Err("WASM Vault ではサイドカー書き戻しは with_updated_object_properties_persisted を使用します".to_owned())
     }
 
     pub fn vault_db_path(&self) -> Option<PathBuf> {
@@ -599,7 +830,7 @@ impl Folder {
         _tags: &[String],
         _title: Option<&str>,
     ) -> Result<PathBuf, String> {
-        Err("WASM Vault では属性書き戻しは未対応です".to_owned())
+        Err("WASM Vault では属性書き戻しは with_updated_object_properties_persisted を使用します".to_owned())
     }
 
     pub fn set_object_properties(
@@ -608,17 +839,17 @@ impl Folder {
         _updates: &std::collections::BTreeMap<String, Option<ibis_formats::base_view::PropertyValue>>,
         _tags_override: Option<&[String]>,
     ) -> Result<PathBuf, String> {
-        Err("この環境の Vault では属性書き戻しは未対応です".to_owned())
+        Err("この環境の Vault では属性書き戻しは with_updated_object_properties_persisted を使用します".to_owned())
     }
 
     /// Update Markdown frontmatter or create/update a non-destructive `.meta.md` sidecar
-    /// purely in memory, returning a freshly indexed [`Folder`] for live Web/WASM editing.
-    pub fn with_updated_object_properties(
+    /// purely in memory, returning `(updated_folder, written_rel, written_content)`.
+    pub fn with_updated_object_properties_persisted(
         &self,
         target_relative: &str,
         updates: &std::collections::BTreeMap<String, Option<ibis_formats::base_view::PropertyValue>>,
         tags_override: Option<&[String]>,
-    ) -> Result<Self, String> {
+    ) -> Result<(Self, String, String), String> {
         use ibis_formats::base_view::{
             FileMetaSidecar, default_sidecar_path, parse_file_meta_sidecar,
             render_file_meta_sidecar, update_markdown_frontmatter_props,
@@ -627,7 +858,8 @@ impl Folder {
         let mut files = self.files.clone();
         let mut contents = self.contents.clone();
 
-        if lower.ends_with(".md") || lower.ends_with(".markdown") {
+        let (written_rel, written_text) = if lower.ends_with(".md") || lower.ends_with(".markdown")
+        {
             let existing = contents
                 .get(target_relative)
                 .cloned()
@@ -636,7 +868,8 @@ impl Folder {
             if !files.iter().any(|f| f == target_relative) {
                 files.push(target_relative.to_owned());
             }
-            contents.insert(target_relative.to_owned(), updated);
+            contents.insert(target_relative.to_owned(), updated.clone());
+            (target_relative.to_owned(), updated)
         } else {
             let sidecar_rel = self
                 .base_objects
@@ -670,15 +903,80 @@ impl Folder {
             if !files.iter().any(|f| f == &sidecar_rel) {
                 files.push(sidecar_rel.clone());
             }
-            contents.insert(sidecar_rel, rendered);
-        }
+            contents.insert(sidecar_rel.clone(), rendered.clone());
+            (sidecar_rel, rendered)
+        };
 
-        Ok(Self::from_web_files(
-            self.root.clone(),
-            self.display_name.clone(),
-            files,
-            contents,
+        Ok((
+            Self::from_web_files_with_binaries(
+                self.root.clone(),
+                self.display_name.clone(),
+                files,
+                contents,
+                self.binary_contents.clone(),
+            ),
+            written_rel,
+            written_text,
         ))
+    }
+
+    pub fn with_updated_object_properties(
+        &self,
+        target_relative: &str,
+        updates: &std::collections::BTreeMap<String, Option<ibis_formats::base_view::PropertyValue>>,
+        tags_override: Option<&[String]>,
+    ) -> Result<Self, String> {
+        self.with_updated_object_properties_persisted(target_relative, updates, tags_override)
+            .map(|(folder, _, _)| folder)
+    }
+
+    pub fn with_saved_crosswalk_alias(
+        &self,
+        canonical_key: &str,
+        alias_key: &str,
+        label: Option<&str>,
+    ) -> Result<(Self, String, String), String> {
+        use ibis_formats::base_view::{
+            CrosswalkPropertyDef, PropertyCrosswalk, normalize_key, parse_property_crosswalk,
+            render_property_crosswalk,
+        };
+        let canonical = normalize_key(canonical_key);
+        let alias = normalize_key(alias_key);
+        if canonical.is_empty() || alias.is_empty() || canonical == alias {
+            return Err("統合元と統合先のキーを正しく指定してください".to_owned());
+        }
+        let target_rel = self
+            .merged_crosswalk()
+            .map(|cw| cw.path.clone())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| "ontology-crosswalk.md".to_owned());
+        let mut cw = self
+            .contents
+            .get(&target_rel)
+            .and_then(|txt| parse_property_crosswalk(&target_rel, txt).ok().flatten())
+            .unwrap_or_else(|| PropertyCrosswalk {
+                path: target_rel.clone(),
+                title: "Vault 共通語彙 (Crosswalk)".to_owned(),
+                properties: std::collections::BTreeMap::new(),
+            });
+        let entry = cw
+            .properties
+            .entry(canonical)
+            .or_insert_with(|| CrosswalkPropertyDef {
+                label: label.map(str::to_owned),
+                value_type: None,
+                aliases: Vec::new(),
+                options: Vec::new(),
+            });
+        if entry.label.is_none() {
+            entry.label = label.map(str::to_owned);
+        }
+        if !entry.aliases.contains(&alias) {
+            entry.aliases.push(alias);
+        }
+        let rendered = render_property_crosswalk(&cw);
+        let updated = self.with_hydrated_file(target_rel.clone(), rendered.clone());
+        Ok((updated, target_rel, rendered))
     }
 
     pub fn save_crosswalk_alias(
@@ -687,7 +985,26 @@ impl Folder {
         _alias_key: &str,
         _label: Option<&str>,
     ) -> Result<PathBuf, String> {
-        Err("WASM Vault では語彙マッピング保存は未対応です".to_owned())
+        Err("WASM Vault では with_saved_crosswalk_alias を使用します".to_owned())
+    }
+
+    pub fn with_saved_base_view(
+        &self,
+        file_name: &str,
+        spec: &ibis_formats::base_view::BaseViewSpec,
+    ) -> Result<(Self, String, String), String> {
+        let clean = file_name.trim().trim_start_matches('/');
+        if clean.is_empty() || clean.contains("..") {
+            return Err("無効なビューファイル名です".to_owned());
+        }
+        let rel = if clean.ends_with(".base.md") {
+            clean.to_owned()
+        } else {
+            format!("{clean}.base.md")
+        };
+        let rendered = ibis_formats::base_view::render_base_view_markdown(spec);
+        let updated = self.with_hydrated_file(rel.clone(), rendered.clone());
+        Ok((updated, rel, rendered))
     }
 
     pub fn save_base_view(
@@ -695,7 +1012,7 @@ impl Folder {
         _file_name: &str,
         _spec: &ibis_formats::base_view::BaseViewSpec,
     ) -> Result<PathBuf, String> {
-        Err("WASM Vault ではビュー保存は未対応です".to_owned())
+        Err("WASM Vault では with_saved_base_view を使用します".to_owned())
     }
 
     pub fn related_objects_for(
@@ -714,12 +1031,89 @@ impl Folder {
         )
     }
 
+    pub fn with_unified_entity_variants(
+        &self,
+        canonical_id: &str,
+        canonical_label: &str,
+    ) -> Result<(Self, Vec<(String, String)>, usize), String> {
+        use ibis_formats::base_view::{
+            DEFAULT_ENTITY_KEYS, FileMetaSidecar, PropertyValue, parse_file_meta_sidecar,
+            plan_entity_unification, render_file_meta_sidecar, resolve_vault_entities,
+            update_markdown_frontmatter_props,
+        };
+        let clusters = resolve_vault_entities(
+            &self.base_objects,
+            self.merged_crosswalk.as_ref(),
+            DEFAULT_ENTITY_KEYS,
+        );
+        let Some(cluster) = clusters.iter().find(|c| c.canonical_id == canonical_id) else {
+            return Ok((self.clone(), Vec::new(), 0));
+        };
+        let plan = plan_entity_unification(cluster, canonical_label, &self.base_objects);
+        let mut files = self.files.clone();
+        let mut contents = self.contents.clone();
+        let mut written: Vec<(String, String)> = Vec::new();
+        let mut applied = 0usize;
+        for change in &plan.changes {
+            if !change.is_sidecar {
+                let Some(existing) = contents.get(&change.target_write_path).cloned() else {
+                    continue;
+                };
+                let mut updates = std::collections::BTreeMap::new();
+                updates.insert(
+                    change.property_key.clone(),
+                    Some(PropertyValue::Text(change.new_value.clone())),
+                );
+                let updated = update_markdown_frontmatter_props(&existing, &updates, None);
+                contents.insert(change.target_write_path.clone(), updated.clone());
+                written.push((change.target_write_path.clone(), updated));
+                applied += 1;
+            } else {
+                let existing_text = contents.get(&change.target_write_path).cloned();
+                let mut sidecar = existing_text
+                    .as_deref()
+                    .and_then(|txt| {
+                        parse_file_meta_sidecar(&change.target_write_path, txt)
+                            .ok()
+                            .flatten()
+                    })
+                    .unwrap_or_else(|| FileMetaSidecar {
+                        sidecar_path: change.target_write_path.clone(),
+                        target_path: change.path.clone(),
+                        target_sha256: None,
+                        title: None,
+                        tags: Vec::new(),
+                        properties: std::collections::BTreeMap::new(),
+                    });
+                sidecar.properties.insert(
+                    change.property_key.clone(),
+                    PropertyValue::Text(change.new_value.clone()),
+                );
+                let rendered = render_file_meta_sidecar(&sidecar, existing_text.as_deref());
+                if !files.iter().any(|f| f == &change.target_write_path) {
+                    files.push(change.target_write_path.clone());
+                }
+                contents.insert(change.target_write_path.clone(), rendered.clone());
+                written.push((change.target_write_path.clone(), rendered));
+                applied += 1;
+            }
+        }
+        let updated = Self::from_web_files_with_binaries(
+            self.root.clone(),
+            self.display_name.clone(),
+            files,
+            contents,
+            self.binary_contents.clone(),
+        );
+        Ok((updated, written, applied))
+    }
+
     pub fn unify_entity_variants(
         &self,
         _canonical_id: &str,
         _canonical_label: &str,
     ) -> Result<usize, String> {
-        Err("WASM Vault では表記ゆれ一括統一は未対応です".to_owned())
+        Err("WASM Vault では with_unified_entity_variants を使用します".to_owned())
     }
 
     pub fn matching_binding_specs_for_sheet(

@@ -51,7 +51,6 @@ pub struct State {
 pub struct Ui {
     pub canvas: Option<(f32, f32, f32)>,
     pub dragging: bool,
-    #[cfg(not(target_family = "wasm"))]
     pub redaction_drag_anchor: Option<(usize, f32, f32)>,
     /// The width in points of the widest page (kept here: the zoom that fits the width is asked for while the viewer's lock is held).
     pub widest: f32,
@@ -608,11 +607,10 @@ impl FormatEditor for PdfDocument {
             return false;
         }
         // (⌘F on a Mac, Ctrl+F elsewhere; the Super key too, as in the text keys.)
-        if in_field && !((keystroke.modifiers.platform || (keystroke.modifiers.control && !cfg!(target_os = "macos"))) && keystroke.key == "f") {
+        if in_field && !((keystroke.modifiers.platform || (keystroke.modifiers.control && !ibis_office_shell::app::is_mac())) && keystroke.key == "f") {
             return false;
         }
         // Escape in PDF redaction draw mode returns directly to the redaction modal dialog.
-        #[cfg(not(target_family = "wasm"))]
         if editor.pdf_redaction_draw_mode() && keystroke.key == "escape" {
             editor.pdf_redaction_set_draw_mode(false, window, cx);
             return true;
@@ -694,7 +692,6 @@ impl FormatEditor for PdfDocument {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn save_refused(editor: &BaseEditor) -> Option<String> {
         let bytes = editor.presentation().pdf_bytes.as_deref()?;
         let key = if ibis_xdw::is_xdw(bytes) {
@@ -753,6 +750,32 @@ impl FormatEditor for PdfDocument {
             .collect()
     }
 
+    fn offscreen_page_layer(editor: &BaseEditor, page_index: usize) -> Option<AnyElement> {
+        let viewer = viewer_of(editor)?;
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let Ok(mut viewer) = viewer.try_lock() else {
+                        return;
+                    };
+                    let Some(width_pt) = viewer.pages.get(page_index).map(|info| info.crop_box.width()) else {
+                        return;
+                    };
+                    let scale = f32::from(bounds.size.width) / width_pt.max(1.0);
+                    viewer.begin_frame();
+                    let _ = viewer.paint_page(page_index, bounds.origin, scale, window, cx);
+                    viewer.end_frame(window);
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .into_any_element(),
+        )
+    }
+
     fn render_body(
         editor: &mut BaseEditor,
         _window: &mut Window,
@@ -783,14 +806,9 @@ impl FormatEditor for PdfDocument {
         });
         let geometry_handles = editor.format_state::<State>().and_then(|s| s.geometry_edit.as_ref())
             .map(|mode| (mode.targets_page, mode.targets.clone(), mode.drag.as_ref().map(|drag| geometry_drag::ghost(drag, &mode.targets)), mode.hover));
-        #[cfg(not(target_family = "wasm"))]
         let redaction_boxes = editor.pdf_redaction_overlay_boxes();
-        #[cfg(not(target_family = "wasm"))]
         let redaction_drag = editor.pdf_redaction_drag_preview();
-        #[cfg(not(target_family = "wasm"))]
         let redaction_bar = editor.pdf_redaction_draw_mode().then(|| redaction_draw_bar(editor, cx));
-        #[cfg(target_family = "wasm")]
-        let redaction_bar: Option<AnyElement> = None;
 
         let pages = div()
             .relative()
@@ -864,7 +882,6 @@ impl FormatEditor for PdfDocument {
                                                     cx,
                                                 );
                                                 paint_marks(&mut guard, idx, x, y, scale, window);
-                                                #[cfg(not(target_family = "wasm"))]
                                                 {
                                                     let page_info = guard.pages[idx].clone();
                                                     for rbox in redaction_boxes.iter().filter(|b| b.page_0based == idx) {
@@ -994,7 +1011,6 @@ fn paint_marks(viewer: &mut PdfViewerState, page: usize, left: f32, top: f32, sc
 fn press(editor: &mut BaseEditor, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<BaseEditor>) {
     window.focus(&editor.focus_handle, cx);
     let Some((page, x, y)) = pdf_point(editor, event.position) else { return };
-    #[cfg(not(target_family = "wasm"))]
     if editor.pdf_redaction_draw_mode() {
         if let Some(state) = editor.format_state::<State>() {
             state.ui.lock().expect("pdf ui lock").redaction_drag_anchor = Some((page, x, y));
@@ -1022,7 +1038,6 @@ fn press(editor: &mut BaseEditor, event: &MouseDownEvent, window: &mut Window, c
 
 /// The drag: the selection reaches to the character under the pointer.
 fn drag(editor: &mut BaseEditor, event: &MouseMoveEvent, cx: &mut Context<BaseEditor>) {
-    #[cfg(not(target_family = "wasm"))]
     if editor.pdf_redaction_draw_mode() {
         if event.pressed_button == Some(MouseButton::Left)
             && let Some(anchor) = editor
@@ -1080,7 +1095,6 @@ fn drag(editor: &mut BaseEditor, event: &MouseMoveEvent, cx: &mut Context<BaseEd
 
 /// The release ends the drag; a press that picked a single character and did not move picks nothing.
 fn release(editor: &mut BaseEditor, cx: &mut Context<BaseEditor>) {
-    #[cfg(not(target_family = "wasm"))]
     if editor.pdf_redaction_draw_mode() {
         let anchor = editor
             .format_state::<State>()
@@ -1475,7 +1489,6 @@ fn geometry_edit_bar(mode: &GeometryEditor, cx: &mut Context<BaseEditor>) -> Any
         .into_any_element()
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn redaction_draw_bar(editor: &BaseEditor, cx: &mut Context<BaseEditor>) -> AnyElement {
     use ibis_office_shell::chrome::action_button;
     use ibis_office_shell::i18n::{format, text};
@@ -1491,7 +1504,7 @@ fn redaction_draw_bar(editor: &BaseEditor, cx: &mut Context<BaseEditor>) -> AnyE
         .top(px(12.0))
         .right(px(24.0))
         .child(div().text_xs().child(status));
-    #[cfg(feature = "ocr")]
+    #[cfg(all(feature = "ocr", not(target_family = "wasm")))]
     {
         bar = bar.child(
             action_button("pdf-redact-ocr-scan")

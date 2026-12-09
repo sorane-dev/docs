@@ -519,18 +519,7 @@ impl BaseEditor {
         let resolved = resolve_print_pages(doc, &self.resources, &settings, cur, sel.as_deref())
             .unwrap_or_else(|_| vec![1]);
         let total = flow_layout::pages(doc, &self.resources).pages.len().max(1);
-        let (slides, mut args) = build_print_cli_args(&resolved, &settings, total);
-
-        // 印刷モードが N-up または枠線ありの場合、画像経由の PDF-Image が必要
-        if settings.pages_per_sheet.is_some_and(|n| n > 1) || settings.page_border {
-            let mut full_args = vec!["--export".to_string(), "pdf-image".to_string()];
-            if let Some(extra) = args {
-                full_args.extend(extra);
-            }
-            args = Some(full_args);
-        }
-
-        (slides, args)
+        build_print_cli_args(&resolved, &settings, total)
     }
 
     /// パネルで「印刷…」を実行する

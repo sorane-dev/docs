@@ -13,7 +13,7 @@
 //! editor (format.rs).
 
 // The crates below the shell, under the names the shell's code uses (as in ibis-office-app).
-pub(crate) use ibis_office_base::clock;
+pub use ibis_office_base::clock;
 pub(crate) use ibis_office_render as render;
 
 /// The version the app shows (version.txt, given by build.rs for the platform built for).
@@ -27,7 +27,6 @@ pub mod ai_chat_cards;
 pub mod ai_assistant_mcp;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod ai_assistant_acp;
-#[cfg(not(target_family = "wasm"))]
 mod ai_history;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod assistant_socket;
@@ -126,6 +125,7 @@ pub mod chrome;
 pub mod links;
 pub mod markdown_split;
 pub mod markdown_view;
+mod assistant_document_links;
 pub mod busy_mark;
 pub mod scroll_glide;
 pub mod dialog;
@@ -187,6 +187,7 @@ pub mod thesaurus;
 pub mod word_count;
 pub mod chrome_defaults;
 pub mod infobar;
+pub(crate) mod ai_dlp;
 pub mod format;
 pub mod font_list;
 pub mod font_setup;
@@ -197,9 +198,9 @@ pub mod asr_setup;
 pub mod resource_list;
 pub mod font_setup_dialog;
 pub mod classification_dialog;
-#[cfg(not(target_family = "wasm"))]
 pub mod pdf_redaction_dialog;
-#[cfg(not(target_family = "wasm"))]
+pub mod sanitize_dialog;
+pub mod tabular_anonymize_dialog;
 pub mod distribution_dialog;
 #[cfg(not(target_family = "wasm"))]
 pub mod ocr_setup_dialog;
@@ -230,7 +231,6 @@ pub mod toolbar_preview;
 pub mod update;
 pub mod about;
 pub(crate) mod modify_password;
-#[cfg(not(target_family = "wasm"))]
 pub mod password_window;
 pub mod icons;
 pub mod palette;
@@ -260,6 +260,7 @@ pub mod keyboard_scroll;
 pub mod mobile_os;
 pub mod mobile_menu_sheet;
 pub mod mobile_viewer;
+pub mod speech;
 pub mod safe_area;
 pub mod text_field_registry;
 pub mod keyboard_kind;
@@ -286,9 +287,8 @@ pub mod save;
 pub mod signature;
 pub mod signature_trust;
 pub mod pii_check;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
 pub mod submission_copy;
-#[cfg(not(target_family = "wasm"))]
 pub mod dicom_dialog;
 pub mod save_location;
 #[cfg(all(any(target_os = "macos", target_os = "linux", windows), feature = "scenarios"))]

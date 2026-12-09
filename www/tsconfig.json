@@ -25,6 +25,7 @@
     "sorane-gemini-live.ts",
     "sorane-google-vault.ts",
     "sorane-webcrypto-vc.ts",
-    "sorane-github-vault.ts"
+    "sorane-github-vault.ts",
+    "sorane-speech.ts"
   ]
 }

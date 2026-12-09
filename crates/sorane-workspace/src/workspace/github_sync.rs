@@ -286,6 +286,7 @@ impl SoraneWorkspace {
             return;
         };
         let target = github::default_clone_target(&repo.repo);
+        self.github_repo_picker_open = false;
         self.github_busy = true;
         self.github_status = Some((
             format!("{} を {} へ同期しています…", repo.full_name, target.display()),
@@ -374,6 +375,12 @@ impl SoraneWorkspace {
         ) else {
             return;
         };
+        let custom_msg = self.github_commit_message.read(cx).value().trim().to_owned();
+        let commit_message = if custom_msg.is_empty() {
+            "Update documents via soraneDocs Desktop".to_string()
+        } else {
+            custom_msg
+        };
         self.github_busy = true;
         self.github_status = Some(("変更をコミットして GitHub へ Push しています…".to_string(), false));
         cx.notify();
@@ -386,7 +393,7 @@ impl SoraneWorkspace {
                         &session.access_token,
                         &root,
                         &session.login,
-                        "Update documents via soraneDocs Desktop",
+                        &commit_message,
                     )
                 })
                 .await;
@@ -395,6 +402,8 @@ impl SoraneWorkspace {
                 match res {
                     Ok(msg) => {
                         ws.github_status = Some((msg, false));
+                        ws.github_commit_message
+                            .update(cx, |s, cx| s.set_value("", window, cx));
                         ws.refresh_git_snapshot(window, cx);
                     }
                     Err(err) => {
@@ -443,8 +452,29 @@ impl SoraneWorkspace {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = window;
-            self.vault_status = Some("Web 版は GitHub リポジトリ設定画面から「最新ヘルプを転記・更新」を実行してください。".into());
+            let Some(mut folder) = self.vault.as_ref().map(|v| (**v).clone()) else {
+                self.vault_status = Some("Vault が開かれていません。".into());
+                cx.notify();
+                return;
+            };
+            let is_connected = folder.is_connected_web_vault();
+            let locale = current_help_locale();
+            let files = sorane_github::help_files(locale);
+            for help in &files {
+                folder = folder.with_hydrated_file(help.path.to_owned(), help.content.to_owned());
+                if is_connected {
+                    ibis_office_shell::web::persist_web_vault_file(
+                        help.path,
+                        help.content.as_bytes(),
+                    );
+                }
+            }
+            let help_index = folder.root().join("help/index.md");
+            self.vault = Some(Arc::new(folder));
+            self.vault_status = Some(
+                format!("最新ヘルプ（{} ファイル）を help/ に転記しました。", files.len()).into(),
+            );
+            self.open_path_in_active_pane(help_index, window, cx);
             cx.notify();
         }
     }

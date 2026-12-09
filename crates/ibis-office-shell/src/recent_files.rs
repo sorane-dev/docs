@@ -43,6 +43,9 @@ pub fn reset_for_test() {
 
 /// Put `path` first in the stored list and return the new list.
 pub fn add(path: &Path) -> Vec<PathBuf> {
+    if should_omit_from_recent(path, None, false) {
+        return load();
+    }
     let mut list = load();
     // The absolute path, so the same file opened from different working
     // directories is one entry.
@@ -58,6 +61,12 @@ pub(crate) fn remove(path: &Path) -> Vec<PathBuf> {
     list.retain(|entry|entry!=path);
     save(&list);
     list
+}
+
+/// Remove every entry from recent-files history without deleting any files on disk.
+pub fn clear() -> Vec<PathBuf> {
+    save(&[]);
+    Vec::new()
 }
 
 fn save(list: &[PathBuf]) {
@@ -164,6 +173,63 @@ fn push(list: &mut Vec<PathBuf>, path: PathBuf) {
     list.truncate(MAX_RECENT);
 }
 
+/// Returns `true` when `path` should never be added to recent-files history
+/// (encrypted `.age`/`.gpg`/`.pgp` containers, `Restricted` / `読後廃棄` / `持出禁止` /
+/// `機密性3` / `TLP:RED` labels or filename prefixes).
+pub(crate) fn should_omit_from_recent(
+    path: &std::path::Path,
+    label: Option<&ibis_formats::sensitivity::SensitivityLabel>,
+    opened_from_encrypted_envelope: bool,
+) -> bool {
+    if opened_from_encrypted_envelope {
+        return true;
+    }
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "age" | "gpg" | "pgp"))
+    {
+        return true;
+    }
+    let has_restricted_token = |s: &str| {
+        let trimmed = s.trim();
+        let upper = trimmed.to_ascii_uppercase();
+        trimmed.contains("読後廃棄")
+            || trimmed.contains("持出禁止")
+            || trimmed.contains("持ち出し禁止")
+            || trimmed.contains("機密性3")
+            || trimmed.contains("極秘")
+            || trimmed.contains("厳秘")
+            || upper.contains("TLP:RED")
+            || upper.contains("TLP_RED")
+            || upper.contains("RESTRICTED")
+    };
+    if path.file_name().and_then(|n| n.to_str()).is_some_and(has_restricted_token) {
+        return true;
+    }
+    if let Some(lbl) = label {
+        if lbl.level == ibis_formats::sensitivity::SensitivityLevel::Restricted {
+            return true;
+        }
+        if has_restricted_token(&lbl.display_name)
+            || lbl.handling_notice.as_deref().is_some_and(has_restricted_token)
+            || lbl.tags.iter().any(|t| has_restricted_token(t))
+        {
+            return true;
+        }
+        if let Some(policy) = &lbl.effective_policy
+            && policy.resolved_tags.iter().any(|t| {
+                t.sensitivity_level == Some(ibis_formats::sensitivity::SensitivityLevel::Restricted)
+                    || t.id.as_deref().is_some_and(has_restricted_token)
+                    || has_restricted_token(&t.label)
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,5 +302,31 @@ mod tests {
         assert_eq!(list, [new_copy.clone(), missing, unrecognized]);
         assert_eq!(std::fs::read(new_copy).unwrap(), b"test document");
         assert!(serialize(&list, Some(&current)).starts_with("ios-container:Documents/opened/123_book.xlsx\n"));
+    }
+
+    #[test]
+    fn confidential_and_encrypted_envelope_files_are_omitted_from_recent_history() {
+        use ibis_formats::sensitivity::SensitivityLabel;
+
+        assert!(should_omit_from_recent(Path::new("/tmp/secret.docx.age"), None, false));
+        assert!(should_omit_from_recent(Path::new("/tmp/secret.pdf.gpg"), None, false));
+        assert!(should_omit_from_recent(Path::new("/tmp/secret.xlsx.pgp"), None, false));
+        assert!(should_omit_from_recent(Path::new("/tmp/plain.docx"), None, true));
+
+        assert!(should_omit_from_recent(Path::new("/tmp/[TLP:RED]_brief.docx"), None, false));
+        assert!(should_omit_from_recent(Path::new("/tmp/[読後廃棄]_plan.pdf"), None, false));
+        assert!(should_omit_from_recent(Path::new("/tmp/持出禁止_notes.xlsx"), None, false));
+        assert!(should_omit_from_recent(Path::new("/tmp/[機密性3]_budget.xlsx"), None, false));
+
+        let restricted = SensitivityLabel::from_name("極秘");
+        assert!(should_omit_from_recent(Path::new("/tmp/doc.docx"), Some(&restricted), false));
+
+        let mut internal_with_notice = SensitivityLabel::from_name("社内限り");
+        internal_with_notice.tags = vec!["読後廃棄".to_string()];
+        assert!(should_omit_from_recent(Path::new("/tmp/doc.docx"), Some(&internal_with_notice), false));
+
+        let internal = SensitivityLabel::from_name("社内限り");
+        assert!(!should_omit_from_recent(Path::new("/tmp/regular_minutes.docx"), Some(&internal), false));
+        assert!(!should_omit_from_recent(Path::new("/tmp/public_report.pdf"), None, false));
     }
 }

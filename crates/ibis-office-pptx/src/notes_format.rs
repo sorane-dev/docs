@@ -34,7 +34,6 @@ pub(crate) struct NotesFormat {
     #[cfg(not(target_family = "wasm"))]
     path: Option<std::path::PathBuf>,
     file_name: Option<SharedString>,
-    #[cfg(not(target_family = "wasm"))]
     password: Option<String>,
 }
 
@@ -117,7 +116,6 @@ impl BaseEditor {
             #[cfg(not(target_family = "wasm"))]
             path: self.path.clone(),
             file_name: self.file_name.clone(),
-            #[cfg(not(target_family = "wasm"))]
             password: self.protection_password.clone(),
         };
         let name = view.file_name.clone().unwrap_or_default();
@@ -162,8 +160,8 @@ impl BaseEditor {
         #[cfg(not(target_family = "wasm"))]
         {
             self.path = view.path.clone();
-            self.protection_password = view.password.clone();
         }
+        self.protection_password = view.password.clone();
         if let Some(id) = self.presentation().slides.get(view.slide_index).map(|s| s.id) {
             self.select_slide(id, window, cx);
         }

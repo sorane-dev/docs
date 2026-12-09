@@ -20,29 +20,22 @@ pub const AID_JPDL_DF2: [u8; 16] = [
 ];
 
 fn decode_jis(bytes: &[u8]) -> String {
-    #[cfg(not(target_family = "wasm"))]
-    {
-        // The chip stores JIS X 0208 row/cell pairs. EUC-JP sets bit 7
-        // on each of the two JIS bytes.
-        let mut euc = Vec::with_capacity(bytes.len());
-        let mut remaining = bytes;
-        while let Some((&first, rest)) = remaining.split_first() {
-            if let (0x21..=0x7e, [second @ 0x21..=0x7e, tail @ ..]) = (first, rest) {
-                euc.extend([first | 0x80, second | 0x80]);
-                remaining = tail;
-            } else {
-                euc.push(first);
-                remaining = rest;
-            }
+    // The chip stores JIS X 0208 row/cell pairs. EUC-JP sets bit 7
+    // on each of the two JIS bytes.
+    let mut euc = Vec::with_capacity(bytes.len());
+    let mut remaining = bytes;
+    while let Some((&first, rest)) = remaining.split_first() {
+        if let (0x21..=0x7e, [second @ 0x21..=0x7e, tail @ ..]) = (first, rest) {
+            euc.extend([first | 0x80, second | 0x80]);
+            remaining = tail;
+        } else {
+            euc.push(first);
+            remaining = rest;
         }
-        let (value, _, errors) = encoding_rs::EUC_JP.decode(&euc);
-        if errors { return String::new(); }
-        value.trim_matches(['\0', ' ', '\u{3000}']).to_owned()
     }
-    #[cfg(target_family = "wasm")]
-    {
-        String::from_utf8_lossy(bytes).trim_matches(['\0', ' ', '\u{3000}']).to_owned()
-    }
+    let (value, _, errors) = encoding_rs::EUC_JP.decode(&euc);
+    if errors { return String::new(); }
+    value.trim_matches(['\0', ' ', '\u{3000}']).to_owned()
 }
 
 fn ascii(bytes: &[u8]) -> String {

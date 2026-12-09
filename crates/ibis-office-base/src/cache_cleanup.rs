@@ -26,6 +26,16 @@ pub const LIMIT_BYTES: u64 = 1024 * 1024 * 1024;
 pub const TARGET_BYTES: u64 = 512 * 1024 * 1024;
 /// An entry younger than this is never removed.
 pub const MIN_AGE: Duration = Duration::from_secs(24 * 3600);
+/// Ephemeral print/export work folders older than this are purged even under [`LIMIT_BYTES`].
+pub const EPHEMERAL_EXPORT_MAX_AGE: Duration = Duration::from_secs(3600);
+/// Prefixes of ephemeral per-export/print work folders cleaned aggressively after [`EPHEMERAL_EXPORT_MAX_AGE`].
+const EPHEMERAL_EXPORT_PREFIXES: &[&str] = &[
+    "print-",
+    "export-",
+    "ibisoffice-export-",
+    "ibisoffice-html-",
+    "ibisoffice-foi-src-",
+];
 /// How long after the start the cleaning runs.
 pub const START_DELAY: Duration = Duration::from_secs(30);
 
@@ -139,6 +149,44 @@ pub fn clean_now() -> Cleaned {
     clean_now_in(ibis_doc_model::app_temp::existing_app_temp_dir(), update_cache_dir())
 }
 
+/// Removes stale ephemeral print/export work folders (`print-*`, `export-*`, `ibisoffice-export-*`,
+/// `ibisoffice-html-*`, `ibisoffice-foi-src-*`) older than `max_age`, even when total temp usage is below
+/// [`LIMIT_BYTES`]. Active folders listed in `protected` stay.
+pub fn clean_stale_ephemeral_exports_in(root: &Path, max_age: Duration, now: SystemTime, protected: &dyn Fn(&Path) -> bool) -> Cleaned {
+    let mut done = Cleaned::default();
+    let Ok(read) = std::fs::read_dir(root) else { return done };
+    for entry in read.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if !EPHEMERAL_EXPORT_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        let Ok(own) = meta.modified() else { continue };
+        let is_link = meta.file_type().is_symlink();
+        let modified = if !is_link && meta.is_dir() { newest(&path, own) } else { own };
+        let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+        if age < max_age || protected(&path) {
+            continue;
+        }
+        let size = size_of(&path);
+        let result = if is_link || !meta.is_dir() {
+            std::fs::remove_file(&path)
+        } else {
+            std::fs::remove_dir_all(&path)
+        };
+        match result {
+            Ok(()) => {
+                done.removed += 1;
+                done.bytes += size;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => done.failed += 1,
+        }
+    }
+    done
+}
+
 /// [`clean_now`] for the app's temporary folder `temp` (`None`: it is not made yet, or the app has none of its own: nothing to clean, and none is made for it) and the update cache `update`.
 pub fn clean_now_in(temp: Option<PathBuf>, update: Option<PathBuf>) -> Cleaned {
     let now = crate::clock::system_now();
@@ -146,6 +194,10 @@ pub fn clean_now_in(temp: Option<PathBuf>, update: Option<PathBuf>) -> Cleaned {
     let own = ibis_doc_model::app_temp::own_work_dirs();
     // The system's shared temporary folder is not cleaned: it is not the app's (and `existing_app_temp_dir` is never it).
     if let Some(temp) = temp.filter(|t| t != &std::env::temp_dir()) { // temp-ok: only compared, to not clean the system's folder
+        let stale = clean_stale_ephemeral_exports_in(&temp, EPHEMERAL_EXPORT_MAX_AGE, now, &|p| own.iter().any(|w| w == p));
+        total.removed += stale.removed;
+        total.bytes += stale.bytes;
+        total.failed += stale.failed;
         let c = clean_folder(&temp, LIMIT_BYTES, TARGET_BYTES, MIN_AGE, now, &|p| own.iter().any(|w| w == p));
         total.removed += c.removed;
         total.bytes += c.bytes;
@@ -439,6 +491,42 @@ mod tests {
         assert_eq!(done.failed, 0, "{done:?}");
         let left: Vec<String> = std::fs::read_dir(&r).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
         assert!(left.iter().all(|n| n.starts_with("fresh-")) && left.len() == 5, "the rest is gone, the new are there: {left:?}");
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn stale_ephemeral_export_dirs_are_removed_after_one_hour_even_under_size_limit() {
+        let r = root("ephemeral-stale");
+        let stale_pdf = make(&r, "ibisoffice-export-old", 128, 2);
+        let stale_html = make(&r, "ibisoffice-html-old", 128, 2);
+        let stale_print = make(&r, "print-old", 128, 2);
+        let stale_foi = make(&r, "ibisoffice-foi-src-old", 128, 2);
+        let recent_export = make(&r, "ibisoffice-export-recent", 128, 0);
+        let non_ephemeral = make(&r, "other-user-work", 128, 5);
+        let active_protected = make(&r, "ibisoffice-export-active", 128, 5);
+
+        let now = crate::clock::system_now();
+        let done = clean_stale_ephemeral_exports_in(
+            &r,
+            EPHEMERAL_EXPORT_MAX_AGE,
+            now,
+            &|p| p == active_protected,
+        );
+        assert_eq!(done.removed, 4, "{done:?}");
+        assert!(!stale_pdf.exists() && !stale_html.exists() && !stale_print.exists() && !stale_foi.exists());
+        assert!(recent_export.exists(), "ephemeral work dirs younger than 1h stay");
+        assert!(non_ephemeral.exists(), "non-ephemeral folders follow clean_folder");
+        assert!(active_protected.exists(), "active own_work_dirs stay");
+
+        // Clean up custom test-protected dir before calling clean_now_in (which protects only own_work_dirs()).
+        let _ = std::fs::remove_dir_all(&active_protected);
+
+        // Under 1 GiB limit, clean_now_in should still purge >1h ephemeral dirs while keeping non_ephemeral.
+        let again = make(&r, "export-under-limit", 64, 3);
+        let cleaned = clean_now_in(Some(r.clone()), None);
+        assert_eq!(cleaned.removed, 1, "{cleaned:?}");
+        assert!(!again.exists());
+        assert!(non_ephemeral.exists());
         let _ = std::fs::remove_dir_all(&r);
     }
 }

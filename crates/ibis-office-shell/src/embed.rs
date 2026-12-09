@@ -180,13 +180,16 @@ impl BaseEditor {
     pub(crate) fn export_workbook_html(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_pending_edit(window, cx);
         let (stem, _) = self.name_parts();
-        let stem = if stem.is_empty() { "document" } else { &stem };
-        match ibis_formats::html_export::export_workbook_html(self.presentation(), stem) {
-            Ok(bytes) => if let Err(error) = crate::web::download_html(&format!("{stem}.html"), bytes) {
-                self.set_status(crate::i18n::format("file.save-failed", &[("error", &format!("{error:?}"))]), cx);
-            },
-            Err(error) => self.set_status(crate::i18n::format("file.save-failed", &[("error", &error.to_string())]), cx),
-        }
+        let stem = if stem.is_empty() { "document".to_string() } else { stem };
+        let file_name = format!("{stem}.html");
+        self.confirm_plaintext_downgrade(crate::save::RefusedWay::Export, file_name.clone(), window, cx, move |this, _window, cx| {
+            match ibis_formats::html_export::export_workbook_html(this.presentation(), &stem) {
+                Ok(bytes) => if let Err(error) = crate::web::download_html(&file_name, bytes) {
+                    this.set_status(crate::i18n::format("file.save-failed", &[("error", &format!("{error:?}"))]), cx);
+                },
+                Err(error) => this.set_status(crate::i18n::format("file.save-failed", &[("error", &error.to_string())]), cx),
+            }
+        });
     }
 
     /// The close button: the embedding page is told to close the preview.
@@ -227,6 +230,30 @@ impl BaseEditor {
                 // Like every export (see `export_jtd_docx`).
                 let done = crate::i18n::text("jtd.html-exported").to_string();
                 if !self.browser_export_noted(format!("{stem}.html"), "text/html;charset=utf-8", bytes, Some(done.clone()), window, cx) {
+                    self.set_status(done, cx);
+                }
+            }
+            Err(err) => self.tell_save_failure(&err.to_string(), cx),
+        }
+    }
+
+    /// Export the active Markdown specification as an IETF `xml2rfc v3` XML download in the browser.
+    pub(crate) fn export_markdown_xml2rfc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_markdown_path() { return; }
+        let Ok((_, md)) = self.live_read_markdown_source() else { return; };
+        match ibis_formats::markdown::standards::export_ietf_xml2rfc_v3(&md) {
+            Ok(xml) => {
+                let name = self.file_name.as_deref().unwrap_or("draft.md");
+                let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+                let done = crate::i18n::text("file.xml2rfc-exported").to_string();
+                if !self.browser_export_noted(
+                    format!("{stem}.xml"),
+                    "application/xml;charset=utf-8",
+                    xml.into_bytes(),
+                    Some(done.clone()),
+                    window,
+                    cx,
+                ) {
                     self.set_status(done, cx);
                 }
             }

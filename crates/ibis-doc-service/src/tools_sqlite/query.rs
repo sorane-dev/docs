@@ -15,19 +15,6 @@ pub(super) fn describe_table(service: &mut Service, args: &Value) -> Result<Valu
     Ok(json!({"table": table, "columns": columns}))
 }
 
-pub(super) fn parse_scalar(value: &Value) -> Result<SqliteScalar<'_>, ToolError> {
-    match value {
-        Value::String(value) => Ok(SqliteScalar::Text(value)),
-        Value::Number(value) if value.is_i64() => {
-            Ok(SqliteScalar::Integer(value.as_i64().unwrap()))
-        }
-        Value::Number(value) if value.is_f64() => Ok(SqliteScalar::Real(value.as_f64().unwrap())),
-        Value::Number(_) => Err(ToolError::invalid(
-            "integer is outside SQLite's signed 64-bit range",
-        )),
-        _ => Err(ToolError::invalid("expected a string or number")),
-    }
-}
 
 pub(super) fn count_filter(filter: &Value) -> Result<(&str, SqlitePredicate<'_>), ToolError> {
     use SqlitePredicate::*;
@@ -149,24 +136,6 @@ pub(super) fn datasets_property() -> (&'static str, Value) {
     )
 }
 
-pub(super) fn sql_params(args: &Value) -> Result<Vec<Option<SqliteScalar<'_>>>, ToolError> {
-    match args.get("params") {
-        None => Ok(Vec::new()),
-        Some(Value::Array(values)) if values.len() <= 100 => values
-            .iter()
-            .map(|value| {
-                if value.is_null() {
-                    Ok(None)
-                } else {
-                    parse_scalar(value).map(Some)
-                }
-            })
-            .collect::<Result<Vec<_>, _>>(),
-        _ => Err(ToolError::invalid(
-            "params must be an array of at most 100 values",
-        )),
-    }
-}
 
 pub(super) fn query_session(service: &Service, args: &Value) -> Result<SqliteQuerySession, ToolError> {
     if args.get("datasets").is_some() && args.opt_str(PATH)?.is_some() {
@@ -852,30 +821,5 @@ pub(super) fn read_csv_dataset(path: &Path, max_cells: usize, max_text: usize, s
     Ok(QTable { columns, rows })
 }
 
-pub(crate) const LIST_QUERY_REPORTS: Tool = Tool {
-    name: "xlsx_list_query_reports",
-    description: "List saved query tables and the source slots needed to refresh them.",
-    access: Access::Read,
-    returns_content: true,
-    schema: &|| {
-        object(
-            &[
-                document_id(),
-                (
-                    "table",
-                    string(
-                        "Optional table name to inspect its saved SQL, parameters and source slots.",
-                    ),
-                ),
-                ("offset", integer("First report to return (0-based).")),
-                (
-                    "limit",
-                    integer("Maximum reports to return (default 20, maximum 25)."),
-                ),
-            ],
-            &["document_id"],
-        )
-    },
-    run: list_query_reports,
-};
+
 

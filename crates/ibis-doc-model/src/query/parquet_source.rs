@@ -7,6 +7,7 @@ use parquet::file::statistics::Statistics;
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::record::Field;
 use parquet::schema::types::Type;
+#[cfg(not(target_family = "wasm"))]
 use std::{
     fs::File,
     path::{Path, PathBuf},
@@ -113,6 +114,7 @@ fn text_list_cell(field: Field, max_text: usize) -> Result<CellValue, String> {
 }
 
 /// A top-level field and its spreadsheet type, if the reader can import it.
+#[cfg(not(target_family = "wasm"))]
 pub struct ParquetColumn {
     pub name: String,
     pub ty: Option<QType>,
@@ -146,6 +148,7 @@ fn column_type(field: &Type) -> Option<QType> {
     })
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn open(path: &Path) -> Result<SerializedFileReader<File>, String> {
     if !path.is_file() {
         return Err("Select a local Parquet file".into());
@@ -155,6 +158,7 @@ fn open(path: &Path) -> Result<SerializedFileReader<File>, String> {
 }
 
 /// Read only the schema, without decoding column data.
+#[cfg(not(target_family = "wasm"))]
 pub fn parquet_columns(path: &Path) -> Result<Vec<ParquetColumn>, String> {
     let reader = open(path)?;
     Ok(reader
@@ -171,6 +175,7 @@ pub fn parquet_columns(path: &Path) -> Result<Vec<ParquetColumn>, String> {
 }
 
 /// List the first file's fields, allowing only names with a common type across the selection.
+#[cfg(not(target_family = "wasm"))]
 pub fn parquet_files_columns(paths: &[PathBuf]) -> Result<Vec<ParquetColumn>, String> {
     let mut paths = paths.iter();
     let first = paths.next().ok_or("Select at least one Parquet file")?;
@@ -195,6 +200,7 @@ pub fn parquet_files_columns(paths: &[PathBuf]) -> Result<Vec<ParquetColumn>, St
 }
 
 /// Read a set of files into a single table with a common projected schema.
+#[cfg(not(target_family = "wasm"))]
 pub fn read_parquet_files(paths: &[PathBuf], selected: &[String]) -> Result<QTable, String> {
     if paths.is_empty() {
         return Err("Select at least one Parquet file".into());
@@ -220,6 +226,7 @@ pub fn read_parquet_files(paths: &[PathBuf], selected: &[String]) -> Result<QTab
 }
 
 /// Locate Parquet files below a selected folder without following symlinks.
+#[cfg(not(target_family = "wasm"))]
 pub fn parquet_folder_files(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut directories = vec![root.to_path_buf()];
     let mut files = Vec::new();
@@ -255,6 +262,7 @@ pub fn parquet_folder_files(root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn hive_partition(value: &str) -> Result<String, String> {
     let mut chars = value.bytes();
     // limit-ok: sized by what is already in memory (a table, a sheet, the commands given), not by a number a file declares
@@ -272,6 +280,7 @@ fn hive_partition(value: &str) -> Result<String, String> {
     String::from_utf8(result).map_err(|error| error.to_string())
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn hive_values(
     root: &Path,
     file: &Path,
@@ -304,6 +313,7 @@ fn hive_values(
 }
 
 /// Read common data columns and append the Hive partition columns as text.
+#[cfg(not(target_family = "wasm"))]
 pub fn read_parquet_folder(root: &Path, selected: &[String]) -> Result<QTable, String> {
     let files = parquet_folder_files(root)?;
     let partitions = files
@@ -353,15 +363,18 @@ pub fn read_parquet_folder(root: &Path, selected: &[String]) -> Result<QTable, S
     Ok(result)
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub fn read_parquet(path: &Path) -> Result<QTable, String> {
     read_parquet_columns(path, &[])
 }
 
 /// Materialize selected top-level fields. An empty selection means the legacy whole-table source.
+#[cfg(not(target_family = "wasm"))]
 pub fn read_parquet_columns(path: &Path, selected: &[String]) -> Result<QTable, String> {
     read_columns(path, selected, 0, None)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn read_columns(
     path: &Path,
     selected: &[String],
@@ -371,6 +384,7 @@ fn read_columns(
     read_columns_bounded(path, selected, rows_loaded, expected, None, Some((5_000_000, usize::MAX)))
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub fn read_parquet_bounded(
     path: &Path,
     selected: &[String],
@@ -381,6 +395,7 @@ pub fn read_parquet_bounded(
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub enum ParquetBound {
     Lt,
     Le,
@@ -405,6 +420,7 @@ impl ParquetBound {
 }
 
 #[derive(Clone)]
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub enum ParquetPredicate {
     Equal(CellValue),
     Range(Vec<(ParquetBound, CellValue)>),
@@ -489,6 +505,7 @@ fn excludes_group(
 }
 
 /// Scan a projection and retain rows matching all typed conditions.
+#[cfg(not(target_family = "wasm"))]
 pub fn read_parquet_filtered(
     path: &Path,
     selected: &[String],
@@ -500,6 +517,7 @@ pub fn read_parquet_filtered(
 }
 
 /// Read the projected SQL schema and validate filters using Parquet metadata.
+#[cfg(not(target_family = "wasm"))]
 pub fn parquet_dataset_columns(
     path: &Path,
     selected: &[String],
@@ -508,6 +526,7 @@ pub fn parquet_dataset_columns(
     Ok(read_columns_bounded(path, selected, 0, None, Some(filters), None)?.columns)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn read_columns_bounded(
     path: &Path,
     selected: &[String],
@@ -517,7 +536,7 @@ fn read_columns_bounded(
     limits: Option<(usize, usize)>,
 ) -> Result<QTable, String> {
     let mut table = QTable::default();
-    scan_columns(path, selected, rows_loaded, expected, sql_filters, limits, limits.is_none(),
+    scan_columns(&open(path)?, selected, rows_loaded, expected, sql_filters, limits, limits.is_none(),
         |columns, row| {
             if let Some(row) = row {
                 table.rows.push(row);
@@ -530,6 +549,7 @@ fn read_columns_bounded(
     Ok(table)
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn visit_parquet(
     path: &Path,
     selected: &[String],
@@ -537,11 +557,39 @@ pub(super) fn visit_parquet(
     schema_only: bool,
     visit: impl FnMut(&[QColumn], Option<Vec<CellValue>>) -> Result<(), String>,
 ) -> Result<(), String> {
-    scan_columns(path, selected, 0, None, Some(filters), None, schema_only, visit)
+    scan_columns(&open(path)?, selected, 0, None, Some(filters), None, schema_only, visit)
+}
+
+/// Decode a browser-selected Parquet file within the SQL engine's in-memory input budget.
+pub fn read_parquet_bytes(data: &[u8]) -> Result<QTable, String> {
+    let max_bytes = super::sql_source::MAX_MEMORY_INPUT_BYTES;
+    let over_limit = "Parquet input exceeds the browser's 64 MiB limit";
+    if data.len() > max_bytes {
+        return Err(over_limit.into());
+    }
+    let reader = SerializedFileReader::new(bytes::Bytes::copy_from_slice(data)).map_err(|e| e.to_string())?;
+    for group in reader.metadata().row_groups() {
+        if u64::try_from(group.total_byte_size()).map_or(true, |size| size > max_bytes as u64) {
+            return Err(over_limit.into());
+        }
+    }
+    let mut table = QTable::default();
+    let mut remaining = max_bytes;
+    scan_columns(&reader, &[], 0, None, Some(&[]), Some((max_bytes / 16, max_bytes)), false, |columns, row| {
+        if let Some(row) = row {
+            let size = super::sql_source::approximate_row_bytes(&row);
+            remaining = remaining.checked_sub(size).ok_or(over_limit)?;
+            table.rows.push(row);
+        } else {
+            table.columns = columns.to_vec();
+        }
+        Ok(())
+    })?;
+    Ok(table)
 }
 
 fn scan_columns(
-    path: &Path,
+    reader: &impl FileReader,
     selected: &[String],
     rows_loaded: usize,
     expected: Option<&[QColumn]>,
@@ -550,7 +598,6 @@ fn scan_columns(
     schema_only: bool,
     mut visit: impl FnMut(&[QColumn], Option<Vec<CellValue>>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let reader = open(path)?;
     let meta = reader.metadata().file_metadata();
     let schema = meta.schema();
     let fields = schema.get_fields();
@@ -679,15 +726,10 @@ fn scan_columns(
     Ok(())
 }
 
-/// What `stream_parquet` gives its caller: the columns once, then the rows one by one.
-pub(super) enum RowEvent<'a> {
-    Columns(&'a [QColumn]),
-    Row(Vec<CellValue>),
-}
-
 /// Reads a whole Parquet file row by row without holding the table (the SQL query's large inputs, GitHub issue #263): the columns first, then each
 /// row to `on_event`. There is no limit on the number of rows here (the caller decides what it keeps).
-pub(super) fn stream_parquet(path: &Path, on_event: &mut dyn FnMut(RowEvent) -> Result<(), String>) -> Result<(), String> {
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn stream_parquet(path: &Path, on_event: &mut dyn FnMut(super::RowEvent) -> Result<(), String>) -> Result<(), String> {
     let reader = open(path)?;
     let schema = reader.metadata().file_metadata().schema();
     let fields = schema.get_fields().to_vec();
@@ -702,7 +744,7 @@ pub(super) fn stream_parquet(path: &Path, on_event: &mut dyn FnMut(RowEvent) -> 
     if columns.is_empty() || columns.len() > 16_384 {
         return Err("The Parquet file has no columns or too many".into());
     }
-    on_event(RowEvent::Columns(&columns))?;
+    on_event(super::RowEvent::Columns(&columns))?;
     let projection = Type::group_type_builder(schema.name()).with_fields(fields).build().map_err(|e| e.to_string())?;
     for row in reader.get_row_iter(Some(projection)).map_err(|e| e.to_string())? {
         let mut values = Vec::with_capacity(columns.len());
@@ -710,12 +752,12 @@ pub(super) fn stream_parquet(path: &Path, on_event: &mut dyn FnMut(RowEvent) -> 
             let (value, _) = cell(field).map_err(|e| format!("{name}: {e}"))?;
             values.push(value);
         }
-        on_event(RowEvent::Row(values))?;
+        on_event(super::RowEvent::Row(values))?;
     }
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
 

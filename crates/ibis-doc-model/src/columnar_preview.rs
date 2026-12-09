@@ -34,18 +34,12 @@ pub struct ColumnarPreviewData {
     pub truncated: bool,
 }
 
-#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
 pub fn inspect_parquet(bytes: &[u8], max_rows: usize) -> Result<ColumnarPreviewData, String> {
     use parquet::file::reader::{FileReader, SerializedFileReader};
-    use std::io::{Seek, SeekFrom, Write};
 
-    let mut tmp = tempfile::tempfile().map_err(|e| format!("Parquet temp file error: {e}"))?;
-    tmp.write_all(bytes)
-        .map_err(|e| format!("Parquet write error: {e}"))?;
-    tmp.seek(SeekFrom::Start(0))
-        .map_err(|e| format!("Parquet seek error: {e}"))?;
-
-    let reader = SerializedFileReader::new(tmp).map_err(|e| format!("Invalid Parquet: {e}"))?;
+    let reader = SerializedFileReader::new(bytes::Bytes::copy_from_slice(bytes))
+        .map_err(|e| format!("Invalid Parquet: {e}"))?;
     let meta = reader.metadata();
     let file_meta = meta.file_metadata();
     let total_rows = usize::try_from(file_meta.num_rows()).unwrap_or(0);
@@ -105,12 +99,12 @@ pub fn inspect_parquet(bytes: &[u8], max_rows: usize) -> Result<ColumnarPreviewD
     })
 }
 
-#[cfg(not(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux"))))]
+#[cfg(not(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))))]
 pub fn inspect_parquet(_bytes: &[u8], _max_rows: usize) -> Result<ColumnarPreviewData, String> {
     Err("Parquet preview is not supported on this target".into())
 }
 
-#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
 fn format_parquet_field(field: &parquet::record::Field) -> ColumnarCell {
     use parquet::record::Field as PqField;
     match field {
@@ -197,7 +191,7 @@ fn format_parquet_field(field: &parquet::record::Field) -> ColumnarCell {
     }
 }
 
-#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
 pub fn inspect_arrow_ipc(bytes: &[u8], max_rows: usize) -> Result<ColumnarPreviewData, String> {
     use arrow_ipc::reader::{FileReader, StreamReader};
     use std::io::Cursor;
@@ -266,12 +260,12 @@ pub fn inspect_arrow_ipc(bytes: &[u8], max_rows: usize) -> Result<ColumnarPrevie
     })
 }
 
-#[cfg(not(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux"))))]
+#[cfg(not(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))))]
 pub fn inspect_arrow_ipc(_bytes: &[u8], _max_rows: usize) -> Result<ColumnarPreviewData, String> {
     Err("Arrow IPC preview is not supported on this target".into())
 }
 
-#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
 fn format_arrow_cell(array: &dyn arrow_array::Array, row: usize) -> ColumnarCell {
     use arrow_array::cast::AsArray;
     use arrow_array::types::*;

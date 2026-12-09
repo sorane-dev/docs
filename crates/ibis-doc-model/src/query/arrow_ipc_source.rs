@@ -4,10 +4,11 @@ use crate::CellValue;
 use arrow_array::*;
 use arrow_ipc::reader::{FileReader, StreamReader, read_footer_length};
 use arrow_schema::{DataType, Schema, TimeUnit};
+use std::{collections::HashSet, io::Cursor};
+#[cfg(not(target_family = "wasm"))]
 use std::{
-    collections::HashSet,
     fs::File,
-    io::{Cursor, Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -19,10 +20,12 @@ const MAX_CELLS: usize = 5_000_000;
 const MAX_TEXT_UNITS: usize = 32_767;
 
 /// Import a local Arrow IPC file or stream into a bounded spreadsheet table.
+#[cfg(not(target_family = "wasm"))]
 pub fn read_arrow_ipc(path: &Path) -> Result<QTable, String> {
     read_ipc(path, &ReadOptions::spreadsheet())
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub fn read_arrow_ipc_dataset(
     path: &Path,
     columns: &[String],
@@ -36,6 +39,21 @@ pub fn read_arrow_ipc_dataset(
             max_cells,
             max_text,
             sql: true,
+            max_table_bytes: None,
+        },
+    )
+}
+
+/// Import a browser-selected Arrow IPC file or stream within the SQL input budget.
+pub fn read_arrow_ipc_bytes(bytes: &[u8]) -> Result<QTable, String> {
+    if bytes.len() > MAX_BYTES {
+        return Err("Arrow IPC source exceeds the 64 MiB limit".into());
+    }
+    read_bytes_with_options(
+        bytes,
+        &ReadOptions {
+            max_table_bytes: Some(super::sql_source::MAX_MEMORY_INPUT_BYTES),
+            ..ReadOptions::spreadsheet()
         },
     )
 }
@@ -45,6 +63,7 @@ struct ReadOptions<'a> {
     max_cells: usize,
     max_text: usize,
     sql: bool,
+    max_table_bytes: Option<usize>,
 }
 
 impl ReadOptions<'_> {
@@ -54,6 +73,7 @@ impl ReadOptions<'_> {
             max_cells: MAX_CELLS,
             max_text: MAX_DECODED_BYTES,
             sql: false,
+            max_table_bytes: None,
         }
     }
 
@@ -81,6 +101,7 @@ impl ReadOptions<'_> {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn read_ipc(path: &Path, options: &ReadOptions<'_>) -> Result<QTable, String> {
     if !path.is_file() {
         return Err("Select a local Arrow IPC file".into());
@@ -103,6 +124,7 @@ fn read_ipc(path: &Path, options: &ReadOptions<'_>) -> Result<QTable, String> {
 
 /// Reads an Arrow IPC file (not the stream format) batch by batch without holding the table (GitHub issue #263), keeping the checks `read_arrow_ipc`
 /// makes: the footer, the blocks and the buffer ranges of every batch are checked (one block in memory at a time) before the decoder reads any of them.
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn stream_arrow_ipc(path: &Path, on_event: &mut dyn FnMut(super::RowEvent) -> Result<(), String>) -> Result<(), String> {
     use std::io::{BufReader, Seek, SeekFrom};
     if !path.is_file() {
@@ -387,6 +409,7 @@ fn collect_batches(
     };
     let width = table.columns.len();
     let mut text_budget = options.max_text;
+    let mut table_budget = options.max_table_bytes;
     for batch in batches {
         let batch = batch.map_err(|error| error.to_string())?;
         let height = table.rows.len().saturating_add(batch.num_rows());
@@ -403,6 +426,10 @@ fn collect_batches(
                         .map_err(|error| format!("{}: {error}", column.name))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            if let Some(remaining) = &mut table_budget {
+                *remaining = remaining.checked_sub(super::sql_source::approximate_row_bytes(&values))
+                    .ok_or("Arrow IPC table exceeds the browser's 64 MiB limit")?;
+            }
             table.rows.push(values);
         }
     }
@@ -410,8 +437,10 @@ fn collect_batches(
 }
 
 // The disk path validates and decodes the very same bytes, one message at a time.
+#[cfg(not(target_family = "wasm"))]
 const MAX_IPC_MESSAGE: usize = 32 * 1024 * 1024;
 
+#[cfg(not(target_family = "wasm"))]
 fn ipc_read_at(file: &mut File, offset: u64, length: usize) -> Result<Vec<u8>, String> {
     if length > MAX_IPC_MESSAGE {
         return Err("Arrow IPC message exceeds the 32 MiB limit".into());
@@ -423,6 +452,7 @@ fn ipc_read_at(file: &mut File, offset: u64, length: usize) -> Result<Vec<u8>, S
     Ok(bytes)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn checked_ipc_message(
     buffer: &arrow_buffer::Buffer,
 ) -> Result<(arrow_ipc::Message<'_>, usize), String> {
@@ -436,6 +466,7 @@ fn checked_ipc_message(
     Ok((message, buffer.len() - body))
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn visit_arrow_ipc(
     path: &Path,
     selected: &[String],
@@ -454,6 +485,7 @@ pub(super) fn visit_arrow_ipc(
             max_cells: 0,
             max_text: 0,
             sql: true,
+            max_table_bytes: None,
         };
         let projection = options.projection(&schema)?;
         let projected = match &projection {
@@ -576,6 +608,7 @@ pub(super) fn visit_arrow_ipc(
     Ok(())
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn next_ipc_message(
     file: &mut File,
     size: u64,
@@ -741,7 +774,7 @@ fn text_list_json(items: &dyn Array, limit: usize) -> Result<String, String> {
     Ok(json)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
     use arrow_ipc::{

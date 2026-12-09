@@ -115,7 +115,6 @@ pub fn verify_pin(transport: &mut dyn CardTransport, pin: &[u8]) -> Result<(), S
     let mut apdu = Vec::with_capacity(5 + pin.len());
     apdu.extend_from_slice(&[0x00, 0x20, 0x00, 0x80, pin.len() as u8]);
     apdu.extend_from_slice(pin);
-    #[cfg(not(target_family = "wasm"))]
     let apdu = zeroize::Zeroizing::new(apdu);
     let raw = transport.transmit(&apdu)?;
     let [.., sw1, sw2] = raw.as_slice() else {

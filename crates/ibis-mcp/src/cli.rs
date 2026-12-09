@@ -5,19 +5,21 @@
 
 use std::path::PathBuf;
 
-use ibis_doc_service::{Limits, Service};
+use ibis_doc_service::{Limits, McpDlpMode, Service};
 use serde_json::{Value, json};
 
-const HELP: &str = "ibisOffice --mcp [--allow-dir <folder>]... [--read-only] [--max-documents N] [--max-file-size MB] [--running-app] [--assistant-socket <path> | --assistant-workspace <folder>] [--http <port> [--allow-origin <origin>]...]\n\
-ibisOffice --mcp [--allow-dir <folder>]... [--read-only] [--running-app] --call <tool> [--args <JSON>] [--folder <folder>] [--revision working-tree|git|open-document] [--commit <sha>] [--expected-revision <value>]\n\n\
+const HELP: &str = "ibisOffice --mcp [--allow-dir <folder>]... [--read-only] [--mcp-dlp-mode block_confidential|mask_pii_on_read|allow_all] [--allow-confidential-mcp] [--max-documents N] [--max-file-size MB] [--running-app] [--assistant-socket <path> | --assistant-workspace <folder>] [--http <port> [--allow-origin <origin>]...]\n\
+ibisOffice --mcp [--allow-dir <folder>]... [--read-only] [--mcp-dlp-mode block_confidential|mask_pii_on_read|allow_all] [--allow-confidential-mcp] [--running-app] --call <tool> [--args <JSON>] [--folder <folder>] [--revision working-tree|git|open-document] [--commit <sha>] [--expected-revision <value>]\n\n\
 Runs a Model Context Protocol server on standard input and output (or, with --http, on 127.0.0.1): docx, xlsx and pptx files under the allowed folders can be read, edited and saved by an AI.\n\
   --allow-dir <folder>   a folder whose files may be opened and saved (repeatable; with none, no file is reachable)\n\
   --assistant-socket <path>  connect to a running GUI Assistant (Linux/macOS)\n\
   --assistant-workspace <folder>  discover shared Assistant windows (Linux/macOS)\n\
   --read-only            offer only the tools that read\n\
+  --mcp-dlp-mode <mode>  DLP policy for confidential docs: block_confidential (default), mask_pii_on_read, or allow_all\n\
+  --allow-confidential-mcp  alias for --mcp-dlp-mode allow_all (bypass default confidential block)\n\
   --max-documents N      documents open at once (default 8)\n\
   --max-file-size MB     the largest file that is opened (default 200)\n\
-  --running-app         also use the documents open in the windows of the running ibisOffice of this user (unsaved changes and all): app_list_window_documents lists them, and the docx_*, xlsx_* and pptx_* tools take their document_id (w and a number). The folders and limits above are kept to for them too. Not with --http
+  --running-app         also use the documents open in the windows of the running ibisOffice of this user (unsaved changes and all): app_list_window_documents lists them, and the docx_*, xlsx_* and pptx_* tools take their document_id (w and a number). The folders and limits above are kept to for them too. Not with --http\n\
 \n  --http <port>          listen on http://127.0.0.1:<port>/mcp (Streamable HTTP, no TLS and no sign-in: for OpenAI's Secure MCP Tunnel, whose tunnel-client calls it from this computer) instead of standard input and output; there is no default port\n\
   --allow-origin <origin>  with --http: a web page of this origin may call (repeatable; pages of 127.0.0.1 and localhost always may, calls with no Origin always may)\n\
   --call <tool>          call one tool once and print its result as JSON on standard output (an error: a non-zero exit code and `code: message` on standard error); nothing stays open after it, so a document_id does not reach a next run\n\
@@ -31,6 +33,7 @@ Runs a Model Context Protocol server on standard input and output (or, with --ht
 pub(crate) struct Options {
     pub dirs: Vec<PathBuf>,
     pub read_only: bool,
+    pub mcp_dlp_mode: McpDlpMode,
     pub limits: Limits,
     pub assistant_socket: Option<PathBuf>,
     pub assistant_workspace: Option<PathBuf>,
@@ -46,6 +49,7 @@ pub(crate) struct Options {
 pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, String> {
     let mut dirs = Vec::new();
     let mut read_only = false;
+    let mut mcp_dlp_mode = McpDlpMode::BlockConfidential;
     let mut assistant_socket = None;
     let mut assistant_workspace = None;
     let mut limits = Limits::default();
@@ -59,6 +63,13 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opt
         match arg.as_str() {
             "--allow-dir" => dirs.push(PathBuf::from(value()?)),
             "--read-only" => read_only = true,
+            "--mcp-dlp-mode" => {
+                let raw = value()?;
+                mcp_dlp_mode = McpDlpMode::parse(&raw).ok_or_else(|| {
+                    format!("--mcp-dlp-mode {raw:?} is invalid (expected block_confidential, mask_pii_on_read, or allow_all)")
+                })?;
+            }
+            "--allow-confidential-mcp" => mcp_dlp_mode = McpDlpMode::AllowAll,
             "--assistant-socket" => {
                 if !cfg!(any(target_os = "macos", target_os = "linux")) {
                     return Err("--assistant-socket is available on macOS and Linux".into());
@@ -136,7 +147,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opt
             Some((tool, args))
         }
     };
-    Ok(Some(Options { dirs, read_only, limits, assistant_socket, assistant_workspace, http, allowed_origins, running_app, call }))
+    Ok(Some(Options { dirs, read_only, mcp_dlp_mode, limits, assistant_socket, assistant_workspace, http, allowed_origins, running_app, call }))
 }
 
 /// The `ibisOffice` program that draws the exports: this program itself when it is `ibisOffice --mcp`, the `ibisOffice` next to it when it is `ibisOffice-mcp`.
@@ -177,7 +188,7 @@ pub fn run_from_args(args: impl IntoIterator<Item = String>) -> i32 {
             println!("ibisOffice --mcp --preview-cog URL | --preview-cog --stac ITEM_URL [--asset KEY]");
             0
         }
-        Ok(Some(Options { dirs, read_only, limits, assistant_socket, assistant_workspace, http, allowed_origins, running_app, call })) => {
+        Ok(Some(Options { dirs, read_only, mcp_dlp_mode, limits, assistant_socket, assistant_workspace, http, allowed_origins, running_app, call })) => {
             for dir in &dirs {
                 if !dir.is_dir() {
                     eprintln!("ibisOffice --mcp: {} is not a folder", dir.display());
@@ -185,6 +196,7 @@ pub fn run_from_args(args: impl IntoIterator<Item = String>) -> i32 {
                 }
             }
             let mut service = Service::new(&dirs, read_only, limits);
+            service.set_mcp_dlp_mode(mcp_dlp_mode);
             service.set_exporter(exporter());
             service.set_version(crate::VERSION);
             if running_app {
@@ -271,14 +283,18 @@ mod tests {
     #[test]
     fn the_arguments_are_read_or_refused() {
         let o = parse(args(&["--allow-dir", "/a", "--allow-dir", "/b", "--read-only", "--max-documents", "3", "--max-file-size", "10"])).unwrap().unwrap();
-        assert_eq!((o.dirs.len(), o.read_only, o.limits.max_documents, o.limits.max_file_size, o.http), (2, true, 3, 10 * 1024 * 1024, None));
+        assert_eq!((o.dirs.len(), o.read_only, o.mcp_dlp_mode, o.limits.max_documents, o.limits.max_file_size, o.http), (2, true, McpDlpMode::BlockConfidential, 3, 10 * 1024 * 1024, None));
         assert!(o.assistant_socket.is_none() && o.assistant_workspace.is_none());
+        let o = parse(args(&["--mcp-dlp-mode", "mask_pii_on_read"])).unwrap().unwrap();
+        assert_eq!(o.mcp_dlp_mode, McpDlpMode::MaskPiiOnRead);
+        let o = parse(args(&["--allow-confidential-mcp"])).unwrap().unwrap();
+        assert_eq!(o.mcp_dlp_mode, McpDlpMode::AllowAll);
         let o = parse(args(&[])).unwrap().unwrap();
-        assert_eq!((o.dirs.len(), o.read_only, o.limits.max_file_size), (0, false, 200 * 1024 * 1024));
+        assert_eq!((o.dirs.len(), o.read_only, o.mcp_dlp_mode, o.limits.max_file_size), (0, false, McpDlpMode::BlockConfidential, 200 * 1024 * 1024));
         let o = parse(args(&["--http", "8765", "--allow-origin", "https://a.example"])).unwrap().unwrap();
         assert_eq!((o.http, o.allowed_origins), (Some(8765), vec!["https://a.example".to_string()]));
         assert!(parse(args(&["--help"])).unwrap().is_none());
-        for bad in [&["--nope"][..], &["--http"], &["--http", "0"], &["--http", "x"], &["--http", "70000"], &["--allow-origin", "https://a.example"], &["--allow-dir"], &["--max-documents", "0"], &["--max-file-size", "x"]] {
+        for bad in [&["--nope"][..], &["--http"], &["--http", "0"], &["--http", "x"], &["--http", "70000"], &["--allow-origin", "https://a.example"], &["--allow-dir"], &["--max-documents", "0"], &["--max-file-size", "x"], &["--mcp-dlp-mode"], &["--mcp-dlp-mode", "bogus"]] {
             assert!(parse(args(bad)).is_err(), "{bad:?}");
         }
     }

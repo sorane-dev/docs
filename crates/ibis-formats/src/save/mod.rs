@@ -382,8 +382,13 @@ fn open_progressive_impl(
         original_csv_format = Some(crate::csv::original_csv_format(&text, encoding, delimiter));
         let mut iter = crate::csv::CsvRecordIter::new(&text, delimiter);
 
+        let effective_first_chunk = if cfg!(target_family = "wasm") {
+            1_048_576
+        } else {
+            first_chunk_rows
+        };
         let mut first = Vec::new();
-        while first.len() < first_chunk_rows {
+        while first.len() < effective_first_chunk {
             if let Some(record) = iter.next() {
                 first.push(record);
             } else {
@@ -493,6 +498,20 @@ fn open_progressive_impl(
                         exceeds_sheet_rows: false,
                     });
                 });
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                if crate::csv::CsvRecordIter::new(&text[remaining_offset..], delimiter).next().is_some() {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let _ = tx.send(CsvProgressiveChunk {
+                        cells: Vec::new(),
+                        heights: Vec::new(),
+                        current_rows: first.len(),
+                        is_last: true,
+                        exceeds_sheet_rows: true,
+                    });
+                    csv_rx = Some(rx);
+                }
             }
         }
 

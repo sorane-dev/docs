@@ -39,18 +39,28 @@ async function putAll(cache, urls) {
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    const required = PRECACHE.urls.filter((url) => !url.includes('/pkg/br/'));
+    const isBrotliWasmAsset = (url) =>
+      url.includes('/pkg/br/') || /\/pkg\/wasm-br\.[a-f0-9]{64}\.bin$/.test(url);
+    const required = PRECACHE.urls.filter((url) => !isBrotliWasmAsset(url));
     const optional = PRECACHE.urls.filter((url) => url.includes('/pkg/br/'));
     await putAll(cache, required);
-    // /pkg/br/<sha>.wasm is served by the Cloudflare worker. Static hosts
-    // (python -m http.server) do not have it; chunks are already required.
+    // /pkg/br/<sha>.wasm is served by the Cloudflare worker with Content-Encoding: br.
+    // Static hosts (python -m http.server) do not have it; precache fallbackChunks when missing.
+    let allBrCached = optional.length > 0;
     for (const url of optional) {
       try {
         const response = await fetch(url, { cache: 'reload', credentials: 'same-origin' });
-        if (response.ok) await cache.put(url, response);
+        if (response.ok) {
+          await cache.put(url, response);
+        } else {
+          allBrCached = false;
+        }
       } catch {
-        // The split chunks cover this host.
+        allBrCached = false;
       }
+    }
+    if (!allBrCached && Array.isArray(PRECACHE.fallbackChunks) && PRECACHE.fallbackChunks.length > 0) {
+      await putAll(cache, PRECACHE.fallbackChunks);
     }
   })());
 });
@@ -87,23 +97,9 @@ async function networkFirst(request, cache) {
   }
 }
 
-async function brotliWasmFromCache(url, cache) {
-  const match = url.pathname.match(/\/pkg\/br\/([a-f0-9]{64})\.wasm$/);
-  if (!match) return null;
-  const cached = await cache.match('./pkg/wasm-br.' + match[1] + '.bin');
-  if (!cached) return null;
-  const headers = new Headers(cached.headers);
-  headers.set('Content-Type', 'application/wasm');
-  headers.set('Content-Encoding', 'br');
-  headers.set('Vary', 'Accept-Encoding');
-  return new Response(cached.body, { status: 200, headers });
-}
-
 async function cacheFirst(request, cache) {
   const cached = await cache.match(request);
   if (cached) return cached;
-  const rewritten = await brotliWasmFromCache(new URL(request.url), cache);
-  if (rewritten) return rewritten;
   const fresh = await fetch(request);
   if (fresh && fresh.ok) await cache.put(request, fresh.clone());
   return fresh;

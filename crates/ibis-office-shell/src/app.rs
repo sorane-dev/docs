@@ -186,11 +186,14 @@ pub(crate) fn start_app_menus() -> [Menu; 4] {
         if files.is_empty() {
             vec![MenuItem::action(text("file.recent.none"), OpenStartWindow).disabled(true)]
         } else {
-            files
+            let mut items: Vec<MenuItem> = files
                 .into_iter()
                 .take(10)
                 .map(|path| MenuItem::action(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), OpenRecent { path }))
-                .collect()
+                .collect();
+            items.push(MenuItem::separator());
+            items.push(MenuItem::action(text("file.recent.clear"), ClearRecentFiles));
+            items
         }
     };
     #[cfg(target_family = "wasm")]

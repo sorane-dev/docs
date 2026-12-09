@@ -179,6 +179,7 @@ impl BaseEditor {
 
     /// Close the mobile bottom sheet if open.
     pub fn close_mobile_sheet(&mut self, cx: &mut Context<Self>) {
+        self.stop_voice_command_search(cx);
         if self.mobile_sheet.take().is_some() {
             cx.notify();
         }
@@ -342,18 +343,60 @@ impl BaseEditor {
             )
             // Optional live search input pinned below header in Search mode
             .when(is_search, |s| {
+                let stt_available = crate::speech::capabilities().stt;
+                let listening = self.speech.listening;
                 s.when_some(search_input.clone(), |s, input| {
                     s.child(
-                        div()
+                        v_flex()
                             .px_3()
                             .py_2()
+                            .gap_1()
                             .border_b_1()
                             .border_color(theme.border)
                             .child(
-                                Input::new(&input)
-                                    .cleanable(true)
-                                    .prefix(Icon::new(Material("search")).size(px(18.)).text_color(theme.muted_foreground)),
-                            ),
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            Input::new(&input)
+                                                .cleanable(true)
+                                                .prefix(Icon::new(Material("search")).size(px(18.)).text_color(theme.muted_foreground)),
+                                        ),
+                                    )
+                                    .when(stt_available, |row| {
+                                        row.child(
+                                            div()
+                                                .id("mobile-sheet-voice-search")
+                                                .size(px(38.))
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded_full()
+                                                .cursor_pointer()
+                                                .when(listening, |d| d.bg(theme.accent).text_color(theme.accent_foreground))
+                                                .when(!listening, |d| {
+                                                    d.bg(theme.muted.opacity(0.6))
+                                                        .text_color(theme.popover_foreground)
+                                                        .hover(|s| s.bg(theme.list_hover))
+                                                })
+                                                .child(Icon::new(Material(if listening { "mic_off" } else { "mic" })).size(px(20.)))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.toggle_voice_command_search(window, cx);
+                                                })),
+                                        )
+                                    }),
+                            )
+                            .when(listening, |box_el| {
+                                box_el.child(
+                                    div()
+                                        .px_1()
+                                        .text_xs()
+                                        .text_color(theme.accent)
+                                        .child("音声を聞き取り中… コマンド名を話してください"),
+                                )
+                            }),
                     )
                 })
             })

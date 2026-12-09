@@ -63,11 +63,10 @@ impl SoraneWorkspace {
                                 this.pick_vault_folder(window, cx);
                             } else if this.left_sidebar_open && this.left_panel == LeftPanelKind::Vault {
                                 this.left_sidebar_open = false;
+                                cx.notify();
                             } else {
-                                this.left_sidebar_open = true;
-                                this.left_panel = LeftPanelKind::Vault;
+                                this.set_left_panel(LeftPanelKind::Vault, window, cx);
                             }
-                            cx.notify();
                         })),
                     )
                     .child(
@@ -80,12 +79,11 @@ impl SoraneWorkspace {
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this.left_sidebar_open && this.left_panel == LeftPanelKind::Search {
                                 this.left_sidebar_open = false;
+                                cx.notify();
                             } else {
-                                this.left_sidebar_open = true;
-                                this.left_panel = LeftPanelKind::Search;
+                                this.set_left_panel(LeftPanelKind::Search, window, cx);
                                 this.vault_filter.update(cx, |s, cx| s.focus(window, cx));
                             }
-                            cx.notify();
                         })),
                     )
                     .child(
@@ -95,14 +93,13 @@ impl SoraneWorkspace {
                             "タグブラウザ",
                             self.left_sidebar_open && self.left_panel == LeftPanelKind::Tags,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             if this.left_sidebar_open && this.left_panel == LeftPanelKind::Tags {
                                 this.left_sidebar_open = false;
+                                cx.notify();
                             } else {
-                                this.left_sidebar_open = true;
-                                this.left_panel = LeftPanelKind::Tags;
+                                this.set_left_panel(LeftPanelKind::Tags, window, cx);
                             }
-                            cx.notify();
                         })),
                     )
                     .child(
@@ -115,12 +112,11 @@ impl SoraneWorkspace {
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this.left_sidebar_open && this.left_panel == LeftPanelKind::Git {
                                 this.left_sidebar_open = false;
+                                cx.notify();
                             } else {
-                                this.left_sidebar_open = true;
-                                this.left_panel = LeftPanelKind::Git;
+                                this.set_left_panel(LeftPanelKind::Git, window, cx);
                                 this.refresh_git_snapshot(window, cx);
                             }
-                            cx.notify();
                         })),
                     )
                     .child(
@@ -175,7 +171,7 @@ impl SoraneWorkspace {
                         ribbon_btn(
                             "ribbon-daily-note",
                             "📅",
-                            "デイリーノートを開く",
+                            "デイリーノートを開く (⌥⌘D)",
                             false,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -652,7 +648,34 @@ impl SoraneWorkspace {
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .when_some(vault_label, |row, label| row.child(label))
+                    .when_some(vault_label, |row, label| {
+                        row.child(
+                            div()
+                                .id("ws-status-vault")
+                                .cursor_pointer()
+                                .px_1()
+                                .rounded(px(3.))
+                                .hover(|h| h.bg(theme.secondary).text_color(theme.foreground))
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        "Vault ツリーを開く / 切り替え",
+                                    )
+                                    .build(window, cx)
+                                })
+                                .child(label)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.left_sidebar_open && this.left_panel == LeftPanelKind::Vault {
+                                        this.vault_switcher_open = !this.vault_switcher_open;
+                                        if this.vault_switcher_open {
+                                            this.recent_vaults = crate::session::recent_vault_roots();
+                                        }
+                                        cx.notify();
+                                    } else {
+                                        this.set_left_panel(LeftPanelKind::Vault, window, cx);
+                                    }
+                                })),
+                        )
+                    })
                     .when_some(git_label, |row, label| {
                         row.child(
                             div()
@@ -663,10 +686,8 @@ impl SoraneWorkspace {
                                 .hover(|h| h.bg(theme.secondary).text_color(theme.foreground))
                                 .child(label)
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.left_sidebar_open = true;
-                                    this.left_panel = LeftPanelKind::Git;
+                                    this.set_left_panel(LeftPanelKind::Git, window, cx);
                                     this.refresh_git_snapshot(window, cx);
-                                    cx.notify();
                                 })),
                         )
                     })
@@ -674,6 +695,26 @@ impl SoraneWorkspace {
                         format!("2 ペイン · {total_tabs} タブ")
                     } else {
                         format!("{total_tabs} タブ")
+                    })
+                    .when_some(self.vault_notice.clone(), |row, notice| {
+                        row.child(
+                            div()
+                                .id("ws-status-notice")
+                                .cursor_pointer()
+                                .px_1()
+                                .rounded(px(3.))
+                                .bg(theme.secondary)
+                                .text_color(theme.foreground)
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new("クリックで閉じる")
+                                        .build(window, cx)
+                                })
+                                .child(notice)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.vault_notice = None;
+                                    cx.notify();
+                                })),
+                        )
                     }),
             )
             .child(

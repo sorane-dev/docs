@@ -18,7 +18,54 @@ pub(crate) struct PictureFile {
     pub pixels: (u32, u32),
 }
 
+fn decode_base64(input: &str) -> Result<Vec<u8>, ToolError> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut acc = 0u32;
+    let mut bits = 0u32;
+    for byte in input.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if byte == b'=' {
+            break;
+        }
+        let val = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return Err(ToolError::invalid("invalid base64 picture data URL")),
+        } as u32;
+        acc = (acc << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((acc >> bits) & 0xFF) as u8);
+            if out.len() as u64 > MAX_PICTURE_BYTES {
+                return Err(ToolError::new(
+                    "file_too_large",
+                    format!("a picture is {MAX_PICTURE_BYTES} bytes at most"),
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn read(service: &Service, path: &str) -> Result<PictureFile, ToolError> {
+    if let Some(rest) = path.trim().strip_prefix("data:image/") {
+        let Some((mime_and_enc, encoded)) = rest.split_once(',') else {
+            return Err(ToolError::invalid("invalid picture data URL"));
+        };
+        if !mime_and_enc.ends_with(";base64") {
+            return Err(ToolError::invalid("picture data URL must be base64-encoded"));
+        }
+        let data = decode_base64(encoded)?;
+        let (format, pixels) = sniff(&data)
+            .ok_or_else(|| ToolError::new("unsupported_format", "the data URL is not a PNG or JPEG picture"))?;
+        return Ok(PictureFile { format, data, pixels });
+    }
     let real = paths::resolve(&service.allow_dirs, path, &["png", "jpg", "jpeg"], true)?;
     let size = std::fs::metadata(&real).map_err(|e| ToolError::new("file_not_found", e.to_string()))?.len();
     if size > MAX_PICTURE_BYTES {

@@ -57,13 +57,20 @@ for (const ext of ['xlsx', 'pptx']) {
       await page.keyboard.press('Enter');
       await page.waitForTimeout(500);
     } else {
-      // Give the canvas a frame to select the shape before entering text mode.
-      for (const x of [470, 438, 398]) {
-        await page.mouse.dblclick(x, 196, { delay: 100 });
-        await page.waitForTimeout(650);
-        if ((await page.locator('textarea').inputValue()).includes('日本語')) break;
-      }
-      await page.waitForFunction(() => document.activeElement?.value.includes('日本語'));
+      // Focus the slide and use the editor's shape navigation. The text
+      // box moves on screen as the slide workspace recalculates its zoom.
+      const waitForCanvasFrame = () => page.evaluate(() => new Promise(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }));
+      await page.locator('canvas').first().click();
+      await waitForCanvasFrame();
+      await page.keyboard.press('Tab');
+      await waitForCanvasFrame();
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() =>
+        document.activeElement instanceof HTMLTextAreaElement &&
+        document.activeElement.value.includes('日本語'),
+      );
       await page.keyboard.type('Slide', { delay: 100 });
       await page.keyboard.insertText('編集');
       await page.waitForTimeout(600);

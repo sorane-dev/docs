@@ -123,6 +123,7 @@ file.start-window	スタートウィンドウ
 file.new-window	新しいウィンドウ
 file.new	新規作成
 file.recent	最近使ったファイル
+file.recent.clear	履歴をすべて消去
 file.export	書き出し
 view.zoom	ズーム
 insert.image	画像
@@ -203,6 +204,10 @@ start.open-file	ファイルを開く
 start.github-open	GitHub から開く
 start.samples-open	サンプルを開く
 start.samples-hide	サンプルを閉じる
+start.chat-samples	サンプル
+start.chat-vault	Vault の文書
+start.chat-vault-empty	開ける Vault の文書がありません。フォルダーを開くか、クラウド連携から文書のある場所を選んでください。
+start.chat-link-unavailable	リンク先の文書を開けません。サンプルまたは現在の Vault の一覧を開き直してください。
 start.new-sheet	新規作成
 start.new-memo	メモ
 start.new-word	Word
@@ -2642,6 +2647,8 @@ shell.infobar.sensitivity.block-ai	AI 送信を再び遮断
 shell.ai.dlp.blocked-password	情報漏洩防止（DLP）: パスワード保護された文書は既定で外部 AI に送信されません。送信するには上部の情報バーまたは明示的な許可で解除してください。
 shell.ai.dlp.blocked-label	情報漏洩防止（DLP）: 機密区分「{label}」の文書は既定で外部 AI に送信されません。送信するには上部の情報バーで一時許可してください。
 shell.ai.dlp.blocked-both	情報漏洩防止（DLP）: パスワード保護かつ機密区分「{label}」の文書は既定で外部 AI に送信されません。送信するには上部の情報バーで一時許可してください。
+shell.ai.dlp.content-blocked	機密キーまたは認証情報（{categories}）が含まれているため、外部 AI への送信をブロックしました。ローカル LLM を使用するか、機密情報を除いて再送信してください。
+shell.ai.dlp.content-masked	外部 AI への送信前に個人情報・認証情報（{count} 件）を自動マスクしました。
 file.classification	分類・取扱ラベル…
 shell.status.classification.unset	分類: 未設定
 shell.status.classification.tooltip-unset	クリックして機密性・取扱制限ラベルを設定
@@ -2684,6 +2691,7 @@ shell.classification.applied-renamed	分類ラベル「{label}」を適用し、
 shell.classification.cleared	分類ラベルを解除しました
 shell.classification.pdf-saved	ラベル付き PDF を保存しました: {name}
 shell.classification.error-empty	少なくとも 1 つのタグまたは配布範囲・目的を入力してください。
+file.pdf-pages	PDF ページ操作…
 file.pdf-redact	情報公開用の墨塗り（PDF）…
 shell.pdf-redact.title	情報公開用の PDF 墨塗り
 shell.pdf-redact.intro	選択した箇所の文字データ・注釈・Form XObject・画像ピクセルを不可逆に除去して黒塗りし、漏洩ゼロ検証を行った開示用コピーを保存します（元の PDF は変更されません）。
@@ -2748,3 +2756,109 @@ shell.distribution.export	出力先フォルダを選んで作成…
 shell.distribution.choose-dir	配布パッケージの出力先フォルダを選択
 shell.distribution.error-recipients	宛先を少なくとも 1 件入力してください。
 shell.distribution.saved	配布パッケージを作成しました: {dir}（{count} 宛先・署名 {signed} 件）
+file.export.xml2rfc	IETF xml2rfc v3（.xml）
+file.xml2rfc-exported	xml2rfc v3 XML を書き出しました
+file.spec-diagnose	仕様書・国際標準を診断
+file.spec-diagnose-ok	仕様・標準診断: 問題なし（0 件）
+file.spec-diagnose-found	仕様・標準診断: {count} 件の指摘 — {first}
+file.pdf-batch-redact	一括 PDF 墨塗り（フォルダ）…
+shell.pdf-redact.law-profile	法令・条例プロファイル（クリックで根拠条項を切替）
+shell.pdf-redact.reason-cycle-hint	候補右端の根拠条項をクリックすると個別切替できます
+shell.pdf-redact.save-draft	案を保存…
+shell.pdf-redact.load-draft	案を読込…
+shell.pdf-redact.draft-saved	墨塗り編集案（.sorane-redact.json）を保存しました: {name}（{count} 件）
+shell.pdf-redact.draft-loaded	墨塗り編集案を読み込みました: {name}（{count} 件）
+shell.pdf-redact.draft-hash-mismatch	注意: 元の PDF が保存時と異なる可能性があります（SHA-256 不一致）。墨塗り位置を確認してから確定してください。
+shell.pdf-redact.review-preview	決裁用プレビュー PDF を保存…
+shell.pdf-redact.review-saved	決裁確認用の半透明赤枠プレビュー PDF を保存しました: {name}（元の文字は透けて読めます・非公開）
+shell.pdf-redact.readiness-check	開示前検品
+shell.pdf-redact.readiness-pass	開示前検品に合格しました（{pages} ページ・単一リビジョン・メタデータ/注釈/ActualText/残留 PII ゼロ）。
+shell.pdf-redact.readiness-fail	開示前検品で未合格項目があります（不合格: {failed} / 残留 PII 候補: {pii} 件）。墨塗り確定後に再検品してください。
+shell.pdf-redact.opt-schedule	不開示箇所一覧表（.csv / .xlsx）を同時出力する
+shell.pdf-redact.wasm-local-note	ブラウザ内で完結処理（PDF データはサーバへ一切送信されません）
+shell.pdf-redact.batch-title	一括 PDF 墨塗り（フォルダ）
+shell.pdf-redact.batch-choose-dir	一括墨塗りする PDF フォルダを選択
+shell.pdf-redact.batch-empty	選択したフォルダに墨塗り対象の PDF ファイルが見つかりませんでした。
+shell.pdf-redact.batch-done	一括墨塗りが完了しました: {dir}（{ok}/{total} ファイル成功・漏洩ゼロ検証 {verified} 件・開示前検品合格 {ready} 件・計 {boxes} 箇所）
+shell.pdf-redact.office-converted-note	開いている文書を自動的に PDF 化して墨塗り対象に読み込みました（元のファイルは変更されません）。
+file.sanitize	送信前リスク検査とサニタイズ…
+shell.sanitize.title	送信前リスク検査とサニタイズ（Office）
+shell.sanitize.intro	提出・共有前に、作成者情報・非表示要素・トリミング外画像・ピボットキャッシュ・外部リンク等の残留リスクを検査し、安全な別ファイルへ除去して保存します（元ファイルは変更されません）。
+shell.sanitize.use-pdf-redact	PDF ファイルの個人情報・秘密箇所の除去には「ファイル > 情報公開用の墨塗り（PDF）…」をご利用ください。
+shell.sanitize.unsupported	この形式は OOXML サニタイズ検査に対応していません: {error}
+shell.sanitize.saved	サニタイズ済みコピーを保存しました: {name}（{count} 件を除去・最適化）
+shell.sanitize.findings-heading	検出された潜在リスク
+shell.sanitize.pii-hint	個人情報・連絡先候補（値はマスク済み）:
+shell.sanitize.options-heading	除去・無害化オプション
+shell.sanitize.select-strict	すべて選択（厳格）
+shell.sanitize.badge.metadata	作成者・プロパティ: {flag}
+shell.sanitize.badge.comments	コメント: {count}
+shell.sanitize.badge.tracked	変更履歴: {count}
+shell.sanitize.badge.hidden-excel	非表示シート/行列: {count}
+shell.sanitize.badge.hidden-slides	非表示スライド: {count}
+shell.sanitize.badge.off-slide	スライド外図形: {count}
+shell.sanitize.badge.cropped	トリミング外画像: {count}
+shell.sanitize.badge.pivot-ole	ピボット/OLE埋込: {count}
+shell.sanitize.badge.thumb-ext	サムネイル/プリンタ/外部リンク: {count}
+shell.sanitize.badge.notes	発表者ノート: {count}
+shell.sanitize.badge.pii	個人情報候補: {count}
+shell.sanitize.opt-metadata	作成者・更新者・会社名・不要カスタムプロパティを消去
+shell.sanitize.opt-comments	コメント・スレッドコメントを除去
+shell.sanitize.opt-tracked	変更履歴を確定（挿入反映・削除除去）
+shell.sanitize.opt-hidden-sheets	非表示（Hidden / VeryHidden）シートを除去（Excel）
+shell.sanitize.opt-hidden-rows-cols	非表示の行・列とセルデータを除去（Excel）
+shell.sanitize.opt-crop-images	トリミング済み画像の見えない外枠ピクセルを不可逆クロップ
+shell.sanitize.opt-hidden-slides	非表示スライドと専属ノートを除去（PowerPoint）
+shell.sanitize.opt-off-slide	スライド範囲外の図形・下書きメモを除去（PowerPoint）
+shell.sanitize.opt-speaker-notes	発表者ノートを除去（PowerPoint）
+shell.sanitize.opt-pivot-caches	ピボットキャッシュ（元明細データ）とピボットテーブルを除去（Excel）
+shell.sanitize.opt-embedded	埋め込み OLE オブジェクト・添付パッケージを除去
+shell.sanitize.opt-thumbs-printer	サムネイル画像（docProps/thumbnail）とプリンタ設定を除去
+shell.sanitize.opt-external-links	外部ブック参照・DB接続設定・非表示定義名・UNCテンプレートを除去
+shell.sanitize.opt-image-provenance	画像内の撮影履歴・C2PA・EXIF メタデータを非破壊除去
+shell.sanitize.opt-preserve-sensitivity	サニタイズ時も機密区分・配布管理ラベル（Sensitivity / MSIP_Label_* 等）を保持
+shell.sanitize.export	サニタイズして別名保存…
+file.plaintext-downgrade.title	暗号化が解除されたファイルとして書き出されます
+file.plaintext-downgrade.message	この文書はパスワードまたは暗号化エンベロープで保護されていますが、選択した出力形式では暗号化が引き継がれず平文で書き出されます。続行しますか？
+file.anonymize-table	表データの匿名化…
+shell.anonymize.title	表データの匿名化（k-匿名性 / l-多様性）
+shell.anonymize.intro	現在のワークシートについて直接識別子・準識別子・要配慮属性を自動診断し、削除・仮名化・一般化（和暦年/都道府県/郵便番号上位桁/年齢階層/数値バケット）を行って k-匿名性・l-多様性を満たす安全な別ファイル（.xlsx / .csv）と監査 JSON を書き出します。
+shell.anonymize.workbook-only	表データの匿名化はワークブック（.xlsx / .csv）を開いているときに使用できます。PDF の匿名化には「情報公開用の墨塗り（PDF）…」をご利用ください。
+shell.anonymize.read-failed	ワークシートから表データを読み取れませんでした: {error}
+shell.anonymize.sheet-label	対象シート:
+shell.anonymize.summary-heading	ライブ匿名化プレビュー（出力見込み）
+shell.anonymize.badge.rows	行数: {in_rows} → {out_rows}（抑止 {suppressed}）
+shell.anonymize.badge.k	k-匿名性: 最小 k={min_k} / 目標 k={target_k}
+shell.anonymize.badge.l-some	l-多様性: 最小 l={min_l} / 目標 l={target_l}
+shell.anonymize.badge.l-none	l-多様性: 要配慮列なし
+shell.anonymize.badge.dlp	出力残留 DLP 検出: {count} 件
+shell.anonymize.target-k-label	目標 k-匿名性:
+shell.anonymize.target-l-label	目標 l-多様性:
+shell.anonymize.format-label	出力形式:
+shell.anonymize.preset-recommended	推奨に戻す
+shell.anonymize.preset-strict	厳格プリセット
+shell.anonymize.opt-suppress	k-匿名性（target_k 未満の同値類）に満たない行を自動抑止する
+shell.anonymize.opt-audit	非公開情報・ソルトを含まない監査証明書 JSON（*.audit.json）を同時保存する
+shell.anonymize.columns-heading	列ごとの診断と匿名化ルール（クリックで変換方式を切替）
+shell.anonymize.column-stats	一意数: {distinct}/{total} ({pct}%)
+shell.anonymize.role.direct	直接識別子
+shell.anonymize.role.quasi	準識別子 (QI)
+shell.anonymize.role.sensitive	要配慮属性
+shell.anonymize.role.non-sensitive	一般属性
+shell.anonymize.tf.keep	そのまま保持
+shell.anonymize.tf.drop	列を削除
+shell.anonymize.tf.redact	一律伏字
+shell.anonymize.tf.mask	一部マスク
+shell.anonymize.tf.pseudonymize	鍵付き仮名化
+shell.anonymize.tf.age-band-10	年齢階層 (10歳刻み)
+shell.anonymize.tf.age-band-20	年齢階層 (20歳刻み)
+shell.anonymize.tf.date-year	年のみ (YYYY)
+shell.anonymize.tf.date-ym	年月 (YYYY-MM)
+shell.anonymize.tf.postal-prefix	郵便番号上位桁
+shell.anonymize.tf.prefecture	都道府県のみ
+shell.anonymize.tf.bucket-1m	金額バケット (100万刻み)
+shell.anonymize.tf.bucket	数値バケット
+shell.anonymize.export	匿名化コピーを保存…
+shell.anonymize.saved	匿名化コピーを保存しました: {name}（{rows_out}/{rows_in} 行・最小 k={min_k}・残留 DLP {dlp} 件）
+shell.anonymize.wasm-note	エクスポート時には毎回ブラウザ内 CSPRNG による使い捨てソルトで再計算されます。
+shell.anonymize.preview-error	プレビュー計算エラー: {error}

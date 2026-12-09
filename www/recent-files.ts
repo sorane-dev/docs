@@ -8,7 +8,6 @@ import {
   fileFromHandle,
   pickLocalFile,
   queryHandlePermission,
-  setCurrentHandle,
   type PickedLocalFile,
 } from './local-file.js';
 
@@ -253,7 +252,7 @@ export type OpenRecentResult =
 /** Reopen a history row: the stored handle, a GitHub path, or the file picker (「再度開く」). */
 export async function resolveRecentOpen(
   entry: RecentRecord | undefined,
-  pick: () => Promise<PickedLocalFile | null> = () => pickLocalFile({ remember: true }),
+  pick: () => Promise<PickedLocalFile | null> = () => pickLocalFile(),
 ): Promise<OpenRecentResult> {
   if (!entry) return { mode: 'missing' };
   if (entry.source === 'github' && entry.github) {
@@ -263,7 +262,6 @@ export async function resolveRecentOpen(
     try {
       if (await queryHandlePermission(entry.handle, 'read')) {
         const file = await fileFromHandle(entry.handle);
-        setCurrentHandle(entry.handle);
         return { mode: 'handle', file };
       }
     } catch {

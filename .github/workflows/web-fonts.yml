@@ -69,6 +69,10 @@ jobs:
       - run: cargo test --locked -p ibis-doc-service --lib tools_extract
       - run: cargo test --locked -p ibis-doc-service --lib tools_sanitize
       - run: cargo test --locked -p ibis-formats --lib sanitize::tests
+      - name: Test Content DLP, FOI redaction, and tabular anonymization
+        run: |
+          cargo test --locked -p ibis-formats --lib -- content_dlp:: tabular_anonymize:: foi_workflow:: pdf_redaction::
+          cargo test --locked -p ibis-doc-service --lib -- tools_anonymize::
       - run: cargo test --locked -p ibis-jtd --example jtd_embedded
       - run: cargo test --locked -p ibis-formats --lib geopackage
       - run: cargo test --locked -p ibis-doc-service --test service mcp_catalog_names_follow_the_naming_rule -- --exact
@@ -115,6 +119,11 @@ jobs:
   touch-browser:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # The smoke test uses rendering and input behavior. Omit debug symbols to
+      # keep the large Wasm module smaller during wasm-bindgen and browser startup.
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@v4
         with:

@@ -744,6 +744,11 @@ pub trait FormatEditor {
         true
     }
 
+    /// Extra page layer drawn underneath shapes when rasterizing a page offscreen (e.g. PDF page canvas on WASM).
+    fn offscreen_page_layer(_editor: &BaseEditor, _page_index: usize) -> Option<AnyElement> {
+        None
+    }
+
     // ----- Actions (see `shell/editor.rs`) -------------------------------------
 
     /// Puts on the window's root element the handlers of the actions only this format answers to (a presentation's slide show and
@@ -1615,6 +1620,7 @@ pub trait FormatDriver: Sync {
     fn workspace_grid_down(&self, _editor: &mut BaseEditor, _event: &MouseDownEvent, _window: &mut Window, _cx: &mut Context<BaseEditor>);
     fn workspace_key_context(&self) -> &'static str;
     fn workspace_page_shadow(&self) -> bool;
+    fn offscreen_page_layer(&self, editor: &BaseEditor, page_index: usize) -> Option<AnyElement>;
     fn register_actions(&self, _root: Stateful<Div>, _cx: &mut Context<BaseEditor>) -> Stateful<Div>;
     fn cancel_tool_early(&self, _editor: &mut BaseEditor, _window: &mut Window, _cx: &mut Context<BaseEditor>) -> bool;
     fn cancel_tool_late(&self, _editor: &mut BaseEditor, _window: &mut Window, _cx: &mut Context<BaseEditor>) -> bool;
@@ -2058,6 +2064,9 @@ impl<F: FormatEditor> FormatDriver for Driver<F> {
     }
     fn workspace_page_shadow(&self) -> bool {
         F::workspace_page_shadow()
+    }
+    fn offscreen_page_layer(&self, editor: &BaseEditor, page_index: usize) -> Option<AnyElement> {
+        F::offscreen_page_layer(editor, page_index)
     }
     fn register_actions(&self, _root: Stateful<Div>, _cx: &mut Context<BaseEditor>) -> Stateful<Div> {
         F::register_actions(_root, _cx)

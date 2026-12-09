@@ -27,7 +27,9 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use sorane_vc::{Oid4vpRequest, SdJwtOptions, extract_sheet_claims, issue_sd_jwt, list_sd_jwt_disclosure_paths, present_existing_sd_jwt};
+#[cfg(not(target_family = "wasm"))]
+use sorane_vc::present_existing_sd_jwt;
+use sorane_vc::{Oid4vpRequest, SdJwtOptions, extract_sheet_claims, issue_sd_jwt, list_sd_jwt_disclosure_paths};
 use ibis_formats::Kind;
 use ibis_formats::binding_ir::{TrustLevel, VaultExtractedSource};
 use ibis_formats::form_assist::{
@@ -40,15 +42,16 @@ use ibis_formats::form_assist::{
     starter_profile_markdown, submission_receipt_relative_path,
     synthesize_form_mapping_from_sheet,
 };
-#[cfg(not(target_family = "wasm"))]
 use ibis_formats::form_assist::{fill_pdf_form_values, inspect_pdf_form_fields};
 use ibis_formats::verifier_batch::{
     BatchVerifyPolicy, BatchVerifyReport, VerifyVerdict, render_batch_verify_csv,
     render_batch_verify_json, render_batch_verify_sheet_md, verify_credential_batch,
 };
+#[cfg(not(target_family = "wasm"))]
+use ibis_office_shell::vc_transport::{KeyRole, generate_and_save_key, send_oid4vp_direct_post};
 use ibis_office_shell::vc_transport::{
-    KeyRole, LoadedKey, generate_and_save_key, generate_random_nonce, load_issuer_key,
-    load_or_create_holder_key, send_oid4vp_direct_post, validate_direct_post_uri,
+    LoadedKey, generate_random_nonce, load_issuer_key, load_or_create_holder_key,
+    validate_direct_post_uri,
 };
 use ibis_office_shell::window_editors::WorkspaceEditorHost as _;
 
@@ -63,7 +66,18 @@ pub enum FormAssistMode {
     Verify,
 }
 
-type PdfInspectCache = Option<(PathBuf, Result<(bool, Vec<PdfFormFieldTarget>), String>)>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PdfInspectKey {
+    #[cfg(not(target_family = "wasm"))]
+    Path(PathBuf),
+    #[cfg(target_family = "wasm")]
+    Bytes {
+        ptr: usize,
+        len: usize,
+    },
+}
+
+type PdfInspectCache = Option<(PdfInspectKey, Result<(bool, Vec<PdfFormFieldTarget>), String>)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FormAssistCardKind {
@@ -302,17 +316,7 @@ async fn build_wasm_prepared_submission(
 }
 
 fn current_unix_timestamp() -> i64 {
-    #[cfg(not(target_family = "wasm"))]
-    {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(1_700_000_000)
-    }
-    #[cfg(target_family = "wasm")]
-    {
-        1_700_000_000
-    }
+    (ibis_office_shell::clock::unix_millis() / 1000) as i64
 }
 
 fn is_markdown_path(path: Option<&std::path::Path>) -> bool {
@@ -328,6 +332,55 @@ mod render_submit;
 mod render_verify;
 mod submit;
 
+fn split_rel_stem_ext(file_name: &str) -> (&str, &str) {
+    const COMPOUND_SUFFIXES: &[&str] = &[
+        ".form-map.md",
+        ".sheet.md",
+        ".req.md",
+        ".procedure.md",
+        ".sd-jwt",
+    ];
+    let lower = file_name.to_ascii_lowercase();
+    for suffix in COMPOUND_SUFFIXES {
+        if lower.ends_with(suffix) && file_name.len() > suffix.len() {
+            let cut = file_name.len() - suffix.len();
+            return (&file_name[..cut], &file_name[cut..]);
+        }
+    }
+    if let Some((stem, _ext)) = file_name.rsplit_once('.')
+        && !stem.is_empty()
+    {
+        let cut = stem.len();
+        return (&file_name[..cut], &file_name[cut..]);
+    }
+    (file_name, "")
+}
+
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+fn non_clobbering_web_rel(existing: &[String], rel: &str) -> String {
+    let normalized = rel.replace('\\', "/").trim_start_matches('/').to_string();
+    let has = |cand: &str| existing.iter().any(|f| f.eq_ignore_ascii_case(cand));
+    if !has(&normalized) {
+        return normalized;
+    }
+    let (dir, name) = match normalized.rsplit_once('/') {
+        Some((d, n)) => (Some(d), n),
+        None => (None, normalized.as_str()),
+    };
+    let (stem, suffix) = split_rel_stem_ext(name);
+    for n in 2..=99 {
+        let cand_name = format!("{stem}-{n}{suffix}");
+        let cand = match dir {
+            Some(d) => format!("{d}/{cand_name}"),
+            None => cand_name,
+        };
+        if !has(&cand) {
+            return cand;
+        }
+    }
+    normalized
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn non_clobbering_path(root: &std::path::Path, rel: &str) -> PathBuf {
     let base = root.join(rel);
@@ -335,16 +388,96 @@ fn non_clobbering_path(root: &std::path::Path, rel: &str) -> PathBuf {
         return base;
     }
     let parent = base.parent().unwrap_or(root);
-    let stem = base
-        .file_stem()
+    let file_name = base
+        .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or("form");
-    let ext = base.extension().and_then(|e| e.to_str()).unwrap_or("md");
+        .unwrap_or("form.md");
+    let (stem, suffix) = split_rel_stem_ext(file_name);
     for n in 2..=99 {
-        let cand = parent.join(format!("{stem}-{n}.{ext}"));
+        let cand = parent.join(format!("{stem}-{n}{suffix}"));
         if !cand.exists() {
             return cand;
         }
     }
     base
+}
+
+impl SoraneWorkspace {
+    /// Write a UTF-8 text file into the active Vault without clobbering existing files.
+    /// On desktop this writes directly to disk and refreshes the Vault index; on WASM it
+    /// hydrates the in-memory Web Vault index and persists via the active browser Vault
+    /// backend (File System Access API / GitHub Vault / Google Drive Vault).
+    pub(super) fn write_vault_text_file(
+        &mut self,
+        rel_hint: &str,
+        content: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(String, PathBuf), String> {
+        let Some(vault) = self.vault.clone() else {
+            return Err("先に Vault フォルダを開いてください。".to_string());
+        };
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let target = non_clobbering_path(vault.root(), rel_hint);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| format!("フォルダ作成に失敗しました: {err}"))?;
+            }
+            std::fs::write(&target, content)
+                .map_err(|err| format!("ファイル保存に失敗しました: {err}"))?;
+            self.refresh_vault_folder(window, cx);
+            let rel_created = self
+                .vault
+                .as_ref()
+                .and_then(|v| v.relative_path_for(&target))
+                .unwrap_or_else(|| rel_hint.replace('\\', "/"));
+            Ok((rel_created, target))
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = window;
+            let rel_created = non_clobbering_web_rel(vault.files(), rel_hint);
+            self.hydrate_web_vault_file(rel_created.clone(), content.to_string(), cx);
+            ibis_office_shell::web::persist_web_vault_file(&rel_created, content.as_bytes());
+            let target = vault.root().join(&rel_created);
+            self.reveal_path_in_vault_tree(&target);
+            Ok((rel_created, target))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::non_clobbering_web_rel;
+
+    #[test]
+    fn non_clobbering_web_rel_preserves_compound_vault_suffixes() {
+        let existing = vec![
+            "forms/expense.form-map.md".to_string(),
+            "verifications/2026-12-09-vc-verify.sheet.md".to_string(),
+            "requests/default.req.md".to_string(),
+            "credentials/2026-12-09-sheet.sd-jwt".to_string(),
+        ];
+        assert_eq!(
+            non_clobbering_web_rel(&existing, "forms/expense.form-map.md"),
+            "forms/expense-2.form-map.md"
+        );
+        assert_eq!(
+            non_clobbering_web_rel(&existing, "verifications/2026-12-09-vc-verify.sheet.md"),
+            "verifications/2026-12-09-vc-verify-2.sheet.md"
+        );
+        assert_eq!(
+            non_clobbering_web_rel(&existing, "requests/default.req.md"),
+            "requests/default-2.req.md"
+        );
+        assert_eq!(
+            non_clobbering_web_rel(&existing, "credentials/2026-12-09-sheet.sd-jwt"),
+            "credentials/2026-12-09-sheet-2.sd-jwt"
+        );
+        assert_eq!(
+            non_clobbering_web_rel(&existing, "profiles/personal.md"),
+            "profiles/personal.md"
+        );
+    }
 }

@@ -71,7 +71,6 @@ impl BaseEditor {
     }
 
     /// ファイル > 書き込みパスワード…: the window for it.
-    #[cfg(not(target_family = "wasm"))]
     pub fn ask_modify_password_to_set(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_modify_locked() {
             return self.ask_modify_password_to_unlock(window, cx);
@@ -80,25 +79,13 @@ impl BaseEditor {
         self.ask_password_to_set_modify(had, window, cx);
     }
 
-    #[cfg(target_family = "wasm")]
-    pub fn ask_modify_password_to_set(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.set_status(i18n::text("_shell.not-available-in-the-browser-version-yet").to_string(), cx);
-    }
-
     /// The password to modify asked for (when the file is opened, or from the information bar).
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn ask_modify_password_to_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_password_to_modify(window, cx);
-    }
-
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn ask_modify_password_to_unlock(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.set_status(i18n::text("_shell.not-available-in-the-browser-version-yet").to_string(), cx);
     }
 }
 
 /// A verifier for `password`, with a salt of its own.
-#[cfg(not(target_family = "wasm"))]
 fn new_verifier(password: &str) -> Result<ModifyVerifier, String> {
     // The OS's random generator (getrandom: Windows has no /dev/urandom, so setting a password to modify failed there; #M150).
     let mut salt = [0u8; 16];
@@ -106,12 +93,7 @@ fn new_verifier(password: &str) -> Result<ModifyVerifier, String> {
     Ok(ModifyVerifier { algorithm_sid: Algorithm::Sha512.sid(), spin_count: SPIN_COUNT, salt: ibis_formats::ibis_ooxml::base64::encode(&salt), hash: ibis_formats::ibis_ooxml::base64::encode(&password_hash(Algorithm::Sha512, &salt, password, SPIN_COUNT)) })
 }
 
-#[cfg(target_family = "wasm")]
-fn new_verifier(_: &str) -> Result<ModifyVerifier, String> {
-    Err(i18n::text("_shell.not-available-in-the-browser-version-yet").to_string())
-}
-
-#[cfg(all(test, not(target_family = "wasm")))]
+#[cfg(test)]
 mod new_verifier_tests {
     /// A new password to modify takes its salt from the OS on every OS (Windows has no /dev/urandom: #M150), and the
     /// verifier accepts that password only.

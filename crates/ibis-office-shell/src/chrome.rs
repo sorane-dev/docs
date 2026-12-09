@@ -235,22 +235,7 @@ pub enum MenuEntry {
 /// The menu items whose command has no browser version yet (it says 「ブラウザー版ではまだ使えません」, or does nothing): they are shown disabled in the browser (ibisWorks F-002). What the browser does write
 /// (PDF, the document's other formats, HTML) is not here. A command that gets a browser version leaves this list, and its function leaves the `exporting-is-not-yet-available-in-the-browser-ve` text.
 pub const NOT_IN_THE_BROWSER: &[&str] = &[
-    "file.export.png",
-    "file.export.gif",
     "file.export.svg",
-    "file.export.odp",
-    "pptx.export-slide-png",
-    "pptx.export-all-slides-png",
-    "pptx.export-ppsx",
-    "pptx.export-potx",
-    "pptx.export-thmx",
-    "xlsx.export-csv",
-    "xlsx.export-csv-sjis",
-    "xlsx.export-tsv",
-    "xlsx.export-xls",
-    "xlsx.export-ods",
-    "xlsx.export-xltx",
-    "xlsx.export-without-macros",
 ];
 
 /// Whether the item `id` is not usable in this build: in the browser build, one of [`NOT_IN_THE_BROWSER`].
@@ -1164,7 +1149,7 @@ pub(crate) fn format_shortcut_for_target(shortcut: &str, is_macos: bool) -> Stri
 }
 
 pub(crate) fn format_shortcut_for_platform(shortcut: &str) -> String {
-    format_shortcut_for_target(shortcut, cfg!(target_os = "macos"))
+    format_shortcut_for_target(shortcut, crate::app::is_mac())
 }
 
 /// The shortcut of a menu line as the line shows it: `None` where no shortcut is shown (K0076: iOS and Android show none; the key itself
@@ -1199,7 +1184,7 @@ impl FindNav {
     /// The key that does the same as the button on every screen: ⌘G / ⇧⌘G on a Mac (also with the panel closed), Enter / Shift+Enter in the
     /// panel's field elsewhere. 全て has no key.
     fn shortcut(self) -> Option<String> {
-        let mac = cfg!(target_os = "macos");
+        let mac = crate::app::is_mac();
         let key = match (self, mac) {
             (FindNav::Next, true) => "⌘G",
             (FindNav::Previous, true) => "⇧⌘G",
@@ -2210,12 +2195,6 @@ impl BaseEditor {
         self.file_name_menu_button(editor, None, None)
     }
 
-    /// The browser version has no password dialog (`shell/password_window.rs`).
-    #[cfg(target_family = "wasm")]
-    fn password_panel_if_open(&mut self, _: &mut Context<Self>) -> Option<SidebarPanel> {
-        None
-    }
-
     /// The buttons the embedding page asked for at the top right of the browser version: download, then close.
     fn embed_buttons(&self, editor: &WeakEntity<BaseEditor>) -> Vec<AnyElement> {
         #[cfg(target_arch = "wasm32")]
@@ -2352,7 +2331,7 @@ impl BaseEditor {
             folded.remove(0);
         }
         let compact = self.chrome_compact || !self.show_menu_bar;
-        let toggle_label = match (cfg!(target_os = "macos"), compact) {
+        let toggle_label = match (crate::app::is_mac(), compact) {
             (true, true) => "_shell.exit-compact",
             (true, false) => "_shell.enter-compact",
             (false, true) => "_shell.show-menus-f",
@@ -5118,19 +5097,13 @@ impl BaseEditor {
             Some(panel.modal_named("font_setup_dialog"))
         } else if let Some(panel) = self.classification_dialog(cx) {
             Some(panel.modal_named("classification_dialog"))
-        } else if let Some(panel) = {
-            #[cfg(not(target_family = "wasm"))]
-            { self.pdf_redaction_dialog(cx) }
-            #[cfg(target_family = "wasm")]
-            { None::<SidebarPanel> }
-        } {
+        } else if let Some(panel) = self.pdf_redaction_dialog(cx) {
             Some(panel.modal_named("pdf_redaction_dialog"))
-        } else if let Some(panel) = {
-            #[cfg(not(target_family = "wasm"))]
-            { self.distribution_dialog(cx) }
-            #[cfg(target_family = "wasm")]
-            { None::<SidebarPanel> }
-        } {
+        } else if let Some(panel) = self.sanitize_dialog(cx) {
+            Some(panel.modal_named("sanitize_dialog"))
+        } else if let Some(panel) = self.tabular_anonymize_dialog(cx) {
+            Some(panel.modal_named("tabular_anonymize_dialog"))
+        } else if let Some(panel) = self.distribution_dialog(cx) {
             Some(panel.modal_named("distribution_dialog"))
         } else if let Some(panel) = {
             #[cfg(not(target_family = "wasm"))]
@@ -5150,12 +5123,7 @@ impl BaseEditor {
             Some(panel.modal_named("replace_fonts_panel"))
         } else if let Some(panel) = self.rename_file_panel_if_open(cx) {
             Some(panel.modal_named("rename_file_panel"))
-        } else if let Some(panel) = {
-            #[cfg(not(target_family = "wasm"))]
-            { self.dicom_dialog_panel(cx) }
-            #[cfg(target_family = "wasm")]
-            { None::<SidebarPanel> }
-        } {
+        } else if let Some(panel) = self.dicom_dialog_panel(cx) {
             Some(panel.modal_named("dicom_dialog"))
         } else if let Some(panel) = self.zoom_panel_if_open(cx) {
             Some(panel.modal_named("zoom_dialog"))
@@ -5185,7 +5153,7 @@ impl BaseEditor {
     }
 
     /// The shell's modal dialogs: the keys `choose_dialog_panel_without` gives its dialogs (the one list: a dialog of the shell leaves the open panel in view, `panel_kept_behind_dialog`; a test keeps this list whole).
-    pub(crate) const SHELL_DIALOG_KEYS: [&'static str; 19] = [
+    pub(crate) const SHELL_DIALOG_KEYS: [&'static str; 21] = [
         "host_file_dialog",
         crate::toolbar_customize::DIALOG_KEY,
         crate::ai::settings_page::DIALOG_KEY,
@@ -5195,6 +5163,8 @@ impl BaseEditor {
         "font_setup_dialog",
         "classification_dialog",
         "pdf_redaction_dialog",
+        "sanitize_dialog",
+        "tabular_anonymize_dialog",
         "distribution_dialog",
         "ocr_setup_dialog",
         "asr_setup_dialog",

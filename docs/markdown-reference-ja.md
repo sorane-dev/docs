@@ -477,11 +477,15 @@ design_system: dads-excerpt
 | ファイル | 役割 | 現行の対応 |
 | :--- | :--- | :--- |
 | `tokens.yaml` | 配色（テーマ色・グラフ色列）、書体、文字サイズ体系、余白、任意の `slide_size` | 必須。読み込み、DOCX と PPTX のテーマ・書式へ適用します。 |
-| `layouts.yaml` | スライドレイアウト名の宣言 | 任意。書式定義と読み込み・検証のみ（レイアウトへの割り当ては対象外）。 |
-| `styles.yaml` | DOCX スタイル対応の宣言 | 任意。書式定義と読み込み・検証のみ（スタイル再対応付けは対象外）。 |
-| `base.pptx` / `base.docx` | テンプレート母体ファイル | 任意。配置を許容します（生成ベースとしての適用は対象外）。 |
+| `layouts.yaml` | スライドレイアウト名・PPTX テンプレート設定（`presentation:`） | 任意。読み込み・検証し、`presentation:` のバッジ／フッター設定を PPTX に適用します。 |
+| `styles.yaml` | DOCX スタイル対応・文書テンプレート設定（`document:`） | 任意。読み込み・検証し、`document:` の表紙・見出し罫線・表・目次・フッター設定を DOCX に適用します。 |
+| `base.pptx` / `base.docx` | テンプレート母体ファイル | 任意。配置すると既存スタイル・スライドマスター・文書プロパティを継承して本文・スライドを生成します。 |
 
 デジタル庁デザインシステム（DADS、`digital-go-jp/design-tokens` / `@digital-go-jp/design-tokens` v2.1.0、MIT）からの取り込みでは、Style Dictionary による解決済みの CSS カスタムプロパティ（`tokens.css` / `tokens-simple.css`）を入力形式として採用しています。参照解決済みの単一ファイルを追加依存なしで直接読み込めるためです。
+
+#### デザインシステム準拠の文書・スライドテンプレート（DADS / GOV.UK / USWDS / Carbon / Academic / カスタム）
+
+フロントマターに `doc_template: ds-guideline` / `guideline`（または任意の `design_system` に `ds_number` / `doc_number` / `normative_status` / `status: draft` を併記）を指定すると、各デザインシステムに応じた表紙・文書番号・`Normative` / `Informative` バッジ・ドラフト／機密性ラベル・目次・見出し罫線・表・フッターを DOCX と PPTX の両方に自動適用します。雛形・組み込みプロファイル一覧・`styles.yaml` / `layouts.yaml` での上書き方法は [テンプレートガイド](templates/README.md) を参照してください。
 
 ### 形式指定と OKF のタグ
 
@@ -1207,6 +1211,58 @@ cat "$demo/reviewed.md"
 プレビューの `targets` には本文とセルの2件が入り、セルの適用後テキストは「横浜市と札幌」になります。保存後の `reviewed.md` では `**横浜市**と*札幌*` になり、太字と斜体を確認できます。`original.docx` は原本のままです。
 
 デスクトップ CI では macOS と Linux のビルド済みバイナリに対して、同じ操作と保存結果のハッシュ、照合失敗と上書き拒否を検証します。ローカルでも `python3 scripts/test-ai-edit-cli.py target/debug/ibisOffice` で実行できます。
+
+## 分野別 Markdown 拡張（学術・規程・再現可能レポート・OSS・移行）
+
+`open_markdown`（エディタでのライブプレビューおよび DOCX 書き出し）および MCP ツールは、国際標準化に加えて広く使われている各分野の Markdown 慣行に対応しています。
+
+### 1. 学術論文・技術書（BibTeX + Quarto 相互参照）
+
+````markdown
+---
+citation_style: sist02 # ieee | apa | sist02（bibliography: refs.bib も可）
+---
+
+システム全体像は @fig:arch、性能比較は @tbl:perf を参照 [@knuth1984, p. 99]。
+
+システム構成図 {#fig:arch}
+
+```bibtex
+@article{knuth1984,
+  author = {Knuth, Donald E.},
+  title = {Literate Programming},
+  journal = {The Computer Journal},
+  year = {1984},
+  pages = {97--111}
+}
+```
+````
+
+- ファイルを開くだけで `{#fig:*}` / `{#tbl:*}` / `{#eq:*}` を「図 1 / 表 1 / 式 (1)」（英文書では Figure 1 / Table 1 / Eq. (1)）へ自動採番し、末尾に参考文献一覧を生成します。バッチ変換や外部 `.bib` 指定には `app_export_academic_markdown` を使用します。
+
+### 2. 規程・契約書（条文 Linter と 2 列新旧対照表 DOCX）
+
+- `app_get_policy_lint`: `## 第1条（目的）` や `## Article 1` の連番抜け・重複・本文中の未定義条文参照・未置換 `{{placeholder}}` を検査します。
+- `app_export_policy_shinkyu_docx`: 改定前後の 2 つの Markdown から、削除（取消線）・追加（太字下線）を強調した 2 列「現行｜改定案」DOCX を出力します。
+
+### 3. 再現可能データレポート（`sql source="..." render="table|chart"`）
+
+````markdown
+```sql source="./monthly.csv" render="chart" chart_type="bar" title="部門別合計"
+SELECT dept, SUM(amount) AS total FROM monthly GROUP BY dept ORDER BY total DESC
+```
+````
+
+- フォルダ基準で `.md` を開くと CSV / TSV / JSONL を Pure-Rust で集計し、GFM 表または編集可能なネイティブ Office グラフへ自動展開します（バッチ変換は `app_export_reproducible_report`）。
+
+### 4. OSS 方言・CHANGELOG・研修教材・Vault タスク
+
+- Docusaurus / VitePress（`:::info` / `:::tip` / `:::warning` / `:::danger`）・Zenn（`:::message` / `:::message alert`）および `<kbd>Ctrl</kbd>+<kbd>S</kbd>`、教材の `manual_profile: student | instructor`（`:::answer` / `:::instructor-only`）は開くだけで自動反映されます。
+- リリースノート化は `app_export_changelog_report`、Vault 全体の `- [ ] @担当 2026-12-20 #tag` 集計は `app_export_vault_tasks_xlsx` を利用できます。
+
+### 5. 既存 Word（`.docx`）からの逆方向移行
+
+- `app_export_docx_structured_markdown` を使うと、既存の `.docx` から太字番号・条文見出しの `#` 昇格、改版履歴 / `raci` / `slo` / `terms` 表の YAML ブロック化、変更履歴の CriticMarkup（`{~~old~>new~~}` または承認/却下済み反映）、埋め込み画像の `assets/` 抽出を自動で行い、移行直後の診断件数レポート付きで Git 管理用 Markdown を生成します。
 
 ## ステージング文書としての更新
 

@@ -51,11 +51,9 @@ impl SoraneWorkspace {
                                     .text_color(theme.muted_foreground)
                                     .hover(|h| h.bg(theme.accent).text_color(theme.accent_foreground))
                                     .child(format!("#{tag}"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.left_sidebar_open = true;
-                                        this.left_panel = LeftPanelKind::Tags;
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         this.selected_tag = Some(tag_for_click.clone());
-                                        cx.notify();
+                                        this.set_left_panel(LeftPanelKind::Tags, window, cx);
                                     })),
                             );
                         }
@@ -84,6 +82,9 @@ impl SoraneWorkspace {
                         for (idx, bl) in backlinks.into_iter().enumerate() {
                             let full = vault.root().join(&bl.path);
                             let split_path = full.clone();
+                            let bl_line = bl.line;
+                            let bl_excerpt_active = bl.excerpt.clone();
+                            let bl_excerpt_split = bl.excerpt.clone();
                             content = content.child(
                                 v_flex()
                                     .id(SharedString::from(format!("ws-bl:{idx}:{}", bl.path)))
@@ -115,7 +116,13 @@ impl SoraneWorkspace {
                                                     .child("◫")
                                                     .on_click(cx.listener(move |this, _, window, cx| {
                                                         cx.stop_propagation();
-                                                        this.open_path_in_split_pane(split_path.clone(), window, cx);
+                                                        this.open_path_at_excerpt_in_split_pane(
+                                                            split_path.clone(),
+                                                            bl_line,
+                                                            bl_excerpt_split.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
                                                     })),
                                             ),
                                     )
@@ -127,7 +134,13 @@ impl SoraneWorkspace {
                                             .child(bl.excerpt),
                                     )
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_path_in_active_pane(full.clone(), window, cx);
+                                        this.open_path_at_excerpt_in_active_pane(
+                                            full.clone(),
+                                            bl_line,
+                                            bl_excerpt_active.clone(),
+                                            window,
+                                            cx,
+                                        );
                                     })),
                             );
                         }
@@ -679,22 +692,75 @@ impl SoraneWorkspace {
             RightPanelKind::Compare => {
                 content = content.child(self.render_compare_panel(cx));
             }
-            RightPanelKind::Binary => match (&self.vault, active_rel.as_deref()) {
-                (Some(vault), Some(rel)) => {
-                    let path = vault.root().join(rel);
-                    let mono = theme.mono_font_family.clone();
-                    let raw_search = self.binary_search_input.read(cx).value().trim().to_owned();
-                    let search_opt = (!raw_search.is_empty()
-                        && !raw_search.starts_with("0x")
-                        && !raw_search.starts_with("0X"))
-                    .then_some(raw_search.as_str());
-                    match inspect_file_for_panel(
-                        &path,
-                        self.binary_entry_path.as_deref(),
-                        self.binary_offset,
-                        self.binary_encoding,
-                        search_opt,
-                    ) {
+            RightPanelKind::Binary => {
+                #[cfg(not(target_family = "wasm"))]
+                let inspect_target = match (&self.vault, active_rel.as_deref()) {
+                    (Some(vault), Some(rel)) => {
+                        let p = vault.root().join(rel);
+                        Some((Some(vault.clone()), Some(rel.to_owned()), p, None::<Vec<u8>>))
+                    }
+                    _ => None,
+                };
+                #[cfg(target_family = "wasm")]
+                let inspect_target = match (&self.vault, active_rel.as_deref()) {
+                    (Some(vault), Some(rel)) => {
+                        let p = vault.root().join(rel);
+                        let raw = vault.bytes_for(rel).or_else(|| {
+                            active_editor
+                                .as_ref()
+                                .and_then(|ed| ed.read(cx).current_bytes().ok())
+                        });
+                        raw.map(|b| (Some(vault.clone()), Some(rel.to_owned()), p, Some(b)))
+                    }
+                    _ => active_editor.as_ref().and_then(|ed| {
+                        let e = ed.read(cx);
+                        if !e.has_document {
+                            return None;
+                        }
+                        let name = e
+                            .file_name
+                            .as_deref()
+                            .unwrap_or("document.bin")
+                            .to_owned();
+                        let raw = e.current_bytes().ok()?;
+                        Some((None, None, PathBuf::from(name), Some(raw)))
+                    }),
+                };
+                match inspect_target {
+                    Some((vault_opt, rel_opt, path, wasm_bytes)) => {
+                        let mono = theme.mono_font_family.clone();
+                        let raw_search = self.binary_search_input.read(cx).value().trim().to_owned();
+                        let search_opt = (!raw_search.is_empty()
+                            && !raw_search.starts_with("0x")
+                            && !raw_search.starts_with("0X"))
+                        .then_some(raw_search.as_str());
+                        #[cfg(not(target_family = "wasm"))]
+                        let inspect_res = {
+                            let _ = &wasm_bytes;
+                            inspect_file_for_panel(
+                                &path,
+                                self.binary_entry_path.as_deref(),
+                                self.binary_offset,
+                                self.binary_encoding,
+                                search_opt,
+                            )
+                        };
+                        #[cfg(target_family = "wasm")]
+                        let inspect_res = {
+                            let outer_name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("unknown");
+                            crate::binary_panel::inspect_bytes_for_panel(
+                                wasm_bytes.as_deref().unwrap_or_default(),
+                                outer_name,
+                                self.binary_entry_path.as_deref(),
+                                self.binary_offset,
+                                self.binary_encoding,
+                                search_opt,
+                            )
+                        };
+                        match inspect_res {
                         Err(err) => {
                             if self.binary_entry_path.is_some() {
                                 content = content.child(
@@ -1113,6 +1179,12 @@ impl SoraneWorkspace {
                                 for (idx, action) in view.rescue_actions.iter().enumerate() {
                                     let src_path = path.clone();
                                     let kind = action.kind;
+                                    #[cfg(target_family = "wasm")]
+                                    let wasm_src_bytes = wasm_bytes.clone().unwrap_or_default();
+                                    #[cfg(target_family = "wasm")]
+                                    let wasm_rel_dir = rel_opt
+                                        .as_deref()
+                                        .and_then(|r| r.rsplit_once('/').map(|(d, _)| d.to_owned()));
                                     rbox = rbox.child(
                                         v_flex()
                                             .id(SharedString::from(format!("ws-bin-rescue:{idx}")))
@@ -1123,6 +1195,7 @@ impl SoraneWorkspace {
                                             .bg(theme.background.opacity(0.8))
                                             .hover(|h| h.bg(theme.secondary))
                                             .on_click(cx.listener(move |this, _, window, cx| {
+                                                #[cfg(not(target_family = "wasm"))]
                                                 match execute_rescue_for_panel(&src_path, kind) {
                                                     Ok(out_path) => {
                                                         this.open_vault_path(out_path, window, cx);
@@ -1131,6 +1204,48 @@ impl SoraneWorkspace {
                                                         this.vault_status =
                                                             Some(SharedString::from(err));
                                                         cx.notify();
+                                                    }
+                                                }
+                                                #[cfg(target_family = "wasm")]
+                                                {
+                                                    let orig_name = src_path
+                                                        .file_name()
+                                                        .and_then(|n| n.to_str())
+                                                        .unwrap_or("rescued");
+                                                    match crate::binary_panel::execute_rescue_bytes_for_panel(
+                                                        &wasm_src_bytes,
+                                                        orig_name,
+                                                        kind,
+                                                    ) {
+                                                        Ok(artifact) => {
+                                                            let out_name = artifact.suggested_filename;
+                                                            let out_bytes = artifact.bytes;
+                                                            let virtual_path = if let Some(vault) = this.vault.clone() {
+                                                                let out_rel = match wasm_rel_dir.as_deref() {
+                                                                    Some(d) if !d.is_empty() => format!("{d}/{out_name}"),
+                                                                    _ => out_name.clone(),
+                                                                };
+                                                                this.hydrate_web_vault_bytes(out_rel.clone(), out_bytes.clone(), cx);
+                                                                if vault.is_connected_web_vault() {
+                                                                    ibis_office_shell::web::persist_web_vault_file(&out_rel, &out_bytes);
+                                                                }
+                                                                Some(vault.root().join(&out_rel))
+                                                            } else {
+                                                                None
+                                                            };
+                                                            this.open_web_bytes_tab_with_path(
+                                                                virtual_path,
+                                                                out_name,
+                                                                out_bytes,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        }
+                                                        Err(err) => {
+                                                            this.vault_status =
+                                                                Some(SharedString::from(err));
+                                                            cx.notify();
+                                                        }
                                                     }
                                                 }
                                             }))
@@ -1725,168 +1840,186 @@ impl SoraneWorkspace {
                             }
 
                             // Binary Diff against another open tab
-                            let other_rels: Vec<String> = self
-                                .panes
-                                .iter()
-                                .flat_map(|p| p.tabs.iter())
-                                .filter_map(|t| t.path.as_deref())
-                                .filter_map(|p| vault.relative_path_for(p))
-                                .filter(|r| r != rel)
-                                .take(3)
-                                .collect();
-                            if !other_rels.is_empty() || self.binary_compare_rel.is_some() {
-                                let mut dbox = v_flex()
-                                    .gap(px(4.))
-                                    .pt(px(6.))
-                                    .border_t_1()
-                                    .border_color(theme.border)
-                                    .child(
-                                        h_flex()
-                                            .justify_between()
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .text_size(px(10.5))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child("バイナリ差分比較"),
-                                            )
-                                            .when(self.binary_compare_rel.is_some(), |d| {
-                                                d.child(
+                            if let (Some(vault), Some(rel)) = (vault_opt.as_ref(), rel_opt.as_deref()) {
+                                let other_rels: Vec<String> = self
+                                    .panes
+                                    .iter()
+                                    .flat_map(|p| p.tabs.iter())
+                                    .filter_map(|t| t.path.as_deref())
+                                    .filter_map(|p| vault.relative_path_for(p))
+                                    .filter(|r| r != rel)
+                                    .take(3)
+                                    .collect();
+                                if !other_rels.is_empty() || self.binary_compare_rel.is_some() {
+                                    let mut dbox = v_flex()
+                                        .gap(px(4.))
+                                        .pt(px(6.))
+                                        .border_t_1()
+                                        .border_color(theme.border)
+                                        .child(
+                                            h_flex()
+                                                .justify_between()
+                                                .items_center()
+                                                .child(
                                                     div()
-                                                        .id("ws-bin-diff-clear")
-                                                        .cursor_pointer()
-                                                        .rounded(px(3.))
-                                                        .px(px(5.))
-                                                        .py(px(1.))
-                                                        .bg(theme.secondary)
-                                                        .text_size(px(9.5))
-                                                        .child("閉じる")
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.binary_compare_rel = None;
-                                                            cx.notify();
-                                                        })),
+                                                        .text_size(px(10.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .child("バイナリ差分比較"),
                                                 )
-                                            }),
-                                    );
-                                if !other_rels.is_empty() {
-                                    let mut btns = h_flex().gap(px(4.)).flex_wrap();
-                                    for (idx, orel) in other_rels.into_iter().enumerate() {
-                                        let label = orel
-                                            .rsplit('/')
-                                            .next()
-                                            .unwrap_or(&orel)
-                                            .to_string();
-                                        let active =
-                                            self.binary_compare_rel.as_deref() == Some(orel.as_str());
-                                        btns = btns.child(
-                                            div()
-                                                .id(SharedString::from(format!("ws-bin-cmp:{idx}")))
-                                                .cursor_pointer()
-                                                .rounded(px(4.))
-                                                .px(px(6.))
-                                                .py(px(2.))
-                                                .text_size(px(9.5))
-                                                .when(active, |d| {
-                                                    d.bg(theme.primary)
-                                                        .text_color(theme.primary_foreground)
-                                                })
-                                                .when(!active, |d| {
-                                                    d.bg(theme.secondary)
-                                                        .text_color(theme.muted_foreground)
-                                                        .hover(|h| h.bg(theme.muted))
-                                                })
-                                                .child(label)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.binary_compare_rel = Some(orel.clone());
-                                                    cx.notify();
-                                                })),
+                                                .when(self.binary_compare_rel.is_some(), |d| {
+                                                    d.child(
+                                                        div()
+                                                            .id("ws-bin-diff-clear")
+                                                            .cursor_pointer()
+                                                            .rounded(px(3.))
+                                                            .px(px(5.))
+                                                            .py(px(1.))
+                                                            .bg(theme.secondary)
+                                                            .text_size(px(9.5))
+                                                            .child("閉じる")
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.binary_compare_rel = None;
+                                                                cx.notify();
+                                                            })),
+                                                    )
+                                                }),
                                         );
-                                    }
-                                    dbox = dbox.child(btns);
-                                }
-                                if let Some(cmp_rel) = &self.binary_compare_rel {
-                                    match diff_files_for_panel(&path, &vault.root().join(cmp_rel)) {
-                                        Err(e) => {
-                                            dbox = dbox.child(
+                                    if !other_rels.is_empty() {
+                                        let mut btns = h_flex().gap(px(4.)).flex_wrap();
+                                        for (idx, orel) in other_rels.into_iter().enumerate() {
+                                            let label = orel
+                                                .rsplit('/')
+                                                .next()
+                                                .unwrap_or(&orel)
+                                                .to_string();
+                                            let active =
+                                                self.binary_compare_rel.as_deref() == Some(orel.as_str());
+                                            btns = btns.child(
                                                 div()
+                                                    .id(SharedString::from(format!("ws-bin-cmp:{idx}")))
+                                                    .cursor_pointer()
+                                                    .rounded(px(4.))
+                                                    .px(px(6.))
+                                                    .py(px(2.))
                                                     .text_size(px(9.5))
-                                                    .text_color(theme.danger)
-                                                    .child(e),
+                                                    .when(active, |d| {
+                                                        d.bg(theme.primary)
+                                                            .text_color(theme.primary_foreground)
+                                                    })
+                                                    .when(!active, |d| {
+                                                        d.bg(theme.secondary)
+                                                            .text_color(theme.muted_foreground)
+                                                            .hover(|h| h.bg(theme.muted))
+                                                    })
+                                                    .child(label)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.binary_compare_rel = Some(orel.clone());
+                                                        cx.notify();
+                                                    })),
                                             );
                                         }
-                                        Ok(diff) => {
-                                            dbox = dbox.child(
-                                                div()
-                                                    .text_size(px(9.5))
-                                                    .font_family(mono.clone())
-                                                    .text_color(theme.muted_foreground)
-                                                    .child(format!(
-                                                        "一致長 {} B · 差分 {} B ({} runs)",
-                                                        diff.common_prefix_len,
-                                                        diff.total_diff_bytes,
-                                                        diff.diff_runs.len()
-                                                    )),
-                                            );
-                                            for (idx, run) in
-                                                diff.diff_runs.iter().take(12).enumerate()
-                                            {
-                                                let r_off = run.offset;
+                                        dbox = dbox.child(btns);
+                                    }
+                                    if let Some(cmp_rel) = &self.binary_compare_rel {
+                                        #[cfg(not(target_family = "wasm"))]
+                                        let diff_res =
+                                            diff_files_for_panel(&path, &vault.root().join(cmp_rel));
+                                        #[cfg(target_family = "wasm")]
+                                        let diff_res = match (
+                                            wasm_bytes.as_deref(),
+                                            vault.bytes_for(cmp_rel),
+                                        ) {
+                                            (Some(a), Some(b)) => {
+                                                Ok(crate::binary_panel::diff_bytes_for_panel(a, &b))
+                                            }
+                                            _ => Err(format!(
+                                                "比較対象「{cmp_rel}」のバイナリが未取得です。一度タブで開いてください。"
+                                            )),
+                                        };
+                                        match diff_res {
+                                            Err(e) => {
                                                 dbox = dbox.child(
-                                                    h_flex()
-                                                        .id(SharedString::from(format!(
-                                                            "ws-bin-diff:{idx}"
-                                                        )))
-                                                        .cursor_pointer()
-                                                        .gap(px(4.))
-                                                        .rounded(px(3.))
-                                                        .px(px(3.))
-                                                        .py(px(1.))
-                                                        .hover(|h| h.bg(theme.secondary))
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.binary_offset = r_off;
-                                                                cx.notify();
-                                                            },
-                                                        ))
-                                                        .child(
-                                                            div()
-                                                                .text_size(px(9.))
-                                                                .font_family(mono.clone())
-                                                                .text_color(theme.primary)
-                                                                .child(format!("0x{:06X}", run.offset)),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .text_size(px(9.))
-                                                                .font_family(mono.clone())
-                                                                .text_color(theme.muted_foreground)
-                                                                .truncate()
-                                                                .child(format!(
-                                                                    "{} → {}",
-                                                                    run.hex_a, run.hex_b
-                                                                )),
-                                                        ),
+                                                    div()
+                                                        .text_size(px(9.5))
+                                                        .text_color(theme.danger)
+                                                        .child(e),
                                                 );
+                                            }
+                                            Ok(diff) => {
+                                                dbox = dbox.child(
+                                                    div()
+                                                        .text_size(px(9.5))
+                                                        .font_family(mono.clone())
+                                                        .text_color(theme.muted_foreground)
+                                                        .child(format!(
+                                                            "一致長 {} B · 差分 {} B ({} runs)",
+                                                            diff.common_prefix_len,
+                                                            diff.total_diff_bytes,
+                                                            diff.diff_runs.len()
+                                                        )),
+                                                );
+                                                for (idx, run) in
+                                                    diff.diff_runs.iter().take(12).enumerate()
+                                                {
+                                                    let r_off = run.offset;
+                                                    dbox = dbox.child(
+                                                        h_flex()
+                                                            .id(SharedString::from(format!(
+                                                                "ws-bin-diff:{idx}"
+                                                            )))
+                                                            .cursor_pointer()
+                                                            .gap(px(4.))
+                                                            .rounded(px(3.))
+                                                            .px(px(3.))
+                                                            .py(px(1.))
+                                                            .hover(|h| h.bg(theme.secondary))
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.binary_offset = r_off;
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(9.))
+                                                                    .font_family(mono.clone())
+                                                                    .text_color(theme.primary)
+                                                                    .child(format!("0x{:06X}", run.offset)),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .text_size(px(9.))
+                                                                    .font_family(mono.clone())
+                                                                    .text_color(theme.muted_foreground)
+                                                                    .truncate()
+                                                                    .child(format!(
+                                                                        "{} → {}",
+                                                                        run.hex_a, run.hex_b
+                                                                    )),
+                                                            ),
+                                                    );
+                                                }
                                             }
                                         }
                                     }
+                                    content = content.child(dbox);
                                 }
-                                content = content.child(dbox);
                             }
                         }
+                        }
+                    }
+                    None => {
+                        content = content.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("ファイルを開くと形式推定・エントロピー・コンテナ構造・バイナリダンプが表示されます。"),
+                        );
                     }
                 }
-                _ => {
-                    content = content.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("ファイルを開くと形式推定・エントロピー・コンテナ構造・バイナリダンプが表示されます。"),
-                    );
-                }
-            },
+            }
             RightPanelKind::Graph => match (&self.vault, active_rel.as_deref()) {
                 (Some(vault), Some(rel)) => {
                     let incoming: Vec<String> = vault

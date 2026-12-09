@@ -108,7 +108,7 @@ pub(crate) fn recent_entries(editor: &BaseEditor) -> Vec<MenuEntry> {
     let recent: Vec<MenuEntry> = if editor.recent_files.is_empty() {
         vec![MenuItem::tr("file.recent.none").disabled(true).into()]
     } else {
-        editor
+        let mut items: Vec<MenuEntry> = editor
             .recent_files
             .iter()
             .take(10)
@@ -125,12 +125,38 @@ pub(crate) fn recent_entries(editor: &BaseEditor) -> Vec<MenuEntry> {
                 let exists = path.is_file();
                 MenuItem::new("file.recent.item", name).icon(icon).disabled(!exists).on(move |this, window, cx| this.open_path_or_raise(path.clone(), window, cx)).into()
             })
-            .collect()
+            .collect();
+        items.push(SEP);
+        items.push(item("file.recent.clear", "delete").on(|this, _, cx| this.clear_recent_files(cx)).into());
+        items
     };
     #[cfg(target_family = "wasm")]
     let recent: Vec<MenuEntry> = {
         let _ = editor;
-        host_recent_entries()
+        if crate::host::is_connected() {
+            host_recent_entries()
+        } else if let Some(recents) = crate::start_view::start_view_config()
+            .map(|c| c.recents)
+            .filter(|r| !r.is_empty())
+        {
+            recents
+                .into_iter()
+                .map(|item| {
+                    let icon = item
+                        .name
+                        .rsplit_once('.')
+                        .and_then(|(_, e)| ibis_formats::Kind::from_extension(&e.to_ascii_lowercase()))
+                        .map_or(OTHER_FILE_ICON, |kind| crate::format::info(kind).icon);
+                    let action = item.action;
+                    MenuItem::new("file.recent.item", item.title)
+                        .icon(icon)
+                        .on(move |_, _, _| crate::web::trigger_start_action(&action))
+                        .into()
+                })
+                .collect()
+        } else {
+            vec![MenuItem::tr("file.recent.none").disabled(true).into()]
+        }
     };
     #[cfg(not(target_family = "wasm"))]
     let recent = if crate::host::is_connected() && !crate::host::recent_files().is_empty() { host_recent_entries() } else { recent };
@@ -227,6 +253,9 @@ fn file_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
                 entries.push(item("file.export.vsdx", "draw").disabled(!crate::host::export_allowed("vsdx"))
                     .on(|this, window, cx| this.export_visio(window, cx)).into());
             }
+            if editor.is_markdown_path() {
+                entries.push(item("file.export.xml2rfc", "code").on(|this, window, cx| this.export_markdown_xml2rfc(window, cx)).into());
+            }
             // The screen's own kinds of file (a presentation: OpenDocument).
             entries.extend(with_format!(editor, menu_items(editor, MenuPart::FileExport)));
             entries
@@ -234,14 +263,16 @@ fn file_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
         item("file.print", "print").disabled(!crate::host::print_allowed()).shortcut("⌘P").on(|this, window, cx| this.print(window, cx)).into(),
         SEP,
         item("file.info", "info").into(),
-        #[cfg(not(target_family = "wasm"))]
         item("file.signature-inspect", "verified_user").disabled(!editor.has_document || editor.source.is_none()).on(|this, window, cx| this.inspect_document_signatures(window, cx)).into(),
         item("file.classification", "label").disabled(!editor.has_document).on(|this, window, cx| this.open_classification_dialog(window, cx)).into(),
-        #[cfg(not(target_family = "wasm"))]
-        item("file.pdf-redact", "visibility_off").disabled(!editor.has_document || editor.presentation().pdf_bytes.is_none()).on(|this, window, cx| this.open_pdf_redaction_dialog(window, cx)).into(),
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(target_family = "wasm")]
+        item("file.pdf-pages", "picture_as_pdf").disabled(crate::host::is_connected())
+            .on(|_, _, _| crate::web::trigger_start_action("pdf-page-tools")).into(),
+        item("file.pdf-redact", "visibility_off").disabled(!editor.has_document).on(|this, window, cx| this.open_pdf_redaction_dialog(window, cx)).into(),
+        item("file.sanitize", "fact_check").disabled(!editor.has_document).on(|this, window, cx| this.open_sanitize_dialog(window, cx)).into(),
+        item("file.anonymize-table", "table").disabled(!editor.has_document || !editor.is_workbook()).on(|this, window, cx| this.open_tabular_anonymize_dialog(window, cx)).into(),
+        item("file.pdf-batch-redact", "visibility_off").on(|this, window, cx| this.open_pdf_batch_redaction(window, cx)).into(),
         item("file.export-public", "download").disabled(!editor.has_document).on(|this, window, cx| this.export_public_copy(false, window, cx)).into(),
-        #[cfg(not(target_family = "wasm"))]
         item("file.distribution-package", "send").disabled(!editor.has_document).on(|this, window, cx| this.open_distribution_dialog(window, cx)).into(),
         item("file.protect", "lock").on(|this, window, cx| this.protect_with_password(window, cx)).into(),
         item("file.language", "language").into(),
@@ -249,6 +280,15 @@ fn file_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
         SEP,
         item("file.close", "close").shortcut("⌘W").on(|this, window, cx| this.close_file(&crate::actions::CloseFile, window, cx)).into(),
     ]);
+    if editor.is_markdown_path() {
+        let insert_at = items.len().saturating_sub(2);
+        items.insert(
+            insert_at,
+            item("file.spec-diagnose", "fact_check")
+                .on(|this, _window, cx| this.run_markdown_spec_diagnostics(cx))
+                .into(),
+        );
+    }
     // ファイル ▸ 終了 (2026-11-11 user decision: the last line of the File menu on every OS; a Mac keeps ibisOffice > 終了 too). The same
     // way as the app menu's Quit and ⌘Q / Ctrl+Q: windows with edits not saved ask first (`quit_asking_to_save`). The browser has no app
     // to quit (closing the tab is the browser's).
@@ -298,7 +338,7 @@ pub fn view_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
         }
         entries.push(SEP);
     }
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_family = "wasm"))]
     if editor.bom_source.is_some() {
         entries.push(item("structured.show-bom-tree", "format_list_bulleted")
             .on(|this, window, cx| this.open_bom_tree(window, cx)).into());
@@ -347,7 +387,7 @@ pub fn view_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
             SEP,
             item("view.zoom-dialog", "").on(|this, window, cx| this.open_zoom_dialog(window, cx)).into(),
         ]),
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_family = "wasm"))]
         item("structured.outline", "format_list_bulleted").disabled(editor.presentation().flow.is_none())
             .on(|this, window, cx| this.open_structured_outline(window, cx)).into(),
         item("view.fullscreen", "fullscreen").shortcut("⌃⌘F").on(|_, window, _| window.toggle_fullscreen()).into(),

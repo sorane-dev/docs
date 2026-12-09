@@ -12,6 +12,7 @@ export type PickedLocalFile = {
 export type SaveLocalResult = {
   name: string;
   method: 'inplace' | 'picker' | 'download';
+  handle?: FileSystemFileHandle;
 };
 
 // Keep these lists in sync with `crates/ibis-formats/src/format_registry.rs`
@@ -199,16 +200,6 @@ export function hasFileSystemAccess(api: {
   return typeof api.showOpenFilePicker === 'function' && typeof api.showSaveFilePicker === 'function';
 }
 
-let currentHandle: FileSystemFileHandle | null = null;
-
-export function getCurrentHandle(): FileSystemFileHandle | null {
-  return currentHandle;
-}
-
-export function setCurrentHandle(handle: FileSystemFileHandle | null): void {
-  currentHandle = handle;
-}
-
 export function acceptAttribute(): string {
   return OPEN_EXTENSIONS.map((ext) => `.${ext}`).join(',');
 }
@@ -228,10 +219,9 @@ function isAbort(error: unknown): boolean {
 }
 
 export async function pickLocalFile(
-  options: { remember?: boolean; accept?: string } = {},
+  options: { accept?: string } = {},
   api: PickerWindow = window,
 ): Promise<PickedLocalFile | null> {
-  const remember = options.remember !== false;
   if (!options.accept && typeof api.showOpenFilePicker === 'function') {
     try {
       const [handle] = await api.showOpenFilePicker({
@@ -240,18 +230,16 @@ export async function pickLocalFile(
         types: OPEN_FILE_GROUPS,
         excludeAcceptAllOption: false,
       });
-      const picked = await fileFromHandle(handle);
-      if (remember) setCurrentHandle(handle);
-      return picked;
+      return await fileFromHandle(handle);
     } catch (error) {
       if (isAbort(error)) return null;
       // Fall through to the input picker when the API is present but refused.
     }
   }
-  return pickWithInput(options.accept ?? acceptAttribute(), remember, api.document);
+  return pickWithInput(options.accept ?? acceptAttribute(), api.document);
 }
 
-function pickWithInput(accept: string, remember: boolean, doc: Document | undefined): Promise<PickedLocalFile | null> {
+function pickWithInput(accept: string, doc: Document | undefined): Promise<PickedLocalFile | null> {
   const documentRef = doc ?? document;
   return new Promise((resolve, reject) => {
     const input = documentRef.createElement('input');
@@ -263,7 +251,6 @@ function pickWithInput(accept: string, remember: boolean, doc: Document | undefi
         resolve(null);
         return;
       }
-      if (remember) setCurrentHandle(null);
       file.arrayBuffer().then((buffer) => resolve({ name: file.name, bytes: new Uint8Array(buffer) }), reject);
     });
     input.addEventListener('cancel', () => resolve(null));
@@ -320,38 +307,82 @@ export function downloadBytes(name: string, mime: string, bytes: Uint8Array, doc
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
+// A stream commits on close. Check the original again immediately before
+// committing so an external change during preparation aborts the write.
+export async function writeTrackedCsv(
+  handle: FileSystemFileHandle,
+  original: Uint8Array,
+  bytes: Uint8Array,
+): Promise<boolean> {
+  const expected = original.slice();
+  const replacement = bytes.slice();
+  const unchanged = async () => {
+    const file = await handle.getFile();
+    if (file.size !== expected.length) return false;
+    return new Uint8Array(await file.arrayBuffer()).every((value, index) => value === expected[index]);
+  };
+  if (!(await queryWritePermission(handle))) throw new Error('Write permission was not granted');
+  if (!(await unchanged())) return false;
+  const options: FileSystemCreateWritableOptions & { mode: 'exclusive' } = { keepExistingData: false, mode: 'exclusive' };
+  const stream = await handle.createWritable(options);
+  try {
+    await stream.write(replacement);
+    if (!(await unchanged())) {
+      await stream.abort();
+      return false;
+    }
+    await stream.close();
+    return true;
+  } catch (error) {
+    await stream.abort().catch(() => {});
+    throw error;
+  }
+}
+
 export async function saveLocalFile(
   name: string,
   mime: string,
   bytes: Uint8Array,
   saveAs: boolean,
   api: PickerWindow = window,
+  original?: FileSystemFileHandle,
 ): Promise<SaveLocalResult | null> {
   const copy = bytes.slice();
-  if (!saveAs && currentHandle) {
+  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
+  const tabularText = ['csv', 'tsv', 'tab'].includes(ext) || /\.(csv|tsv|tab)$/i.test(original?.name ?? '');
+  // Delimited text needs a byte-checked write through writeTrackedCsv.
+  if (!saveAs && original && !tabularText) {
     try {
-      await writeHandle(currentHandle, copy);
-      return { name: currentHandle.name || name, method: 'inplace' };
+      await writeHandle(original, copy);
+      return { name: original.name || name, method: 'inplace', handle: original };
     } catch (error) {
       if (isAbort(error)) return null;
       // Permission or a missing file: try a picker or a download next.
     }
   }
   if (typeof api.showSaveFilePicker === 'function') {
+    let handle: FileSystemFileHandle | undefined;
     try {
-      const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
-      const handle = await api.showSaveFilePicker({
+      handle = await api.showSaveFilePicker({
         id: 'sorane-docs-save',
         suggestedName: name,
         types: ext
           ? [{ description: name, accept: { [mime || mimeForFileName(name)]: [`.${ext}`] } }]
           : FILE_HANDLER_GROUPS,
       });
-      await writeHandle(handle, copy);
-      setCurrentHandle(handle);
-      return { name: handle.name || name, method: 'picker' };
     } catch (error) {
       if (isAbort(error)) return null;
+    }
+    if (handle) {
+      if (tabularText && original && await original.isSameEntry(handle)) {
+        throw new Error('Cannot save a copy over the original CSV. Use Save instead.');
+      }
+      try {
+        await writeHandle(handle, copy);
+        return { name: handle.name || name, method: 'picker', handle };
+      } catch (error) {
+        if (isAbort(error)) return null;
+      }
     }
   }
   downloadBytes(name, mime || mimeForFileName(name), copy, api.document);
@@ -388,7 +419,10 @@ export function installLaunchQueue(
       resolved = true;
       resolve(file);
     };
+    // Wait briefly for a launch event, but let a delivered file finish reading.
+    const launchTimeout = setTimeout(() => finish(null), 200);
     queue.setConsumer((params) => {
+      clearTimeout(launchTimeout);
       void (async () => {
         const handle = params.files?.[0];
         if (!handle) {
@@ -396,18 +430,11 @@ export function installLaunchQueue(
           return;
         }
         try {
-          const picked = await fileFromHandle(handle);
-          setCurrentHandle(handle);
-          const already = resolved;
-          finish(picked);
-          if (already) onFile(picked);
+          finish(await fileFromHandle(handle));
         } catch {
           finish(null);
         }
       })();
     });
-    // Chrome usually delivers the launch file immediately. After a short wait,
-    // startup continues with no file (the start view).
-    setTimeout(() => finish(null), 200);
   });
 }

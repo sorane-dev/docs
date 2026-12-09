@@ -44,6 +44,7 @@ use crate::actions::*;
 use crate::github::{self, GitHubSession};
 use crate::local_graph::{LinkDirection, compute_local_graph_layout};
 use crate::model::*;
+#[cfg(not(target_family = "wasm"))]
 use crate::binary_panel::{diff_files_for_panel, execute_rescue_for_panel, inspect_file_for_panel};
 use crate::outline::{OutlineTarget, extract_outline};
 use crate::proofread::{apply_proofread_suggestion, extract_proofread_items};
@@ -68,6 +69,35 @@ enum PathOpenSource {
     Session,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InlineCreateKind {
+    Note,
+    Folder,
+}
+
+pub(crate) struct InlineVaultCreate {
+    pub(crate) kind: InlineCreateKind,
+    /// Target directory relative to Vault root (`""` for Vault root, `"notes/sub"` for subdirectory).
+    pub(crate) parent_dir: String,
+    pub(crate) input: Entity<InputState>,
+    pub(crate) error: Option<SharedString>,
+    pub(crate) _sub: Subscription,
+}
+
+pub(crate) struct InlineVaultRename {
+    pub(crate) target_rel: String,
+    pub(crate) is_dir: bool,
+    pub(crate) input: Entity<InputState>,
+    pub(crate) error: Option<SharedString>,
+    pub(crate) _sub: Subscription,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingVaultDelete {
+    pub(crate) target_rel: String,
+    pub(crate) is_dir: bool,
+}
+
 pub struct SoraneWorkspace {
     #[cfg(target_os = "macos")]
     restored_file_access: Vec<crate::macos_bookmark::Access>,
@@ -80,7 +110,8 @@ pub struct SoraneWorkspace {
     closed_tabs: Vec<ClosedTabRecord>,
     #[cfg(target_family = "wasm")]
     ifc_tabs: std::collections::HashMap<TabId, crate::web_ifc::IfcTab>,
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(target_family = "wasm")]
+    pending_web_vault_session: Option<WorkspaceSession>,
     pending_auto_name_tabs: std::collections::HashMap<TabId, (u64, bool)>,
 
     // Left dock (Activity Ribbon + collapsible/resizable Vault / Search / Tags / Git sidebar)
@@ -115,10 +146,18 @@ pub struct SoraneWorkspace {
     pub(crate) vault_filter: Entity<InputState>,
     _vault_filter_sub: Subscription,
     collapsed_dirs: BTreeSet<String>,
+    pub(crate) created_empty_dirs: BTreeSet<String>,
+    pub(crate) inline_vault_create: Option<InlineVaultCreate>,
+    pub(crate) inline_vault_rename: Option<InlineVaultRename>,
+    pub(crate) pending_vault_delete: Option<PendingVaultDelete>,
+    pub(crate) vault_tree_limit: usize,
+    pub(crate) vault_switcher_open: bool,
+    pub(crate) recent_vaults: Vec<PathBuf>,
     selected_tag: Option<String>,
     cached_search_query: String,
     cached_search_hits: Vec<ContentSearchHit>,
     vault_status: Option<SharedString>,
+    pub(crate) vault_notice: Option<SharedString>,
     pub(crate) form_assist: crate::form_assist::FormAssistState,
     pub(crate) compare: crate::compare::CompareState,
     pub(crate) base_view: crate::base_view::BaseViewUiState,
@@ -130,6 +169,11 @@ pub struct SoraneWorkspace {
     // GitHub App Vault integration (Device Flow + GIT_ASKPASS sync)
     github_session: Option<GitHubSession>,
     github_catalog: Option<RepoCatalog>,
+    github_repo_filter: Entity<InputState>,
+    _github_repo_filter_sub: Subscription,
+    github_commit_message: Entity<InputState>,
+    _github_commit_message_sub: Subscription,
+    github_repo_picker_open: bool,
     github_device_flow: Option<DeviceCodeResponse>,
     github_busy: bool,
     github_status: Option<(String, bool)>,
@@ -169,16 +213,56 @@ impl SoraneWorkspace {
         let focus = initial_editor.read(cx).focus_handle.clone();
         focus.focus(window, cx);
 
-        let vault_filter = cx.new(|cx| InputState::new(window, cx).placeholder("フィルタ / 検索…"));
-        let vault_filter_sub = cx.subscribe(&vault_filter, |this, ed, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                if this.left_panel == LeftPanelKind::Search {
-                    let query = ed.read(cx).value().trim().to_owned();
-                    this.refresh_content_search(&query);
+        let vault_filter = cx.new(|cx| InputState::new(window, cx).placeholder("フィルタ / 新規メモ名…"));
+        let vault_filter_sub =
+            cx.subscribe_in(&vault_filter, window, |this, ed, event: &InputEvent, window, cx| {
+                match event {
+                    InputEvent::Change => {
+                        this.vault_tree_limit = TREE_ROW_LIMIT;
+                        if this.left_panel == LeftPanelKind::Search {
+                            let query = ed.read(cx).value().trim().to_owned();
+                            this.refresh_content_search(&query);
+                        }
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { secondary, .. } => {
+                        if this.left_panel != LeftPanelKind::Vault {
+                            return;
+                        }
+                        let raw_query = ed.read(cx).value().trim().to_owned();
+                        if raw_query.is_empty() {
+                            return;
+                        }
+                        let lower = raw_query.to_lowercase();
+                        let Some(vault) = this.vault.clone() else {
+                            return;
+                        };
+                        if let Some(rel) = vault
+                            .files()
+                            .iter()
+                            .find(|p| vault.matches_query(p, &lower))
+                            .cloned()
+                        {
+                            let full_path = vault.root().join(&rel);
+                            if *secondary {
+                                this.open_path_in_split_pane(full_path, window, cx);
+                            } else {
+                                this.open_path_in_active_pane(full_path, window, cx);
+                            }
+                        } else if let Some((rel, full_path)) =
+                            crate::session::resolve_new_markdown_note_in_dir(
+                                vault.root(),
+                                "",
+                                &raw_query,
+                            )
+                        {
+                            this.vault_filter.update(cx, |s, cx| s.set_value("", window, cx));
+                            this.create_and_open_vault_note(full_path, &rel, *secondary, window, cx);
+                        }
+                    }
+                    _ => {}
                 }
-                cx.notify();
-            }
-        });
+            });
 
         let binary_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("検索 / hex:50 4B / 0x100")
@@ -196,6 +280,39 @@ impl SoraneWorkspace {
         });
 
         let saved_github_session = github::load_session();
+        let github_repo_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("リポジトリを検索 (owner/repo)…"));
+        let github_repo_filter_sub =
+            cx.subscribe_in(&github_repo_filter, window, |this, ed, event: &InputEvent, window, cx| {
+                match event {
+                    InputEvent::Change => {
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if this.github_busy {
+                            return;
+                        }
+                        let query = ed.read(cx).value().trim().to_owned();
+                        if let Some(repo) = this
+                            .github_catalog
+                            .as_ref()
+                            .and_then(|cat| github::filter_repos(&cat.repos, &query).into_iter().next())
+                            .cloned()
+                        {
+                            this.connect_github_repo(repo, window, cx);
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        let github_commit_message =
+            cx.new(|cx| InputState::new(window, cx).placeholder("コミットメッセージ（省略可）"));
+        let github_commit_message_sub =
+            cx.subscribe_in(&github_commit_message, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) && !this.github_busy {
+                    this.github_push_current_vault(window, cx);
+                }
+            });
         let base_view = crate::base_view::BaseViewUiState::new(window, cx);
         let base_search_sub = cx.subscribe(&base_view.search_input, |_this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -215,7 +332,8 @@ impl SoraneWorkspace {
             closed_tabs: Vec::new(),
             #[cfg(target_family = "wasm")]
             ifc_tabs: std::collections::HashMap::new(),
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(target_family = "wasm")]
+            pending_web_vault_session: None,
             pending_auto_name_tabs: std::collections::HashMap::new(),
             // Single-file startup keeps left sidebar collapsed (per approved design decision).
             left_sidebar_open: false,
@@ -243,10 +361,18 @@ impl SoraneWorkspace {
             vault_filter,
             _vault_filter_sub: vault_filter_sub,
             collapsed_dirs: BTreeSet::new(),
+            created_empty_dirs: BTreeSet::new(),
+            inline_vault_create: None,
+            inline_vault_rename: None,
+            pending_vault_delete: None,
+            vault_tree_limit: TREE_ROW_LIMIT,
+            vault_switcher_open: false,
+            recent_vaults: crate::session::recent_vault_roots(),
             selected_tag: None,
             cached_search_query: String::new(),
             cached_search_hits: Vec::new(),
             vault_status: None,
+            vault_notice: None,
             form_assist: crate::form_assist::FormAssistState::new(window, cx),
             compare: crate::compare::CompareState::default(),
             base_view,
@@ -254,6 +380,11 @@ impl SoraneWorkspace {
             quick_switcher: None,
             github_session: saved_github_session,
             github_catalog: None,
+            github_repo_filter,
+            _github_repo_filter_sub: github_repo_filter_sub,
+            github_commit_message,
+            _github_commit_message_sub: github_commit_message_sub,
+            github_repo_picker_open: false,
             github_device_flow: None,
             github_busy: false,
             github_status: None,
@@ -380,7 +511,6 @@ impl SoraneWorkspace {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn maybe_auto_rename_pending_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending_auto_name_tabs.is_empty() {
             return;
@@ -406,6 +536,7 @@ impl SoraneWorkspace {
         }
         self.pending_auto_name_tabs.retain(|id, _| live_ids.contains(id));
 
+        #[cfg(not(target_family = "wasm"))]
         let mut renamed_any = false;
         for (tab_id, editor, old_path, rev, is_dirty, just_saved) in candidates {
             self.pending_auto_name_tabs.insert(tab_id, (rev, is_dirty));
@@ -424,33 +555,68 @@ impl SoraneWorkspace {
             let Some(stem) = crate::session::sanitize_note_filename_stem(&title, 80) else {
                 continue;
             };
-            let Some(parent) = old_path.parent() else {
-                continue;
-            };
-            if old_path.file_stem().and_then(|s| s.to_str()) == Some(stem.as_str()) {
-                self.pending_auto_name_tabs.remove(&tab_id);
-                continue;
-            }
-            let target_path = crate::session::next_numbered_markdown_path(parent, &stem);
-            if target_path == old_path || std::fs::rename(&old_path, &target_path).is_err() {
-                continue;
-            }
-            editor.update(cx, |e, _| e.retarget_renamed_path(target_path.clone()));
-            let new_title = target_path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| format!("{stem}.md"));
-            for pane in &mut self.panes {
-                for tab in &mut pane.tabs {
-                    if tab.id == tab_id {
-                        tab.path = Some(target_path.clone());
-                        tab.title = new_title.clone();
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let Some(parent) = old_path.parent() else {
+                    continue;
+                };
+                if old_path.file_stem().and_then(|s| s.to_str()) == Some(stem.as_str()) {
+                    self.pending_auto_name_tabs.remove(&tab_id);
+                    continue;
+                }
+                let target_path = crate::session::next_numbered_markdown_path(parent, &stem);
+                if target_path == old_path || std::fs::rename(&old_path, &target_path).is_err() {
+                    continue;
+                }
+                editor.update(cx, |e, _| e.retarget_renamed_path(target_path.clone()));
+                let new_title = target_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| format!("{stem}.md"));
+                for pane in &mut self.panes {
+                    for tab in &mut pane.tabs {
+                        if tab.id == tab_id {
+                            tab.path = Some(target_path.clone());
+                            tab.title = new_title.clone();
+                        }
                     }
                 }
+                self.pending_auto_name_tabs.remove(&tab_id);
+                renamed_any = true;
             }
-            self.pending_auto_name_tabs.remove(&tab_id);
-            renamed_any = true;
+            #[cfg(target_family = "wasm")]
+            {
+                let Some(vault) = self.vault.clone() else {
+                    continue;
+                };
+                let Some(old_rel) = vault.relative_path_for(&old_path) else {
+                    continue;
+                };
+                if Path::new(&old_rel).file_stem().and_then(|s| s.to_str()) == Some(stem.as_str()) {
+                    self.pending_auto_name_tabs.remove(&tab_id);
+                    continue;
+                }
+                let parent_dir = old_rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+                let new_rel = crate::session::next_numbered_markdown_relative(
+                    vault.files(),
+                    parent_dir,
+                    &stem,
+                );
+                if new_rel == old_rel {
+                    self.pending_auto_name_tabs.remove(&tab_id);
+                    continue;
+                }
+                // Ensure the latest H1 markdown is hydrated before moving & persisting.
+                self.hydrate_web_vault_file(old_rel.clone(), md, cx);
+                if self
+                    .move_vault_entry(&old_rel, &new_rel, false, "自動リネーム", window, cx)
+                    .is_ok()
+                {
+                    self.pending_auto_name_tabs.remove(&tab_id);
+                }
+            }
         }
+        #[cfg(not(target_family = "wasm"))]
         if renamed_any {
             self.refresh_vault_folder(window, cx);
             self.save_workspace_session(cx);
@@ -458,7 +624,6 @@ impl SoraneWorkspace {
     }
 
     fn sync_tab_metadata_and_chrome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
         self.maybe_auto_rename_pending_tabs(window, cx);
 
         for pane in &mut self.panes {
@@ -680,13 +845,46 @@ impl SoraneWorkspace {
             return None;
         }
         let vault = self.vault.clone();
+        #[cfg(target_family = "wasm")]
+        let mut pending_fetch: Option<(String, String, String)> = None;
         let editor = cx.new(|cx| {
             let mut e = BaseEditor::new(ibis_doc_model::Presentation::new(), window, cx);
-            if let Some(path) = path {
+            if let Some(ref path) = path {
                 #[cfg(not(target_family = "wasm"))]
-                e.open_restored_path(path, None, window, cx);
+                e.open_restored_path(path.clone(), None, window, cx);
                 #[cfg(target_family = "wasm")]
-                e.open_path(path, None, window, cx);
+                if let Some(ref v) = vault
+                    && let Some(rel) = v.relative_path_for(path)
+                {
+                    let file_name = std::path::Path::new(&rel)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&rel)
+                        .to_string();
+                    if let Some(bytes) = v.bytes_for(&rel) {
+                        ibis_office_shell::web::notify_github_file_opened(&rel, &file_name);
+                        e.open_web_bytes(file_name, bytes, false, window, cx);
+                    } else if v.is_connected_web_vault() {
+                        let encoded: String = rel
+                            .as_bytes()
+                            .iter()
+                            .flat_map(|&b| {
+                                if b.is_ascii_alphanumeric()
+                                    || matches!(b, b'-' | b'_' | b'.' | b'~')
+                                {
+                                    vec![b as char]
+                                } else {
+                                    format!("%{b:02X}").chars().collect()
+                                }
+                            })
+                            .collect();
+                        pending_fetch = Some((
+                            rel,
+                            file_name,
+                            format!("/api/github/file?path={encoded}"),
+                        ));
+                    }
+                }
             }
             e.attach_vault_folder(vault, window, cx);
             e.embedded_chrome = Some(Self::policy_for_editor(
@@ -696,6 +894,28 @@ impl SoraneWorkspace {
             ));
             e
         });
+        #[cfg(target_family = "wasm")]
+        if let Some((rel, file_name, url)) = pending_fetch {
+            let editor_for_fetch = editor.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                if let Ok((_fetched_name, bytes)) = ibis_office_shell::web::fetch_url(&url).await {
+                    ibis_office_shell::web::notify_github_file_opened(&rel, &file_name);
+                    let _ = this.update_in(cx, |ws, window, cx| {
+                        ws.hydrate_web_vault_bytes(rel, bytes.clone(), cx);
+                        editor_for_fetch.update(cx, |e, cx| {
+                            e.open_web_bytes(file_name, bytes, false, window, cx);
+                            e.embedded_chrome = Some(Self::policy_for_editor(
+                                e,
+                                toolbar_override,
+                                right_sidebar_override,
+                            ));
+                        });
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
         if let Some(tab) = self.pane_mut(pane_id).and_then(|p| p.tabs.get_mut(tab_idx)) {
             tab.state = TabState::Resident(editor.clone());
         }
@@ -716,9 +936,132 @@ impl SoraneWorkspace {
             pane.activate_index(tab_idx, seq);
         }
         let _ = self.ensure_tab_resident(pane_id, tab_idx, window, cx);
+        if let Some(path) = self
+            .pane(pane_id)
+            .and_then(|p| p.tabs.get(tab_idx))
+            .and_then(|t| t.path.clone())
+        {
+            self.reveal_path_in_vault_tree(&path);
+        }
         self.enforce_tab_budget(cx);
         self.focus_active_editor(window, cx);
         cx.notify();
+    }
+
+    pub(crate) fn set_left_panel(
+        &mut self,
+        panel: LeftPanelKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.left_sidebar_open = true;
+        self.left_panel = panel;
+        self.vault_tree_limit = TREE_ROW_LIMIT;
+        if panel != LeftPanelKind::Vault {
+            self.inline_vault_create = None;
+            self.inline_vault_rename = None;
+            self.pending_vault_delete = None;
+            self.vault_switcher_open = false;
+        }
+        let placeholder = match panel {
+            LeftPanelKind::Vault => "フィルタ / 新規メモ名…",
+            LeftPanelKind::Search => "Vault 内を全文検索…",
+            LeftPanelKind::Tags => "タグを絞り込み…",
+            LeftPanelKind::Git => "フィルタ / 新規メモ名…",
+        };
+        self.vault_filter.update(cx, |s, cx| {
+            s.set_placeholder(placeholder, window, cx);
+        });
+        if panel == LeftPanelKind::Search {
+            let q = self.vault_filter.read(cx).value().trim().to_owned();
+            self.refresh_content_search(&q);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn reveal_path_in_vault_tree(&mut self, path: &Path) {
+        if let Some(vault) = self.vault.as_ref()
+            && let Some(rel) = vault.relative_path_for(path)
+            && let Some((parent_rel, _)) = rel.rsplit_once('/')
+        {
+            crate::session::expand_ancestor_dirs(&mut self.collapsed_dirs, parent_rel);
+        }
+    }
+
+    pub(crate) fn toggle_collapse_all_vault_dirs(&mut self, cx: &mut Context<Self>) {
+        let Some(vault) = self.vault.as_ref() else {
+            return;
+        };
+        let mut all_dirs = BTreeSet::new();
+        for rel in vault.files() {
+            let mut acc = String::new();
+            let parts: Vec<&str> = rel.split('/').collect();
+            if parts.len() > 1 {
+                for seg in &parts[..parts.len() - 1] {
+                    if !acc.is_empty() {
+                        acc.push('/');
+                    }
+                    acc.push_str(seg);
+                    all_dirs.insert(acc.clone());
+                }
+            }
+        }
+        for dir in &self.created_empty_dirs {
+            let mut acc = String::new();
+            for seg in dir.split('/').filter(|s| !s.is_empty()) {
+                if !acc.is_empty() {
+                    acc.push('/');
+                }
+                acc.push_str(seg);
+                all_dirs.insert(acc.clone());
+            }
+        }
+        if all_dirs.is_empty() {
+            return;
+        }
+        if self.collapsed_dirs.len() >= all_dirs.len() {
+            self.collapsed_dirs.clear();
+        } else {
+            self.collapsed_dirs = all_dirs;
+        }
+        cx.notify();
+    }
+
+    fn reveal_excerpt_in_active_editor(&mut self, excerpt: &str, line: usize, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor(cx) else {
+            return;
+        };
+        let target_para = {
+            let ed = editor.read(cx);
+            crate::outline::find_paragraph_for_excerpt(ed.presentation(), excerpt, line)
+        };
+        if let Some(para_id) = target_para {
+            editor.update(cx, |e, cx| e.reveal_body_paragraph(para_id, cx));
+        }
+    }
+
+    pub fn open_path_at_excerpt_in_active_pane(
+        &mut self,
+        path: PathBuf,
+        line: usize,
+        excerpt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_path_in_active_pane(path, window, cx);
+        self.reveal_excerpt_in_active_editor(&excerpt, line, cx);
+    }
+
+    pub fn open_path_at_excerpt_in_split_pane(
+        &mut self,
+        path: PathBuf,
+        line: usize,
+        excerpt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_path_in_split_pane(path, window, cx);
+        self.reveal_excerpt_in_active_editor(&excerpt, line, cx);
     }
 
     pub fn open_path_in_active_pane(
@@ -763,6 +1106,7 @@ impl SoraneWorkspace {
         cx: &mut Context<Self>,
     ) {
         let record_history = source != PathOpenSource::History;
+        self.reveal_path_in_vault_tree(&path);
         // Deduplicate: if any tab in this workspace already shows `path`, activate it.
         if self.activate_editor_by_path(&path, window, cx) {
             if record_history && let Some(pane) = self.pane_mut(self.active_pane) {
@@ -781,10 +1125,22 @@ impl SoraneWorkspace {
                     .and_then(|n| n.to_str())
                     .unwrap_or(&rel)
                     .to_string();
-                if let Some(content) = vault.content_for(&rel) {
-                    let bytes = content.as_bytes().to_vec();
+                if let Some(bytes) = vault.bytes_for(&rel) {
                     ibis_office_shell::web::notify_github_file_opened(&rel, &file_name);
-                    self.open_web_bytes_tab_with_path(Some(path), file_name, bytes, window, cx);
+                    self.open_web_bytes_tab_in_pane(
+                        pane_id,
+                        Some(path),
+                        file_name,
+                        bytes,
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                if !vault.is_connected_web_vault() {
+                    self.vault_status =
+                        Some(format!("ファイル内容を読み込めません: {rel}").into());
+                    cx.notify();
                     return;
                 }
                 let encoded: String = rel
@@ -802,23 +1158,30 @@ impl SoraneWorkspace {
                 let rel_clone = rel.clone();
                 let path_clone = path.clone();
                 cx.spawn_in(window, async move |this, cx| {
-                    if let Ok((_fetched_name, bytes)) = ibis_office_shell::web::fetch_url(&url).await {
-                        if let Ok(text) = std::str::from_utf8(&bytes) {
-                            let text_owned = text.to_string();
+                    match ibis_office_shell::web::fetch_url(&url).await {
+                        Ok((_fetched_name, bytes)) => {
                             let _ = this.update_in(cx, |ws, _, cx| {
-                                ws.hydrate_web_vault_file(rel_clone.clone(), text_owned, cx);
+                                ws.hydrate_web_vault_bytes(rel_clone.clone(), bytes.clone(), cx);
+                            });
+                            ibis_office_shell::web::notify_github_file_opened(&rel_clone, &file_name);
+                            let _ = this.update_in(cx, |ws, window, cx| {
+                                ws.open_web_bytes_tab_in_pane(
+                                    pane_id,
+                                    Some(path_clone),
+                                    file_name,
+                                    bytes,
+                                    window,
+                                    cx,
+                                );
                             });
                         }
-                        ibis_office_shell::web::notify_github_file_opened(&rel_clone, &file_name);
-                        let _ = this.update_in(cx, |ws, window, cx| {
-                            ws.open_web_bytes_tab_with_path(
-                                Some(path_clone),
-                                file_name,
-                                bytes,
-                                window,
-                                cx,
-                            );
-                        });
+                        Err(err) => {
+                            let _ = this.update_in(cx, |ws, _, cx| {
+                                ws.vault_status =
+                                    Some(format!("ファイル取得に失敗しました: {err}").into());
+                                cx.notify();
+                            });
+                        }
                     }
                 })
                 .detach();
@@ -1012,8 +1375,20 @@ impl SoraneWorkspace {
 
     pub(crate) fn reopen_last_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while let Some(record) = self.closed_tabs.pop() {
+            #[cfg(not(target_family = "wasm"))]
             if !record.path.is_file() {
                 continue;
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                let exists = self
+                    .vault
+                    .as_ref()
+                    .and_then(|v| v.relative_path_for(&record.path))
+                    .is_some();
+                if !exists {
+                    continue;
+                }
             }
             let target_pane = if self.pane(record.pane_id).is_some() {
                 record.pane_id
@@ -1038,26 +1413,684 @@ impl SoraneWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !full_path.exists() {
-            if let Some(parent) = full_path.parent() {
+        let stem = full_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(rel_label);
+        let initial_content = format!("# {stem}\n\n");
+
+        #[cfg(target_family = "wasm")]
+        {
+            let rel_path = self
+                .vault
+                .as_ref()
+                .and_then(|v| full_path.strip_prefix(v.root()).ok())
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|| rel_label.to_owned());
+            if let Some((parent_rel, _)) = rel_path.rsplit_once('/') {
+                crate::session::expand_ancestor_dirs(&mut self.collapsed_dirs, parent_rel);
+            }
+            let already_exists = self
+                .vault
+                .as_ref()
+                .is_some_and(|v| v.files().iter().any(|f| f.eq_ignore_ascii_case(&rel_path)));
+            if !already_exists {
+                self.hydrate_web_vault_file(rel_path.clone(), initial_content.clone(), cx);
+                ibis_office_shell::web::persist_web_vault_file(&rel_path, initial_content.as_bytes());
+            }
+            self.vault_status = None;
+            let file_name = full_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&rel_path)
+                .to_owned();
+            if open_in_split {
+                self.open_path_in_split_pane(full_path, window, cx);
+            } else if already_exists {
+                self.open_path_in_active_pane(full_path, window, cx);
+            } else {
+                self.open_web_bytes_tab_with_path(
+                    Some(full_path),
+                    file_name,
+                    initial_content.into_bytes(),
+                    window,
+                    cx,
+                );
+            }
+            return;
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if let Some(vault) = self.vault.as_ref()
+                && let Ok(rel) = full_path.strip_prefix(vault.root())
+                && let Some(parent_rel) = rel.parent().and_then(|p| p.to_str())
+            {
+                let parent_slash = parent_rel.replace('\\', "/");
+                crate::session::expand_ancestor_dirs(&mut self.collapsed_dirs, &parent_slash);
+            }
+            if !full_path.exists() {
+                if let Some(parent) = full_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if let Err(err) = std::fs::write(&full_path, initial_content) {
+                    self.vault_status = Some(format!("ノートを作成できません: {err}").into());
+                    cx.notify();
+                    return;
+                }
+                self.vault_status = None;
+                self.refresh_vault_folder(window, cx);
+            }
+            if open_in_split {
+                self.open_path_in_split_pane(full_path, window, cx);
+            } else {
+                self.open_path_in_active_pane(full_path, window, cx);
+            }
+        }
+    }
+
+    pub(crate) fn start_inline_vault_create(
+        &mut self,
+        kind: InlineCreateKind,
+        parent_dir: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.vault.is_none() {
+            self.pick_vault_folder(window, cx);
+            return;
+        }
+        let parent_dir = parent_dir.into();
+        self.left_sidebar_open = true;
+        self.left_panel = LeftPanelKind::Vault;
+        self.inline_vault_rename = None;
+        self.pending_vault_delete = None;
+        self.vault_status = None;
+        if !self.vault_filter.read(cx).value().is_empty() {
+            self.vault_filter.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        if !parent_dir.is_empty() {
+            crate::session::expand_ancestor_dirs(&mut self.collapsed_dirs, &parent_dir);
+        }
+        let placeholder = match kind {
+            InlineCreateKind::Note => "メモ名（空欄Enterで自動命名）",
+            InlineCreateKind::Folder => "フォルダ名（Enter で作成）",
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::Change => {
+                    if let Some(create) = this.inline_vault_create.as_mut()
+                        && create.error.is_some()
+                    {
+                        create.error = None;
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { secondary, .. } => {
+                    this.commit_inline_vault_create(*secondary, window, cx);
+                }
+                _ => {}
+            }
+        });
+        input.update(cx, |state, cx| state.focus(window, cx));
+        self.inline_vault_create = Some(InlineVaultCreate {
+            kind,
+            parent_dir,
+            input,
+            error: None,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_inline_vault_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inline_vault_create.take().is_some() {
+            self.focus_active_editor(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn commit_inline_vault_create(
+        &mut self,
+        open_in_split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((kind, parent_dir, raw_name)) = self.inline_vault_create.as_ref().map(|c| {
+            (
+                c.kind,
+                c.parent_dir.clone(),
+                c.input.read(cx).value().trim().to_owned(),
+            )
+        }) else {
+            return;
+        };
+        let Some(vault) = self.vault.clone() else {
+            self.inline_vault_create = None;
+            cx.notify();
+            return;
+        };
+
+        match kind {
+            InlineCreateKind::Note => {
+                if raw_name.is_empty() {
+                    self.inline_vault_create = None;
+                    self.new_markdown_note_in_dir(&parent_dir, open_in_split, window, cx);
+                    return;
+                }
+                let Some((rel, full_path)) = crate::session::resolve_new_markdown_note_in_dir(
+                    vault.root(),
+                    &parent_dir,
+                    &raw_name,
+                ) else {
+                    if let Some(create) = self.inline_vault_create.as_mut() {
+                        create.error =
+                            Some("ファイル名を確認してください（.. や .始まりは不可）".into());
+                    }
+                    cx.notify();
+                    return;
+                };
+                #[cfg(target_family = "wasm")]
+                let exists = vault
+                    .files()
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(&rel));
+                #[cfg(not(target_family = "wasm"))]
+                let exists = full_path.exists();
+                if exists {
+                    if let Some(create) = self.inline_vault_create.as_mut() {
+                        create.error = Some("同名のファイルが既に存在します".into());
+                    }
+                    cx.notify();
+                    return;
+                }
+                self.inline_vault_create = None;
+                self.create_and_open_vault_note(full_path, &rel, open_in_split, window, cx);
+            }
+            InlineCreateKind::Folder => {
+                let Some((rel, full_path)) = crate::session::resolve_new_folder_in_dir(
+                    vault.root(),
+                    &parent_dir,
+                    &raw_name,
+                ) else {
+                    if let Some(create) = self.inline_vault_create.as_mut() {
+                        create.error =
+                            Some("フォルダ名を入力してください（.. や .始まりは不可）".into());
+                    }
+                    cx.notify();
+                    return;
+                };
+                #[cfg(not(target_family = "wasm"))]
+                if let Err(err) = std::fs::create_dir_all(&full_path) {
+                    if let Some(create) = self.inline_vault_create.as_mut() {
+                        create.error = Some(format!("フォルダを作成できません: {err}").into());
+                    }
+                    cx.notify();
+                    return;
+                }
+                #[cfg(target_family = "wasm")]
+                let _ = full_path;
+                self.created_empty_dirs.insert(rel.clone());
+                crate::session::expand_ancestor_dirs(&mut self.collapsed_dirs, &rel);
+                self.inline_vault_create = None;
+                self.vault_status = None;
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn start_inline_vault_rename(
+        &mut self,
+        target_rel: impl Into<String>,
+        is_dir: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.vault.is_none() {
+            return;
+        }
+        let target_rel = target_rel.into();
+        self.inline_vault_create = None;
+        self.pending_vault_delete = None;
+        self.vault_status = None;
+        let initial_name = target_rel
+            .rsplit_once('/')
+            .map(|(_, name)| name)
+            .unwrap_or(&target_rel)
+            .to_owned();
+        let placeholder = if is_dir {
+            "新しいフォルダ名（Enter で変更）"
+        } else {
+            "新しい名前（パス指定で移動可 · Enter）"
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        input.update(cx, |state, cx| {
+            state.set_value(initial_name, window, cx);
+            state.focus(window, cx);
+        });
+        let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::Change => {
+                    if let Some(rename) = this.inline_vault_rename.as_mut()
+                        && rename.error.is_some()
+                    {
+                        rename.error = None;
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.commit_inline_vault_rename(window, cx);
+                }
+                _ => {}
+            }
+        });
+        self.inline_vault_rename = Some(InlineVaultRename {
+            target_rel,
+            is_dir,
+            input,
+            error: None,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_inline_vault_rename(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.inline_vault_rename.take().is_some() {
+            self.focus_active_editor(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn commit_inline_vault_rename(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((old_rel, is_dir, raw_new)) = self.inline_vault_rename.as_ref().map(|r| {
+            (
+                r.target_rel.clone(),
+                r.is_dir,
+                r.input.read(cx).value().trim().to_owned(),
+            )
+        }) else {
+            return;
+        };
+        let Some(vault) = self.vault.clone() else {
+            self.inline_vault_rename = None;
+            cx.notify();
+            return;
+        };
+        let Some((new_rel, _)) = crate::session::resolve_rename_target_in_vault(
+            vault.root(),
+            &old_rel,
+            &raw_new,
+            is_dir,
+        ) else {
+            if let Some(rename) = self.inline_vault_rename.as_mut() {
+                rename.error = Some("名前を確認してください（.. や .始まりは不可）".into());
+            }
+            cx.notify();
+            return;
+        };
+        if new_rel == old_rel {
+            self.inline_vault_rename = None;
+            cx.notify();
+            return;
+        }
+        match self.move_vault_entry(&old_rel, &new_rel, is_dir, "名前変更", window, cx) {
+            Ok(_) => {
+                self.inline_vault_rename = None;
+                cx.notify();
+            }
+            Err(err) => {
+                if let Some(rename) = self.inline_vault_rename.as_mut() {
+                    rename.error = Some(err.into());
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn move_vault_entry_to_dir(
+        &mut self,
+        old_rel: &str,
+        dest_dir: &str,
+        is_dir: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(new_rel) =
+            crate::session::resolve_drop_target_in_vault(old_rel, dest_dir, is_dir)
+        else {
+            return;
+        };
+        self.inline_vault_create = None;
+        self.inline_vault_rename = None;
+        self.pending_vault_delete = None;
+        if let Err(err) = self.move_vault_entry(old_rel, &new_rel, is_dir, "移動", window, cx) {
+            self.vault_status = Some(err.into());
+            cx.notify();
+        }
+    }
+
+    fn move_vault_entry(
+        &mut self,
+        old_rel: &str,
+        new_rel: &str,
+        is_dir: bool,
+        action_label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<usize, String> {
+        let Some(vault) = self.vault.clone() else {
+            return Err("Vault が開かれていません".to_owned());
+        };
+        if new_rel == old_rel {
+            return Ok(0);
+        }
+        let old_full = vault.root().join(old_rel);
+        let new_full = vault.root().join(new_rel);
+
+        #[cfg(target_family = "wasm")]
+        let target_exists = if is_dir {
+            let prefix = format!("{new_rel}/");
+            vault.files().iter().any(|f| f.starts_with(&prefix))
+                || self.created_empty_dirs.contains(new_rel)
+        } else {
+            vault.files().iter().any(|f| f.eq_ignore_ascii_case(new_rel))
+        };
+        #[cfg(not(target_family = "wasm"))]
+        let target_exists = new_full.exists();
+        if target_exists {
+            return Err("同名のファイルまたはフォルダが既に存在します".to_owned());
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        let rewritten_links: usize = {
+            if let Some(parent) = new_full.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            let stem = full_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or(rel_label);
-            if let Err(err) = std::fs::write(&full_path, format!("# {stem}\n\n")) {
-                self.vault_status = Some(format!("ノートを作成できません: {err}").into());
+            if let Err(err) = std::fs::rename(&old_full, &new_full) {
+                return Err(format!("{action_label}できません: {err}"));
+            }
+            let old_prefix = format!("{old_rel}/");
+            let mut total_rewritten: usize = 0;
+            for rel in vault.files() {
+                let actual_rel = if is_dir {
+                    if let Some(rest) = rel.strip_prefix(&old_prefix) {
+                        format!("{new_rel}/{rest}")
+                    } else {
+                        rel.clone()
+                    }
+                } else if rel == old_rel {
+                    new_rel.to_owned()
+                } else {
+                    rel.clone()
+                };
+                let lower = actual_rel.to_ascii_lowercase();
+                if !(lower.ends_with(".md") || lower.ends_with(".markdown")) {
+                    continue;
+                }
+                let path = vault.root().join(&actual_rel);
+                if let Ok(content) = std::fs::read_to_string(&path) {
+                    let (updated, count) = crate::session::rewrite_markdown_links_for_rename(
+                        &content, old_rel, new_rel, is_dir,
+                    );
+                    if count > 0 && std::fs::write(&path, updated).is_ok() {
+                        total_rewritten += count;
+                    }
+                }
+            }
+            total_rewritten
+        };
+        #[cfg(target_family = "wasm")]
+        let rewritten_links: usize = {
+            let (updated_vault, changed_files, deleted_old_paths, count) =
+                vault.with_renamed_entry(old_rel, new_rel, is_dir);
+            let is_connected = updated_vault.is_connected_web_vault();
+            self.vault = Some(Arc::new(updated_vault));
+            if is_connected {
+                for (rel_path, bytes) in changed_files {
+                    ibis_office_shell::web::persist_web_vault_file(&rel_path, &bytes);
+                }
+                for old_file_rel in deleted_old_paths {
+                    ibis_office_shell::web::delete_web_vault_file(&old_file_rel);
+                }
+            }
+            count
+        };
+
+        // Retarget any open tabs affected by the move/rename.
+        let old_dir_prefix = format!("{old_rel}/");
+        for pane in &mut self.panes {
+            #[cfg(target_family = "wasm")]
+            let is_active_pane = pane.id == self.active_pane;
+            #[cfg(target_family = "wasm")]
+            let active_tab_idx = pane.active_tab;
+            #[allow(unused_variables)]
+            for (tab_idx, tab) in pane.tabs.iter_mut().enumerate() {
+                let Some(tab_path) = tab.path.clone() else {
+                    continue;
+                };
+                let matched_new = if is_dir {
+                    vault
+                        .relative_path_for(&tab_path)
+                        .and_then(|rel| {
+                            rel.strip_prefix(&old_dir_prefix)
+                                .map(|rest| format!("{new_rel}/{rest}"))
+                        })
+                        .map(|updated_rel| vault.root().join(updated_rel))
+                } else if same_workspace_file(&tab_path, &old_full) {
+                    Some(new_full.clone())
+                } else {
+                    None
+                };
+                if let Some(updated_path) = matched_new {
+                    if let TabState::Resident(editor) = &tab.state {
+                        editor.update(cx, |e, _| e.retarget_renamed_path(updated_path.clone()));
+                    }
+                    if let Some(name) = updated_path.file_name().and_then(|n| n.to_str()) {
+                        tab.title = name.to_owned();
+                        #[cfg(target_family = "wasm")]
+                        if is_active_pane
+                            && tab_idx == active_tab_idx
+                            && let Some(ref v) = self.vault
+                            && let Some(updated_rel) = v.relative_path_for(&updated_path)
+                        {
+                            ibis_office_shell::web::notify_github_file_opened(&updated_rel, name);
+                        }
+                    }
+                    tab.path = Some(updated_path);
+                }
+            }
+        }
+
+        if is_dir {
+            let old_prefix = format!("{old_rel}/");
+            let updated_empty: BTreeSet<String> = self
+                .created_empty_dirs
+                .iter()
+                .map(|d| {
+                    if d == old_rel {
+                        new_rel.to_owned()
+                    } else if let Some(rest) = d.strip_prefix(&old_prefix) {
+                        format!("{new_rel}/{rest}")
+                    } else {
+                        d.clone()
+                    }
+                })
+                .collect();
+            self.created_empty_dirs = updated_empty;
+            let updated_collapsed: BTreeSet<String> = self
+                .collapsed_dirs
+                .iter()
+                .map(|d| {
+                    if d == old_rel {
+                        new_rel.to_owned()
+                    } else if let Some(rest) = d.strip_prefix(&old_prefix) {
+                        format!("{new_rel}/{rest}")
+                    } else {
+                        d.clone()
+                    }
+                })
+                .collect();
+            self.collapsed_dirs = updated_collapsed;
+        }
+        if let Some((parent_rel, _)) = new_rel.rsplit_once('/') {
+            crate::session::expand_ancestor_dirs(&mut self.collapsed_dirs, parent_rel);
+        }
+        self.vault_status = None;
+        self.vault_notice = if rewritten_links > 0 {
+            Some(
+                format!("{action_label}完了: {new_rel}（リンク {rewritten_links} 件を自動更新）")
+                    .into(),
+            )
+        } else if action_label == "移動" {
+            Some(format!("移動しました: {new_rel}").into())
+        } else {
+            None
+        };
+        self.refresh_vault_folder(window, cx);
+        self.save_workspace_session(cx);
+        cx.notify();
+        Ok(rewritten_links)
+    }
+
+    pub(crate) fn request_vault_delete(
+        &mut self,
+        target_rel: impl Into<String>,
+        is_dir: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.inline_vault_create = None;
+        self.inline_vault_rename = None;
+        self.pending_vault_delete = Some(PendingVaultDelete {
+            target_rel: target_rel.into(),
+            is_dir,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_vault_delete(&mut self, cx: &mut Context<Self>) {
+        if self.pending_vault_delete.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn confirm_vault_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(PendingVaultDelete { target_rel, is_dir }) = self.pending_vault_delete.take()
+        else {
+            return;
+        };
+        let Some(vault) = self.vault.clone() else {
+            cx.notify();
+            return;
+        };
+        let full_path = vault.root().join(&target_rel);
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if let Err(err) = crate::session::move_to_vault_trash(vault.root(), &target_rel) {
+                self.vault_status = Some(format!(".trash へ移動できませんでした: {err}").into());
                 cx.notify();
                 return;
             }
-            self.refresh_vault_folder(window, cx);
+            self.vault_notice = Some(format!(".trash へ移動しました: {target_rel}").into());
         }
-        if open_in_split {
-            self.open_path_in_split_pane(full_path, window, cx);
-        } else {
-            self.open_path_in_active_pane(full_path, window, cx);
+        #[cfg(target_family = "wasm")]
+        {
+            let removed = vault.removed_entries_for(&target_rel, is_dir);
+            let ts = ibis_office_shell::clock::unix_millis() / 1000;
+            let is_connected = vault.is_connected_web_vault();
+            let mut updated_vault = vault.with_removed_entry(&target_rel, is_dir);
+            for (old_rel, maybe_bytes) in removed {
+                if let Some(bytes) = maybe_bytes {
+                    let leaf = Path::new(&old_rel)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("deleted");
+                    let trash_rel = format!(".trash/{ts}-{leaf}");
+                    updated_vault =
+                        updated_vault.with_hydrated_bytes(trash_rel.clone(), bytes.clone());
+                    if is_connected {
+                        ibis_office_shell::web::persist_web_vault_file(&trash_rel, &bytes);
+                    }
+                }
+                if is_connected {
+                    ibis_office_shell::web::delete_web_vault_file(&old_rel);
+                }
+            }
+            self.vault = Some(Arc::new(updated_vault));
+            self.vault_notice = Some(format!(".trash へ移動しました: {target_rel}").into());
         }
+
+        // Close any open tabs pointing to the deleted file or directory.
+        let dir_prefix = format!("{target_rel}/");
+        let mut to_close: Vec<(PaneId, usize)> = Vec::new();
+        for pane in &self.panes {
+            for (idx, tab) in pane.tabs.iter().enumerate() {
+                let Some(tab_path) = tab.path.as_ref() else {
+                    continue;
+                };
+                let matches = if is_dir {
+                    vault
+                        .relative_path_for(tab_path)
+                        .is_some_and(|rel| rel == target_rel || rel.starts_with(&dir_prefix))
+                } else {
+                    same_workspace_file(tab_path, &full_path)
+                };
+                if matches {
+                    to_close.push((pane.id, idx));
+                }
+            }
+        }
+        for (pane_id, idx) in to_close.into_iter().rev() {
+            if let Some(pane) = self.pane_mut(pane_id) {
+                pane.remove_tab(idx);
+                if pane.tabs.is_empty() {
+                    let tab_id = self.alloc_tab_id();
+                    let seq = self.next_seq();
+                    let editor = cx.new(|cx| {
+                        let mut e =
+                            BaseEditor::new(ibis_doc_model::Presentation::new(), window, cx);
+                        e.embedded_chrome = Some(Self::policy_for_editor(&e, None, None));
+                        e
+                    });
+                    let (p, title, kind, is_law) = Self::editor_metadata(&editor, cx);
+                    if let Some(pane) = self.pane_mut(pane_id) {
+                        pane.tabs.push(TabEntry {
+                            id: tab_id,
+                            path: p,
+                            title,
+                            kind,
+                            is_law,
+                            pinned: false,
+                            last_used_seq: seq,
+                            toolbar_override: None,
+                            right_sidebar_override: None,
+                            state: TabState::Resident(editor),
+                        });
+                        pane.active_tab = 0;
+                    }
+                }
+            }
+        }
+
+        if is_dir {
+            self.created_empty_dirs
+                .retain(|d| d != &target_rel && !d.starts_with(&dir_prefix));
+            self.collapsed_dirs
+                .retain(|d| d != &target_rel && !d.starts_with(&dir_prefix));
+        }
+        self.vault_status = None;
+        self.refresh_vault_folder(window, cx);
+        self.save_workspace_session(cx);
+        cx.notify();
     }
 
     pub(crate) fn open_daily_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1125,12 +2158,18 @@ impl SoraneWorkspace {
             split_ratio: (panes.len() >= 2).then_some(split_ratio).flatten(),
             active_pane_index,
             panes,
+            selected_profile_path: self.form_assist.selected_profile_path.clone(),
+            selected_base_view: self.base_view.selected_view_path.clone(),
         }
     }
 
     pub(crate) fn save_workspace_session(&self, cx: &App) -> bool {
         let snap = self.snapshot_session(cx);
-        if snap.vault_root.is_none() && snap.panes.is_empty() {
+        if snap.vault_root.is_none()
+            && snap.panes.is_empty()
+            && snap.selected_profile_path.is_none()
+            && snap.selected_base_view.is_none()
+        {
             return false;
         }
         save_session(&snap);
@@ -1149,17 +2188,46 @@ impl SoraneWorkspace {
         self.right_sidebar_open = session.right_sidebar_open;
         self.right_panel = session.right_panel;
         self.right_sidebar_width = clamp_right_sidebar_width(session.right_sidebar_width);
+        if let Some(ref prof) = session.selected_profile_path {
+            self.form_assist.selected_profile_path = Some(prof.clone());
+        }
+        if let Some(ref view_path) = session.selected_base_view {
+            self.base_view.selected_view_path = Some(view_path.clone());
+        }
 
-        if let Some(root) = session.vault_root {
-            if let Ok(folder) = Folder::scan_dir(&root) {
+        #[cfg(target_family = "wasm")]
+        if session
+            .vault_root
+            .as_ref()
+            .is_some_and(|r| r.to_string_lossy().starts_with("sorane-web://"))
+            && self
+                .vault
+                .as_ref()
+                .is_none_or(|v| Some(v.root()) != session.vault_root.as_deref())
+        {
+            self.pending_web_vault_session = Some(session);
+            return;
+        }
+
+        if let Some(ref root) = session.vault_root {
+            if let Ok(folder) = Folder::scan_dir(root) {
                 self.vault = Some(Arc::new(folder));
                 self.sync_vault_to_all_editors(window, cx);
                 self.refresh_git_snapshot(window, cx);
                 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-                self.start_vault_watcher(root, window, cx);
+                self.start_vault_watcher(root.clone(), window, cx);
             }
         }
 
+        self.restore_session_panes(&session, window, cx);
+    }
+
+    fn restore_session_panes(
+        &mut self,
+        session: &WorkspaceSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if session.panes.is_empty() {
             return;
         }
@@ -1317,32 +2385,86 @@ impl SoraneWorkspace {
     }
 
     #[cfg(target_family = "wasm")]
+    pub fn has_unsaved_documents(&self, cx: &App) -> bool {
+        self.panes
+            .iter()
+            .flat_map(|pane| pane.tabs.iter())
+            .filter_map(|tab| tab.state.resident())
+            .any(|editor| editor.read(cx).is_dirty())
+    }
+
+    #[cfg(target_family = "wasm")]
     pub fn set_web_vault_tree(
         &mut self,
         label: String,
         files: Vec<String>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let root = PathBuf::from(format!("sorane-web://{label}"));
+        let is_same_vault = self.vault.as_ref().is_some_and(|v| v.root() == root);
         let existing_contents = self
             .vault
             .as_ref()
+            .filter(|v| v.root() == root)
             .map(|v| v.cached_contents().clone())
             .unwrap_or_default();
-        self.vault = Some(Arc::new(Folder::from_web_files(
-            root,
+        let existing_binaries = self
+            .vault
+            .as_ref()
+            .filter(|v| v.root() == root)
+            .map(|v| v.cached_binaries().clone())
+            .unwrap_or_default();
+        self.vault = Some(Arc::new(Folder::from_web_files_with_binaries(
+            root.clone(),
             label,
             files,
             existing_contents,
+            existing_binaries,
         )));
-        self.collapsed_dirs.clear();
-        self.selected_tag = None;
-        self.cached_search_hits.clear();
-        self.cached_search_query.clear();
-        self.left_sidebar_open = true;
-        self.left_panel = LeftPanelKind::Vault;
+        if !is_same_vault {
+            self.collapsed_dirs.clear();
+            self.created_empty_dirs.clear();
+            self.inline_vault_create = None;
+            self.inline_vault_rename = None;
+            self.pending_vault_delete = None;
+            self.vault_tree_limit = TREE_ROW_LIMIT;
+            self.vault_switcher_open = false;
+            self.selected_tag = None;
+            self.cached_search_hits.clear();
+            self.cached_search_query.clear();
+            self.left_sidebar_open = true;
+            self.left_panel = LeftPanelKind::Vault;
+
+            let saved_for_vault = self
+                .pending_web_vault_session
+                .take()
+                .filter(|s| s.vault_root.as_deref() == Some(root.as_path()))
+                .or_else(|| crate::session::load_vault_session(&root));
+            if let Some(mut saved) = saved_for_vault {
+                if let Some(ref prof) = saved.selected_profile_path {
+                    self.form_assist.selected_profile_path = Some(prof.clone());
+                }
+                if let Some(ref view_path) = saved.selected_base_view {
+                    self.base_view.selected_view_path = Some(view_path.clone());
+                }
+                self.right_sidebar_open = saved.right_sidebar_open;
+                self.right_panel = saved.right_panel;
+                self.right_sidebar_width = clamp_right_sidebar_width(saved.right_sidebar_width);
+                if let Some(ref vault) = self.vault {
+                    for pane in &mut saved.panes {
+                        pane.tabs
+                            .retain(|t| vault.relative_path_for(&t.path).is_some());
+                    }
+                    saved.panes.retain(|p| !p.tabs.is_empty());
+                }
+                if !self.has_any_document(cx) && !saved.panes.is_empty() {
+                    self.restore_session_panes(&saved, window, cx);
+                }
+            }
+        }
         self.save_workspace_session(cx);
+        self.recent_vaults = crate::session::recent_vault_roots();
         cx.notify();
     }
 
@@ -1360,6 +2482,19 @@ impl SoraneWorkspace {
     }
 
     #[cfg(target_family = "wasm")]
+    pub fn hydrate_web_vault_bytes(
+        &mut self,
+        rel_path: String,
+        bytes: Vec<u8>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(vault) = self.vault.as_ref() {
+            self.vault = Some(Arc::new(vault.with_hydrated_bytes(rel_path, bytes)));
+            cx.notify();
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
     pub fn open_web_bytes_tab(
         &mut self,
         name: String,
@@ -1367,11 +2502,31 @@ impl SoraneWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let virtual_path = self.vault.as_ref().and_then(|v| {
-            v.relative_path_for(Path::new(&name))
-                .map(|rel| v.root().join(rel))
-        });
-        self.open_web_bytes_tab_with_path(virtual_path, name, data, window, cx);
+        self.open_web_local_tab(name, data, wasm_bindgen::JsValue::UNDEFINED, window, cx);
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub fn open_web_local_tab(
+        &mut self, name: String, data: Vec<u8>, handle: wasm_bindgen::JsValue,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let matched_rel = self
+            .vault
+            .as_ref()
+            .and_then(|v| v.relative_path_for(Path::new(&name)));
+        let virtual_path = if handle.is_undefined() || handle.is_null() {
+            match (&self.vault, matched_rel) {
+                (Some(v), Some(rel)) => {
+                    let vp = v.root().join(&rel);
+                    self.hydrate_web_vault_bytes(rel, data.clone(), cx);
+                    Some(vp)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        self.open_web_tab(virtual_path, name, data, handle, window, cx);
     }
 
     #[cfg(target_family = "wasm")]
@@ -1383,26 +2538,86 @@ impl SoraneWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let pane_id = self.active_pane;
+        self.open_web_bytes_tab_in_pane(pane_id, virtual_path, name, data, window, cx);
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub fn open_web_bytes_tab_in_pane(
+        &mut self,
+        pane_id: PaneId,
+        virtual_path: Option<PathBuf>,
+        name: String,
+        data: Vec<u8>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_web_tab_in_pane(
+            pane_id,
+            virtual_path,
+            name,
+            data,
+            wasm_bindgen::JsValue::UNDEFINED,
+            window,
+            cx,
+        );
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn open_web_tab(
+        &mut self,
+        virtual_path: Option<PathBuf>,
+        name: String,
+        data: Vec<u8>,
+        handle: wasm_bindgen::JsValue,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane_id = self.active_pane;
+        self.open_web_tab_in_pane(pane_id, virtual_path, name, data, handle, window, cx);
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn open_web_tab_in_pane(
+        &mut self,
+        pane_id: PaneId,
+        virtual_path: Option<PathBuf>,
+        name: String,
+        data: Vec<u8>,
+        handle: wasm_bindgen::JsValue,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(ref vp) = virtual_path
             && self.activate_editor_by_path(vp, window, cx)
         {
             return;
         }
+        let target_pane = if self.pane(pane_id).is_some() {
+            pane_id
+        } else {
+            self.active_pane
+        };
         let ifc = crate::web_ifc::IfcTab::for_file(&name, &data);
         let active_is_ifc = self
-            .pane(self.active_pane)
+            .pane(target_pane)
             .and_then(|pane| pane.active())
             .is_some_and(|tab| self.ifc_tabs.contains_key(&tab.id));
+        let pane_active_editor = self
+            .pane(target_pane)
+            .and_then(|pane| pane.active())
+            .and_then(|tab| tab.state.resident())
+            .cloned();
         let reuse_active = !active_is_ifc
-            && self
-                .active_editor(cx)
+            && pane_active_editor
+                .as_ref()
                 .is_some_and(|ed| !ed.read(cx).has_document);
         let editor = if reuse_active {
-            let Some(ed) = self.active_editor(cx) else {
+            let Some(ed) = pane_active_editor else {
                 return;
             };
             ed.update(cx, |e, cx| {
-                e.open_web_bytes(name.clone(), data, false, window, cx);
+                e.open_web_local_bytes(name.clone(), data, false, handle, window, cx);
                 e.embedded_chrome = Some(Self::policy_for_editor(e, None, None));
             });
             ed
@@ -1411,7 +2626,7 @@ impl SoraneWorkspace {
             let seq = self.next_seq();
             let editor = cx.new(|cx| {
                 let mut e = BaseEditor::new(ibis_doc_model::Presentation::new(), window, cx);
-                e.open_web_bytes(name.clone(), data, false, window, cx);
+                e.open_web_local_bytes(name.clone(), data, false, handle, window, cx);
                 e.embedded_chrome = Some(Self::policy_for_editor(&e, None, None));
                 e
             });
@@ -1428,14 +2643,14 @@ impl SoraneWorkspace {
                 right_sidebar_override: None,
                 state: TabState::Resident(editor.clone()),
             };
-            if let Some(pane) = self.pane_mut(self.active_pane) {
+            if let Some(pane) = self.pane_mut(target_pane) {
                 pane.tabs.push(tab);
                 pane.active_tab = pane.tabs.len() - 1;
             }
             editor
         };
         let (path, title, resolved_kind, is_law) = Self::editor_metadata(&editor, cx);
-        if let Some(pane) = self.pane_mut(self.active_pane)
+        if let Some(pane) = self.pane_mut(target_pane)
             && let Some(tab) = pane.tabs.get_mut(pane.active_tab)
         {
             tab.path = virtual_path.or(path);
@@ -1449,6 +2664,7 @@ impl SoraneWorkspace {
                 self.ifc_tabs.remove(&id);
             }
         }
+        self.active_pane = target_pane;
         self.enforce_tab_budget(cx);
         self.focus_active_editor(window, cx);
         self.save_workspace_session(cx);
@@ -1456,9 +2672,64 @@ impl SoraneWorkspace {
     }
 
     pub(crate) fn new_markdown_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_markdown_note_in_dir("", false, window, cx);
+    }
+
+    pub(crate) fn new_markdown_note_in_dir(
+        &mut self,
+        parent_dir: &str,
+        open_in_split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let stem = crate::session::current_note_timestamp_stem();
         #[cfg(target_family = "wasm")]
         {
+            if let Some(vault) = self.vault.clone() {
+                let rel_path = crate::session::next_numbered_markdown_relative(
+                    vault.files(),
+                    parent_dir,
+                    &stem,
+                );
+                if let Some((dir_part, _)) = rel_path.rsplit_once('/') {
+                    crate::session::expand_ancestor_dirs(&mut self.collapsed_dirs, dir_part);
+                }
+                let full_path = vault.root().join(&rel_path);
+                let file_name = full_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&rel_path)
+                    .to_owned();
+                self.hydrate_web_vault_file(rel_path.clone(), "# \n\n".to_owned(), cx);
+                if vault.is_connected_web_vault() {
+                    ibis_office_shell::web::persist_web_vault_file(&rel_path, b"# \n\n");
+                }
+                self.vault_status = None;
+                if open_in_split {
+                    self.open_path_in_split_pane(full_path.clone(), window, cx);
+                } else {
+                    self.open_web_bytes_tab_with_path(
+                        Some(full_path.clone()),
+                        file_name,
+                        b"# \n\n".to_vec(),
+                        window,
+                        cx,
+                    );
+                }
+                if let Some(tab) = self
+                    .pane(self.active_pane)
+                    .and_then(|p| p.active())
+                    .filter(|t| t.path.as_ref() == Some(&full_path))
+                {
+                    let rev = tab
+                        .state
+                        .resident()
+                        .map(|ed| ed.read(cx).document.revision())
+                        .unwrap_or(0);
+                    self.pending_auto_name_tabs.insert(tab.id, (rev, false));
+                }
+                return;
+            }
             self.open_web_bytes_tab(
                 format!("{stem}.md"),
                 b"# \n\n".to_vec(),
@@ -1469,10 +2740,24 @@ impl SoraneWorkspace {
         }
         #[cfg(not(target_family = "wasm"))]
         if let Some(vault) = self.vault.clone() {
-            let note_path = crate::session::next_numbered_markdown_path(vault.root(), &stem);
+            let trimmed_parent = parent_dir.trim().trim_matches('/');
+            let target_dir = if trimmed_parent.is_empty() {
+                vault.root().to_path_buf()
+            } else {
+                crate::session::expand_ancestor_dirs(&mut self.collapsed_dirs, trimmed_parent);
+                let dir = vault.root().join(trimmed_parent);
+                let _ = std::fs::create_dir_all(&dir);
+                dir
+            };
+            let note_path = crate::session::next_numbered_markdown_path(&target_dir, &stem);
             if std::fs::write(&note_path, "# \n\n").is_ok() {
+                self.vault_status = None;
                 self.refresh_vault_folder(window, cx);
-                self.open_path_in_active_pane(note_path.clone(), window, cx);
+                if open_in_split {
+                    self.open_path_in_split_pane(note_path.clone(), window, cx);
+                } else {
+                    self.open_path_in_active_pane(note_path.clone(), window, cx);
+                }
                 if let Some(tab) = self
                     .pane(self.active_pane)
                     .and_then(|p| p.active())
@@ -1647,6 +2932,12 @@ impl SoraneWorkspace {
                     let new_root = folder.root().to_path_buf();
                     ws.vault = Some(Arc::new(folder));
                     ws.collapsed_dirs.clear();
+                    ws.created_empty_dirs.clear();
+                    ws.inline_vault_create = None;
+                    ws.inline_vault_rename = None;
+                    ws.pending_vault_delete = None;
+                    ws.vault_tree_limit = TREE_ROW_LIMIT;
+                    ws.vault_switcher_open = false;
                     ws.selected_tag = None;
                     ws.cached_search_hits.clear();
                     ws.cached_search_query.clear();
@@ -1672,6 +2963,7 @@ impl SoraneWorkspace {
                         ws.open_path_in_active_pane(index_path, window, cx);
                     }
                     ws.save_workspace_session(cx);
+                    ws.recent_vaults = crate::session::recent_vault_roots();
                     cx.notify();
                 }
                 Err(err) => {
@@ -1687,9 +2979,9 @@ impl SoraneWorkspace {
         #[cfg(target_family = "wasm")]
         {
             cx.spawn_in(window, async move |this, cx| {
-                if let Ok(Some((name, bytes))) = ibis_office_shell::web::pick_file().await {
+                if let Ok(Some((name, bytes, handle))) = ibis_office_shell::web::pick_local_file().await {
                     let _ = this.update_in(cx, |ws, window, cx| {
-                        ws.open_web_bytes_tab(name, bytes, window, cx);
+                        ws.open_web_local_tab(name, bytes, handle, window, cx);
                     });
                 }
             })
@@ -1748,50 +3040,56 @@ impl SoraneWorkspace {
     }
 
     pub(crate) fn refresh_vault_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = window;
+            if self.left_panel == LeftPanelKind::Search {
+                let q = self.cached_search_query.clone();
+                self.refresh_content_search(&q);
+            }
+            cx.notify();
             return;
-        };
-        cx.spawn_in(window, async move |this, cx| {
-            let scanned = cx
-                .background_executor()
-                .spawn(async move {
-                    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-                    let fp = compute_vault_fingerprint(&root);
-                    let res = Folder::scan_dir(&root);
-                    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-                    {
-                        (res, fp)
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
+                return;
+            };
+            cx.spawn_in(window, async move |this, cx| {
+                let scanned = cx
+                    .background_executor()
+                    .spawn(async move {
+                        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                        let fp = compute_vault_fingerprint(&root);
+                        let res = Folder::scan_dir(&root);
+                        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                        return (res, Some(fp));
+                        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+                        (res, Option::<(usize, u64, u128)>::None)
+                    })
+                    .await;
+                let _ = this.update_in(cx, |ws, window, cx| {
+                    let (scanned, fp) = scanned;
+                    if let Ok(folder) = scanned {
+                        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                        {
+                            ws.last_vault_fingerprint = fp;
+                        }
+                        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+                        let _ = fp;
+                        ws.vault = Some(Arc::new(folder));
+                        if ws.left_panel == LeftPanelKind::Search {
+                            let q = ws.cached_search_query.clone();
+                            ws.refresh_content_search(&q);
+                        }
+                        ws.sync_vault_to_all_editors(window, cx);
+                        ws.refresh_git_snapshot(window, cx);
+                        cx.notify();
                     }
-                    #[cfg(not(any(
-                        target_os = "linux",
-                        target_os = "macos",
-                        target_os = "windows"
-                    )))]
-                    {
-                        res
-                    }
-                })
-                .await;
-            let _ = this.update_in(cx, |ws, window, cx| {
-                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-                let (scanned, fp) = scanned;
-                if let Ok(folder) = scanned {
-                    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-                    {
-                        ws.last_vault_fingerprint = Some(fp);
-                    }
-                    ws.vault = Some(Arc::new(folder));
-                    if ws.left_panel == LeftPanelKind::Search {
-                        let q = ws.cached_search_query.clone();
-                        ws.refresh_content_search(&q);
-                    }
-                    ws.sync_vault_to_all_editors(window, cx);
-                    ws.refresh_git_snapshot(window, cx);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+                });
+            })
+            .detach();
+        }
     }
 
     /// Watch the active Vault root in the background (3-second metadata fingerprint poll) so
@@ -2098,6 +3396,9 @@ impl Render for SoraneWorkspace {
             .on_action(cx.listener(|this, _: &OpenDailyNote, window, cx| {
                 this.open_daily_note(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &InsertWikiLink, window, cx| {
+                this.open_link_inserter(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleBaseView, window, cx| {
                 if this.vault.is_none() {
                     this.pick_vault_folder(window, cx);
@@ -2236,11 +3537,19 @@ impl SoraneWorkspace {
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         let write_res = {
             let _ = window;
+            let is_connected = vault.is_connected_web_vault();
             vault
-                .with_updated_object_properties(target_rel, &updates, None)
-                .map(|updated| {
+                .with_updated_object_properties_persisted(target_rel, &updates, None)
+                .map(|(updated, written_rel, written_text)| {
                     self.vault = Some(Arc::new(updated));
-                    "in-memory".to_owned()
+                    if is_connected {
+                        #[cfg(target_family = "wasm")]
+                        ibis_office_shell::web::persist_web_vault_file(
+                            &written_rel,
+                            written_text.as_bytes(),
+                        );
+                    }
+                    written_rel
                 })
         };
         match write_res {
@@ -2295,14 +3604,38 @@ impl SoraneWorkspace {
         let Some(vault) = self.vault.clone() else {
             return;
         };
-        match vault.save_crosswalk_alias(canonical_key, alias_key, label) {
-            Ok(saved_path) => {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let res = vault
+            .save_crosswalk_alias(canonical_key, alias_key, label)
+            .map(|saved_path| {
                 let name = saved_path
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("ontology-crosswalk.md")
                     .to_owned();
                 self.refresh_vault_folder(window, cx);
+                name
+            });
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        let res = {
+            let _ = window;
+            let is_connected = vault.is_connected_web_vault();
+            vault
+                .with_saved_crosswalk_alias(canonical_key, alias_key, label)
+                .map(|(updated, target_rel, rendered)| {
+                    self.vault = Some(Arc::new(updated));
+                    if is_connected {
+                        #[cfg(target_family = "wasm")]
+                        ibis_office_shell::web::persist_web_vault_file(
+                            &target_rel,
+                            rendered.as_bytes(),
+                        );
+                    }
+                    target_rel
+                })
+        };
+        match res {
+            Ok(name) => {
                 self.base_view.status_message = Some(format!(
                     "語彙統合を保存しました: {alias_key} → {canonical_key} ({name})"
                 ));
@@ -2324,9 +3657,35 @@ impl SoraneWorkspace {
         let Some(vault) = self.vault.clone() else {
             return;
         };
-        match vault.unify_entity_variants(canonical_id, canonical_label) {
-            Ok(count) => {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let res = vault
+            .unify_entity_variants(canonical_id, canonical_label)
+            .map(|count| {
                 self.refresh_vault_folder(window, cx);
+                count
+            });
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        let res = {
+            let _ = window;
+            let is_connected = vault.is_connected_web_vault();
+            vault
+                .with_unified_entity_variants(canonical_id, canonical_label)
+                .map(|(updated, written, count)| {
+                    self.vault = Some(Arc::new(updated));
+                    if is_connected {
+                        #[cfg(target_family = "wasm")]
+                        for (rel_path, text) in written {
+                            ibis_office_shell::web::persist_web_vault_file(
+                                &rel_path,
+                                text.as_bytes(),
+                            );
+                        }
+                    }
+                    count
+                })
+        };
+        match res {
+            Ok(count) => {
                 self.base_view.status_message = Some(format!(
                     "表記ゆれを「{canonical_label}」へ統一しました（{count} 件更新）"
                 ));
@@ -2354,10 +3713,7 @@ impl SoraneWorkspace {
         let file_name = if !spec.path.is_empty() && spec.path.ends_with(".base.md") {
             spec.path.clone()
         } else {
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+            let ts = ibis_office_shell::clock::unix_millis() / 1000;
             if spec.title == "Vault Base" || spec.title == "Instant Base" {
                 spec.title = format!("カスタムビュー {ts}");
             }
@@ -2367,15 +3723,35 @@ impl SoraneWorkspace {
                 format!("view-{ts}.base.md")
             }
         };
-        match vault.save_base_view(&file_name, &spec) {
-            Ok(saved_path) => {
-                let rel = saved_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(&file_name)
-                    .to_owned();
-                self.refresh_vault_folder(window, cx);
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let res = vault.save_base_view(&file_name, &spec).map(|saved_path| {
+            let rel = saved_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&file_name)
+                .to_owned();
+            self.refresh_vault_folder(window, cx);
+            rel
+        });
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        let res = {
+            let _ = window;
+            let is_connected = vault.is_connected_web_vault();
+            vault
+                .with_saved_base_view(&file_name, &spec)
+                .map(|(updated, rel, rendered)| {
+                    self.vault = Some(Arc::new(updated));
+                    if is_connected {
+                        #[cfg(target_family = "wasm")]
+                        ibis_office_shell::web::persist_web_vault_file(&rel, rendered.as_bytes());
+                    }
+                    rel
+                })
+        };
+        match res {
+            Ok(rel) => {
                 self.base_view.selected_view_path = Some(rel.clone());
+                self.save_workspace_session(cx);
                 self.base_view.status_message = Some(format!("ビューを保存しました: {rel}"));
             }
             Err(err) => {
@@ -2413,10 +3789,7 @@ impl SoraneWorkspace {
 
         #[cfg(not(target_family = "wasm"))]
         {
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+            let ts = ibis_office_shell::clock::unix_millis() / 1000;
             let file_name = format!("base-export-{ts}.xlsx");
             let out_path = vault.root().join(&file_name);
             match std::fs::write(&out_path, &bytes) {
@@ -2434,12 +3807,17 @@ impl SoraneWorkspace {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = window;
-            let file_name = "base-export.xlsx";
-            let mime = ibis_office_shell::web::mime_for_file_name(file_name);
-            ibis_office_shell::web::download_bytes(file_name, mime, &bytes);
+            let ts = ibis_office_shell::clock::unix_millis() / 1000;
+            let file_name = format!("base-export-{ts}.xlsx");
+            let out_path = vault.root().join(&file_name);
+            self.hydrate_web_vault_bytes(file_name.clone(), bytes.clone(), cx);
+            if vault.is_connected_web_vault() {
+                ibis_office_shell::web::persist_web_vault_file(&file_name, &bytes);
+            }
+            self.base_view.full_width = false;
+            self.open_web_bytes_tab_with_path(Some(out_path), file_name.clone(), bytes, window, cx);
             self.base_view.status_message = Some(format!(
-                "XLSX をダウンロードしました: {file_name} ({} 行)",
+                "XLSX を書き出して開きました: {file_name} ({} 行)",
                 result.rows.len()
             ));
         }
@@ -2471,10 +3849,7 @@ impl SoraneWorkspace {
 
         #[cfg(not(target_family = "wasm"))]
         {
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+            let ts = ibis_office_shell::clock::unix_millis() / 1000;
             let file_name = format!("ontology-export-{ts}.json");
             let out_path = vault.root().join(&file_name);
             match std::fs::write(&out_path, rendered.as_bytes()) {
@@ -2494,13 +3869,24 @@ impl SoraneWorkspace {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = window;
-            let file_name = "ontology-export.json";
-            let mime = ibis_office_shell::web::mime_for_file_name(file_name);
-            ibis_office_shell::web::download_bytes(file_name, mime, rendered.as_bytes());
+            let cluster_count = clusters.len();
+            let ts = ibis_office_shell::clock::unix_millis() / 1000;
+            let file_name = format!("ontology-export-{ts}.json");
+            let out_path = vault.root().join(&file_name);
+            self.hydrate_web_vault_file(file_name.clone(), rendered.clone(), cx);
+            if vault.is_connected_web_vault() {
+                ibis_office_shell::web::persist_web_vault_file(&file_name, rendered.as_bytes());
+            }
+            self.base_view.full_width = false;
+            self.open_web_bytes_tab_with_path(
+                Some(out_path),
+                file_name.clone(),
+                rendered.into_bytes(),
+                window,
+                cx,
+            );
             self.base_view.status_message = Some(format!(
-                "JSON-LD をダウンロードしました: {file_name} (クラスタ {} 件)",
-                clusters.len()
+                "JSON-LD を書き出して開きました: {file_name} (クラスタ {cluster_count} 件)"
             ));
         }
         cx.notify();
@@ -2566,10 +3952,7 @@ impl SoraneWorkspace {
         };
         #[cfg(not(target_family = "wasm"))]
         {
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+            let ts = ibis_office_shell::clock::unix_millis() / 1000;
             let file_name = if as_marp_deck {
                 format!("briefing-deck-{ts}.md")
             } else {
@@ -2594,88 +3977,85 @@ impl SoraneWorkspace {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = window;
+            let ts = ibis_office_shell::clock::unix_millis() / 1000;
             let file_name = if as_marp_deck {
-                "briefing-deck.md"
+                format!("briefing-deck-{ts}.md")
             } else {
-                "summary-report.md"
+                format!("summary-report-{ts}.md")
             };
-            let mime = ibis_office_shell::web::mime_for_file_name(file_name);
-            ibis_office_shell::web::download_bytes(file_name, mime, rendered.as_bytes());
+            let out_path = vault.root().join(&file_name);
+            self.hydrate_web_vault_file(file_name.clone(), rendered.clone(), cx);
+            if vault.is_connected_web_vault() {
+                ibis_office_shell::web::persist_web_vault_file(&file_name, rendered.as_bytes());
+            }
+            self.base_view.full_width = false;
+            self.open_web_bytes_tab_with_path(
+                Some(out_path),
+                file_name.clone(),
+                rendered.into_bytes(),
+                window,
+                cx,
+            );
             let label = if as_marp_deck { "Marp スライド" } else { "Markdown レポート" };
             self.base_view.status_message = Some(format!(
-                "{label}をダウンロードしました: {file_name} ({} 件)",
+                "{label}を生成して開きました: {file_name} ({} 件)",
                 result.rows.len()
             ));
         }
         cx.notify();
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_family = "wasm"))]
     pub(crate) fn run_vault_sql_query(&mut self, cx: &mut Context<Self>) {
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        {
-            let Some(vault) = self.vault.clone() else {
-                return;
-            };
-            let sql = self.base_view.sql_input.read(cx).value().to_string();
-            if let Err(err) = ibis_doc_model::query::validate_sqlite_select(&sql) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let sql = self.base_view.sql_input.read(cx).value().to_string();
+        if let Err(err) = ibis_doc_model::query::validate_select(&sql) {
+            self.base_view.sql_result = Some(crate::base_view::VaultSqlPreview {
+                error: Some(err),
+                ..Default::default()
+            });
+            cx.notify();
+            return;
+        }
+        let objects = vault.base_objects();
+        let crosswalk = vault.merged_crosswalk();
+        let clusters = vault.entity_clusters();
+        let tables = ibis_formats::base_view::vault_ontology_to_qtables_with_taxonomy(
+            objects,
+            crosswalk,
+            clusters,
+            Some(vault.classification_taxonomy()),
+        );
+        match ibis_doc_model::query::query_datasets_in_memory(&tables, &sql, 100, 256 * 1024) {
+            Ok(res) => {
+                let rows = res
+                    .rows
+                    .into_iter()
+                    .map(|r| {
+                        r.into_iter()
+                            .map(|v| match v {
+                                serde_json::Value::Null => String::new(),
+                                serde_json::Value::String(s) => s,
+                                other => other.to_string(),
+                            })
+                            .collect()
+                    })
+                    .collect();
+                self.base_view.sql_result = Some(crate::base_view::VaultSqlPreview {
+                    columns: res.columns,
+                    rows,
+                    truncated: res.truncated,
+                    error: None,
+                });
+            }
+            Err(err) => {
                 self.base_view.sql_result = Some(crate::base_view::VaultSqlPreview {
                     error: Some(err),
                     ..Default::default()
                 });
-                cx.notify();
-                return;
             }
-            let objects = vault.base_objects();
-            let crosswalk = vault.merged_crosswalk();
-            let clusters = vault.entity_clusters();
-            let tables = ibis_formats::base_view::vault_ontology_to_qtables_with_taxonomy(
-                objects,
-                crosswalk,
-                clusters,
-                Some(vault.classification_taxonomy()),
-            );
-            match ibis_doc_model::query::sqlite_query_datasets(&tables, &sql, &[], 100, 256 * 1024)
-            {
-                Ok(res) => {
-                    let rows = res
-                        .rows
-                        .into_iter()
-                        .map(|r| {
-                            r.into_iter()
-                                .map(|v| match v {
-                                    serde_json::Value::Null => String::new(),
-                                    serde_json::Value::String(s) => s,
-                                    other => other.to_string(),
-                                })
-                                .collect()
-                        })
-                        .collect();
-                    self.base_view.sql_result = Some(crate::base_view::VaultSqlPreview {
-                        columns: res.columns,
-                        rows,
-                        truncated: res.truncated,
-                        error: None,
-                    });
-                }
-                Err(err) => {
-                    self.base_view.sql_result = Some(crate::base_view::VaultSqlPreview {
-                        error: Some(err),
-                        ..Default::default()
-                    });
-                }
-            }
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-        {
-            self.base_view.sql_result = Some(crate::base_view::VaultSqlPreview {
-                error: Some(
-                    "Vault SQL クエリはデスクトップ版（macOS / Windows / Linux）で利用できます"
-                        .to_owned(),
-                ),
-                ..Default::default()
-            });
         }
         cx.notify();
     }
@@ -2719,10 +4099,7 @@ impl SoraneWorkspace {
                 render_vault_tech_review_deck,
             };
             let taxonomy = Some(vault.classification_taxonomy());
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+            let ts = ibis_office_shell::clock::unix_millis() / 1000;
             let res: Result<(String, Vec<u8>, &'static str), String> = match action_kind {
                 OntologyActionKind::GenerateMarpDeck => {
                     let eval =
@@ -2864,13 +4241,15 @@ impl SoraneWorkspace {
         #[cfg(target_family = "wasm")]
         {
             use ibis_formats::base_view::{
-                OntologyActionKind, evaluate_base_view_with_taxonomy, export_base_view_xlsx,
-                golden_record_to_prefill_payload, render_base_markdown_report_with_taxonomy,
-                render_base_marp_deck_with_taxonomy, render_vault_tech_review_deck,
+                OntologyActionKind, apply_golden_record_to_template_bytes,
+                evaluate_base_view_with_taxonomy, export_base_view_xlsx,
+                golden_record_to_prefill_payload, match_actions_for_entity,
+                render_base_markdown_report_with_taxonomy, render_base_marp_deck_with_taxonomy,
+                render_vault_tech_review_deck,
             };
-            let _ = window;
             let taxonomy = Some(vault.classification_taxonomy());
-            let res: Result<(&'static str, Vec<u8>, &'static str), String> = match action_kind {
+            let ts = ibis_office_shell::clock::unix_millis() / 1000;
+            let res: Result<(String, Vec<u8>, &'static str), String> = match action_kind {
                 OntologyActionKind::GenerateMarpDeck => {
                     let eval =
                         evaluate_base_view_with_taxonomy(&scoped, &spec, crosswalk, "", taxonomy);
@@ -2882,7 +4261,7 @@ impl SoraneWorkspace {
                         Some("status"),
                         taxonomy,
                     );
-                    Ok(("entity-deck.md", md.into_bytes(), "Marp スライド"))
+                    Ok((format!("entity-deck-{ts}.md"), md.into_bytes(), "Marp スライド"))
                 }
                 OntologyActionKind::GenerateTechReviewDeck => {
                     let eval =
@@ -2894,7 +4273,11 @@ impl SoraneWorkspace {
                         Some(&golden),
                         Some("status"),
                     );
-                    Ok(("entity-tech-review.md", md.into_bytes(), "技術レビュースライド"))
+                    Ok((
+                        format!("tech-review-deck-{ts}.md"),
+                        md.into_bytes(),
+                        "技術レビュースライド",
+                    ))
                 }
                 OntologyActionKind::GenerateMarkdownReport => {
                     let eval =
@@ -2907,29 +4290,93 @@ impl SoraneWorkspace {
                         Some("status"),
                         taxonomy,
                     );
-                    Ok(("entity-report.md", md.into_bytes(), "Markdown レポート"))
+                    Ok((
+                        format!("entity-report-{ts}.md"),
+                        md.into_bytes(),
+                        "Markdown レポート",
+                    ))
                 }
                 OntologyActionKind::ExportBaseXlsx => {
                     let eval =
                         evaluate_base_view_with_taxonomy(&scoped, &spec, crosswalk, "", taxonomy);
                     export_base_view_xlsx(&eval, &golden.canonical_label)
-                        .map(|bytes| ("entity-table.xlsx", bytes, "比較表 XLSX"))
+                        .map(|bytes| (format!("entity-table-{ts}.xlsx"), bytes, "比較表 XLSX"))
                         .map_err(|e| e.to_string())
                 }
                 OntologyActionKind::BindingPrefill => {
-                    let payload = golden_record_to_prefill_payload(&golden);
-                    serde_json::to_string_pretty(&payload)
-                        .map(|s| ("entity-prefill.json", s.into_bytes(), "Binding IR 申請 JSON"))
-                        .map_err(|e| e.to_string())
+                    let matched_template_action =
+                        match_actions_for_entity(&golden, vault.ontology_actions())
+                            .into_iter()
+                            .find(|act| {
+                                act.action_kind == OntologyActionKind::BindingPrefill
+                                    && act
+                                        .binding_spec_path
+                                        .as_deref()
+                                        .is_some_and(|p| vault.bytes_for(p).is_some())
+                                    && act
+                                        .template_path
+                                        .as_deref()
+                                        .is_some_and(|p| vault.bytes_for(p).is_some())
+                            });
+
+                    if let Some(act) = matched_template_action {
+                        let spec_rel = act.binding_spec_path.as_deref().unwrap_or_default();
+                        let tmpl_rel = act.template_path.as_deref().unwrap_or_default();
+                        match (vault.bytes_for(spec_rel), vault.bytes_for(tmpl_rel)) {
+                            (Some(sb), Some(tb)) => {
+                                if let Some(bspec) =
+                                    ibis_formats::binding_ir::load_vault_binding_spec(spec_rel, &sb)
+                                {
+                                    apply_golden_record_to_template_bytes(
+                                        tmpl_rel, &tb, &bspec, &golden, true,
+                                    )
+                                    .map(|filled| {
+                                        let ext = filled.format;
+                                        (
+                                            format!("entity-filled-{ts}.{ext}"),
+                                            filled.output_bytes,
+                                            "Binding IR 記入済みテンプレート",
+                                        )
+                                    })
+                                    .map_err(|e| e.to_string())
+                                } else {
+                                    Err(format!("Binding 仕様のパースに失敗: {spec_rel}"))
+                                }
+                            }
+                            _ => Err("テンプレートまたは仕様ファイルが未取得です".to_owned()),
+                        }
+                    } else {
+                        let payload = golden_record_to_prefill_payload(&golden);
+                        serde_json::to_string_pretty(&payload)
+                            .map(|s| {
+                                (
+                                    format!("entity-prefill-{ts}.json"),
+                                    s.into_bytes(),
+                                    "Binding IR 申請 JSON",
+                                )
+                            })
+                            .map_err(|e| e.to_string())
+                    }
                 }
                 _ => Err("未対応のアクション種別です".to_owned()),
             };
             match res {
                 Ok((file_name, bytes, kind_label)) => {
-                    let mime = ibis_office_shell::web::mime_for_file_name(file_name);
-                    ibis_office_shell::web::download_bytes(file_name, mime, &bytes);
+                    let out_path = vault.root().join(&file_name);
+                    self.hydrate_web_vault_bytes(file_name.clone(), bytes.clone(), cx);
+                    if vault.is_connected_web_vault() {
+                        ibis_office_shell::web::persist_web_vault_file(&file_name, &bytes);
+                    }
+                    self.base_view.full_width = false;
+                    self.open_web_bytes_tab_with_path(
+                        Some(out_path),
+                        file_name.clone(),
+                        bytes,
+                        window,
+                        cx,
+                    );
                     self.base_view.status_message = Some(format!(
-                        "「{}」の{kind_label}をダウンロードしました: {file_name}",
+                        "「{}」の{kind_label}を生成して開きました: {file_name}",
                         golden.canonical_label
                     ));
                 }
@@ -2968,10 +4415,18 @@ impl SoraneWorkspace {
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         let res = {
             let _ = window;
+            let is_connected = vault.is_connected_web_vault();
             vault
-                .with_updated_object_properties(target_rel, &updates, Some(&tags))
-                .map(|updated| {
+                .with_updated_object_properties_persisted(target_rel, &updates, Some(&tags))
+                .map(|(updated, written_rel, written_text)| {
                     self.vault = Some(Arc::new(updated));
+                    if is_connected {
+                        #[cfg(target_family = "wasm")]
+                        ibis_office_shell::web::persist_web_vault_file(
+                            &written_rel,
+                            written_text.as_bytes(),
+                        );
+                    }
                 })
         };
         match res {
@@ -3052,14 +4507,23 @@ impl SoraneWorkspace {
         );
         let mut ok_count = 0usize;
         let mut first_err: Option<String> = None;
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        let is_connected = vault.is_connected_web_vault();
         for rel in &targets {
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             let res = vault.set_object_properties(rel, &updates, None).map(|_| ());
             #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
             let res = vault
-                .with_updated_object_properties(rel, &updates, None)
-                .map(|updated| {
+                .with_updated_object_properties_persisted(rel, &updates, None)
+                .map(|(updated, written_rel, written_text)| {
                     vault = Arc::new(updated);
+                    if is_connected {
+                        #[cfg(target_family = "wasm")]
+                        ibis_office_shell::web::persist_web_vault_file(
+                            &written_rel,
+                            written_text.as_bytes(),
+                        );
+                    }
                 });
             match res {
                 Ok(()) => ok_count += 1,
@@ -3105,6 +4569,8 @@ impl SoraneWorkspace {
         let updates = std::collections::BTreeMap::new();
         let mut ok_count = 0usize;
         let mut first_err: Option<String> = None;
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        let is_connected = vault.is_connected_web_vault();
         for rel in &targets {
             let mut tags = vault
                 .base_objects()
@@ -3121,9 +4587,16 @@ impl SoraneWorkspace {
                 .map(|_| ());
             #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
             let res = vault
-                .with_updated_object_properties(rel, &updates, Some(&tags))
-                .map(|updated| {
+                .with_updated_object_properties_persisted(rel, &updates, Some(&tags))
+                .map(|(updated, written_rel, written_text)| {
                     vault = Arc::new(updated);
+                    if is_connected {
+                        #[cfg(target_family = "wasm")]
+                        ibis_office_shell::web::persist_web_vault_file(
+                            &written_rel,
+                            written_text.as_bytes(),
+                        );
+                    }
                 });
             match res {
                 Ok(()) => ok_count += 1,
@@ -3236,20 +4709,23 @@ impl SoraneWorkspace {
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         let res: Result<usize, String> = {
             let _ = window;
+            let is_connected = vault.is_connected_web_vault();
             let mut count = 0usize;
             let mut err_out = None;
+            let mut written_pairs: Vec<(String, String)> = Vec::new();
             for doc in &plan.docs {
                 let mut updates = std::collections::BTreeMap::new();
                 for diff in &doc.diffs {
                     updates.insert(diff.key.clone(), Some(diff.after.clone()));
                 }
-                match vault.with_updated_object_properties(
+                match vault.with_updated_object_properties_persisted(
                     &doc.path,
                     &updates,
                     doc.tags_after.as_deref(),
                 ) {
-                    Ok(updated) => {
+                    Ok((updated, written_rel, written_text)) => {
                         vault = Arc::new(updated);
+                        written_pairs.push((written_rel, written_text));
                         count += 1;
                     }
                     Err(e) => {
@@ -3262,6 +4738,12 @@ impl SoraneWorkspace {
                 Err(e)
             } else {
                 self.vault = Some(vault);
+                if is_connected {
+                    #[cfg(target_family = "wasm")]
+                    for (rel_path, text) in written_pairs {
+                        ibis_office_shell::web::persist_web_vault_file(&rel_path, text.as_bytes());
+                    }
+                }
                 Ok(count)
             }
         };

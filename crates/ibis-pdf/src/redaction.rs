@@ -317,6 +317,37 @@ fn parse_resource_fonts(
                     }
                 }
             }
+            if widths.is_empty() {
+                // Standard 14 PDF Type1 AFM widths for ASCII 0x20..=0x7E when /Widths is omitted.
+                const HELVETICA_ASCII: [u16; 95] = [
+                    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
+                    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+                    1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722,
+                    778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469,
+                    556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556,
+                    556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+                ];
+                const TIMES_ASCII: [u16; 95] = [
+                    250, 333, 408, 500, 500, 833, 778, 333, 333, 333, 500, 564, 250, 333, 250, 278,
+                    500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 278, 278, 564, 564, 564, 444,
+                    921, 722, 667, 667, 722, 611, 556, 722, 722, 333, 389, 722, 611, 889, 722, 722,
+                    556, 722, 667, 556, 611, 722, 722, 944, 722, 722, 611, 333, 278, 333, 469, 500,
+                    333, 444, 500, 444, 500, 444, 333, 500, 500, 278, 278, 500, 278, 778, 500, 500,
+                    500, 500, 333, 389, 278, 500, 500, 722, 500, 500, 444, 480, 200, 480, 541,
+                ];
+                let table = if base_font.contains("helvetica") || base_font.contains("arial") {
+                    Some(&HELVETICA_ASCII)
+                } else if base_font.contains("times") {
+                    Some(&TIMES_ASCII)
+                } else {
+                    None
+                };
+                if let Some(tbl) = table {
+                    for (offset, &w) in tbl.iter().enumerate() {
+                        widths.insert(32 + offset as u16, w as f32);
+                    }
+                }
+            }
             out.insert(
                 name.clone(),
                 FontMetrics {
@@ -742,9 +773,184 @@ fn stream_filter_names(container: &mut PdfContainer, dict: &CosDict) -> Vec<Vec<
     }
 }
 
+/// Decode an Image XObject (including `/CCITTFaxDecode`, `/JBIG2Decode`,
+/// `/JPXDecode`, `/LZWDecode`, 1/2/4-bit, `/Indexed`, and `/SMask`/`/Mask`)
+/// by importing it into a minimal single-page PDF and running `hayro-interpret`.
+/// Returns `(width, height, rgb, optional_alpha)` where `optional_alpha` is `Some`
+/// if any pixel is semi-transparent or the image carried `/SMask` / `/Mask`.
+#[cfg(feature = "interpret")]
+fn decode_image_xobject_via_hayro(
+    container: &mut PdfContainer,
+    img_id: ObjectId,
+) -> Option<(usize, usize, Vec<u8>, Option<Vec<u8>>)> {
+    let orig_obj = container.resolve(img_id).ok()?;
+    let (w, h, is_image_mask, has_mask) = match &orig_obj {
+        CosObj::Stream { dict, .. } => {
+            let w = dict.get(b"Width").and_then(cos_i64).unwrap_or(0) as usize;
+            let h = dict.get(b"Height").and_then(cos_i64).unwrap_or(0) as usize;
+            let is_mask = matches!(dict.get(b"ImageMask"), Some(CosObj::Bool(true)));
+            let has_m = dict.get(b"SMask").is_some()
+                || dict.get(b"Mask").is_some()
+                || dict.get(b"SMaskInData").and_then(cos_i64).unwrap_or(0) != 0;
+            (w, h, is_mask, has_m)
+        }
+        _ => return None,
+    };
+    if w == 0 || h == 0 || w.saturating_mul(h) > 64_000_000 {
+        return None;
+    }
+
+    // Build a clean 1-page blank container and import the target image + all its
+    // indirect dependencies (/ColorSpace, /DecodeParms, /JBIG2Globals, /SMask, /Mask).
+    let base_pdf = {
+        let mut p = Vec::new();
+        p.extend_from_slice(b"%PDF-1.7\n");
+        let stream = format!("q {w} 0 0 {h} 0 0 cm /Im0 Do Q\n");
+        let objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << /XObject << >> >> /Contents 4 0 R >>"
+            )
+            .into_bytes(),
+            format!("<< /Length {} >>\nstream\n{stream}endstream", stream.len()).into_bytes(),
+        ];
+        let mut offs = Vec::new();
+        for (i, b) in objs.iter().enumerate() {
+            offs.push(p.len());
+            p.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            p.extend_from_slice(b);
+            p.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = p.len();
+        p.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes(),
+        );
+        for off in offs {
+            p.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        p.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objs.len() + 1
+            )
+            .as_bytes(),
+        );
+        p
+    };
+
+    let mut mini = PdfContainer::from_bytes(base_pdf).ok()?;
+    let mut id_map = HashMap::new();
+    let imported =
+        crate::page_ops::import_cos_object(container, &mut mini, &mut id_map, CosObj::Ref(img_id))
+            .ok()?;
+    let CosObj::Ref(imported_id) = imported else {
+        return None;
+    };
+    if let Ok(CosObj::Stream { mut dict, data }) = mini.resolve(imported_id) {
+        // Force /Interpolate true in the temporary decode container so interpret.rs
+        // skips nearest-neighbor upscaling and returns exact native pixel dimensions.
+        dict.set(b"Interpolate".to_vec(), CosObj::Bool(true));
+        if is_image_mask {
+            // Convert 1-bit stencil /ImageMask into a 1-bit DeviceGray raster so hayro
+            // produces concrete RGBA pixels instead of an empty stencil marker.
+            dict.remove(b"ImageMask");
+            dict.set(b"ColorSpace".to_vec(), CosObj::Name(b"DeviceGray".to_vec()));
+            dict.set(b"BitsPerComponent".to_vec(), CosObj::Int(1));
+        }
+        mini.set_object(imported_id, CosObj::Stream { dict, data });
+    }
+
+    let page_id = ObjectId::new(3, 0);
+    let mut page_dict = mini.resolve(page_id).ok()?.as_dict()?.clone();
+    let mut xobj_dict = CosDict::new();
+    xobj_dict.set(b"Im0".to_vec(), CosObj::Ref(imported_id));
+    let mut res_dict = CosDict::new();
+    res_dict.set(b"XObject".to_vec(), CosObj::Dict(xobj_dict));
+    page_dict.set(b"Resources".to_vec(), CosObj::Dict(res_dict));
+    mini.set_object(page_id, CosObj::Dict(page_dict));
+
+    let mini_bytes = mini.save(crate::container::SaveMode::FullRewrite).ok()?;
+    let mut mini_loaded = PdfContainer::from_bytes(mini_bytes).ok()?;
+    let scene = crate::interpret::interpret_page_scene(&mut mini_loaded, 0).ok()?;
+
+    for cmd in scene.display_list {
+        if let crate::scene::DisplayCmd::DrawImage {
+            width,
+            height,
+            rgba,
+            ..
+        } = cmd
+        {
+            let dw = width as usize;
+            let dh = height as usize;
+            let expected = dw.checked_mul(dh)?.checked_mul(4)?;
+            if dw > 0 && dh > 0 && rgba.len() == expected {
+                let px_count = dw * dh;
+                let mut rgb = Vec::with_capacity(px_count * 3);
+                let mut alpha = Vec::with_capacity(px_count);
+                let mut any_transparent = false;
+                for chunk in rgba.chunks_exact(4) {
+                    rgb.extend_from_slice(&chunk[..3]);
+                    alpha.push(chunk[3]);
+                    if chunk[3] < 255 {
+                        any_transparent = true;
+                    }
+                }
+                let opt_alpha = (has_mask || any_transparent).then_some(alpha);
+                return Some((dw, dh, rgb, opt_alpha));
+            }
+        }
+    }
+    None
+}
+
+/// Try decoding an 8-bit grayscale `/SMask` stream natively (Raw or FlateDecode).
+fn decode_native_smask_gray(
+    container: &mut PdfContainer,
+    smask_obj: &CosObj,
+) -> Option<(usize, usize, Vec<u8>)> {
+    let resolved = container.deref(smask_obj).ok()?;
+    let CosObj::Stream { dict, data } = resolved else {
+        return None;
+    };
+    let w = dict.get(b"Width").and_then(cos_i64).unwrap_or(0) as usize;
+    let h = dict.get(b"Height").and_then(cos_i64).unwrap_or(0) as usize;
+    let bpc = dict.get(b"BitsPerComponent").and_then(cos_i64).unwrap_or(8);
+    if w == 0 || h == 0 || bpc != 8 || w.saturating_mul(h) > 64_000_000 {
+        return None;
+    }
+    let filters = stream_filter_names(container, &dict);
+    if !(filters.is_empty()
+        || (filters.len() == 1 && (filters[0] == b"FlateDecode" || filters[0] == b"Fl")))
+    {
+        return None;
+    }
+    let raw = decode_stream_bytes(&dict, &data, container.raw_bytes()).ok()?;
+    let predictor = dict
+        .get(b"DecodeParms")
+        .and_then(|o| container.deref(o).ok())
+        .and_then(|o| o.as_dict().cloned())
+        .and_then(|dp| dp.get(b"Predictor").and_then(cos_i64))
+        .unwrap_or(1);
+    let expected = w.checked_mul(h)?;
+    let pixels = if predictor >= 10 {
+        unfilter_png_predictor(&raw, w, h, 1)?
+    } else if raw.len() >= expected {
+        raw[..expected].to_vec()
+    } else {
+        return None;
+    };
+    Some((w, h, pixels))
+}
+
 /// Destructively paint black pixels directly into an Image XObject's underlying
-/// pixel buffer for all rectangles `unit_rects` (expressed in image unit-square `[0..1, 0..1]`).
-/// Returns a newly allocated Image XObject `ObjectId` or `None` if decoding failed.
+/// pixel buffer (and any accompanying `/SMask` / `/Mask` alpha channel, painting
+/// redacted mask regions solid opaque `0xFF` so zero residual alpha silhouette
+/// survives) for all rectangles `unit_rects` (expressed in image unit-square `[0..1, 0..1]`).
+/// Supports Raw, FlateDecode (+PNG predictors), JPEG/PNG/TIFF/JP2 via `image_decoder`,
+/// and `/CCITTFaxDecode` (G3/G4), `/JBIG2Decode`, `/JPXDecode`, `/LZWDecode`,
+/// 1/2/4-bit, and `/Indexed` images via `hayro-interpret`.
 fn redact_image_xobject_pixels(
     container: &mut PdfContainer,
     img_id: ObjectId,
@@ -766,8 +972,13 @@ fn redact_image_xobject_pixels(
         .get(b"BitsPerComponent")
         .and_then(cos_i64)
         .unwrap_or(8);
+    let smask_obj = dict.get(b"SMask").cloned();
+    let has_any_mask = smask_obj.is_some()
+        || dict.get(b"Mask").is_some()
+        || dict.get(b"SMaskInData").and_then(cos_i64).unwrap_or(0) != 0;
 
-    // Try native Raw / FlateDecode first when BitsPerComponent == 8 and DeviceGray/RGB/CMYK.
+    // 1. Try native Raw / FlateDecode when BitsPerComponent == 8 and DeviceGray/RGB/CMYK.
+    let mut decoded_alpha: Option<(usize, usize, Vec<u8>)> = None;
     let decoded: Option<(usize, usize, ImageColorMode, Vec<u8>)> = if bpc == 8
         && (filters.is_empty()
             || (filters.len() == 1 && (filters[0] == b"FlateDecode" || filters[0] == b"Fl")))
@@ -798,7 +1009,16 @@ fn redact_image_xobject_pixels(
         None
     };
 
-    // Fallback to caller-supplied decoder (e.g. `image::load_from_memory` for JPEG / JP2).
+    // If native decode succeeded and there is an /SMask, decode the /SMask too so we can
+    // destructively paint redacted alpha pixels solid opaque (0xFF) instead of leaving
+    // a readable silhouette or dropping transparency on unredacted parts.
+    if decoded.is_some()
+        && let Some(ref sm) = smask_obj
+    {
+        decoded_alpha = decode_native_smask_gray(container, sm);
+    }
+
+    // 2. Fallback to caller-supplied decoder (e.g. `image::load_from_memory` / `j2k-rs` for JPEG / JP2).
     let decoded = match decoded {
         Some(d) => Some(d),
         None => {
@@ -809,7 +1029,7 @@ fn redact_image_xobject_pixels(
                     }
                     StreamData::Owned { bytes, .. } => bytes.clone(),
                 };
-                decoder(&raw_bytes).and_then(|img| {
+                let res = decoder(&raw_bytes).and_then(|img| {
                     let w = img.width as usize;
                     let h = img.height as usize;
                     if w > 0 && h > 0 && img.rgb.len() == w.checked_mul(h)?.checked_mul(3)? {
@@ -817,17 +1037,48 @@ fn redact_image_xobject_pixels(
                     } else {
                         None
                     }
-                })
+                });
+                if res.is_some()
+                    && let Some(ref sm) = smask_obj
+                {
+                    decoded_alpha = decode_native_smask_gray(container, sm);
+                }
+                res
             } else {
                 None
             }
         }
     };
 
+    // 3. Universal PDF filter fallback via `hayro-interpret` (handles /CCITTFaxDecode G3/G4,
+    //    /JBIG2Decode + /JBIG2Globals, /JPXDecode, /LZWDecode, 1/2/4-bit, /Indexed, AND
+    //    arbitrary /SMask or /Mask alpha channels).
+    #[cfg(feature = "interpret")]
+    let (decoded, decoded_alpha) = if decoded.is_none() || (has_any_mask && decoded_alpha.is_none()) {
+        if let Some((hw, hh, hrgb, halpha)) = decode_image_xobject_via_hayro(container, img_id) {
+            let alpha_tuple = halpha.map(|a| (hw, hh, a));
+            (Some((hw, hh, ImageColorMode::Rgb, hrgb)), alpha_tuple)
+        } else {
+            (decoded, decoded_alpha)
+        }
+    } else {
+        (decoded, decoded_alpha)
+    };
+    #[cfg(not(feature = "interpret"))]
+    let _ = has_any_mask;
+
     let Some((w, h, mode, pixels)) = decoded else {
         return Ok(None);
     };
-    let new_id = black_out_pixels_to_image_xobject(container, w, h, mode, pixels, unit_rects);
+    let new_id = black_out_pixels_to_image_xobject_with_alpha(
+        container,
+        w,
+        h,
+        mode,
+        pixels,
+        decoded_alpha,
+        unit_rects,
+    );
     Ok(Some(new_id))
 }
 
@@ -836,7 +1087,19 @@ fn black_out_pixels_to_image_xobject(
     w: usize,
     h: usize,
     mode: ImageColorMode,
+    pixels: Vec<u8>,
+    unit_rects: &[PdfRect],
+) -> ObjectId {
+    black_out_pixels_to_image_xobject_with_alpha(container, w, h, mode, pixels, None, unit_rects)
+}
+
+fn black_out_pixels_to_image_xobject_with_alpha(
+    container: &mut PdfContainer,
+    w: usize,
+    h: usize,
+    mode: ImageColorMode,
     mut pixels: Vec<u8>,
+    alpha: Option<(usize, usize, Vec<u8>)>,
     unit_rects: &[PdfRect],
 ) -> ObjectId {
     let comps = mode.components();
@@ -878,6 +1141,50 @@ fn black_out_pixels_to_image_xobject(
         }
     }
 
+    // If an alpha/soft-mask channel was present, destructively paint every redacted region
+    // to 0xFF (100% opaque) so zero silhouette of redacted text/stamps/signatures remains
+    // in the /SMask stream while keeping unredacted transparency intact.
+    let redacted_smask_id = alpha.map(|(aw, ah, mut abuf)| {
+        for r in unit_rects {
+            let u0 = r.x0.clamp(0.0, 1.0);
+            let u1 = r.x1.clamp(0.0, 1.0);
+            let v0 = r.y0.clamp(0.0, 1.0);
+            let v1 = r.y1.clamp(0.0, 1.0);
+            if u1 <= u0 || v1 <= v0 {
+                continue;
+            }
+            let px0 = (u0 * aw as f32).floor().max(0.0) as usize;
+            let px1 = (u1 * aw as f32).ceil().min(aw as f32) as usize;
+            let py0 = ((1.0 - v1) * ah as f32).floor().max(0.0) as usize;
+            let py1 = ((1.0 - v0) * ah as f32).ceil().min(ah as f32) as usize;
+            for py in py0..py1 {
+                let row_off = py * aw;
+                for px in px0..px1 {
+                    if let Some(slot) = abuf.get_mut(row_off + px) {
+                        *slot = 255;
+                    }
+                }
+            }
+        }
+        let sm_comp = miniz_oxide::deflate::compress_to_vec_zlib(&abuf, 6);
+        let mut sm_dict = CosDict::new();
+        sm_dict.set(b"Type".to_vec(), CosObj::Name(b"XObject".to_vec()));
+        sm_dict.set(b"Subtype".to_vec(), CosObj::Name(b"Image".to_vec()));
+        sm_dict.set(b"Width".to_vec(), CosObj::Int(aw as i64));
+        sm_dict.set(b"Height".to_vec(), CosObj::Int(ah as i64));
+        sm_dict.set(b"BitsPerComponent".to_vec(), CosObj::Int(8));
+        sm_dict.set(b"ColorSpace".to_vec(), CosObj::Name(b"DeviceGray".to_vec()));
+        sm_dict.set(b"Filter".to_vec(), CosObj::Name(b"FlateDecode".to_vec()));
+        sm_dict.set(b"Length".to_vec(), CosObj::Int(sm_comp.len() as i64));
+        container.alloc_object(CosObj::Stream {
+            dict: sm_dict,
+            data: StreamData::Owned {
+                bytes: sm_comp,
+                encoded: true,
+            },
+        })
+    });
+
     let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&pixels, 6);
     let mut new_dict = CosDict::new();
     new_dict.set(b"Type".to_vec(), CosObj::Name(b"XObject".to_vec()));
@@ -888,6 +1195,9 @@ fn black_out_pixels_to_image_xobject(
     new_dict.set(b"ColorSpace".to_vec(), CosObj::Name(mode.pdf_name().to_vec()));
     new_dict.set(b"Filter".to_vec(), CosObj::Name(b"FlateDecode".to_vec()));
     new_dict.set(b"Length".to_vec(), CosObj::Int(compressed.len() as i64));
+    if let Some(sm_id) = redacted_smask_id {
+        new_dict.set(b"SMask".to_vec(), CosObj::Ref(sm_id));
+    }
 
     container.alloc_object(CosObj::Stream {
         dict: new_dict,
@@ -1064,15 +1374,114 @@ struct StreamRedactionOutcome {
     removed_glyphs: usize,
     redacted_form_xobjects: usize,
     redacted_images: usize,
+    removed_vector_paths: usize,
+    stripped_hidden_entries: usize,
     unremovable: Vec<String>,
     replaced_xobjects: HashMap<Vec<u8>, ObjectId>,
+}
+
+struct PendingSubpath {
+    ops: Vec<ContentOp>,
+    bbox: Option<PdfRect>,
+}
+
+impl PendingSubpath {
+    fn new() -> Self {
+        Self {
+            ops: Vec::new(),
+            bbox: None,
+        }
+    }
+
+    fn expand_point(&mut self, x: f32, y: f32) {
+        self.bbox = Some(match self.bbox {
+            None => PdfRect {
+                x0: x,
+                y0: y,
+                x1: x,
+                y1: y,
+            },
+            Some(b) => PdfRect {
+                x0: b.x0.min(x),
+                y0: b.y0.min(y),
+                x1: b.x1.max(x),
+                y1: b.y1.max(y),
+            },
+        });
+    }
+
+    fn expand_rect(&mut self, r: PdfRect) {
+        self.expand_point(r.x0, r.y0);
+        self.expand_point(r.x1, r.y1);
+    }
+}
+
+fn write_content_op(item: &ContentOp, out: &mut Vec<u8>) {
+    for operand in &item.operands {
+        write_cos(operand, &[], out);
+        out.push(b' ');
+    }
+    out.extend_from_slice(&item.op);
+    out.push(b'\n');
+}
+
+fn flush_subpaths(pending: &mut Vec<PendingSubpath>, out: &mut Vec<u8>) {
+    for sp in pending.drain(..) {
+        for op in &sp.ops {
+            write_content_op(op, out);
+        }
+    }
+}
+
+fn strip_actual_text_from_dict(dict: &mut CosDict) -> usize {
+    let mut removed = 0usize;
+    for key in [b"ActualText".as_slice(), b"Alt", b"E"] {
+        if dict.remove(key).is_some() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+fn strip_properties_actual_text(
+    container: &mut PdfContainer,
+    resources_obj: Option<&CosObj>,
+) -> Option<(CosDict, usize)> {
+    let res_obj = resources_obj?;
+    let mut res_dict = container.deref(res_obj).ok()?.as_dict()?.clone();
+    let props_entry = res_dict.get(b"Properties")?.clone();
+    let mut props_dict = container.deref(&props_entry).ok()?.as_dict()?.clone();
+    let mut removed = 0usize;
+    let keys: Vec<Vec<u8>> = props_dict.entries().iter().map(|(k, _)| k.clone()).collect();
+    for key in keys {
+        let Some(val) = props_dict.get(&key).cloned() else {
+            continue;
+        };
+        if let Ok(resolved) = container.deref(&val)
+            && let Some(mut pdict) = resolved.as_dict().cloned()
+        {
+            let r = strip_actual_text_from_dict(&mut pdict);
+            if r > 0 {
+                removed += r;
+                props_dict.set(key, CosObj::Dict(pdict));
+            }
+        }
+    }
+    if removed > 0 {
+        res_dict.set(b"Properties".to_vec(), CosObj::Dict(props_dict));
+        Some((res_dict, removed))
+    } else {
+        None
+    }
 }
 
 fn redact_stream_surgical(
     container: &mut PdfContainer,
     stream: &[u8],
     resources_obj: Option<&CosObj>,
-    rects: &[PdfRect],
+    visible_rects: &[PdfRect],
+    silent_rects: &[PdfRect],
+    page_area: f32,
     opts: RedactionOptions,
     image_decoder: Option<ImageDecoder<'_>>,
     depth: usize,
@@ -1081,7 +1490,12 @@ fn redact_stream_surgical(
     let xobjects = collect_xobject_infos(container, resources_obj);
     let ops: Vec<ContentOp> = parse_content_ops(stream);
 
-    let mut out = Vec::with_capacity(stream.len() + rects.len() * 64);
+    let mut all_rects: Vec<PdfRect> = Vec::with_capacity(visible_rects.len() + silent_rects.len());
+    all_rects.extend_from_slice(visible_rects);
+    all_rects.extend_from_slice(silent_rects);
+    let rects = all_rects.as_slice();
+
+    let mut out = Vec::with_capacity(stream.len() + visible_rects.len() * 64);
     let mut stack: Vec<TextGState> = Vec::new();
     let mut gs = TextGState::default();
     let mut tm = Matrix::identity();
@@ -1090,18 +1504,166 @@ fn redact_stream_surgical(
     let mut removed_glyphs = 0usize;
     let mut redacted_form_xobjects = 0usize;
     let mut redacted_images = 0usize;
+    let mut removed_vector_paths = 0usize;
+    let mut stripped_hidden_entries = 0usize;
     let mut unremovable = Vec::new();
     let mut replaced_xobjects: HashMap<Vec<u8>, ObjectId> = HashMap::new();
     let mut inline_img_counter = 0usize;
     let default_font = FontMetrics::default();
+
+    // Subpath accumulator for vector redaction (stamps, handwritten signatures, outlined glyphs).
+    let mut pending_subpaths: Vec<PendingSubpath> = Vec::new();
+    let mut in_clip_path = false;
 
     // Collect per-XObject hits in local space so an XObject drawn once or multiple times
     // has all intersecting regions redacted together.
     let mut form_local_rects: HashMap<Vec<u8>, (ObjectId, Vec<PdfRect>)> = HashMap::new();
     let mut image_unit_rects: HashMap<Vec<u8>, (ObjectId, Vec<PdfRect>)> = HashMap::new();
 
-    for item in ops {
+    for mut item in ops {
         let op = item.op.as_slice();
+
+        // Path construction operators: buffer subpaths when vector path redaction is enabled.
+        if opts.redact_vector_paths && !rects.is_empty() {
+            match op {
+                b"m" if item.operands.len() >= 2 => {
+                    let mut sp = PendingSubpath::new();
+                    if let (Some(x), Some(y)) =
+                        (item.operands[0].as_f64(), item.operands[1].as_f64())
+                    {
+                        let (tx, ty) = gs.ctm.transform_point(x as f32, y as f32);
+                        sp.expand_point(tx, ty);
+                    }
+                    sp.ops.push(item);
+                    pending_subpaths.push(sp);
+                    continue;
+                }
+                b"re" if item.operands.len() >= 4 => {
+                    let mut sp = PendingSubpath::new();
+                    if let (Some(x), Some(y), Some(w), Some(h)) = (
+                        item.operands[0].as_f64(),
+                        item.operands[1].as_f64(),
+                        item.operands[2].as_f64(),
+                        item.operands[3].as_f64(),
+                    ) {
+                        let r = PdfRect {
+                            x0: (x as f32).min((x + w) as f32),
+                            y0: (y as f32).min((y + h) as f32),
+                            x1: (x as f32).max((x + w) as f32),
+                            y1: (y as f32).max((y + h) as f32),
+                        };
+                        sp.expand_rect(transformed_bbox(gs.ctm, r));
+                    }
+                    sp.ops.push(item);
+                    pending_subpaths.push(sp);
+                    continue;
+                }
+                b"l" if item.operands.len() >= 2 => {
+                    if pending_subpaths.is_empty() {
+                        pending_subpaths.push(PendingSubpath::new());
+                    }
+                    let sp = pending_subpaths.last_mut().unwrap();
+                    if let (Some(x), Some(y)) =
+                        (item.operands[0].as_f64(), item.operands[1].as_f64())
+                    {
+                        let (tx, ty) = gs.ctm.transform_point(x as f32, y as f32);
+                        sp.expand_point(tx, ty);
+                    }
+                    sp.ops.push(item);
+                    continue;
+                }
+                b"c" if item.operands.len() >= 6 => {
+                    if pending_subpaths.is_empty() {
+                        pending_subpaths.push(PendingSubpath::new());
+                    }
+                    let sp = pending_subpaths.last_mut().unwrap();
+                    for pair in [(0, 1), (2, 3), (4, 5)] {
+                        if let (Some(x), Some(y)) =
+                            (item.operands[pair.0].as_f64(), item.operands[pair.1].as_f64())
+                        {
+                            let (tx, ty) = gs.ctm.transform_point(x as f32, y as f32);
+                            sp.expand_point(tx, ty);
+                        }
+                    }
+                    sp.ops.push(item);
+                    continue;
+                }
+                b"v" | b"y" if item.operands.len() >= 4 => {
+                    if pending_subpaths.is_empty() {
+                        pending_subpaths.push(PendingSubpath::new());
+                    }
+                    let sp = pending_subpaths.last_mut().unwrap();
+                    for pair in [(0, 1), (2, 3)] {
+                        if let (Some(x), Some(y)) =
+                            (item.operands[pair.0].as_f64(), item.operands[pair.1].as_f64())
+                        {
+                            let (tx, ty) = gs.ctm.transform_point(x as f32, y as f32);
+                            sp.expand_point(tx, ty);
+                        }
+                    }
+                    sp.ops.push(item);
+                    continue;
+                }
+                b"h" => {
+                    if !pending_subpaths.is_empty() {
+                        pending_subpaths.last_mut().unwrap().ops.push(item);
+                        continue;
+                    }
+                }
+                b"W" | b"W*" => {
+                    // Never drop clipping paths!
+                    flush_subpaths(&mut pending_subpaths, &mut out);
+                    in_clip_path = true;
+                    write_content_op(&item, &mut out);
+                    continue;
+                }
+                b"n" => {
+                    flush_subpaths(&mut pending_subpaths, &mut out);
+                    in_clip_path = false;
+                    write_content_op(&item, &mut out);
+                    continue;
+                }
+                b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
+                    if !in_clip_path && !pending_subpaths.is_empty() {
+                        let mut kept: Vec<PendingSubpath> = Vec::new();
+                        let mut dropped = 0usize;
+                        for sp in pending_subpaths.drain(..) {
+                            let is_hit = sp.bbox.is_some_and(|b| {
+                                let area = b.width() * b.height();
+                                // Keep full-page background fills (>75% of page area) intact.
+                                let is_page_bg = page_area > 1.0 && area > page_area * 0.75;
+                                !is_page_bg && rects.iter().any(|r| rects_intersect(b, *r))
+                            });
+                            if is_hit {
+                                dropped += 1;
+                            } else {
+                                kept.push(sp);
+                            }
+                        }
+                        if dropped > 0 {
+                            removed_vector_paths += dropped;
+                            if !kept.is_empty() {
+                                flush_subpaths(&mut kept, &mut out);
+                                write_content_op(&item, &mut out);
+                            }
+                            continue;
+                        }
+                        flush_subpaths(&mut kept, &mut out);
+                    } else {
+                        flush_subpaths(&mut pending_subpaths, &mut out);
+                        in_clip_path = false;
+                    }
+                    write_content_op(&item, &mut out);
+                    continue;
+                }
+                _ => {
+                    if !pending_subpaths.is_empty() {
+                        flush_subpaths(&mut pending_subpaths, &mut out);
+                    }
+                }
+            }
+        }
+
         if op == b"BI_RAW" {
             let bbox = transformed_bbox(gs.ctm, UNIT_SQUARE);
             let hitting: Vec<PdfRect> = rects
@@ -1138,6 +1700,15 @@ fn redact_stream_surgical(
             }
             out.push(b'\n');
             continue;
+        }
+
+        // Strip /ActualText, /Alt, /E from Marked Content BDC inline dictionaries so
+        // accessibility / tag metadata cannot leak redacted text.
+        if op == b"BDC"
+            && opts.strip_metadata
+            && let Some(CosObj::Dict(dict)) = item.operands.get_mut(1)
+        {
+            stripped_hidden_entries += strip_actual_text_from_dict(dict);
         }
 
         match op {
@@ -1397,13 +1968,11 @@ fn redact_stream_surgical(
             _ => {}
         }
 
-        for operand in &item.operands {
-            write_cos(operand, &[], &mut out);
-            out.push(b' ');
-        }
-        out.extend_from_slice(&item.op);
-        out.push(b'\n');
+        write_content_op(&item, &mut out);
     }
+
+    // Flush any dangling path construction ops at EOF.
+    flush_subpaths(&mut pending_subpaths, &mut out);
 
     // Recursively redact intersecting Form XObjects (cloning to new object IDs).
     for (name, (orig_id, local_rects)) in form_local_rects {
@@ -1417,6 +1986,11 @@ fn redact_stream_surgical(
         };
         let raw_form = decode_stream_bytes(&dict, &data, container.raw_bytes())?;
         let form_res = dict.get(b"Resources").cloned().or_else(|| resources_obj.cloned());
+        let form_area = dict
+            .get_array(b"BBox")
+            .and_then(parse_pdf_rect)
+            .map(|r| r.width() * r.height())
+            .unwrap_or(page_area);
         let mut inner_opts = opts;
         // Black boxes are drawn on the outer page (so form clipping/transforms don't distort them).
         inner_opts.draw_black_box = false;
@@ -1425,6 +1999,8 @@ fn redact_stream_surgical(
             &raw_form,
             form_res.as_ref(),
             &local_rects,
+            &[],
+            form_area,
             inner_opts,
             image_decoder,
             depth + 1,
@@ -1437,6 +2013,8 @@ fn redact_stream_surgical(
         removed_glyphs += sub.removed_glyphs;
         redacted_form_xobjects += 1 + sub.redacted_form_xobjects;
         redacted_images += sub.redacted_images;
+        removed_vector_paths += sub.removed_vector_paths;
+        stripped_hidden_entries += sub.stripped_hidden_entries;
 
         if !sub.replaced_xobjects.is_empty() {
             let updated_res = apply_xobject_replacements(
@@ -1445,6 +2023,13 @@ fn redact_stream_surgical(
                 &sub.replaced_xobjects,
             );
             dict.set(b"Resources".to_vec(), CosObj::Dict(updated_res));
+        }
+        if opts.strip_metadata
+            && let Some((cleaned_res, removed_props)) =
+                strip_properties_actual_text(container, dict.get(b"Resources").cloned().as_ref())
+        {
+            dict.set(b"Resources".to_vec(), CosObj::Dict(cleaned_res));
+            stripped_hidden_entries += removed_props;
         }
         let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&sub.bytes, 6);
         dict.set(b"Filter".to_vec(), CosObj::Name(b"FlateDecode".to_vec()));
@@ -1478,7 +2063,7 @@ fn redact_stream_surgical(
 
     if opts.draw_black_box {
         use std::io::Write as _;
-        for r in rects {
+        for r in visible_rects {
             let w = (r.x1 - r.x0).max(0.5);
             let h = (r.y1 - r.y0).max(0.5);
             let _ = writeln!(
@@ -1495,6 +2080,8 @@ fn redact_stream_surgical(
         removed_glyphs,
         redacted_form_xobjects,
         redacted_images,
+        removed_vector_paths,
+        stripped_hidden_entries,
         unremovable,
         replaced_xobjects,
     })
@@ -1522,16 +2109,84 @@ fn apply_xobject_replacements(
     res_dict
 }
 
+/// Compute up to 4 outer-margin strip rectangles covering `MediaBox \ CropBox`
+/// so hidden off-page content lurking outside `/CropBox` can be silently purged.
+fn outside_cropbox_rects(page_info: &PageInfo) -> Vec<PdfRect> {
+    let mb = page_info.media_box;
+    let cb = page_info.crop_box;
+    let mut strips = Vec::new();
+    const EPS: f32 = 0.5;
+    if cb.x0 - mb.x0 > EPS {
+        strips.push(PdfRect {
+            x0: mb.x0,
+            y0: mb.y0,
+            x1: cb.x0,
+            y1: mb.y1,
+        });
+    }
+    if mb.x1 - cb.x1 > EPS {
+        strips.push(PdfRect {
+            x0: cb.x1,
+            y0: mb.y0,
+            x1: mb.x1,
+            y1: mb.y1,
+        });
+    }
+    if cb.y0 - mb.y0 > EPS {
+        strips.push(PdfRect {
+            x0: cb.x0,
+            y0: mb.y0,
+            x1: cb.x1,
+            y1: cb.y0,
+        });
+    }
+    if mb.y1 - cb.y1 > EPS {
+        strips.push(PdfRect {
+            x0: cb.x0,
+            y0: cb.y1,
+            x1: cb.x1,
+            y1: mb.y1,
+        });
+    }
+    strips
+}
+
 /// Redact rectangular regions on specified 1-based pages using glyph-level
-/// surgical removal, optional recursive Form XObject rewriting, and optional
-/// destructive Image XObject pixel blacking (using `image_decoder` for JPEG/JP2).
+/// surgical removal, optional recursive Form XObject rewriting, destructive
+/// Image XObject / inline image pixel blacking, vector subpath removal,
+/// `/CropBox` outside-area cleanup, and complete hidden metadata purging.
+///
+/// If the source PDF is encrypted with an empty user password (e.g. owner-only
+/// permission lock), it is automatically decrypted to a clean unencrypted output.
+/// For user-password-protected PDFs, use [`redact_boxes_with_password_and_decoder`].
 pub fn redact_boxes_with_decoder(
     bytes: &[u8],
     boxes: &[RedactionBox],
     opts: RedactionOptions,
     image_decoder: Option<ImageDecoder<'_>>,
 ) -> Result<(Vec<u8>, RedactionReport)> {
-    let mut container = PdfContainer::from_bytes(bytes.to_vec())?;
+    redact_boxes_with_password_and_decoder(bytes, None, boxes, opts, image_decoder)
+}
+
+/// As [`redact_boxes_with_decoder`], first unlocking an encrypted source PDF with
+/// `password` (or empty password if `None`) and emitting an unencrypted single-revision
+/// PDF ready for Freedom of Information public disclosure.
+pub fn redact_boxes_with_password_and_decoder(
+    bytes: &[u8],
+    password: Option<&str>,
+    boxes: &[RedactionBox],
+    opts: RedactionOptions,
+    image_decoder: Option<ImageDecoder<'_>>,
+) -> Result<(Vec<u8>, RedactionReport)> {
+    let mut container = PdfContainer::from_bytes_with_password(
+        bytes.to_vec(),
+        password.unwrap_or(""),
+    )?;
+    if container.is_encrypted() {
+        container.clear_output_encryption();
+        let decrypted = container.save(crate::container::SaveMode::FullRewrite)?;
+        container = PdfContainer::from_bytes(decrypted)?;
+    }
     let pages = collect_pages(&mut container)?;
     let page_count = pages.len();
 
@@ -1554,22 +2209,58 @@ pub fn redact_boxes_with_decoder(
 
     let mut report = RedactionReport::default();
 
-    for (&page_idx, rects) in &by_page {
+    for page_idx in 0..page_count {
+        let visible_rects = by_page.get(&page_idx).map(Vec::as_slice).unwrap_or(&[]);
+        let silent_rects = if opts.redact_outside_cropbox {
+            outside_cropbox_rects(&pages[page_idx])
+        } else {
+            Vec::new()
+        };
+        let needs_page_pass = !visible_rects.is_empty()
+            || !silent_rects.is_empty()
+            || opts.strip_all_annotations
+            || opts.strip_metadata;
+        if !needs_page_pass {
+            continue;
+        }
+
         let page_id = pages[page_idx].object_id;
         let page_obj = container.resolve(page_id)?;
         let mut page_dict = page_obj
             .as_dict()
             .cloned()
             .ok_or_else(|| Error::new("page is not a dictionary"))?;
+        let mut page_modified = false;
 
-        // 1. Decode and surgically redact /Contents (and optionally Form/Image XObjects).
+        // Count & remove page-level hidden entries when strip_metadata is active.
+        if opts.strip_metadata {
+            for key in [
+                b"Thumb".as_slice(),
+                b"Metadata",
+                b"PieceInfo",
+                b"B",
+                b"AA",
+                b"StructParents",
+            ] {
+                if page_dict.remove(key).is_some() {
+                    report.stripped_hidden_entries += 1;
+                    page_modified = true;
+                }
+            }
+        }
+
+        // 1. Decode and surgically redact /Contents (and optionally Form/Image XObjects,
+        //    vector paths, BDC ActualText/Alt, and off-CropBox margins).
         let raw_content = read_page_contents(&mut container, &page_dict)?;
         let res_obj = resolve_inherited_resources(&mut container, page_id)?;
+        let page_area = pages[page_idx].media_box.width() * pages[page_idx].media_box.height();
         let outcome = redact_stream_surgical(
             &mut container,
             &raw_content,
             res_obj.as_ref(),
-            rects,
+            visible_rects,
+            &silent_rects,
+            page_area,
             opts,
             image_decoder,
             0,
@@ -1580,10 +2271,21 @@ pub fn redact_boxes_with_decoder(
                 page_idx + 1
             )));
         }
+
+        let stream_changed = !visible_rects.is_empty()
+            || outcome.removed_text_ops > 0
+            || outcome.removed_glyphs > 0
+            || outcome.redacted_form_xobjects > 0
+            || outcome.redacted_images > 0
+            || outcome.removed_vector_paths > 0
+            || outcome.stripped_hidden_entries > 0;
+
         report.removed_text_ops += outcome.removed_text_ops;
         report.removed_glyphs += outcome.removed_glyphs;
         report.redacted_form_xobjects += outcome.redacted_form_xobjects;
         report.redacted_images += outcome.redacted_images;
+        report.removed_vector_paths += outcome.removed_vector_paths;
+        report.stripped_hidden_entries += outcome.stripped_hidden_entries;
 
         if !outcome.replaced_xobjects.is_empty() {
             let updated_res = apply_xobject_replacements(
@@ -1592,50 +2294,83 @@ pub fn redact_boxes_with_decoder(
                 &outcome.replaced_xobjects,
             );
             page_dict.set(b"Resources".to_vec(), CosObj::Dict(updated_res));
+            page_modified = true;
+        }
+        if opts.strip_metadata {
+            let cur_res = page_dict
+                .get(b"Resources")
+                .cloned()
+                .or_else(|| res_obj.clone());
+            if let Some((cleaned_res, removed_props)) =
+                strip_properties_actual_text(&mut container, cur_res.as_ref())
+            {
+                page_dict.set(b"Resources".to_vec(), CosObj::Dict(cleaned_res));
+                report.stripped_hidden_entries += removed_props;
+                page_modified = true;
+            }
         }
 
-        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&outcome.bytes, 6);
-        let mut stream_dict = CosDict::new();
-        stream_dict.set(b"Length".to_vec(), CosObj::Int(compressed.len() as i64));
-        stream_dict.set(b"Filter".to_vec(), CosObj::Name(b"FlateDecode".to_vec()));
-        let new_stream_id = container.alloc_object(CosObj::Stream {
-            dict: stream_dict,
-            data: StreamData::Owned {
-                bytes: compressed,
-                encoded: true,
-            },
-        });
-        page_dict.set(b"Contents".to_vec(), CosObj::Ref(new_stream_id));
+        if stream_changed {
+            let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&outcome.bytes, 6);
+            let mut stream_dict = CosDict::new();
+            stream_dict.set(b"Length".to_vec(), CosObj::Int(compressed.len() as i64));
+            stream_dict.set(b"Filter".to_vec(), CosObj::Name(b"FlateDecode".to_vec()));
+            let new_stream_id = container.alloc_object(CosObj::Stream {
+                dict: stream_dict,
+                data: StreamData::Owned {
+                    bytes: compressed,
+                    encoded: true,
+                },
+            });
+            page_dict.set(b"Contents".to_vec(), CosObj::Ref(new_stream_id));
+            page_modified = true;
+        }
 
-        // 2. Remove intersecting /Annots.
+        // 2. Remove /Annots (all annotations in FOI mode, or only intersecting ones otherwise).
         if let Some(annots_obj) = page_dict.get(b"Annots").cloned() {
             let resolved_annots = container.deref(&annots_obj)?;
             if let CosObj::Array(arr) = resolved_annots {
-                let mut kept = Vec::with_capacity(arr.len());
-                for item in arr {
-                    let annot_obj = container.deref(&item)?;
-                    let intersects = annot_obj
-                        .as_dict()
-                        .and_then(|d| d.get_array(b"Rect"))
-                        .and_then(parse_pdf_rect)
-                        .is_some_and(|r| rects.iter().any(|rb| rects_intersect(r, *rb)));
-                    if intersects {
-                        report.removed_annots += 1;
-                    } else {
-                        kept.push(item);
+                if opts.strip_all_annotations {
+                    if !arr.is_empty() {
+                        report.removed_annots += arr.len();
                     }
-                }
-                if kept.is_empty() {
                     page_dict.remove(b"Annots");
-                } else {
-                    page_dict.set(b"Annots".to_vec(), CosObj::Array(kept));
+                    page_modified = true;
+                } else if !visible_rects.is_empty() || !silent_rects.is_empty() {
+                    let mut kept = Vec::with_capacity(arr.len());
+                    for item in arr {
+                        let annot_obj = container.deref(&item)?;
+                        let intersects = annot_obj
+                            .as_dict()
+                            .and_then(|d| d.get_array(b"Rect"))
+                            .and_then(parse_pdf_rect)
+                            .is_some_and(|r| {
+                                visible_rects.iter().any(|rb| rects_intersect(r, *rb))
+                                    || silent_rects.iter().any(|rb| rects_intersect(r, *rb))
+                            });
+                        if intersects {
+                            report.removed_annots += 1;
+                            page_modified = true;
+                        } else {
+                            kept.push(item);
+                        }
+                    }
+                    if kept.is_empty() {
+                        page_dict.remove(b"Annots");
+                    } else {
+                        page_dict.set(b"Annots".to_vec(), CosObj::Array(kept));
+                    }
                 }
             }
         }
 
-        container.set_object(page_id, CosObj::Dict(page_dict));
-        report.redacted_pages += 1;
-        report.boxes_applied += rects.len();
+        if page_modified {
+            container.set_object(page_id, CosObj::Dict(page_dict));
+        }
+        if !visible_rects.is_empty() {
+            report.redacted_pages += 1;
+            report.boxes_applied += visible_rects.len();
+        }
     }
 
     // Full rewrite via transform_pages to purge old streams/XObjects and optionally metadata.
@@ -1811,9 +2546,28 @@ pub fn redact_text_queries_with_decoder(
     Ok((out, report, boxes))
 }
 
+fn collect_actual_text_strings(stream_bytes: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in parse_content_ops(stream_bytes) {
+        if item.op == b"BDC"
+            && let Some(CosObj::Dict(dict)) = item.operands.get(1)
+        {
+            for key in [b"ActualText".as_slice(), b"Alt", b"E"] {
+                if let Some(CosObj::Str(cs)) = dict.get(key) {
+                    let t = cs.to_text_lossy();
+                    if !t.is_empty() {
+                        out.push(t);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Post-redaction leak verification: re-interprets every page of `pdf_bytes` and verifies
-/// that zero `forbidden_queries` remain in extracted text/annotations and zero characters
-/// remain inside any of the redacted `boxes`.
+/// that zero `forbidden_queries` remain in extracted text, annotations, or Marked Content
+/// `/ActualText`/`/Alt` properties, and zero characters remain inside any of the redacted `boxes`.
 #[cfg(feature = "interpret")]
 pub fn verify_redaction(
     pdf_bytes: &[u8],
@@ -1824,7 +2578,15 @@ pub fn verify_redaction(
 
     let mut container = PdfContainer::from_bytes(pdf_bytes.to_vec())?;
     let latest_trailer = &container.revisions()[container.latest_revision_index()].trailer;
-    let metadata_stripped = latest_trailer.get(b"Info").is_none();
+    let has_info = latest_trailer.get(b"Info").is_some();
+    let root_dict = latest_trailer
+        .get_ref(b"Root")
+        .and_then(|id| container.resolve(id).ok())
+        .and_then(|o| o.as_dict().cloned());
+    let has_catalog_meta = root_dict
+        .as_ref()
+        .is_some_and(|d| d.get(b"Metadata").is_some() || d.get(b"PieceInfo").is_some());
+    let mut metadata_stripped = !has_info && !has_catalog_meta;
 
     let pages = collect_pages(&mut container)?;
     let mut by_page: BTreeMap<usize, Vec<PdfRect>> = BTreeMap::new();
@@ -1871,24 +2633,53 @@ pub fn verify_redaction(
             }
         }
 
-        // Also check surviving annotation /Contents strings for forbidden queries.
-        if !forbidden_queries.is_empty()
-            && let Ok(pobj) = container.resolve(page_info.object_id)
-            && let Some(annots_obj) = pobj.as_dict().and_then(|d| d.get(b"Annots")).cloned()
-            && let Ok(CosObj::Array(arr)) = container.deref(&annots_obj)
+        if let Ok(pobj) = container.resolve(page_info.object_id)
+            && let Some(pdict) = pobj.as_dict()
         {
-            for item in arr {
-                if let Ok(aobj) = container.deref(&item)
-                    && let Some(c_obj) = aobj.as_dict().and_then(|d| d.get(b"Contents"))
-                    && let CosObj::Str(cs) = c_obj
-                {
-                    let text = cs.to_text_lossy();
+            if pdict.get(b"Thumb").is_some()
+                || pdict.get(b"Metadata").is_some()
+                || pdict.get(b"PieceInfo").is_some()
+            {
+                metadata_stripped = false;
+            }
+
+            // Check Marked Content /ActualText, /Alt, /E strings in decoded content stream.
+            if !forbidden_queries.is_empty()
+                && let Ok(raw_stream) = read_page_contents(&mut container, pdict)
+            {
+                for hidden in collect_actual_text_strings(&raw_stream) {
                     for &q in forbidden_queries {
                         if !q.is_empty()
-                            && text.contains(q)
+                            && hidden.contains(q)
                             && !remaining_query_hits.iter().any(|h| h == q)
                         {
                             remaining_query_hits.push(q.to_string());
+                        }
+                    }
+                }
+            }
+
+            // Also check surviving annotation /Contents & /URI strings for forbidden queries.
+            if !forbidden_queries.is_empty()
+                && let Some(annots_obj) = pdict.get(b"Annots").cloned()
+                && let Ok(CosObj::Array(arr)) = container.deref(&annots_obj)
+            {
+                for item in arr {
+                    if let Ok(aobj) = container.deref(&item)
+                        && let Some(adict) = aobj.as_dict()
+                    {
+                        for key in [b"Contents".as_slice(), b"T", b"V"] {
+                            if let Some(CosObj::Str(cs)) = adict.get(key) {
+                                let text = cs.to_text_lossy();
+                                for &q in forbidden_queries {
+                                    if !q.is_empty()
+                                        && text.contains(q)
+                                        && !remaining_query_hits.iter().any(|h| h == q)
+                                    {
+                                        remaining_query_hits.push(q.to_string());
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1904,6 +2695,308 @@ pub fn verify_redaction(
         metadata_stripped,
         pages_verified: pages.len(),
     })
+}
+
+/// One pass/fail item in an FOI pre-disclosure double-check report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoiReadinessCheck {
+    pub id: String,
+    pub passed: bool,
+    pub detail: String,
+}
+
+/// Complete third-party pre-disclosure inspection checklist for a PDF prior to
+/// public or Freedom-of-Information release.
+#[derive(Clone, Debug)]
+pub struct FoiReadinessReport {
+    pub ready: bool,
+    pub page_count: usize,
+    pub revision_count: usize,
+    pub is_encrypted: bool,
+    pub has_info_dict: bool,
+    pub has_xmp_metadata: bool,
+    pub has_embedded_files: bool,
+    pub has_acroform: bool,
+    pub has_outlines: bool,
+    pub has_struct_tree: bool,
+    pub pages_with_thumbnails: Vec<usize>,
+    pub pages_with_page_metadata: Vec<usize>,
+    pub pages_with_piece_info: Vec<usize>,
+    pub remaining_annotations: usize,
+    pub actual_text_entries: usize,
+    pub residual_pii_candidates: Vec<RedactionCandidate>,
+    pub checks: Vec<FoiReadinessCheck>,
+}
+
+/// Run a comprehensive pre-disclosure forensic double-check on a PDF: verifies
+/// single-revision clean rewrite, unencrypted status, absence of `/Info`, XMP
+/// `/Metadata`, `/Thumb`, `/PieceInfo`, `/EmbeddedFiles`, `/AcroForm`, `/Outlines`,
+/// `/StructTreeRoot`, `/Annots`, Marked Content `/ActualText`/`/Alt`, and zero
+/// residual PII / forbidden query hits.
+#[cfg(feature = "interpret")]
+pub fn inspect_foi_readiness(
+    bytes: &[u8],
+    presets: &[PiiPreset],
+    queries: &[&str],
+) -> Result<FoiReadinessReport> {
+    let mut container = PdfContainer::from_bytes(bytes.to_vec())?;
+    let revision_count = container.revisions().len();
+    let is_encrypted = container.is_encrypted();
+    let latest_trailer = &container.revisions()[container.latest_revision_index()].trailer;
+    let has_info_dict = latest_trailer.get(b"Info").is_some();
+
+    let root_dict = latest_trailer
+        .get_ref(b"Root")
+        .and_then(|id| container.resolve(id).ok())
+        .and_then(|o| o.as_dict().cloned());
+    let has_xmp_metadata = root_dict.as_ref().is_some_and(|d| d.get(b"Metadata").is_some());
+    let has_acroform = root_dict.as_ref().is_some_and(|d| d.get(b"AcroForm").is_some());
+    let has_outlines = root_dict.as_ref().is_some_and(|d| d.get(b"Outlines").is_some());
+    let has_struct_tree = root_dict
+        .as_ref()
+        .is_some_and(|d| d.get(b"StructTreeRoot").is_some());
+    let has_embedded_files = root_dict
+        .as_ref()
+        .and_then(|d| d.get(b"Names"))
+        .and_then(|n| container.deref(n).ok())
+        .and_then(|o| o.as_dict().cloned())
+        .is_some_and(|names| names.get(b"EmbeddedFiles").is_some());
+
+    let pages = collect_pages(&mut container)?;
+    let page_count = pages.len();
+    let mut pages_with_thumbnails = Vec::new();
+    let mut pages_with_page_metadata = Vec::new();
+    let mut pages_with_piece_info = Vec::new();
+    let mut remaining_annotations = 0usize;
+    let mut actual_text_entries = 0usize;
+
+    for page_info in &pages {
+        let p1 = page_info.index + 1;
+        if let Ok(pobj) = container.resolve(page_info.object_id)
+            && let Some(pdict) = pobj.as_dict()
+        {
+            if pdict.get(b"Thumb").is_some() {
+                pages_with_thumbnails.push(p1);
+            }
+            if pdict.get(b"Metadata").is_some() {
+                pages_with_page_metadata.push(p1);
+            }
+            if pdict.get(b"PieceInfo").is_some() {
+                pages_with_piece_info.push(p1);
+            }
+            if let Some(annots_obj) = pdict.get(b"Annots").cloned()
+                && let Ok(CosObj::Array(arr)) = container.deref(&annots_obj)
+            {
+                remaining_annotations += arr.len();
+            }
+            if let Ok(raw_stream) = read_page_contents(&mut container, pdict) {
+                actual_text_entries += collect_actual_text_strings(&raw_stream).len();
+            }
+        }
+    }
+
+    let residual_pii_candidates = if presets.is_empty() && queries.is_empty() {
+        Vec::new()
+    } else {
+        scan_redaction_candidates(bytes, None, queries, presets)?
+    };
+
+    let checks = vec![
+        FoiReadinessCheck {
+            id: "single_revision".to_string(),
+            passed: revision_count == 1,
+            detail: format!("revisions: {revision_count}"),
+        },
+        FoiReadinessCheck {
+            id: "unencrypted".to_string(),
+            passed: !is_encrypted,
+            detail: if is_encrypted { "encrypted".to_string() } else { "unencrypted".to_string() },
+        },
+        FoiReadinessCheck {
+            id: "no_info_or_xmp".to_string(),
+            passed: !has_info_dict && !has_xmp_metadata && pages_with_page_metadata.is_empty(),
+            detail: format!(
+                "info={has_info_dict}, xmp={has_xmp_metadata}, page_meta={}",
+                pages_with_page_metadata.len()
+            ),
+        },
+        FoiReadinessCheck {
+            id: "no_thumbnails_or_piece_info".to_string(),
+            passed: pages_with_thumbnails.is_empty() && pages_with_piece_info.is_empty(),
+            detail: format!(
+                "thumbs={}, piece_info={}",
+                pages_with_thumbnails.len(),
+                pages_with_piece_info.len()
+            ),
+        },
+        FoiReadinessCheck {
+            id: "no_embedded_files_or_forms".to_string(),
+            passed: !has_embedded_files && !has_acroform && !has_outlines && !has_struct_tree,
+            detail: format!(
+                "embedded={has_embedded_files}, acroform={has_acroform}, outlines={has_outlines}, struct={has_struct_tree}"
+            ),
+        },
+        FoiReadinessCheck {
+            id: "no_annotations".to_string(),
+            passed: remaining_annotations == 0,
+            detail: format!("annotations={remaining_annotations}"),
+        },
+        FoiReadinessCheck {
+            id: "no_actual_text".to_string(),
+            passed: actual_text_entries == 0,
+            detail: format!("actual_text_entries={actual_text_entries}"),
+        },
+        FoiReadinessCheck {
+            id: "zero_residual_pii".to_string(),
+            passed: residual_pii_candidates.is_empty(),
+            detail: format!("residual_candidates={}", residual_pii_candidates.len()),
+        },
+    ];
+    let ready = checks.iter().all(|c| c.passed);
+
+    Ok(FoiReadinessReport {
+        ready,
+        page_count,
+        revision_count,
+        is_encrypted,
+        has_info_dict,
+        has_xmp_metadata,
+        has_embedded_files,
+        has_acroform,
+        has_outlines,
+        has_struct_tree,
+        pages_with_thumbnails,
+        pages_with_page_metadata,
+        pages_with_piece_info,
+        remaining_annotations,
+        actual_text_entries,
+        residual_pii_candidates,
+        checks,
+    })
+}
+
+/// Generate a lightweight, 100% pure-`ibis-pdf` (zero external font / WASM-safe)
+/// non-destructive approval review preview PDF by overlaying translucent crimson
+/// rectangles (`/ExtGState /ca 0.24 /CA 0.92`) with solid red outlines and a top
+/// red review stripe onto the unmodified original PDF so approvers can read all
+/// underlying text before permanent black-out.
+pub fn generate_foi_review_vector_overlay_pdf(
+    bytes: &[u8],
+    boxes: &[RedactionBox],
+) -> Result<Vec<u8>> {
+    let mut container = PdfContainer::from_bytes(bytes.to_vec())?;
+    let pages = collect_pages(&mut container)?;
+    if pages.is_empty() {
+        return Ok(bytes.to_vec());
+    }
+
+    let mut by_page: BTreeMap<usize, Vec<PdfRect>> = BTreeMap::new();
+    for b in boxes {
+        by_page
+            .entry(b.page_1based)
+            .or_default()
+            .push(PdfRect {
+                x0: b.rect.x0.min(b.rect.x1),
+                y0: b.rect.y0.min(b.rect.y1),
+                x1: b.rect.x0.max(b.rect.x1),
+                y1: b.rect.y0.max(b.rect.y1),
+            });
+    }
+
+    // Shared ExtGState for translucent fill (0.24) + crisp border (0.92).
+    let mut gs_dict = CosDict::new();
+    gs_dict.set(b"Type".to_vec(), CosObj::Name(b"ExtGState".to_vec()));
+    gs_dict.set(b"ca".to_vec(), CosObj::Real(0.24));
+    gs_dict.set(b"CA".to_vec(), CosObj::Real(0.92));
+    let gs_id = container.alloc_object(CosObj::Dict(gs_dict));
+
+    for (idx, page_info) in pages.iter().enumerate() {
+        let page_1based = idx + 1;
+        let page_id = page_info.object_id;
+        let page_obj = container.resolve(page_id)?;
+        let mut page_dict = page_obj
+            .as_dict()
+            .cloned()
+            .ok_or_else(|| Error::new("page is not a dictionary"))?;
+
+        let mut res_dict = match page_dict
+            .get(b"Resources")
+            .cloned()
+            .or_else(|| resolve_inherited_resources(&mut container, page_id).ok().flatten())
+        {
+            Some(obj) => container
+                .deref(&obj)
+                .ok()
+                .and_then(|o| o.as_dict().cloned())
+                .unwrap_or_default(),
+            None => CosDict::new(),
+        };
+        let mut ext_gs = match res_dict.get(b"ExtGState").cloned() {
+            Some(obj) => container
+                .deref(&obj)
+                .ok()
+                .and_then(|o| o.as_dict().cloned())
+                .unwrap_or_default(),
+            None => CosDict::new(),
+        };
+        ext_gs.set(b"GS_SoraneRev".to_vec(), CosObj::Ref(gs_id));
+        res_dict.set(b"ExtGState".to_vec(), CosObj::Dict(ext_gs));
+        page_dict.set(b"Resources".to_vec(), CosObj::Dict(res_dict));
+
+        let cb = page_info.crop_box;
+        let mut ops = String::new();
+        ops.push_str("q\n/GS_SoraneRev gs\n");
+        // Subtle top crimson stripe indicating non-final review preview.
+        let stripe_h = 8.0_f32;
+        ops.push_str(&format!(
+            "0.72 0.11 0.11 rg {:.2} {:.2} {:.2} {:.2} re f\n",
+            cb.x0,
+            (cb.y1 - stripe_h).max(cb.y0),
+            (cb.x1 - cb.x0).max(1.0),
+            stripe_h,
+        ));
+        if let Some(rects) = by_page.get(&page_1based) {
+            ops.push_str("0.86 0.15 0.15 rg 0.72 0.11 0.11 RG 1.2 w\n");
+            for r in rects {
+                let w = (r.x1 - r.x0).max(1.0);
+                let h = (r.y1 - r.y0).max(1.0);
+                ops.push_str(&format!("{:.2} {:.2} {:.2} {:.2} re B\n", r.x0, r.y0, w, h));
+            }
+        }
+        ops.push_str("Q\n");
+
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(ops.as_bytes(), 6);
+        let mut sdict = CosDict::new();
+        sdict.set(b"Length".to_vec(), CosObj::Int(compressed.len() as i64));
+        sdict.set(b"Filter".to_vec(), CosObj::Name(b"FlateDecode".to_vec()));
+        let overlay_stream_id = container.alloc_object(CosObj::Stream {
+            dict: sdict,
+            data: StreamData::Owned {
+                bytes: compressed,
+                encoded: true,
+            },
+        });
+
+        let mut existing = Vec::new();
+        if let Some(cobj) = page_dict.get(b"Contents").cloned() {
+            match cobj {
+                CosObj::Ref(rid) => {
+                    if let Ok(CosObj::Array(arr)) = container.resolve(rid) {
+                        existing.extend(arr);
+                    } else {
+                        existing.push(CosObj::Ref(rid));
+                    }
+                }
+                CosObj::Array(arr) => existing.extend(arr),
+                _ => {}
+            }
+        }
+        existing.push(CosObj::Ref(overlay_stream_id));
+        page_dict.set(b"Contents".to_vec(), CosObj::Array(existing));
+        container.set_object(page_id, CosObj::Dict(page_dict));
+    }
+
+    container.save(crate::container::SaveMode::FullRewrite)
 }
 
 /// Permanently composite a Form XObject overlay PDF (e.g. white Japanese FOI
@@ -3365,6 +4458,530 @@ mod tests {
         assert_eq!(cands.len(), 2);
         assert!(cands.iter().any(|c| c.matched_text == "03-9999-8888" && c.category == "phone"));
         assert!(cands.iter().any(|c| c.matched_text == "鈴木花子" && c.category == "jp_name_field"));
+    }
+
+    #[test]
+    fn foi_redaction_strips_thumbs_piece_info_actual_text_and_all_annotations() {
+        let mut builder = PdfBuilder::new();
+        let pages_id = builder.alloc(CosObj::Null);
+        let font_dict = {
+            let mut d = CosDict::new();
+            d.set(b"Type".to_vec(), CosObj::Name(b"Font".to_vec()));
+            d.set(b"Subtype".to_vec(), CosObj::Name(b"Type1".to_vec()));
+            d.set(b"BaseFont".to_vec(), CosObj::Name(b"Courier".to_vec()));
+            d
+        };
+        let mut fonts = CosDict::new();
+        fonts.set(b"F1".to_vec(), CosObj::Dict(font_dict));
+        let mut res = CosDict::new();
+        res.set(b"Font".to_vec(), CosObj::Dict(fonts));
+        let res_id = builder.alloc(CosObj::Dict(res));
+
+        // Stream has Marked Content /ActualText hiding "SECRET" around visible text.
+        let stream = b"/Span <</ActualText (SECRET) /Alt (HIDDEN)>> BDC BT /F1 12 Tf 72 700 Td (Public SECRET) Tj ET EMC\n".to_vec();
+        let mut sdict = CosDict::new();
+        sdict.set(b"Length".to_vec(), CosObj::Int(stream.len() as i64));
+        let content_id = builder.alloc(CosObj::Stream {
+            dict: sdict,
+            data: StreamData::Owned { bytes: stream, encoded: false },
+        });
+
+        // Page has a /Thumb image, /PieceInfo, and a non-intersecting /FileAttachment annotation.
+        let mut thumb_dict = CosDict::new();
+        thumb_dict.set(b"Width".to_vec(), CosObj::Int(1));
+        thumb_dict.set(b"Height".to_vec(), CosObj::Int(1));
+        thumb_dict.set(b"BitsPerComponent".to_vec(), CosObj::Int(8));
+        thumb_dict.set(b"ColorSpace".to_vec(), CosObj::Name(b"DeviceGray".to_vec()));
+        thumb_dict.set(b"Length".to_vec(), CosObj::Int(1));
+        let thumb_id = builder.alloc(CosObj::Stream {
+            dict: thumb_dict,
+            data: StreamData::Owned { bytes: vec![128], encoded: false },
+        });
+
+        let mut annot = CosDict::new();
+        annot.set(b"Type".to_vec(), CosObj::Name(b"Annot".to_vec()));
+        annot.set(b"Subtype".to_vec(), CosObj::Name(b"FileAttachment".to_vec()));
+        annot.set(b"Contents".to_vec(), CosObj::Str(CosString::Literal(b"SECRET attachment".to_vec())));
+        annot.set(
+            b"Rect".to_vec(),
+            CosObj::Array(vec![CosObj::Int(10), CosObj::Int(10), CosObj::Int(30), CosObj::Int(30)]),
+        );
+        let annot_id = builder.alloc(CosObj::Dict(annot));
+
+        let mut pdict = CosDict::new();
+        pdict.set(b"Type".to_vec(), CosObj::Name(b"Page".to_vec()));
+        pdict.set(b"Parent".to_vec(), CosObj::Ref(pages_id));
+        pdict.set(
+            b"MediaBox".to_vec(),
+            CosObj::Array(vec![CosObj::Int(0), CosObj::Int(0), CosObj::Int(595), CosObj::Int(842)]),
+        );
+        pdict.set(b"Resources".to_vec(), CosObj::Ref(res_id));
+        pdict.set(b"Contents".to_vec(), CosObj::Ref(content_id));
+        pdict.set(b"Thumb".to_vec(), CosObj::Ref(thumb_id));
+        pdict.set(b"PieceInfo".to_vec(), CosObj::Dict(CosDict::new()));
+        pdict.set(b"Annots".to_vec(), CosObj::Array(vec![CosObj::Ref(annot_id)]));
+        let page_id = builder.alloc(CosObj::Dict(pdict));
+
+        let mut pages = CosDict::new();
+        pages.set(b"Type".to_vec(), CosObj::Name(b"Pages".to_vec()));
+        pages.set(b"Count".to_vec(), CosObj::Int(1));
+        pages.set(b"Kids".to_vec(), CosObj::Array(vec![CosObj::Ref(page_id)]));
+        builder.set(pages_id, CosObj::Dict(pages));
+
+        let mut catalog = CosDict::new();
+        catalog.set(b"Type".to_vec(), CosObj::Name(b"Catalog".to_vec()));
+        catalog.set(b"Pages".to_vec(), CosObj::Ref(pages_id));
+        let root_id = builder.alloc(CosObj::Dict(catalog));
+        let pdf = builder.finish(root_id, None);
+
+        // Redact only the "SECRET" word (approx x = 72 + 7*7.2 = 122.4 .. 170), NOT the corner annot!
+        let rbox = RedactionBox {
+            page_1based: 1,
+            rect: PdfRect { x0: 120.0, y0: 695.0, x1: 175.0, y1: 715.0 },
+        };
+        let (redacted, report) =
+            redact_boxes_with_decoder(&pdf, &[rbox], RedactionOptions::foi_default(), None)
+                .unwrap();
+        assert_eq!(report.removed_annots, 1);
+        assert!(report.stripped_hidden_entries >= 4); // Thumb + PieceInfo + ActualText + Alt
+
+        let mut c = PdfContainer::from_bytes(redacted.clone()).unwrap();
+        let ps = collect_pages(&mut c).unwrap();
+        let pd = c.resolve(ps[0].object_id).unwrap();
+        let pdict_out = pd.as_dict().unwrap();
+        assert!(pdict_out.get(b"Thumb").is_none());
+        assert!(pdict_out.get(b"PieceInfo").is_none());
+        assert!(pdict_out.get(b"Annots").is_none());
+        let raw_out = read_page_contents(&mut c, pdict_out).unwrap();
+        assert!(collect_actual_text_strings(&raw_out).is_empty());
+
+        #[cfg(feature = "interpret")]
+        {
+            let before = inspect_foi_readiness(&pdf, &[], &["SECRET"]).unwrap();
+            assert!(!before.ready);
+            assert_eq!(before.pages_with_thumbnails, vec![1]);
+            assert_eq!(before.remaining_annotations, 1);
+            assert_eq!(before.actual_text_entries, 2);
+
+            let ver = verify_redaction(&redacted, &[rbox], &["SECRET"]).unwrap();
+            assert!(ver.verified_zero_leak);
+            assert!(ver.metadata_stripped);
+
+            let after = inspect_foi_readiness(&redacted, &[], &["SECRET"]).unwrap();
+            assert!(after.ready, "checks: {:?}", after.checks);
+        }
+    }
+
+    #[test]
+    fn foi_redaction_removes_intersecting_vector_stamp_while_preserving_background_and_outside_lines() {
+        // Page has:
+        // 1. Full-page white background rect (0 0 595 842 re f) -> must be preserved
+        // 2. Outside border line (50 200 m 500 200 l S) -> must be preserved
+        // 3. Vector hanko/stamp path inside [300..340, 400..440] -> must be removed!
+        let stream = b"1 1 1 rg 0 0 595 842 re f\n0 0 0 RG 50 200 m 500 200 l S\n1 0 0 RG 305 405 m 335 405 l 335 435 l 305 435 l h S\n".to_vec();
+        let pdf = build_pdf_with_page_streams(vec![(stream, CosDict::new())]);
+
+        let rbox = RedactionBox {
+            page_1based: 1,
+            rect: PdfRect { x0: 300.0, y0: 400.0, x1: 340.0, y1: 440.0 },
+        };
+        let (redacted, report) =
+            redact_boxes_with_decoder(&pdf, &[rbox], RedactionOptions::foi_default(), None)
+                .unwrap();
+        assert_eq!(report.removed_vector_paths, 1);
+
+        let mut c = PdfContainer::from_bytes(redacted).unwrap();
+        let ps = collect_pages(&mut c).unwrap();
+        let pd = c.resolve(ps[0].object_id).unwrap();
+        let raw_out = String::from_utf8_lossy(&read_page_contents(&mut c, pd.as_dict().unwrap()).unwrap()).into_owned();
+        // Full-page background and outside line survive; stamp coords (305 / 335) are gone.
+        assert!(raw_out.contains("595 842 re"));
+        assert!(raw_out.contains("50 200 m"));
+        assert!(!raw_out.contains("305 405 m"));
+    }
+
+    #[test]
+    fn foi_redaction_purges_hidden_text_outside_cropbox() {
+        let mut builder = PdfBuilder::new();
+        let pages_id = builder.alloc(CosObj::Null);
+        let mut font_dict = CosDict::new();
+        font_dict.set(b"Type".to_vec(), CosObj::Name(b"Font".to_vec()));
+        font_dict.set(b"Subtype".to_vec(), CosObj::Name(b"Type1".to_vec()));
+        font_dict.set(b"BaseFont".to_vec(), CosObj::Name(b"Courier".to_vec()));
+        let mut fonts = CosDict::new();
+        fonts.set(b"F1".to_vec(), CosObj::Dict(font_dict));
+        let mut res = CosDict::new();
+        res.set(b"Font".to_vec(), CosObj::Dict(fonts));
+        let res_id = builder.alloc(CosObj::Dict(res));
+
+        // MediaBox [0 0 595 842], CropBox [0 100 595 842].
+        // Text at y=30 is hidden below CropBox; text at y=500 is visible!
+        let stream = b"BT /F1 12 Tf 72 30 Td (OFFPAGE_SECRET) Tj ET\nBT /F1 12 Tf 72 500 Td (VISIBLE_OK) Tj ET\n".to_vec();
+        let mut sdict = CosDict::new();
+        sdict.set(b"Length".to_vec(), CosObj::Int(stream.len() as i64));
+        let content_id = builder.alloc(CosObj::Stream {
+            dict: sdict,
+            data: StreamData::Owned { bytes: stream, encoded: false },
+        });
+
+        let mut pdict = CosDict::new();
+        pdict.set(b"Type".to_vec(), CosObj::Name(b"Page".to_vec()));
+        pdict.set(b"Parent".to_vec(), CosObj::Ref(pages_id));
+        pdict.set(
+            b"MediaBox".to_vec(),
+            CosObj::Array(vec![CosObj::Int(0), CosObj::Int(0), CosObj::Int(595), CosObj::Int(842)]),
+        );
+        pdict.set(
+            b"CropBox".to_vec(),
+            CosObj::Array(vec![CosObj::Int(0), CosObj::Int(100), CosObj::Int(595), CosObj::Int(842)]),
+        );
+        pdict.set(b"Resources".to_vec(), CosObj::Ref(res_id));
+        pdict.set(b"Contents".to_vec(), CosObj::Ref(content_id));
+        let page_id = builder.alloc(CosObj::Dict(pdict));
+
+        let mut pages = CosDict::new();
+        pages.set(b"Type".to_vec(), CosObj::Name(b"Pages".to_vec()));
+        pages.set(b"Count".to_vec(), CosObj::Int(1));
+        pages.set(b"Kids".to_vec(), CosObj::Array(vec![CosObj::Ref(page_id)]));
+        builder.set(pages_id, CosObj::Dict(pages));
+
+        let mut catalog = CosDict::new();
+        catalog.set(b"Type".to_vec(), CosObj::Name(b"Catalog".to_vec()));
+        catalog.set(b"Pages".to_vec(), CosObj::Ref(pages_id));
+        let root_id = builder.alloc(CosObj::Dict(catalog));
+        let pdf = builder.finish(root_id, None);
+
+        // Even with zero explicit redaction boxes, FOI mode silently purges off-CropBox hidden text!
+        let (redacted, report) =
+            redact_boxes_with_decoder(&pdf, &[], RedactionOptions::foi_default(), None).unwrap();
+        assert!(report.removed_glyphs > 0);
+        let mut c = PdfContainer::from_bytes(redacted).unwrap();
+        let ps = collect_pages(&mut c).unwrap();
+        let pd = c.resolve(ps[0].object_id).unwrap();
+        let raw_out = String::from_utf8_lossy(&read_page_contents(&mut c, pd.as_dict().unwrap()).unwrap()).into_owned();
+        assert!(!raw_out.contains("OFFPAGE_SECRET"));
+        assert!(raw_out.contains("VISIBLE_OK"));
+        // Outer margin should NOT have a black box drawn on it.
+        assert!(!raw_out.contains("0 0 0 rg"));
+    }
+
+    #[test]
+    fn foi_redaction_destroys_smask_alpha_silhouette_while_preserving_unredacted_transparency() {
+        // 4x4 white RGB image with a /SMask where top half has a stamp silhouette (alpha=200)
+        // and bottom half is semi-transparent background (alpha=40).
+        let mut builder = crate::page_ops::PdfBuilder::new();
+        let pages_id = builder.alloc(CosObj::Null);
+
+        let smask_pixels: Vec<u8> = vec![
+            200, 200, 200, 200, // top row (v in 0.75..1.0) -> redacted!
+            200, 200, 200, 200, // row 1   (v in 0.50..0.75) -> redacted!
+            40, 40, 40, 40,     // row 2   (v in 0.25..0.50) -> unredacted!
+            40, 40, 40, 40,     // bottom  (v in 0.00..0.25) -> unredacted!
+        ];
+        let mut sm_dict = CosDict::new();
+        sm_dict.set(b"Type".to_vec(), CosObj::Name(b"XObject".to_vec()));
+        sm_dict.set(b"Subtype".to_vec(), CosObj::Name(b"Image".to_vec()));
+        sm_dict.set(b"Width".to_vec(), CosObj::Int(4));
+        sm_dict.set(b"Height".to_vec(), CosObj::Int(4));
+        sm_dict.set(b"BitsPerComponent".to_vec(), CosObj::Int(8));
+        sm_dict.set(b"ColorSpace".to_vec(), CosObj::Name(b"DeviceGray".to_vec()));
+        sm_dict.set(b"Length".to_vec(), CosObj::Int(smask_pixels.len() as i64));
+        let smask_id = builder.alloc(CosObj::Stream {
+            dict: sm_dict,
+            data: StreamData::Owned {
+                bytes: smask_pixels,
+                encoded: false,
+            },
+        });
+
+        let rgb_pixels = vec![255u8; 4 * 4 * 3];
+        let mut img_dict = CosDict::new();
+        img_dict.set(b"Type".to_vec(), CosObj::Name(b"XObject".to_vec()));
+        img_dict.set(b"Subtype".to_vec(), CosObj::Name(b"Image".to_vec()));
+        img_dict.set(b"Width".to_vec(), CosObj::Int(4));
+        img_dict.set(b"Height".to_vec(), CosObj::Int(4));
+        img_dict.set(b"BitsPerComponent".to_vec(), CosObj::Int(8));
+        img_dict.set(b"ColorSpace".to_vec(), CosObj::Name(b"DeviceRGB".to_vec()));
+        img_dict.set(b"SMask".to_vec(), CosObj::Ref(smask_id));
+        img_dict.set(b"Length".to_vec(), CosObj::Int(rgb_pixels.len() as i64));
+        let img_id = builder.alloc(CosObj::Stream {
+            dict: img_dict,
+            data: StreamData::Owned {
+                bytes: rgb_pixels,
+                encoded: false,
+            },
+        });
+
+        let stream = b"q 100 0 0 100 50 50 cm /Im0 Do Q\n".to_vec();
+        let mut cdict = CosDict::new();
+        cdict.set(b"Length".to_vec(), CosObj::Int(stream.len() as i64));
+        let cid = builder.alloc(CosObj::Stream {
+            dict: cdict,
+            data: StreamData::Owned {
+                bytes: stream,
+                encoded: false,
+            },
+        });
+
+        let mut xobjs = CosDict::new();
+        xobjs.set(b"Im0".to_vec(), CosObj::Ref(img_id));
+        let mut res = CosDict::new();
+        res.set(b"XObject".to_vec(), CosObj::Dict(xobjs));
+        let mut pdict = CosDict::new();
+        pdict.set(b"Type".to_vec(), CosObj::Name(b"Page".to_vec()));
+        pdict.set(b"Parent".to_vec(), CosObj::Ref(pages_id));
+        pdict.set(
+            b"MediaBox".to_vec(),
+            CosObj::Array(vec![
+                CosObj::Int(0),
+                CosObj::Int(0),
+                CosObj::Int(200),
+                CosObj::Int(200),
+            ]),
+        );
+        pdict.set(b"Resources".to_vec(), CosObj::Dict(res));
+        pdict.set(b"Contents".to_vec(), CosObj::Ref(cid));
+        let page_id = builder.alloc(CosObj::Dict(pdict));
+
+        let mut pages = CosDict::new();
+        pages.set(b"Type".to_vec(), CosObj::Name(b"Pages".to_vec()));
+        pages.set(b"Count".to_vec(), CosObj::Int(1));
+        pages.set(b"Kids".to_vec(), CosObj::Array(vec![CosObj::Ref(page_id)]));
+        builder.set(pages_id, CosObj::Dict(pages));
+
+        let mut catalog = CosDict::new();
+        catalog.set(b"Type".to_vec(), CosObj::Name(b"Catalog".to_vec()));
+        catalog.set(b"Pages".to_vec(), CosObj::Ref(pages_id));
+        let root_id = builder.alloc(CosObj::Dict(catalog));
+        let pdf = builder.finish(root_id, None);
+
+        // Redact top half of the image (y in 100..150 -> v in 0.5..1.0).
+        let rbox = RedactionBox {
+            page_1based: 1,
+            rect: PdfRect {
+                x0: 50.0,
+                y0: 100.0,
+                x1: 150.0,
+                y1: 150.0,
+            },
+        };
+        let (out, rep) =
+            redact_boxes_with_decoder(&pdf, &[rbox], RedactionOptions::foi_default(), None)
+                .unwrap();
+        assert_eq!(rep.redacted_images, 1);
+
+        let mut c = PdfContainer::from_bytes(out).unwrap();
+        let ps = collect_pages(&mut c).unwrap();
+        let pd = c.resolve(ps[0].object_id).unwrap();
+        let res_d = c.deref(pd.as_dict().unwrap().get(b"Resources").unwrap()).unwrap();
+        let xobj_d = c.deref(res_d.as_dict().unwrap().get(b"XObject").unwrap()).unwrap();
+        let im_obj = c.deref(xobj_d.as_dict().unwrap().get(b"Im0").unwrap()).unwrap();
+        let CosObj::Stream { dict: im_dict, data: im_data } = im_obj else {
+            panic!("expected image stream");
+        };
+        let rgb = decode_stream_bytes(&im_dict, &im_data, c.raw_bytes()).unwrap();
+        // Top-left pixel (row 0) must be black; bottom-left pixel (row 3) must remain white.
+        assert_eq!(&rgb[0..3], &[0, 0, 0]);
+        assert_eq!(&rgb[12 * 3..12 * 3 + 3], &[255, 255, 255]);
+
+        // Verify /SMask had its redacted top half overwritten to solid opaque 255 (destroying 200 silhouette)
+        // while preserving bottom half transparency (40)!
+        let sm_obj = c.deref(im_dict.get(b"SMask").expect("SMask preserved")).unwrap();
+        let CosObj::Stream { dict: sm_d, data: sm_data } = sm_obj else {
+            panic!("expected SMask stream");
+        };
+        let alpha = decode_stream_bytes(&sm_d, &sm_data, c.raw_bytes()).unwrap();
+        assert_eq!(alpha[0], 255, "redacted SMask pixel must be solid opaque 255");
+        assert_eq!(alpha[12], 40, "unredacted SMask pixel must retain original alpha");
+    }
+
+    #[cfg(feature = "interpret")]
+    #[test]
+    fn foi_redaction_decodes_ccittfax_bilevel_scanned_image_via_hayro() {
+        let mut builder = crate::page_ops::PdfBuilder::new();
+        let pages_id = builder.alloc(CosObj::Null);
+
+        // Valid CCITT Group 4 (K=-1) 2-row all-white 8x2 bitstream:
+        // Row 0: V(0) = `1`, Row 1: V(0) = `1`, EOFB = `000000000001 000000000001`.
+        let fax_data = vec![0xC0u8, 0x04, 0x00, 0x40];
+        let mut dp = CosDict::new();
+        dp.set(b"K".to_vec(), CosObj::Int(-1));
+        dp.set(b"Columns".to_vec(), CosObj::Int(8));
+        dp.set(b"Rows".to_vec(), CosObj::Int(2));
+        let mut img_dict = CosDict::new();
+        img_dict.set(b"Type".to_vec(), CosObj::Name(b"XObject".to_vec()));
+        img_dict.set(b"Subtype".to_vec(), CosObj::Name(b"Image".to_vec()));
+        img_dict.set(b"Width".to_vec(), CosObj::Int(8));
+        img_dict.set(b"Height".to_vec(), CosObj::Int(2));
+        img_dict.set(b"BitsPerComponent".to_vec(), CosObj::Int(1));
+        img_dict.set(b"ColorSpace".to_vec(), CosObj::Name(b"DeviceGray".to_vec()));
+        img_dict.set(b"Filter".to_vec(), CosObj::Name(b"CCITTFaxDecode".to_vec()));
+        img_dict.set(b"DecodeParms".to_vec(), CosObj::Dict(dp));
+        img_dict.set(b"Length".to_vec(), CosObj::Int(fax_data.len() as i64));
+        let img_id = builder.alloc(CosObj::Stream {
+            dict: img_dict,
+            data: StreamData::Owned {
+                bytes: fax_data,
+                encoded: true,
+            },
+        });
+
+        let stream = b"q 100 0 0 100 50 50 cm /Im0 Do Q\n".to_vec();
+        let mut cdict = CosDict::new();
+        cdict.set(b"Length".to_vec(), CosObj::Int(stream.len() as i64));
+        let cid = builder.alloc(CosObj::Stream {
+            dict: cdict,
+            data: StreamData::Owned {
+                bytes: stream,
+                encoded: false,
+            },
+        });
+
+        let mut xobjs = CosDict::new();
+        xobjs.set(b"Im0".to_vec(), CosObj::Ref(img_id));
+        let mut res = CosDict::new();
+        res.set(b"XObject".to_vec(), CosObj::Dict(xobjs));
+        let mut pdict = CosDict::new();
+        pdict.set(b"Type".to_vec(), CosObj::Name(b"Page".to_vec()));
+        pdict.set(b"Parent".to_vec(), CosObj::Ref(pages_id));
+        pdict.set(
+            b"MediaBox".to_vec(),
+            CosObj::Array(vec![
+                CosObj::Int(0),
+                CosObj::Int(0),
+                CosObj::Int(200),
+                CosObj::Int(200),
+            ]),
+        );
+        pdict.set(b"Resources".to_vec(), CosObj::Dict(res));
+        pdict.set(b"Contents".to_vec(), CosObj::Ref(cid));
+        let page_id = builder.alloc(CosObj::Dict(pdict));
+
+        let mut pages = CosDict::new();
+        pages.set(b"Type".to_vec(), CosObj::Name(b"Pages".to_vec()));
+        pages.set(b"Count".to_vec(), CosObj::Int(1));
+        pages.set(b"Kids".to_vec(), CosObj::Array(vec![CosObj::Ref(page_id)]));
+        builder.set(pages_id, CosObj::Dict(pages));
+
+        let mut catalog = CosDict::new();
+        catalog.set(b"Type".to_vec(), CosObj::Name(b"Catalog".to_vec()));
+        catalog.set(b"Pages".to_vec(), CosObj::Ref(pages_id));
+        let root_id = builder.alloc(CosObj::Dict(catalog));
+        let pdf = builder.finish(root_id, None);
+
+        // Redact left half of the CCITTFax G4 scanned image (without any external image_decoder!).
+        let rbox = RedactionBox {
+            page_1based: 1,
+            rect: PdfRect {
+                x0: 50.0,
+                y0: 50.0,
+                x1: 100.0,
+                y1: 150.0,
+            },
+        };
+        let (out, rep) =
+            redact_boxes_with_decoder(&pdf, &[rbox], RedactionOptions::foi_default(), None)
+                .unwrap();
+        assert_eq!(rep.redacted_images, 1);
+
+        let mut c = PdfContainer::from_bytes(out).unwrap();
+        let ps = collect_pages(&mut c).unwrap();
+        let pd = c.resolve(ps[0].object_id).unwrap();
+        let res_d = c.deref(pd.as_dict().unwrap().get(b"Resources").unwrap()).unwrap();
+        let xobj_d = c.deref(res_d.as_dict().unwrap().get(b"XObject").unwrap()).unwrap();
+        let im_obj = c.deref(xobj_d.as_dict().unwrap().get(b"Im0").unwrap()).unwrap();
+        let CosObj::Stream { dict: im_dict, data: im_data } = im_obj else {
+            panic!("expected image stream");
+        };
+        assert_eq!(im_dict.get_name(b"Filter"), Some(b"FlateDecode".as_slice()));
+        let rgb = decode_stream_bytes(&im_dict, &im_data, c.raw_bytes()).unwrap();
+        // Left pixel (x=0) must be black (0,0,0); right pixel (x=7) must remain white (255,255,255).
+        assert_eq!(&rgb[0..3], &[0, 0, 0]);
+        assert_eq!(&rgb[7 * 3..7 * 3 + 3], &[255, 255, 255]);
+    }
+
+    #[cfg(feature = "interpret")]
+    fn build_simple_courier_pdf(stream: &[u8]) -> Vec<u8> {
+        let mut f1 = CosDict::new();
+        f1.set(b"Type".to_vec(), CosObj::Name(b"Font".to_vec()));
+        f1.set(b"Subtype".to_vec(), CosObj::Name(b"Type1".to_vec()));
+        f1.set(b"BaseFont".to_vec(), CosObj::Name(b"Courier".to_vec()));
+        let mut fonts = CosDict::new();
+        fonts.set(b"F1".to_vec(), CosObj::Dict(f1));
+        let mut res = CosDict::new();
+        res.set(b"Font".to_vec(), CosObj::Dict(fonts));
+        build_pdf_with_page_streams(vec![(stream.to_vec(), res)])
+    }
+
+    #[cfg(feature = "interpret")]
+    #[test]
+    fn foi_redaction_unlocks_password_encrypted_pdf_into_unencrypted_disclosed_copy() {
+        let plain =
+            build_simple_courier_pdf(b"BT /F1 12 Tf 72 720 Td (Public TEL 090-1234-5678) Tj ET\n");
+        let mut seed = 0x5Au8;
+        let mut rng = |buf: &mut [u8]| {
+            for b in buf.iter_mut() {
+                seed = seed.wrapping_mul(31).wrapping_add(7);
+                *b = seed;
+            }
+        };
+        let encrypted = PdfContainer::encrypt_bytes_aes256(
+            plain,
+            "user-secret",
+            Some("owner-secret"),
+            crate::Permissions::ALL,
+            true,
+            &mut rng,
+        )
+        .unwrap();
+        assert!(PdfContainer::from_bytes(encrypted.clone()).is_err());
+
+        let unlocked = PdfContainer::decrypt_to_unencrypted(&encrypted, "user-secret").unwrap();
+        let cands = scan_redaction_candidates(&unlocked, None, &[], &[PiiPreset::Phone]).unwrap();
+        assert_eq!(cands.len(), 1);
+        let rbox = RedactionBox {
+            page_1based: cands[0].page_1based,
+            rect: cands[0].rect,
+        };
+
+        let (redacted, rep) = redact_boxes_with_password_and_decoder(
+            &encrypted,
+            Some("user-secret"),
+            &[rbox],
+            RedactionOptions::foi_default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(rep.boxes_applied, 1);
+
+        let readiness = inspect_foi_readiness(&redacted, &[PiiPreset::Phone], &["090-1234-5678"]).unwrap();
+        assert!(readiness.ready, "unlocked redacted PDF must be unencrypted and FOI-ready: {:?}", readiness.checks);
+        assert!(!readiness.is_encrypted);
+    }
+
+    #[cfg(feature = "interpret")]
+    #[test]
+    fn generate_foi_review_vector_overlay_pdf_preserves_text_with_translucent_crimson_boxes() {
+        let plain =
+            build_simple_courier_pdf(b"BT /F1 12 Tf 72 720 Td (Secret 090-1234-5678) Tj ET\n");
+        let rbox = RedactionBox {
+            page_1based: 1,
+            rect: PdfRect {
+                x0: 110.0,
+                y0: 714.0,
+                x1: 240.0,
+                y1: 734.0,
+            },
+        };
+        let preview = generate_foi_review_vector_overlay_pdf(&plain, &[rbox]).unwrap();
+        let hits = scan_redaction_candidates(&preview, None, &["090-1234-5678"], &[]).unwrap();
+        assert!(!hits.is_empty(), "vector review preview must keep original text readable");
+        let mut c = PdfContainer::from_bytes(preview).unwrap();
+        let ps = collect_pages(&mut c).unwrap();
+        let pd = c.resolve(ps[0].object_id).unwrap();
+        let res = c.deref(pd.as_dict().unwrap().get(b"Resources").unwrap()).unwrap();
+        let gs = c.deref(res.as_dict().unwrap().get(b"ExtGState").unwrap()).unwrap();
+        assert!(gs.as_dict().unwrap().get(b"GS_SoraneRev").is_some());
     }
 }
 

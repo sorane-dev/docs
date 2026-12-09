@@ -132,7 +132,9 @@ if [[ "$TARGET_PROFILE" == "release" ]]; then
   export CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-symbols}"
   export IBIS_OFFICE_DIST=1
   REMAP="--remap-path-prefix=$HOME/.cargo/registry/src=crates.io --remap-path-prefix=$HOME/.cargo/git/checkouts=git --remap-path-prefix=$HOME/.rustup=rustup --remap-path-prefix=$(pwd)=."
-  ANDROID_RUSTFLAGS="$ANDROID_RUSTFLAGS $REMAP -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--icf=all -C link-arg=-Wl,--pack-dyn-relocs=android"
+  # The Android NDK linker can mislink split AArch64 GOT references with ICF
+  # (LLVM #129122), causing native crashes in otherwise safe Rust code.
+  ANDROID_RUSTFLAGS="$ANDROID_RUSTFLAGS $REMAP -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--icf=none -C link-arg=-Wl,--pack-dyn-relocs=android"
 fi
 export "$RUSTFLAGS_VAR=$ANDROID_RUSTFLAGS"
 cargo ndk -t "$ANDROID_ABI" build --locked -p ibis-office-app --no-default-features --lib ${PROFILE_FLAG[@]+"${PROFILE_FLAG[@]}"}

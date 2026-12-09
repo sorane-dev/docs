@@ -5,6 +5,16 @@
 
 import { BodyTooLargeError, readBody, readJsonObject } from './request-body.js';
 import { HELP_FILES, normalizeHelpLocale, type HelpFile, type HelpLocale } from './help-content.js';
+import {
+  buildClearCookieHeader,
+  buildSetCookieHeader,
+  cookieFlags,
+  jsonResponse as json,
+  parseCookies,
+  refreshOAuthToken,
+  sealCookiePayload,
+  unsealCookiePayload,
+} from './oauth-client.js';
 
 export interface GitHubVaultEnv {
   GITHUB_APP_CLIENT_ID?: string;
@@ -41,42 +51,10 @@ const SUPPORTED_EXT_RE = /\.(?:md|markdown|docx|xlsx|pptx|csv|tsv|jtd|vsdx|xdw|j
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const SAFE_BRANCH_RE = /^[A-Za-z0-9._/-]{1,120}$/;
 
-function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-      ...extraHeaders,
-    },
-  });
-}
-
-function parseCookies(header: string | null): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!header) return out;
-  for (const part of header.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx <= 0) continue;
-    const k = part.slice(0, idx).trim();
-    const v = part.slice(idx + 1).trim();
-    if (k) out[k] = v;
-  }
-  return out;
-}
-
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function fromBase64Url(str: string): Uint8Array {
-  const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (str.length % 4)) % 4);
-  const binary = atob(padded);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-  return out;
 }
 
 function toBase64(bytes: Uint8Array): string {
@@ -90,52 +68,30 @@ function toBase64(bytes: Uint8Array): string {
 
 const GITHUB_COOKIE_KDF_DOMAIN = 'sorane.github-vault.cookie.v1\u0000';
 
-async function deriveKey(secret: string): Promise<CryptoKey> {
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${GITHUB_COOKIE_KDF_DOMAIN}${secret}`));
-  return crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
-}
-
 export async function sealSession(payload: GitHubSessionPayload, secret: string): Promise<string> {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveKey(secret);
-  const plaintext = new TextEncoder().encode(JSON.stringify(payload));
-  const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext));
-  const combined = new Uint8Array(iv.length + ciphertext.length);
-  combined.set(iv, 0);
-  combined.set(ciphertext, iv.length);
-  return toBase64Url(combined);
+  return sealCookiePayload(GITHUB_COOKIE_KDF_DOMAIN, secret, payload, 'concat');
 }
 
 export async function unsealSession(token: string, secret: string): Promise<GitHubSessionPayload | null> {
-  try {
-    const raw = fromBase64Url(token);
-    if (raw.length < 13) return null;
-    const iv = raw.slice(0, 12);
-    const ciphertext = raw.slice(12);
-    const key = await deriveKey(secret);
-    const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
-    const parsed = JSON.parse(new TextDecoder().decode(plaintext)) as Partial<GitHubSessionPayload>;
-    if (typeof parsed.accessToken !== 'string' || typeof parsed.login !== 'string') return null;
-    return {
-      accessToken: parsed.accessToken,
-      ...(typeof parsed.refreshToken === 'string' ? { refreshToken: parsed.refreshToken } : {}),
-      ...(typeof parsed.expiresAt === 'number' ? { expiresAt: parsed.expiresAt } : {}),
-      login: parsed.login,
-      vault: parsed.vault ?? null,
-      iat: typeof parsed.iat === 'number' ? parsed.iat : 0,
-    };
-  } catch {
-    return null;
-  }
+  const parsed = await unsealCookiePayload<Partial<GitHubSessionPayload>>(
+    GITHUB_COOKIE_KDF_DOMAIN,
+    secret,
+    token,
+    'concat',
+  );
+  if (!parsed || typeof parsed.accessToken !== 'string' || typeof parsed.login !== 'string') return null;
+  return {
+    accessToken: parsed.accessToken,
+    ...(typeof parsed.refreshToken === 'string' ? { refreshToken: parsed.refreshToken } : {}),
+    ...(typeof parsed.expiresAt === 'number' ? { expiresAt: parsed.expiresAt } : {}),
+    login: parsed.login,
+    vault: parsed.vault ?? null,
+    iat: typeof parsed.iat === 'number' ? parsed.iat : 0,
+  };
 }
 
 function isConfigured(env: GitHubVaultEnv): boolean {
   return Boolean(env.GITHUB_APP_CLIENT_ID && env.GITHUB_APP_CLIENT_SECRET && env.GITHUB_SESSION_SECRET);
-}
-
-function cookieFlags(request: Request): string {
-  const secure = new URL(request.url).protocol === 'https:' ? '; Secure' : '';
-  return `HttpOnly; SameSite=Lax; Path=/${secure}`;
 }
 
 function sanitizeRootPath(raw: unknown): string {
@@ -518,46 +474,37 @@ export async function dispatchGitHubVault(request: Request, env: GitHubVaultEnv)
 async function maybeRefreshGitHubSession(
   session: GitHubSessionPayload | null,
   env: GitHubVaultEnv,
-): Promise<{ session: GitHubSessionPayload | null; refreshed: boolean }> {
+): Promise<{ session: GitHubSessionPayload | null; refreshed: boolean; clearCookie: boolean }> {
   if (!session || !session.refreshToken || !session.expiresAt) {
-    return { session, refreshed: false };
+    return { session, refreshed: false, clearCookie: false };
   }
   if (Date.now() < session.expiresAt - 60_000) {
-    return { session, refreshed: false };
+    return { session, refreshed: false, clearCookie: false };
   }
-  try {
-    const res = await fetch('https://github.com/login/oauth/access_token', {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        'User-Agent': 'soraneDocs-Web',
-      },
-      body: JSON.stringify({
-        client_id: env.GITHUB_APP_CLIENT_ID!,
-        client_secret: env.GITHUB_APP_CLIENT_SECRET!,
-        grant_type: 'refresh_token',
-        refresh_token: session.refreshToken,
-      }),
-    });
-    if (!res.ok) return { session, refreshed: false };
-    const data = (await res.json()) as {
-      access_token?: string;
-      refresh_token?: string;
-      expires_in?: number;
-    };
-    if (!data.access_token) return { session, refreshed: false };
+  const result = await refreshOAuthToken({
+    tokenEndpoint: 'https://github.com/login/oauth/access_token',
+    clientId: env.GITHUB_APP_CLIENT_ID!,
+    clientSecret: env.GITHUB_APP_CLIENT_SECRET!,
+    refreshToken: session.refreshToken,
+    bodyFormat: 'json',
+    userAgent: 'soraneDocs-Web',
+  });
+  if (result.status === 'ok') {
     const updated: GitHubSessionPayload = {
       ...session,
-      accessToken: data.access_token,
-      refreshToken: data.refresh_token || session.refreshToken,
-      expiresAt: typeof data.expires_in === 'number' ? Date.now() + data.expires_in * 1000 : session.expiresAt,
+      accessToken: result.tokens.accessToken,
+      refreshToken: result.tokens.refreshToken || session.refreshToken,
+      expiresAt: typeof result.tokens.expiresIn === 'number'
+        ? Date.now() + result.tokens.expiresIn * 1000
+        : session.expiresAt,
       iat: Date.now(),
     };
-    return { session: updated, refreshed: true };
-  } catch {
-    return { session, refreshed: false };
+    return { session: updated, refreshed: true, clearCookie: false };
   }
+  if (result.status === 'invalid_grant') {
+    return { session: null, refreshed: false, clearCookie: true };
+  }
+  return { session, refreshed: false, clearCookie: false };
 }
 
 async function withRefreshedSessionCookie(
@@ -566,13 +513,19 @@ async function withRefreshedSessionCookie(
   session: GitHubSessionPayload | null,
   refreshed: boolean,
   secret: string,
+  clearCookie = false,
 ): Promise<Response> {
+  if (clearCookie && !response.headers.has('Set-Cookie')) {
+    const headers = new Headers(response.headers);
+    headers.append('Set-Cookie', buildClearCookieHeader(SESSION_COOKIE, request));
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  }
   if (!refreshed || !session || response.headers.has('Set-Cookie')) {
     return response;
   }
   const sealed = await sealSession(session, secret);
   const headers = new Headers(response.headers);
-  headers.append('Set-Cookie', `${SESSION_COOKIE}=${sealed}; Max-Age=${SESSION_MAX_AGE}; ${cookieFlags(request)}`);
+  headers.append('Set-Cookie', buildSetCookieHeader(SESSION_COOKIE, sealed, SESSION_MAX_AGE, request));
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
@@ -594,9 +547,10 @@ async function handleGitHubVault(request: Request, env: GitHubVaultEnv): Promise
     const rawSession = cookies[SESSION_COOKIE]
       ? await unsealSession(cookies[SESSION_COOKIE], env.GITHUB_SESSION_SECRET!)
       : null;
-    const { session, refreshed } = await maybeRefreshGitHubSession(rawSession, env);
+    const { session, refreshed, clearCookie } = await maybeRefreshGitHubSession(rawSession, env);
     if (!session) {
-      return json({ configured: true, loggedIn: false, login: null, vault: null, installUrl });
+      const res = json({ configured: true, loggedIn: false, login: null, vault: null, installUrl });
+      return withRefreshedSessionCookie(res, request, null, false, env.GITHUB_SESSION_SECRET!, clearCookie);
     }
     const res = json({
       configured: true,
@@ -722,9 +676,9 @@ async function handleGitHubVault(request: Request, env: GitHubVaultEnv): Promise
   const rawSession = cookies[SESSION_COOKIE]
     ? await unsealSession(cookies[SESSION_COOKIE], env.GITHUB_SESSION_SECRET!)
     : null;
-  const { session, refreshed } = await maybeRefreshGitHubSession(rawSession, env);
+  const { session, refreshed, clearCookie } = await maybeRefreshGitHubSession(rawSession, env);
   const res = await dispatchAuthenticatedGitHubRoutes(request, url, pathname, env, session, installUrl);
-  return withRefreshedSessionCookie(res, request, session, refreshed, env.GITHUB_SESSION_SECRET!);
+  return withRefreshedSessionCookie(res, request, session, refreshed, env.GITHUB_SESSION_SECRET!, clearCookie);
 }
 
 async function dispatchAuthenticatedGitHubRoutes(
@@ -790,7 +744,7 @@ async function dispatchAuthenticatedGitHubRoutes(
       tools?: unknown;
       purpose?: unknown;
     } | null;
-    if (!body || !Array.isArray(body.messages) || body.messages.length === 0 || body.messages.length > 36) {
+    if (!body || !Array.isArray(body.messages) || body.messages.length === 0 || body.messages.length > 96) {
       return json({ error: 'invalid_message' }, 400);
     }
 
@@ -831,7 +785,7 @@ async function dispatchAuthenticatedGitHubRoutes(
       function: { name: string; description: string; parameters?: unknown };
     }> = [];
     if (Array.isArray(body.tools)) {
-      for (const tool of body.tools.slice(0, 32)) {
+      for (const tool of body.tools.slice(0, 96)) {
         if (!tool || typeof tool !== 'object') continue;
         const fn = (tool as { function?: { name?: unknown; description?: unknown; parameters?: unknown } }).function;
         if (!fn || typeof fn.name !== 'string' || !fn.name.trim()) continue;
@@ -918,7 +872,7 @@ async function dispatchAuthenticatedGitHubRoutes(
     let canCreateRepo = false;
     let repoSelection: string | null = null;
     let installSettingsUrl: string | null = null;
-    const instRes = await githubFetch('/user/installations?per_page=50', session.accessToken);
+    const instRes = await githubFetch('/user/installations?per_page=100', session.accessToken);
     if (instRes.status === 401) {
       return json(
         { error: 'GitHub の認証トークンが期限切れです。再ログインしてください。', reauthRequired: true },
@@ -949,46 +903,61 @@ async function dispatchAuthenticatedGitHubRoutes(
           personalInst.permissions?.administration === 'write';
         canCreateRepo = hasCreatePerm && personalInst.repository_selection !== 'selected';
       }
-      for (const inst of installations.slice(0, 10)) {
-        const repoRes = await githubFetch(
-          `/user/installations/${inst.id}/repositories?per_page=100`,
-          session.accessToken,
-        );
-        if (!repoRes.ok) continue;
-        const repoData = (await repoRes.json()) as {
-          repositories?: Array<{
-            full_name: string;
-            name: string;
-            owner: { login: string };
-            default_branch?: string;
-            private?: boolean;
-            updated_at?: string;
-          }>;
-        };
-        for (const r of repoData.repositories ?? []) {
-          collected.set(r.full_name, {
-            owner: r.owner.login,
-            repo: r.name,
-            fullName: r.full_name,
-            defaultBranch: r.default_branch || 'main',
-            private: Boolean(r.private),
-            updatedAt: r.updated_at || '',
-          });
+      const REPO_PAGE_SIZE = 100;
+      const MAX_REPO_PAGE_REQUESTS = 10;
+      let pageRequests = 0;
+      outer: for (const inst of installations) {
+        for (let page = 1; page <= MAX_REPO_PAGE_REQUESTS; page++) {
+          if (pageRequests >= MAX_REPO_PAGE_REQUESTS) break outer;
+          pageRequests += 1;
+          const repoRes = await githubFetch(
+            `/user/installations/${inst.id}/repositories?per_page=${REPO_PAGE_SIZE}&page=${page}`,
+            session.accessToken,
+          );
+          if (!repoRes.ok) break;
+          const repoData = (await repoRes.json()) as {
+            repositories?: Array<{
+              full_name: string;
+              name: string;
+              owner: { login: string };
+              default_branch?: string;
+              private?: boolean;
+              updated_at?: string;
+            }>;
+          };
+          const batch = repoData.repositories ?? [];
+          for (const r of batch) {
+            collected.set(r.full_name, {
+              owner: r.owner.login,
+              repo: r.name,
+              fullName: r.full_name,
+              defaultBranch: r.default_branch || 'main',
+              private: Boolean(r.private),
+              updatedAt: r.updated_at || '',
+            });
+          }
+          if (batch.length < REPO_PAGE_SIZE) break;
         }
       }
     }
 
     // 2. Fallback to /user/repos if installation list is empty (e.g., OAuth App mode).
     if (collected.size === 0) {
-      const userReposRes = await githubFetch('/user/repos?sort=updated&per_page=50', session.accessToken);
-      if (userReposRes.status === 401) {
-        return json(
-          { error: 'GitHub の認証トークンが期限切れです。再ログインしてください。', reauthRequired: true },
-          401,
-          { 'Set-Cookie': `${SESSION_COOKIE}=; Max-Age=0; ${cookieFlags(request)}` },
+      const REPO_PAGE_SIZE = 100;
+      const MAX_USER_REPO_PAGES = 10;
+      for (let page = 1; page <= MAX_USER_REPO_PAGES; page++) {
+        const userReposRes = await githubFetch(
+          `/user/repos?sort=updated&per_page=${REPO_PAGE_SIZE}&page=${page}`,
+          session.accessToken,
         );
-      }
-      if (userReposRes.ok) {
+        if (userReposRes.status === 401) {
+          return json(
+            { error: 'GitHub の認証トークンが期限切れです。再ログインしてください。', reauthRequired: true },
+            401,
+            { 'Set-Cookie': `${SESSION_COOKIE}=; Max-Age=0; ${cookieFlags(request)}` },
+          );
+        }
+        if (!userReposRes.ok) break;
         const list = (await userReposRes.json()) as Array<{
           full_name: string;
           name: string;
@@ -1007,6 +976,7 @@ async function dispatchAuthenticatedGitHubRoutes(
             updatedAt: r.updated_at || '',
           });
         }
+        if (list.length < REPO_PAGE_SIZE) break;
       }
     }
 
@@ -1662,6 +1632,64 @@ async function dispatchAuthenticatedGitHubRoutes(
       sha: putData.content?.sha ?? null,
       commitSha: putData.commit?.sha ?? null,
       commitUrl: putData.commit?.html_url ?? null,
+    });
+  }
+
+  if (pathname === '/api/github/file' && request.method === 'DELETE') {
+    if (!session.vault) return json({ error: 'No Vault repository selected.' }, 400);
+    const filePath = sanitizeRelativeFilePath(url.searchParams.get('path'));
+    if (!filePath) return json({ error: 'Invalid path parameter.' }, 400);
+    const message = (request.headers.get('X-Commit-Message') || `Delete ${filePath} via soraneDocs`).slice(0, 200);
+    const ifMatch = request.headers.get('If-Match')?.replace(/^"+|"+$/g, '').trim() || undefined;
+    const { owner, repo, branch } = session.vault;
+
+    let sha = ifMatch;
+    if (!sha) {
+      const existingRes = await githubFetch(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodeGitHubPath(filePath)}?ref=${encodeURIComponent(branch)}`,
+        session.accessToken,
+      );
+      if (existingRes.status === 404) {
+        return json({ ok: true, deleted: false });
+      }
+      if (!existingRes.ok) {
+        return json({ error: 'Failed to read file metadata from GitHub.' }, existingRes.status);
+      }
+      const existing = (await existingRes.json().catch(() => ({}))) as { sha?: string };
+      sha = existing.sha;
+    }
+    if (!sha) {
+      return json({ error: 'Missing blob SHA for delete.' }, 400);
+    }
+
+    const delRes = await githubFetch(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodeGitHubPath(filePath)}`,
+      session.accessToken,
+      {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message,
+          sha,
+          branch,
+        }),
+      },
+    );
+    if (delRes.status === 404) {
+      return json({ ok: true, deleted: false });
+    }
+    const delData = (await delRes.json().catch(() => ({}))) as {
+      commit?: { sha?: string; html_url?: string };
+      message?: string;
+    };
+    if (!delRes.ok) {
+      return json({ error: delData.message || 'Failed to delete file from GitHub.' }, delRes.status);
+    }
+    return json({
+      ok: true,
+      deleted: true,
+      commitSha: delData.commit?.sha ?? null,
+      commitUrl: delData.commit?.html_url ?? null,
     });
   }
 

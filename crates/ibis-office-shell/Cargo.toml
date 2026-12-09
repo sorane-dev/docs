@@ -7,6 +7,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+percent-encoding = "2"
 sha1 = { version = "0.10", features = ["oid"] }
 zeroize = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -21,13 +22,14 @@ ibis-ooxml.workspace = true
 x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
 sha2 = { version = "0.10", features = ["oid"] }
 ibis-doc-model.workspace = true
+ibis-doc-service.workspace = true
 sorane-vc.workspace = true
 sorane-identity.workspace = true
 ibis-formats.workspace = true
 ibis-jtd.workspace = true
 ibis-lawtext.workspace = true
 ibis-odf.workspace = true
-ibis-pdf = { path = "../ibis-pdf" }
+ibis-pdf = { path = "../ibis-pdf", features = ["interpret"] }
 ibis-ocr = { workspace = true, default-features = false }
 ibis-asr = { workspace = true, default-features = false }
 ibis-ofd.workspace = true
@@ -44,6 +46,12 @@ serde = { version = "1", features = ["derive"] }
 moxcms = "0.8"
 # The glyphs of a font embedded in a pasted PDF (pdf_picture.rs). Already in the tree (MIT OR Apache-2.0).
 ttf-parser = "0.25"
+
+# The random bytes of a password-protected save (the OS generator on every OS, Web Crypto on WASM).
+getrandom = "0.3"
+# The AI keys' seal (ai/key_seal.rs, 2026-12-01): AES-256-GCM and base64 (both pure Rust and already in the WASM graph).
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+base64 = "0.22"
 
 # The same declarations as ibis-office-app's (the app's `export` feature turns this one's on): the headless renderer
 # (headless.rs), the pictures put on and read from the clipboard (native_shape_clipboard.rs, svg_pdf.rs, svg_emf.rs,
@@ -71,19 +79,13 @@ harper-core = { version = "3.2", default-features = false }
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "rustls-tls"] }
 c2pa = { version = "0.92.2", default-features = false, features = ["rust_native_crypto"] }
-ibis-doc-service.workspace = true
-base64 = "0.22"
 crc32fast = "1"
 encoding_rs = "0.8"
 sha2 = "0.10"
 time = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg", "tiff"] }
-# The random bytes of a password-protected save (the OS generator on every OS: /dev/urandom is not on Windows).
-getrandom = "0.3"
 ring = "0.17"
 url = "2"
-# The AI keys' seal (ai/key_seal.rs, 2026-12-01): AES-256-GCM (already in the build through turso) and base64 (as ibis-formats').
-aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 same-file = "1"
 ibis-office-updater = { path = "../ibis-office-updater" }
 notify = "7"
@@ -123,8 +125,9 @@ gpui-ios = { path = "../gpui-ios" }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 futures = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = { version = "0.3", features = ["wasm_js"] }
 wasm-bindgen = "0.2"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "gif"] }
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 

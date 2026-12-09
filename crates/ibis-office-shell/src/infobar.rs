@@ -124,13 +124,7 @@ impl InfoBarKind {
 impl BaseEditor {
     /// Whether the currently open document is password-protected (OOXML or PDF).
     pub fn is_document_password_protected(&self) -> bool {
-        let ooxml_protected = {
-            #[cfg(not(target_family = "wasm"))]
-            { self.protection_password.is_some() }
-            #[cfg(target_family = "wasm")]
-            { false }
-        };
-        ooxml_protected || self.presentation().pdf_protection.is_some()
+        self.protection_password.is_some() || self.presentation().pdf_protection.is_some()
     }
 
     /// Evaluate the AI Assistant DLP guard for the currently open document.

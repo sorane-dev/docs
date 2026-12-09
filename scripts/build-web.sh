@@ -64,6 +64,17 @@ fi
 mkdir -p www/samples/mermaid
 MERMAID_CORPUS_DEMO="$PWD/www/samples/mermaid" cargo test --locked -p ibis-formats --test mermaid_corpus
 
+if [[ "$PROFILE" == debug ]]; then
+  # Unoptimized (opt-level=0) debug Wasm exceeds WebAssembly's 1,000,000-function
+  # validator cap enforced by wasm-bindgen/walrus. Optimize for size without LTO
+  # or DWARF debuginfo to stay well below the cap while keeping debug builds
+  # fast and preserving target/dist/wasm32-unknown-unknown/debug/.
+  export CARGO_PROFILE_DEV_OPT_LEVEL="${CARGO_PROFILE_DEV_OPT_LEVEL:-s}"
+  export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
+  export CARGO_PROFILE_DEV_PANIC="${CARGO_PROFILE_DEV_PANIC:-abort}"
+  export CARGO_PROFILE_DEV_LTO="${CARGO_PROFILE_DEV_LTO:-false}"
+fi
+
 # A deep UI tree needs more than wasm-ld's default 1 MiB stack in debug builds
 # (gpui-component's own web gallery does the same).
 # The paths of this machine are not to go into the wasm (see bundle-macos.sh):

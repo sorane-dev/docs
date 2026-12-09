@@ -1,0 +1,2049 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) masanork
+// Additional terms under AGPL-3.0 section 7(b): see NOTICE.
+//! Design-system-driven document template foundation for Markdown → DOCX & PPTX.
+//!
+//! Provides:
+//! - [`DocumentMeta`]: format-agnostic metadata IR (document/DS number, series,
+//!   title, subtitle, date, organization, Normative/Informative conformance, draft
+//!   stage & label) shared across DOCX and PPTX generators.
+//! - Theme- and profile-driven DOCX rendering (cover page with pluggable
+//!   [`CoverAccentStyle`], badge bar, sensitivity handling card, TOC, chapter &
+//!   section headings, table styles, running header & right-aligned page footer).
+
+use std::collections::BTreeMap;
+use std::io::Cursor;
+
+use ibis_doc_model::{
+    AltText, Block, BorderStyle, Emu, EmuSize, FlowAlign, FlowBorder, FlowCell, FlowDocument,
+    FlowParagraph, FlowRow, FlowRun, FlowRunKind, FlowRunStyle, FlowStyle, FlowStyles, FlowTable,
+    LineHeight, Media, MediaFormat, MediaId, ParaFormat, PictureLook, Rgb, RunFormat, StyleKind,
+    TabAlign, TabChange, TabLeader, TabStop, ThemeFontLang, Watermark,
+};
+
+use crate::design_system::{
+    ChapterHeadingStyle, CoverAccentStyle, DesignSystemTheme, DocumentTemplateProfile,
+    SectionRuleStyle, TableVisualStyle,
+};
+use crate::design_system_lint::wcag_contrast_ratio;
+use crate::sensitivity::SensitivityLabel;
+
+const EMU_PER_PT: i64 = 12_700;
+
+// Neutral UI & Draft badge colours shared across design systems.
+// TABLE_BORDER (#8E95A0) achieves >= 3.0:1 against white (WCAG 2.1 SC 1.4.11 Non-text Contrast).
+const TABLE_STRIPE: Rgb = Rgb(0xF8FAFC);
+const TABLE_BORDER: Rgb = Rgb(0x8E95A0);
+const TOC_RULE: Rgb = Rgb(0x64748B);
+pub(super) const DRAFT_BG: Rgb = Rgb(0xFFF7ED);
+pub(super) const DRAFT_BORDER: Rgb = Rgb(0xC2410C);
+pub(super) const DRAFT_TEXT: Rgb = Rgb(0x9A3412);
+
+/// Bookmark markers delimiting auto-generated cover/TOC chrome so DOCX → Markdown
+/// round-trip export cleanly omits synthetic template blocks without duplicating them.
+pub(super) const COVER_START_BOOKMARK: &str = "_sorane_cover_start";
+pub(super) const COVER_END_BOOKMARK: &str = "_sorane_cover_end";
+pub(super) const TOC_HEADING_BOOKMARK: &str = "_sorane_toc_heading";
+pub(super) const TOC_BREAK_BOOKMARK: &str = "_sorane_toc_break";
+
+/// Normative / Informative conformance classification shown on guideline covers & slides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NormativeStatus {
+    Normative,
+    Informative,
+}
+
+impl NormativeStatus {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Normative => "Normative",
+            Self::Informative => "Informative",
+        }
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "normative" | "規定" | "規範" | "mandatory" | "true" => Some(Self::Normative),
+            "informative" | "参考" | "情報" | "解説" | "false" => Some(Self::Informative),
+            _ => None,
+        }
+    }
+}
+
+/// Format-agnostic document metadata IR parsed from YAML frontmatter and shared by DOCX & PPTX.
+#[derive(Clone, Debug)]
+pub(super) struct DocumentMeta {
+    pub(super) ds_number: Option<String>,
+    pub(super) series: Option<String>,
+    pub(super) title: Option<String>,
+    pub(super) subtitle: Option<String>,
+    pub(super) date: Option<String>,
+    pub(super) organization: Option<String>,
+    pub(super) lang: Option<String>,
+    pub(super) normative_status: Option<NormativeStatus>,
+    pub(super) is_draft: bool,
+    pub(super) draft_label: Option<String>,
+    pub(super) version: Option<String>,
+    pub(super) draft_watermark: bool,
+    pub(super) cover: bool,
+    pub(super) default_design_system: &'static str,
+    pub(super) has_explicit_page_size: bool,
+    pub(super) has_explicit_margins: bool,
+    pub(super) has_explicit_header: bool,
+    pub(super) has_explicit_footer: bool,
+    pub(super) has_explicit_watermark: bool,
+}
+
+impl DocumentMeta {
+    /// Formatted draft badge text (e.g. `"DRAFT"` or `"DRAFT  v0.3"`).
+    pub(super) fn effective_draft_badge(&self) -> Option<String> {
+        if !self.is_draft {
+            return None;
+        }
+        if let Some(custom) = self.draft_label.as_deref().filter(|s| !s.trim().is_empty()) {
+            return Some(custom.trim().to_string());
+        }
+        if let Some(ver) = self.version.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(format!("DRAFT  {}", ver.trim()))
+        } else {
+            Some("DRAFT".to_string())
+        }
+    }
+
+    /// Running footer/header document identifier (e.g. `"DS-671.1  ユーザビリティ導入ガイドブック"`).
+    pub(super) fn running_doc_title(&self) -> String {
+        match (self.ds_number.as_deref(), self.title.as_deref()) {
+            (Some(ds), Some(t)) => format!("{ds}  {t}"),
+            (Some(ds), None) => ds.to_string(),
+            (None, Some(t)) => t.to_string(),
+            (None, None) => String::new(),
+        }
+    }
+
+    /// Whether any cover/slide badge metadata is present (useful for PPTX badge rendering).
+    pub(super) fn has_slide_badges(&self) -> bool {
+        self.ds_number.is_some() || self.normative_status.is_some() || self.is_draft
+    }
+}
+
+/// Concrete palette & font set resolved from [`DesignSystemTheme`].
+struct ResolvedStyle<'a> {
+    primary: Rgb,
+    secondary: Rgb,
+    text: Rgb,
+    muted: Rgb,
+    tint: Rgb,
+    border_accent: Rgb,
+    heading_font: String,
+    body_font: String,
+    east_asian_font: String,
+    profile: &'a DocumentTemplateProfile,
+}
+
+impl<'a> ResolvedStyle<'a> {
+    fn from_theme(theme: &DesignSystemTheme, profile: &'a DocumentTemplateProfile) -> Self {
+        let primary = theme.primary;
+        let secondary = theme.secondary;
+        let text = theme.text;
+        let muted = ensure_contrast(blend_rgb(text, Rgb::WHITE, 40), theme.surface, 4.5);
+        let tint = if theme.surface_subtle == Rgb::WHITE {
+            blend_rgb(primary, Rgb::WHITE, 90)
+        } else {
+            theme.surface_subtle
+        };
+        let border_accent = blend_rgb(primary, Rgb::WHITE, 75);
+        let body_font = theme
+            .body_font
+            .clone()
+            .unwrap_or_else(|| "Noto Sans JP".to_string());
+        let heading_font = theme
+            .heading_font
+            .clone()
+            .unwrap_or_else(|| body_font.clone());
+        let east_asian_font = theme
+            .east_asian_font
+            .clone()
+            .unwrap_or_else(|| "Noto Sans JP".to_string());
+
+        Self {
+            primary,
+            secondary,
+            text,
+            muted,
+            tint,
+            border_accent,
+            heading_font,
+            body_font,
+            east_asian_font,
+            profile,
+        }
+    }
+}
+
+fn blend_rgb(a: Rgb, b: Rgb, pct_b: u32) -> Rgb {
+    let pct_a = 100u32.saturating_sub(pct_b);
+    let mix = |ca: u8, cb: u8| -> u8 {
+        ((u32::from(ca) * pct_a + u32::from(cb) * pct_b + 50) / 100).min(255) as u8
+    };
+    Rgb::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+}
+
+/// Adjust `fg` toward black (on light backgrounds) or white (on dark backgrounds) until
+/// the WCAG 2.1 contrast ratio against `bg` reaches at least `min_ratio`.
+pub(crate) fn ensure_contrast(fg: Rgb, bg: Rgb, min_ratio: f64) -> Rgb {
+    if wcag_contrast_ratio(fg, bg) >= min_ratio {
+        return fg;
+    }
+    let target = if wcag_contrast_ratio(Rgb::BLACK, bg) >= wcag_contrast_ratio(Rgb::WHITE, bg) {
+        Rgb::BLACK
+    } else {
+        Rgb::WHITE
+    };
+    for step in (5..=100).step_by(5) {
+        let candidate = blend_rgb(fg, target, step);
+        if wcag_contrast_ratio(candidate, bg) >= min_ratio {
+            return candidate;
+        }
+    }
+    target
+}
+
+fn unquote(s: &str) -> String {
+    let s = s.trim();
+    if (s.starts_with('"') && s.ends_with('"') && s.len() >= 2)
+        || (s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2)
+    {
+        s[1..s.len() - 1]
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\")
+    } else {
+        s.to_string()
+    }
+}
+
+fn parse_bool_str(s: &str) -> bool {
+    matches!(
+        s.trim().to_ascii_lowercase().as_str(),
+        "true" | "yes" | "on" | "1"
+    )
+}
+
+fn is_dads_template_alias(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().replace('_', "-").as_str(),
+        "ds-guideline"
+            | "dads-guideline"
+            | "digital-agency-guideline"
+            | "ds671"
+            | "ds-671"
+            | "ds-guidebook"
+    )
+}
+
+fn is_generic_template_alias(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().replace('_', "-").as_str(),
+        "guideline" | "guidebook" | "standard" | "spec" | "specification" | "report" | "design-system"
+    )
+}
+
+/// Parse top-level YAML frontmatter into a shared [`DocumentMeta`].
+///
+/// Activates templated rendering when:
+/// - `doc_template` / `document_template` / `template` selects a guideline/spec/report template, OR
+/// - `design_system` is specified AND at least one structured document metadata field
+///   (`ds_number`, `doc_number`, `document_id`, `normative_status`, `conformance`, `normative`,
+///   `series`, `document_series`, `draft`, or draft `status`) is present.
+pub(super) fn parse_frontmatter(fm: &str, ds_name: Option<&str>) -> Option<DocumentMeta> {
+    let mut map: BTreeMap<String, String> = BTreeMap::new();
+    for raw_line in fm.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || raw_line.starts_with(char::is_whitespace)
+        {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let key = k.trim().to_ascii_lowercase().replace('-', "_");
+            let val = unquote(v);
+            if !val.is_empty() {
+                map.insert(key, val);
+            }
+        }
+    }
+
+    let raw_template = map
+        .get("doc_template")
+        .or_else(|| map.get("document_template"))
+        .or_else(|| map.get("template"))
+        .map(String::as_str);
+
+    let is_dads_alias = raw_template.is_some_and(is_dads_template_alias);
+    let is_generic_alias = raw_template.is_some_and(is_generic_template_alias);
+    let explicit_template = is_dads_alias || is_generic_alias;
+
+    let ds_number = map
+        .get("ds_number")
+        .or_else(|| map.get("doc_number"))
+        .or_else(|| map.get("document_id"))
+        .or_else(|| map.get("文書番号"))
+        .cloned();
+    let series = map
+        .get("series")
+        .or_else(|| map.get("document_series"))
+        .or_else(|| map.get("シリーズ"))
+        .cloned();
+    let normative_status = map
+        .get("normative_status")
+        .or_else(|| map.get("conformance"))
+        .or_else(|| map.get("document_status"))
+        .or_else(|| map.get("normative"))
+        .or_else(|| map.get("位置づけ"))
+        .and_then(|v| NormativeStatus::parse(v));
+
+    let status_is_draft = map
+        .get("status")
+        .or_else(|| map.get("stage"))
+        .or_else(|| map.get("ステータス"))
+        .is_some_and(|s| {
+            let low = s.trim().to_ascii_lowercase();
+            low.contains("draft")
+                || low.contains("wip")
+                || low.contains("review")
+                || low.contains("ドラフト")
+                || low.contains("素案")
+                || low.contains("案")
+                || low.contains("作業中")
+                || low.contains("検討中")
+        });
+    let flag_is_draft = map.get("draft").is_some_and(|v| parse_bool_str(v));
+    let is_draft = flag_is_draft || status_is_draft;
+
+    let has_structured_meta =
+        ds_number.is_some() || normative_status.is_some() || series.is_some() || is_draft;
+
+    if !explicit_template && !(ds_name.is_some() && has_structured_meta) {
+        return None;
+    }
+
+    let title = map.get("title").cloned();
+    let subtitle = map
+        .get("subtitle")
+        .or_else(|| map.get("english_title"))
+        .or_else(|| map.get("title_en"))
+        .or_else(|| map.get("subject"))
+        .cloned();
+    let date = map
+        .get("date")
+        .or_else(|| map.get("published_date"))
+        .or_else(|| map.get("issue_date"))
+        .or_else(|| map.get("発行日"))
+        .cloned();
+    let organization = map
+        .get("organization")
+        .or_else(|| map.get("publisher"))
+        .or_else(|| map.get("author"))
+        .or_else(|| map.get("creator"))
+        .or_else(|| map.get("発行組織"))
+        .cloned();
+    let lang = map
+        .get("lang")
+        .or_else(|| map.get("language"))
+        .or_else(|| map.get("言語"))
+        .cloned();
+    let version = map
+        .get("version")
+        .or_else(|| map.get("版"))
+        .or_else(|| map.get("バージョン"))
+        .cloned();
+    let draft_label = map
+        .get("draft_label")
+        .or_else(|| map.get("status_label"))
+        .or_else(|| map.get("ドラフトラベル"))
+        .cloned();
+
+    let draft_watermark = map
+        .get("draft_watermark")
+        .map_or(true, |v| parse_bool_str(v));
+    let cover = map.get("cover").map_or(true, |v| parse_bool_str(v));
+
+    let has_explicit_page_size = map.contains_key("size")
+        || map.contains_key("paper")
+        || map.contains_key("page");
+    let has_explicit_margins = map.contains_key("margins")
+        || map.contains_key("margin_top")
+        || map.contains_key("margin_bottom")
+        || map.contains_key("margin_left")
+        || map.contains_key("margin_right");
+    let has_explicit_header = map.contains_key("header");
+    let has_explicit_footer = map.contains_key("footer");
+    let has_explicit_watermark = map.contains_key("watermark");
+
+    Some(DocumentMeta {
+        ds_number,
+        series,
+        title,
+        subtitle,
+        date,
+        organization,
+        lang,
+        normative_status,
+        is_draft,
+        draft_label,
+        version,
+        draft_watermark,
+        cover,
+        default_design_system: if is_dads_alias { "dads" } else { "dads" },
+        has_explicit_page_size,
+        has_explicit_margins,
+        has_explicit_header,
+        has_explicit_footer,
+        has_explicit_watermark,
+    })
+}
+
+/// Parse metadata for PPTX slides without requiring `doc_template` (any frontmatter with
+/// `doc_number` / `ds_number` / `normative_status` / `draft` / `status: draft` works).
+pub(super) fn parse_presentation_meta(fm: &str, ds_name: Option<&str>) -> Option<DocumentMeta> {
+    if let Some(meta) = parse_frontmatter(fm, ds_name) {
+        return Some(meta);
+    }
+    parse_frontmatter(fm, Some("default"))
+}
+
+/// Apply page geometry, typography, heading rules, and optional draft watermark from
+/// [`DesignSystemTheme`] + [`DocumentTemplateProfile`].
+pub(super) fn apply_page_and_styles(
+    meta: &DocumentMeta,
+    theme: &DesignSystemTheme,
+    doc: &mut FlowDocument,
+    styles: &mut FlowStyles,
+) {
+    let default_profile = DocumentTemplateProfile::default();
+    let profile = theme.document_profile.as_ref().unwrap_or(&default_profile);
+    let rs = ResolvedStyle::from_theme(theme, profile);
+
+    // WCAG 2.4.2 (Page Titled) & 3.1.1 (Language of Page): propagate title, creator, and language
+    if doc.properties.title.is_none()
+        && let Some(title) = meta.title.as_deref().filter(|s| !s.trim().is_empty())
+    {
+        doc.properties.title = Some(title.trim().to_string());
+    }
+    if doc.properties.creator.is_none()
+        && let Some(org) = meta.organization.as_deref().filter(|s| !s.trim().is_empty())
+    {
+        doc.properties.creator = Some(org.trim().to_string());
+    }
+    if doc.theme_font_lang.is_none() {
+        let resolved_lang = meta.lang.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if let Some(lang) = resolved_lang {
+            let lower = lang.to_ascii_lowercase();
+            let (val, east_asia) = if lower.starts_with("ja") {
+                (Some("en-US".to_string()), Some(if lang.eq_ignore_ascii_case("ja") { "ja-JP".to_string() } else { lang.to_string() }))
+            } else if lower.starts_with("zh") || lower.starts_with("ko") {
+                (Some("en-US".to_string()), Some(lang.to_string()))
+            } else {
+                (Some(lang.to_string()), Some("ja-JP".to_string()))
+            };
+            doc.theme_font_lang = Some(ThemeFontLang { val, east_asia, bidi: None });
+        } else if meta.default_design_system == "dads"
+            || meta.title.as_deref().is_some_and(|t| t.chars().any(|c| c >= '\u{3000}'))
+        {
+            doc.theme_font_lang = Some(ThemeFontLang {
+                val: Some("en-US".to_string()),
+                east_asia: Some("ja-JP".to_string()),
+                bidi: None,
+            });
+        }
+    }
+
+    if !meta.has_explicit_page_size {
+        doc.page.size = EmuSize::new(11_906 * 635, 16_838 * 635); // A4 portrait
+    }
+    if !meta.has_explicit_margins {
+        doc.page.top = profile.margin_top_emu;
+        doc.page.bottom = profile.margin_bottom_emu;
+        doc.page.left = profile.margin_left_emu;
+        doc.page.right = profile.margin_right_emu;
+    }
+
+    // Body defaults
+    let body_hp = profile.body_size_hp;
+    styles.defaults_run.font = Some(rs.body_font.clone());
+    styles.defaults_run.h_ansi_font = Some(rs.body_font.clone());
+    styles.defaults_run.east_asian_font = Some(rs.east_asian_font.clone());
+    styles.defaults_run.size = Some(body_hp);
+    styles.defaults_run.cs_size = Some(body_hp);
+    styles.defaults_run.color = Some(rs.text);
+
+    if let Some(normal_id) = styles
+        .default_paragraph
+        .clone()
+        .or_else(|| styles.paragraph_style_named("Normal").map(str::to_string))
+        && let Some(st) = styles.styles.get_mut(&normal_id)
+    {
+        st.run.font = Some(rs.body_font.clone());
+        st.run.h_ansi_font = Some(rs.body_font.clone());
+        st.run.east_asian_font = Some(rs.east_asian_font.clone());
+        st.run.size = Some(body_hp);
+        st.run.cs_size = Some(body_hp);
+        st.run.color = Some(rs.text);
+        st.run.theme_color = None;
+        st.para.line = Some(LineHeight::Auto(profile.line_height_240));
+        st.para.after = Some(6 * EMU_PER_PT);
+    }
+
+    let h1_border: (Option<FlowBorder>, Option<FlowBorder>) = match profile.chapter_heading {
+        ChapterHeadingStyle::BottomRule => (
+            Some(FlowBorder {
+                width: (2.0 * EMU_PER_PT as f64) as Emu,
+                color: rs.primary,
+                style: BorderStyle::Single,
+                space: 6 * EMU_PER_PT,
+                art: None,
+            }),
+            None,
+        ),
+        ChapterHeadingStyle::LeftAccentBar => (
+            None,
+            Some(FlowBorder {
+                width: (4.0 * EMU_PER_PT as f64) as Emu,
+                color: rs.primary,
+                style: BorderStyle::Single,
+                space: 8 * EMU_PER_PT,
+                art: None,
+            }),
+        ),
+        ChapterHeadingStyle::OversizedNumeralStack | ChapterHeadingStyle::Plain => (None, None),
+    };
+
+    let (h2_top_border, h2_bottom_border) = match profile.section_rule {
+        SectionRuleStyle::TopDotted => (
+            Some(FlowBorder {
+                width: (1.5 * EMU_PER_PT as f64) as Emu,
+                color: rs.primary,
+                style: BorderStyle::Dotted,
+                space: 8 * EMU_PER_PT,
+                art: None,
+            }),
+            None,
+        ),
+        SectionRuleStyle::TopSolid => (
+            Some(FlowBorder {
+                width: (1.0 * EMU_PER_PT as f64) as Emu,
+                color: rs.primary,
+                style: BorderStyle::Single,
+                space: 8 * EMU_PER_PT,
+                art: None,
+            }),
+            None,
+        ),
+        SectionRuleStyle::BottomThin => (
+            None,
+            Some(FlowBorder {
+                width: (0.75 * EMU_PER_PT as f64) as Emu,
+                color: rs.border_accent,
+                style: BorderStyle::Single,
+                space: 4 * EMU_PER_PT,
+                art: None,
+            }),
+        ),
+        SectionRuleStyle::None => (None, None),
+    };
+
+    let normal_id = styles.default_paragraph.clone();
+    let heading_specs: [(u8, u32, Rgb, i64, i64); 6] = [
+        (1, 2000, rs.primary, 18, 10),
+        (2, 1400, rs.primary, 16, 8),
+        (3, 1150, rs.primary, 12, 5),
+        (4, 1050, rs.secondary, 8, 4),
+        (5, 1000, rs.secondary, 6, 3),
+        (6, 950, rs.muted, 6, 3),
+    ];
+
+    for (level, size_hp, color, before_pt, after_pt) in heading_specs {
+        let name = format!("heading {level}");
+        let id = styles
+            .paragraph_style_named(&name)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Heading{level}"));
+        let entry = styles.styles.entry(id).or_insert_with(|| FlowStyle {
+            name: name.clone(),
+            kind: StyleKind::Paragraph,
+            based_on: normal_id.clone(),
+            next: normal_id.clone(),
+            quick: true,
+            ui_priority: Some(u32::from(level)),
+            auto_update: false,
+            conditional: Vec::new(),
+            num_id: None,
+            para: ParaFormat::default(),
+            run: RunFormat::default(),
+        });
+        entry.para.before = Some(before_pt * EMU_PER_PT);
+        entry.para.after = Some(after_pt * EMU_PER_PT);
+        entry.para.keep_next = Some(true);
+        entry.para.keep_lines = Some(true);
+        entry.para.align = Some(FlowAlign::Left);
+        if level == 1 {
+            if let Some(b) = h1_border.0 {
+                entry.para.borders[2] = Some(Some(b));
+            }
+            if let Some(b) = h1_border.1 {
+                entry.para.borders[3] = Some(Some(b));
+                entry.para.left = Some(4 * EMU_PER_PT);
+            }
+        } else if level == 2 {
+            if let Some(b) = h2_top_border {
+                entry.para.borders[0] = Some(Some(b));
+            }
+            if let Some(b) = h2_bottom_border {
+                entry.para.borders[2] = Some(Some(b));
+            }
+        }
+        entry.run.bold = Some(true);
+        entry.run.size = Some(size_hp);
+        entry.run.cs_size = Some(size_hp);
+        entry.run.color = Some(color);
+        entry.run.theme_color = None;
+        entry.run.font = Some(rs.heading_font.clone());
+        entry.run.h_ansi_font = Some(rs.heading_font.clone());
+        entry.run.east_asian_font = Some(rs.east_asian_font.clone());
+    }
+
+    // Automatic subtle DRAFT watermark when in draft stage and user didn't specify one
+    if meta.is_draft
+        && meta.draft_watermark
+        && !meta.has_explicit_watermark
+        && doc.watermark.is_none()
+    {
+        doc.watermark = Some(Watermark {
+            text: "DRAFT".to_string(),
+            font: rs.heading_font,
+            color: Rgb(0xD8DCE6),
+            semitransparent: true,
+            rotation: -45,
+            size: None,
+        });
+    }
+}
+
+/// Apply post-parse design-system document layout:
+/// - Style body tables according to [`TableVisualStyle`]
+/// - Style TOC entries with configurable `toc_title` and chapter dividers
+/// - Format chapter H1 headings according to [`ChapterHeadingStyle`]
+/// - Prepend cover page with [`CoverAccentStyle`], badges, and handling notice card
+/// - Set running header and right-aligned running footer (suppressed on cover via `title_page`)
+pub(super) fn apply_postprocess(
+    meta: &DocumentMeta,
+    theme: &DesignSystemTheme,
+    sensitivity: Option<&SensitivityLabel>,
+    doc: &mut FlowDocument,
+    media: &mut Vec<Media>,
+    next_media_id: &mut u64,
+) {
+    let default_profile = DocumentTemplateProfile::default();
+    let profile = theme.document_profile.as_ref().unwrap_or(&default_profile);
+    let rs = ResolvedStyle::from_theme(theme, profile);
+
+    let mut next_id = doc.new_id().max(1000);
+    let mut fresh_id = || {
+        let id = next_id;
+        next_id += 1;
+        id
+    };
+
+    // 1. Style GFM tables in body according to TableVisualStyle
+    for block in &mut doc.body {
+        if let Block::Table(table) = block {
+            style_table(table, &rs, &doc.styles, true);
+        }
+    }
+
+    // 1b. Harmonize GitHub Alert / callout accents with the theme's semantic palette
+    apply_semantic_callout_colors(doc, theme);
+
+    // 2. Style TOC blocks if `::: toc` was expanded
+    style_toc_section(doc, &rs, &mut fresh_id);
+
+    // 3. Format H1 chapter headings
+    format_chapter_headings(doc, &rs, meta.cover);
+
+    let content_width = (doc.page.size.width - doc.page.left - doc.page.right).max(1_000_000);
+
+    // 4. Prepend cover page
+    if meta.cover {
+        let cover_blocks = build_cover_blocks(
+            meta,
+            &rs,
+            sensitivity,
+            content_width,
+            &doc.styles,
+            media,
+            next_media_id,
+            &mut fresh_id,
+        );
+        doc.body.splice(0..0, cover_blocks);
+        doc.title_page = true;
+        doc.header_first.clear();
+        doc.footer_first.clear();
+        doc.linked[2] = false;
+        doc.linked[3] = false;
+    }
+
+    // 5. Running header (pages 2+)
+    if !meta.has_explicit_header {
+        if let Some(header_p) = build_running_header(meta, &rs, sensitivity, &doc.styles, &mut fresh_id) {
+            doc.header = vec![Block::Paragraph(header_p)];
+            doc.linked[0] = false;
+        }
+    }
+
+    // 6. Running footer (pages 2+): left doc title, right `<prefix>{page}`
+    if !meta.has_explicit_footer {
+        let footer_p = build_running_footer(meta, &rs, content_width, &doc.styles, &mut fresh_id);
+        doc.footer = vec![Block::Paragraph(footer_p)];
+        doc.linked[1] = false;
+    }
+}
+
+fn style_table(
+    table: &mut FlowTable,
+    rs: &ResolvedStyle<'_>,
+    styles: &FlowStyles,
+    update_table_borders: bool,
+) {
+    let thin_border = FlowBorder {
+        width: (0.5 * EMU_PER_PT as f64) as Emu,
+        color: TABLE_BORDER,
+        style: BorderStyle::Single,
+        space: 0,
+        art: None,
+    };
+    let header_bottom = FlowBorder {
+        width: (1.5 * EMU_PER_PT as f64) as Emu,
+        color: rs.primary,
+        style: BorderStyle::Single,
+        space: 0,
+        art: None,
+    };
+    let header_edge = FlowBorder {
+        width: (0.5 * EMU_PER_PT as f64) as Emu,
+        color: rs.border_accent,
+        style: BorderStyle::Single,
+        space: 0,
+        art: None,
+    };
+    let booktabs_top = FlowBorder {
+        width: (1.25 * EMU_PER_PT as f64) as Emu,
+        color: rs.text,
+        style: BorderStyle::Single,
+        space: 0,
+        art: None,
+    };
+    let booktabs_mid = FlowBorder {
+        width: (0.75 * EMU_PER_PT as f64) as Emu,
+        color: rs.text,
+        style: BorderStyle::Single,
+        space: 0,
+        art: None,
+    };
+
+    if update_table_borders {
+        match rs.profile.table_style {
+            TableVisualStyle::MinimalHorizontal => {
+                table.borders = [
+                    Some(Some(booktabs_top)),
+                    Some(None),
+                    Some(Some(booktabs_top)),
+                    Some(None),
+                    Some(Some(thin_border)),
+                    Some(None),
+                ];
+            }
+            TableVisualStyle::TintHeaderAccentBottom | TableVisualStyle::SolidHeader => {
+                table.borders = [
+                    Some(Some(thin_border)),
+                    Some(Some(thin_border)),
+                    Some(Some(thin_border)),
+                    Some(Some(thin_border)),
+                    Some(Some(thin_border)),
+                    Some(Some(thin_border)),
+                ];
+            }
+        }
+    }
+
+    let row_count = table.rows.len();
+    for (r_idx, row) in table.rows.iter_mut().enumerate() {
+        let is_header = row.header || r_idx == 0;
+        if r_idx == 0 {
+            // WCAG 1.3.1 / PDF/UA: emit <w:tblHeader/> so Word, LibreOffice, and screen readers
+            // treat the first row as semantic TH headers and repeat it across page breaks.
+            row.header = true;
+        }
+        // Prevent table rows from splitting mid-line across page boundaries (<w:cantSplit/>).
+        row.cant_split = true;
+        let is_last = r_idx + 1 == row_count;
+        let is_stripe = !is_header && r_idx % 2 == 0;
+
+        for cell in &mut row.cells {
+            cell.margins = [
+                5 * EMU_PER_PT,
+                7 * EMU_PER_PT,
+                5 * EMU_PER_PT,
+                7 * EMU_PER_PT,
+            ];
+
+            match rs.profile.table_style {
+                TableVisualStyle::TintHeaderAccentBottom => {
+                    if is_header {
+                        cell.shading = Some(rs.tint);
+                        cell.borders = [
+                            Some(header_edge),
+                            Some(header_edge),
+                            Some(header_bottom),
+                            Some(header_edge),
+                        ];
+                        cell.own_borders = [
+                            Some(Some(header_edge)),
+                            Some(Some(header_edge)),
+                            Some(Some(header_bottom)),
+                            Some(Some(header_edge)),
+                        ];
+                    } else {
+                        if is_stripe {
+                            cell.shading = Some(TABLE_STRIPE);
+                        }
+                        cell.borders = [Some(thin_border); 4];
+                    }
+                }
+                TableVisualStyle::SolidHeader => {
+                    if is_header {
+                        cell.shading = Some(rs.primary);
+                        cell.borders = [Some(header_bottom); 4];
+                        cell.own_borders = [Some(Some(header_bottom)); 4];
+                    } else {
+                        if is_stripe {
+                            cell.shading = Some(TABLE_STRIPE);
+                        }
+                        cell.borders = [Some(thin_border); 4];
+                    }
+                }
+                TableVisualStyle::MinimalHorizontal => {
+                    cell.shading = None;
+                    if is_header {
+                        cell.borders = [Some(booktabs_top), None, Some(booktabs_mid), None];
+                        cell.own_borders = [
+                            Some(Some(booktabs_top)),
+                            Some(None),
+                            Some(Some(booktabs_mid)),
+                            Some(None),
+                        ];
+                    } else if is_last {
+                        cell.borders = [None, None, Some(booktabs_top), None];
+                        cell.own_borders = [
+                            Some(None),
+                            Some(None),
+                            Some(Some(booktabs_top)),
+                            Some(None),
+                        ];
+                    } else {
+                        cell.borders = [None, None, Some(thin_border), None];
+                        cell.own_borders = [
+                            Some(None),
+                            Some(None),
+                            Some(Some(thin_border)),
+                            Some(None),
+                        ];
+                    }
+                }
+            }
+
+            for blk in &mut cell.blocks {
+                if let Block::Paragraph(p) = blk {
+                    p.direct.before = Some(0);
+                    p.direct.after = Some(0);
+                    // 1.45x line height (348/240) for WCAG 1.4.12 / DADS Japanese readability in cells
+                    p.direct.line = Some(LineHeight::Auto(348));
+                    if is_header {
+                        let hdr_color = match rs.profile.table_style {
+                            TableVisualStyle::SolidHeader => {
+                                ensure_contrast(Rgb::WHITE, rs.primary, 4.5)
+                            }
+                            TableVisualStyle::TintHeaderAccentBottom => {
+                                ensure_contrast(rs.primary, rs.tint, 4.5)
+                            }
+                            TableVisualStyle::MinimalHorizontal => rs.text,
+                        };
+                        for run in &mut p.runs {
+                            run.format.bold = Some(true);
+                            run.format.color = Some(hdr_color);
+                        }
+                    }
+                    p.resolve(styles);
+                }
+            }
+        }
+    }
+}
+
+fn style_toc_section(
+    doc: &mut FlowDocument,
+    rs: &ResolvedStyle<'_>,
+    fresh_id: &mut impl FnMut() -> u32,
+) {
+    let Some(start_idx) = doc.body.iter().position(|b| {
+        matches!(
+            b,
+            Block::Paragraph(p)
+                if p.field_start
+                    .as_deref()
+                    .is_some_and(|f| f.trim_start().starts_with("TOC"))
+        )
+    }) else {
+        return;
+    };
+
+    let end_idx = doc.body[start_idx..]
+        .iter()
+        .position(|b| matches!(b, Block::Paragraph(p) if p.field_end))
+        .map(|rel| start_idx + rel)
+        .unwrap_or(start_idx);
+
+    for (offset, block) in doc.body[start_idx..=end_idx].iter_mut().enumerate() {
+        if let Block::Paragraph(p) = block {
+            let left_emu = p.direct.left.unwrap_or(0);
+            let is_chapter = left_emu == 0;
+            if is_chapter {
+                p.direct.before = Some(if offset == 0 { 8 } else { 10 } * EMU_PER_PT);
+                p.direct.after = Some(4 * EMU_PER_PT);
+                p.direct.borders[0] = Some(Some(FlowBorder {
+                    width: (0.75 * EMU_PER_PT as f64) as Emu,
+                    color: TOC_RULE,
+                    style: BorderStyle::Single,
+                    space: 6 * EMU_PER_PT,
+                    art: None,
+                }));
+                for run in &mut p.runs {
+                    run.format.bold = Some(true);
+                    run.format.size = Some(1100);
+                    run.format.color = Some(rs.primary);
+                }
+            } else {
+                p.direct.before = Some(1 * EMU_PER_PT);
+                p.direct.after = Some(2 * EMU_PER_PT);
+                for run in &mut p.runs {
+                    run.format.size = Some(900);
+                    run.format.color = Some(rs.text);
+                }
+            }
+            p.resolve(&doc.styles);
+        }
+    }
+
+    let mut contents_p = FlowParagraph {
+        id: fresh_id(),
+        style: doc.styles.default_paragraph.clone(),
+        direct: ParaFormat {
+            align: Some(FlowAlign::Left),
+            before: Some(4 * EMU_PER_PT),
+            after: Some(12 * EMU_PER_PT),
+            keep_next: Some(true),
+            ..ParaFormat::default()
+        },
+        runs: vec![styled_run(&rs.profile.toc_title, 1500, true, rs.primary, rs, true)],
+        bookmarks: vec![TOC_HEADING_BOOKMARK.to_string()],
+        ..FlowParagraph::default()
+    };
+    contents_p.resolve(&doc.styles);
+    doc.body.insert(start_idx, Block::Paragraph(contents_p));
+
+    let after_toc = end_idx + 2;
+    let next_is_h1 = doc.body.get(after_toc).is_some_and(is_heading_1);
+    if !next_is_h1 {
+        let mut pb = FlowParagraph {
+            id: fresh_id(),
+            style: doc.styles.default_paragraph.clone(),
+            runs: vec![FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default())],
+            bookmarks: vec![TOC_BREAK_BOOKMARK.to_string()],
+            ..FlowParagraph::default()
+        };
+        pb.resolve(&doc.styles);
+        doc.body.insert(after_toc, Block::Paragraph(pb));
+    }
+}
+
+fn is_heading_1(block: &Block) -> bool {
+    let Block::Paragraph(p) = block else {
+        return false;
+    };
+    p.style.as_deref().is_some_and(|s| {
+        s.eq_ignore_ascii_case("Heading1") || s.eq_ignore_ascii_case("heading 1")
+    })
+}
+
+fn split_chapter_heading(text: &str) -> Option<(&str, &str)> {
+    let trimmed = text.trim();
+    let num_end = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if num_end == 0 || num_end > 2 {
+        return None;
+    }
+    let num = &trimmed[..num_end];
+    let rest = &trimmed[num_end..];
+    let rest = rest.strip_prefix('.').unwrap_or(rest);
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let title = rest.trim();
+    if title.is_empty() {
+        return None;
+    }
+    Some((num, title))
+}
+
+fn format_chapter_headings(doc: &mut FlowDocument, rs: &ResolvedStyle<'_>, has_cover: bool) {
+    let mut seen_h1 = 0usize;
+    let mut seen_non_empty_before_h1 = false;
+
+    for block in &mut doc.body {
+        if is_heading_1(block) {
+            if let Block::Paragraph(p) = block {
+                if seen_h1 > 0 || (seen_non_empty_before_h1 && !has_cover) || seen_non_empty_before_h1
+                {
+                    p.direct.page_break_before = Some(true);
+                }
+
+                if rs.profile.chapter_heading == ChapterHeadingStyle::OversizedNumeralStack {
+                    let full_text = p.text();
+                    if let Some((num, title)) = split_chapter_heading(&full_text) {
+                        let num_owned = num.to_string();
+                        let title_owned = title.to_string();
+                        let num_run = styled_run(&num_owned, 4800, false, rs.primary, rs, true);
+                        let br_run = FlowRun::new(FlowRunKind::LineBreak, FlowRunStyle::default());
+                        let title_run = styled_run(&title_owned, 2000, true, rs.primary, rs, true);
+                        p.runs = vec![num_run, br_run, title_run];
+                        p.direct.line = Some(LineHeight::Auto(276));
+                        p.direct.before = Some(0);
+                        p.direct.after = Some(16 * EMU_PER_PT);
+                    }
+                }
+                p.resolve(&doc.styles);
+            }
+            seen_h1 += 1;
+        } else {
+            seen_non_empty_before_h1 = true;
+        }
+    }
+}
+
+fn styled_run(
+    text: &str,
+    size_hp: u32,
+    bold: bool,
+    color: Rgb,
+    rs: &ResolvedStyle<'_>,
+    use_heading_font: bool,
+) -> FlowRun {
+    let font = if use_heading_font {
+        &rs.heading_font
+    } else {
+        &rs.body_font
+    };
+    let mut r = FlowRun::new(FlowRunKind::Text(text.to_string()), FlowRunStyle::default());
+    r.format = RunFormat {
+        font: Some(font.clone()),
+        h_ansi_font: Some(font.clone()),
+        east_asian_font: Some(rs.east_asian_font.clone()),
+        size: Some(size_hp),
+        cs_size: Some(size_hp),
+        bold: Some(bold),
+        color: Some(color),
+        ..RunFormat::default()
+    };
+    r
+}
+
+fn build_cover_blocks(
+    meta: &DocumentMeta,
+    rs: &ResolvedStyle<'_>,
+    sensitivity: Option<&SensitivityLabel>,
+    content_width: Emu,
+    styles: &FlowStyles,
+    media: &mut Vec<Media>,
+    next_media_id: &mut u64,
+    fresh_id: &mut impl FnMut() -> u32,
+) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    let default_style = styles.default_paragraph.clone();
+
+    let has_handling_card = sensitivity.is_some_and(|l| {
+        l.distribution_scope.is_some()
+            || l.distribution_purpose.is_some()
+            || l.handling_notice.is_some()
+            || l.owner.is_some()
+            || l.contact.is_some()
+            || l.valid_until.is_some()
+            || !l.tags.is_empty()
+    });
+
+    // Optional organization logo declared in `styles.yaml` (`document.cover_logo`)
+    if let Some(logo_path) = rs.profile.cover_logo.as_deref()
+        && let Some((format, bytes, px_w, px_h)) = load_image_asset(logo_path)
+    {
+        let logo_h = rs.profile.cover_logo_height_emu;
+        let logo_w = (((logo_h as f64) * (px_w as f64) / (px_h.max(1) as f64)).round() as Emu)
+            .clamp(logo_h / 2, content_width * 60 / 100);
+        let media_id = MediaId(*next_media_id);
+        *next_media_id += 1;
+        media.push(Media {
+            id: media_id,
+            format,
+            data: bytes.into(),
+        });
+        let logo_alt = meta
+            .organization
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|org| format!("{org} ロゴ"))
+            .unwrap_or_else(|| "組織ロゴ".to_string());
+        let mut logo_p = FlowParagraph {
+            id: fresh_id(),
+            style: default_style.clone(),
+            direct: ParaFormat {
+                align: Some(FlowAlign::Left),
+                before: Some(0),
+                after: Some(12 * EMU_PER_PT),
+                ..ParaFormat::default()
+            },
+            runs: vec![FlowRun::new(
+                FlowRunKind::Picture {
+                    media: media_id,
+                    size: EmuSize::new(logo_w, logo_h),
+                    look: PictureLook {
+                        alt_text: AltText {
+                            title: String::new(),
+                            description: logo_alt,
+                        },
+                        decorative: false,
+                        ..PictureLook::default()
+                    },
+                },
+                FlowRunStyle::default(),
+            )],
+            ..FlowParagraph::default()
+        };
+        logo_p.resolve(styles);
+        blocks.push(Block::Paragraph(logo_p));
+    }
+
+    // Build header text paragraphs (DS number + series, title, subtitle, date & org)
+    let mut header_blocks: Vec<Block> = Vec::new();
+
+    if meta.ds_number.is_some() || meta.series.is_some() {
+        let mut runs = Vec::new();
+        if let Some(ds) = &meta.ds_number {
+            runs.push(styled_run(ds, 2200, true, rs.primary, rs, true));
+        }
+        if let Some(series) = &meta.series {
+            if !runs.is_empty() {
+                runs.push(styled_run("   ", 1150, false, rs.primary, rs, true));
+            }
+            runs.push(styled_run(series, 1150, true, rs.primary, rs, true));
+        }
+        let mut p = FlowParagraph {
+            id: fresh_id(),
+            style: default_style.clone(),
+            direct: ParaFormat {
+                align: Some(FlowAlign::Left),
+                before: Some(4 * EMU_PER_PT),
+                after: Some(if has_handling_card { 6 } else { 10 } * EMU_PER_PT),
+                line: Some(LineHeight::Auto(264)),
+                ..ParaFormat::default()
+            },
+            runs,
+            ..FlowParagraph::default()
+        };
+        p.resolve(styles);
+        header_blocks.push(Block::Paragraph(p));
+    }
+
+    if let Some(title) = &meta.title {
+        let title_hp = if has_handling_card { 2400 } else { 2800 };
+        let mut p = FlowParagraph {
+            id: fresh_id(),
+            style: default_style.clone(),
+            direct: ParaFormat {
+                align: Some(FlowAlign::Left),
+                before: Some(2 * EMU_PER_PT),
+                after: Some(if has_handling_card { 6 } else { 8 } * EMU_PER_PT),
+                line: Some(LineHeight::Auto(288)),
+                ..ParaFormat::default()
+            },
+            runs: vec![styled_run(title, title_hp, true, rs.primary, rs, true)],
+            ..FlowParagraph::default()
+        };
+        p.resolve(styles);
+        header_blocks.push(Block::Paragraph(p));
+    }
+
+    if let Some(subtitle) = &meta.subtitle {
+        let sub_hp = if has_handling_card { 1600 } else { 1900 };
+        let mut p = FlowParagraph {
+            id: fresh_id(),
+            style: default_style.clone(),
+            direct: ParaFormat {
+                align: Some(FlowAlign::Left),
+                before: Some(0),
+                after: Some(if has_handling_card { 10 } else { 16 } * EMU_PER_PT),
+                line: Some(LineHeight::Auto(264)),
+                ..ParaFormat::default()
+            },
+            runs: vec![styled_run(subtitle, sub_hp, true, rs.primary, rs, true)],
+            ..FlowParagraph::default()
+        };
+        p.resolve(styles);
+        header_blocks.push(Block::Paragraph(p));
+    }
+
+    if meta.date.is_some() || meta.organization.is_some() {
+        let mut runs = Vec::new();
+        if let Some(date) = &meta.date {
+            runs.push(styled_run(date, 1100, true, rs.primary, rs, false));
+        }
+        if let Some(org) = &meta.organization {
+            if !runs.is_empty() {
+                runs.push(FlowRun::new(FlowRunKind::LineBreak, FlowRunStyle::default()));
+            }
+            runs.push(styled_run(org, 1100, true, rs.primary, rs, false));
+        }
+        let mut p = FlowParagraph {
+            id: fresh_id(),
+            style: default_style.clone(),
+            direct: ParaFormat {
+                align: Some(FlowAlign::Left),
+                before: Some(2 * EMU_PER_PT),
+                after: Some(if has_handling_card { 12 } else { 18 } * EMU_PER_PT),
+                line: Some(LineHeight::Auto(300)),
+                ..ParaFormat::default()
+            },
+            runs,
+            ..FlowParagraph::default()
+        };
+        p.resolve(styles);
+        header_blocks.push(Block::Paragraph(p));
+    }
+
+    // Apply LeftAccentStripe directly on header paragraphs (no 1x1 layout table / empty spacer)
+    if rs.profile.cover_accent == CoverAccentStyle::LeftAccentStripe && !header_blocks.is_empty() {
+        let left_stripe = FlowBorder {
+            width: (4.5 * EMU_PER_PT as f64) as Emu,
+            color: rs.primary,
+            style: BorderStyle::Single,
+            space: 10 * EMU_PER_PT,
+            art: None,
+        };
+        let last_idx = header_blocks.len() - 1;
+        for (idx, blk) in header_blocks.iter_mut().enumerate() {
+            if let Block::Paragraph(p) = blk {
+                p.direct.borders[3] = Some(Some(left_stripe));
+                p.direct.left = Some(10 * EMU_PER_PT);
+                if idx == last_idx {
+                    p.direct.after = Some(16 * EMU_PER_PT);
+                }
+                p.resolve(styles);
+            }
+        }
+    }
+
+    blocks.extend(header_blocks);
+
+    // Optional top solid brand bar (GOV.UK / Material style): apply thick top paragraph border
+    // onto the first cover paragraph instead of inserting a 1x1 layout table and empty spacer.
+    if rs.profile.cover_accent == CoverAccentStyle::TopSolidBar {
+        let top_bar = FlowBorder {
+            width: (8.0 * EMU_PER_PT as f64) as Emu,
+            color: rs.primary,
+            style: BorderStyle::Single,
+            space: 14 * EMU_PER_PT,
+            art: None,
+        };
+        if let Some(Block::Paragraph(first_p)) = blocks.first_mut() {
+            first_p.direct.borders[0] = Some(Some(top_bar));
+            first_p.direct.before = Some(14 * EMU_PER_PT);
+            first_p.resolve(styles);
+        }
+    }
+
+    // Badge bar: Normative/Informative + Draft + Sensitivity (enforce >= 4.5:1 text contrast)
+    let mut badges: Vec<(String, Rgb, Rgb, Rgb, Emu)> = Vec::new();
+    if let Some(ns) = meta.normative_status {
+        match ns {
+            NormativeStatus::Informative => badges.push((
+                ns.label().to_string(),
+                Rgb::WHITE,
+                rs.primary,
+                ensure_contrast(rs.primary, Rgb::WHITE, 4.5),
+                (1.0 * EMU_PER_PT as f64) as Emu,
+            )),
+            NormativeStatus::Normative => badges.push((
+                ns.label().to_string(),
+                rs.primary,
+                rs.primary,
+                ensure_contrast(Rgb::WHITE, rs.primary, 4.5),
+                (1.0 * EMU_PER_PT as f64) as Emu,
+            )),
+        }
+    }
+    if let Some(draft_text) = meta.effective_draft_badge() {
+        badges.push((
+            draft_text,
+            DRAFT_BG,
+            DRAFT_BORDER,
+            ensure_contrast(DRAFT_TEXT, DRAFT_BG, 4.5),
+            (1.5 * EMU_PER_PT as f64) as Emu,
+        ));
+    }
+    if let Some(label) = sensitivity {
+        let colors = label.badge_colors();
+        badges.push((
+            label.format_badge_text(),
+            colors.bg,
+            colors.border,
+            ensure_contrast(colors.text, colors.bg, 4.5),
+            (1.0 * EMU_PER_PT as f64) as Emu,
+        ));
+    }
+
+    if !badges.is_empty() {
+        let badge_table = build_cover_badge_table(&badges, rs, styles, fresh_id);
+        blocks.push(Block::Table(badge_table));
+    }
+
+    // Handling / classification notice card (bordered/shaded paragraphs — no 1x1 layout table)
+    if let Some(label) = sensitivity.filter(|_| has_handling_card) {
+        blocks.extend(build_handling_notice_card(label, rs, styles, fresh_id));
+    }
+
+    // Cover bottom/closing accent + page break (custom `cover_background` overrides built-in accent).
+    // Decorative graphics are flagged `decorative: true` (a1611:decorative) and positioned via
+    // paragraph `before` spacing rather than empty spacer paragraphs (WCAG 1.1.1 / DS-671-2).
+    if let Some(bg_path) = rs.profile.cover_background.as_deref()
+        && let Some((format, bytes, _px_w, _px_h)) = load_image_asset(bg_path)
+    {
+        let bg_height_mm = if has_handling_card { 38.0 } else { 88.0 };
+        let spacer_pt = if has_handling_card { 16 } else { 48 };
+        let media_id = MediaId(*next_media_id);
+        *next_media_id += 1;
+        media.push(Media {
+            id: media_id,
+            format,
+            data: bytes.into(),
+        });
+        let bg_size = EmuSize::new(content_width, (bg_height_mm * 36_000.0f64).round() as Emu);
+        let mut bg_p = FlowParagraph {
+            id: fresh_id(),
+            style: default_style.clone(),
+            direct: ParaFormat {
+                before: Some(spacer_pt * EMU_PER_PT),
+                after: Some(0),
+                align: Some(FlowAlign::Center),
+                ..ParaFormat::default()
+            },
+            runs: vec![
+                FlowRun::new(
+                    FlowRunKind::Picture {
+                        media: media_id,
+                        size: bg_size,
+                        look: PictureLook {
+                            decorative: true,
+                            ..PictureLook::default()
+                        },
+                    },
+                    FlowRunStyle::default(),
+                ),
+                FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default()),
+            ],
+            ..FlowParagraph::default()
+        };
+        bg_p.resolve(styles);
+        blocks.push(Block::Paragraph(bg_p));
+    } else {
+        match rs.profile.cover_accent {
+            CoverAccentStyle::BottomGradientDither => {
+                let gradient_height_mm = if has_handling_card { 38.0 } else { 88.0 };
+                let spacer_pt = if has_handling_card { 16 } else { 64 };
+                let png_bytes = generate_cover_gradient_png(640, 320, rs.primary);
+                let media_id = MediaId(*next_media_id);
+                *next_media_id += 1;
+                media.push(Media {
+                    id: media_id,
+                    format: MediaFormat::Png,
+                    data: png_bytes.into(),
+                });
+                let grad_size = EmuSize::new(
+                    content_width,
+                    (gradient_height_mm * 36_000.0f64).round() as Emu,
+                );
+                let mut grad_p = FlowParagraph {
+                    id: fresh_id(),
+                    style: default_style.clone(),
+                    direct: ParaFormat {
+                        before: Some(spacer_pt * EMU_PER_PT),
+                        after: Some(0),
+                        align: Some(FlowAlign::Center),
+                        ..ParaFormat::default()
+                    },
+                    runs: vec![
+                        FlowRun::new(
+                            FlowRunKind::Picture {
+                                media: media_id,
+                                size: grad_size,
+                                look: PictureLook {
+                                    decorative: true,
+                                    ..PictureLook::default()
+                                },
+                            },
+                            FlowRunStyle::default(),
+                        ),
+                        FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default()),
+                    ],
+                    ..FlowParagraph::default()
+                };
+                grad_p.resolve(styles);
+                blocks.push(Block::Paragraph(grad_p));
+            }
+            CoverAccentStyle::MinimalRule => {
+                let mut rule_p = FlowParagraph {
+                    id: fresh_id(),
+                    style: default_style.clone(),
+                    direct: ParaFormat {
+                        before: Some(24 * EMU_PER_PT),
+                        after: Some(0),
+                        borders: [
+                            Some(Some(FlowBorder {
+                                width: (1.5 * EMU_PER_PT as f64) as Emu,
+                                color: rs.primary,
+                                style: BorderStyle::Single,
+                                space: 4 * EMU_PER_PT,
+                                art: None,
+                            })),
+                            None,
+                            None,
+                            None,
+                        ],
+                        ..ParaFormat::default()
+                    },
+                    runs: vec![FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default())],
+                    ..FlowParagraph::default()
+                };
+                rule_p.resolve(styles);
+                blocks.push(Block::Paragraph(rule_p));
+            }
+            CoverAccentStyle::TopSolidBar
+            | CoverAccentStyle::LeftAccentStripe
+            | CoverAccentStyle::None => {
+                let mut pb = FlowParagraph {
+                    id: fresh_id(),
+                    style: default_style.clone(),
+                    runs: vec![FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default())],
+                    ..FlowParagraph::default()
+                };
+                pb.resolve(styles);
+                blocks.push(Block::Paragraph(pb));
+            }
+        }
+    }
+
+    // Stamp roundtrip cover start/end bookmark markers so DOCX → Markdown export
+    // can cleanly strip auto-generated cover chrome without duplicating it.
+    match blocks.first_mut() {
+        Some(Block::Paragraph(p)) => {
+            p.bookmarks.push(COVER_START_BOOKMARK.to_string());
+        }
+        Some(_) => {
+            let mut anchor = FlowParagraph {
+                id: fresh_id(),
+                style: default_style,
+                direct: ParaFormat {
+                    before: Some(0),
+                    after: Some(0),
+                    line: Some(LineHeight::Exact(EMU_PER_PT)),
+                    ..ParaFormat::default()
+                },
+                bookmarks: vec![COVER_START_BOOKMARK.to_string()],
+                ..FlowParagraph::default()
+            };
+            anchor.resolve(styles);
+            blocks.insert(0, Block::Paragraph(anchor));
+        }
+        None => {}
+    }
+    if let Some(Block::Paragraph(last_p)) = blocks.last_mut() {
+        last_p.bookmarks.push(COVER_END_BOOKMARK.to_string());
+    }
+
+    blocks
+}
+
+fn build_cover_badge_table(
+    badges: &[(String, Rgb, Rgb, Rgb, Emu)],
+    rs: &ResolvedStyle<'_>,
+    styles: &FlowStyles,
+    fresh_id: &mut impl FnMut() -> u32,
+) -> FlowTable {
+    let gap_width = (4.0f64 * 36_000.0f64).round() as Emu;
+    let mut columns = Vec::new();
+    let mut cells = Vec::new();
+
+    for (idx, (text, bg, border_color, fg, border_w)) in badges.iter().enumerate() {
+        if idx > 0 {
+            columns.push(gap_width);
+            let mut gap_p = FlowParagraph {
+                id: fresh_id(),
+                style: styles.default_paragraph.clone(),
+                direct: ParaFormat {
+                    before: Some(0),
+                    after: Some(0),
+                    ..ParaFormat::default()
+                },
+                ..FlowParagraph::default()
+            };
+            gap_p.resolve(styles);
+            cells.push(FlowCell {
+                blocks: vec![Block::Paragraph(gap_p)],
+                borders: [None; 4],
+                own_borders: [Some(None); 4],
+                margins: [0; 4],
+                ..FlowCell::default()
+            });
+        }
+
+        let visual_units: usize = text
+            .chars()
+            .map(|c| if c.is_ascii() { 1 } else { 2 })
+            .sum();
+        let width_mm = ((visual_units as f64) * 2.5 + 14.0).clamp(34.0, 82.0);
+        let col_w = (width_mm * 36_000.0).round() as Emu;
+        columns.push(col_w);
+
+        let border = FlowBorder {
+            width: *border_w,
+            color: *border_color,
+            style: BorderStyle::Single,
+            space: 0,
+            art: None,
+        };
+        let mut p = FlowParagraph {
+            id: fresh_id(),
+            style: styles.default_paragraph.clone(),
+            direct: ParaFormat {
+                before: Some(0),
+                after: Some(0),
+                align: Some(FlowAlign::Center),
+                line: Some(LineHeight::Auto(264)),
+                ..ParaFormat::default()
+            },
+            runs: vec![styled_run(text, 1200, true, *fg, rs, true)],
+            ..FlowParagraph::default()
+        };
+        p.resolve(styles);
+
+        cells.push(FlowCell {
+            blocks: vec![Block::Paragraph(p)],
+            shading: Some(*bg),
+            borders: [Some(border); 4],
+            own_borders: [Some(Some(border)); 4],
+            margins: [
+                7 * EMU_PER_PT,
+                10 * EMU_PER_PT,
+                7 * EMU_PER_PT,
+                10 * EMU_PER_PT,
+            ],
+            ..FlowCell::default()
+        });
+    }
+
+    FlowTable {
+        id: fresh_id(),
+        columns,
+        rows: vec![FlowRow {
+            id: fresh_id(),
+            cells,
+            cant_split: true,
+            ..FlowRow::default()
+        }],
+        indent: 0,
+        align: FlowAlign::Left,
+        borders: [Some(None); 6],
+        ..FlowTable::default()
+    }
+}
+
+fn build_handling_notice_card(
+    label: &SensitivityLabel,
+    rs: &ResolvedStyle<'_>,
+    styles: &FlowStyles,
+    fresh_id: &mut impl FnMut() -> u32,
+) -> Vec<Block> {
+    let accent = label.badge_colors().bg;
+    let left_accent = FlowBorder {
+        width: (3.0 * EMU_PER_PT as f64) as Emu,
+        color: accent,
+        style: BorderStyle::Single,
+        space: 8 * EMU_PER_PT,
+        art: None,
+    };
+    let subtle_edge = FlowBorder {
+        width: (0.5 * EMU_PER_PT as f64) as Emu,
+        color: TABLE_BORDER,
+        style: BorderStyle::Single,
+        space: 6 * EMU_PER_PT,
+        art: None,
+    };
+
+    let mut entries: Vec<(&str, String)> = Vec::new();
+    if !label.tags.is_empty() {
+        entries.push(("取扱制限", label.tags.join(" / ")));
+    }
+    if let Some(scope) = label.distribution_scope.as_deref() {
+        entries.push(("配布範囲", scope.to_string()));
+    }
+    if let Some(purpose) = label.distribution_purpose.as_deref() {
+        entries.push(("利用目的", purpose.to_string()));
+    }
+    if let Some(notice) = label.handling_notice.as_deref() {
+        entries.push(("取扱注意", notice.to_string()));
+    }
+    if let Some(owner) = label.owner.as_deref() {
+        entries.push(("管理部門", owner.to_string()));
+    }
+    if let Some(contact) = label.contact.as_deref() {
+        entries.push(("連絡先", contact.to_string()));
+    }
+    if let Some(valid_until) = label.valid_until.as_deref() {
+        entries.push(("有効期限", valid_until.to_string()));
+    }
+
+    let default_style = styles.default_paragraph.clone();
+    let count = entries.len();
+    let mut card_blocks = Vec::with_capacity(count);
+    for (idx, (key, value)) in entries.into_iter().enumerate() {
+        let is_first = idx == 0;
+        let is_last = idx + 1 == count;
+        let mut p = FlowParagraph {
+            id: fresh_id(),
+            style: default_style.clone(),
+            direct: ParaFormat {
+                align: Some(FlowAlign::Left),
+                before: Some(if is_first { 10 } else { 1 } * EMU_PER_PT),
+                after: Some(if is_last { 6 } else { 2 } * EMU_PER_PT),
+                left: Some(8 * EMU_PER_PT),
+                right: Some(8 * EMU_PER_PT),
+                line: Some(LineHeight::Auto(336)),
+                shading: Some(Some(TABLE_STRIPE)),
+                borders: [
+                    if is_first { Some(Some(subtle_edge)) } else { None },
+                    Some(Some(subtle_edge)),
+                    if is_last { Some(Some(subtle_edge)) } else { None },
+                    Some(Some(left_accent)),
+                ],
+                ..ParaFormat::default()
+            },
+            runs: vec![
+                styled_run(&format!("{key}: "), 900, true, rs.text, rs, false),
+                styled_run(&value, 900, false, rs.text, rs, false),
+            ],
+            ..FlowParagraph::default()
+        };
+        p.resolve(styles);
+        card_blocks.push(Block::Paragraph(p));
+    }
+    card_blocks
+}
+
+fn build_running_header(
+    meta: &DocumentMeta,
+    rs: &ResolvedStyle<'_>,
+    sensitivity: Option<&SensitivityLabel>,
+    styles: &FlowStyles,
+    fresh_id: &mut impl FnMut() -> u32,
+) -> Option<FlowParagraph> {
+    let mut runs = Vec::new();
+
+    if let Some(label) = sensitivity {
+        let color = label.badge_colors().bg;
+        runs.push(styled_run(
+            &format!("[{}]", label.format_badge_text()),
+            850,
+            true,
+            color,
+            rs,
+            false,
+        ));
+    }
+
+    if let Some(draft_badge) = meta.effective_draft_badge() {
+        if !runs.is_empty() {
+            runs.push(styled_run("  ", 850, false, rs.muted, rs, false));
+        }
+        runs.push(styled_run(
+            &format!("[{draft_badge}]"),
+            850,
+            true,
+            DRAFT_TEXT,
+            rs,
+            false,
+        ));
+    }
+
+    let doc_id = meta.running_doc_title();
+    if !doc_id.is_empty() {
+        if !runs.is_empty() {
+            runs.push(styled_run("  |  ", 800, false, rs.muted, rs, false));
+        }
+        runs.push(styled_run(&doc_id, 800, false, rs.muted, rs, false));
+    }
+
+    if runs.is_empty() {
+        return None;
+    }
+
+    let style = styles
+        .paragraph_style_named("header")
+        .map(str::to_string)
+        .or_else(|| styles.default_paragraph.clone());
+    let mut p = FlowParagraph {
+        id: fresh_id(),
+        style,
+        direct: ParaFormat {
+            align: Some(FlowAlign::Right),
+            before: Some(0),
+            after: Some(0),
+            ..ParaFormat::default()
+        },
+        runs,
+        ..FlowParagraph::default()
+    };
+    p.resolve(styles);
+    Some(p)
+}
+
+fn build_running_footer(
+    meta: &DocumentMeta,
+    rs: &ResolvedStyle<'_>,
+    content_width: Emu,
+    styles: &FlowStyles,
+    fresh_id: &mut impl FnMut() -> u32,
+) -> FlowParagraph {
+    let mut runs = Vec::new();
+    let left_label = meta.running_doc_title();
+    if !left_label.is_empty() {
+        runs.push(styled_run(&left_label, 800, false, rs.muted, rs, false));
+    }
+    runs.push(FlowRun::new(FlowRunKind::Tab, FlowRunStyle::default()));
+    if !rs.profile.footer_page_prefix.is_empty() {
+        runs.push(styled_run(
+            &rs.profile.footer_page_prefix,
+            850,
+            false,
+            rs.text,
+            rs,
+            false,
+        ));
+    }
+    let mut page_run = FlowRun::new(FlowRunKind::PageNumber, FlowRunStyle::default());
+    page_run.format = RunFormat {
+        font: Some(rs.body_font.clone()),
+        h_ansi_font: Some(rs.body_font.clone()),
+        east_asian_font: Some(rs.east_asian_font.clone()),
+        size: Some(850),
+        cs_size: Some(850),
+        bold: Some(true),
+        color: Some(rs.text),
+        ..RunFormat::default()
+    };
+    runs.push(page_run);
+
+    let style = styles
+        .paragraph_style_named("footer")
+        .map(str::to_string)
+        .or_else(|| styles.default_paragraph.clone());
+    let mut p = FlowParagraph {
+        id: fresh_id(),
+        style,
+        direct: ParaFormat {
+            align: Some(FlowAlign::Left),
+            before: Some(0),
+            after: Some(0),
+            tabs: vec![TabChange {
+                position: content_width,
+                stop: Some(TabStop {
+                    position: content_width,
+                    align: TabAlign::Right,
+                    leader: TabLeader::None,
+                }),
+            }],
+            ..ParaFormat::default()
+        },
+        runs,
+        ..FlowParagraph::default()
+    };
+    p.resolve(styles);
+    p
+}
+
+/// Generate a vertical white-to-`target` gradient PNG with subtle deterministic grain.
+fn generate_cover_gradient_png(width: u32, height: u32, target: Rgb) -> Vec<u8> {
+    let mut img = image::RgbaImage::new(width, height);
+    let target_r = f32::from(target.r());
+    let target_g = f32::from(target.g());
+    let target_b = f32::from(target.b());
+
+    for y in 0..height {
+        let t = (y as f32) / (height.saturating_sub(1).max(1) as f32);
+        let base_alpha = t * t;
+        for x in 0..width {
+            let mut h = x
+                .wrapping_mul(374_761_393)
+                .wrapping_add(y.wrapping_mul(668_265_263));
+            h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+            let noise = ((h ^ (h >> 16)) & 0xFF) as f32 / 255.0 - 0.5;
+            let grain_env = 4.0 * base_alpha * (1.0 - base_alpha);
+            let blend = (base_alpha + noise * 0.14 * grain_env).clamp(0.0, 1.0);
+
+            let r = (255.0 * (1.0 - blend) + target_r * blend).round() as u8;
+            let g = (255.0 * (1.0 - blend) + target_g * blend).round() as u8;
+            let b = (255.0 * (1.0 - blend) + target_b * blend).round() as u8;
+            img.put_pixel(x, y, image::Rgba([r, g, b, 255]));
+        }
+    }
+
+    let mut buf = Cursor::new(Vec::new());
+    let _ = image::DynamicImage::ImageRgba8(img).write_to(&mut buf, image::ImageFormat::Png);
+    buf.into_inner()
+}
+
+/// Load a PNG/JPEG image asset from disk and inspect its pixel dimensions.
+pub(super) fn load_image_asset(path: &std::path::Path) -> Option<(MediaFormat, Vec<u8>, u32, u32)> {
+    let bytes = std::fs::read(path).ok()?;
+    let format = match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => MediaFormat::Jpeg,
+        Some("png") => MediaFormat::Png,
+        _ => {
+            if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+                MediaFormat::Png
+            } else if bytes.starts_with(&[0xFF, 0xD8]) {
+                MediaFormat::Jpeg
+            } else {
+                return None;
+            }
+        }
+    };
+    let (w, h) = image::image_dimensions(path)
+        .or_else(|_| {
+            image::load_from_memory(&bytes).map(|im| (im.width(), im.height()))
+        })
+        .unwrap_or((320, 100));
+    Some((format, bytes, w.max(1), h.max(1)))
+}
+
+/// Apply a [`DesignSystemTheme`] and optional [`DocumentMeta`] / [`SensitivityLabel`]
+/// to an Excel worksheet's base & header styles and print header/footer.
+pub(super) fn apply_workbook_sheet_theme(
+    content: &mut ibis_doc_model::Sheet,
+    theme: Option<&DesignSystemTheme>,
+    meta: Option<&DocumentMeta>,
+    sensitivity: Option<&SensitivityLabel>,
+) {
+    if let Some(theme) = theme {
+        let body_font = theme.body_font.clone().or_else(|| theme.east_asian_font.clone());
+        let heading_font = theme
+            .heading_font
+            .clone()
+            .or_else(|| body_font.clone());
+        let header_bg = if theme.surface_subtle == Rgb::WHITE {
+            blend_rgb(theme.primary, Rgb::WHITE, 88)
+        } else {
+            theme.surface_subtle
+        };
+
+        if let Some(base) = content.styles.get_mut(0) {
+            if let Some(f) = &body_font {
+                base.font = Some(f.clone());
+            }
+            base.color = theme.text;
+        }
+        if let Some(hdr) = content.styles.get_mut(1) {
+            if let Some(f) = &heading_font {
+                hdr.font = Some(f.clone());
+            }
+            hdr.bold = true;
+            hdr.color = theme.primary;
+            hdr.fill = Some(header_bg);
+            hdr.bottom = Some(ibis_doc_model::Border {
+                line: ibis_doc_model::BorderLine::Medium,
+                color: theme.primary,
+            });
+        }
+    }
+
+    // Populate Excel print header/footer when DocumentMeta or SensitivityLabel is present
+    let mut right_tags: Vec<String> = Vec::new();
+    if let Some(label) = sensitivity {
+        right_tags.push(format!("[{}]", label.format_badge_text()));
+    }
+    if let Some(draft) = meta.and_then(DocumentMeta::effective_draft_badge) {
+        right_tags.push(format!("[{draft}]"));
+    }
+    let left_title = meta
+        .map(DocumentMeta::running_doc_title)
+        .filter(|s| !s.is_empty());
+
+    if left_title.is_some() || !right_tags.is_empty() {
+        let mut header = String::new();
+        if let Some(ref title) = left_title {
+            header.push_str("&L");
+            header.push_str(title);
+        }
+        if !right_tags.is_empty() {
+            header.push_str("&R");
+            header.push_str(&right_tags.join(" "));
+        }
+        if content.print.header_footer.odd_header.is_none() {
+            content.print.header_footer.odd_header = Some(header);
+        }
+        if content.print.header_footer.odd_footer.is_none() {
+            let mut footer = String::new();
+            if let Some(ref title) = left_title {
+                footer.push_str("&L");
+                footer.push_str(title);
+            }
+            footer.push_str("&Rpage &P / &N");
+            content.print.header_footer.odd_footer = Some(footer);
+        }
+    }
+}
+
+/// Harmonize default GitHub-alert callout left borders & tints with [`DesignSystemTheme::semantic`],
+/// guaranteeing WCAG 2.1 AA (>= 4.5:1) contrast for callout heading text on tinted backgrounds.
+fn apply_semantic_callout_colors(doc: &mut FlowDocument, theme: &DesignSystemTheme) {
+    let remap = |accent: Rgb| -> Option<(Rgb, Rgb, Rgb)> {
+        let target = match accent.0 {
+            0x0969DA => theme.semantic.info,    // NOTE
+            0x1A7F37 => theme.semantic.success, // TIP
+            0x9A6700 => theme.semantic.warning, // WARNING
+            0xCF222E => theme.semantic.danger,  // CAUTION
+            _ => return None,
+        };
+        let bg = blend_rgb(target, Rgb::WHITE, 91);
+        let text = ensure_contrast(target, bg, 4.5);
+        Some((target, bg, text))
+    };
+
+    for block in &mut doc.body {
+        if let Block::Paragraph(p) = block
+            && let Some(mut left_border) = p.direct.borders[3].flatten()
+            && let Some((new_accent, new_bg, new_text)) = remap(left_border.color)
+        {
+            left_border.color = new_accent;
+            p.direct.borders[3] = Some(Some(left_border));
+            let effective_bg = if p.direct.shading.flatten().is_some() {
+                p.direct.shading = Some(Some(new_bg));
+                new_bg
+            } else {
+                theme.surface
+            };
+            let run_color = if effective_bg == new_bg {
+                new_text
+            } else {
+                ensure_contrast(new_accent, effective_bg, 4.5)
+            };
+            for run in &mut p.runs {
+                let effective = run.format.color.unwrap_or(run.style.color);
+                if matches!(effective.0, 0x0969DA | 0x1A7F37 | 0x9A6700 | 0xCF222E) {
+                    run.format.color = Some(run_color);
+                }
+            }
+            p.resolve(&doc.styles);
+        }
+    }
+}
+
+/// Non-destructively restyle an existing [`FlowDocument`] (e.g. a legacy `.docx`) with a
+/// [`DesignSystemTheme`] and its resolved [`DocumentTemplateProfile`].
+///
+/// Returns `(tables_restyled, runs_reset)`.
+pub(crate) fn restyle_flow_document_with_theme(
+    doc: &mut FlowDocument,
+    theme: &DesignSystemTheme,
+    reset_direct_run_formatting: bool,
+) -> (usize, usize) {
+    let default_profile = DocumentTemplateProfile::default();
+    let profile = theme.document_profile.as_ref().unwrap_or(&default_profile);
+    let rs = ResolvedStyle::from_theme(theme, profile);
+
+    let mut styles = (*doc.styles).clone();
+    theme.apply_to_flow_styles(&mut styles);
+
+    // Apply profile heading rules & typography onto the existing style sheet
+    let synthetic_meta = DocumentMeta {
+        ds_number: None,
+        series: None,
+        title: None,
+        subtitle: None,
+        date: None,
+        organization: None,
+        lang: None,
+        normative_status: None,
+        is_draft: false,
+        draft_label: None,
+        version: None,
+        draft_watermark: false,
+        cover: false,
+        default_design_system: "dads",
+        has_explicit_page_size: true,
+        has_explicit_margins: true,
+        has_explicit_header: true,
+        has_explicit_footer: true,
+        has_explicit_watermark: true,
+    };
+    apply_page_and_styles(&synthetic_meta, theme, doc, &mut styles);
+    doc.styles = std::sync::Arc::new(styles);
+
+    let mut tables_restyled = 0usize;
+    let mut runs_reset = 0usize;
+    for block in &mut doc.body {
+        match block {
+            Block::Table(table) => {
+                style_table(table, &rs, &doc.styles, false);
+                tables_restyled += 1;
+            }
+            Block::Paragraph(p) => {
+                if reset_direct_run_formatting {
+                    for run in &mut p.runs {
+                        if run.format.font.take().is_some()
+                            || run.format.h_ansi_font.take().is_some()
+                            || run.format.east_asian_font.take().is_some()
+                            || run.format.color.take().is_some()
+                        {
+                            runs_reset += 1;
+                        }
+                    }
+                }
+                p.resolve(&doc.styles);
+            }
+        }
+    }
+
+    apply_semantic_callout_colors(doc, theme);
+    (tables_restyled, runs_reset)
+}
+
+
