@@ -43,7 +43,7 @@ pub fn canonical_shortcut_bits(bits: u8, mac: bool) -> u8 {
 
 /// A shortcut as the menus write it (`parse_shortcut`) in the form compared with a key pressed on this OS (`shortcut_of`, both through [`canonical_shortcut_bits`]).
 fn comparable(shortcut: (u8, String)) -> (u8, String) {
-    (canonical_shortcut_bits(shortcut.0, cfg!(target_os = "macos")), shortcut.1)
+    (canonical_shortcut_bits(shortcut.0, crate::app::is_mac()), shortcut.1)
 }
 
 /// The key pressed in the same form as [`parse_shortcut`].
@@ -105,7 +105,8 @@ impl BaseEditor {
             return;
         }
         let k = &event.keystroke;
-        let command = k.modifiers.platform || (k.modifiers.control && !cfg!(target_os = "macos"));
+        let mac = crate::app::is_mac();
+        let command = k.modifiers.platform || (k.modifiers.control && !mac);
         // In vertical text the arrows follow the writing: ← → change the line, ↑ ↓ the character (#210). The text is laid out as
         // horizontal text turned, so the key is turned into the one that moves that way in the unturned text.
         let key = match self.edited_body() {
@@ -114,7 +115,7 @@ impl BaseEditor {
         };
         // PowerPoint for Windows (measured, #210): Alt+arrows do nothing; Ctrl+← → move by words and Ctrl+↑ ↓ by paragraphs (the keys of the
         // characters and of the lines, in the unturned text the arrows were turned into), selecting with Shift.
-        if !cfg!(target_os = "macos") && matches!(key, "left" | "right" | "up" | "down") && (k.modifiers.alt || command) {
+        if !mac && matches!(key, "left" | "right" | "up" | "down") && (k.modifiers.alt || command) {
             cx.stop_propagation();
             if !k.modifiers.alt {
                 let (chars, caret) = match (self.edited_text(), self.text_editing()) {
@@ -130,7 +131,7 @@ impl BaseEditor {
             return;
         }
         // PowerPoint for Windows: in a table's cell Ctrl+Home and Ctrl+End do not move the caret (#210).
-        if !cfg!(target_os = "macos") && matches!(key, "home" | "end") && k.modifiers.control && self.text_editing().is_some_and(|e| e.cell.is_some()) {
+        if !mac && matches!(key, "home" | "end") && k.modifiers.control && self.text_editing().is_some_and(|e| e.cell.is_some()) {
             cx.stop_propagation();
             return;
         }

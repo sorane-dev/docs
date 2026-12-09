@@ -193,11 +193,11 @@ impl EditPanels {
         self.text_columns = None;
         self.import_text = None;
         self.query_editor = None;
+        self.sql_query = None;
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         {
             self.parquet_selection = None;
             self.record_source_selection = None;
-            self.sql_query = None;
         }
         self.queries = None;
         self.cells_dialog = None;

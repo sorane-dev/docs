@@ -2287,6 +2287,7 @@ impl BaseEditor {
             let mut bom_source = None;
             let mut structured_source = None;
             let mut read_only_preview = false;
+            let mut csv_exceeded = false;
             let common = crate::read_file::open_document_bytes(name.as_ref(), None, &data);
             let result = match common {
                 Ok(Some(CommonOpen::Standard { opened, editable_import, bom_format, is_law })) => {
@@ -2395,7 +2396,14 @@ impl BaseEditor {
                 Err(err) => Err(err),
                 Ok(None) if extension.is_some_and(|ext| ["csv", "tsv", "tab"].iter().any(|format| ext.eq_ignore_ascii_case(format))) => {
                     ibis_formats::open_progressive_table_with(data, usize::MAX, None)
-                        .map(|(opened, _)| (opened, None)).map_err(|err| err.to_string())
+                        .map(|(opened, rx)| {
+                            if rx.is_some_and(|rx| rx.try_recv().is_ok_and(|chunk| chunk.exceeds_sheet_rows)) {
+                                read_only_preview = true;
+                                csv_exceeded = true;
+                            }
+                            (opened, None)
+                        })
+                        .map_err(|err| err.to_string())
                 }
                 // Editable Office documents need their original package for Save.
                 // View-only links and other formats can take the lightweight startup path.
@@ -2483,6 +2491,9 @@ impl BaseEditor {
                         this.structured_preview = true;
                         this.document.set_read_only(true);
                         this.sidebar_open = false;
+                    }
+                    if csv_exceeded {
+                        this.set_status(crate::i18n::text("editor.csv.exceeds-sheet").to_string(), cx);
                     }
                     this.web.law_source = law_source;
                     this.bom_source = bom_source;
@@ -6165,7 +6176,6 @@ impl BaseEditor {
     /// The editor window's parts, into `d`: the title bar, and the start view
     /// or the chrome, the document and the status bar.
     fn render_window(&mut self, d: Stateful<Div>, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        #[cfg(not(target_family = "wasm"))]
         if self.manages_window_chrome_sync() {
             self.sync_open_documents(window, cx);
         }

@@ -607,7 +607,7 @@ impl RenderOnce for SaveHint {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = self.input.read(cx);
         let shown = !state.value().is_empty() && state.focus_handle(cx).contains_focused(window, cx);
-        let mac = cfg!(target_os = "macos");
+        let mac = crate::app::is_mac();
         h_flex()
             .gap_0p5()
             .items_center()
@@ -632,7 +632,7 @@ fn field_box<F: CommentFormat>(
 ) -> AnyElement {
     let id: FieldId = id.into();
     let editing = matches!(target, Some(CommentTarget::Edit { .. }));
-    let tip = match (cfg!(target_os = "macos"), editing) {
+    let tip = match (crate::app::is_mac(), editing) {
         (true, false) => "shell.comments.post-tip-mac",
         (false, false) => "shell.comments.post-tip-other",
         (true, true) => "shell.comments.save-tip-mac",

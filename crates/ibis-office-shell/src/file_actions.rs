@@ -194,8 +194,7 @@ impl BaseEditor {
             editor.show_new(opened, name, window, cx);
             editor.visio_draft = true;
         };
-        #[cfg(not(target_family = "wasm"))]
-        if self.has_document {
+        if self.has_document && (cfg!(not(target_family = "wasm")) || crate::window_editors::has_window_factory(cx)) {
             crate::app::open_tab_or_window_with(cx, show);
             return;
         }
@@ -296,8 +295,7 @@ impl BaseEditor {
             }
         };
         let name: SharedString = crate::i18n::text("_shell.document-1-md");
-        #[cfg(not(target_family = "wasm"))]
-        if self.has_document {
+        if self.has_document && (cfg!(not(target_family = "wasm")) || crate::window_editors::has_window_factory(cx)) {
             crate::app::open_tab_or_window_with(cx, move |editor, window, cx| editor.show_new(opened, name, window, cx));
             return;
         }
@@ -349,8 +347,7 @@ impl BaseEditor {
             }
         };
         let name: SharedString = file_name.to_string().into();
-        #[cfg(not(target_family = "wasm"))]
-        if self.has_document {
+        if self.has_document && (cfg!(not(target_family = "wasm")) || crate::window_editors::has_window_factory(cx)) {
             crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
                 editor.show_new(opened, name, window, cx);
                 editor.is_help_document = true;
@@ -380,12 +377,10 @@ impl BaseEditor {
             .and_then(|name| name.to_str())
             .unwrap_or("Document");
         let name: SharedString = format!("{stem}.docx").into();
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let _ = window;
+        if cfg!(not(target_family = "wasm")) || crate::window_editors::has_window_factory(cx) {
             crate::app::open_tab_or_window_with(cx, move |editor, window, cx| editor.show_new(opened, name, window, cx));
+            return;
         }
-        #[cfg(target_family = "wasm")]
         self.show_new(opened, name, window, cx);
     }
 
@@ -671,11 +666,18 @@ impl BaseEditor {
                 match ibis_odf::open(bytes) {
                     Ok(opened) => {
                         let name: SharedString = next_new_file_name(ibis_formats::Kind::of(&opened.presentation));
-                        this.load(opened.presentation, name, window, cx);
-                        this.set_loaded_source(std::sync::Arc::new(opened.source));
-                        this.document.set_file(None);
-                        this.document.reset_history();
-                        this.set_status(crate::i18n::text("file.new-from-template-done").to_string(), cx);
+                        let show = move |editor: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                            editor.load(opened.presentation, name, window, cx);
+                            editor.set_loaded_source(std::sync::Arc::new(opened.source));
+                            editor.document.set_file(None);
+                            editor.document.reset_history();
+                            editor.set_status(crate::i18n::text("file.new-from-template-done").to_string(), cx);
+                        };
+                        if this.has_document && crate::window_editors::has_window_factory(cx) {
+                            crate::app::open_tab_or_window_with(cx, show);
+                        } else {
+                            show(this, window, cx);
+                        }
                     }
                     Err(err) => {
                         this.fail_loading(crate::i18n::format("file.open-failed", &[("name", &tmpl_name), ("error", &err.to_string())]), cx);
@@ -804,6 +806,9 @@ impl BaseEditor {
             return self.visio_bytes();
         }
         let source = self.source.clone().ok_or(crate::i18n::text("_shell.this-file-cannot-be-saved-yet").to_string())?;
+        if let Some(result) = crate::format::with_format!(self, source_bytes_for_name(self, self.file_name.as_deref().unwrap_or(""), &source)) {
+            return result.map(|output| output.bytes);
+        }
         let bytes = source.save(&self.presentation_for_save(), ibis_formats::SaveOptions::default()).map_err(|e| e.to_string())?;
         Ok(self.without_signatures(bytes, false).0)
     }
@@ -1035,9 +1040,21 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = (prompt, extensions);
+            let _ = prompt;
+            let accept = extensions
+                .iter()
+                .map(|ext| ext.trim().trim_start_matches('.'))
+                .filter(|ext| !ext.is_empty())
+                .map(|ext| format!(".{ext}"))
+                .collect::<Vec<_>>()
+                .join(",");
             cx.spawn_in(window, async move |this, cx| {
-                let Ok(Some((name, data))) = crate::web::pick_file().await else { return };
+                let picked = if accept.is_empty() {
+                    crate::web::pick_file().await
+                } else {
+                    crate::web::pick_files(&accept).await.map(|files| files.into_iter().next())
+                };
+                let Ok(Some((name, data))) = picked else { return };
                 this.update_in(cx, |this, window, cx| on_picked(this, name, data, window, cx)).ok();
             })
             .detach();

@@ -916,7 +916,7 @@ impl BaseEditor {
             return;
         }
         // A press on a table's column or row border drags the border (#355); the press is not a selection.
-        if event.click_count == 1 && !event.modifiers.platform && !(cfg!(target_os = "macos") && event.modifiers.control) && self.begin_table_border_drag(index, is_top, x, y, crate::table_border::BorderDragMode::of(event.modifiers.shift, event.modifiers.control), cx) {
+        if event.click_count == 1 && !event.modifiers.platform && !(crate::shell::app::is_mac() && event.modifiers.control) && self.begin_table_border_drag(index, is_top, x, y, crate::table_border::BorderDragMode::of(event.modifiers.shift, event.modifiers.control), cx) {
             return;
         }
         if event.click_count == 1 && self.begin_draw_table(index, x, y, cx) {

@@ -188,10 +188,13 @@ impl BaseEditor {
     pub(crate) fn file_name_menu_button(&self, editor: &WeakEntity<BaseEditor>, as_name: Option<SharedString>, name_room: Option<f32>) -> Option<AnyElement> {
         let on_host = host_menu();
         #[cfg(not(target_family = "wasm"))]
-        let has_path = self.path.is_some();
+        let (has_path, standalone_web) = (self.path.is_some(), false);
         #[cfg(target_family = "wasm")]
-        let has_path = false;
-        if !has_path && !on_host {
+        let (has_path, standalone_web) = (
+            false,
+            !crate::host::is_connected() && !crate::embed::is_view_only() && self.has_document && self.file_name.is_some(),
+        );
+        if !has_path && !on_host && !standalone_web {
             return None;
         }
         let caps = crate::host::capabilities();
@@ -203,6 +206,12 @@ impl BaseEditor {
                 MenuEntry::Separator,
                 MenuItem::tr("shell.file-name-menu.rename").icon("edit").disabled(!(caps.rename_file && bound) || self.is_read_only()).on(|e, window, cx| e.open_rename_file_dialog(window, cx)).into(),
             ]
+        } else if standalone_web {
+            vec![
+                MenuItem::tr("shell.file-name-menu.copy-name").icon("content_copy").on(|e, _, cx| e.copy_file_name(cx)).into(),
+                MenuEntry::Separator,
+                MenuItem::tr("shell.file-name-menu.rename").icon("edit").disabled(self.is_read_only()).on(|e, window, cx| e.open_rename_file_dialog(window, cx)).into(),
+            ]
         } else {
             vec![
                 MenuItem::tr("shell.file-name-menu.copy-name").icon("content_copy").on(|e, _, cx| e.copy_file_name(cx)).into(),
@@ -211,7 +220,6 @@ impl BaseEditor {
                 MenuItem::tr("shell.file-name-menu.rename").icon("edit").on(|e, window, cx| e.open_rename_file_dialog(window, cx)).into(),
             ]
         };
-        #[cfg(not(target_family = "wasm"))]
         let items = if !on_host && self.has_law_source() {
             let mut items = items;
             items.push(MenuEntry::Separator);
@@ -259,8 +267,20 @@ impl BaseEditor {
         #[cfg(target_family = "wasm")]
         let from_path: Option<String> = None;
         let Some(name) = from_path.or_else(|| self.file_name.as_ref().map(|n| n.to_string())) else { return };
-        cx.write_to_clipboard(ClipboardItem::new_string(name));
-        self.set_status(text("shell.file-name-menu.name-copied").to_string(), cx);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(name));
+            self.set_status(text("shell.file-name-menu.name-copied").to_string(), cx);
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
+            cx.spawn(async move |this, cx| {
+                let _ = crate::web::copy_text(&name).await;
+                this.update(cx, |this, cx| this.set_status(text("shell.file-name-menu.name-copied").to_string(), cx)).ok();
+            })
+            .detach();
+        }
     }
 
     /// ファイルパスをコピー: the full path (the desktop; the host's is 「パスの取得」, `host_get_file_location`).
@@ -351,6 +371,29 @@ impl BaseEditor {
                 }
                 Err(error) => self.show_alert(text("shell.rename-file.error-title"), error.message().into(), cx),
             }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let name = match check_name(&typed, &ext) {
+                Ok(name) => name,
+                Err(error) => return self.show_alert(text("shell.rename-file.error-title"), error.message().into(), cx),
+            };
+            self.close_dialog(window, cx);
+            if self.file_name.as_ref().is_some_and(|n| n.as_ref() == name) {
+                return;
+            }
+            self.web.local_file_handle = wasm_bindgen::JsValue::UNDEFINED;
+            self.file_name = Some(name.into());
+            if let Some(old_ar) = self.active_autorecover_file.take() {
+                let (stem, _) = self.name_parts();
+                let new_ar = format!("{stem}_autorecover_{}.{}", self.file_id, self.format_info().extension);
+                crate::web::autorecover_rename(&old_ar.to_string_lossy(), &new_ar, crate::clock::unix_millis());
+                self.active_autorecover_file = Some(PathBuf::from(new_ar));
+            }
+            if self.manages_window_title() {
+                self.refresh_window_title(window);
+            }
+            self.set_status(text("shell.file-name-menu.renamed").to_string(), cx);
         }
     }
 

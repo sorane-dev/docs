@@ -406,7 +406,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     let c = Some(crate::shell::editor::SHEET_CONTEXT);
     let p = Some(find::FIND_PANEL_CONTEXT);
     let m = |k: &str| format!("{}-{k}", crate::secondary_modifier());
-    vec![
+    let mac = crate::shell::app::is_mac();
+    let mut keys = vec![
         KeyBinding::new(&m("shift-m"), crate::shell::actions::ToggleMarkdownSource, c),
         KeyBinding::new(
             &m("shift-m"),
@@ -421,8 +422,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("delete", CellDelete, c),
         KeyBinding::new(&m("b"), CellBold, c),
         KeyBinding::new(&m("t"), InsertTable, c),
-        KeyBinding::new(if crate::shell::app::is_mac() { "cmd-shift-k" } else { "alt-shift-right" }, GroupLines, c),
-        KeyBinding::new(if crate::shell::app::is_mac() { "cmd-shift-j" } else { "alt-shift-left" }, UngroupLines, c),
+        KeyBinding::new(if mac { "cmd-shift-k" } else { "alt-shift-right" }, GroupLines, c),
+        KeyBinding::new(if mac { "cmd-shift-j" } else { "alt-shift-left" }, UngroupLines, c),
         KeyBinding::new(&m("i"), CellItalic, c),
         KeyBinding::new(&m("u"), CellUnderline, c),
         KeyBinding::new(&m("c"), CellCopy, c),
@@ -439,15 +440,6 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         // The same keys with the focus in the find panel's fields.
         KeyBinding::new(&m("f"), OpenSheetFind, p),
         KeyBinding::new(&m("shift-h"), OpenSheetFind, p),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-g", SheetFindNext, p),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-g", SheetFindPrevious, p),
-        // ⌘G / ⇧⌘G: Mac only (Excel for Mac). Windows and Linux have no such key here.
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-g", SheetFindNext, c),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-g", SheetFindPrevious, c),
         // F3 is Find Next (Shift+F3 is Find Previous while the find panel is open, and Insert Function otherwise: see the InsertFunction handler).
         KeyBinding::new("f3", SheetFindNext, c),
         KeyBinding::new("f3", SheetFindNext, p),
@@ -457,15 +449,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-enter", CellFillSelection, c),
         KeyBinding::new(&m("1"), OpenCellFormat, c),
         KeyBinding::new("ctrl-shift-l", ToggleFilter, c),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-f", ToggleFilter, c),
         KeyBinding::new(&m("d"), FillDown, c),
         KeyBinding::new(&m("r"), FillRight, c),
         KeyBinding::new("ctrl-;", InsertDate, c),
         KeyBinding::new("ctrl-shift-;", InsertTime, c),
         KeyBinding::new("ctrl-:", InsertTime, c),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-;", InsertTime, c),
         KeyBinding::new("ctrl-space", SelectColumns, c),
         KeyBinding::new("shift-space", SelectRows, c),
         // A line break in the cell: Alt+Enter as on Windows, and Excel for
@@ -490,12 +478,23 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-+", SheetInsert, c),
         KeyBinding::new("ctrl-=", SheetInsert, c),
         KeyBinding::new("ctrl-shift-=", SheetInsert, c),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-=", SheetInsert, c),
         // ⌘- (⌃-): 削除 (Delete Selection / Rows / Columns)
         KeyBinding::new(&m("-"), SheetDelete, c),
         KeyBinding::new("ctrl--", SheetDelete, c),
-    ]
+    ];
+    if mac {
+        // ⌘G / ⇧⌘G: Mac only (Excel for Mac). Windows and Linux have no such key here.
+        keys.extend([
+            KeyBinding::new("cmd-g", SheetFindNext, p),
+            KeyBinding::new("cmd-shift-g", SheetFindPrevious, p),
+            KeyBinding::new("cmd-g", SheetFindNext, c),
+            KeyBinding::new("cmd-shift-g", SheetFindPrevious, c),
+            KeyBinding::new("cmd-shift-f", ToggleFilter, c),
+            KeyBinding::new("cmd-;", InsertTime, c),
+            KeyBinding::new("cmd-shift-=", SheetInsert, c),
+        ]);
+    }
+    keys
 }
 
 /// A workbook's editor: shown with sheet tabs, a formula bar and cell

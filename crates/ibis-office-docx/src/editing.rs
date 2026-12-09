@@ -192,10 +192,11 @@ actions!(
 pub fn key_bindings() -> Vec<KeyBinding> {
     let c = Some(TEXT_CONTEXT);
     let p = Some(super::find::FIND_PANEL_CONTEXT);
-    let m = |k: &str| if cfg!(target_os = "macos") { format!("cmd-{k}") } else { format!("ctrl-{k}") };
-    let word = |k: &str| if cfg!(target_os = "macos") { format!("alt-{k}") } else { format!("ctrl-{k}") };
-    let outline = |k: &str| if cfg!(target_os = "macos") { format!("ctrl-shift-{k}") } else { format!("alt-shift-{k}") };
-    vec![
+    let mac = crate::shell::app::is_mac();
+    let m = |k: &str| if mac { format!("cmd-{k}") } else { format!("ctrl-{k}") };
+    let word = |k: &str| if mac { format!("alt-{k}") } else { format!("ctrl-{k}") };
+    let outline = |k: &str| if mac { format!("ctrl-shift-{k}") } else { format!("alt-shift-{k}") };
+    let mut keys = vec![
         KeyBinding::new(&word("backspace"), DeleteWordBackward, c),
         KeyBinding::new(&word("delete"), DeleteWordForward, c),
         KeyBinding::new("pageup", PageUp, c),
@@ -205,14 +206,14 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(&m("1"), LineSpacingSingle, c),
         KeyBinding::new(&m("5"), LineSpacingOneAndHalf, c),
         KeyBinding::new(&m("2"), LineSpacingDouble, c),
-        KeyBinding::new(&(if cfg!(target_os = "macos") { "alt-cmd-1" } else { "alt-ctrl-1" }), ApplyHeading1, c),
-        KeyBinding::new(&(if cfg!(target_os = "macos") { "alt-cmd-2" } else { "alt-ctrl-2" }), ApplyHeading2, c),
-        KeyBinding::new(&(if cfg!(target_os = "macos") { "alt-cmd-3" } else { "alt-ctrl-3" }), ApplyHeading3, c),
+        KeyBinding::new(if mac { "alt-cmd-1" } else { "alt-ctrl-1" }, ApplyHeading1, c),
+        KeyBinding::new(if mac { "alt-cmd-2" } else { "alt-ctrl-2" }, ApplyHeading2, c),
+        KeyBinding::new(if mac { "alt-cmd-3" } else { "alt-ctrl-3" }, ApplyHeading3, c),
         KeyBinding::new(&m("shift-n"), ApplyNormalStyle, c),
         KeyBinding::new(&m("shift-d"), ToggleDoubleUnderline, c),
         KeyBinding::new(&m("shift-w"), ToggleWordUnderline, c),
-        KeyBinding::new(&(if cfg!(target_os = "macos") { "alt-cmd-f" } else { "alt-ctrl-f" }), InsertFootnote, c),
-        KeyBinding::new(&(if cfg!(target_os = "macos") { "alt-cmd-e" } else { "alt-ctrl-e" }), InsertEndnote, c),
+        KeyBinding::new(if mac { "alt-cmd-f" } else { "alt-ctrl-f" }, InsertFootnote, c),
+        KeyBinding::new(if mac { "alt-cmd-e" } else { "alt-ctrl-e" }, InsertEndnote, c),
         KeyBinding::new(&m("shift-l"), ToggleBulletList, c),
         KeyBinding::new(&m("shift-m"), ToggleMarkdownSource, c),
         KeyBinding::new(&m("shift-m"), ToggleMarkdownSource, Some(crate::markdown_source::MARKDOWN_SOURCE_CONTEXT)),
@@ -248,10 +249,10 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-home", SelectLineStart, c),
         KeyBinding::new("shift-end", SelectLineEnd, c),
         // ⌘← ⌘→ are the line's start and end on a Mac; Ctrl+← Ctrl+→ are the words' on Windows and Linux (as Word's), where Home and End are the line's.
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-left" } else { "home" }, LineStart, c),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-right" } else { "end" }, LineEnd, c),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-left" } else { "shift-home" }, SelectLineStart, c),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-right" } else { "shift-end" }, SelectLineEnd, c),
+        KeyBinding::new(if mac { "cmd-left" } else { "home" }, LineStart, c),
+        KeyBinding::new(if mac { "cmd-right" } else { "end" }, LineEnd, c),
+        KeyBinding::new(if mac { "cmd-shift-left" } else { "shift-home" }, SelectLineStart, c),
+        KeyBinding::new(if mac { "cmd-shift-right" } else { "shift-end" }, SelectLineEnd, c),
         KeyBinding::new(&m("up"), DocumentStart, c),
         KeyBinding::new(&m("down"), DocumentEnd, c),
         KeyBinding::new(&m("home"), DocumentStart, c),
@@ -288,21 +289,12 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(&m("f"), OpenFind, c),
         KeyBinding::new(&m("k"), OpenLink, c),
         // Replace: ⇧⌘H on a Mac, Ctrl+H on Windows and Linux (Ctrl+Shift+H is the hidden text's, as Word's).
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-h" } else { "ctrl-h" }, OpenFind, c),
-        // ⌘G / ⇧⌘G are Mac only (Windows and Linux: F3 / Shift+F3; Ctrl+G is not Find Next).
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-g", FindNext, c),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-g", FindPrevious, c),
+        KeyBinding::new(if mac { "cmd-shift-h" } else { "ctrl-h" }, OpenFind, c),
         KeyBinding::new("f3", FindNext, c),
         KeyBinding::new("shift-f3", FindPrevious, c),
         // The same keys with the focus in the find panel's fields.
         KeyBinding::new(&m("f"), OpenFind, p),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-shift-h" } else { "ctrl-h" }, OpenFind, p),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-g", FindNext, p),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-g", FindPrevious, p),
+        KeyBinding::new(if mac { "cmd-shift-h" } else { "ctrl-h" }, OpenFind, p),
         KeyBinding::new("f3", FindNext, p),
         KeyBinding::new("shift-f3", FindPrevious, p),
         KeyBinding::new("alt-cmd-g", OpenGoTo, c),
@@ -314,8 +306,6 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-c", CopyFormat, c),
         KeyBinding::new("alt-cmd-v", PasteFormat, c),
         KeyBinding::new("alt-ctrl-v", PasteFormat, c),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("ctrl-shift-v", PasteFormat, c),
         KeyBinding::new("escape", CancelFormatBrush, c),
         KeyBinding::new(&m("shift-8"), ToggleFormattingMarks, c),
         KeyBinding::new(&m("8"), ToggleFormattingMarks, c),
@@ -332,11 +322,20 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(&m("shift-f11"), UnlockField, c),
         KeyBinding::new("ctrl-shift-f11", UnlockField, c),
         KeyBinding::new("ctrl-shift-h", ToggleHidden, c),
-        // ⇧⌘X is a Mac key (Ctrl+Shift+X is Word for Windows' XML tag view; hidden text is Ctrl+Shift+H).
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-x", ToggleHidden, c),
-        KeyBinding::new(if cfg!(target_os = "macos") { "alt-cmd-s" } else { "alt-ctrl-s" }, ToggleSplit, None),
-    ]
+        KeyBinding::new(if mac { "alt-cmd-s" } else { "alt-ctrl-s" }, ToggleSplit, None),
+    ];
+    if mac {
+        // ⌘G / ⇧⌘G are Mac only (Windows and Linux: F3 / Shift+F3; Ctrl+G is not Find Next); ⇧⌘X is Mac hidden text.
+        keys.extend([
+            KeyBinding::new("cmd-g", FindNext, c),
+            KeyBinding::new("cmd-shift-g", FindPrevious, c),
+            KeyBinding::new("cmd-g", FindNext, p),
+            KeyBinding::new("cmd-shift-g", FindPrevious, p),
+            KeyBinding::new("ctrl-shift-v", PasteFormat, c),
+            KeyBinding::new("cmd-shift-x", ToggleHidden, c),
+        ]);
+    }
+    keys
 }
 
 /// A line of text on a page, from the layout (points from the page's
@@ -4527,13 +4526,16 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            if self.has_web_law_source() {
-                self.compare_law_with_browser_file(window, cx);
-            } else {
-                self.pick_file_bytes(Some(crate::shell::i18n::text("_shell.open")), Vec::new(), window, cx, |this, _, data, _, cx| {
+            self.pick_file_bytes(Some(crate::shell::i18n::text("_shell.open")), Vec::new(), window, cx, |this, name, data, window, cx| {
+                if crate::shell::editor::BaseEditor::is_law_comparison_bytes(&name, &data)
+                    || (this.has_web_law_source()
+                        && std::str::from_utf8(&data).ok().and_then(|s| ibis_lawtext::parse_law_input(s).ok()).is_some())
+                {
+                    this.compare_law_with_picked_bytes(name, data, window, cx);
+                } else {
                     this.compare_with_bytes(&data, cx);
-                });
-            }
+                }
+            });
         }
     }
 
@@ -4566,7 +4568,6 @@ impl BaseEditor {
 
     /// The changes from the document in `data` to this one, as tracked changes.
     pub fn compare_with_bytes(&mut self, data: &[u8], cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))] // the web build has no read_file (no protected files are opened there)
         if let Some(message) = crate::shell::read_file::protected_message(data) {
             self.status = Some(message.into());
             return cx.notify();
@@ -7967,9 +7968,20 @@ impl BaseEditor {
             if self.is_git_markdown_preview() {
                 return ibis_formats::markdown::heading_fragment(doc, name);
             }
-            let path = self.file_path()?;
-            let extension = path.extension()?.to_str()?;
-            if !extension.eq_ignore_ascii_case("md") && !extension.eq_ignore_ascii_case("markdown") {
+            let is_md = self.source.as_ref().is_some_and(|s| s.original_markdown().is_some())
+                || self
+                    .file_name
+                    .as_deref()
+                    .and_then(|n| std::path::Path::new(n).extension())
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"));
+            #[cfg(not(target_family = "wasm"))]
+            let is_md = is_md
+                || self
+                    .file_path()
+                    .and_then(|p| p.extension().and_then(|e| e.to_str()).map(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")))
+                    .unwrap_or(false);
+            if !is_md {
                 return None;
             }
             ibis_formats::markdown::heading_fragment(doc, name)

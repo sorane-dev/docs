@@ -1149,7 +1149,7 @@ pub(crate) fn format_shortcut_for_target(shortcut: &str, is_macos: bool) -> Stri
 }
 
 pub(crate) fn format_shortcut_for_platform(shortcut: &str) -> String {
-    format_shortcut_for_target(shortcut, cfg!(target_os = "macos"))
+    format_shortcut_for_target(shortcut, crate::app::is_mac())
 }
 
 /// The shortcut of a menu line as the line shows it: `None` where no shortcut is shown (K0076: iOS and Android show none; the key itself
@@ -1184,7 +1184,7 @@ impl FindNav {
     /// The key that does the same as the button on every screen: ⌘G / ⇧⌘G on a Mac (also with the panel closed), Enter / Shift+Enter in the
     /// panel's field elsewhere. 全て has no key.
     fn shortcut(self) -> Option<String> {
-        let mac = cfg!(target_os = "macos");
+        let mac = crate::app::is_mac();
         let key = match (self, mac) {
             (FindNav::Next, true) => "⌘G",
             (FindNav::Previous, true) => "⇧⌘G",
@@ -2331,7 +2331,7 @@ impl BaseEditor {
             folded.remove(0);
         }
         let compact = self.chrome_compact || !self.show_menu_bar;
-        let toggle_label = match (cfg!(target_os = "macos"), compact) {
+        let toggle_label = match (crate::app::is_mac(), compact) {
             (true, true) => "_shell.exit-compact",
             (true, false) => "_shell.enter-compact",
             (false, true) => "_shell.show-menus-f",

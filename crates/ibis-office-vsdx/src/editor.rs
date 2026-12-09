@@ -693,6 +693,17 @@ impl FormatEditor for DiagramFormat {
         Box::new(State { selection: None, auto_connect: true, fill: None, canvas: Arc::new(Mutex::new((0.0, 0.0))), drag: None, tool: Tool::Select, connecting: None, label_edit: None, page_setup: None })
     }
 
+    fn source_bytes_for_name(editor: &BaseEditor, name: &str, _source: &ibis_formats::Source) -> Option<Result<ibis_office_shell::format::FileBytes, String>> {
+        if !name.is_empty()
+            && let Some(ext) = std::path::Path::new(name).extension()
+            && !ext.eq_ignore_ascii_case("vsdx")
+        {
+            return Some(Err(text("vsdx.export-extension").to_string()));
+        }
+        let diagram = diagram_of(editor);
+        Some(ibis_vsdx::diagram::to_vsdx(&diagram).map(|bytes| ibis_office_shell::format::FileBytes { bytes, protect: false, note: None }).map_err(|e| e.to_string()))
+    }
+
     /// The `.vsdx` is the diagram written: the only file a drawing is saved as.
     #[cfg(not(target_family = "wasm"))]
     fn bytes_for_path(editor: &BaseEditor, path: &std::path::Path, _source: &ibis_formats::Source, _copy: bool) -> Option<Result<ibis_office_shell::format::FileBytes, String>> {
@@ -704,7 +715,6 @@ impl FormatEditor for DiagramFormat {
     }
 
     /// The PDF is made from the drawing as it is now, written as a .vsdx for the program's `--export pdf` (the page's size is the drawing's).
-    #[cfg(not(target_family = "wasm"))]
     fn pdf_job(editor: &BaseEditor, _printing: bool) -> Result<ibis_office_shell::format::PdfJob, String> {
         let bytes = ibis_vsdx::diagram::to_vsdx(&diagram_of(editor)).map_err(|e| e.to_string())?;
         Ok(ibis_office_shell::format::PdfJob { bytes, slides: None, format: "pdf", args: None })

@@ -2576,7 +2576,7 @@ pub(crate) fn menus(_editor: &BaseEditor, menus: &mut Menus) {
             sub.items.push(MenuItem::tr("docx.text.small-caps").checked(text_style.as_ref().is_some_and(|s| s.small_caps)).disabled(!editing)
                 .on(|this, _, cx| this.toggle_small_caps(cx)).into());
             sub.items.push(MenuItem::tr("docx.text.hidden").checked(text_style.as_ref().is_some_and(|s| s.hidden))
-                .shortcut(if cfg!(target_os = "macos") { "⌘⇧X" } else { "Ctrl+Shift+H" })
+                .shortcut(if crate::shell::app::is_mac() { "⌘⇧X" } else { "Ctrl+Shift+H" })
                 .disabled(!editing)
                 .on(|this, _, cx| this.toggle_hidden(cx)).into());
             sub.items.push(MenuItem::tr("docx.text.outline").checked(text_style.as_ref().is_some_and(|s| s.outline)).disabled(!editing)
@@ -3946,7 +3946,7 @@ pub(crate) fn menus(_editor: &BaseEditor, menus: &mut Menus) {
     table_menu.push(MenuItem::tr("docx.table.to-text").disabled(!_editor.can_table_to_text()).on(|this,_,cx|this.table_to_text(cx)).into());
     table_menu.push(MenuItem::tr("docx.table.from-text").disabled(!_editor.can_text_to_table()).on(|this,_,cx|this.text_to_table(cx)).into());
     table_menu.push(MenuItem::tr("docx.cell.split-grid").disabled(!_editor.can_split_cell_grid()).on(|this,_,cx|this.split_cell_grid(cx)).into());
-    table_menu.push(MenuItem::tr("docx.table.split").shortcut(if cfg!(target_os = "macos") { "⇧⌘↩" } else { "Ctrl+Shift+Enter" }).disabled(!_editor.can_split_table()).on(|this,_,cx|this.split_table(cx)).into());
+    table_menu.push(MenuItem::tr("docx.table.split").shortcut(if crate::shell::app::is_mac() { "⇧⌘↩" } else { "Ctrl+Shift+Enter" }).disabled(!_editor.can_split_table()).on(|this,_,cx|this.split_table(cx)).into());
     table_menu.push(
         crate::shell::chrome::Submenu::tr(
             "docx.table.sort",
