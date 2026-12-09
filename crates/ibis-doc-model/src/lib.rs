@@ -37,6 +37,7 @@ pub mod doc_proofread;
 pub mod japanese_date_review;
 pub mod eq_field;
 pub mod field_format;
+pub mod field_match_review;
 pub mod drawing;
 pub mod error_check;
 pub mod external_reconcile;
