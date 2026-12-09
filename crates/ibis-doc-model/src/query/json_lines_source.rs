@@ -1205,6 +1205,27 @@ fn exceeds_text_limit(text: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// RUSTSEC-2026-0650: with the `raw_value` feature, nested `$serde_json::private::RawValue`
+    /// strings bypassed the nesting limit and overflowed the stack on a JSON Lines record.
+    #[test]
+    fn nested_raw_value_tokens_hit_the_nesting_limit_instead_of_overflowing() {
+        let mut nested = "1".to_string();
+        for _ in 0..400 {
+            let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        // Run on a small stack so a regression aborts the test instead of passing by luck.
+        let result = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || serde_json::from_slice::<Value>(nested.as_bytes()).is_err())
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(result, "deeply nested RawValue tokens must be rejected");
+    }
+
     #[test]
     fn recovery_type_inference_matches_cell_conversion() {
         let oversized = "🦉".repeat(MAX_TEXT_UNITS / 2 + 1);
