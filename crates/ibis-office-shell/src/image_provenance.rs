@@ -16,7 +16,6 @@ use gpui_kit::{Context, IntoElement};
 use crate::editor::BaseEditor;
 use crate::i18n::{format, text};
 
-#[cfg(not(target_family = "wasm"))]
 const MAX_ITEMS: usize = 8;
 #[cfg(not(target_family = "wasm"))]
 const MANIFEST_TRUST: &str = include_str!("../data/c2pa/C2PA-TRUST-LIST.pem");
@@ -32,7 +31,6 @@ pub(crate) struct Report {
     ingredients: Vec<String>,
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn mime_type(extension: &str) -> Option<&'static str> {
     match extension.to_ascii_lowercase().as_str() {
         "jpg" | "jpeg" => Some("image/jpeg"),
@@ -80,8 +78,85 @@ fn read_original(mime: &str, original: &[u8], settings: Settings) -> Result<Read
 }
 
 #[cfg(target_family = "wasm")]
-pub(crate) async fn inspect(_extension: &str, _original: &[u8]) -> Option<Report> {
-    None
+pub(crate) async fn inspect(extension: &str, original: &[u8]) -> Option<Report> {
+    let mime = mime_type(extension)?;
+    if ibis_formats::c2pa_inspect::has_c2pa_container_marker(mime, original)
+        == Some(ibis_formats::c2pa_inspect::EmbeddedC2paStatus::Absent)
+    {
+        return Some(Report {
+            status: "view.provenance-absent",
+            ..Report::default()
+        });
+    }
+    Some(match crate::web::c2pa_inspect(mime, original).await {
+        Ok(json) => parse_worker_report(&json),
+        Err(_) => Report {
+            status: "view.provenance-error",
+            ..Report::default()
+        },
+    })
+}
+
+#[cfg(any(target_family = "wasm", test))]
+fn parse_worker_report(json: &str) -> Report {
+    #[derive(serde::Deserialize)]
+    struct WireReport {
+        status: String,
+        #[serde(default)]
+        signer: Option<String>,
+        #[serde(default)]
+        issuer: Option<String>,
+        #[serde(default)]
+        actions: Vec<String>,
+        #[serde(default)]
+        ingredients: Vec<Option<String>>,
+    }
+
+    let Ok(wire) = serde_json::from_str::<WireReport>(json) else {
+        return Report {
+            status: "view.provenance-error",
+            ..Report::default()
+        };
+    };
+    let status = match wire.status.as_str() {
+        "trusted" => "view.provenance-trusted",
+        "valid_untrusted" => "view.provenance-untrusted",
+        "hash_mismatch" => "view.provenance-mismatch",
+        "invalid" => "view.provenance-invalid",
+        "remote_only" => "view.provenance-external",
+        "absent" => "view.provenance-absent",
+        _ => "view.provenance-error",
+    };
+    if !matches!(
+        status,
+        "view.provenance-trusted" | "view.provenance-untrusted"
+    ) {
+        return Report {
+            status,
+            ..Report::default()
+        };
+    }
+    Report {
+        status,
+        signer: wire.signer.as_deref().map(caption),
+        issuer: wire.issuer.as_deref().map(caption),
+        actions: wire
+            .actions
+            .iter()
+            .take(MAX_ITEMS)
+            .map(|a| caption(a))
+            .collect(),
+        ingredients: wire
+            .ingredients
+            .iter()
+            .take(MAX_ITEMS)
+            .map(|ing| {
+                ing.as_deref()
+                    .map(caption)
+                    .unwrap_or_else(|| text("view.provenance-untitled").to_string())
+            })
+            .collect(),
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -176,7 +251,6 @@ fn report(result: Result<Reader, Error>) -> Report {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn caption(value: &str) -> String {
     let mut chars = value.chars().filter(|ch| {
         !ch.is_control() && !matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')

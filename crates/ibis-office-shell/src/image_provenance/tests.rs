@@ -194,6 +194,41 @@ fn captions_bound_untrusted_metadata_and_strip_controls() {
 }
 
 #[test]
+fn parse_worker_report_matches_desktop_status_and_sanitization() {
+    let trusted = parse_worker_report(
+        r#"{"status":"trusted","signer":"Synthetic\u202esigner","issuer":"Test CA","actions":["c2pa.created"],"ingredients":["Source",null]}"#,
+    );
+    assert_eq!(trusted.status, "view.provenance-trusted");
+    assert_eq!(trusted.signer.as_deref(), Some("Syntheticsigner"));
+    assert_eq!(trusted.issuer.as_deref(), Some("Test CA"));
+    assert_eq!(trusted.actions, ["c2pa.created"]);
+    assert_eq!(
+        trusted.ingredients,
+        ["Source", text("view.provenance-untitled").as_ref()]
+    );
+
+    let mismatch = parse_worker_report(
+        r#"{"status":"hash_mismatch","signer":"MustBeCleared","actions":["c2pa.created"]}"#,
+    );
+    assert_eq!(mismatch.status, "view.provenance-mismatch");
+    assert!(mismatch.signer.is_none());
+    assert!(mismatch.actions.is_empty());
+
+    assert_eq!(
+        parse_worker_report(r#"{"status":"remote_only"}"#).status,
+        "view.provenance-external"
+    );
+    assert_eq!(
+        parse_worker_report(r#"{"status":"absent"}"#).status,
+        "view.provenance-absent"
+    );
+    assert_eq!(
+        parse_worker_report("not-json").status,
+        "view.provenance-error"
+    );
+}
+
+#[test]
 fn offline_policy_keeps_verification_on_and_network_fetches_off() {
     let settings = offline_settings();
     assert!(settings.verify.verify_after_reading);

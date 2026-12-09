@@ -98,7 +98,7 @@ test('OpenDocument text, Lawtext, DICOM, Access, and structured preview formats 
     },
   });
   const offered = pickerOptions.types.flatMap((group) => Object.values(group.accept).flat());
-  for (const extension of ['odt', 'ott', 'dcm', 'dicom', 'mdb', 'accdb', 'mdbx', 'sqlite', 'sqlite3', 'db', 'gpkg', 'yaml', 'yml', 'toml', 'jsonl', 'parquet', 'heic', 'psd', 'exr', 'jxl', 'lzh', '7z', 'jtd', 'hwp', 'hwpx', 'uot', 'wpd']) {
+  for (const extension of ['odt', 'ott', 'dcm', 'dicom', 'mdb', 'accdb', 'mdbx', 'sqlite', 'sqlite3', 'db', 'gpkg', 'yaml', 'yml', 'toml', 'jsonl', 'parquet', 'jpg', 'jpeg', 'png', 'heic', 'psd', 'exr', 'jxl', 'lzh', '7z', 'jtd', 'hwp', 'hwpx', 'uot', 'wpd']) {
     assert.ok(OPEN_EXTENSIONS.includes(extension), `OPEN_EXTENSIONS missing ${extension}`);
     assert.ok(acceptAttribute().split(',').includes(`.${extension}`), `acceptAttribute missing .${extension}`);
     assert.ok(offered.includes(`.${extension}`), `picker types missing .${extension}`);
