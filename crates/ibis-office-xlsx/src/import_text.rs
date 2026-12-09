@@ -17,7 +17,9 @@ use gpui_kit::*;
 use ibis_calc::input::{DateOrder, Typed, parse_date_in_order, parse_imported};
 use ibis_doc_model::{CellEdit, CellInput, CellRange, CellValue, Command, SheetCommand, SlideId, StyleChange};
 use ibis_formats::csv::{ImportOptions, TextEncoding};
-use crate::import_delimited::{delimited_records, delimited_table, read_delimited_bytes};
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
+use crate::import_delimited::delimited_table;
+use crate::import_delimited::{delimited_records, read_delimited_bytes};
 use crate::ext::*;
 
 /// How a column is read.
@@ -167,6 +169,7 @@ impl BaseEditor {
         self.pick_import_text_file(window, cx);
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
     pub(crate) fn open_delimited_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_import_text_panel(window, cx);
         if let Some(panel) = self.wb_mut().panels.import_text.as_mut() {
@@ -301,6 +304,7 @@ impl BaseEditor {
         let Some(data) = p.data.as_ref() else {
             return self.import_text_message(crate::shell::i18n::text("_xlsx.choose-a-file-to-load").into(), cx);
         };
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
         if p.query {
             use ibis_doc_model::query::Source;
             let options = p.options(cx);
