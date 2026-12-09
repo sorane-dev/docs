@@ -552,7 +552,6 @@ pub struct BaseEditor {
     /// The AIアシスタント conversation (kept while the app runs, also with the panel closed).
     pub ai_chat: crate::ai::chat_ui::AiChat,
     /// 校閲 > 医療画像（DICOM）の匿名化と挿入… (the dialog that blacks out parts of the image: `shell/dicom_dialog.rs`).
-    #[cfg(not(target_family = "wasm"))]
     pub dicom_dialog: Option<crate::dicom_dialog::DicomDialogState>,
     /// The host that embeds the editor and keeps the file (`shell/host_editor.rs`): the file the document is tied to, read-only by the host.
     pub host: crate::host_editor::EditorHost,
@@ -1077,7 +1076,6 @@ impl BaseEditor {
             rename_file: None,
             ai_panel: None,
             ai_chat: Default::default(),
-            #[cfg(not(target_family = "wasm"))]
             dicom_dialog: None,
             host: Default::default(),
             password_dialog: None,
@@ -6871,7 +6869,6 @@ impl BaseEditor {
                 grid_only: _,
                 replace_fonts: _,
                 rename_file: _,
-                #[cfg(not(target_family = "wasm"))]
                 dicom_dialog: _,
                 host: _,
                 password_dialog: _,

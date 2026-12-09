@@ -165,7 +165,7 @@ impl SoraneWorkspace {
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn inspect_active_pdf_cached(&self, pdf_path: &std::path::Path) -> Result<(bool, Vec<PdfFormFieldTarget>), String> {
         let mut cache = self.form_assist.cached_pdf_fields.borrow_mut();
-        if let Some((cached_path, res)) = cache.as_ref()
+        if let Some((PdfInspectKey::Path(cached_path), res)) = cache.as_ref()
             && cached_path == pdf_path
         {
             return res.clone();
@@ -173,7 +173,24 @@ impl SoraneWorkspace {
         let res = std::fs::read(pdf_path)
             .map_err(|e| format!("PDF の読み込みに失敗しました: {e}"))
             .and_then(inspect_pdf_form_fields);
-        *cache = Some((pdf_path.to_path_buf(), res.clone()));
+        *cache = Some((PdfInspectKey::Path(pdf_path.to_path_buf()), res.clone()));
+        res
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(super) fn inspect_pdf_bytes_cached(&self, pdf_bytes: &std::sync::Arc<[u8]>) -> Result<(bool, Vec<PdfFormFieldTarget>), String> {
+        let key = PdfInspectKey::Bytes {
+            ptr: std::sync::Arc::as_ptr(pdf_bytes) as *const u8 as usize,
+            len: pdf_bytes.len(),
+        };
+        let mut cache = self.form_assist.cached_pdf_fields.borrow_mut();
+        if let Some((cached_key, res)) = cache.as_ref()
+            && *cached_key == key
+        {
+            return res.clone();
+        }
+        let res = inspect_pdf_form_fields(pdf_bytes.to_vec());
+        *cache = Some((key, res.clone()));
         res
     }
 
@@ -436,14 +453,15 @@ impl SoraneWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(vault) = self.vault.clone() else {
+            self.form_assist.status_message =
+                Some(("Vault を開くと PDF フォームを自動入力できます。".into(), true));
+            cx.notify();
+            return;
+        };
+
         #[cfg(not(target_family = "wasm"))]
-        {
-            let Some(vault) = self.vault.clone() else {
-                self.form_assist.status_message =
-                    Some(("Vault を開くと PDF フォームを自動入力できます。".into(), true));
-                cx.notify();
-                return;
-            };
+        let (pdf_bytes, pdf_path) = {
             let Some(pdf_path) = self.active_tab_path() else {
                 return;
             };
@@ -453,45 +471,73 @@ impl SoraneWorkspace {
                 cx.notify();
                 return;
             };
-            let Ok((_, targets)) = inspect_pdf_form_fields(pdf_bytes.clone()) else {
+            (pdf_bytes, pdf_path)
+        };
+        #[cfg(target_family = "wasm")]
+        let (pdf_bytes, active_editor, file_name) = {
+            let Some(editor) = self.active_editor(cx) else {
+                return;
+            };
+            let (bytes_opt, name) = {
+                let ed = editor.read(cx);
+                let name = ed
+                    .file_name
+                    .as_ref()
+                    .map(|n| n.to_string())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| "form.pdf".to_string());
+                (ed.presentation().pdf_bytes.clone(), name)
+            };
+            let Some(pdf_bytes) = bytes_opt else {
                 self.form_assist.status_message =
-                    Some(("この PDF に入力可能な AcroForm テキスト欄が見つかりませんでした。".into(), true));
+                    Some(("PDF ファイルの読み込みに失敗しました。".into(), true));
                 cx.notify();
                 return;
             };
+            (pdf_bytes.to_vec(), editor, name)
+        };
 
-            let profiles = self.selected_profiles(vault.vault_profiles());
-            let credentials: Vec<&VaultCredentialSummary> =
-                vault.vault_credentials().iter().collect();
-            let extracted_sources: Vec<&VaultExtractedSource> =
-                vault.vault_extracted_sources().iter().collect();
-            let today = current_date_ymd();
-            let allow_overwrite = self.form_assist.allow_overwrite;
-            let eval = evaluate_pdf_form_with_sources(
-                &targets,
-                &profiles,
-                &credentials,
-                &extracted_sources,
-                today.as_deref(),
-            );
+        let Ok((_, targets)) = inspect_pdf_form_fields(pdf_bytes.clone()) else {
+            self.form_assist.status_message =
+                Some(("この PDF に入力可能な AcroForm テキスト欄が見つかりませんでした。".into(), true));
+            cx.notify();
+            return;
+        };
 
-            let mut values = BTreeMap::new();
-            for field in &eval.fields {
-                let allowed = field.status == FieldStatus::Ready
-                    || (allow_overwrite && field.status == FieldStatus::Occupied);
-                if allowed && let Some(ref disp) = field.proposed_display {
-                    values.insert(field.id.clone(), disp.clone());
-                }
+        let profiles = self.selected_profiles(vault.vault_profiles());
+        let credentials: Vec<&VaultCredentialSummary> =
+            vault.vault_credentials().iter().collect();
+        let extracted_sources: Vec<&VaultExtractedSource> =
+            vault.vault_extracted_sources().iter().collect();
+        let today = current_date_ymd();
+        let allow_overwrite = self.form_assist.allow_overwrite;
+        let eval = evaluate_pdf_form_with_sources(
+            &targets,
+            &profiles,
+            &credentials,
+            &extracted_sources,
+            today.as_deref(),
+        );
+
+        let mut values = BTreeMap::new();
+        for field in &eval.fields {
+            let allowed = field.status == FieldStatus::Ready
+                || (allow_overwrite && field.status == FieldStatus::Occupied);
+            if allowed && let Some(ref disp) = field.proposed_display {
+                values.insert(field.id.clone(), disp.clone());
             }
-            if values.is_empty() {
-                self.form_assist.status_message =
-                    Some(("PDF に適用できる入力候補がありません。".into(), true));
-                cx.notify();
-                return;
-            }
+        }
+        if values.is_empty() {
+            self.form_assist.status_message =
+                Some(("PDF に適用できる入力候補がありません。".into(), true));
+            cx.notify();
+            return;
+        }
 
-            match fill_pdf_form_values(pdf_bytes, &values) {
-                Ok((filled, applied_count)) => {
+        match fill_pdf_form_values(pdf_bytes, &values) {
+            Ok((filled, applied_count)) => {
+                #[cfg(not(target_family = "wasm"))]
+                {
                     let stem = pdf_path
                         .file_stem()
                         .and_then(|s| s.to_str())
@@ -522,19 +568,35 @@ impl SoraneWorkspace {
                         self.open_path_in_split_pane(target, window, cx);
                     }
                 }
-                Err(err) => {
-                    self.form_assist.status_message = Some((err, true));
+                #[cfg(target_family = "wasm")]
+                {
+                    let stem = file_name
+                        .rsplit_once('.')
+                        .map(|(s, _)| s)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("form");
+                    let out_name = format!("{stem}-filled.pdf");
+                    let _ = active_editor.update(cx, |ed, cx| {
+                        ed.browser_export(
+                            out_name.clone(),
+                            "application/pdf",
+                            filled.clone(),
+                            window,
+                            cx,
+                        );
+                    });
+                    self.open_web_bytes_tab(out_name.clone(), filled, window, cx);
+                    self.form_assist.status_message = Some((
+                        format!("{applied_count} 項目を記入した PDF を書き出しました: {out_name}"),
+                        false,
+                    ));
                 }
             }
-            cx.notify();
+            Err(err) => {
+                self.form_assist.status_message = Some((err, true));
+            }
         }
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = window;
-            self.form_assist.status_message =
-                Some(("PDF AcroForm 自動記入はデスクトップ版で利用できます。".into(), true));
-            cx.notify();
-        }
+        cx.notify();
     }
 
     pub(crate) fn run_vault_batch_verify(&mut self, cx: &mut Context<Self>) {

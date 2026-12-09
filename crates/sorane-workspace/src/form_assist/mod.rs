@@ -40,7 +40,6 @@ use ibis_formats::form_assist::{
     starter_profile_markdown, submission_receipt_relative_path,
     synthesize_form_mapping_from_sheet,
 };
-#[cfg(not(target_family = "wasm"))]
 use ibis_formats::form_assist::{fill_pdf_form_values, inspect_pdf_form_fields};
 use ibis_formats::verifier_batch::{
     BatchVerifyPolicy, BatchVerifyReport, VerifyVerdict, render_batch_verify_csv,
@@ -63,7 +62,18 @@ pub enum FormAssistMode {
     Verify,
 }
 
-type PdfInspectCache = Option<(PathBuf, Result<(bool, Vec<PdfFormFieldTarget>), String>)>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PdfInspectKey {
+    #[cfg(not(target_family = "wasm"))]
+    Path(PathBuf),
+    #[cfg(target_family = "wasm")]
+    Bytes {
+        ptr: usize,
+        len: usize,
+    },
+}
+
+type PdfInspectCache = Option<(PdfInspectKey, Result<(bool, Vec<PdfFormFieldTarget>), String>)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FormAssistCardKind {
