@@ -15,7 +15,7 @@ pub struct Misspelling {
 
 /// Whether the system can check spelling.
 pub fn available() -> bool {
-    cfg!(not(target_family = "wasm"))
+    true
 }
 
 /// The words of `text` not known in `language` (`None`: the system's own choice from the text).
@@ -357,19 +357,178 @@ mod ios {
     const _: BOOL = NO;
 }
 
-#[cfg(all(not(any(target_os = "macos", target_os = "ios")), target_family = "wasm"))]
+#[cfg(all(not(target_os = "macos"), not(target_os = "ios"), target_family = "wasm"))]
 mod offline {
+    use std::cell::RefCell;
+    use std::collections::{HashMap, HashSet};
+
     use super::Misspelling;
 
-    pub(super) fn check(_text: &str) -> Vec<Misspelling> {
-        Vec::new()
+    const MAX_CACHED_TEXTS: usize = 512;
+
+    #[derive(Clone)]
+    struct CachedIssue {
+        start: usize,
+        end: usize,
+        word: String,
+        suggestions: Vec<String>,
     }
 
-    pub(super) fn suggestions(_text: &str, _start: usize, _end: usize) -> Vec<String> {
-        Vec::new()
+    thread_local! {
+        static CACHE: RefCell<HashMap<String, Vec<CachedIssue>>> = RefCell::new(HashMap::new());
+        static LEARNED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+        static PENDING: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     }
 
-    pub(super) fn learn(_word: &str) {}
+    fn is_learned(word: &str) -> bool {
+        let lower = word.to_ascii_lowercase();
+        LEARNED.with(|cell| {
+            let set = cell.borrow();
+            set.contains(word) || set.contains(&lower)
+        })
+    }
+
+    pub(super) fn check(text: &str) -> Vec<Misspelling> {
+        if text.trim().is_empty() {
+            return Vec::new();
+        }
+        CACHE.with(|cell| {
+            let map = cell.borrow();
+            let Some(items) = map.get(text) else {
+                return Vec::new();
+            };
+            items
+                .iter()
+                .filter(|item| !is_learned(&item.word))
+                .map(|item| Misspelling {
+                    start: item.start,
+                    end: item.end,
+                    word: item.word.clone(),
+                })
+                .collect()
+        })
+    }
+
+    pub(super) fn suggestions(text: &str, start: usize, end: usize) -> Vec<String> {
+        let target: String = text.chars().skip(start).take(end.saturating_sub(start)).collect();
+        if target.is_empty() {
+            return Vec::new();
+        }
+        CACHE.with(|cell| {
+            let map = cell.borrow();
+            if let Some(items) = map.get(text)
+                && let Some(hit) = items.iter().find(|i| i.start == start && i.end == end)
+            {
+                return hit.suggestions.clone();
+            }
+            for items in map.values() {
+                if let Some(hit) = items.iter().find(|i| i.word == target) {
+                    return hit.suggestions.clone();
+                }
+            }
+            Vec::new()
+        })
+    }
+
+    pub(super) fn learn(word: &str) {
+        let trimmed = word.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        LEARNED.with(|cell| {
+            cell.borrow_mut().insert(trimmed.clone());
+        });
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = crate::web::spelling_learn_word(&trimmed).await;
+        });
+    }
+
+    pub(super) fn insert_cached(text: String, issues: Vec<crate::web::WebSpellingIssue>) {
+        PENDING.with(|cell| {
+            cell.borrow_mut().remove(&text);
+        });
+        CACHE.with(|cell| {
+            let mut map = cell.borrow_mut();
+            if map.len() >= MAX_CACHED_TEXTS {
+                map.clear();
+            }
+            map.insert(
+                text,
+                issues
+                    .into_iter()
+                    .map(|i| CachedIssue {
+                        start: i.start,
+                        end: i.end,
+                        word: i.word,
+                        suggestions: i.suggestions,
+                    })
+                    .collect(),
+            );
+        });
+    }
+
+    pub(super) fn is_cached(text: &str) -> bool {
+        text.trim().is_empty() || CACHE.with(|cell| cell.borrow().contains_key(text))
+    }
+
+    pub(super) fn request_background(text: &str) {
+        if is_cached(text) {
+            return;
+        }
+        let should_spawn = PENDING.with(|cell| {
+            let mut set = cell.borrow_mut();
+            if set.len() >= 64 {
+                set.clear();
+            }
+            set.insert(text.to_string())
+        });
+        if !should_spawn {
+            return;
+        }
+        let owned = text.to_string();
+        wasm_bindgen_futures::spawn_local(async move {
+            match crate::web::spelling_check_text(&owned).await {
+                Ok(issues) => insert_cached(owned, issues),
+                Err(_) => {
+                    PENDING.with(|cell| {
+                        cell.borrow_mut().remove(&owned);
+                    });
+                }
+            }
+        });
+    }
+}
+
+/// Prefetch spell-check results (including suggestions) for a batch of text blocks
+/// via the on-demand `spelling-worker` on WASM so subsequent synchronous `check_by_settings`
+/// and `suggestions` calls hit the local cache immediately.
+#[cfg(target_family = "wasm")]
+pub async fn prefetch_texts(texts: &[String]) {
+    let uncached: Vec<String> = texts
+        .iter()
+        .filter(|t| !offline::is_cached(t))
+        .cloned()
+        .collect();
+    if uncached.is_empty() {
+        return;
+    }
+    if let Ok(results) = crate::web::spelling_check_batch(&uncached).await {
+        for (text, issues) in uncached.into_iter().zip(results.into_iter()) {
+            offline::insert_cached(text, issues);
+        }
+    }
+}
+
+/// Returns `true` when `text` already has cached WASM spell-check results (or is blank).
+#[cfg(target_family = "wasm")]
+pub fn is_cached_for_wasm(text: &str) -> bool {
+    offline::is_cached(text)
+}
+
+/// Schedule a deduplicated background spell-check in `spelling-worker` when `text` is not cached yet.
+#[cfg(target_family = "wasm")]
+pub fn request_check_for_wasm(text: &str) {
+    offline::request_background(text);
 }
 
 #[cfg(all(not(any(target_os = "macos", target_os = "ios")), not(target_family = "wasm")))]

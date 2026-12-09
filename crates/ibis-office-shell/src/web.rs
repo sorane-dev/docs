@@ -1275,3 +1275,46 @@ pub async fn asr_transcribe_audio(
     serde_json::from_str(&json).map_err(|e| format!("invalid ASR worker JSON: {e}"))
 }
 
+// ---- Harper English Spell Check Web Worker bridges (`www/spelling-worker.ts`) ----
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = ibisOfficeSpellingCall)]
+    fn spelling_call_js(method: &str, arg: &str) -> Result<js_sys::Promise, JsValue>;
+}
+
+async fn spelling_call(method: &str, arg: &str) -> Result<String, String> {
+    let promise = spelling_call_js(method, arg).map_err(describe)?;
+    let value = wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map_err(describe)?;
+    value
+        .as_string()
+        .ok_or_else(|| format!("Spelling worker ({method}) returned non-string response"))
+}
+
+#[derive(serde::Deserialize)]
+pub struct WebSpellingIssue {
+    pub start: usize,
+    pub end: usize,
+    pub word: String,
+    #[serde(default)]
+    pub suggestions: Vec<String>,
+}
+
+pub async fn spelling_check_text(text: &str) -> Result<Vec<WebSpellingIssue>, String> {
+    let json = spelling_call("checkText", text).await?;
+    serde_json::from_str(&json).map_err(|e| format!("invalid spelling worker JSON: {e}"))
+}
+
+pub async fn spelling_check_batch(texts: &[String]) -> Result<Vec<Vec<WebSpellingIssue>>, String> {
+    let payload = serde_json::to_string(texts).map_err(|e| e.to_string())?;
+    let json = spelling_call("checkBatch", &payload).await?;
+    serde_json::from_str(&json).map_err(|e| format!("invalid spelling batch JSON: {e}"))
+}
+
+pub async fn spelling_learn_word(word: &str) -> Result<(), String> {
+    let _ = spelling_call("learn", word).await?;
+    Ok(())
+}
+

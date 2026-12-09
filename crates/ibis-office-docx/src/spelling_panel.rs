@@ -190,6 +190,25 @@ impl BaseEditor {
         }
         self.sidebar_open = true;
         self.doc_spelling_goto(0, cx);
+        #[cfg(target_family = "wasm")]
+        {
+            let texts: Vec<String> = paragraphs(&self.resources.markup_view, &doc, SearchScope::All)
+                .into_iter()
+                .map(|(_, chars)| chars.into_iter().map(|(_, c)| c).collect::<String>())
+                .filter(|t| !t.trim().is_empty())
+                .collect();
+            if !texts.is_empty() {
+                cx.spawn(async move |this, cx| {
+                    crate::spelling::prefetch_texts(&texts).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.doc_state().and_then(|s| s.helper.spelling.as_ref()).is_some() {
+                            this.doc_spelling_rescan(0, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
     }
 
     pub(crate) fn close_doc_spelling(&mut self, window: &mut Window, cx: &mut Context<Self>) {

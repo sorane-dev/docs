@@ -109,6 +109,10 @@ RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo build --locked -p ibis-asr-w
   --target wasm32-unknown-unknown ${FLAGS[@]+"${FLAGS[@]}"}
 wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_asr_web.wasm" \
   --out-dir "$PKG/asr" --target web
+RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo build --locked -p ibis-spelling-web --lib \
+  --target wasm32-unknown-unknown ${FLAGS[@]+"${FLAGS[@]}"}
+wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_spelling_web.wasm" \
+  --out-dir "$PKG/spelling" --target web
 
 if [[ "$PROFILE" == release ]]; then
   if command -v wasm-opt >/dev/null; then
@@ -122,6 +126,8 @@ if [[ "$PROFILE" == release ]]; then
       "$PKG/c2pa/ibis_c2pa_web_bg.wasm" -o "$PKG/c2pa/ibis_c2pa_web_bg.wasm"
     wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int \
       "$PKG/asr/ibis_asr_web_bg.wasm" -o "$PKG/asr/ibis_asr_web_bg.wasm"
+    wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int \
+      "$PKG/spelling/ibis_spelling_web_bg.wasm" -o "$PKG/spelling/ibis_spelling_web_bg.wasm"
   else
     echo "wasm-opt is not installed; the release module skips wasm-opt -O3" >&2
   fi

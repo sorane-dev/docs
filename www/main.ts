@@ -186,6 +186,8 @@ declare global {
     ibisOfficeAsrModelImport: (rawName: string, bytes: Uint8Array) => Promise<string>;
     ibisOfficeAsrModelsRemove: () => Promise<void>;
     ibisOfficeAsrTranscribeAudio: (bytes: Uint8Array, extHint: string, language: string) => Promise<string>;
+    /** On-demand Harper English spell-check Web Worker bridge. */
+    ibisOfficeSpellingCall: (method: string, arg: string) => Promise<string>;
     /** Called from Rust for the SQL query's files (several at once; the browser asks for a user action each time). */
     ibisOfficePickFiles: (accept: string) => Promise<PickedFile[]>;
     /** Called from Rust for the CMYK profile setting (ICC file picker, kept in IndexedDB). */
@@ -1463,6 +1465,27 @@ window.ibisOfficeC2paInspect = async (mime, bytes) => {
     { mime, bytes: copy },
     { transfer: [copy.buffer] },
   );
+};
+
+const spellingWorkerPool = new WorkerPoolClient({
+  createWorker: () => new Worker(new URL('./spelling-worker.js', import.meta.url), { type: 'module' }),
+  idleTtlMs: 120_000,
+});
+window.ibisOfficeSpellingCall = async (method, arg) => {
+  switch (method) {
+    case 'checkText':
+      return spellingWorkerPool.call<string>('checkText', { text: arg });
+    case 'checkBatch':
+      return spellingWorkerPool.call<string>('checkBatch', { textsJson: arg });
+    case 'suggest':
+      return spellingWorkerPool.call<string>('suggest', { word: arg });
+    case 'learn': {
+      await spellingWorkerPool.call<boolean>('learn', { word: arg });
+      return 'true';
+    }
+    default:
+      throw new Error(`Unknown spelling method: ${method}`);
+  }
 };
 
 /** Called from Rust when a document the page was given cannot be opened (#321): `ibisoffice:open-failed` (`detail`: `name`, `error`), and the same to the parent window. */

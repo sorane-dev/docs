@@ -114,6 +114,40 @@ impl BaseEditor {
         }
         self.sidebar_open = true;
         self.sheet_spelling_goto(0, cx);
+        #[cfg(target_family = "wasm")]
+        {
+            let mut texts = Vec::new();
+            if let Some((_, sheet)) = self.current_sheet() {
+                for c in &sheet.cells {
+                    if let Some(t) = checked_text(c)
+                        && !t.trim().is_empty()
+                    {
+                        texts.push(t.to_string());
+                    }
+                }
+            }
+            if range.is_none() {
+                for shape in self.slide().shown_shapes() {
+                    if let Some(b) = shape.text_body() {
+                        let t = b.text();
+                        if !t.trim().is_empty() {
+                            texts.push(t);
+                        }
+                    }
+                }
+            }
+            if !texts.is_empty() {
+                cx.spawn(async move |this, cx| {
+                    crate::spelling::prefetch_texts(&texts).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.sheet_state().and_then(|s| s.spelling.as_ref()).is_some() {
+                            this.sheet_spelling_rescan(0, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
     }
 
     pub(crate) fn close_sheet_spelling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
