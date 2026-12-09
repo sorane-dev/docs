@@ -37,14 +37,14 @@ flowchart TB
     end
 
     subgraph Shell["UI シェル・ワークスペース"]
-        SHELL["ibis-office-shell (エディタ・メニュー・AI・Form/Card CLI)"]
-        WS["sorane-workspace (Obsidian 風ワークスペース・FormAssist)"]
+        SHELL["ibis-office-shell (エディタ・メニュー・統一 AI・DLP/FOI/匿名化・a11y)"]
+        WS["sorane-workspace (Obsidian 風ワークスペース・バイナリインスペクタ・FormAssist)"]
         GH["sorane-github (GitHub App Vault クライアント)"]
     end
 
     subgraph Engine["ドキュメントエンジン・サービス"]
         DS["ibis-doc-service (ヘッドレスツールカタログ)"]
-        RENDER["ibis-office-render / docx / xlsx / pptx / pdf"]
+        RENDER["ibis-office-render / docx / xlsx / pptx / pdf / wgpu-viewport"]
         FMT["ibis-formats (多形式変換・Binding IR・建築確認・CAD/GIS・抽出)"]
         MODEL["ibis-doc-model / ibis-calc / ibis-m-lang"]
         SPEC["ibis-ooxml / ibis-odf / ibis-pdf / ibis-jtd / ibis-vsdx / ibis-xdw / ibis-ofd / ibis-xps / ibis-lawtext"]
@@ -68,19 +68,21 @@ flowchart TB
 
 ### 主なクレート一覧
 
-- **コア Office・描画**: `ibis-doc-model`, `ibis-calc`, `ibis-ooxml`, `ibis-odf`, `ibis-office-base`, `ibis-office-macros`, `ibis-office-render`, `ibis-office-docx`, `ibis-office-xlsx`, `ibis-office-pptx`, `ibis-office-pdf`, `ibis-office-shell`, `ibis-office-app`
+- **コア Office・描画**: `ibis-doc-model`, `ibis-calc`, `ibis-ooxml`, `ibis-odf`, `ibis-office-base`, `ibis-office-macros`, `ibis-office-render`, `ibis-office-docx`, `ibis-office-xlsx`, `ibis-office-pptx`, `ibis-office-pdf`, `ibis-wgpu-viewport`（WebGL 2 / WebGPU 3D ビューア）, `ibis-office-shell`（統一 AI パネル・pure-Rust Bedrock SSO・DLP ガード・FOI 墨消し／匿名化モーダル・AccessKit UIA）, `ibis-office-app`。
 - **拡張フォーマット・ドメインエンジン**:
-  - `ibis-formats`: 拡張フォーマットの中核。Markdown/Mermaid/PlantUML、OASYS、WordPerfect（`.wpd` + WPG 2）、HWP/HWPX、UOF（`.uot`）、EPUB 3、制作素材画像・GeoTIFF、CAD（DXF/SXF/JWW）、BIM/GIS（IFC/CityGML/基盤地図情報 GML/GeoJSON/Shapefile/KML/KMZ/GPX/GTFS）、Access/MDB、DICOM、FHIR/UKE/DPC、建築確認申請（共通スキーマ・ICBA XML・XLSX 差し込み）、統一 `binding_ir`、`extract`（Markdown/SVG 抽出）を実装。
+  - `ibis-formats`: 拡張フォーマットの中核。Markdown/Mermaid/PlantUML/Marp、デザインシステムテンプレート（`styles.yaml`/`layouts.yaml`/DADS）、IETF RFC 取り込み、OASYS、WordPerfect（`.wpd` + WPG 2）、HWP/HWPX、UOF（`.uot`）、EPUB 3、制作素材画像・GeoTIFF、CAD（DXF/SXF/JWW）、BIM/GIS（IFC/CityGML/基盤地図情報 GML/GeoJSON/Shapefile/KML/KMZ/GPX/GTFS）、Access/MDB、DICOM、FHIR/UKE/DPC、建築確認申請（共通スキーマ・ICBA XML・XLSX 差し込み）、統一 `binding_ir`、`extract`（Markdown/SVG 抽出）を実装。
   - `ibis-jtd`: 一太郎（`.jtd`/`.jtt`/`.jttc`）リーダー／プレビュー。
-  - `ibis-vsdx`, `ibis-xdw` / `ibis-xdw-read`, `ibis-ofd`, `ibis-xps`, `ibis-pdf`, `ibis-emf`, `ibis-eot`, `j2k-rs`, `ibis-heic-web`。
+  - `ibis-vsdx`, `ibis-xdw` / `ibis-xdw-read`, `ibis-ofd`, `ibis-xps`, `ibis-pdf`（外科的 FOI 墨消し・PDF/UA-1 タグ付け含む）, `ibis-emf`, `ibis-eot`, `j2k-rs`, `ibis-heic-web`。
+  - `ibis-ocr` / `ibis-asr`: pure-Rust NDL OCR-Lite（`tract-onnx` / `burn-wgpu`）および Whisper ONNX 音声認識エンジン。
   - `ibis-lawtext` / `ibis-law-viewer`: e-Gov 法令 XML／Lawtext 双方向変換・新旧対照表。
   - `ibis-m-lang`: 依存ゼロの Power Query M 言語字句解析・構文解析・遅延評価インタプリタ。
 - **ヘッドレスサービス・AI/MCP**:
-  - `ibis-doc-service`: 文書編集・SQLite クエリ・建築確認・Binding IR・学籍文書検証・ウォレット用の共通ツールカタログ（`crates/ibis-doc-service/src/tools_*.rs`）。
+  - `ibis-doc-service`: 文書編集・SQLite クエリ・建築確認・Binding IR・学籍文書検証・ウォレット・FOI 墨消し・匿名化・a11y 用の共通ツールカタログ（`crates/ibis-doc-service/src/tools_*.rs`）。
   - `ibis-mcp`: `ibis-doc-service` とデスクトップ Assistant ライブブリッジを提供する MCP サーバー（stdio / `--http`）。
-- **Sorane ワークスペース・モバイル・Pocket**:
-  - `sorane-workspace`: Obsidian 風ペイン分割シェル、Wiki リンク、OKF v0.3、Local Graph、校正、バイナリインスペクタ、`form_assist`（Binding IR + VC）。
-  - `sorane-github`: プラットフォーム非依存の GitHub App Vault クライアント。
+- **Sorane ワークスペース・トラスト・モバイル・Pocket**:
+  - `sorane-workspace`: Obsidian 風ペイン分割シェル、Live Base View、Wiki リンク、OKF v0.3、Local Graph、校正、バイナリインスペクタ、AI サイドカー抽出、`form_assist`（Binding IR + VC）。
+  - `sorane-pki` / `sorane-vc` / `sorane-identity` / `sorane-format-kit`: pure-Rust RustCrypto ベースの PKI/PQC/C2PA/暗号封筒検査、SD-JWT/mDOC/OID4VP 資格情報、PC/SC IC カード証跡、共通フォーマット処理。
+  - `sorane-github`: プラットフォーム非依存の GitHub App Vault クライアント（`www/`・`worker/` の Web Vault 永続化＆Account Auth Hub とも連携）。
   - `sorane-pocket`: M5Stack Cardputer Zero 向け Slint 軽量版（320×170）。
   - `gpui-android` / `gpui-ios`: モバイル向け GPUI + `gpui-pre-wgpu` バックエンド。
 

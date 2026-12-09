@@ -37,14 +37,14 @@ flowchart TB
     end
 
     subgraph Shell["UI Shell & Workspace"]
-        SHELL["ibis-office-shell (Editor, Menus, AI, Form/Card CLI)"]
-        WS["sorane-workspace (Obsidian-style Knowledge Shell & FormAssist)"]
+        SHELL["ibis-office-shell (Editor, Menus, Unified AI, DLP/FOI/Anonymize, a11y)"]
+        WS["sorane-workspace (Obsidian-style Knowledge Shell, Binary Inspector, FormAssist)"]
         GH["sorane-github (GitHub App Vault client)"]
     end
 
     subgraph Engine["Document Engine & Services"]
         DS["ibis-doc-service (Headless Tool Catalog)"]
-        RENDER["ibis-office-render / docx / xlsx / pptx / pdf"]
+        RENDER["ibis-office-render / docx / xlsx / pptx / pdf / wgpu-viewport"]
         FMT["ibis-formats (Formats, Binding IR, Building, CAD/GIS, Extract)"]
         MODEL["ibis-doc-model / ibis-calc / ibis-m-lang"]
         SPEC["ibis-ooxml / ibis-odf / ibis-pdf / ibis-jtd / ibis-vsdx / ibis-xdw / ibis-ofd / ibis-xps / ibis-lawtext"]
@@ -68,19 +68,21 @@ flowchart TB
 
 ### Key Crates
 
-- **Core Office & Rendering**: `ibis-doc-model`, `ibis-calc`, `ibis-ooxml`, `ibis-odf`, `ibis-office-base`, `ibis-office-macros`, `ibis-office-render`, `ibis-office-docx`, `ibis-office-xlsx`, `ibis-office-pptx`, `ibis-office-pdf`, `ibis-office-shell`, `ibis-office-app`.
+- **Core Office & Rendering**: `ibis-doc-model`, `ibis-calc`, `ibis-ooxml`, `ibis-odf`, `ibis-office-base`, `ibis-office-macros`, `ibis-office-render`, `ibis-office-docx`, `ibis-office-xlsx`, `ibis-office-pptx`, `ibis-office-pdf`, `ibis-wgpu-viewport` (WebGL 2 / WebGPU 3D viewer), `ibis-office-shell` (unified AI panel, pure-Rust Bedrock SSO, DLP guard, FOI redaction & anonymization modals, AccessKit UIA), `ibis-office-app`.
 - **Extended Formats & Domain Engines**:
-  - `ibis-formats`: Central format hub — Markdown/Mermaid/PlantUML, OASYS, WordPerfect (`.wpd` + WPG 2), HWP/HWPX, UOF (`.uot`), EPUB 3, production images & GeoTIFF, CAD (DXF/SXF/JWW), BIM/GIS (IFC/CityGML/FGD GML/GeoJSON/Shapefile/KML/KMZ/GPX/GTFS), Access/MDB, DICOM, FHIR/UKE/DPC, Building Confirmation & ICBA XML, Unified `binding_ir`, and `extract` (Markdown/SVG).
+  - `ibis-formats`: Central format hub — Markdown/Mermaid/PlantUML/Marp, design-system templates (`styles.yaml`/`layouts.yaml`/DADS), IETF RFC import, OASYS, WordPerfect (`.wpd` + WPG 2), HWP/HWPX, UOF (`.uot`), EPUB 3, production images & GeoTIFF, CAD (DXF/SXF/JWW), BIM/GIS (IFC/CityGML/FGD GML/GeoJSON/Shapefile/KML/KMZ/GPX/GTFS), Access/MDB, DICOM, FHIR/UKE/DPC, Building Confirmation & ICBA XML, Unified `binding_ir`, and `extract` (Markdown/SVG).
   - `ibis-jtd`: Ichitaro (`.jtd`/`.jtt`/`.jttc`) reader/preview.
-  - `ibis-vsdx`, `ibis-xdw` / `ibis-xdw-read`, `ibis-ofd`, `ibis-xps`, `ibis-pdf`, `ibis-emf`, `ibis-eot`, `j2k-rs`, `ibis-heic-web`.
+  - `ibis-vsdx`, `ibis-xdw` / `ibis-xdw-read`, `ibis-ofd`, `ibis-xps`, `ibis-pdf` (including surgical FOI redaction & PDF/UA-1 tagging), `ibis-emf`, `ibis-eot`, `j2k-rs`, `ibis-heic-web`.
+  - `ibis-ocr` / `ibis-asr`: Pure-Rust NDL OCR-Lite (`tract-onnx` / `burn-wgpu`) and Whisper ONNX speech-to-text engines.
   - `ibis-lawtext` / `ibis-law-viewer`: e-Gov Law XML / Lawtext bidirectional conversion and comparison.
   - `ibis-m-lang`: Zero-dependency Power Query M lexer, parser, and lazy evaluator.
 - **Headless Service & AI/MCP**:
-  - `ibis-doc-service`: Shared headless document/data/VC/building/binding tool catalog (`crates/ibis-doc-service/src/tools_*.rs`).
+  - `ibis-doc-service`: Shared headless document/data/VC/building/binding/FOI/anonymization/a11y tool catalog (`crates/ibis-doc-service/src/tools_*.rs`).
   - `ibis-mcp`: MCP server (stdio & `--http`) exposing the `ibis-doc-service` catalog plus the live Desktop Assistant bridge.
-- **Sorane Workspace, Mobile & Pocket**:
-  - `sorane-workspace`: Obsidian-style multi-pane knowledge shell, Wiki links, OKF v0.3, Local Graph, Proofread, Binary Inspector, and `form_assist` (Binding IR + VC).
-  - `sorane-github`: Platform-agnostic GitHub App Vault client.
+- **Sorane Workspace, Trust, Mobile & Pocket**:
+  - `sorane-workspace`: Obsidian-style multi-pane knowledge shell, Live Base View, Wiki links, OKF v0.3, Local Graph, Proofread, Binary Inspector, AI sidecar extraction, and `form_assist` (Binding IR + VC).
+  - `sorane-pki` / `sorane-vc` / `sorane-identity` / `sorane-format-kit`: Modular pure-Rust RustCrypto PKI/PQC/C2PA/envelope inspection, SD-JWT/mDOC/OID4VP credentials, PC/SC IC card evidence, and shared format helpers.
+  - `sorane-github`: Platform-agnostic GitHub App Vault client (also backed by Web Vault persistence & Account Auth Hub in `www/` and `worker/`).
   - `sorane-pocket`: Lightweight Slint UI (320×170) for M5Stack Cardputer Zero.
   - `gpui-android` / `gpui-ios`: Native mobile GPUI + `gpui-pre-wgpu` backends.
 
