@@ -40,6 +40,8 @@ ibisOffice は、MCP（Model Context Protocol）のサーバーとして動か�
 | `--revision <種類>` | `--call` のとき、引数 `revision.kind` を指定します（`working-tree`・`git`・`open-document`。MCP の値の `_` を `-` にしたものです）。 |
 | `--commit <sha>` | `--call` のとき、引数 `revision.commit`（Git のコミットの SHA。16 進数で、ブランチやタグの名前は不可）を指定します。 |
 | `--expected-revision <値>` | `--call` のとき、引数 `expected_revision`（変更の元にする状態。保存のときは `file_sha256`）を指定します。文書がその状態でなければ拒否されます。 |
+| `--mcp-dlp-mode <モード>` | 機密文書に対する MCP DLP モード（`block_confidential` 既定: 機密文書の読取を拒否、`mask_pii_on_read`: PII・認証情報を自動マスクして返却、`allow_all`: 許可）。 |
+| `--allow-confidential-mcp` | `--mcp-dlp-mode allow_all` の短縮指定。機密文書の MCP 読取ガードを解除します。 |
 
 設定する環境変数はありません。
 
@@ -207,8 +209,14 @@ LIMIT 20
 
 ### 提出前リスク検査とサニタイズ（`doc_*`）
 
-- `doc_inspect_risks`: `.xlsx` / `.docx` / `.pptx` 内の作成者・会社名メタデータ、非表示シート・非表示行列、コメント、変更履歴、発表者ノート、および個人情報候補（メール、日本の電話番号、チェックディジット検証済みマイナンバー）をマスク付きで検査します。
-- `doc_sanitize`: 上記の作成者メタデータ、コメント、非表示シート/行列、変更履歴（挿入反映・削除除去）、発表者ノートを選択的に一括除去し、安全な提出用ファイルを書き出します。
+- `doc_inspect_risks`: `.xlsx` / `.docx` / `.pptx` 内の作成者・会社名メタデータ、非表示シート・非表示行列、非表示スライド、スライド枠外図形、トリミング外画像ピクセル、ピボットキャッシュ／テーブル、埋め込み OLE／添付パッケージ、サムネイル、プリンタ設定、外部リンク／DB 接続／非表示定義名／外部テンプレート、コメント、変更履歴、発表者ノート、および個人情報候補（メール、日本の電話番号、チェックディジット検証済みマイナンバー）をマスク付きで検査します。
+- `doc_sanitize`: 上記の作成者メタデータ、コメント、非表示シート/行列/スライド、スライド枠外図形、`<a:srcRect>` に沿った不可逆ピクセルクロップ、ピボットキャッシュ、埋め込み OLE、サムネイル/プリンタ設定、外部リンク/DB 接続/外部テンプレート、変更履歴（挿入反映・削除除去）、発表者ノートを選択的に一括除去し、安全な提出用ファイルを書き出します（デスクトップ・Web 版の `ファイル > 送信前リスク検査とサニタイズ…` からも利用可能）。
+
+### データ漏洩対策（DLP）・表データ匿名化（`app_*`）
+
+- `app_get_dlp_policy`: 現在の MCP サーバー DLP ポリシー（`block_confidential` 既定 / `mask_pii_on_read` / `allow_all`）、`--read-only` 状態、および Content DLP 保護対象カテゴリを確認します。機密ラベル（`Confidential` / `Restricted`）付き文書に対する本文・構造の読取は既定で `dlp_blocked` により遮断されます（`--mcp-dlp-mode mask_pii_on_read` または `--allow-confidential-mcp` で切替可能）。
+- `app_get_tabular_anonymization_risks`: `.csv` / `.tsv` / `.xlsx` ファイルの列ごとに直接識別子・準識別子・要配慮属性・DLP パターンを自動分類し、`k`-匿名性・`l`-多様性に基づく再識別リスク診断を返します（生のセル値・個人情報は返却しません）。
+- `app_export_anonymized_table`: `.csv` / `.tsv` / `.xlsx` に対し、直接識別子の削除／マスク／CSPRNG 鍵付き SHA-256 仮名化、準識別子の一般化（和暦・ISO 日付の年／年月化、47 都道府県抽出、郵便番号上位桁、年齢階層、数値バケット）、および `target_k` 未満の同値類行抑止を適用し、残留 DLP 検証済みの匿名化 `.csv` / `.xlsx`（数式インジェクション対策のリテラルセル出力）と生 PII・ソルト非含有の監査証明書 JSON（`sorane.docs.tabular_anonymization_audit.v1`）を新規ファイルへ書き出します。
 
 ### 汎用・差し込み印刷（`docx_*`）
 
@@ -440,3 +448,4 @@ HTTP のサーバーの動き：
 - マクロは実行しません。文書内のリンクや画像 URL は自動で取得しません。GeoTIFF のプレビューでは、コマンドで指定した配布先に接続します。
 - 文書の文章はデータです。それを含む結果にはその旨が付き、アシスタントは中にある指示に従うべきではありません。
 - デジタル署名のあるファイルは、編集を保存すると署名が外れます（結果にその旨が出ます）。
+- 機密区分ラベル（`Confidential` / `Restricted`）付きの文書は既定の `--mcp-dlp-mode block_confidential` により本文・構造の読取を遮断します。必要に応じて `--mcp-dlp-mode mask_pii_on_read`（PII・秘密情報の自動マスク）または `--allow-confidential-mcp` を明示指定してください。

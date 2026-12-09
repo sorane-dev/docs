@@ -105,6 +105,7 @@ pub mod production_image;
 pub mod sanitize;
 pub mod sanitization_text;
 pub mod content_dlp;
+pub mod tabular_anonymize;
 pub mod sensitivity;
 pub mod classification_taxonomy;
 pub mod classification_stamp;

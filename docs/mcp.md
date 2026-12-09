@@ -40,6 +40,8 @@ The server speaks the Model Context Protocol on standard input and output, one J
 | `--revision <kind>` | With `--call`: the argument `revision.kind` (`working-tree`, `git` or `open-document`; the MCP values with `-` for `_`). |
 | `--commit <sha>` | With `--call`: the argument `revision.commit`, the SHA of a Git commit (hexadecimal; not a branch or tag name). |
 | `--expected-revision <value>` | With `--call`: the argument `expected_revision`, the state (or, for a save, the `file_sha256`) the change is made on. It is refused when the document is not at it. |
+| `--mcp-dlp-mode <mode>` | MCP server DLP policy for confidential documents (`block_confidential` default: blocks content-returning reads on confidential files; `mask_pii_on_read`: masks PII/secrets in JSON responses; `allow_all`: disables guard). |
+| `--allow-confidential-mcp` | Shorthand for `--mcp-dlp-mode allow_all`. Permits confidential document reads over MCP. |
 
 There are no environment variables to set.
 
@@ -196,8 +198,14 @@ The tools do not correspond one to one to the menu commands: they cover reading 
 
 ### Pre-publication risk inspection & sanitization (`doc_*`)
 
-- `doc_inspect_risks`: Inspect `.xlsx`, `.docx`, or `.pptx` files for author/company metadata, hidden sheets/rows/columns, comments, tracked changes, speaker notes, and masked PII candidates (email, JP phone, check-digit-validated My Number).
-- `doc_sanitize`: Selectively strip metadata, comments, hidden sheets/rows/columns, tracked changes (accept insertions / drop deletions), and speaker notes into a clean output file.
+- `doc_inspect_risks`: Inspect `.xlsx`, `.docx`, or `.pptx` files for author/company metadata, hidden sheets/rows/columns, hidden slides, off-slide shapes, cropped outer image pixels, pivot caches/tables, embedded OLE objects/packages, thumbnails, printer settings, external links/DB connections/hidden defined names/remote templates, comments, tracked changes, speaker notes, and masked PII candidates (email, JP phone, check-digit-validated My Number).
+- `doc_sanitize`: Selectively strip metadata, comments, hidden sheets/rows/columns/slides, off-slide objects, outer cropped pixels (irreversible image crop along `<a:srcRect>`), pivot caches, embedded objects, thumbnails/printer settings, external links/connections/templates, tracked changes (accept insertions / drop deletions), and speaker notes into a clean output file (also available from `File > Inspect Risks & Sanitize Copy…` on desktop & web).
+
+### Data Loss Prevention & Tabular Anonymization (`app_*`)
+
+- `app_get_dlp_policy`: Inspect the server's active MCP DLP mode (`block_confidential` default / `mask_pii_on_read` / `allow_all`), `--read-only` flag, and covered Content DLP categories. By default (`block_confidential`), content-returning tools refuse to read confidential/restricted documents unless `--mcp-dlp-mode mask_pii_on_read` or `--allow-confidential-mcp` is configured.
+- `app_get_tabular_anonymization_risks`: Classify columns of a `.csv`, `.tsv`, or `.xlsx` file into direct identifiers, quasi-identifiers, sensitive attributes, and DLP patterns, returning `k`-anonymity and `l`-diversity risk metrics without echoing raw cell values or raw PII.
+- `app_export_anonymized_table`: Export a new anonymized `.csv` or `.xlsx` copy (with literal cells to prevent Excel formula injection) by dropping/masking/pseudonymizing (keyed SHA-256 with CSPRNG salt fallback) direct identifiers, generalizing quasi-identifiers (Gregorian & Japanese era dates, 47 prefectures, postal prefixes, age bands, numeric buckets), suppressing rows in equivalence classes below `target_k`, verifying zero residual DLP hits, and writing a privacy-safe audit certificate JSON (`sorane.docs.tabular_anonymization_audit.v1`) without raw PII or salts.
 
 ### Generic DOCX mail merge (`docx_*`)
 
