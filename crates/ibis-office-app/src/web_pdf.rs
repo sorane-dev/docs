@@ -22,7 +22,7 @@ pub(crate) fn make(job: PdfJob, file_name: String, extra_args: Vec<&'static str>
 }
 
 async fn make_now(job: PdfJob, file_name: String, extra_args: Vec<&'static str>) -> Result<WebPdf, String> {
-    let presentation = ibis_odf::read(&job.bytes).map_err(|e| e.to_string())?;
+    let presentation = ibis_office_shell::fixed_layout::open_any(&file_name, job.bytes.clone())?.presentation;
     let mut arguments: Vec<String> = vec!["--export".into(), "pdf".into()];
     if let Some(args) = &job.args {
         arguments.extend(args.iter().cloned());

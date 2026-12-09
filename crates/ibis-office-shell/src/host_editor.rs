@@ -303,19 +303,16 @@ impl BaseEditor {
         if let Some(ext) = name.and_then(|n| std::path::Path::new(n).extension()).and_then(|e| e.to_str()).and_then(|e| BaseEditor::unwritten_extension(e, true)) {
             return Err(crate::i18n::format("file.save-extension-not-written", &[("ext", &ext)]));
         }
+        if self.visio_draft {
+            return self.visio_bytes();
+        }
         if let Some(format) = self.host_text_format(name) {
             let index = self.presentation().slide_index(self.current_slide).unwrap_or(0);
             return Ok(if format == "csv" { ibis_formats::csv::sheet_to_csv(self.presentation(), index) } else { ibis_formats::csv::sheet_to_tsv(self.presentation(), index) });
         }
         let source = self.source.clone().ok_or_else(|| text("_shell.this-file-cannot-be-saved-yet").to_string())?;
-        if let Some(name) = name.filter(|name| {
-            std::path::Path::new(name).extension().is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
-            })
-        }) {
-            return crate::format::with_format!(self, source_bytes_for_name(self, name, &source))
-                .ok_or_else(|| text("_shell.this-file-cannot-be-saved-yet").to_string())?
-                .map(|output| output.bytes);
+        if let Some(result) = crate::format::with_format!(self, source_bytes_for_name(self, name.unwrap_or(""), &source)) {
+            return result.map(|output| output.bytes);
         }
         let bytes = source.save(&self.presentation_for_save(), ibis_formats::SaveOptions::default()).map_err(|e| e.to_string())?;
         // A signed file that was edited is stored without the signatures; the bar goes with them.

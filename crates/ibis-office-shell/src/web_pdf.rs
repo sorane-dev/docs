@@ -77,6 +77,37 @@ impl BaseEditor {
             self.set_status(text("shell.host.export-not-allowed").to_string(), cx);
             return;
         }
+        if self.kind() == ibis_formats::Kind::Pdf
+            && let Some(raw) = self.presentation().pdf_bytes.clone()
+        {
+            if self.presentation().pdf_protection.as_ref().is_some_and(|p| !p.print) {
+                return failed(self, &text("pdf.print-not-allowed"), cx);
+            }
+            let (stem, ext) = self.name_parts();
+            if raw.starts_with(b"%PDF-") {
+                let bytes = raw.to_vec();
+                let made: PdfFuture = Box::pin(async move {
+                    Ok(WebPdf {
+                        bytes,
+                        missing_glyphs: 0,
+                        pictures_skipped: false,
+                    })
+                });
+                self.web_pdf_deliver(purpose, stem, made, window, cx);
+                return;
+            }
+            let job = crate::format::PdfJob {
+                bytes: raw.to_vec(),
+                slides: None,
+                format: "pdf",
+                args: None,
+            };
+            let file_name = format!("{stem}.{ext}");
+            crate::web::local_fonts_start();
+            let made: PdfFuture = crate::app_hooks::web_pdf(job, file_name, Vec::new());
+            self.web_pdf_deliver(purpose, stem, made, window, cx);
+            return;
+        }
         let job = match with_format!(self, pdf_job(self, printing)) {
             Ok(job) => job,
             Err(error) => return failed(self, &error, cx),

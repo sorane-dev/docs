@@ -417,11 +417,6 @@ pub fn init(cx: &mut App) {
         // Windows: cmd is the Windows key, so the same two as Ctrl (as the docx screen binds alt-ctrl-c / alt-ctrl-v).
         KeyBinding::new("alt-ctrl-c", pptx::slide_view::CopyTextFormat, Some(pptx::slide_view::CONTEXT)),
         KeyBinding::new("alt-ctrl-v", pptx::slide_view::PasteTextFormat, Some(pptx::slide_view::CONTEXT)),
-        // PowerPoint for Windows' own keys for 書式のコピー / 貼り付け (Ctrl+Shift+C / Ctrl+Shift+V); a Mac has ⌥⌘C / ⌥⌘V only.
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-shift-c", pptx::slide_view::CopyTextFormat, Some(pptx::slide_view::CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-shift-v", pptx::slide_view::PasteTextFormat, Some(pptx::slide_view::CONTEXT)),
         KeyBinding::new("home", FirstSlide, Some(editor::WORKSPACE_CONTEXT)),
         KeyBinding::new("end", LastSlide, Some(editor::WORKSPACE_CONTEXT)),
         KeyBinding::new("home", FirstSlide, Some(editor::LIST_CONTEXT)),
@@ -492,7 +487,13 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-down",sheet_ui::ExtendJumpDown,Some(editor::SHEET_CONTEXT)),
         KeyBinding::new("ctrl-shift-left",sheet_ui::ExtendJumpLeft,Some(editor::SHEET_CONTEXT)),
         KeyBinding::new("ctrl-shift-right",sheet_ui::ExtendJumpRight,Some(editor::SHEET_CONTEXT)),
-    ]);}
+    ]);} else {
+        // PowerPoint for Windows' own keys for 書式のコピー / 貼り付け (Ctrl+Shift+C / Ctrl+Shift+V); a Mac has ⌥⌘C / ⌥⌘V only.
+        cx.bind_keys([
+            KeyBinding::new("ctrl-shift-c", pptx::slide_view::CopyTextFormat, Some(pptx::slide_view::CONTEXT)),
+            KeyBinding::new("ctrl-shift-v", pptx::slide_view::PasteTextFormat, Some(pptx::slide_view::CONTEXT)),
+        ]);
+    }
     // Switching between the open windows (menu bar redesign, stage 4): Ctrl+Tab lists them, Ctrl+F6 and Ctrl+Shift+F6 step
     // through them (Windows and Linux; Office's own keys). On a Mac the system's Window menu has the ⌘` and ⌘⇧` keys. The
     // browser has one document and no windows to switch.

@@ -499,6 +499,20 @@ fn open_progressive_impl(
                     });
                 });
             }
+            #[cfg(target_family = "wasm")]
+            {
+                if crate::csv::CsvRecordIter::new(&text[remaining_offset..], delimiter).next().is_some() {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let _ = tx.send(CsvProgressiveChunk {
+                        cells: Vec::new(),
+                        heights: Vec::new(),
+                        current_rows: first.len(),
+                        is_last: true,
+                        exceeds_sheet_rows: true,
+                    });
+                    csv_rx = Some(rx);
+                }
+            }
         }
 
         csv_records = Some(first);

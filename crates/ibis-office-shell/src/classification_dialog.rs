@@ -571,7 +571,19 @@ impl BaseEditor {
             }
         }
         #[cfg(target_family = "wasm")]
-        let _ = want_rename;
+        if want_rename
+            && !self.is_host_bound()
+            && !crate::embed::is_view_only()
+            && let Some(base_name) = self.current_file_name_str()
+            && let Some(suggested) = label.suggested_filename(&base_name)
+            && suggested != base_name
+        {
+            self.web.local_file_handle = wasm_bindgen::JsValue::UNDEFINED;
+            self.file_name = Some(suggested.into());
+            if self.manages_window_title() {
+                self.refresh_window_title(window);
+            }
+        }
 
         self.set_status(
             tformat(
@@ -885,7 +897,7 @@ impl BaseEditor {
         #[cfg(not(target_family = "wasm"))]
         let can_rename = !is_pdf && !self.is_host_bound() && self.path.is_some();
         #[cfg(target_family = "wasm")]
-        let can_rename = false;
+        let can_rename = !self.is_host_bound() && !crate::embed::is_view_only() && self.file_name.is_some();
 
         let mut body = chrome::panel_form()
             .w(px(500.))
