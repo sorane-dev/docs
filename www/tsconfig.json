@@ -15,6 +15,9 @@
   "files": [
     "main.ts",
     "heic-worker.ts",
+    "ocr-worker.ts",
+    "worker-pool.ts",
+    "model-store.ts",
     "boot.ts",
     "ibisoffice-host.ts",
     "local-file.ts",

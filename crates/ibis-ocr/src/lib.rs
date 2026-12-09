@@ -47,6 +47,32 @@ impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Layout classes from `ndlocr-lite/src/config/ndl.yaml`.
+pub const NDL_CLASSES: [&str; 17] = [
+    "text_block",
+    "line_main",
+    "line_caption",
+    "line_ad",
+    "line_note",
+    "line_note_tochu",
+    "block_fig",
+    "block_ad",
+    "block_pillar",
+    "block_folio",
+    "block_rubi",
+    "block_chart",
+    "block_eqn",
+    "block_cfm",
+    "block_eng",
+    "block_table",
+    "line_title",
+];
+
+/// Look up the static layout class name for `class_index` (defaults to `"line_main"` if out of range).
+pub fn class_name_for_index(class_index: usize) -> &'static str {
+    NDL_CLASSES.get(class_index).copied().unwrap_or("line_main")
+}
+
 /// A detected and recognized line of text on a page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OcrLine {

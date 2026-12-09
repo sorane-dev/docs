@@ -93,11 +93,17 @@ RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo build --locked -p ibis-heic-
   --target wasm32-unknown-unknown ${FLAGS[@]+"${FLAGS[@]}"}
 wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_heic_web.wasm" \
   --out-dir "$PKG/heic" --target web
+RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo build --locked -p ibis-ocr-web --lib \
+  --target wasm32-unknown-unknown ${FLAGS[@]+"${FLAGS[@]}"}
+wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_ocr_web.wasm" \
+  --out-dir "$PKG/ocr" --target web
 
 if [[ "$PROFILE" == release ]]; then
   if command -v wasm-opt >/dev/null; then
     wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int \
       "$PKG/ibis_office_app_bg.wasm" -o "$PKG/ibis_office_app_bg.wasm"
+    wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int \
+      "$PKG/ocr/ibis_ocr_web_bg.wasm" -o "$PKG/ocr/ibis_ocr_web_bg.wasm"
   else
     echo "wasm-opt is not installed; the release module skips wasm-opt -O3" >&2
   fi

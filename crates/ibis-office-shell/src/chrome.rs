@@ -5184,12 +5184,7 @@ impl BaseEditor {
             Some(panel.modal_named("tabular_anonymize_dialog"))
         } else if let Some(panel) = self.distribution_dialog(cx) {
             Some(panel.modal_named("distribution_dialog"))
-        } else if let Some(panel) = {
-            #[cfg(not(target_family = "wasm"))]
-            { self.ocr_setup_dialog(cx) }
-            #[cfg(target_family = "wasm")]
-            { None::<SidebarPanel> }
-        } {
+        } else if let Some(panel) = self.ocr_setup_dialog(cx) {
             Some(panel.modal_named("ocr_setup_dialog"))
         } else if let Some(panel) = {
             #[cfg(not(target_family = "wasm"))]

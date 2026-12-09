@@ -7,7 +7,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_family = "wasm"))]
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::time::Duration;
 
 use gpui_kit::component::{h_flex, v_flex};
@@ -68,6 +70,15 @@ impl BaseEditor {
         self.document_memory.set(MEMORY_KEY, Some(Rc::new(RefCell::new(state))));
         self.sidebar_open = true;
         self.dialog = Default::default();
+        #[cfg(target_family = "wasm")]
+        {
+            cx.spawn(async move |this, cx| {
+                let installed = crate::web::ocr_models_installed().await;
+                ocr_setup::set_web_installed_models(installed);
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -85,6 +96,8 @@ impl BaseEditor {
         if let Some(state) = self.ocr_setup_state() {
             state.borrow().cancel.store(true, Ordering::SeqCst);
         }
+        #[cfg(target_family = "wasm")]
+        crate::web::ocr_download_cancel();
         self.document_memory.set(MEMORY_KEY, None::<Shared>);
     }
 
@@ -92,9 +105,12 @@ impl BaseEditor {
         if let Some(state) = self.ocr_setup_state() {
             state.borrow().cancel.store(true, Ordering::SeqCst);
         }
+        #[cfg(target_family = "wasm")]
+        crate::web::ocr_download_cancel();
         cx.notify();
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn ocr_setup_remove(&mut self, cx: &mut Context<Self>) {
         let Some(state) = self.ocr_setup_state() else {
             return;
@@ -111,6 +127,81 @@ impl BaseEditor {
         cx.notify();
     }
 
+    #[cfg(target_family = "wasm")]
+    fn ocr_setup_remove(&mut self, cx: &mut Context<Self>) {
+        if self.ocr_setup_state().is_none() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let res = crate::web::ocr_models_remove().await;
+            if res.is_ok() {
+                ocr_setup::set_web_installed_models(std::iter::empty());
+            }
+            let _ = this.update(cx, |editor, cx| {
+                if let Some(state) = editor.ocr_setup_state() {
+                    let mut s = state.borrow_mut();
+                    s.phase = Phase::Idle;
+                    match res {
+                        Ok(()) => {
+                            s.message = Some(text("shell.ocr-setup.removed"));
+                        }
+                        Err(err) => {
+                            s.message = Some(SharedString::from(crate::i18n::format(
+                                "shell.ocr-setup.failed",
+                                &[("error", &err)],
+                            )));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn ocr_setup_upload_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pick = crate::web::pick_files(".onnx");
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(picked) = pick.await else { return };
+            if picked.is_empty() {
+                return;
+            }
+            let mut imported_count = 0usize;
+            let mut last_err: Option<String> = None;
+            for (raw_name, bytes) in picked {
+                match crate::web::ocr_model_import(&raw_name, &bytes).await {
+                    Ok(canonical) => {
+                        ocr_setup::add_web_installed_model(canonical);
+                        imported_count += 1;
+                    }
+                    Err(err) => {
+                        last_err = Some(err);
+                    }
+                }
+            }
+            let _ = this.update_in(cx, |editor, _, cx| {
+                if let Some(state) = editor.ocr_setup_state() {
+                    let mut s = state.borrow_mut();
+                    if let Some(err) = last_err {
+                        s.message = Some(SharedString::from(crate::i18n::format(
+                            "shell.ocr-setup.failed",
+                            &[("error", &err)],
+                        )));
+                    } else if imported_count > 0 {
+                        if ocr_setup::missing_models().is_empty() {
+                            s.phase = Phase::Done;
+                        }
+                        s.message = Some(text("shell.ocr-setup.done"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     fn ocr_setup_install(&mut self, cx: &mut Context<Self>) {
         let Some(state) = self.ocr_setup_state() else {
             return;
@@ -207,6 +298,150 @@ impl BaseEditor {
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn ocr_setup_install(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.ocr_setup_state() else {
+            return;
+        };
+        let missing = ocr_setup::missing_models();
+        if missing.is_empty() {
+            state.borrow_mut().phase = Phase::Done;
+            state.borrow_mut().message = Some(text("shell.ocr-setup.done"));
+            cx.notify();
+            return;
+        }
+
+        let cancel = {
+            let mut s = state.borrow_mut();
+            s.cancel.store(false, Ordering::SeqCst);
+            s.message = None;
+            s.received = 0;
+            s.phase = Phase::Downloading {
+                index: 1,
+                count: missing.len(),
+                name: missing[0].filename.to_string(),
+                total: missing[0].approx_size_bytes,
+            };
+            s.cancel.clone()
+        };
+        cx.notify();
+
+        let required_bytes: u64 = missing.iter().map(|m| m.approx_size_bytes).sum();
+        let specs: Vec<&'static ibis_ocr::models::ModelSpec> = missing;
+        let total_count = specs.len();
+
+        let cancel_for_poll = cancel.clone();
+        let active_flag = Arc::new(AtomicBool::new(true));
+        let active_for_poll = active_flag.clone();
+        cx.spawn(async move |this, cx| {
+            while active_for_poll.load(Ordering::SeqCst) && !cancel_for_poll.load(Ordering::SeqCst) {
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+                if !active_for_poll.load(Ordering::SeqCst) {
+                    break;
+                }
+                let received = crate::web::ocr_download_progress();
+                if this
+                    .update(cx, |editor, cx| {
+                        if let Some(state) = editor.ocr_setup_state() {
+                            state.borrow_mut().received = received;
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    cancel_for_poll.store(true, Ordering::SeqCst);
+                    crate::web::ocr_download_cancel();
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |this, cx| {
+            let outcome: Result<(), DownloadError> = async {
+                crate::web::ocr_check_quota(required_bytes)
+                    .await
+                    .map_err(DownloadError::Failed)?;
+
+                // Cache NDLOCR-Lite CC BY 4.0 and DINOv3 license notices alongside weights (best-effort).
+                for lic in ["LICENCE-NDLOCR.txt", "LICENCE-DINOV3.md"] {
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err(DownloadError::Cancelled);
+                    }
+                    let _ = crate::web::ocr_model_download(lic, "", 16_384).await;
+                }
+
+                for (i, spec) in specs.iter().enumerate() {
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err(DownloadError::Cancelled);
+                    }
+                    let _ = this.update(cx, |editor, cx| {
+                        if let Some(state) = editor.ocr_setup_state() {
+                            let mut s = state.borrow_mut();
+                            s.received = 0;
+                            s.phase = Phase::Downloading {
+                                index: i + 1,
+                                count: total_count,
+                                name: spec.filename.to_string(),
+                                total: spec.approx_size_bytes,
+                            };
+                        }
+                        cx.notify();
+                    });
+
+                    match crate::web::ocr_model_download(
+                        spec.filename,
+                        spec.sha256,
+                        spec.approx_size_bytes,
+                    )
+                    .await
+                    {
+                        Ok(_) => {
+                            ocr_setup::add_web_installed_model(spec.filename.to_string());
+                        }
+                        Err(err) => {
+                            if cancel.load(Ordering::SeqCst)
+                                || err.to_ascii_lowercase().contains("cancel")
+                                || err.to_ascii_lowercase().contains("abort")
+                            {
+                                return Err(DownloadError::Cancelled);
+                            }
+                            return Err(DownloadError::Failed(err));
+                        }
+                    }
+                }
+                Ok(())
+            }
+            .await;
+
+            active_flag.store(false, Ordering::SeqCst);
+            let _ = this.update(cx, |editor, cx| {
+                if let Some(state) = editor.ocr_setup_state() {
+                    let mut s = state.borrow_mut();
+                    match outcome {
+                        Ok(()) => {
+                            s.phase = Phase::Done;
+                            s.message = Some(text("shell.ocr-setup.done"));
+                        }
+                        Err(DownloadError::Cancelled) => {
+                            s.phase = Phase::Idle;
+                            s.message = Some(text("shell.ocr-setup.cancelled"));
+                        }
+                        Err(DownloadError::Failed(err)) => {
+                            s.phase = Phase::Idle;
+                            s.message = Some(SharedString::from(crate::i18n::format(
+                                "shell.ocr-setup.failed",
+                                &[("error", &err)],
+                            )));
+                        }
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -320,7 +555,24 @@ impl BaseEditor {
             .child(license_links)
             .children(status.map(|m| div().id("ocr-setup-status").text_sm().child(m)));
 
+        let any_installed = missing.len() < CORE_MODELS.len();
         let mut actions = chrome::action_bar();
+        #[cfg(target_family = "wasm")]
+        if matches!(phase, Phase::Idle | Phase::Done) {
+            let upload_label = if is_ja {
+                "ローカル ONNX を追加…"
+            } else {
+                "Add Local ONNX…"
+            };
+            actions = actions.action(
+                chrome::ActionDefinition::new(
+                    "ocr-setup-upload",
+                    upload_label,
+                    chrome::ActionButtonKind::Normal,
+                )
+                .on_click(cx.listener(|e, _, w, cx| e.ocr_setup_upload_local(w, cx))),
+            );
+        }
         match phase {
             Phase::Downloading { .. } => {
                 actions = actions.action(
@@ -333,6 +585,16 @@ impl BaseEditor {
                 );
             }
             Phase::Idle if !all_installed => {
+                if any_installed {
+                    actions = actions.action(
+                        chrome::ActionDefinition::new(
+                            "ocr-setup-remove",
+                            text("shell.ocr-setup.remove"),
+                            chrome::ActionButtonKind::Normal,
+                        )
+                        .on_click(cx.listener(|e, _, _, cx| e.ocr_setup_remove(cx))),
+                    );
+                }
                 actions = actions
                     .action(
                         chrome::ActionDefinition::new(
@@ -351,7 +613,7 @@ impl BaseEditor {
                         .on_click(cx.listener(|e, _, w, cx| e.close_ocr_setup(w, cx))),
                     );
             }
-            Phase::Idle if all_installed => {
+            Phase::Idle | Phase::Done if any_installed => {
                 actions = actions
                     .action(
                         chrome::ActionDefinition::new(

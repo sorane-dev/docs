@@ -9721,6 +9721,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ibis-ocr-web"
+version = "0.8.0"
+dependencies = [
+ "ibis-ocr",
+ "image",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "ibis-odf"
 version = "0.8.0"
 dependencies = [

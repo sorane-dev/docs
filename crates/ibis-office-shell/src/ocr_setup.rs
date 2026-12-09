@@ -10,18 +10,22 @@
 //! before replacing any cached file, and the CC BY 4.0 + DINOv3 license files
 //! are saved alongside the weights.
 
+#[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
+#[cfg(not(target_family = "wasm"))]
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use ibis_ocr::models::{
-    CORE_MODELS, DINOV3_LICENSE_URL, MODEL_LICENSE_URL, ModelSpec, missing_models as missing_in_dir,
-    verify_sha256_file,
-};
+use ibis_ocr::models::{CORE_MODELS, DINOV3_LICENSE_URL, MODEL_LICENSE_URL, ModelSpec};
+#[cfg(not(target_family = "wasm"))]
+use ibis_ocr::models::{missing_models as missing_in_dir, verify_sha256_file};
 
+#[cfg(not(target_family = "wasm"))]
 use super::font_setup::DownloadError;
 
+#[cfg(not(target_family = "wasm"))]
 const NDL_RAW_LICENSE_URL: &str =
     "https://raw.githubusercontent.com/ndl-lab/ndlocr-lite/master/LICENCE";
+#[cfg(not(target_family = "wasm"))]
 const DINOV3_RAW_LICENSE_URL: &str =
     "https://raw.githubusercontent.com/facebookresearch/dinov3/main/LICENSE.md";
 
@@ -44,6 +48,47 @@ pub fn missing_models() -> Vec<&'static ModelSpec> {
 #[cfg(not(target_family = "wasm"))]
 pub fn are_models_installed() -> bool {
     missing_models().is_empty()
+}
+
+#[cfg(target_family = "wasm")]
+thread_local! {
+    static WEB_INSTALLED_MODELS: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+#[cfg(target_family = "wasm")]
+pub fn set_web_installed_models(files: impl IntoIterator<Item = String>) {
+    WEB_INSTALLED_MODELS.with(|cell| {
+        let mut set = cell.borrow_mut();
+        set.clear();
+        set.extend(files);
+    });
+}
+
+#[cfg(target_family = "wasm")]
+pub fn add_web_installed_model(file: String) {
+    WEB_INSTALLED_MODELS.with(|cell| {
+        cell.borrow_mut().insert(file);
+    });
+}
+
+#[cfg(target_family = "wasm")]
+pub fn missing_models() -> Vec<&'static ModelSpec> {
+    WEB_INSTALLED_MODELS.with(|cell| {
+        let installed = cell.borrow();
+        CORE_MODELS
+            .iter()
+            .filter(|spec| !installed.contains(spec.filename))
+            .collect()
+    })
+}
+
+/// Returns `true` when at least the required core models (`Det` + `Rec30`) are installed in IndexedDB.
+#[cfg(target_family = "wasm")]
+pub fn has_web_core_models(installed: &[String]) -> bool {
+    let det = CORE_MODELS[0].filename;
+    let rec30 = CORE_MODELS[1].filename;
+    installed.iter().any(|f| f == det) && installed.iter().any(|f| f == rec30)
 }
 
 /// Approximate total size in bytes of all [`CORE_MODELS`].
