@@ -1021,12 +1021,19 @@ impl BaseEditor {
         let lm = landmarks[next_idx].clone();
         self.current_slide = lm.slide_id;
         self.selection = lm.shape_id;
+        let mut speak_now: Option<String> = None;
         if let Some(s) = self.pptx_mut() {
             let mut sr = s.screen_reader.take().unwrap_or_default();
             sr.open = true;
             sr.current_index = next_idx;
             sr.last_announcement = lm.label.clone();
+            if sr.reading_aloud {
+                speak_now = Some(sr.last_announcement.clone());
+            }
             s.screen_reader = Some(sr);
+        }
+        if let Some(txt) = speak_now {
+            let _ = crate::shell::speech::speak_text(&txt, 1.0);
         }
         cx.notify();
         Some(lm)
@@ -1043,12 +1050,19 @@ impl BaseEditor {
         let lm = landmarks[prev_idx].clone();
         self.current_slide = lm.slide_id;
         self.selection = lm.shape_id;
+        let mut speak_now: Option<String> = None;
         if let Some(s) = self.pptx_mut() {
             let mut sr = s.screen_reader.take().unwrap_or_default();
             sr.open = true;
             sr.current_index = prev_idx;
             sr.last_announcement = lm.label.clone();
+            if sr.reading_aloud {
+                speak_now = Some(sr.last_announcement.clone());
+            }
             s.screen_reader = Some(sr);
+        }
+        if let Some(txt) = speak_now {
+            let _ = crate::shell::speech::speak_text(&txt, 1.0);
         }
         cx.notify();
         Some(lm)
@@ -1056,6 +1070,7 @@ impl BaseEditor {
 
     pub(crate) fn pptx_screen_reader_toggle_read_aloud(&mut self, cx: &mut Context<Self>) -> bool {
         let announcement = self.pptx_screen_reader_announce_current();
+        let mut spoken_text = String::new();
         let now = if let Some(s) = self.pptx_mut() {
             let mut sr = s.screen_reader.take().unwrap_or_default();
             sr.open = true;
@@ -1063,12 +1078,18 @@ impl BaseEditor {
             if sr.last_announcement.is_empty() {
                 sr.last_announcement = announcement;
             }
+            spoken_text = sr.last_announcement.clone();
             let r = sr.reading_aloud;
             s.screen_reader = Some(sr);
             r
         } else {
             false
         };
+        if now {
+            let _ = crate::shell::speech::speak_text(&spoken_text, 1.0);
+        } else {
+            crate::shell::speech::stop_speaking();
+        }
         cx.notify();
         now
     }

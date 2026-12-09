@@ -595,8 +595,14 @@ impl SoraneWorkspace {
             LeftPanelKind::Git => "Git".to_owned(),
         };
 
+        let list_role = match (&self.vault, self.left_panel) {
+            (Some(_), LeftPanelKind::Vault) if query.is_empty() => Role::Tree,
+            _ => Role::List,
+        };
         let mut list = v_flex()
             .id("sorane-left-sidebar-list")
+            .role(list_role)
+            .aria_label(header_title.clone())
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -712,9 +718,14 @@ impl SoraneWorkspace {
                                     let drop_bg = theme.accent.opacity(0.22);
                                     let drop_border = theme.accent;
                                     let dir_group = SharedString::from(format!("ws-dir-grp:{path}"));
+                                    let dir_aria = format!("フォルダ {name}");
                                     list = list.child(
                                         h_flex()
                                             .id(SharedString::from(format!("ws-dir:{path}")))
+                                            .role(Role::TreeItem)
+                                            .aria_label(dir_aria)
+                                            .aria_expanded(!collapsed)
+                                            .aria_level(depth + 1)
                                             .group(dir_group.clone())
                                             .cursor_pointer()
                                             .rounded(px(4.))
@@ -772,6 +783,8 @@ impl SoraneWorkspace {
                                                     .child(
                                                         div()
                                                             .id(SharedString::from(format!("ws-dir-new-note:{path}")))
+                                                            .role(Role::Button)
+                                                            .aria_label("このフォルダに新しいメモを作成")
                                                             .px(px(4.))
                                                             .rounded(px(3.))
                                                             .text_size(px(11.))
@@ -798,6 +811,8 @@ impl SoraneWorkspace {
                                                     .child(
                                                         div()
                                                             .id(SharedString::from(format!("ws-dir-rename:{path}")))
+                                                            .role(Role::Button)
+                                                            .aria_label("フォルダ名を変更")
                                                             .px(px(3.))
                                                             .rounded(px(3.))
                                                             .text_size(px(10.))
@@ -823,6 +838,8 @@ impl SoraneWorkspace {
                                                     .child(
                                                         div()
                                                             .id(SharedString::from(format!("ws-dir-delete:{path}")))
+                                                            .role(Role::Button)
+                                                            .aria_label("フォルダを削除")
                                                             .px(px(3.))
                                                             .rounded(px(3.))
                                                             .text_size(px(10.))
@@ -894,9 +911,14 @@ impl SoraneWorkspace {
                                     };
                                     let drop_border = theme.accent;
                                     let file_group = SharedString::from(format!("ws-file-grp:{path}"));
+                                    let file_aria = name.clone();
                                     list = list.child(
                                         h_flex()
                                             .id(SharedString::from(format!("ws-file:{path}")))
+                                            .role(Role::TreeItem)
+                                            .aria_label(file_aria)
+                                            .aria_selected(is_active)
+                                            .aria_level(depth + 1)
                                             .group(file_group.clone())
                                             .cursor_pointer()
                                             .rounded(px(4.))
@@ -952,6 +974,8 @@ impl SoraneWorkspace {
                                                     .child(
                                                         div()
                                                             .id(SharedString::from(format!("ws-file-rename:{path}")))
+                                                            .role(Role::Button)
+                                                            .aria_label("名前を変更 / 移動")
                                                             .px(px(3.))
                                                             .rounded(px(3.))
                                                             .text_size(px(10.))
@@ -981,6 +1005,8 @@ impl SoraneWorkspace {
                                                     .child(
                                                         div()
                                                             .id(SharedString::from(format!("ws-file-delete:{path}")))
+                                                            .role(Role::Button)
+                                                            .aria_label("削除")
                                                             .px(px(3.))
                                                             .rounded(px(3.))
                                                             .text_size(px(10.))
@@ -1009,6 +1035,8 @@ impl SoraneWorkspace {
                                                     .child(
                                                         div()
                                                             .id(SharedString::from(format!("ws-file-split:{path}")))
+                                                            .role(Role::Button)
+                                                            .aria_label("分割ペインで開く")
                                                             .px(px(3.))
                                                             .rounded(px(3.))
                                                             .text_size(px(10.))
@@ -1107,6 +1135,9 @@ impl SoraneWorkspace {
                         list = list.child(
                             div()
                                 .id(SharedString::from(format!("ws-match:{rel}")))
+                                .role(Role::ListItem)
+                                .aria_selected(is_active)
+                                .aria_label(rel_owned.clone())
                                 .cursor_pointer()
                                 .rounded(px(4.))
                                 .px_2()
@@ -1154,6 +1185,8 @@ impl SoraneWorkspace {
                         list = list.child(
                             div()
                                 .id("ws-filter-create-note")
+                                .role(Role::Button)
+                                .aria_label(create_label.clone())
                                 .cursor_pointer()
                                 .mt_1()
                                 .rounded(px(4.))
@@ -1248,9 +1281,12 @@ impl SoraneWorkspace {
                         let full_path = vault.root().join(&hit.path);
                         let hit_line = hit.line;
                         let hit_excerpt = hit.excerpt.clone();
+                        let hit_aria = format!("{} 行 {}: {}", hit.path, hit.line, hit.excerpt);
                         list = list.child(
                             v_flex()
                                 .id(SharedString::from(format!("ws-hit:{idx}:{}", hit.path)))
+                                .role(Role::ListItem)
+                                .aria_label(hit_aria)
                                 .cursor_pointer()
                                 .rounded(px(4.))
                                 .px_2()
@@ -1334,9 +1370,13 @@ impl SoraneWorkspace {
                             let is_active = active_rel.as_deref() == Some(rel.as_str());
                             let full_path = vault.root().join(&rel);
                             let split_path = full_path.clone();
+                            let rel_aria = rel.clone();
                             list = list.child(
                                 h_flex()
                                     .id(SharedString::from(format!("ws-tag-file:{idx}:{rel}")))
+                                    .role(Role::ListItem)
+                                    .aria_selected(is_active)
+                                    .aria_label(rel_aria)
                                     .cursor_pointer()
                                     .rounded(px(4.))
                                     .px_2()
@@ -1356,6 +1396,8 @@ impl SoraneWorkspace {
                                     .child(
                                         div()
                                             .id(SharedString::from(format!("ws-tag-file-split:{idx}")))
+                                            .role(Role::Button)
+                                            .aria_label("分割ペインで開く")
                                             .px(px(4.))
                                             .rounded(px(3.))
                                             .text_size(px(10.))
@@ -1417,6 +1459,8 @@ impl SoraneWorkspace {
                             list = list.child(
                                 h_flex()
                                     .id(SharedString::from(format!("ws-tag:{idx}:{tag}")))
+                                    .role(Role::Button)
+                                    .aria_label(format!("タグ #{tag} ({count} 件)"))
                                     .cursor_pointer()
                                     .rounded(px(4.))
                                     .px_2()
@@ -1546,9 +1590,12 @@ impl SoraneWorkspace {
                                 } else {
                                     theme.muted_foreground
                                 };
+                                let chg_aria = format!("{} ({})", change.path, change.status);
                                 git_col = git_col.child(
                                     h_flex()
                                         .id(SharedString::from(format!("ws-git-chg:{idx}:{}", change.path)))
+                                        .role(Role::ListItem)
+                                        .aria_label(chg_aria)
                                         .cursor_pointer()
                                         .rounded(px(4.))
                                         .px_1()
@@ -1576,6 +1623,8 @@ impl SoraneWorkspace {
                                         .child(
                                             div()
                                                 .id(SharedString::from(format!("ws-git-chg-cmp:{idx}")))
+                                                .role(Role::Button)
+                                                .aria_label("HEAD と比較")
                                                 .px(px(4.))
                                                 .rounded(px(3.))
                                                 .text_size(px(10.))
@@ -1594,6 +1643,8 @@ impl SoraneWorkspace {
                                         .child(
                                             div()
                                                 .id(SharedString::from(format!("ws-git-chg-split:{idx}")))
+                                                .role(Role::Button)
+                                                .aria_label("分割ペインで開く")
                                                 .px(px(4.))
                                                 .rounded(px(3.))
                                                 .text_size(px(10.))
@@ -1635,6 +1686,8 @@ impl SoraneWorkspace {
                                 git_col = git_col.child(
                                     v_flex()
                                         .id(SharedString::from(format!("ws-git-commit:{idx}:{}", commit.short_id)))
+                                        .role(Role::ListItem)
+                                        .aria_label(format!("{} · {} ({})", commit.title, commit.short_id, commit.date))
                                         .rounded(px(4.))
                                         .px_1()
                                         .py(px(3.))
@@ -1730,6 +1783,9 @@ impl SoraneWorkspace {
                 .h_full()
                 .child(
                     v_flex()
+                        .id("sorane-left-sidebar")
+                        .role(Role::Navigation)
+                        .aria_label("Vault ナビゲーション")
                         .w(px(width))
                         .h_full()
                         .min_h_0()
@@ -1753,7 +1809,10 @@ impl SoraneWorkspace {
                                         .when(
                                             self.left_panel == LeftPanelKind::Vault && self.vault.is_some(),
                                             |el| {
-                                                el.cursor_pointer()
+                                                el.role(Role::Button)
+                                                    .aria_expanded(self.vault_switcher_open)
+                                                    .aria_label("Vault を切り替え / 別のフォルダを開く")
+                                                    .cursor_pointer()
                                                     .rounded(px(4.))
                                                     .px_1()
                                                     .hover(|h| h.bg(theme.secondary))
@@ -1786,6 +1845,7 @@ impl SoraneWorkspace {
                                             Button::new("ws-vault-header-new-note")
                                                 .ghost()
                                                 .xsmall()
+                                                .accessibility_label("新しい Markdown メモを作成")
                                                 .label("+")
                                                 .tooltip("新しい Markdown メモを作成")
                                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1801,6 +1861,7 @@ impl SoraneWorkspace {
                                             Button::new("ws-vault-header-new-folder")
                                                 .ghost()
                                                 .xsmall()
+                                                .accessibility_label("新しいフォルダを作成")
                                                 .label("📁")
                                                 .tooltip("新しいフォルダを作成")
                                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1816,6 +1877,7 @@ impl SoraneWorkspace {
                                             Button::new("ws-vault-collapse-all")
                                                 .ghost()
                                                 .xsmall()
+                                                .accessibility_label("フォルダをすべて折りたたむ / 展開")
                                                 .label("⊟")
                                                 .tooltip("フォルダをすべて折りたたむ / 展開")
                                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1828,6 +1890,7 @@ impl SoraneWorkspace {
                                     Button::new("ws-vault-refresh")
                                         .ghost()
                                         .xsmall()
+                                        .accessibility_label("再読み込み")
                                         .label("↻")
                                         .tooltip("再読み込み")
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1842,6 +1905,7 @@ impl SoraneWorkspace {
                                     Button::new("ws-vault-close")
                                         .ghost()
                                         .xsmall()
+                                        .accessibility_label("左サイドバーを閉じる")
                                         .label("×")
                                         .tooltip("サイドバーを閉じる")
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1872,12 +1936,19 @@ impl SoraneWorkspace {
                                             cx.notify();
                                         }
                                     }))
-                                    .child(div().flex_1().min_w_0().child(Input::new(&self.vault_filter).small()))
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            Input::new(&self.vault_filter)
+                                                .small()
+                                                .aria_label("Vault 内を検索またはフィルタ"),
+                                        ),
+                                    )
                                     .when(has_query, |row| {
                                         row.child(
                                             Button::new("ws-vault-filter-clear")
                                                 .ghost()
                                                 .xsmall()
+                                                .accessibility_label("検索をクリア")
                                                 .label("×")
                                                 .tooltip("検索をクリア (Esc)")
                                                 .on_click(cx.listener(|this, _, window, cx| {

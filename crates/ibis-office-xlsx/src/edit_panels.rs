@@ -7,7 +7,6 @@
 
 use crate::ext::*;
 use crate::table_compare::TableComparisonExtCrate as _;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::prefill_panel::PrefillPanelCrate as _;
 
 #[derive(Default)]
@@ -25,9 +24,7 @@ pub struct EditPanels {
     /// データ > 複数のファイルを SQL で集計… (GitHub issue #263).
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
     pub(crate) sql_query: Option<super::sql_query::SqlQueryPanel>,
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub(crate) parquet_selection: Option<super::query_editor::ParquetSelection>,
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub(crate) record_source_selection: Option<super::query_editor::RecordSourceSelection>,
     /// データ > クエリと接続.
     pub(crate) queries: Option<super::query_editor::QueriesPanel>,
@@ -91,7 +88,6 @@ pub struct EditPanels {
     /// 開発 > コントロールの書式設定/プロパティ…
     pub(crate) control_properties: Option<super::control_insert::ControlPropertiesPanel>,
     /// 開発 > SD-JWT の生成とプレビュー…
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub(crate) prefill_preview: Option<Result<super::prefill_panel::PrefillReview, String>>,
     pub(crate) sd_jwt: Option<super::sd_jwt_panel::SdJwtPanel>,
     /// 挿入 > 描画（インク）
@@ -197,11 +193,8 @@ impl EditPanels {
         {
             self.sql_query = None;
         }
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        {
-            self.parquet_selection = None;
-            self.record_source_selection = None;
-        }
+        self.parquet_selection = None;
+        self.record_source_selection = None;
         self.queries = None;
         self.cells_dialog = None;
         self.paste_special_dialog = None;
@@ -232,8 +225,7 @@ impl EditPanels {
         self.slicer_insert = None;
         self.timeline_insert = None;
         self.control_properties = None;
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        { self.prefill_preview = None; }
+        self.prefill_preview = None;
         self.sd_jwt = None;
         self.slicer_settings = None;
         self.error_options = None;
@@ -279,7 +271,6 @@ impl EditPanels {
 impl crate::shell::editor::BaseEditor {
     /// The editing basics' panel open, for the sidebar.
     pub(crate) fn edit_panel(&mut self, cx: &mut gpui_kit::Context<Self>) -> Option<crate::shell::chrome::SidebarPanel> {
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         if let Some(panel) = self.parquet_columns_panel(cx) {
             return Some(panel.modal_named("parquet_columns_panel"));
         }
@@ -287,7 +278,6 @@ impl crate::shell::editor::BaseEditor {
         if let Some(panel) = self.sql_query_panel(cx) {
             return Some(panel.modal_named("sql_query_panel"));
         }
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         if let Some(panel) = self.record_sources_panel(cx) {
             return Some(panel.modal_named("record_sources_panel"));
         }
@@ -334,12 +324,7 @@ impl crate::shell::editor::BaseEditor {
             .or_else(|| self.solver_panel(cx).map(|panel| panel.modal_named(if self.wb().panels.solver.as_ref().is_some_and(|p|p.editor.is_some()){"solver_constraint_editor"}else{"solver_panel"})))
             .or_else(|| self.ink_panel(cx))
             .or_else(|| self.control_properties_panel(cx).map(|panel| panel.modal_named("control_properties_panel")))
-            .or_else(|| {
-                #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-                { self.prefill_review_panel(cx).map(|panel| panel.modal_named("prefill_review_panel")) }
-                #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-                { None }
-            })
+            .or_else(|| self.prefill_review_panel(cx).map(|panel| panel.modal_named("prefill_review_panel")))
             .or_else(|| self.sd_jwt_panel(cx).map(|panel| panel.modal_named("sd_jwt_panel")))
             .or_else(|| self.slicer_settings_panel(cx).map(|panel| panel.modal_named("slicer_settings_panel")))
             .or_else(|| self.error_options_panel(cx).map(|panel| panel.modal_named("error_options_panel")))

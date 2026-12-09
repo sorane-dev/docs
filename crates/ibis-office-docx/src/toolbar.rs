@@ -1721,7 +1721,7 @@ pub(crate) fn menus(_editor: &BaseEditor, menus: &mut Menus) {
         print_at + 5,
         MenuItem::tr("docx.file.repair")
             .icon("cleaning_services")
-            .disabled(super::repair::damaged_document().is_none())
+            .disabled(cfg!(not(target_family = "wasm")) && super::repair::damaged_document().is_none())
             .on(|this, window, cx| this.open_docx_repair_damaged(window, cx))
             .into(),
     );
@@ -3228,7 +3228,6 @@ pub(crate) fn menus(_editor: &BaseEditor, menus: &mut Menus) {
         menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.merge.clear-match-fields").icon("close").on(|this, _, cx| this.clear_merge_field_map(cx)).into());
         menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.merge.check-errors").icon("fact_check").on(|this, _, cx| { this.check_merge_errors(cx); }).into());
         menus.items_mut(MenuId::Tools).push(MenuItem::tr("review.accessibility-check").icon("accessibility").on(|this, _, cx| this.open_accessibility_panel(cx)).into());
-        menus.items_mut(MenuId::Tools).push(MenuItem::new("docx.ai-assistant", "Assistant...").icon("chat").on(|this, window, cx| this.open_ai_assistant_panel(window, cx)).into());
         if can_edit_review {
             menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.inspect-document").icon("find_in_page").on(|this, window, cx| this.open_doc_inspect_panel(window, cx)).into());
             menus.items_mut(MenuId::Tools).push(crate::shell::pii_check::pii_check_item().into());
@@ -3241,7 +3240,7 @@ pub(crate) fn menus(_editor: &BaseEditor, menus: &mut Menus) {
         menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.print-settings").icon("tune").on(|this, window, cx| this.open_doc_print_panel(window, cx)).into());
         menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.reference.source-manager").icon("manage_accounts").on(|this, window, cx| this.open_source_manager_panel(window, cx)).into());
         menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.options.user-info").icon("person").on(|this, window, cx| this.open_user_info_panel(window, cx)).into());
-        menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.file.repair").icon("cleaning_services").disabled(super::repair::damaged_document().is_none()).on(|this, window, cx| this.open_docx_repair_damaged(window, cx)).into());
+        menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.file.repair").icon("cleaning_services").disabled(cfg!(not(target_family = "wasm")) && super::repair::damaged_document().is_none()).on(|this, window, cx| this.open_docx_repair_damaged(window, cx)).into());
     }
     menus.connect("docx.protect.formatting", |this, _, cx| {
         let next = !this.is_formatting_protected();
@@ -3303,7 +3302,6 @@ pub(crate) fn menus(_editor: &BaseEditor, menus: &mut Menus) {
     menus.connect("docx.options.user-info", |this, window, cx| this.open_user_info_panel(window, cx));
     menus.connect("review.accessibility-check", |this, _, cx| this.open_accessibility_panel(cx));
     menus.connect("docx.mail-merge", |this, window, cx| this.open_merge(window, cx));
-    menus.connect("docx.ai-assistant", |this, window, cx| this.open_ai_assistant_panel(window, cx));
     menus.connect("docx.merge.print", |this, window, cx| this.print_merged_documents(window, cx));
     menus.connect("docx.merge.export-pdf", |this, window, cx| this.export_merged_pdf(window, cx));
     menus.connect("docx.merge.match-fields", |this, _, cx| this.toggle_match_fields(cx));

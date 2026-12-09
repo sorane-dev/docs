@@ -1815,6 +1815,12 @@ shell.ai.web-unavailable	עוזר ה-AI אינו זמין בגרסת הדפדפ�
 shell.ai.service.bedrock	Amazon Bedrock
 shell.ai.dialog.region	אזור
 shell.ai.dialog.aws-note	אישורי AWS נקראים בעת השימוש בחיבור, מסביבת העבודה (AWS_ACCESS_KEY_ID וכדומה), מהפרופיל (AWS_PROFILE) או מההתחברות aws sso login. הם אינם נשמרים.
+shell.ai.dialog.aws-profile	פרופיל AWS
+shell.ai.dialog.aws-profile-auto	אוטומטי (AWS_PROFILE / default)
+shell.ai.dialog.aws-sso-signin	כניסה אל AWS SSO
+shell.ai.dialog.aws-sso-signing-in	ממתין לאישור בדפדפן...
+shell.ai.dialog.aws-sso-code	קוד אימות (הועתק): {code}
+shell.ai.dialog.aws-sso-done	מחובר אל AWS SSO
 shell.ai.error.aws-credentials	לא ניתן להתחבר. לא נמצאו אישורי AWS.
 shell.ai.error.aws-sso-login	לא ניתן להתחבר. התחבר ל-AWS (aws sso login).
 shell.ai.error.no-model	לא ניתן להתחבר. הזן מודל.

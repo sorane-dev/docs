@@ -72,6 +72,8 @@ mod export_print;
 #[cfg(any(headless_export, target_family = "wasm", quicklook_export))]
 mod export_text;
 #[cfg(any(headless_export, target_family = "wasm", quicklook_export))]
+mod pdf_tagging;
+#[cfg(any(headless_export, target_family = "wasm", quicklook_export))]
 mod pdf_vector;
 #[cfg(target_family = "wasm")]
 mod web_pdf;
@@ -543,7 +545,7 @@ pub fn init(cx: &mut App) {
 /// ibisOffice [--slide <number>] [<file.pptx|file.xlsx|file.docx>]
 /// ibisOffice --export pdfa-info <file.pdf>
 /// ibisOffice --export pdfa-validate --pdfa-profile 2b [--verapdf <program>] <file.pdf>
-/// ibisOffice --export png|tif|tiff|pdf|pdfa-2b|pdfa-3b|pdf-image [--out-dir <dir>] [--width <px>] [--range 1,3-5] [--include-layout] <file.pptx|file.xlsx|file.docx>
+/// ibisOffice --export png|tif|tiff|pdf|pdfa-2b|pdfa-3b|pdfua-1|pdf-image [--out-dir <dir>] [--width <px>] [--range 1,3-5] [--include-layout] <file.pptx|file.xlsx|file.docx>
 /// ibisOffice --export png --png-slide-size [--out-dir <dir>] [--range 1,3-5] <file.pptx>
 /// ibisOffice --export ui [--out-dir <dir>] [--steps start,pagedown,end] [<file.pptx|file.xlsx|file.docx>]
 /// ibisOffice [--timing] [--quit-after-first-frame] [<file>]
@@ -1015,7 +1017,7 @@ fn export_options(args: &Args, format: export::Format, out_dir: std::path::PathB
         out_dir,
         name,
         // A picture (PNG, the pictures of a PDF) is as wide as the page at the resolution (`--dpi`, or the settings'), unless `--width` says; the vector PDF's own width stays (#358).
-        width: args.width.unwrap_or(if matches!(format, export::Format::Pdf) { 1920 } else { 0 }),
+        width: args.width.unwrap_or(if matches!(format, export::Format::Pdf | export::Format::PdfUa1) { 1920 } else { 0 }),
         dpi: args.dpi.unwrap_or(0),
         slides,
         layout: args.layout,
@@ -1775,8 +1777,9 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             "pdf" => export::Format::Pdf,
             "pdfa-2b" => export::Format::PdfA2b,
             "pdfa-3b" => export::Format::PdfA3b,
+            "pdfua-1" | "pdfua" => export::Format::PdfUa1,
             "pdf-image" => export::Format::PdfImage,
-            other => return Err(format!("--export takes png, tif, tiff, pdf, pdfa-2b, pdfa-3b, pdfa-info, pdfa-validate, pdf-image, md, txt, row-heights or ui: {other}")),
+            other => return Err(format!("--export takes png, tif, tiff, pdf, pdfa-2b, pdfa-3b, pdfua-1, pdfa-info, pdfa-validate, pdf-image, md, txt, row-heights or ui: {other}")),
         };
         let path = args.path.as_deref().ok_or("name the .pptx, .xlsx or .docx file to export")?;
         let out_dir = args.out_dir.clone().unwrap_or_else(|| ".".into());
@@ -2627,6 +2630,28 @@ mod web {
             })
         });
         if opened.flatten().is_some() { Ok(()) } else { Err(JsValue::from_str("the editor is not running")) }
+    }
+
+    /// Insert a dropped picture file into the active DOCX, XLSX, or PPTX editor if one is currently editable.
+    /// Returns `false` when on the Start View, a read-only preview, or PDF/Diagram so the caller can fall back to opening the file.
+    #[wasm_bindgen]
+    pub fn insert_dropped_image(name: String, bytes: Vec<u8>) -> bool {
+        with_app(|cx| {
+            let mut payload = Some((name, bytes));
+            if let Some(inserted) = with_workspace(cx, |ws, _, cx| {
+                payload
+                    .take()
+                    .is_some_and(|(n, b)| ws.insert_dropped_picture(&n, b, cx))
+            }) {
+                return Some(inserted);
+            }
+            let (n, b) = payload.take()?;
+            crate::shell::host_editor::with_editor(cx, |editor, _, cx| {
+                editor.insert_dropped_picture(&n, b, cx)
+            })
+        })
+        .flatten()
+        .unwrap_or(false)
     }
 
     /// Route the browser's local IFC picker into the workspace, when one is open.

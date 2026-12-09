@@ -1815,6 +1815,12 @@ shell.ai.web-unavailable	De AI-assistent is niet beschikbaar in de browserversie
 shell.ai.service.bedrock	Amazon Bedrock
 shell.ai.dialog.region	Regio
 shell.ai.dialog.aws-note	De AWS-inloggegevens worden bij gebruik van de verbinding gelezen uit de omgeving (AWS_ACCESS_KEY_ID enzovoort), het profiel (AWS_PROFILE) of de aanmelding met aws sso login. Ze worden niet bewaard.
+shell.ai.dialog.aws-profile	AWS-profiel
+shell.ai.dialog.aws-profile-auto	Automatisch (AWS_PROFILE / default)
+shell.ai.dialog.aws-sso-signin	Aanmelden bij AWS SSO
+shell.ai.dialog.aws-sso-signing-in	Wachten op goedkeuring in browser...
+shell.ai.dialog.aws-sso-code	Verificatiecode (gekopieerd): {code}
+shell.ai.dialog.aws-sso-done	Aangemeld bij AWS SSO
 shell.ai.error.aws-credentials	Verbinden mislukt. De AWS-inloggegevens zijn niet gevonden.
 shell.ai.error.aws-sso-login	Verbinden mislukt. Meld u aan bij AWS (aws sso login).
 shell.ai.error.no-model	Verbinden mislukt. Voer een model in.

@@ -31,11 +31,14 @@ const JSON_EXTS: &[&str] = &["json"];
 fn pdfua_report_json(report: &ibis_pdf::pdfua::PdfUaReport) -> Value {
     json!({
         "meets_baseline": report.meets_baseline(),
+        "meets_tagged_pdfua": report.meets_tagged_pdfua(),
         "declared_profile": report.declared_profile(),
         "declared_part": report.declared_part,
         "lang": report.lang,
         "marked": report.marked,
         "has_struct_tree": report.has_struct_tree,
+        "has_parent_tree": report.has_parent_tree,
+        "struct_roles": report.struct_roles,
         "display_doc_title": report.display_doc_title,
         "has_outlines": report.has_outlines,
         "has_title": report.has_title,

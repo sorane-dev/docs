@@ -213,6 +213,7 @@ impl BaseEditor {
         }
         Ok(Target { service: connection.service, base_url: connection.base_url.clone(), model: super::models::model_in_use(connection, &credentials.model), key: credentials.key, tools: self.ai_tool_defs(),
             region: connection.region.clone(),
+            aws_profile: connection.aws_profile.clone(),
             openai: super::chat::OpenAiOptions { responses: connection::uses_responses(connection), auto: connection.api_format == connection::ApiFormat::Auto, reasoning: connection.reasoning.clone(), connection_id: Some(connection.id.clone()) },
             host: None,
         })
@@ -233,6 +234,7 @@ impl BaseEditor {
                 key: String::new(),
                 tools: self.ai_tool_defs(),
                 region: String::new(),
+                aws_profile: String::new(),
                 openai: Default::default(),
                 host: Some(super::chat::HostTarget { max_chars: super::host_ai::max_chars() }),
             }),

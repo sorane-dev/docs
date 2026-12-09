@@ -1815,6 +1815,12 @@ shell.ai.web-unavailable	Yapay Zekâ Asistanı tarayıcı sürümünde kullanıl
 shell.ai.service.bedrock	Amazon Bedrock
 shell.ai.dialog.region	Bölge
 shell.ai.dialog.aws-note	AWS kimlik bilgileri bağlantı kullanıldığında ortamdan (AWS_ACCESS_KEY_ID vb.), profilden (AWS_PROFILE) veya aws sso login oturumundan okunur. Saklanmaz.
+shell.ai.dialog.aws-profile	AWS profili
+shell.ai.dialog.aws-profile-auto	Otomatik (AWS_PROFILE / default)
+shell.ai.dialog.aws-sso-signin	AWS SSO'da oturum aç
+shell.ai.dialog.aws-sso-signing-in	Tarayıcıda onay bekleniyor...
+shell.ai.dialog.aws-sso-code	Doğrulama kodu (kopyalandı): {code}
+shell.ai.dialog.aws-sso-done	AWS SSO'da oturum açıldı
 shell.ai.error.aws-credentials	Bağlanılamıyor. AWS kimlik bilgileri bulunamadı.
 shell.ai.error.aws-sso-login	Bağlanılamıyor. AWS'ye giriş yapın (aws sso login).
 shell.ai.error.no-model	Bağlanılamıyor. Bir model girin.

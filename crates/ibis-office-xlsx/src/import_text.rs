@@ -17,9 +17,7 @@ use gpui_kit::*;
 use ibis_calc::input::{DateOrder, Typed, parse_date_in_order, parse_imported};
 use ibis_doc_model::{CellEdit, CellInput, CellRange, CellValue, Command, SheetCommand, SlideId, StyleChange};
 use ibis_formats::csv::{ImportOptions, TextEncoding};
-use crate::import_delimited::{delimited_records, read_delimited_bytes};
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-use crate::import_delimited::delimited_table;
+use crate::import_delimited::{delimited_records, delimited_table, read_delimited_bytes};
 use crate::ext::*;
 
 /// How a column is read.
@@ -169,7 +167,6 @@ impl BaseEditor {
         self.pick_import_text_file(window, cx);
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub(crate) fn open_delimited_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_import_text_panel(window, cx);
         if let Some(panel) = self.wb_mut().panels.import_text.as_mut() {
@@ -262,7 +259,13 @@ impl BaseEditor {
         {
             cx.spawn_in(window, async move |this, cx| {
                 let Ok(Some((name, data))) = crate::web::pick_file().await else { return };
-                this.update(cx, |this, cx| this.set_import_text_data(name, data, cx)).ok();
+                this.update_in(cx, |this, w, cx| {
+                    if let Some(p) = this.wb_mut().panels.import_text.as_mut() {
+                        p.file_path.update(cx, |i, cx| i.set_value(name.clone(), w, cx));
+                    }
+                    this.set_import_text_data(name, data, cx);
+                })
+                .ok();
             })
             .detach();
         }
@@ -298,7 +301,6 @@ impl BaseEditor {
         let Some(data) = p.data.as_ref() else {
             return self.import_text_message(crate::shell::i18n::text("_xlsx.choose-a-file-to-load").into(), cx);
         };
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         if p.query {
             use ibis_doc_model::query::Source;
             let options = p.options(cx);
@@ -437,7 +439,7 @@ impl BaseEditor {
         let dropdown=|id:&'static str,label:SharedString,entries|crate::shell::chrome::Dropdown::from_entries(id,label,entries,true,0,&cx.weak_entity()).wide();
         let encoding_label=crate::shell::i18n::format("import-text.encoding", &[("encoding", &"")]).trim_end_matches(['：',':',' ']).to_string();
         let mut body=crate::shell::chrome::panel_form().p_0()
-            .child(crate::shell::chrome::text_field_row(crate::shell::i18n::text("_shell.file"),crate::shell::chrome::text_field(&p.file_path).full_width().path_picker("import-text-pick",crate::shell::chrome::PathMode::File,&["csv","tsv","txt"],cx,|e,path,w,cx|e.load_import_text_path(path,w,cx))))
+            .child(crate::shell::chrome::text_field_row(crate::shell::i18n::text("_shell.file"),crate::shell::chrome::text_field(&p.file_path).full_width().path_picker("import-text-pick",crate::shell::chrome::PathMode::File,&["csv","tsv","txt"],cx,|e,path,w,cx|e.load_import_text_path(path,w,cx)).web_bytes_picker(|e,name,data,_,cx|e.set_import_text_data(name,data,cx))))
             .child(crate::shell::chrome::dropdown_row(encoding_label,mark("import-text-encoding",dropdown("import-text-encoding",crate::shell::i18n::text(encoding),encoding_choices).into_any_element())))
             .child(crate::shell::chrome::dropdown_row(crate::shell::i18n::text("query.field.separator"),mark("import-text-delimiter",dropdown("import-text-delimiter",crate::shell::i18n::text(delimiter),delimiter_choices).into_any_element())))
             .when(!p.query, |body| body.child(crate::shell::chrome::dropdown_row(crate::shell::i18n::text("fix.series.type"),mark("import-text-fixed",dropdown("import-text-fixed",crate::shell::i18n::text(if p.fixed{"fix.text-columns.fixed-width"}else{"fix.text-columns.delimiters"}),mode_choices).into_any_element()))))

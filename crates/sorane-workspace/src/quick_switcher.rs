@@ -232,7 +232,7 @@ const ALL_COMMANDS: &[(WorkspaceCommand, &str, &str, Option<&str>)] = &[
     ),
     (
         WorkspaceCommand::OpenAiAssistant,
-        "AI アシスタントを開閉 (AI Assistant)",
+        "AIアシスタントを開閉 (AI Assistant)",
         "Vault コンテキスト付き AI パネルを起動",
         Some("⇧⌘L"),
     ),
@@ -727,7 +727,12 @@ impl SoraneWorkspace {
         let candidates = self.quick_switcher_candidates(qs.mode, &query);
         let selected = qs.selected.min(candidates.len().saturating_sub(1));
 
-        let mut list = v_flex().id("quick-switcher-list").max_h(px(360.)).overflow_y_scroll();
+        let mut list = v_flex()
+            .id("quick-switcher-list")
+            .role(Role::ListBox)
+            .aria_label("候補一覧")
+            .max_h(px(360.))
+            .overflow_y_scroll();
         if candidates.is_empty() {
             list = list.child(
                 div()
@@ -756,9 +761,18 @@ impl SoraneWorkspace {
                     item.action,
                     SwitcherAction::RunCommand(_) | SwitcherAction::CopyInsertText(_)
                 );
+                let option_label = if item.subtitle.is_empty() {
+                    item.label.clone()
+                } else {
+                    format!("{} — {}", item.label, item.subtitle)
+                };
                 list = list.child(
                     h_flex()
                         .id(SharedString::from(format!("qs-row-{idx}")))
+                        .role(Role::ListBoxOption)
+                        .aria_label(option_label)
+                        .aria_selected(is_sel)
+                        .when(is_sel, |r| r.aria_active_descendant())
                         .px_3()
                         .py(px(6.))
                         .gap_2()
@@ -816,6 +830,8 @@ impl SoraneWorkspace {
                             row.child(
                                 div()
                                     .id(SharedString::from(format!("qs-split-{idx}")))
+                                    .role(Role::Button)
+                                    .aria_label("分割ペインで開く")
                                     .px(px(6.))
                                     .py(px(2.))
                                     .rounded(px(4.))
@@ -841,6 +857,11 @@ impl SoraneWorkspace {
             }
         }
 
+        let dialog_title = match qs.mode {
+            PaletteMode::Commands => "コマンドパレット",
+            PaletteMode::InsertLink => "Wiki リンクまたはタグを挿入",
+            PaletteMode::Files => "クイックスイッチャー",
+        };
         Some(
             div()
                 .id("quick-switcher-backdrop")
@@ -860,6 +881,8 @@ impl SoraneWorkspace {
                 .child(
                     v_flex()
                         .id("quick-switcher-dialog")
+                        .role(Role::Dialog)
+                        .aria_label(dialog_title)
                         .w(px(580.))
                         .max_w(px(640.))
                         .rounded(px(10.))
@@ -876,7 +899,11 @@ impl SoraneWorkspace {
                                 .p_2()
                                 .border_b_1()
                                 .border_color(theme.border)
-                                .child(Input::new(&qs.input).small()),
+                                .child(
+                                    Input::new(&qs.input)
+                                        .small()
+                                        .aria_label("コマンドまたはファイル名を検索"),
+                                ),
                         )
                         .child(list),
                 )

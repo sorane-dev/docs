@@ -1220,7 +1220,7 @@ sidebar.spelling	Spelling and Grammar
 sidebar.thesaurus	Thesaurus
 sidebar.word-count	Word Count
 sidebar.accessibility	Accessibility Checker
-sidebar.ai-assistant	Assistant
+sidebar.ai-assistant	AI Assistant
 sidebar.machine-readability	Digital Agency: Machine Readability Check
 sidebar.filter	Filter
 sidebar.screen-reader	Screen Reader Navigation
@@ -2513,6 +2513,12 @@ shell.ai.web-unavailable	The AI Assistant is not available in the browser versio
 shell.ai.service.bedrock	Amazon Bedrock
 shell.ai.dialog.region	Region
 shell.ai.dialog.aws-note	The AWS credentials are read when the connection is used, from the environment (AWS_ACCESS_KEY_ID and so on), the profile (AWS_PROFILE) or the aws sso login sign-in. They are not kept.
+shell.ai.dialog.aws-profile	AWS profile
+shell.ai.dialog.aws-profile-auto	Automatic (AWS_PROFILE / default)
+shell.ai.dialog.aws-sso-signin	Sign in to AWS SSO
+shell.ai.dialog.aws-sso-signing-in	Waiting for browser sign-in...
+shell.ai.dialog.aws-sso-code	Verification code (copied): {code}
+shell.ai.dialog.aws-sso-done	Signed in to AWS SSO
 shell.ai.error.aws-credentials	Cannot connect. The AWS credentials were not found.
 shell.ai.error.aws-sso-login	Cannot connect. Sign in to AWS (aws sso login).
 shell.ai.error.no-model	Cannot connect. Enter a model.

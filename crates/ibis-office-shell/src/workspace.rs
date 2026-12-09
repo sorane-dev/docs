@@ -340,7 +340,14 @@ impl BaseEditor {
         // A group box only draws a frame round the controls in it: a press goes through it to what is under it
         // (the option buttons above it have their own, a cell below gets the rest), unless the controls are being designed.
         let click_through = matches!(&shape.kind, ShapeKind::Control(c) if c.kind == ibis_doc_model::ControlKind::GroupBox) && !with_format!(self, workspace_shape_design_mode(self));
+        let a11y = self
+            .presentation()
+            .slide(self.current_slide)
+            .and_then(|slide| crate::a11y_canvas::shape_a11y_role_and_label(slide, shape));
         place(div().id(("shape", id.0)), frame, scale)
+            .when_some(a11y, |d, (role, label)| {
+                d.role(role).aria_label(label)
+            })
             .when(self.tool == Tool::Select && editing.is_none() && !click_through, |d| d.cursor_move())
             .when(empty_text_box, |d| d.border_1().border_dashed().border_color(cx.theme().border))
             .when(!click_through, |d| d.on_mouse_down(

@@ -873,8 +873,15 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = window;
-            self.set_status(crate::shell::i18n::text("pptx.3d-model.not-available-here").to_string(), cx);
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(files) = crate::shell::web::pick_files(".glb,.gltf,.obj,.3mf").await else { return };
+                let Some((name, _)) = files.into_iter().next() else { return };
+                this.update(cx, |this, cx| {
+                    this.insert_3d_model_object(Path::new(&name), cx);
+                })
+                .ok();
+            })
+            .detach();
         }
     }
 
@@ -916,8 +923,14 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = window;
-            self.set_status(crate::shell::i18n::text("pptx.insert-object.not-available-here").to_string(), cx);
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Some((name, _))) = crate::shell::web::pick_file().await else { return };
+                this.update(cx, |this, cx| {
+                    this.insert_embedded_object(Path::new(&name), cx);
+                })
+                .ok();
+            })
+            .detach();
         }
     }
 

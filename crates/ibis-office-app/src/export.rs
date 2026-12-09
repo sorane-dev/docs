@@ -58,6 +58,8 @@ pub enum Format {
     PdfA2b,
     /// Vector PDF with the PDF/A-3b archival profile (supports embedding source files).
     PdfA3b,
+    /// Tagged vector PDF with PDF/UA-1 structure tree, MCIDs, and XMP metadata.
+    PdfUa1,
     /// A picture per page.
     PdfImage,
     /// Multi-page TIFF (LZW compressed RGB8).
@@ -66,7 +68,7 @@ pub enum Format {
 
 impl Format {
     fn is_vector_pdf(self) -> bool {
-        matches!(self, Self::Pdf | Self::PdfA2b | Self::PdfA3b)
+        matches!(self, Self::Pdf | Self::PdfA2b | Self::PdfA3b | Self::PdfUa1)
     }
 }
 
@@ -1969,6 +1971,15 @@ pub(crate) fn render(
                 &options.name,
                 options.embed_source.clone(),
             )?,
+            Format::PdfUa1 => {
+                let plan = crate::pdf_tagging::DocumentTagPlan::build(
+                    &presentation,
+                    &resources,
+                    &numbers,
+                    &options.name,
+                );
+                crate::pdf_vector::PdfWriter::new_pdfua1(ts.clone(), plan)
+            }
             _ => crate::pdf_vector::PdfWriter::new(ts.clone()),
         };
         writer.set_print_color(options.color);
@@ -2084,7 +2095,7 @@ pub(crate) fn render(
                 limit_picture_px(asked, high)?.0 as f32 / density
             };
             let scale = (width / area.width as f32).min(16_000.0 / density / area.height as f32);
-            if scale < width / area.width as f32 && !matches!(options.format, Format::Pdf) {
+            if scale < width / area.width as f32 && !options.format.is_vector_pdf() {
                 eprintln!("Slide {number}: the picture is smaller than asked: the renderer's textures reach 16 384 pixels");
             }
             // (By resolution each side is its own inches times it, rounded: the height does not take the width's rounding with it. Not when the renderer's size cut it down.)
@@ -2262,7 +2273,7 @@ pub(crate) fn render(
                 }
             }
             Format::PdfImage | Format::Tiff => pages.push((image, (area.width as f32 / 12_700.0, area.height as f32 / 12_700.0))),
-            Format::Pdf | Format::PdfA2b | Format::PdfA3b => {}
+            Format::Pdf | Format::PdfA2b | Format::PdfA3b | Format::PdfUa1 => {}
         }
     }
     lap("all pages", &mut lap_at);

@@ -93,6 +93,15 @@ pub(super) struct Review {
 }
 
 impl Definition {
+    pub(super) fn from_bytes(data: &[u8]) -> Result<Self, &'static str> {
+        let limit = 8 * 1024 * 1024;
+        if data.len() as u64 <= limit {
+            Self::parse(data).ok_or("structured.linkage-definition-invalid")
+        } else {
+            Err("structured.linkage-definition-invalid")
+        }
+    }
+
     pub fn sidecar(path: &Path) -> Option<Result<Self, &'static str>> {
         let file = match File::open(path.with_extension("definition.json")) {
             Ok(file) => file,
@@ -102,8 +111,8 @@ impl Definition {
         let mut data = Vec::new();
         let limit = 8 * 1024 * 1024;
         Some(
-            if file.take(limit + 1).read_to_end(&mut data).is_ok() && data.len() as u64 <= limit {
-                Self::parse(&data).ok_or("structured.linkage-definition-invalid")
+            if file.take(limit + 1).read_to_end(&mut data).is_ok() {
+                Self::from_bytes(&data)
             } else {
                 Err("structured.linkage-definition-invalid")
             },

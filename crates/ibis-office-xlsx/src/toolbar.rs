@@ -15,9 +15,7 @@ use crate::shell::chrome::{Handler, MenuEntry, MenuItem, Menus, Submenu, ToolBut
 use crate::shell::editor::BaseEditor;
 use crate::ext::*;
 use crate::table_compare::TableComparisonExtCrate as _;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::table_compare::recipe::ComparisonRecipeExtCrate as _;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::prefill_panel::PrefillPanelCrate as _;
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
@@ -2834,7 +2832,6 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(crate::shell::submission_copy::menu_item().into());
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(crate::shell::dicom_dialog::insert_medical_image_item().into());
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr("review.accessibility-check").icon("accessibility").on(|this, window, cx| this.open_xlsx_accessibility_panel(window, cx)).into());
-    menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::new("xlsx.ai-assistant", "Assistant...").icon("chat").on(|this, window, cx| this.open_ai_assistant_panel(window, cx)).into());
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
     {
         let explain_formula = |this: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>, _acp: bool| {
@@ -2873,7 +2870,7 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr("xlsx.autorecover-settings").icon("settings_backup_restore").on(|this, window, cx| { this.wb_mut().close_settings(); this.open_autorecover_settings(window, cx) }).into());
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr("xlsx.recover-unsaved").icon("restore_page").on(|this, _window, cx| { this.wb_mut().close_settings(); this.open_recover_unsaved(cx) }).into());
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr("xlsx.backup-save-settings").icon("save_as").on(|this, window, cx| this.open_xlsx_backup_save_settings_panel(window, cx)).into());
-    menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr("xlsx.open-and-repair").icon("cleaning_services").disabled(super::repair::damaged_workbook().is_none()).on(|this, window, cx| this.open_xlsx_repair_damaged(window, cx)).into());
+    menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr("xlsx.open-and-repair").icon("cleaning_services").disabled(cfg!(not(target_family = "wasm")) && super::repair::damaged_workbook().is_none()).on(|this, window, cx| this.open_xlsx_repair_damaged(window, cx)).into());
     let hide_ink = editor.current_sheet().is_some_and(|(_, s)| s.hide_ink);
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr("xlsx.hide-ink").icon("visibility_off").checked(hide_ink).on(|this, _, cx| this.toggle_hide_ink(cx)).into());
     let style = editor.current_style();
@@ -2934,14 +2931,23 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
             Err(back) => from_table = back,
         }
     }
-    // The browser version: SQL over browser-selected files in a database in memory (GitHub issue #263).
+    // External data queries: Parquet, Arrow IPC, JSON Lines, JSON Array, Delimited, and SQL run in memory on WASM as well as desktop; Avro and SQLite file queries remain desktop-only.
     #[cfg(target_family = "wasm")]
     {
-        let mut sql: MenuEntry = MenuItem::tr("xlsx.query-from-sql").icon("table_chart").on(|this, window, cx| this.open_sql_query_panel(None, window, cx)).into();
-        for (_, entries) in menus.menus.iter_mut() {
-            match insert_after(entries, "xlsx.import-text", sql) {
-                Ok(()) => break,
-                Err(back) => sql = back,
+        let json_lines = MenuItem::tr("xlsx.query-from-json-lines").icon("table_chart").on(|this, window, cx| this.pick_single_file_query(crate::query_editor::SingleFileQuery::JsonLines, None, false, window, cx));
+        let parquet = MenuItem::tr("xlsx.query-from-parquet").icon("table_chart").on(|this, window, cx| this.pick_parquet_query(false, None, false, window, cx));
+        let arrow = MenuItem::tr("xlsx.query-from-arrow-ipc").icon("table_chart").on(|this, window, cx| this.pick_single_file_query(crate::query_editor::SingleFileQuery::ArrowIpc, None, false, window, cx));
+        let sql = MenuItem::tr("xlsx.query-from-sql").icon("table_chart").on(|this, window, cx| this.open_sql_query_panel(None, window, cx));
+        let sql_all = MenuItem::tr("xlsx.refresh-sql-queries").icon("table_chart").on(|this, window, cx| this.refresh_all_sql_queries(window, cx));
+        let json = MenuItem::tr("xlsx.query-from-json-array").icon("table_chart").on(|this, window, cx| this.pick_record_source(true, None, false, window, cx));
+        let delimited = MenuItem::tr("xlsx.query-from-delimited").icon("table_chart").on(|this, window, cx| this.open_delimited_query(window, cx));
+        let folder = MenuItem::tr("xlsx.query-from-parquet-folder").icon("table_chart").on(|this, window, cx| this.pick_parquet_query(true, None, false, window, cx));
+        for mut source in [sql_all.into(), sql.into(), folder.into(), delimited.into(), json.into(), arrow.into(), json_lines.into(), parquet.into()] {
+            for (_, entries) in menus.menus.iter_mut() {
+                match insert_after(entries, "xlsx.import-text", source) {
+                    Ok(()) => break,
+                    Err(back) => source = back,
+                }
             }
         }
     }
@@ -3027,7 +3033,6 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
             Err(back) => view = back,
         }
     }
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         let mut recipe: MenuEntry = MenuItem::tr("xlsx.compare.recipe-open").icon("bar_chart")
             .on(|this, window, cx| this.open_comparison_recipe(window, cx)).into();
@@ -3422,7 +3427,7 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
     // ファイル > 開いて修復… (XLSX-FILE-020)
     let mut repair_file_entry: MenuEntry = MenuItem::tr("xlsx.open-and-repair")
         .icon("cleaning_services")
-        .disabled(super::repair::damaged_workbook().is_none())
+        .disabled(cfg!(not(target_family = "wasm")) && super::repair::damaged_workbook().is_none())
         .on(|this, window, cx| this.open_xlsx_repair_damaged(window, cx))
         .into();
     for (_, entries) in menus.menus.iter_mut() {
@@ -4065,7 +4070,6 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
     menus.connect("xlsx.fn.isblank", |this, window, cx| this.insert_function_named("ISBLANK", window, cx));
     menus.connect("xlsx.fn.iserror", |this, window, cx| this.insert_function_named("ISERROR", window, cx));
     menus.connect("file.info", |this, window, cx| this.open_sheet_doc_properties_panel(window, cx));
-    menus.connect("xlsx.ai-assistant", |this, window, cx| this.open_ai_assistant_panel(window, cx));
     menus.connect("xlsx.properties", |this, window, cx| this.open_sheet_doc_properties_panel(window, cx));
     menus.connect("xlsx.named-ranges", |this, window, cx| {
         if let Some(s) = this.sheet_state_mut() {
@@ -5154,7 +5158,6 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
     {
         let data = menus.items_mut(crate::shell::chrome::MenuId::Data);
         data.push(MenuEntry::Separator);
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         data.push(
             MenuItem::tr("xlsx.prefill.title")
                 .icon("preview")
@@ -5170,7 +5173,6 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
                 .into(),
         );
     }
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     menus.connect("xlsx.prefill.title", |this, window, cx| {
         this.open_prefill_preview(window, cx)
     });

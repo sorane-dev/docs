@@ -53,6 +53,10 @@ pub struct PdfUaReport {
     pub has_title: bool,
     /// Declared `pdfuaid:part` in XMP (e.g. `"1"` for PDF/UA-1, `"2"` for PDF/UA-2).
     pub declared_part: Option<String>,
+    /// Whether `/StructTreeRoot` includes a `/ParentTree` mapping MCIDs back to structure elements.
+    pub has_parent_tree: bool,
+    /// Distinct structure element roles (`/S`) present under `/StructTreeRoot`.
+    pub struct_roles: Vec<String>,
 }
 
 impl PdfUaReport {
@@ -86,6 +90,15 @@ impl PdfUaReport {
     pub fn meets_baseline(&self) -> bool {
         self.issues().is_empty()
     }
+
+    /// True when page-level Tagged PDF/UA-1 requirements are satisfied (`/ParentTree`,
+    /// `pdfuaid:part == "1"`, baseline metadata, and content structure roles beyond root `Document`).
+    pub fn meets_tagged_pdfua(&self) -> bool {
+        self.meets_baseline()
+            && self.declared_part.as_deref() == Some("1")
+            && self.has_parent_tree
+            && self.struct_roles.iter().any(|role| role != "Document")
+    }
 }
 
 /// Inspect a PDF container for PDF/UA accessibility metadata and tagged structure presence.
@@ -109,7 +122,58 @@ pub fn inspect(pdf: &mut PdfContainer) -> Result<PdfUaReport> {
         report.marked = true;
     }
 
-    report.has_struct_tree = catalog.get(b"StructTreeRoot").is_some();
+    if let Some(struct_ref) = catalog.get(b"StructTreeRoot").cloned() {
+        report.has_struct_tree = true;
+        if let Ok(CosObj::Dict(root_dict)) = pdf.deref(&struct_ref) {
+            report.has_parent_tree = root_dict.get(b"ParentTree").is_some();
+            const MAX_STRUCT_VISITS: usize = 4096;
+            let mut stack: Vec<CosObj> = Vec::new();
+            if let Some(k) = root_dict.get(b"K") {
+                stack.push(k.clone());
+            }
+            let mut visited = std::collections::HashSet::new();
+            let mut dict_visits = 0usize;
+            while let Some(obj) = stack.pop() {
+                match obj {
+                    CosObj::Ref(id) => {
+                        if visited.insert(id) && dict_visits < MAX_STRUCT_VISITS {
+                            if let Ok(resolved) = pdf.deref(&CosObj::Ref(id)) {
+                                stack.push(resolved);
+                            }
+                        }
+                    }
+                    CosObj::Array(items) => {
+                        for item in items.into_iter().rev() {
+                            stack.push(item);
+                        }
+                    }
+                    CosObj::Dict(d) => {
+                        dict_visits += 1;
+                        if dict_visits > MAX_STRUCT_VISITS {
+                            break;
+                        }
+                        let is_content_ref = matches!(
+                            d.get(b"Type"),
+                            Some(CosObj::Name(t)) if t == b"MCR" || t == b"OBJR"
+                        );
+                        if is_content_ref {
+                            continue;
+                        }
+                        if let Some(CosObj::Name(role_bytes)) = d.get(b"S") {
+                            let role = String::from_utf8_lossy(role_bytes).into_owned();
+                            if !role.is_empty() && !report.struct_roles.contains(&role) {
+                                report.struct_roles.push(role);
+                            }
+                        }
+                        if let Some(k) = d.get(b"K") {
+                            stack.push(k.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
     report.has_outlines = catalog.get(b"Outlines").is_some();
 
     if let Some(vp_obj) = catalog.get(b"ViewerPreferences")
@@ -170,7 +234,7 @@ pub fn stamp_metadata(pdf: &mut PdfContainer, opts: &PdfUaStampOptions) -> Resul
     vp.set(b"DisplayDocTitle", CosObj::Bool(true));
     catalog.set(b"ViewerPreferences", CosObj::Dict(vp));
 
-    if opts.ensure_struct_tree {
+    if opts.ensure_struct_tree || catalog.get(b"StructTreeRoot").is_some() {
         let mut mark_info = match catalog.get(b"MarkInfo") {
             Some(obj) => match pdf.deref(obj) {
                 Ok(CosObj::Dict(d)) => d,
@@ -180,25 +244,25 @@ pub fn stamp_metadata(pdf: &mut PdfContainer, opts: &PdfUaStampOptions) -> Resul
         };
         mark_info.set(b"Marked", CosObj::Bool(true));
         catalog.set(b"MarkInfo", CosObj::Dict(mark_info));
+    }
 
-        if catalog.get(b"StructTreeRoot").is_none() {
-            let mut root_dict = CosDict::new();
-            root_dict.set(b"Type", CosObj::Name(b"StructTreeRoot".to_vec()));
-            let root_id = pdf.alloc_object(CosObj::Dict(root_dict));
+    if opts.ensure_struct_tree && catalog.get(b"StructTreeRoot").is_none() {
+        let mut root_dict = CosDict::new();
+        root_dict.set(b"Type", CosObj::Name(b"StructTreeRoot".to_vec()));
+        let root_id = pdf.alloc_object(CosObj::Dict(root_dict));
 
-            let mut doc_elem = CosDict::new();
-            doc_elem.set(b"Type", CosObj::Name(b"StructElem".to_vec()));
-            doc_elem.set(b"S", CosObj::Name(b"Document".to_vec()));
-            doc_elem.set(b"P", CosObj::Ref(root_id));
-            let doc_elem_id = pdf.alloc_object(CosObj::Dict(doc_elem));
+        let mut doc_elem = CosDict::new();
+        doc_elem.set(b"Type", CosObj::Name(b"StructElem".to_vec()));
+        doc_elem.set(b"S", CosObj::Name(b"Document".to_vec()));
+        doc_elem.set(b"P", CosObj::Ref(root_id));
+        let doc_elem_id = pdf.alloc_object(CosObj::Dict(doc_elem));
 
-            let mut updated_root = CosDict::new();
-            updated_root.set(b"Type", CosObj::Name(b"StructTreeRoot".to_vec()));
-            updated_root.set(b"K", CosObj::Array(vec![CosObj::Ref(doc_elem_id)]));
-            pdf.set_object(root_id, CosObj::Dict(updated_root));
+        let mut updated_root = CosDict::new();
+        updated_root.set(b"Type", CosObj::Name(b"StructTreeRoot".to_vec()));
+        updated_root.set(b"K", CosObj::Array(vec![CosObj::Ref(doc_elem_id)]));
+        pdf.set_object(root_id, CosObj::Dict(updated_root));
 
-            catalog.set(b"StructTreeRoot", CosObj::Ref(root_id));
-        }
+        catalog.set(b"StructTreeRoot", CosObj::Ref(root_id));
     }
 
     let xmp_xml = build_pdfua_xmp(
@@ -408,5 +472,48 @@ mod tests {
         assert!(after.marked);
         assert!(after.has_struct_tree);
         assert!(after.display_doc_title);
+        assert!(!after.has_parent_tree);
+        assert!(!after.meets_tagged_pdfua());
+    }
+
+    #[test]
+    fn inspects_parent_tree_and_struct_roles_for_tagged_pdfua() {
+        let tagged_pdf = build_test_pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 4 0 R /ViewerPreferences << /DisplayDocTitle true >> >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>",
+                "<< /Type /StructTreeRoot /ParentTree 5 0 R /K [6 0 R] >>",
+                "<< /Nums [0 [7 0 R]] >>",
+                "<< /Type /StructElem /S /Document /P 4 0 R /K [7 0 R 8 0 R 9 0 R 10 0 R] >>",
+                "<< /Type /StructElem /S /H1 /P 6 0 R /T (見出し) >>",
+                "<< /Type /StructElem /S /P /P 6 0 R >>",
+                "<< /Type /StructElem /S /Table /P 6 0 R >>",
+                "<< /Type /StructElem /S /Figure /P 6 0 R /Alt (構成図) >>",
+            ],
+            None,
+        );
+        let mut container = PdfContainer::from_bytes(tagged_pdf).expect("open tagged pdf");
+        let stamped = stamp_metadata(
+            &mut container,
+            &PdfUaStampOptions {
+                title: "Tagged PDF/UA-1 Sample".to_string(),
+                lang: "ja-JP".to_string(),
+                pdfua_part: "1".to_string(),
+                ensure_struct_tree: false,
+            },
+        )
+        .expect("stamp tagged pdf");
+        assert!(stamped.meets_baseline(), "issues: {:?}", stamped.issues());
+        assert!(stamped.has_parent_tree);
+        assert!(stamped.marked);
+        assert!(stamped.meets_tagged_pdfua());
+        for expected in ["Document", "H1", "P", "Table", "Figure"] {
+            assert!(
+                stamped.struct_roles.iter().any(|r| r == expected),
+                "missing role {expected} in {:?}",
+                stamped.struct_roles
+            );
+        }
     }
 }

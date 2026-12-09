@@ -224,10 +224,18 @@ impl BaseEditor {
         #[cfg(target_family = "wasm")]
         {
             cx.spawn_in(window, async move |this, cx| {
-                let Ok(Some((name, data))) = crate::web::pick_file().await else { return };
+                let Ok(files) = crate::web::pick_files(".csv,.parquet").await else { return };
+                let Some((name, data)) = files.into_iter().next() else { return };
+                let is_parquet = name.to_ascii_lowercase().ends_with(".parquet")
+                    || data.starts_with(b"PAR1");
+                let format = if is_parquet {
+                    ibis_doc_model::external_reconcile::ExternalDatasetFormat::Parquet
+                } else {
+                    ibis_doc_model::external_reconcile::ExternalDatasetFormat::Csv
+                };
                 let result = ExternalReconcileRegistry::global().register_bytes(
                     kind,
-                    ibis_doc_model::external_reconcile::ExternalDatasetFormat::Csv,
+                    format,
                     data,
                     name,
                     ProvenanceOverrides::default(),

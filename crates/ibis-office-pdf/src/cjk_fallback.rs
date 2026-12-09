@@ -196,30 +196,121 @@ mod desktop {
 #[cfg(not(target_family = "wasm"))]
 pub use desktop::{file_is_installed, install};
 
-/// The browser version has no font files to read: the fonts it downloaded (BIZ UD, `set_web_fonts`) stand in for a Japanese font.
+/// In the browser, CJK fallback resolves uploaded/cached IndexedDB font files (matching `candidates`, including `.ttc` face indices),
+/// Local Font Access faces per `(CjkCollection, serif)`, and downloaded BIZ UD (`set_web_fonts`).
 #[cfg(target_family = "wasm")]
 mod web {
+    use super::{candidates, pick};
     use ibis_pdf::cjk_font::{CjkCollection, CjkFontFile, CjkFontQuery};
-    use std::sync::{Arc, RwLock};
+    use std::collections::HashMap;
+    use std::sync::{Arc, OnceLock, RwLock};
+
+    type RawFontEntry = (Arc<Vec<u8>>, u32);
 
     static FONTS: RwLock<Option<(Arc<Vec<u8>>, Arc<Vec<u8>>)>> = RwLock::new(None);
+    static NAMED_FONTS: OnceLock<RwLock<HashMap<String, Arc<Vec<u8>>>>> = OnceLock::new();
+    static COLLECTION_FONTS: OnceLock<RwLock<Vec<(CjkCollection, bool, RawFontEntry)>>> = OnceLock::new();
+
+    fn named_map() -> &'static RwLock<HashMap<String, Arc<Vec<u8>>>> {
+        NAMED_FONTS.get_or_init(Default::default)
+    }
+
+    fn collection_list() -> &'static RwLock<Vec<(CjkCollection, bool, RawFontEntry)>> {
+        COLLECTION_FONTS.get_or_init(Default::default)
+    }
+
+    fn make_query(collection: CjkCollection, serif: bool) -> CjkFontQuery {
+        CjkFontQuery {
+            name: String::new(),
+            collection,
+            serif,
+            bold: false,
+            italic: false,
+        }
+    }
 
     /// The mincho and the gothic font file (BIZ UDMincho, BIZ UDGothic) the browser version got.
     pub fn set_web_fonts(mincho: Arc<Vec<u8>>, gothic: Arc<Vec<u8>>) {
         *FONTS.write().unwrap_or_else(|e| e.into_inner()) = Some((mincho, gothic));
     }
 
+    /// Register a persisted/uploaded font file by its basename (`NotoSansCJK-Regular.ttc`, `simsun.ttc`, `malgun.ttf`, ...).
+    pub fn register_web_font_file(file: &str, bytes: Arc<Vec<u8>>) {
+        named_map()
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(file.to_ascii_lowercase(), bytes);
+    }
+
+    /// Register a collection-specific font face obtained via Local Font Access (`queryLocalFonts`).
+    pub fn set_web_collection_font(collection: CjkCollection, serif: bool, bytes: Arc<Vec<u8>>, index: u32) {
+        let mut cols = collection_list().write().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = cols.iter_mut().find(|(c, s, _)| *c == collection && *s == serif) {
+            slot.2 = (bytes, index);
+        } else {
+            cols.push((collection, serif, (bytes, index)));
+        }
+    }
+
+    pub fn has_web_collection_font(collection: CjkCollection, serif: bool) -> bool {
+        let q = make_query(collection, serif);
+        let named = named_map().read().unwrap_or_else(|e| e.into_inner());
+        if pick(&candidates(&q), &|f| named.contains_key(&f.to_ascii_lowercase())).is_some() {
+            return true;
+        }
+        drop(named);
+        let cols = collection_list().read().unwrap_or_else(|e| e.into_inner());
+        if cols.iter().any(|(c, s, _)| *c == collection && *s == serif) {
+            return true;
+        }
+        drop(cols);
+        collection == CjkCollection::Japan1 && web_fonts_ready()
+    }
+
     pub fn web_fonts_ready() -> bool {
         FONTS.read().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
-    fn provide(q: &CjkFontQuery) -> Option<CjkFontFile> {
-        if q.collection != CjkCollection::Japan1 {
-            return None;
+    pub fn web_file_is_installed(file: &str) -> bool {
+        named_map()
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&file.to_ascii_lowercase())
+    }
+
+    fn resolve_raw(q: &CjkFontQuery) -> Option<RawFontEntry> {
+        {
+            let named = named_map().read().unwrap_or_else(|e| e.into_inner());
+            let cands = candidates(q);
+            if let Some(cand) = pick(&cands, &|f| named.contains_key(&f.to_ascii_lowercase()))
+                && let Some(data) = named.get(&cand.file.to_ascii_lowercase())
+            {
+                return Some((data.clone(), cand.index));
+            }
+        }
+        {
+            let cols = collection_list().read().unwrap_or_else(|e| e.into_inner());
+            if let Some((_, _, found)) = cols
+                .iter()
+                .find(|(c, s, _)| *c == q.collection && *s == q.serif)
+                .or_else(|| cols.iter().find(|(c, s, _)| *c == q.collection && *s == !q.serif))
+            {
+                return Some(found.clone());
+            }
         }
         let fonts = FONTS.read().unwrap_or_else(|e| e.into_inner());
         let (mincho, gothic) = fonts.as_ref()?;
         Some((if q.serif { mincho.clone() } else { gothic.clone() }, 0))
+    }
+
+    pub fn resolve_web_fallback(collection: Option<CjkCollection>, serif: bool) -> Option<RawFontEntry> {
+        let col = collection.unwrap_or(CjkCollection::Japan1);
+        resolve_raw(&make_query(col, serif))
+    }
+
+    fn provide(q: &CjkFontQuery) -> Option<CjkFontFile> {
+        let (data, idx) = resolve_raw(q)?;
+        Some((data, idx))
     }
 
     pub fn install() {
@@ -228,15 +319,26 @@ mod web {
 }
 
 #[cfg(target_family = "wasm")]
-pub use web::{install, set_web_fonts, web_fonts_ready};
+pub use web::{
+    has_web_collection_font, install, register_web_font_file, resolve_web_fallback,
+    set_web_collection_font, set_web_fonts, web_fonts_ready,
+};
 
 #[cfg(target_family = "wasm")]
-pub fn file_is_installed(_file: &str) -> bool {
-    false
+pub fn file_is_installed(file: &str) -> bool {
+    web::web_file_is_installed(file)
 }
 
 /// Whether the PDF draws a Japanese CID font it does not embed (the browser version fetches BIZ UD for it before the page is drawn).
 pub fn needs_japanese_font(bytes: &[u8]) -> bool {
     let Ok(container) = ibis_pdf::PdfContainer::from_bytes(bytes.to_vec()) else { return false };
     ibis_pdf::cjk_font::FontScan::of(&container).queries().iter().any(|q| q.collection == CjkCollection::Japan1)
+}
+
+/// All unembedded CJK CID `(collection, serif)` pairs required by `bytes`.
+pub fn required_cjk_queries(bytes: &[u8]) -> Vec<CjkFontQuery> {
+    let Ok(container) = ibis_pdf::PdfContainer::from_bytes(bytes.to_vec()) else {
+        return Vec::new();
+    };
+    ibis_pdf::cjk_font::FontScan::of(&container).queries().to_vec()
 }

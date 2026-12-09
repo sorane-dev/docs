@@ -2025,6 +2025,21 @@ impl BaseEditor {
         self.open_web_document_task(name, data, origin, handle, window, cx).detach();
     }
 
+    /// Insert a dropped picture file into the active DOCX, XLSX, or PPTX document when editable.
+    pub fn insert_dropped_picture(&mut self, name: &str, data: Vec<u8>, cx: &mut Context<Self>) -> bool {
+        if !self.has_document
+            || self.is_read_only()
+            || !matches!(
+                self.kind(),
+                ibis_formats::Kind::Document | ibis_formats::Kind::Workbook | ibis_formats::Kind::Presentation
+            )
+        {
+            return false;
+        }
+        with_format!(self, insert_made_picture(self, name, data, cx));
+        true
+    }
+
     #[cfg(target_family = "wasm")]
     fn open_web_bytes_task(
         &mut self, name: String, data: Vec<u8>, initial: bool, window: &mut Window, cx: &mut Context<Self>,
@@ -2155,6 +2170,28 @@ impl BaseEditor {
             }
 
             let extension = name.rsplit_once('.').map(|(_, ext)| ext);
+            if name.to_ascii_lowercase().ends_with(".schema.json") {
+                return this.update_in(cx, |this, window, cx| {
+                    if this.closed != closed || this.web.open_generation != generation {
+                        return Err(cancelled());
+                    }
+                    let owner = Some((cx.weak_entity(), window.window_handle(), this.file_id));
+                    match crate::structured_view::create_json_view(name.clone(), data, owner, window, cx) {
+                        Ok(view) => {
+                            this.loading = false;
+                            this.has_document = true;
+                            this.file_name = Some(name.clone());
+                            this.web.structured_view = Some(view);
+                            this.web.device_file = device_file;
+                            this.status = None;
+                            window.set_window_title(&format!("{name} — Docs"));
+                            cx.notify();
+                            Ok(())
+                        }
+                        Err(err) => Err(fail_open(this, &name, &err, cx)),
+                    }
+                }).map_err(|_| cancelled())?;
+            }
             if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
                 && let Some((text, needs_tree)) = crate::read_file::linkage_csv(&data)
             {
@@ -2163,7 +2200,8 @@ impl BaseEditor {
                         if this.closed != closed || this.web.open_generation != generation {
                             return Err(cancelled());
                         }
-                        match crate::structured_view::create_csv_view(name.clone(), data, window, cx) {
+                        let owner = Some((cx.weak_entity(), window.window_handle(), this.file_id));
+                        match crate::structured_view::create_csv_view(name.clone(), data, owner, window, cx) {
                             Ok(view) => {
                                 this.loading = false;
                                 this.has_document = true;
@@ -2392,6 +2430,35 @@ impl BaseEditor {
                     }
                     read_only_preview = true;
                     Ok((opened, None))
+                }
+                Err(err)
+                    if err == ibis_formats::structured_preview::SIZE_LIMIT_ERROR
+                        && extension.is_some_and(|ext| {
+                            ["json", "jsonl", "ndjson"]
+                                .iter()
+                                .any(|f| ext.eq_ignore_ascii_case(f))
+                        }) =>
+                {
+                    return this.update_in(cx, |this, window, cx| {
+                        if this.closed != closed || this.web.open_generation != generation {
+                            return Err(cancelled());
+                        }
+                        let owner = Some((cx.weak_entity(), window.window_handle(), this.file_id));
+                        match crate::structured_view::create_json_view(name.clone(), data, owner, window, cx) {
+                            Ok(view) => {
+                                this.loading = false;
+                                this.has_document = true;
+                                this.file_name = Some(name.clone());
+                                this.web.structured_view = Some(view);
+                                this.web.device_file = device_file;
+                                this.status = None;
+                                window.set_window_title(&format!("{name} — Docs"));
+                                cx.notify();
+                                Ok(())
+                            }
+                            Err(err) => Err(fail_open(this, &name, &err, cx)),
+                        }
+                    }).map_err(|_| cancelled())?;
                 }
                 Err(err) => Err(err),
                 Ok(None) if extension.is_some_and(|ext| ["csv", "tsv", "tab"].iter().any(|format| ext.eq_ignore_ascii_case(format))) => {
@@ -6062,7 +6129,7 @@ impl Render for BaseEditor {
                     && !this.show_running()
                     && crate::text_keys::shortcut_of(ks).is_some_and(|k| crate::text_keys::parse_shortcut(crate::ai::panel::shortcut()) == Some(k))
                 {
-                    this.toggle_ai_panel(window, cx);
+                    this.toggle_unified_ai_panel(window, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -6336,12 +6403,39 @@ impl BaseEditor {
             None
         };
         self.body_width = f32::from(window.viewport_size().width) - paddings_total_of(window) - crate::safe_area::current()[0] - crate::safe_area::current()[2] - if sidebar.is_some() { self.sidebar_width.max(crate::chrome::SIDEBAR_WIDTH) } else { 0.0 };
+        let a11y_snapshot = with_format!(self, workspace_a11y_snapshot(self));
+        #[cfg(target_family = "wasm")]
+        if let Some(snap) = &a11y_snapshot {
+            if self.focus_handle.contains_focused(window, cx) || window.focused(cx).is_none() {
+                crate::web::sync_web_a11y_snapshot(snap);
+            }
+        }
         let body = with_format!(self, render_body(self, window, cx));
+        let wrap_canvas_a11y = |content: AnyElement, entity_id: EntityId, snapshot: Option<crate::a11y_canvas::WorkspaceA11ySnapshot>| {
+            div()
+                .id(("editor-canvas-a11y", entity_id.as_u64()))
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .when_some(snapshot, |el, snap| {
+                    let role = crate::a11y_canvas::container_accesskit_role(&snap);
+                    let label = snap.title.clone();
+                    el.role(role)
+                        .when(!label.is_empty(), |el| el.aria_label(label))
+                        .a11y_synthetic_children(move |builder| {
+                            crate::a11y_canvas::populate_accesskit_subtree(&snap, builder);
+                        })
+                })
+                .child(content)
+        };
         // K0089: a row of the body that goes under the toolbar in a narrow touch window (the worksheet's formula bar); it is drawn after the body, which leaves it out.
         let bottom_row = if at_bottom && !focus { with_format!(self, render_bottom_row(self, window, cx)) } else { None };
         self.apply_edge_colors(true, self.bottom_row_kind(at_bottom, bottom_bars, keyboard_bar, focus, bottom_row.is_some()), window, cx);
         if self.grid_only {
-            return d.child(div().relative().flex().flex_col().flex_1().min_w_0().min_h_0().child(body).child(crate::input::input_region(cx)));
+            return d.child(wrap_canvas_a11y(body, self.entity_id, a11y_snapshot).child(crate::input::input_region(cx)));
         }
         let mobile_pill = if !focus && sidebar.is_none() {
             self.render_mobile_viewer_pill(narrow_phone, cx)
@@ -6369,14 +6463,7 @@ impl BaseEditor {
                 .children(left_pane)
                 // Text input goes to the format (shell/input.rs).
                 .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .child(body)
+                    wrap_canvas_a11y(body, self.entity_id, a11y_snapshot)
                         .child(crate::input::input_region(cx))
                         .children(mobile_pill)
                         .children(mobile_page_picker)

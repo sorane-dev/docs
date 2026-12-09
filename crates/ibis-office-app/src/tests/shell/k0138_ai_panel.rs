@@ -21,7 +21,7 @@ pub(crate) fn all() -> Vec<(&'static str, fn())> {
 fn open_panel() -> Scenario {
     use ibis_office_shell::ai::connection::{self, Connection, Service, Status};
     connection::replace_vault_for_scenarios();
-    connection::save(&Connection { id: "k38p".into(), name: "k38p".into(), service: Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&Connection { id: "k38p".into(), name: "k38p".into(), service: Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     connection::select("k38p");
     let mut s = Scenario::open("test/editing/xlsx-sales.xlsx");
     s.size(1200., 800.);

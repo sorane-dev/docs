@@ -1815,6 +1815,12 @@ shell.ai.web-unavailable	Trợ lý AI không có trong phiên bản trình duy�
 shell.ai.service.bedrock	Amazon Bedrock
 shell.ai.dialog.region	Khu vực
 shell.ai.dialog.aws-note	Thông tin xác thực AWS được đọc khi dùng kết nối, từ môi trường (AWS_ACCESS_KEY_ID và tương tự), hồ sơ (AWS_PROFILE) hoặc đăng nhập aws sso login. Thông tin này không được lưu.
+shell.ai.dialog.aws-profile	Hồ sơ AWS
+shell.ai.dialog.aws-profile-auto	Tự động (AWS_PROFILE / default)
+shell.ai.dialog.aws-sso-signin	Đăng nhập AWS SSO
+shell.ai.dialog.aws-sso-signing-in	Đang chờ xác nhận trong trình duyệt...
+shell.ai.dialog.aws-sso-code	Mã xác minh (đã sao chép): {code}
+shell.ai.dialog.aws-sso-done	Đã đăng nhập AWS SSO
 shell.ai.error.aws-credentials	Không thể kết nối. Không tìm thấy thông tin xác thực AWS.
 shell.ai.error.aws-sso-login	Không thể kết nối. Hãy đăng nhập AWS (aws sso login).
 shell.ai.error.no-model	Không thể kết nối. Hãy nhập mô hình.
