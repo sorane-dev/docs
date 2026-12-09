@@ -297,12 +297,12 @@ pub struct AiAssistantState {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     settings_tab: AssistantSettingsTab,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    selected_agent: Option<String>,
+    pub(crate) selected_agent: Option<String>,
     pub show_settings: bool,
     #[cfg(not(target_family = "wasm"))]
-    connection_choice: ConnectionChoice,
+    pub(crate) connection_choice: ConnectionChoice,
     #[cfg(not(target_family = "wasm"))]
-    connection: Option<NativeConnection>,
+    pub(crate) connection: Option<NativeConnection>,
     #[cfg(not(target_family = "wasm"))]
     connecting: bool,
     #[cfg(not(target_family = "wasm"))]
@@ -1430,9 +1430,18 @@ impl BaseEditor {
         if prompt.is_empty() {
             return Err("prompt text is empty".into());
         }
-        if let Some(reason) = self.ai_dlp_block_message() {
+        let is_local = harness != Some("acp") && self.ai_assistant_is_local_llm();
+        if let Some(reason) = self.ai_dlp_block_message_for_local(is_local) {
             return Err(reason);
         }
+        let prompt = match crate::ai_dlp::apply_outbound_ai_content_dlp(
+            prompt,
+            is_local,
+            crate::ai_dlp::content_dlp_mode(),
+        ) {
+            crate::ai_dlp::OutboundDlpOutcome::Blocked { reason, .. } => return Err(reason),
+            crate::ai_dlp::OutboundDlpOutcome::Allowed { text, .. } => text,
+        };
         self.check_assistant_connection_document()?;
         if let Some(panel) = &self.ai_assistant {
             panel.check_prompt_available()?;
@@ -1441,11 +1450,11 @@ impl BaseEditor {
         match harness {
             Some("acp") => {
                 let skill = skill.map(|name| self.load_assistant_skill(name)).transpose()?;
-                self.submit_acp_prompt(prompt.to_owned(), run_id, skill, None, cx)?;
+                self.submit_acp_prompt(prompt, run_id, skill, None, cx)?;
             }
             None | Some("builtin") => {
                 let skill = skill.map(|name| self.load_assistant_skill(name)).transpose()?;
-                self.submit_desktop_assistant(prompt.to_owned(), None, skill, Some(run_id), window, cx);
+                self.submit_desktop_assistant(prompt, None, skill, Some(run_id), window, cx);
             }
             Some(_) => return Err("Unsupported Assistant harness".into()),
         }
@@ -4401,13 +4410,38 @@ impl BaseEditor {
         if self.ai_assistant.as_ref().is_none_or(|panel| panel.check_prompt_available().is_err()) {
             return;
         }
-        if let Some(reason) = self.ai_dlp_block_message() {
+        let is_local = self.ai_assistant_is_local_llm();
+        if let Some(reason) = self.ai_dlp_block_message_for_local(is_local) {
             if let Some(panel) = self.ai_assistant.as_mut() {
                 panel.messages.push(UiMessage::new(UiMessageKind::Error, reason));
                 cx.notify();
             }
             return;
         }
+        let prompt = match crate::ai_dlp::apply_outbound_ai_content_dlp(
+            &prompt,
+            is_local,
+            crate::ai_dlp::content_dlp_mode(),
+        ) {
+            crate::ai_dlp::OutboundDlpOutcome::Blocked { reason, .. } => {
+                if let Some(panel) = self.ai_assistant.as_mut() {
+                    panel.messages.push(UiMessage::new(UiMessageKind::Error, reason));
+                    cx.notify();
+                }
+                return;
+            }
+            crate::ai_dlp::OutboundDlpOutcome::Allowed { text, masked_count, .. } => {
+                if masked_count > 0
+                    && let Some(panel) = self.ai_assistant.as_mut()
+                {
+                    panel.messages.push(UiMessage::new(
+                        UiMessageKind::Tool,
+                        crate::i18n::format("shell.ai.dlp.content-masked", &[("count", &masked_count)]),
+                    ));
+                }
+                text
+            }
+        };
         #[cfg(target_family = "wasm")]
         self.submit_browser_assistant(prompt, false, window, cx);
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -4513,6 +4547,27 @@ impl BaseEditor {
                 }
             }
         };
+        let is_local_llm = crate::ai_dlp::native_connection_is_local_llm(&connection);
+        let dlp_mode = crate::ai_dlp::content_dlp_mode();
+        if let Some(reason) = self.ai_dlp_block_message_for_local(is_local_llm) {
+            emit(json!({"event":"error","message":reason}));
+            if let Some(panel) = self.ai_assistant.as_mut() {
+                panel.messages.push(UiMessage::new(UiMessageKind::Error, reason));
+                cx.notify();
+            }
+            return;
+        }
+        let prompt = match crate::ai_dlp::apply_outbound_ai_content_dlp(&prompt, is_local_llm, dlp_mode) {
+            crate::ai_dlp::OutboundDlpOutcome::Blocked { reason, .. } => {
+                emit(json!({"event":"error","message":reason}));
+                if let Some(panel) = self.ai_assistant.as_mut() {
+                    panel.messages.push(UiMessage::new(UiMessageKind::Error, reason));
+                    cx.notify();
+                }
+                return;
+            }
+            crate::ai_dlp::OutboundDlpOutcome::Allowed { text, .. } => text,
+        };
         let desktop_system_prompt = if formula_only {
             None
         } else {
@@ -4587,7 +4642,8 @@ impl BaseEditor {
                 emit(json!({"event":"started","run_id":p.run_id,"text":prompt,"skill":skill.as_ref().map(|s| &s.metadata.name)}));
             }
             let attachments = std::mem::take(&mut p.pending_attachments);
-            let attachment_ctx = Self::format_attachments_prompt_context(&attachments);
+            let attachment_ctx_raw = Self::format_attachments_prompt_context(&attachments);
+            let (attachment_ctx, _) = crate::ai_dlp::mask_tool_result_for_ai(&attachment_ctx_raw, is_local_llm, dlp_mode);
             let mut user_msg = UiMessage::new(UiMessageKind::User, prompt.clone());
             user_msg.attachments = attachments;
             p.messages.push(user_msg);
@@ -4613,7 +4669,8 @@ impl BaseEditor {
             (p.run_id, history_start, messages, p.history_checkpoint.clone())
         };
         if !formula_only && !launcher_only {
-            let overview_context = self.ai_overview_json(kind);
+            let overview_raw = self.ai_overview_json(kind);
+            let (overview_context, _) = crate::ai_dlp::mask_tool_result_for_ai(&overview_raw.to_string(), is_local_llm, dlp_mode);
             if let Some(last) = messages_to_send.last_mut()
                 && last.role == "user"
                 && let Some(content) = &last.content
@@ -5022,7 +5079,8 @@ impl BaseEditor {
                                     }
                                     if let Some(p) = editor.ai_assistant.as_mut() {
                                         p.messages.push(UiMessage::new(UiMessageKind::Tool, log_text));
-                                        let tool_msg = ChatMessage::tool_result(&call.id, result_json);
+                                        let (masked_result, _) = crate::ai_dlp::mask_tool_result_for_ai(&result_json, is_local_llm, dlp_mode);
+                                        let tool_msg = ChatMessage::tool_result(&call.id, masked_result);
                                         p.history.push(tool_msg.clone());
                                         messages_to_send.push(tool_msg);
                                         p.scroll_handle.scroll_to_bottom();
@@ -5042,7 +5100,8 @@ impl BaseEditor {
                                         let mut msg = UiMessage::new(UiMessageKind::Tool, log_text);
                                         msg.cards = launcher_tool_cards(&call.function.name, &call.function.arguments);
                                         p.messages.push(msg);
-                                        let tool_msg = ChatMessage::tool_result(&call.id, result_json);
+                                        let (masked_result, _) = crate::ai_dlp::mask_tool_result_for_ai(&result_json, is_local_llm, dlp_mode);
+                                        let tool_msg = ChatMessage::tool_result(&call.id, masked_result);
                                         p.history.push(tool_msg.clone());
                                         messages_to_send.push(tool_msg);
                                         p.scroll_handle.scroll_to_bottom();
@@ -5106,7 +5165,8 @@ impl BaseEditor {
                                         "summary":log_text,
                                     }));
                                 }
-                                let tool_msg = ChatMessage::tool_result(&call.id, result_json);
+                                let (masked_result, _) = crate::ai_dlp::mask_tool_result_for_ai(&result_json, is_local_llm, dlp_mode);
+                                let tool_msg = ChatMessage::tool_result(&call.id, masked_result);
                                 messages_to_send.push(tool_msg.clone());
                                 if let Some(p) = editor.ai_assistant.as_mut() {
                                     p.history.push(tool_msg);

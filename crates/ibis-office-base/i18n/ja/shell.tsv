@@ -2646,6 +2646,8 @@ shell.infobar.sensitivity.block-ai	AI 送信を再び遮断
 shell.ai.dlp.blocked-password	情報漏洩防止（DLP）: パスワード保護された文書は既定で外部 AI に送信されません。送信するには上部の情報バーまたは明示的な許可で解除してください。
 shell.ai.dlp.blocked-label	情報漏洩防止（DLP）: 機密区分「{label}」の文書は既定で外部 AI に送信されません。送信するには上部の情報バーで一時許可してください。
 shell.ai.dlp.blocked-both	情報漏洩防止（DLP）: パスワード保護かつ機密区分「{label}」の文書は既定で外部 AI に送信されません。送信するには上部の情報バーで一時許可してください。
+shell.ai.dlp.content-blocked	機密キーまたは認証情報（{categories}）が含まれているため、外部 AI への送信をブロックしました。ローカル LLM を使用するか、機密情報を除いて再送信してください。
+shell.ai.dlp.content-masked	外部 AI への送信前に個人情報・認証情報（{count} 件）を自動マスクしました。
 file.classification	分類・取扱ラベル…
 shell.status.classification.unset	分類: 未設定
 shell.status.classification.tooltip-unset	クリックして機密性・取扱制限ラベルを設定

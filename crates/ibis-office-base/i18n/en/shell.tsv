@@ -2648,6 +2648,8 @@ shell.infobar.sensitivity.block-ai	Block AI again
 shell.ai.dlp.blocked-password	Data leak prevention (DLP): Password-protected documents are blocked from external AI by default. Explicitly allow this session in the info bar to proceed.
 shell.ai.dlp.blocked-label	Data leak prevention (DLP): Documents labeled "{label}" are blocked from external AI by default. Explicitly allow this session in the info bar to proceed.
 shell.ai.dlp.blocked-both	Data leak prevention (DLP): Password-protected documents labeled "{label}" are blocked from external AI by default. Explicitly allow this session in the info bar to proceed.
+shell.ai.dlp.content-blocked	Blocked sending to external AI because secret keys or credentials ({categories}) were detected. Use a local LLM or remove the secrets before retrying.
+shell.ai.dlp.content-masked	Automatically masked {count} sensitive item(s) before sending to external AI.
 file.classification	Classification & Handling Label…
 shell.status.classification.unset	Classification: Unset
 shell.status.classification.tooltip-unset	Click to set sensitivity classification and handling tags

@@ -188,6 +188,7 @@ pub mod thesaurus;
 pub mod word_count;
 pub mod chrome_defaults;
 pub mod infobar;
+pub(crate) mod ai_dlp;
 pub mod format;
 pub mod font_list;
 pub mod font_setup;
