@@ -314,21 +314,9 @@ pub struct AiAssistantState {
     #[cfg(not(target_family = "wasm"))]
     copilot_device_generation: u64,
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    bedrock_profile: String,
+    upstream_model_input: Entity<InputState>,
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    bedrock_profiles: Vec<String>,
-    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    bedrock_sso_info: Option<crate::ai::aws::SsoProfileInfo>,
-    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    bedrock_region_input: Entity<InputState>,
-    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    bedrock_model_input: Entity<InputState>,
-    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    bedrock_sso_flow: Option<crate::ai::aws::SsoDeviceAuth>,
-    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    bedrock_sso_polling: bool,
-    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    bedrock_sso_generation: u64,
+    upstream_custom_model: bool,
     pub show_tool_logs: bool,
     pub messages: Vec<UiMessage>,
     pub history: Vec<ChatMessage>,
@@ -1555,6 +1543,13 @@ impl BaseEditor {
         self.assistant_sidebar_suspended = false;
         self.ai_panel = None;
         self.variant_input = None;
+        while self.dialog.active && self.settings.is_some() {
+            let was = self.dialog.parent.is_some();
+            self.close_dialog(window, cx);
+            if !was {
+                break;
+            }
+        }
         if self.ai_assistant.is_none() {
             let cfg = AiConfig::load_saved();
             let prompt_input = cx.new(|cx| {
@@ -1595,24 +1590,29 @@ impl BaseEditor {
                     .masked(true)
             });
             #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-            let bedrock_cfg = crate::ai_client::BedrockProfileConfig::load_saved();
-            #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-            let (bedrock_profiles, bedrock_sso_info) = (
-                crate::ai::aws::list_profiles(&crate::ai::aws::SystemSource),
-                crate::ai::aws::sso_profile_info(&crate::ai::aws::SystemSource, &bedrock_cfg.profile),
-            );
-            #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-            let bedrock_region_input = cx.new(|cx| {
+            let upstream_model_input = cx.new(|cx| {
                 InputState::new(window, cx)
-                    .default_value(bedrock_cfg.region.clone())
-                    .placeholder("ap-northeast-1 (省略時はプロファイル設定)")
+                    .placeholder(crate::i18n::text("shell.ai.panel.model-placeholder"))
             });
             #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-            let bedrock_model_input = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .default_value(bedrock_cfg.model.clone())
-                    .placeholder("us.anthropic.claude-sonnet-4-5-20250929-v1:0")
-            });
+            cx.subscribe_in(&upstream_model_input, window, |this, field, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let typed = field.read(cx).value().trim().to_string();
+                    if let Some(selected) = crate::ai::connection::selected()
+                        && !typed.is_empty()
+                    {
+                        crate::ai::connection::set_last_model(&selected.id, &typed);
+                    }
+                    if let Some(panel) = this.ai_assistant.as_mut() {
+                        panel.upstream_custom_model = false;
+                        if panel.connection.as_ref().is_some_and(|c| c.is_upstream()) {
+                            panel.connection = None;
+                        }
+                    }
+                    cx.notify();
+                }
+            })
+            .detach();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let agent_name_input = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -1700,21 +1700,9 @@ impl BaseEditor {
                 #[cfg(not(target_family = "wasm"))]
                 copilot_device_generation: 0,
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-                bedrock_profile: bedrock_cfg.profile,
+                upstream_model_input,
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-                bedrock_profiles,
-                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-                bedrock_sso_info,
-                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-                bedrock_region_input,
-                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-                bedrock_model_input,
-                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-                bedrock_sso_flow: None,
-                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-                bedrock_sso_polling: false,
-                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-                bedrock_sso_generation: 0,
+                upstream_custom_model: false,
                 #[cfg(not(target_family = "wasm"))]
                 show_tool_logs: self.assistant_output.is_some(),
                 #[cfg(target_family = "wasm")]
@@ -2950,13 +2938,8 @@ impl BaseEditor {
                 panel.connecting = false;
                 match result.and_then(crate::mobile_google::install_session) {
                     Ok(()) => {
-                        let choice = if cfg!(target_os = "android") {
-                            ConnectionChoice::GoogleOAuth
-                        } else {
-                            ConnectionChoice::Auto
-                        };
-                        panel.connection_choice = choice;
-                        panel.connection = choice.load().ok();
+                        panel.connection_choice = ConnectionChoice::GoogleOAuth;
+                        panel.connection = ConnectionChoice::GoogleOAuth.load().ok();
                         panel.history.clear();
                         panel.history_checkpoint = None;
                         panel.pending_old_lawtext = None;
@@ -3532,13 +3515,6 @@ impl BaseEditor {
         }
     }
 
-    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    fn connect_ai_assistant(&mut self, cx: &mut Context<Self>) {
-        if let Some(panel) = &self.ai_assistant {
-            self.connect_ai_assistant_to(panel.connection_choice, cx);
-        }
-    }
-
     #[cfg(not(target_family = "wasm"))]
     fn connect_ai_assistant_to(&mut self, choice: ConnectionChoice, cx: &mut Context<Self>) {
         let Some(panel) = self.ai_assistant.as_mut() else {
@@ -3570,14 +3546,18 @@ impl BaseEditor {
                 panel.connecting = false;
                 match result {
                     Ok(connection) => {
-                        if panel.connection.as_ref() != Some(&connection) {
-                            panel.history.clear();
-                            panel.history_checkpoint = None;
-                            panel.pending_old_lawtext = None;
+                        if connection.is_upstream() {
+                            panel.connection = None;
+                            panel.connection_choice = ConnectionChoice::Auto;
+                        } else {
+                            if panel.connection.as_ref() != Some(&connection) {
+                                panel.history.clear();
+                                panel.history_checkpoint = None;
+                                panel.pending_old_lawtext = None;
+                            }
+                            panel.connection = Some(connection);
+                            panel.connection_choice = choice;
                         }
-                        panel.connection = Some(connection);
-                        #[cfg(target_os = "android")]
-                        { panel.connection_choice = choice; }
                         panel.show_settings = false;
                     }
                     Err(error) => panel.connection_error = Some(error),
@@ -3589,197 +3569,73 @@ impl BaseEditor {
     }
 
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    fn save_ai_assistant_settings(&mut self, cx: &mut Context<Self>) {
-        let Some(p) = self.ai_assistant.as_ref() else {
-            return;
-        };
-        let cfg = AiConfig {
-            base_url: p.base_url_input.read(cx).value().trim().to_string(),
-            model: p.model_input.read(cx).value().trim().to_string(),
-            api_key: p.api_key_input.read(cx).value().trim().to_string(),
-        };
-        cfg.save();
-        crate::ai_client::save_copilot_token(&p.copilot_token_input.read(cx).value());
-        self.connect_ai_assistant(cx);
-    }
-
-    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    fn select_ai_bedrock_profile(&mut self, profile: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_copilot_pat_and_connect(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.ai_assistant.as_mut() else {
             return;
         };
-        panel.bedrock_sso_generation = panel.bedrock_sso_generation.wrapping_add(1);
-        panel.bedrock_sso_polling = false;
-        panel.bedrock_sso_flow = None;
-        let prev_detected = crate::ai::aws::resolve_profile_region(
-            None,
-            Some(&panel.bedrock_profile),
-            &crate::ai::aws::SystemSource,
-        );
-        panel.bedrock_profile = profile.clone();
-        panel.bedrock_sso_info =
-            crate::ai::aws::sso_profile_info(&crate::ai::aws::SystemSource, &profile);
-        let region_input = panel.bedrock_region_input.clone();
-        let current_region = region_input.read(cx).value().trim().to_string();
-        if (current_region.is_empty() || prev_detected.as_deref() == Some(current_region.as_str()))
-            && let Some(detected) = crate::ai::aws::resolve_profile_region(
-                None,
-                Some(&profile),
-                &crate::ai::aws::SystemSource,
-            )
-        {
-            region_input.update(cx, |state, cx| state.set_value(detected, window, cx));
+        let token = panel.copilot_token_input.read(cx).value().clone();
+        crate::ai_client::save_copilot_token(&token);
+        panel.connection_choice = ConnectionChoice::GitHubCopilot;
+        panel.connection = None;
+        self.connect_ai_assistant_to(ConnectionChoice::GitHubCopilot, cx);
+    }
+
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    fn select_upstream_ai_connection(&mut self, id: String, cx: &mut Context<Self>) {
+        crate::ai::connection::select(&id);
+        if let Some(panel) = self.ai_assistant.as_mut() {
+            if panel.connecting {
+                return;
+            }
+            panel.connection_choice = ConnectionChoice::Auto;
+            panel.connection = None;
+            panel.connection_error = None;
+            panel.upstream_custom_model = false;
+            panel.pending_old_lawtext = None;
+        }
+        if let Some(selected) = crate::ai::connection::selected() {
+            self.ai_models_ensure(&selected, cx);
         }
         cx.notify();
     }
 
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    fn save_ai_bedrock_settings(&mut self, cx: &mut Context<Self>) {
-        let Some(p) = self.ai_assistant.as_ref() else {
+    fn select_special_ai_connection(&mut self, choice: ConnectionChoice, cx: &mut Context<Self>) {
+        let Some(panel) = self.ai_assistant.as_mut() else {
             return;
         };
-        let cfg = crate::ai_client::BedrockProfileConfig {
-            profile: p.bedrock_profile.clone(),
-            region: p.bedrock_region_input.read(cx).value().trim().to_string(),
-            model: p.bedrock_model_input.read(cx).value().trim().to_string(),
-        };
-        cfg.save();
-        self.connect_ai_assistant_to(ConnectionChoice::BedrockProfile, cx);
-    }
-
-    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    fn start_aws_sso_device_sign_in(&mut self, cx: &mut Context<Self>) {
-        use crate::ai::aws::SsoTokenPoll;
-        use std::time::{Duration, Instant};
-
-        let Some(panel) = self.ai_assistant.as_mut() else { return };
-        if panel.connecting || panel.bedrock_sso_polling || panel.check_prompt_available().is_err() {
+        if panel.connecting {
             return;
         }
-        let Some(info) = panel.bedrock_sso_info.clone() else { return };
-        panel.bedrock_sso_generation = panel.bedrock_sso_generation.wrapping_add(1);
-        let panel_id = panel.prompt_input.entity_id();
-        let generation = panel.bedrock_sso_generation;
-        let is_current = move |panel: &AiAssistantState| {
-            panel.bedrock_sso_polling
-                && panel.prompt_input.entity_id() == panel_id
-                && panel.bedrock_sso_generation == generation
-        };
-        panel.bedrock_sso_polling = true;
-        panel.bedrock_sso_flow = None;
+        panel.connection_choice = choice;
+        panel.connection = None;
         panel.connection_error = None;
-        cx.notify();
-
-        cx.spawn(async move |this, cx| {
-            let result: Result<Option<(crate::ai::aws::SsoDeviceAuth, String, u64, Option<String>)>, String> = async {
-                let info_start = info.clone();
-                let auth = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let http = |method: &str, url: &str, headers: &[(String, String)], body: Option<&[u8]>| {
-                            crate::ai::aws::http_exchange(method, url, headers, body, Duration::from_secs(20))
-                        };
-                        crate::ai::aws::start_sso_device_auth(&crate::ai::aws::SystemSource, &info_start, &http)
-                    })
-                    .await?;
-                let shown = this
-                    .update(cx, |editor, cx| {
-                        let Some(panel) = editor.ai_assistant.as_mut().filter(|panel| is_current(panel)) else {
-                            return false;
-                        };
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(auth.user_code.clone()));
-                        cx.open_url(&auth.verification_uri_complete);
-                        panel.bedrock_sso_flow = Some(auth.clone());
-                        cx.notify();
-                        true
-                    })
-                    .unwrap_or(false);
-                if !shown {
-                    return Ok(None);
-                }
-
-                let expired = "認証コードの有効期限が切れました。もう一度お試しください。";
-                let mut interval = Duration::from_secs(auth.interval.max(5));
-                let deadline = Instant::now() + Duration::from_secs(auth.expires_in.min(900));
-                loop {
-                    cx.background_executor()
-                        .timer(interval.min(deadline.saturating_duration_since(Instant::now())))
-                        .await;
-                    let active = this
-                        .read_with(cx, |editor, _| {
-                            editor.ai_assistant.as_ref().is_some_and(&is_current)
-                        })
-                        .unwrap_or(false);
-                    if !active {
-                        return Ok(None);
-                    }
-                    if Instant::now() >= deadline {
-                        return Err(expired.to_string());
-                    }
-                    let auth_poll = auth.clone();
-                    let poll = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let http = |method: &str, url: &str, headers: &[(String, String)], body: Option<&[u8]>| {
-                                crate::ai::aws::http_exchange(method, url, headers, body, Duration::from_secs(20))
-                            };
-                            crate::ai::aws::poll_sso_device_token(&crate::ai::aws::SystemSource, &auth_poll, &http)
-                        })
-                        .await?;
-                    match poll {
-                        SsoTokenPoll::Pending => {}
-                        SsoTokenPoll::SlowDown => interval += Duration::from_secs(5),
-                        SsoTokenPoll::Complete { access_token, expires_in, refresh_token } => {
-                            return Ok(Some((auth, access_token, expires_in, refresh_token)));
-                        }
+        panel.upstream_custom_model = false;
+        panel.pending_old_lawtext = None;
+        match choice {
+            ConnectionChoice::GoogleOAuth => {
+                if crate::mobile_google::account().is_some() {
+                    panel.connection = ConnectionChoice::GoogleOAuth.load().ok();
+                } else {
+                    panel.show_settings = true;
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    {
+                        panel.settings_tab = AssistantSettingsTab::Builtin;
                     }
                 }
             }
-            .await;
-
-            let saved = match result {
-                Ok(Some((auth, access_token, expires_in, refresh_token))) => {
-                    cx.background_executor()
-                        .spawn(async move {
-                            crate::ai::aws::save_sso_token(
-                                &crate::ai::aws::SystemSource,
-                                &auth,
-                                &access_token,
-                                expires_in,
-                                refresh_token.as_deref(),
-                                crate::clock::unix_millis() / 1000,
-                            )
-                        })
-                        .await
-                        .map(|()| true)
-                }
-                Ok(None) => Ok(false),
-                Err(err) => Err(err),
-            };
-
-            let _ = this.update(cx, |editor, cx| {
-                let Some(panel) = editor.ai_assistant.as_mut().filter(|panel| is_current(panel)) else {
+            ConnectionChoice::GitHubCopilot => {
+                if crate::ai_client::copilot_token_source_label().is_some() {
+                    self.connect_ai_assistant_to(ConnectionChoice::GitHubCopilot, cx);
                     return;
-                };
-                panel.bedrock_sso_polling = false;
-                panel.bedrock_sso_flow = None;
-                match saved {
-                    Ok(true) => editor.connect_ai_assistant_to(ConnectionChoice::BedrockProfile, cx),
-                    Ok(false) => {}
-                    Err(error) => panel.connection_error = Some(error),
                 }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    fn cancel_aws_sso_device_sign_in(&mut self, cx: &mut Context<Self>) {
-        if let Some(panel) = self.ai_assistant.as_mut() {
-            panel.bedrock_sso_generation = panel.bedrock_sso_generation.wrapping_add(1);
-            panel.bedrock_sso_polling = false;
-            panel.bedrock_sso_flow = None;
+                panel.show_settings = true;
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                {
+                    panel.settings_tab = AssistantSettingsTab::Builtin;
+                }
+            }
+            _ => {}
         }
         cx.notify();
     }
@@ -3896,6 +3752,9 @@ impl BaseEditor {
         #[cfg(not(target_os = "android"))]
         if let Some(panel) = self.ai_assistant.as_mut() {
             panel.connection = None;
+            if panel.connection_choice == ConnectionChoice::GitHubCopilot {
+                panel.connection_choice = ConnectionChoice::Auto;
+            }
             panel.connection_error = None;
         }
         cx.notify();
@@ -4759,12 +4618,18 @@ impl BaseEditor {
             let connection = panel.connection.clone()
                 .ok_or_else(|| "モデル選択からログインしてください。".to_string());
             #[cfg(not(target_os = "android"))]
-            let connection = panel.connection.clone().map_or_else(|| ConnectionChoice::Auto.load(), Ok);
+            let connection = panel
+                .connection
+                .clone()
+                .map_or_else(|| panel.connection_choice.load(), Ok);
             match connection {
                 Ok(connection) => {
-                    // Keep this conversation bound to the same account across app-wide sign-in changes.
+                    // Keep this conversation bound to non-upstream accounts (Copilot / Google OAuth)
+                    // while letting upstream 設定 > AI changes apply live.
                     #[cfg(not(target_family = "wasm"))]
-                    {
+                    if connection.is_upstream() {
+                        panel.connection = None;
+                    } else {
                         panel.connection = Some(connection.clone());
                     }
                     connection
@@ -7988,6 +7853,20 @@ impl BaseEditor {
             return None;
         }
         let kind = self.ai_doc_kind();
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+        let (upstream_list, upstream_selected) = (
+            crate::ai::connection::list(),
+            crate::ai::connection::selected(),
+        );
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+        if self.ai_assistant.as_ref().is_some_and(|panel| {
+            panel.connection.is_none()
+                && panel.connection_choice == ConnectionChoice::Auto
+                && !crate::ai_client::has_explicit_provider_env_vars()
+        }) && let Some(selected) = upstream_selected.as_ref()
+        {
+            self.ai_models_ensure(selected, cx);
+        }
         let panel = self.ai_assistant.as_ref()?;
         #[cfg(target_family = "wasm")]
         let cfg = AiConfig::load();
@@ -8003,18 +7882,18 @@ impl BaseEditor {
             .count();
         let scroll_handle = panel.scroll_handle.clone();
         let prompt_input = panel.prompt_input.clone();
-        #[cfg(not(target_os = "android"))]
+        #[cfg(target_family = "wasm")]
         let base_url_input = panel.base_url_input.clone();
-        #[cfg(not(target_os = "android"))]
+        #[cfg(target_family = "wasm")]
         let model_input = panel.model_input.clone();
-        #[cfg(not(target_os = "android"))]
+        #[cfg(target_family = "wasm")]
         let api_key_input = panel.api_key_input.clone();
         #[cfg(not(target_os = "android"))]
         let copilot_token_input = panel.copilot_token_input.clone();
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-        let bedrock_region_input = panel.bedrock_region_input.clone();
+        let upstream_model_input = panel.upstream_model_input.clone();
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-        let bedrock_model_input = panel.bedrock_model_input.clone();
+        let upstream_custom_model = panel.upstream_custom_model;
         #[cfg(target_family = "wasm")]
         let browser_models = panel.browser_models.clone();
         #[cfg(target_family = "wasm")]
@@ -8048,32 +7927,256 @@ impl BaseEditor {
             if let Some(external_view) = external {
                 external_view
             } else {
-                match panel
-                    .connection
-                    .clone()
-                    .map_or_else(|| ConnectionChoice::Auto.load(), Ok)
-                {
-                    Ok(active) => {
-                        let (provider, model) = active.caption();
-                        base_box()
-                            .child(
-                                div()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!("接続先：{provider}")),
-                            )
-                            .children(active.endpoint().map(|endpoint| {
-                                div()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(endpoint.to_string())
+                use gpui_kit::component::Disableable as _;
+                let disabled = streaming || panel.connecting || panel.assistant_review.is_some();
+                let active_special = match panel.connection_choice {
+                    ConnectionChoice::GitHubCopilot => Some(ConnectionChoice::GitHubCopilot),
+                    ConnectionChoice::GoogleOAuth => Some(ConnectionChoice::GoogleOAuth),
+                    _ => None,
+                };
+                let mut conn_items: Vec<crate::chrome::DropdownItem> = upstream_list
+                    .iter()
+                    .map(|c| {
+                        let id = c.id.clone();
+                        let label = if upstream_list.iter().filter(|other| other.name == c.name).count() > 1 {
+                            format!("{}  {}", c.name, c.host())
+                        } else {
+                            c.name.clone()
+                        };
+                        let label = if c.env.is_some_and(|var| !crate::ai::connection::env_is_set(var)) {
+                            crate::i18n::format("shell.ai.panel.no-variable", &[("label", &label)])
+                        } else {
+                            label
+                        };
+                        let is_checked = active_special.is_none()
+                            && upstream_selected.as_ref().is_some_and(|sel| sel.id == c.id);
+                        crate::chrome::DropdownItem::new(label)
+                            .checked(is_checked)
+                            .on_select(std::rc::Rc::new(move |editor, _, cx| {
+                                editor.select_upstream_ai_connection(id.clone(), cx);
                             }))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("モデル：{model}")),
-                            )
-                    }
-                    Err(error) => base_box().child(format!("接続設定：{error}")),
+                    })
+                    .collect();
+                let google_account = crate::mobile_google::account();
+                if google_account.is_some() || active_special == Some(ConnectionChoice::GoogleOAuth) {
+                    let label = if let Some((ref email, _)) = google_account {
+                        format!("Google Gemini ({email})")
+                    } else {
+                        "Google Gemini（Google ログイン）".to_string()
+                    };
+                    conn_items.push(
+                        crate::chrome::DropdownItem::new(label)
+                            .checked(active_special == Some(ConnectionChoice::GoogleOAuth))
+                            .on_select(std::rc::Rc::new(|editor, _, cx| {
+                                editor.select_special_ai_connection(ConnectionChoice::GoogleOAuth, cx);
+                            })),
+                    );
                 }
+                let copilot_label = if let Some(src) = crate::ai_client::copilot_token_source_label() {
+                    format!("GitHub Copilot ({src})")
+                } else {
+                    "GitHub Copilot".to_string()
+                };
+                conn_items.push(
+                    crate::chrome::DropdownItem::new(copilot_label)
+                        .checked(active_special == Some(ConnectionChoice::GitHubCopilot))
+                        .on_select(std::rc::Rc::new(|editor, _, cx| {
+                            editor.select_special_ai_connection(ConnectionChoice::GitHubCopilot, cx);
+                        })),
+                );
+                conn_items.push(
+                    crate::chrome::DropdownItem::new(crate::i18n::text("shell.ai.panel.connection-settings"))
+                        .icon("settings")
+                        .on_select(std::rc::Rc::new(|_, _, cx| {
+                            crate::settings_dialog::open_at(crate::settings_dialog::CATEGORY_AI, cx);
+                        })),
+                );
+
+                let env_override =
+                    active_special.is_none() && crate::ai_client::has_explicit_provider_env_vars();
+                let current_conn_label = if let Some(special) = active_special {
+                    panel
+                        .connection
+                        .as_ref()
+                        .map(|c| c.caption().0)
+                        .unwrap_or_else(|| special.label().to_string())
+                } else if env_override {
+                    ConnectionChoice::Auto
+                        .load()
+                        .map(|c| c.caption().0)
+                        .unwrap_or_else(|_| "環境変数設定".to_string())
+                } else if let Some(sel) = &upstream_selected {
+                    if sel.name.trim().is_empty() {
+                        sel.service.default_name().to_string()
+                    } else {
+                        sel.name.clone()
+                    }
+                } else if let Ok(fallback) = ConnectionChoice::Auto.load() {
+                    fallback.caption().0
+                } else {
+                    "接続を選択…".to_string()
+                };
+
+                let editor = cx.weak_entity();
+                let picker = crate::chrome::control_action_row(
+                    "",
+                    crate::chrome::Dropdown::new(
+                        "sorane-ai-connection",
+                        current_conn_label,
+                        conn_items,
+                        &editor,
+                    )
+                    .searchable(false)
+                    .fill_width()
+                    .disabled(disabled),
+                    [crate::chrome::action_button("sorane-ai-gear")
+                        .icon(crate::icons::Material("settings"))
+                        .tooltip(crate::i18n::text("shell.ai.panel.connection-settings"))
+                        .on_click(|_, _, cx| {
+                            crate::settings_dialog::open_at(crate::settings_dialog::CATEGORY_AI, cx);
+                        })],
+                );
+                let mut col = base_box().child(picker);
+
+                if active_special.is_some() || env_override || upstream_selected.is_none() {
+                    let resolved = if let Some(conn) = panel.connection.clone() {
+                        Ok(conn)
+                    } else {
+                        panel.connection_choice.load()
+                    };
+                    match resolved {
+                        Ok(active) => {
+                            let (_provider, model) = active.caption();
+                            col = col
+                                .children(active.endpoint().map(|endpoint| {
+                                    div()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(endpoint.to_string())
+                                }))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(format!("モデル：{model}")),
+                                );
+                        }
+                        Err(error) => {
+                            if upstream_selected.is_none()
+                                && active_special.is_none()
+                                && !env_override
+                            {
+                                col = col
+                                    .child(
+                                        div()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child("AI 接続が未設定です。"),
+                                    )
+                                    .child(
+                                        Button::new("sorane-ai-add-connection")
+                                            .outline()
+                                            .xsmall()
+                                            .disabled(disabled)
+                                            .label("設定 > AI で接続を追加")
+                                            .on_click(|_, _, cx| {
+                                                crate::settings_dialog::open_at(
+                                                    crate::settings_dialog::CATEGORY_AI,
+                                                    cx,
+                                                );
+                                            }),
+                                    );
+                            } else {
+                                col = col.child(format!("接続設定：{error}"));
+                            }
+                        }
+                    }
+                } else if let Some(sel) = &upstream_selected {
+                    let (_label, preview_model, warning) =
+                        crate::ai_client::preview_connection_summary(sel);
+                    let known = crate::ai::models::known(&sel.id);
+                    if upstream_custom_model {
+                        col = col.child(
+                            crate::chrome::transient_text_field(&upstream_model_input).full_width(),
+                        );
+                    } else {
+                        let sel_id = sel.id.clone();
+                        let default_model = crate::ai::connection::default_model_of(sel);
+                        let in_use = crate::ai::models::model_in_use(sel, &default_model);
+                        let mut model_items: Vec<crate::chrome::DropdownItem> =
+                            crate::ai::models::choices(sel)
+                                .into_iter()
+                                .map(|name| {
+                                    let (id, value) = (sel_id.clone(), name.clone());
+                                    crate::chrome::DropdownItem::new(name.clone())
+                                        .checked(name == in_use)
+                                        .on_select(std::rc::Rc::new(move |editor, _, cx| {
+                                            crate::ai::connection::set_last_model(&id, &value);
+                                            if let Some(panel) = editor.ai_assistant.as_mut() {
+                                                panel.upstream_custom_model = false;
+                                                if panel
+                                                    .connection
+                                                    .as_ref()
+                                                    .is_some_and(|c| c.is_upstream())
+                                                {
+                                                    panel.connection = None;
+                                                }
+                                            }
+                                            cx.notify();
+                                        }))
+                                })
+                                .collect();
+                        let prefill_model = in_use.clone();
+                        model_items.push(
+                            crate::chrome::DropdownItem::new(crate::i18n::text(
+                                "shell.ai.panel.model-other",
+                            ))
+                            .icon("edit")
+                            .on_select(std::rc::Rc::new(
+                                move |editor, window, cx| {
+                                    if let Some(panel) = editor.ai_assistant.as_mut() {
+                                        panel.upstream_custom_model = true;
+                                        let field = panel.upstream_model_input.clone();
+                                        let fill = prefill_model.clone();
+                                        field.update(cx, |state, cx| {
+                                            if !fill.is_empty() && state.value().trim().is_empty() {
+                                                state.set_value(fill, window, cx);
+                                            }
+                                            state.focus(window, cx);
+                                        });
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                        let model_label = if known == Some(crate::ai::models::Models::Loading) {
+                            crate::i18n::text("shell.ai.panel.model-loading")
+                        } else if !in_use.is_empty() {
+                            in_use.into()
+                        } else {
+                            preview_model.into()
+                        };
+                        col = col.child(crate::chrome::dropdown_row(
+                            "",
+                            crate::chrome::Dropdown::new(
+                                "sorane-ai-model",
+                                model_label,
+                                model_items,
+                                &editor,
+                            )
+                            .searchable(false)
+                            .fill_width()
+                            .disabled(disabled),
+                        ));
+                    }
+                    if let Some(warn) = warning {
+                        col = col.child(div().text_color(cx.theme().danger).child(warn));
+                    } else if matches!(known, Some(crate::ai::models::Models::Failed(_))) {
+                        col = col.child(
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(crate::i18n::text("shell.ai.panel.model-list-failed")),
+                        );
+                    }
+                }
+                col
             }
         };
         #[cfg(target_family = "wasm")]
@@ -8206,29 +8309,11 @@ impl BaseEditor {
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         let settings_box = show_settings.then(|| {
             use gpui_kit::component::Disableable as _;
-            let choice = panel.connection_choice;
             let disabled = streaming || panel.connecting || panel.assistant_review.is_some();
-            let saved = AiConfig::load_saved();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let settings_tab = panel.settings_tab;
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             let settings_tab = ();
-            let options: Vec<_> = ConnectionChoice::ALL
-                .into_iter()
-                .map(|option| {
-                    crate::chrome::DropdownItem::new(option.option_label(&saved))
-                        .checked(choice == option)
-                        .on_select(std::rc::Rc::new(move |editor, _, cx| {
-                            if let Some(panel) = editor.ai_assistant.as_mut()
-                                && !panel.connecting
-                            {
-                                panel.connection_choice = option;
-                                panel.connection_error = None;
-                                cx.notify();
-                            }
-                        }))
-                })
-                .collect();
             let box_ui = v_flex()
                 .gap_2()
                 .p_2()
@@ -8236,10 +8321,6 @@ impl BaseEditor {
                 .border_1()
                 .border_color(cx.theme().border)
                 .bg(cx.theme().secondary.opacity(0.4));
-            #[cfg(not(target_family = "wasm"))]
-            let box_ui = box_ui.child(self.render_mobile_google_settings(
-                "assistant-mobile-google-login", "assistant-mobile-google-logout", cx,
-            ));
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let box_ui = box_ui.child(
                 h_flex()
@@ -8498,296 +8579,167 @@ impl BaseEditor {
                     );
             }
             let _ = settings_tab;
-            box_ui
+            let device_flow = panel.copilot_device_flow.clone();
+            let device_polling = panel.copilot_device_polling;
+            let source_label = crate::ai_client::copilot_token_source_label();
+            let mut copilot_sec = v_flex()
+                .gap_2()
+                .pt_1()
+                .border_t_1()
+                .border_color(cx.theme().border)
                 .child(
-                    crate::chrome::Dropdown::new(
-                        "ai-assistant-connection",
-                        choice.label(),
-                        options,
-                        &cx.weak_entity(),
-                    )
-                    .searchable(false)
-                    .fill_width()
-                    .disabled(disabled),
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("GitHub Copilot 認証"),
                 )
-                .child(
-                    Button::new("ai-assistant-connect")
-                        .primary()
-                        .small()
-                        .label(if panel.connecting {
-                            "確認中…"
-                        } else {
-                            "接続"
-                        })
-                        .disabled(disabled)
-                        .on_click(cx.listener(|this, _, _, cx| this.connect_ai_assistant(cx))),
-                )
-                .children(
-                    panel
-                        .connection_error
-                        .as_ref()
-                        .map(|error| div().text_xs().child(error.clone())),
-                )
-                .when(choice == ConnectionChoice::GitHubCopilot, |settings| {
-                    let source_label = crate::ai_client::copilot_token_source_label();
-                    let device_flow = panel.copilot_device_flow.clone();
-                    let device_polling = panel.copilot_device_polling;
-                    let mut sec = settings
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("GitHub Copilot 認証"),
-                        )
-                        .children(source_label.map(|label| {
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("現在の認証: {label}"))
-                        }));
-                    if let Some(flow) = device_flow {
-                        let verify_url = flow.verification_uri.clone();
-                        sec = sec
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("認証コード（コピー済み）: {}", flow.user_code)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("ブラウザで GitHub にコードを入力して承認すると自動で接続します。"),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("ai-copilot-open-device-url")
-                                            .primary()
-                                            .xsmall()
-                                            .label("認証ページを開く")
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                cx.open_url(&verify_url);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("ai-copilot-cancel-device")
-                                            .ghost()
-                                            .xsmall()
-                                            .label("キャンセル")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.cancel_copilot_device_sign_in(cx);
-                                            })),
-                                    ),
-                            );
-                    } else {
-                        sec = sec.child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    Button::new("ai-copilot-device-signin")
-                                        .primary()
-                                        .small()
-                                        .disabled(disabled || device_polling)
-                                        .label(if device_polling {
-                                            "コード取得中…"
-                                        } else {
-                                            "GitHub Copilot にサインイン"
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.start_copilot_device_sign_in(cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("ai-copilot-signout")
-                                        .ghost()
-                                        .small()
-                                        .disabled(disabled)
-                                        .label("サインアウト")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.sign_out_copilot_session(cx);
-                                        })),
-                                ),
-                        );
-                    }
-                    sec.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("または、Account permissions で Copilot Requests (Read-only) を付与した Fine-grained PAT (github_pat_...) を入力:"),
-                    )
-                    .child(Input::new(&copilot_token_input).small())
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("ai-assistant-save-copilot-token")
-                                    .outline()
-                                    .small()
-                                    .disabled(disabled)
-                                    .label("PAT を保存して接続")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_ai_assistant_settings(cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("ai-assistant-create-pat")
-                                    .ghost()
-                                    .small()
-                                    .label("GitHub で PAT を作成")
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.open_url(sorane_github::GITHUB_FINE_GRAINED_PAT_NEW_URL);
-                                    })),
-                            ),
-                    )
-                })
-                .when(
-                    matches!(choice, ConnectionChoice::Auto | ConnectionChoice::OpenAi),
-                    |settings| {
-                        settings
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("OpenAI 互換 API の保存設定"),
-                            )
-                            .child(Input::new(&base_url_input).small())
-                            .child(Input::new(&model_input).small())
-                            .child(Input::new(&api_key_input).small())
-                    .child(
-                        Button::new("ai-assistant-save-settings")
-                            .outline()
-                            .small()
-                            .disabled(disabled)
-                            .label("保存して接続")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.save_ai_assistant_settings(cx);
-                            })),
-                    )
-                },
-            )
-            .when(choice == ConnectionChoice::BedrockProfile, |settings| {
-                let selected_profile = panel.bedrock_profile.clone();
-                let mut profile_options = vec![
-                    crate::chrome::DropdownItem::new("自動（AWS_PROFILE / default）")
-                        .checked(selected_profile.is_empty())
-                        .on_select(std::rc::Rc::new(|editor, window, cx| {
-                            editor.select_ai_bedrock_profile(String::new(), window, cx);
-                        })),
-                ];
-                let mut known_profiles = panel.bedrock_profiles.clone();
-                if !selected_profile.is_empty() && !known_profiles.iter().any(|p| p == &selected_profile) {
-                    known_profiles.insert(0, selected_profile.clone());
-                }
-                for name in known_profiles {
-                    let is_selected = name == selected_profile;
-                    let target_name = name.clone();
-                    profile_options.push(
-                        crate::chrome::DropdownItem::new(name)
-                            .checked(is_selected)
-                            .on_select(std::rc::Rc::new(move |editor, window, cx| {
-                                editor.select_ai_bedrock_profile(target_name.clone(), window, cx);
-                            })),
-                    );
-                }
-                let profile_label = if selected_profile.is_empty() {
-                    "自動（AWS_PROFILE / default）".to_string()
-                } else {
-                    selected_profile
-                };
-                let sso_info = panel.bedrock_sso_info.clone();
-                let sso_flow = panel.bedrock_sso_flow.clone();
-                let sso_polling = panel.bedrock_sso_polling;
-                let mut sec = settings
+                .children(source_label.map(|label| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("現在の認証: {label}"))
+                }));
+            if let Some(flow) = device_flow {
+                let verify_url = flow.verification_uri.clone();
+                copilot_sec = copilot_sec
                     .child(
                         div()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Amazon Bedrock（AWS プロファイル）設定"),
+                            .child(format!("認証コード（コピー済み）: {}", flow.user_code)),
                     )
                     .child(
-                        crate::chrome::Dropdown::new(
-                            "ai-assistant-bedrock-profile",
-                            profile_label,
-                            profile_options,
-                            &cx.weak_entity(),
-                        )
-                        .searchable(false)
-                        .fill_width()
-                        .disabled(disabled),
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("ブラウザで GitHub にコードを入力して承認すると自動で接続します。"),
                     )
-                    .child(Input::new(&bedrock_region_input).small())
-                    .child(Input::new(&bedrock_model_input).small())
                     .child(
-                        Button::new("ai-assistant-save-bedrock")
-                            .outline()
-                            .small()
-                            .disabled(disabled)
-                            .label("保存して接続")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.save_ai_bedrock_settings(cx);
-                            })),
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("ai-copilot-open-device-url")
+                                    .primary()
+                                    .xsmall()
+                                    .label("認証ページを開く")
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.open_url(&verify_url);
+                                    })),
+                            )
+                            .child(
+                                Button::new("ai-copilot-cancel-device")
+                                    .ghost()
+                                    .xsmall()
+                                    .label("キャンセル")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_copilot_device_sign_in(cx);
+                                    })),
+                            ),
                     );
-                if sso_info.is_some() {
-                    sec = sec.child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child("AWS SSO 認証"));
-                    if let Some(flow) = sso_flow {
-                        let verify_url = flow.verification_uri_complete.clone();
-                        sec = sec
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("認証コード（コピー済み）: {}", flow.user_code)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("ブラウザで AWS SSO を承認すると自動で接続します。"),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("ai-bedrock-open-sso-url")
-                                            .primary()
-                                            .xsmall()
-                                            .label("認証ページを開く")
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                cx.open_url(&verify_url);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("ai-bedrock-cancel-sso")
-                                            .ghost()
-                                            .xsmall()
-                                            .label("キャンセル")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.cancel_aws_sso_device_sign_in(cx);
-                                            })),
-                                    ),
-                            );
-                    } else {
-                        sec = sec.child(
-                            Button::new("ai-bedrock-sso-signin")
+            } else {
+                copilot_sec = copilot_sec.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("ai-copilot-device-signin")
                                 .primary()
                                 .small()
-                                .disabled(disabled || sso_polling)
-                                .label(if sso_polling {
+                                .disabled(disabled || device_polling)
+                                .label(if device_polling {
                                     "コード取得中…"
                                 } else {
-                                    "AWS SSO にサインイン"
+                                    "GitHub Copilot にサインイン"
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.start_aws_sso_device_sign_in(cx);
+                                    this.start_copilot_device_sign_in(cx);
                                 })),
-                        );
-                    }
-                }
-                sec
-            })
+                        )
+                        .child(
+                            Button::new("ai-copilot-signout")
+                                .ghost()
+                                .small()
+                                .disabled(disabled)
+                                .label("サインアウト")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.sign_out_copilot_session(cx);
+                                })),
+                        ),
+                );
+            }
+            copilot_sec = copilot_sec
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("または、Account permissions で Copilot Requests (Read-only) を付与した Fine-grained PAT (github_pat_...) を入力:"),
+                )
+                .child(Input::new(&copilot_token_input).small())
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("ai-assistant-save-copilot-token")
+                                .outline()
+                                .small()
+                                .disabled(disabled)
+                                .label("PAT を保存して接続")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.save_copilot_pat_and_connect(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("ai-assistant-create-pat")
+                                .ghost()
+                                .small()
+                                .label("GitHub で PAT を作成")
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.open_url(sorane_github::GITHUB_FINE_GRAINED_PAT_NEW_URL);
+                                })),
+                        ),
+                );
+
+            box_ui
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("接続設定（OpenAI / Claude / Gemini / ローカル LLM / Bedrock）"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("API キー・エンドポイント・AWS プロファイル / SSO は「設定 > AI」で管理しています。"),
+                        )
+                        .child(
+                            Button::new("ai-assistant-open-ai-settings")
+                                .outline()
+                                .small()
+                                .disabled(disabled)
+                                .label("設定 > AI を開く")
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    crate::settings_dialog::open_at(
+                                        crate::settings_dialog::CATEGORY_AI,
+                                        cx,
+                                    );
+                                })),
+                        ),
+                )
+                .child(self.render_mobile_google_settings(
+                    "assistant-mobile-google-login",
+                    "assistant-mobile-google-logout",
+                    cx,
+                ))
+                .child(copilot_sec)
+                .children(
+                    panel
+                        .connection_error
+                        .as_ref()
+                        .map(|error| div().text_xs().text_color(cx.theme().danger).child(error.clone())),
+                )
         });
         #[cfg(target_family = "wasm")]
         let settings_box = show_settings.then(|| {
@@ -9938,17 +9890,54 @@ impl BaseEditor {
 
         #[cfg(not(any(target_family = "wasm", target_os = "android", target_os = "ios")))]
         if show_settings {
+            let summary = if panel.connection_choice == ConnectionChoice::GitHubCopilot {
+                Some(("GitHub Copilot".to_string(), "選択中".to_string(), None))
+            } else if panel.connection_choice == ConnectionChoice::GoogleOAuth {
+                Some(("Google Gemini（Google ログイン）".to_string(), "選択中".to_string(), None))
+            } else if !crate::ai_client::has_explicit_provider_env_vars() {
+                crate::ai::connection::selected()
+                    .as_ref()
+                    .map(crate::ai_client::preview_connection_summary)
+            } else {
+                None
+            };
             card = card.child(
-                div()
+                v_flex()
                     .flex_shrink_0()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .gap_2()
                     .p_2()
                     .rounded_md()
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.background)
-                    .child("環境変数または設定ダイアログの AI プロバイダ設定を使用して応答します。"),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(match summary {
+                                Some((name, model, None)) => {
+                                    format!("現在の接続先: {name} · {model}")
+                                }
+                                Some((name, model, Some(warn))) => {
+                                    format!("現在の接続先: {name} · {model}（{warn}）")
+                                }
+                                None => {
+                                    "環境変数または設定 > AI の接続設定を使用して応答します。".into()
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("start-chat-open-ai-settings")
+                            .outline()
+                            .small()
+                            .label("設定 > AI を開く")
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                crate::settings_dialog::open_at(
+                                    crate::settings_dialog::CATEGORY_AI,
+                                    cx,
+                                );
+                            })),
+                    ),
             );
         }
 

@@ -46,7 +46,7 @@ fn resolve_profile_credentials(
     let credentials = aws::resolve_for_profile(source, profile, &http, crate::clock::unix_millis() / 1000)
         .map_err(|err| match err {
             CredentialsError::SsoLoginNeeded(p) => format!(
-                "AWS SSO セッションの有効期限が切れています（プロファイル: {p}）。「AWS SSO にサインイン」または aws sso login --profile {p} を実行してください。"
+                "AWS SSO セッションの有効期限が切れています（プロファイル: {p}）。設定 > AI の「AWS SSO にサインイン」または aws sso login --profile {p} を実行してください。"
             ),
             CredentialsError::NotFound(p) => format!(
                 "AWS プロファイル（{p}）の認証情報を取得できませんでした。~/.aws/credentials または ~/.aws/config を確認してください。"
@@ -74,7 +74,7 @@ pub(super) fn stream_profile(
     stream_profile_to_base(&base_url, &region, &credentials, model, payload, emit)
 }
 
-fn format_bedrock_http_error(status: u16, body: &str) -> String {
+pub(super) fn format_bedrock_http_error(status: u16, body: &str) -> String {
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(body)
         && let Some(msg) = value.get("message").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
     {
