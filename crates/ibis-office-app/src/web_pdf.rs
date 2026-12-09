@@ -43,7 +43,6 @@ async fn make_now(job: PdfJob, file_name: String, extra_args: Vec<&'static str>)
     Ok(WebPdf {
         bytes: finished.bytes,
         missing_glyphs: finished.missing_glyphs,
-        // Pictures of the pages (colour, frame, handouts, notes, outline) need a renderer, which the browser has not: the pages as they are.
-        pictures_skipped: job.format == "pdf-image",
+        pictures_skipped: false,
     })
 }

@@ -1493,7 +1493,174 @@ impl BaseEditor {
             });
         }
         #[cfg(target_family = "wasm")]
-        self.report(Err(crate::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve").into()), cx);
+        {
+            with_format!(self, prepare_print_or_export(self, cx));
+            if self.refuse_as(crate::save::RefusedWay::Export, cx) {
+                return;
+            }
+            if self.confirm_signature_loss(crate::signature::SignatureWay::Export, window, cx, |this, window, cx| this.export_png(window, cx)) {
+                return;
+            }
+            self.web_export_slides_png(None, window, cx);
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn web_export_slide_indices(&self) -> Vec<usize> {
+        let p = self.presentation();
+        let count = p.slides.len();
+        if p.flow.is_some() || p.workbook.is_some() {
+            (0..count).collect()
+        } else {
+            let shown: Vec<usize> = (0..count).filter(|&i| !p.slides[i].hidden).collect();
+            if shown.is_empty() { (0..count).collect() } else { shown }
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn web_export_slides_png(&mut self, single_slide_1based: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let (stem, _) = self.name_parts();
+        let safe_stem = if stem.is_empty() { "document".to_string() } else { stem };
+        let (jobs, download_name) = if let Some(one_based) = single_slide_1based {
+            let p = self.presentation();
+            let Some(page_idx) = one_based.checked_sub(1) else {
+                return self.report(Err(crate::i18n::text("_shell.could-not-create-the-png").to_string()), cx);
+            };
+            let Some(slide) = p.slides.get(page_idx).cloned() else {
+                return self.report(Err(crate::i18n::text("_shell.could-not-create-the-png").to_string()), cx);
+            };
+            let size = p.size_of(&slide);
+            let name = crate::i18n::format("_shell.stem-slide-slide-index-png", &[("stem", &safe_stem), ("slide_index", &one_based)]);
+            (vec![(slide, page_idx, size, 1920u32)], name)
+        } else {
+            let indices = self.web_export_slide_indices();
+            let p = self.presentation();
+            let jobs: Vec<_> = indices
+                .into_iter()
+                .filter_map(|idx| p.slides.get(idx).cloned().map(|s| (s.clone(), idx, p.size_of(&s), 1920u32)))
+                .collect();
+            if jobs.is_empty() {
+                return self.report(Err(crate::i18n::text("_shell.could-not-create-the-png").to_string()), cx);
+            }
+            let name = if jobs.len() == 1 {
+                format!("{safe_stem}.png")
+            } else {
+                format!("{safe_stem}-png.zip")
+            };
+            (jobs, name)
+        };
+        let multi = jobs.len() > 1;
+        let answers = self.rasterize_slides(jobs, cx);
+        self.report(Ok(crate::i18n::text("_shell.exporting-png").into()), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let waiting = Box::pin(futures::future::join_all(answers));
+            let limit = Box::pin(cx.background_executor().timer(std::time::Duration::from_secs(60)));
+            let captured: Vec<Option<crate::html_raster::RasterPixels>> = match futures::future::select(waiting, limit).await {
+                futures::future::Either::Left((made, _)) => made.into_iter().map(|r| r.ok().flatten()).collect(),
+                futures::future::Either::Right(_) => Vec::new(),
+            };
+            let pngs: Vec<Vec<u8>> = captured
+                .into_iter()
+                .flatten()
+                .filter_map(|px_buf| crate::html_raster::encode_rgba_to_png(&px_buf.rgba, px_buf.width, px_buf.height))
+                .collect();
+            let result: Result<Vec<u8>, String> = if pngs.is_empty() {
+                Err(crate::i18n::text("_shell.could-not-create-the-png").to_string())
+            } else if !multi {
+                Ok(pngs.into_iter().next().expect("checked non-empty"))
+            } else {
+                let mut writer = ibis_ooxml::zip::Writer::new();
+                let mut write_res = Ok(());
+                for (i, png) in pngs.iter().enumerate() {
+                    let entry = format!("{safe_stem}-{:02}.png", i + 1);
+                    if let Err(err) = writer.add(&entry, ibis_ooxml::zip::EntryMeta::new(), png) {
+                        write_res = Err(err.to_string());
+                        break;
+                    }
+                }
+                match write_res {
+                    Ok(()) => writer.finish().map_err(|e| e.to_string()),
+                    Err(err) => Err(err),
+                }
+            };
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(bytes) => {
+                    if !this.browser_export(download_name.clone(), crate::web::mime_for_file_name(&download_name), bytes, window, cx) {
+                        this.report(Ok(crate::i18n::format("file.png-done", &[("path", &download_name)])), cx);
+                    }
+                }
+                Err(err) => this.report(Err(err), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn web_export_slides_gif(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (stem, _) = self.name_parts();
+        let safe_stem = if stem.is_empty() { "document".to_string() } else { stem };
+        let indices = self.web_export_slide_indices();
+        let p = self.presentation();
+        let jobs: Vec<_> = indices
+            .into_iter()
+            .filter_map(|idx| p.slides.get(idx).cloned().map(|s| (s.clone(), idx, p.size_of(&s), 960u32)))
+            .collect();
+        if jobs.is_empty() {
+            return self.report(Err(crate::i18n::text("_shell.could-not-create-the-gif").to_string()), cx);
+        }
+        let download_name = format!("{safe_stem}.gif");
+        let answers = self.rasterize_slides(jobs, cx);
+        self.report(Ok(crate::i18n::text("_shell.exporting-gif").into()), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let waiting = Box::pin(futures::future::join_all(answers));
+            let limit = Box::pin(cx.background_executor().timer(std::time::Duration::from_secs(60)));
+            let captured: Vec<Option<crate::html_raster::RasterPixels>> = match futures::future::select(waiting, limit).await {
+                futures::future::Either::Left((made, _)) => made.into_iter().map(|r| r.ok().flatten()).collect(),
+                futures::future::Either::Right(_) => Vec::new(),
+            };
+            let frames: Vec<image::RgbaImage> = captured
+                .into_iter()
+                .flatten()
+                .filter_map(|px_buf| image::RgbaImage::from_raw(px_buf.width, px_buf.height, px_buf.rgba))
+                .collect();
+            let result: Result<Vec<u8>, String> = if frames.is_empty() {
+                Err(crate::i18n::text("_shell.could-not-create-the-gif").to_string())
+            } else {
+                let max_w = frames.iter().map(|f| f.width()).max().unwrap_or(1).max(1);
+                let max_h = frames.iter().map(|f| f.height()).max().unwrap_or(1).max(1);
+                let mut gif_bytes = Vec::new();
+                let encode_res: Result<(), String> = (|| {
+                    use image::codecs::gif::{GifEncoder, Repeat};
+                    use image::{Delay, Frame};
+                    let mut encoder = GifEncoder::new(&mut gif_bytes);
+                    encoder.set_repeat(Repeat::Infinite).map_err(|e| e.to_string())?;
+                    for img in frames {
+                        let canvas = if img.width() == max_w && img.height() == max_h {
+                            img
+                        } else {
+                            let mut padded = image::RgbaImage::from_pixel(max_w, max_h, image::Rgba([255, 255, 255, 255]));
+                            image::imageops::overlay(&mut padded, &img, 0, 0);
+                            padded
+                        };
+                        let frame = Frame::from_parts(canvas, 0, 0, Delay::from_saturating_duration(std::time::Duration::from_millis(2000)));
+                        encoder.encode_frame(frame).map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
+                })();
+                encode_res.map(|()| gif_bytes)
+            };
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(bytes) => {
+                    if !this.browser_export(download_name.clone(), crate::web::mime_for_file_name(&download_name), bytes, window, cx) {
+                        this.report(Ok(crate::i18n::format("file.gif-done", &[("path", &download_name)])), cx);
+                    }
+                }
+                Err(err) => this.report(Err(err), cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     #[cfg(target_family = "wasm")]
@@ -1549,8 +1716,6 @@ impl BaseEditor {
     pub fn export_current_slide_png(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_pending_edit(window, cx);
         let slide_index = self.presentation().slide_index(self.current_slide).map_or(0, |i| i + 1);
-        #[cfg(target_family = "wasm")]
-        let _ = slide_index;
         #[cfg(not(target_family = "wasm"))]
         {
             let (stem, _) = self.name_parts();
@@ -1569,7 +1734,16 @@ impl BaseEditor {
             });
         }
         #[cfg(target_family = "wasm")]
-        self.report(Err(crate::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve").into()), cx);
+        {
+            with_format!(self, prepare_print_or_export(self, cx));
+            if self.refuse_as(crate::save::RefusedWay::Export, cx) {
+                return;
+            }
+            if self.confirm_signature_loss(crate::signature::SignatureWay::Export, window, cx, |this, window, cx| this.export_current_slide_png(window, cx)) {
+                return;
+            }
+            self.web_export_slides_png(Some(slide_index), window, cx);
+        }
     }
 
     /// スライド > すべてのスライドを画像として書き出し…: all slides as PNG pictures.
@@ -1598,7 +1772,16 @@ impl BaseEditor {
             });
         }
         #[cfg(target_family = "wasm")]
-        self.report(Err(crate::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve").into()), cx);
+        {
+            with_format!(self, prepare_print_or_export(self, cx));
+            if self.refuse_as(crate::save::RefusedWay::Export, cx) {
+                return;
+            }
+            if self.confirm_signature_loss(crate::signature::SignatureWay::Export, window, cx, |this, window, cx| this.export_gif(window, cx)) {
+                return;
+            }
+            self.web_export_slides_gif(window, cx);
+        }
     }
 
     /// ファイル > 書き出し > PowerPoint スライドショー（.ppsx）: save as a .ppsx slide show.
