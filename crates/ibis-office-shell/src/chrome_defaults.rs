@@ -243,7 +243,6 @@ fn file_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
         item("file.pdf-pages", "picture_as_pdf").disabled(crate::host::is_connected())
             .on(|_, _, _| crate::web::trigger_start_action("pdf-page-tools")).into(),
         item("file.pdf-redact", "visibility_off").disabled(!editor.has_document).on(|this, window, cx| this.open_pdf_redaction_dialog(window, cx)).into(),
-        #[cfg(not(target_family = "wasm"))]
         item("file.pdf-batch-redact", "visibility_off").on(|this, window, cx| this.open_pdf_batch_redaction(window, cx)).into(),
         item("file.export-public", "download").disabled(!editor.has_document).on(|this, window, cx| this.export_public_copy(false, window, cx)).into(),
         item("file.distribution-package", "send").disabled(!editor.has_document).on(|this, window, cx| this.open_distribution_dialog(window, cx)).into(),
@@ -311,7 +310,7 @@ pub fn view_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
         }
         entries.push(SEP);
     }
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_family = "wasm"))]
     if editor.bom_source.is_some() {
         entries.push(item("structured.show-bom-tree", "format_list_bulleted")
             .on(|this, window, cx| this.open_bom_tree(window, cx)).into());
@@ -360,7 +359,7 @@ pub fn view_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
             SEP,
             item("view.zoom-dialog", "").on(|this, window, cx| this.open_zoom_dialog(window, cx)).into(),
         ]),
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_family = "wasm"))]
         item("structured.outline", "format_list_bulleted").disabled(editor.presentation().flow.is_none())
             .on(|this, window, cx| this.open_structured_outline(window, cx)).into(),
         item("view.fullscreen", "fullscreen").shortcut("⌃⌘F").on(|_, window, _| window.toggle_fullscreen()).into(),

@@ -293,6 +293,10 @@ pub fn mime_for_file_name(name: &str) -> &'static str {
         "ods" | "ots" => "application/vnd.oasis.opendocument.spreadsheet",
         "odp" | "otp" => "application/vnd.oasis.opendocument.presentation",
         "epub" => "application/epub+zip",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "png" => "image/png",
+        "gif" => "image/gif",
         _ => "application/octet-stream",
     }
 }
