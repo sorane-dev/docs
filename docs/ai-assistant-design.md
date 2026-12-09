@@ -209,10 +209,19 @@ export AWS_PROFILE=bedrock-sso
 export CLAUDE_CODE_USE_BEDROCK=1
 export ANTHROPIC_MODEL='利用できる Claude のモデル ID または推論プロファイル ID'
 unset AWS_BEARER_TOKEN_BEDROCK
-/Applications/Docs.app/Contents/MacOS/ibisOffice
+/Applications/ibisOffice.app/Contents/MacOS/ibisOffice
 ```
 
 アプリは AWS CLI の認証情報を使って Bedrock Runtime のストリーミングリクエストを SigV4 で署名する。AWS の認証情報はアプリの設定に保存しない。推論リージョンは `AWS_REGION`、`AWS_DEFAULT_REGION`、AWS プロファイルの `region` の順で参照する。SSO 用の `sso_region` と推論リージョンは別々に設定できる。既存の Bedrock API キーが環境変数にある場合は、そのキーを優先する。
+
+既に Claude Code が動いているターミナルでは、設定済みの変数をそのまま使って実行ファイルを起動できる。macOS では開いているアプリを終了してから起動する。Finder や Dock から起動したプロセスは、ターミナルで export した値を自動では継承しない。Claude Code が自身の設定ファイルや起動フラグから得た値は、親シェルへ書き戻されない。[Claude Code の Bedrock 設定](https://code.claude.com/docs/en/amazon-bedrock)
+
+接続を追加せずに使うときは、同じターミナルから起動したアシスタントの自動選択が `CLAUDE_CODE_USE_BEDROCK=1` を認識する。「設定 > AI」で Amazon Bedrock 接続を追加して選択した場合も、プロファイルを「自動」、リージョンと接続先 URL を空欄にすれば、テストと推論の際に環境を参照する。
+
+- プロファイルが「自動」の場合は環境変数の Bedrock API キーや AWS 認証情報、続いて `AWS_PROFILE`、`AWS_DEFAULT_PROFILE`、既定の AWS プロファイルを使う。
+- リージョンが空欄の場合は `AWS_REGION`、`AWS_DEFAULT_REGION`、AWS プロファイルのリージョンを参照する。接続先 URL が空欄の場合は、解決したリージョンから Bedrock Runtime の URL を作る。
+- モデルを選んでいない場合は、`CLAUDE_CODE_USE_BEDROCK=1` のときの `ANTHROPIC_MODEL` を接続テストと推論に使う。明示的に選んだモデルを優先する。
+- 環境から解決した値は接続設定に書き込まない。Finder から起動した場合も、アプリで明示的に選んだ AWS プロファイルや共有 AWS 設定の既定プロファイルは利用できる。
 
 ### 3. `crates/ibis-office-shell`（LLM クライアント & サイドバー UI）
 

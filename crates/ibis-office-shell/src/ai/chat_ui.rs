@@ -211,10 +211,24 @@ impl BaseEditor {
             // No key (an older version kept it in the operating system's vault, and a key is not moved from there: K0146): nothing is sent, the person is told to type it.
             return Err(TestError { models: Vec::new(), summary: "shell.ai.error.key-unset", detail: String::new() });
         }
-        Ok(Target { service: connection.service, base_url: connection.base_url.clone(), model: super::models::model_in_use(connection, &credentials.model), key: credentials.key, tools: self.ai_tool_defs(),
+        let base_url = connection.base_url.clone();
+        #[cfg(not(target_family = "wasm"))]
+        let base_url = if connection.service == connection::Service::Bedrock {
+            let region = super::aws::region_for_profile(&connection.region, &connection.aws_profile, &super::aws::SystemSource);
+            connection::bedrock_endpoint(&base_url, &region)
+        } else {
+            base_url
+        };
+        let model = super::models::model_in_use(connection, &credentials.model);
+        // Keep an environmental Bedrock model as a runtime default, even after a successful reply.
+        let inherited_model = connection.service == connection::Service::Bedrock
+            && !credentials.model.is_empty()
+            && model == credentials.model
+            && connection::last_model(&connection.id).is_empty();
+        Ok(Target { service: connection.service, base_url, model, key: credentials.key, tools: self.ai_tool_defs(),
             region: connection.region.clone(),
             aws_profile: connection.aws_profile.clone(),
-            openai: super::chat::OpenAiOptions { responses: connection::uses_responses(connection), auto: connection.api_format == connection::ApiFormat::Auto, reasoning: connection.reasoning.clone(), connection_id: Some(connection.id.clone()) },
+            openai: super::chat::OpenAiOptions { responses: connection::uses_responses(connection), auto: connection.api_format == connection::ApiFormat::Auto, reasoning: connection.reasoning.clone(), connection_id: (!inherited_model).then(|| connection.id.clone()) },
             host: None,
         })
     }

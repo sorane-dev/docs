@@ -29,3 +29,14 @@ soraneDocs includes a built-in **AI Assistant** for document editing, sample exp
 
 - **ACP Agents** (macOS / Linux): Connect OpenCode, Claude Code (`claude-agent-acp`), Gemini CLI, or Codex from the Assistant sidebar to propose reviewed edits on the open document.
 - **MCP Server**: Run `ibisOffice --mcp --allow-dir <dir>` for file operations or `--assistant-workspace <dir>` for the live GUI bridge. MCP `resources/list` and `prompts/list` also expose soraneDocs guides and built-in skills.
+
+
+### Connect to the same Amazon Bedrock setup as Claude Code
+
+Launch the soraneDocs executable from the terminal where Claude Code works. On macOS, quit the running app first, then run:
+
+```sh
+/Applications/ibisOffice.app/Contents/MacOS/ibisOffice
+```
+
+The Assistant's automatic selection uses Bedrock when `CLAUDE_CODE_USE_BEDROCK=1` is set. To add a named Amazon Bedrock connection under **Settings > AI**, leave the profile on **Automatic** and leave the region and endpoint URL blank. If you have not selected a model, connection tests and prompts use `ANTHROPIC_MODEL`. Values resolved from the environment are used at runtime. When starting from Finder, select an AWS profile and model explicitly if needed.

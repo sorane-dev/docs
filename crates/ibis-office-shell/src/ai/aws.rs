@@ -1708,6 +1708,8 @@ mod tests {
         let error = test_connection(&target).unwrap_err();
         assert_eq!(error.summary, "shell.ai.error.aws-credentials");
         assert_eq!(fake.count(), 0, "nothing was sent without credentials");
+        let automatic = TestTarget { base_url: String::new(), ..target.clone() };
+        assert_eq!(test_connection(&automatic).unwrap_err().summary, "shell.ai.error.aws-credentials");
         unsafe {
             std::env::set_var("AWS_ACCESS_KEY_ID", "AKIDTEST2");
             std::env::set_var("AWS_SECRET_ACCESS_KEY", "SECRET2");

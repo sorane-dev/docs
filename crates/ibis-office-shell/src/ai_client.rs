@@ -309,8 +309,24 @@ fn has_explicit_provider_env(env: impl Fn(&str) -> Option<String>) -> bool {
 }
 
 #[cfg(not(target_family = "wasm"))]
+fn env_overrides_connection(
+    selected: Option<crate::ai::connection::Service>,
+    env: impl Fn(&str) -> Option<String>,
+) -> bool {
+    // A selected Bedrock connection can use Claude Code's environment itself.
+    // Keep an explicit soraneDocs provider override authoritative.
+    if selected == Some(crate::ai::connection::Service::Bedrock)
+        && env("CLAUDE_CODE_USE_BEDROCK").is_some_and(|v| v.trim() == "1")
+        && !env("IBIS_AI_PROVIDER").is_some_and(|v| !v.trim().is_empty())
+    {
+        return false;
+    }
+    has_explicit_provider_env(env)
+}
+
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn has_explicit_provider_env_vars() -> bool {
-    has_explicit_provider_env(process_env)
+    env_overrides_connection(crate::ai::connection::selected().map(|conn| conn.service), process_env)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -412,11 +428,7 @@ pub(crate) fn connection_from_upstream(
                 &aws_profile,
                 &crate::ai::aws::SystemSource,
             );
-            let raw_url = if conn.base_url.trim().is_empty() {
-                connection::bedrock_url(&region)
-            } else {
-                conn.base_url.clone()
-            };
+            let raw_url = connection::bedrock_endpoint(&conn.base_url, &region);
             let checked = connection::check_base_url(&raw_url).map_err(|_| {
                 format!("接続「{display_name}」の接続先 URL が無効です。設定 > AI で確認してください。")
             })?;
@@ -1260,8 +1272,8 @@ impl ConnectionChoice {
     pub(crate) fn load(self) -> Result<NativeConnection, String> {
         #[cfg(not(target_os = "android"))]
         if self == Self::Auto
-            && !has_explicit_provider_env(process_env)
             && let Some(conn) = crate::ai::connection::selected()
+            && !env_overrides_connection(Some(conn.service), process_env)
         {
             return connection_from_upstream(&conn);
         }
@@ -3702,6 +3714,15 @@ mod tests {
     #[cfg(not(target_family = "wasm"))]
     #[test]
     fn claude_code_bedrock_environment_selects_the_standard_model() {
+        use crate::ai::connection::Service;
+        let claude_env = |name: &str| (name == "CLAUDE_CODE_USE_BEDROCK").then(|| "1".into());
+        assert!(env_overrides_connection(None, claude_env));
+        assert!(env_overrides_connection(Some(Service::OpenAi), claude_env));
+        assert!(!env_overrides_connection(Some(Service::Bedrock), claude_env));
+        assert!(env_overrides_connection(Some(Service::Bedrock), |name| {
+            if name == "IBIS_AI_PROVIDER" { Some("openai".into()) } else { claude_env(name) }
+        }));
+
         let saved = AiConfig {
             base_url: "https://api.openai.com/v1".into(),
             model: "saved-model".into(),

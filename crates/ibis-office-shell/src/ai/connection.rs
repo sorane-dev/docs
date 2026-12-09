@@ -191,7 +191,36 @@ pub fn credentials_of(connection: &Connection) -> Result<Credentials, String> {
             let key = read_env(var.name()).ok_or_else(|| var.name().to_string())?;
             Ok(Credentials { key, model: default_model_of(connection) })
         }
-        None => Ok(Credentials { key: load_key(&connection.id).unwrap_or_default(), model: last_model(&connection.id) }),
+        None => Ok(Credentials { key: load_key(&connection.id).unwrap_or_default(), model: default_model_of(connection) }),
+    }
+}
+
+/// Default for a Bedrock connection created from the same environment as Claude Code.
+fn bedrock_environment_model(env: impl Fn(&str) -> Option<String>) -> Option<String> {
+    if env("CLAUDE_CODE_USE_BEDROCK").as_deref().map(str::trim) == Some("1") {
+        env("ANTHROPIC_MODEL").and_then(|model| {
+            let model = model.trim();
+            (!model.is_empty()).then(|| model.to_string())
+        })
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn claude_code_bedrock_model_requires_bedrock_mode() {
+    for (enabled, model, expected) in [
+        ("1", " global.anthropic.test-model ", Some("global.anthropic.test-model")),
+        ("1", " ", None),
+        ("0", "global.anthropic.test-model", None),
+    ] {
+        let resolved = bedrock_environment_model(|name| match name {
+            "CLAUDE_CODE_USE_BEDROCK" => Some(enabled.to_string()),
+            "ANTHROPIC_MODEL" => Some(model.to_string()),
+            _ => None,
+        });
+        assert_eq!(resolved.as_deref(), expected);
     }
 }
 
@@ -210,6 +239,9 @@ pub fn default_model_of(connection: &Connection) -> String {
             } else {
                 String::new()
             }
+        }
+        None if last.is_empty() && connection.service == Service::Bedrock => {
+            bedrock_environment_model(read_env).unwrap_or_default()
         }
         _ => last,
     }
@@ -300,6 +332,15 @@ pub fn uses_responses(connection: &Connection) -> bool {
 /// The address of Bedrock's runtime in a region.
 pub fn bedrock_url(region: &str) -> String {
     format!("https://bedrock-runtime.{region}.{}", super::aws::partition_suffix(region))
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn bedrock_endpoint(base: &str, region: &str) -> String {
+    if base.trim().is_empty() {
+        bedrock_url(region)
+    } else {
+        base.to_string()
+    }
 }
 
 /// Whether the variable is set to something (its value is not read: the setting page only says whether it is there).

@@ -30,3 +30,14 @@ soraneDocs は、文書編集・サンプル探索・電子申請・法制執務
 
 - **ACP エージェント**（macOS / Linux）：OpenCode、Claude Code（`claude-agent-acp`）、Gemini CLI、Codex 等を右サイドバーから接続し、開いている文書の下書き編集を任せられます。
 - **MCP サーバー**：`ibisOffice --mcp --allow-dir <dir>` でファイル操作、`ibisOffice --mcp --assistant-workspace <dir>` で起動中 GUI のライブ Assistant と連携できます。MCP の `resources/list` と `prompts/list` からも soraneDocs のガイドとスキルを参照できます。
+
+
+### Claude Code と同じ Amazon Bedrock に接続する
+
+Claude Code が動いているターミナルから soraneDocs の実行ファイルを起動します。macOS でアプリが開いている場合は、終了してから次を実行してください。
+
+```sh
+/Applications/ibisOffice.app/Contents/MacOS/ibisOffice
+```
+
+アシスタントの「自動」を使うと、`CLAUDE_CODE_USE_BEDROCK=1` が設定されている場合に Bedrock に接続します。「設定 > AI」で Amazon Bedrock 接続を追加する場合は、AWS プロファイルを「自動」、リージョンと接続先 URL を空欄にします。モデルを選んでいなければ、接続テストと推論に `ANTHROPIC_MODEL` を使います。環境から取得した値は接続設定に保存されません。Finder から起動する場合は、必要に応じて AWS プロファイルやモデルを明示的に選んでください。

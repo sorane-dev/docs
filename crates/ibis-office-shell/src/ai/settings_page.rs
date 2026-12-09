@@ -466,14 +466,14 @@ impl BaseEditor {
                 String::new(),
                 c.status,
                 c.id.clone(),
-                if c.region.is_empty() { "us-east-1".to_string() } else { c.region.clone() },
+                c.region.clone(),
                 c.aws_profile.clone(),
                 c.api_format,
                 c.reasoning.clone(),
             ),
             None => {
                 let default = Service::OpenAi;
-                (Source::Service(default), EnvVar::OpenAiApiKey, connection::unique_name(default.default_name(), None), default.fixed_url().unwrap_or_default().to_string(), String::new(), Status::Untested, connection::new_id(), "us-east-1".to_string(), String::new(), connection::ApiFormat::Auto, String::new())
+                (Source::Service(default), EnvVar::OpenAiApiKey, connection::unique_name(default.default_name(), None), default.fixed_url().unwrap_or_default().to_string(), String::new(), Status::Untested, connection::new_id(), String::new(), String::new(), connection::ApiFormat::Auto, String::new())
             }
         };
         #[cfg(not(target_family = "wasm"))]
@@ -610,38 +610,29 @@ impl BaseEditor {
     /// The service dropdown: OpenAI, Claude and Gemini fix the address; 互換 lets it be typed; 環境変数 takes the service of the variable.
     pub(crate) fn ai_edit_set_source(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = self.ai_edit_mut() else { return };
+        let previous_source = edit.source;
         edit.source = source;
         edit.models.clear();
         edit.test = TestState::Idle;
         edit.generation += 1;
         edit.aws_sso_generation = edit.aws_sso_generation.wrapping_add(1);
         edit.aws_sso_state = AwsSsoState::Idle;
-        let aws_profile = edit.aws_profile.clone();
         #[cfg(not(target_family = "wasm"))]
         {
-            edit.aws_sso_info = super::aws::sso_profile_info(&super::aws::SystemSource, &aws_profile);
+            edit.aws_sso_info = super::aws::sso_profile_info(&super::aws::SystemSource, &edit.aws_profile);
         }
         let service = match source {
             Source::Service(service) => service,
             Source::Env => edit.env.service(),
         };
-        let (name, url, region_input, previous_auto) = (edit.name.clone(), edit.url.clone(), edit.region.clone(), edit.auto_name.clone());
+        let (name, url, previous_auto) = (edit.name.clone(), edit.url.clone(), edit.auto_name.clone());
         let id = edit.id.clone();
         if let Some(fixed) = service.fixed_url() {
             url.update(cx, |state, cx| state.set_value(fixed, window, cx));
-        } else if source == Source::Service(Service::Compat) {
+        } else if source == Source::Service(Service::Compat)
+            || (source == Source::Service(Service::Bedrock) && previous_source != source)
+        {
             url.update(cx, |state, cx| state.set_value("", window, cx));
-        } else if source == Source::Service(Service::Bedrock) {
-            // Bedrock's runtime of the region (the address can be changed: a private endpoint).
-            let mut region = region_input.read(cx).value().trim().to_string();
-            #[cfg(not(target_family = "wasm"))]
-            if (region.is_empty() || region == "us-east-1")
-                && let Some(detected) = super::aws::resolve_profile_region(None, Some(&aws_profile), &super::aws::SystemSource)
-            {
-                region = detected;
-                region_input.update(cx, |state, cx| state.set_value(region.clone(), window, cx));
-            }
-            url.update(cx, |state, cx| state.set_value(connection::bedrock_url(if region.is_empty() { "us-east-1" } else { &region }), window, cx));
         }
         // A name the dialog gave itself follows the service; one the user typed stays.
         if name.read(cx).value().as_ref() == previous_auto.as_str() || name.read(cx).value().is_empty() {
@@ -654,7 +645,7 @@ impl BaseEditor {
         cx.notify();
     }
 
-    pub(crate) fn ai_edit_set_aws_profile(&mut self, profile: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ai_edit_set_aws_profile(&mut self, profile: String, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = self.ai_edit_mut() else { return };
         edit.aws_profile = profile.clone();
         edit.aws_sso_generation = edit.aws_sso_generation.wrapping_add(1);
@@ -663,15 +654,6 @@ impl BaseEditor {
         {
             edit.aws_sso_info = super::aws::sso_profile_info(&super::aws::SystemSource, &profile);
         }
-        let region_input = edit.region.clone();
-        let url_input = edit.url.clone();
-        #[cfg(not(target_family = "wasm"))]
-        if let Some(detected) = super::aws::resolve_profile_region(None, Some(&profile), &super::aws::SystemSource) {
-            region_input.update(cx, |state, cx| state.set_value(detected.clone(), window, cx));
-            url_input.update(cx, |state, cx| state.set_value(connection::bedrock_url(&detected), window, cx));
-        }
-        #[cfg(target_family = "wasm")]
-        let _ = (window, region_input, url_input);
         cx.notify();
     }
 
@@ -840,6 +822,7 @@ impl BaseEditor {
             Some(fixed) => fixed.to_string(),
             None => match connection::check_base_url(edit.url.read(cx).value().as_ref()) {
                 Ok(checked) => checked.url,
+                Err(UrlError::Empty) if service == Service::Bedrock => String::new(),
                 Err(error) => return Err(text(url_error_id(&error))),
             },
         };
@@ -893,7 +876,12 @@ impl BaseEditor {
             return self.ai_edit_test_done(generation, purpose, Err(error), cx);
         }
         edit.test = TestState::Running;
-        let target = super::client::TestTarget { service: connection.service, base_url: connection.base_url.clone(), model: connection::last_model(&connection.id), key, region: connection.region.clone(), aws_profile: connection.aws_profile.clone(), format: connection.api_format, connection_id: Some(connection.id.clone()), max_seconds: super::client::TEST_TIMEOUT_SECONDS };
+        let model = if connection.service == Service::Bedrock {
+            connection::default_model_of(&connection)
+        } else {
+            connection::last_model(&connection.id)
+        };
+        let target = super::client::TestTarget { service: connection.service, base_url: connection.base_url.clone(), model, key, region: connection.region.clone(), aws_profile: connection.aws_profile.clone(), format: connection.api_format, connection_id: Some(connection.id.clone()), max_seconds: super::client::TEST_TIMEOUT_SECONDS };
         cx.notify();
         cx.spawn(async move |this, cx| {
             #[cfg(not(target_family = "wasm"))]

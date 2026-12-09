@@ -519,10 +519,10 @@ pub fn list_models(target: &TestTarget) -> Result<Vec<String>, TestError> {
 #[cfg(not(target_family = "wasm"))]
 pub fn test_connection(target: &TestTarget) -> Result<TestOk, TestError> {
     let started = crate::clock::Instant::now();
-    let checked = check_base_url(&target.base_url).map_err(|_| TestError { models: Vec::new(), summary: "shell.ai.error.address", detail: target.base_url.clone() })?;
     if target.service == Service::Bedrock {
-        return test_bedrock(target, &checked, started);
+        return test_bedrock(target, started);
     }
+    let checked = check_base_url(&target.base_url).map_err(|_| TestError { models: Vec::new(), summary: "shell.ai.error.address", detail: target.base_url.clone() })?;
     let base = checked.url.as_str();
     // The list of models (also what the panel offers as choices).
     let (answer, models) = read_list(target, base)?;
@@ -618,7 +618,7 @@ pub fn test_connection(target: &TestTarget) -> Result<TestOk, TestError> {
 
 /// The test connection of Bedrock: one short question through `converse`, signed with the AWS credentials of the environment, the profile or its SSO login (read now).
 #[cfg(not(target_family = "wasm"))]
-fn test_bedrock(target: &TestTarget, checked: &super::connection::CheckedUrl, started: crate::clock::Instant) -> Result<TestOk, TestError> {
+fn test_bedrock(target: &TestTarget, started: crate::clock::Instant) -> Result<TestOk, TestError> {
     use super::aws::{self, CredentialsError, SystemSource};
     // A connection has no model of its own (K0138): the test asks the first model the service is known by.
     let model = if target.model.trim().is_empty() { Service::Bedrock.builtin_models().first().copied().unwrap_or_default() } else { target.model.trim() };
@@ -628,7 +628,9 @@ fn test_bedrock(target: &TestTarget, checked: &super::connection::CheckedUrl, st
     let body = serde_json::json!({"messages": [{"role": "user", "content": [{"text": PING}]}], "inferenceConfig": {"maxTokens": 16}}).to_string();
     let now = crate::clock::unix_millis() / 1000;
     let region = aws::region_for_profile(&target.region, &target.aws_profile, &SystemSource);
-    let mut request = aws::bedrock_request(checked, model, "converse", &region, &target.aws_profile, body, false, now, &SystemSource).map_err(|e| match e {
+    let base = super::connection::bedrock_endpoint(&target.base_url, &region);
+    let checked = check_base_url(&base).map_err(|_| TestError { models: Vec::new(), summary: "shell.ai.error.address", detail: base })?;
+    let mut request = aws::bedrock_request(&checked, model, "converse", &region, &target.aws_profile, body, false, now, &SystemSource).map_err(|e| match e {
         CredentialsError::NotFound(profile) => TestError { models: Vec::new(), summary: "shell.ai.error.aws-credentials", detail: profile },
         CredentialsError::SsoLoginNeeded(profile) => TestError { models: Vec::new(), summary: "shell.ai.error.aws-sso-login", detail: profile },
         CredentialsError::Network(why) => TestError { models: Vec::new(), summary: "shell.ai.error.network", detail: why },
