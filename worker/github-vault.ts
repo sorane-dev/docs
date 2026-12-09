@@ -744,7 +744,7 @@ async function dispatchAuthenticatedGitHubRoutes(
       tools?: unknown;
       purpose?: unknown;
     } | null;
-    if (!body || !Array.isArray(body.messages) || body.messages.length === 0 || body.messages.length > 36) {
+    if (!body || !Array.isArray(body.messages) || body.messages.length === 0 || body.messages.length > 96) {
       return json({ error: 'invalid_message' }, 400);
     }
 
@@ -785,7 +785,7 @@ async function dispatchAuthenticatedGitHubRoutes(
       function: { name: string; description: string; parameters?: unknown };
     }> = [];
     if (Array.isArray(body.tools)) {
-      for (const tool of body.tools.slice(0, 32)) {
+      for (const tool of body.tools.slice(0, 96)) {
         if (!tool || typeof tool !== 'object') continue;
         const fn = (tool as { function?: { name?: unknown; description?: unknown; parameters?: unknown } }).function;
         if (!fn || typeof fn.name !== 'string' || !fn.name.trim()) continue;

@@ -20,7 +20,7 @@ use crate::table_compare::recipe::ComparisonRecipeExtCrate as _;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::prefill_panel::PrefillPanelCrate as _;
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
 fn selected_formula(editor: &BaseEditor) -> Option<(&str, u32, u32, &str)> {
     if editor.selection.is_some() || editor.cell_edit().is_some() || editor.formula_hidden_here() {
         return None;
@@ -2835,7 +2835,7 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(crate::shell::dicom_dialog::insert_medical_image_item().into());
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr("review.accessibility-check").icon("accessibility").on(|this, window, cx| this.open_xlsx_accessibility_panel(window, cx)).into());
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::new("xlsx.ai-assistant", "Assistant...").icon("chat").on(|this, window, cx| this.open_ai_assistant_panel(window, cx)).into());
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
     {
         let explain_formula = |this: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>, _acp: bool| {
             let Some((sheet, row, column, formula)) = selected_formula(this) else { return };

@@ -22,7 +22,6 @@ use crate::ai_client::{ToolDefinition, ToolFunctionDef};
 pub const MAX_READ_CELLS: usize = 200;
 
 /// Tool definitions exposed to the OpenAI-compatible API for spreadsheets.
-#[cfg(not(target_family = "wasm"))]
 pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
     let mut tools = vec![
         ToolDefinition {
@@ -348,7 +347,6 @@ pub(crate) fn sqlite_tool_definitions() -> impl Iterator<Item = ToolDefinition> 
     })
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn editor_tool_definition(descriptor: &ibis_doc_service::Tool, active_sheet: bool) -> ToolDefinition {
     let mut parameters = (descriptor.schema)();
     if let Some(properties) = parameters["properties"].as_object_mut() {
@@ -668,7 +666,6 @@ pub fn pptx_tool_definitions() -> Vec<ToolDefinition> {
             },
         },
     ];
-    #[cfg(not(target_family = "wasm"))]
     tools.extend(ibis_doc_service::document_tools(ibis_formats::Kind::Presentation)
         .map(|tool| editor_tool_definition(tool, false)));
     tools.extend(source_tool_definitions(false));
@@ -740,6 +737,7 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
                 }),
             },
         },
+        #[cfg(not(target_family = "wasm"))]
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
@@ -758,6 +756,7 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
                 }),
             },
         },
+        #[cfg(not(target_family = "wasm"))]
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
@@ -799,7 +798,6 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
             },
         },
     ];
-    #[cfg(not(target_family = "wasm"))]
     tools.extend(ibis_doc_service::document_tools(ibis_formats::Kind::Document)
         .map(|tool| editor_tool_definition(tool, false)));
     tools.extend(source_tool_definitions(true));
@@ -1275,7 +1273,6 @@ A --> C
         assert!(!is_launcher_tool("unknown_tool"));
     }
 
-    #[cfg(not(target_family = "wasm"))]
     #[test]
     fn assistant_document_tool_schemas_come_from_the_shared_catalog() {
         use ibis_formats::Kind;

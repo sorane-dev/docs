@@ -22,6 +22,7 @@ ibis-ooxml.workspace = true
 x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
 sha2 = { version = "0.10", features = ["oid"] }
 ibis-doc-model.workspace = true
+ibis-doc-service.workspace = true
 sorane-vc.workspace = true
 sorane-identity.workspace = true
 ibis-formats.workspace = true
@@ -78,7 +79,6 @@ harper-core = { version = "3.2", default-features = false }
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "rustls-tls"] }
 c2pa = { version = "0.92.2", default-features = false, features = ["rust_native_crypto"] }
-ibis-doc-service.workspace = true
 crc32fast = "1"
 encoding_rs = "0.8"
 sha2 = "0.10"
