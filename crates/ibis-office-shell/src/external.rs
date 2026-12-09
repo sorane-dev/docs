@@ -100,7 +100,7 @@ pub fn https_distribution_url(raw: &str) -> Option<url::Url> {
 }
 
 #[cfg(test)]
-mod tests {
+mod distribution_url_tests {
     use super::https_distribution_url;
 
     #[test]
