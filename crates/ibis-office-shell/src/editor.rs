@@ -577,6 +577,8 @@ pub struct BaseEditor {
     pub sensitivity_label: Option<ibis_formats::sensitivity::SensitivityLabel>,
     /// Explicit per-document session override permitting external AI transmission on a protected/confidential document.
     pub ai_dlp_override: bool,
+    /// Document was decrypted in-memory from a `.age` or OpenPGP v6 envelope; exports stay un-enveloped unless re-protected.
+    pub opened_from_encrypted_envelope: bool,
     /// The colours picked lately from a palette, the last first (for the palette's row of them).
     pub recent_colors: Vec<ibis_doc_model::Rgb>,
     pub(crate) design_token_colors: Vec<(String, ibis_doc_model::Rgb)>,
@@ -1092,6 +1094,7 @@ impl BaseEditor {
             protection_password: None,
             sensitivity_label: None,
             ai_dlp_override: false,
+            opened_from_encrypted_envelope: false,
             recent_colors: Vec::new(),
             design_token_colors: Vec::new(),
             last_colors: Default::default(),
@@ -1795,6 +1798,7 @@ impl BaseEditor {
         self.protection_password = None;
         self.sensitivity_label = None;
         self.ai_dlp_override = false;
+        self.opened_from_encrypted_envelope = false;
         self.zoom = with_format!(self, initial_zoom(self));
         // A document's and a presentation's zoom is the file's (Word's `w:zoom`, PowerPoint's slide view scale); a file that has none, and a new
         // file, take the zoom the last window was at (GitHub issue #237). A workbook's zoom is its sheets' own.
@@ -3136,7 +3140,9 @@ impl BaseEditor {
                                 this.sidebar_open = false;
                                 this.set_file_path(Some(path.clone()));
                                 this.watch.known = stamp_before_read;
-                                this.recent_files = crate::recent_files::add(&path);
+                                this.opened_from_encrypted_envelope = loaded.opened_from_encrypted_envelope;
+                                this.sensitivity_label = loaded.sensitivity_label;
+                                this.record_recent_file(&path);
                                 crate::app::set_app_menus(cx);
                                 crate::timing::document_loaded(window);
                                 cx.notify();
@@ -3302,8 +3308,14 @@ impl BaseEditor {
                         this.refresh_window_title(window);
                         this.watch.known = stamp_before_read;
                         this.protection_password = loaded.password.clone();
-                        this.sensitivity_label = loaded.sensitivity_label.clone();
                         this.ai_dlp_override = false;
+                    }
+                    this.opened_from_encrypted_envelope = loaded.opened_from_encrypted_envelope;
+                    if loaded.sensitivity_label.is_some() {
+                        this.sensitivity_label = loaded.sensitivity_label;
+                    }
+                    if this.protection_password.is_none() && loaded.password.is_some() {
+                        this.protection_password = loaded.password.clone();
                     }
                     this.set_production_image_view(production_image, loaded.exr_exposure);
                     this.image_sequence = sequence;
@@ -3445,7 +3457,7 @@ impl BaseEditor {
                     opened(this, cx);
                     // The update log is not a file to come back to (K0125).
                     if !this.update_log {
-                        this.recent_files = crate::recent_files::add(&path);
+                        this.record_recent_file(&path);
                     }
                     crate::app::set_app_menus(cx);
                     crate::timing::document_loaded(window);
@@ -3989,6 +4001,27 @@ impl BaseEditor {
         cx.notify();
     }
 
+    /// Record `path` in recent-files history unless it was opened from an encrypted envelope or
+    /// carries a `Restricted` / `読後廃棄` / `持出禁止` / `機密性3` / `TLP:RED` classification.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn record_recent_file(&mut self, path: &std::path::Path) {
+        if crate::recent_files::should_omit_from_recent(
+            path,
+            self.sensitivity_label.as_ref(),
+            self.opened_from_encrypted_envelope,
+        ) {
+            let canonical = crate::plain_path::canonical(path).ok();
+            if self.recent_files.iter().any(|p| p == path || canonical.as_ref() == Some(p)) {
+                if let Some(ref abs) = canonical {
+                    crate::recent_files::remove(abs);
+                }
+                self.recent_files = crate::recent_files::remove(path);
+            }
+            return;
+        }
+        self.recent_files = crate::recent_files::add(path);
+    }
+
     /// The wheel over the workspace with the zoom modifier held (see
     /// `wheel_zooms`) zooms about the pointer: in with the wheel turned up
     /// (away from you), a notch by `WHEEL_ZOOM_STEP`, a trackpad smoothly.
@@ -4118,6 +4151,7 @@ impl BaseEditor {
         let protection_password = self.protection_password.clone();
         let sensitivity_label = self.sensitivity_label.clone();
         let ai_dlp_override = self.ai_dlp_override;
+        let opened_from_encrypted_envelope = self.opened_from_encrypted_envelope;
         let jtd_original = self.jtd.original.clone();
         let jtd_omissions = self.jtd.omissions;
         let jtd_gallery = self.jtd.gallery;
@@ -4167,6 +4201,7 @@ impl BaseEditor {
                 editor.protection_password = protection_password;
                 editor.sensitivity_label = sensitivity_label;
                 editor.ai_dlp_override = ai_dlp_override;
+                editor.opened_from_encrypted_envelope = opened_from_encrypted_envelope;
                 editor.jtd.original = jtd_original;
                 editor.jtd.omissions = jtd_omissions;
                 editor.jtd.gallery = jtd_gallery;
@@ -6897,6 +6932,7 @@ impl BaseEditor {
                 protection_password: _,
                 sensitivity_label: _,
                 ai_dlp_override: _,
+                opened_from_encrypted_envelope: _,
                 recent_colors: _,
                 design_token_colors: _,
                 last_colors: _,

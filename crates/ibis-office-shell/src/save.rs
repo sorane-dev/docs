@@ -671,7 +671,7 @@ impl BaseEditor {
                 window.set_window_title(&format!("{name} - Docs"));
             }
             self.file_name = Some(name);
-            self.recent_files = crate::recent_files::add(&path);
+            self.record_recent_file(&path);
             self.set_file_path(Some(path.clone()));
             self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&path);
             self.watch.asked = None;
@@ -704,7 +704,7 @@ impl BaseEditor {
                 window.set_window_title(&format!("{name} - Docs"));
             }
             self.file_name = Some(name);
-            self.recent_files = crate::recent_files::add(&path);
+            self.record_recent_file(&path);
             self.set_file_path(Some(path.clone()));
             self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&path);
             self.watch.asked = None;
@@ -785,7 +785,7 @@ impl BaseEditor {
         let name: SharedString = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into();
         self.file_name = Some(name);
         // A newly created file becomes recent as soon as its first save succeeds.
-        self.recent_files = crate::recent_files::add(&path);
+        self.record_recent_file(&path);
         self.set_file_path(Some(path.clone()));
         self.image_provenance = None;
         if self.manages_window_title() {

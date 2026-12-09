@@ -399,7 +399,7 @@ impl BaseEditor {
         if let Ok(absolute) = crate::plain_path::canonical(old) {
             crate::recent_files::remove(&absolute);
         }
-        self.recent_files = crate::recent_files::add(new);
+        self.record_recent_file(new);
         crate::app::set_app_menus(cx);
         self.follow_renamed_path(new, window, cx);
         let me = cx.entity_id();

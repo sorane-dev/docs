@@ -821,7 +821,7 @@ mod mobile_ui {
                                             editor.sidebar_open = false;
                                             editor.set_file_path(saved_path.clone());
                                             if let Some(p) = saved_path {
-                                                editor.recent_files = crate::recent_files::add(&p);
+                                                editor.record_recent_file(&p);
                                             }
                                             cx.notify();
                                         }

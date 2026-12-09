@@ -2819,3 +2819,5 @@ shell.sanitize.opt-external-links	Remove external links, DB connections, hidden 
 shell.sanitize.opt-image-provenance	Strip C2PA / EXIF / XMP metadata from embedded JPEG/PNG images
 shell.sanitize.opt-preserve-sensitivity	Preserve classification & sensitivity metadata (Sensitivity / MSIP_Label_*)
 shell.sanitize.export	Sanitize & Save Copy…
+file.plaintext-downgrade.title	Exporting Without Encryption
+file.plaintext-downgrade.message	This document is protected by a password or encrypted envelope, which will NOT be preserved in the selected export format. The exported file will be readable as plaintext. Continue?

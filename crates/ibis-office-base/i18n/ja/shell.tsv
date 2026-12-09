@@ -2817,3 +2817,5 @@ shell.sanitize.opt-external-links	外部ブック参照・DB接続設定・非�
 shell.sanitize.opt-image-provenance	画像内の撮影履歴・C2PA・EXIF メタデータを非破壊除去
 shell.sanitize.opt-preserve-sensitivity	サニタイズ時も機密区分・配布管理ラベル（Sensitivity / MSIP_Label_* 等）を保持
 shell.sanitize.export	サニタイズして別名保存…
+file.plaintext-downgrade.title	暗号化が解除されたファイルとして書き出されます
+file.plaintext-downgrade.message	この文書はパスワードまたは暗号化エンベロープで保護されていますが、選択した出力形式では暗号化が引き継がれず平文で書き出されます。続行しますか？

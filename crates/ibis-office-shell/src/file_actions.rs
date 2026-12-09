@@ -719,7 +719,9 @@ impl BaseEditor {
                     this.path = None;
                     this.document.set_file(None);
                     this.document.reset_history();
-                    this.recent_files = crate::recent_files::add(&path);
+                    this.opened_from_encrypted_envelope = loaded.opened_from_encrypted_envelope;
+                    this.sensitivity_label = loaded.sensitivity_label;
+                    this.record_recent_file(&path);
                     crate::app::set_app_menus(cx);
                     this.set_status(crate::i18n::text("file.new-from-template-done").to_string(), cx);
                     crate::timing::document_loaded(window);
@@ -1057,7 +1059,55 @@ impl BaseEditor {
         if self.refuse_as(way, cx) {
             return;
         }
-        self.confirm_signature_output(way, window, cx, move |this, window, cx| this.ask_path_confirmed(way, name, window, cx, then));
+        self.confirm_signature_output(way, window, cx, move |this, window, cx| {
+            this.confirm_plaintext_downgrade(way, name.clone(), window, cx, move |this, window, cx| {
+                this.ask_path_confirmed(way, name, window, cx, then);
+            });
+        });
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn confirm_plaintext_downgrade(
+        &mut self,
+        way: crate::save::RefusedWay,
+        target_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if !export_drops_protection(
+            way,
+            &target_name,
+            self.protection_password.is_some(),
+            self.presentation().pdf_protection.is_some(),
+            self.opened_from_encrypted_envelope,
+        ) {
+            return then(self, window, cx);
+        }
+        let handle = window.window_handle();
+        let then = std::rc::Rc::new(std::cell::RefCell::new(Some(then)));
+        self.ask_with_buttons(
+            crate::i18n::text("file.plaintext-downgrade.title"),
+            crate::i18n::text("file.plaintext-downgrade.message"),
+            crate::i18n::text("shell.save-loss.continue"),
+            crate::i18n::text("_shell.cancel"),
+            std::rc::Rc::new(move |_this: &mut Self, cx: &mut Context<Self>| {
+                let then = then.clone();
+                cx.spawn(async move |this, cx| {
+                    cx.update_window(handle, |_, window, cx| {
+                        this.update(cx, |this, cx| {
+                            if let Some(then) = then.borrow_mut().take() {
+                                then(this, window, cx);
+                            }
+                        })
+                        .ok();
+                    })
+                    .ok();
+                })
+                .detach();
+            }),
+            cx,
+        );
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -1193,14 +1243,7 @@ impl BaseEditor {
         let own_args = with_format!(self, export_args(self));
         let export_password = (!printing).then(|| self.protection_password.clone()).flatten();
         Ok(Box::new(move || {
-            struct TempDirGuard(std::path::PathBuf);
-            impl Drop for TempDirGuard {
-                fn drop(&mut self) {
-                    let _ = std::fs::remove_dir_all(&self.0);
-                }
-            }
-            let dir = ibis_doc_model::app_temp::app_temp_dir().join(format!("ibisoffice-export-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = ibis_doc_model::app_temp::new_work_dir("ibisoffice-export").map_err(|e| e.to_string())?;
             let _guard = TempDirGuard(dir.clone());
             let out = dir.join("out");
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
@@ -1284,8 +1327,8 @@ impl BaseEditor {
         let (stem, ext) = self.name_parts();
         let own_args = with_format!(self, export_args(self));
         Ok(Box::new(move || {
-            let dir = ibis_doc_model::app_temp::app_temp_dir().join(format!("ibisoffice-html-job-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = ibis_doc_model::app_temp::new_work_dir("ibisoffice-html-job").map_err(|e| e.to_string())?;
+            let _guard = TempDirGuard(dir.clone());
             let out = dir.join("out");
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             let file = dir.join(format!("{stem}.{ext}"));
@@ -1303,7 +1346,7 @@ impl BaseEditor {
             }
             let made = std::fs::read(out.join(format!("{stem}.html"))).map_err(|e| e.to_string())?;
             crate::save::write_replacing(&target, &made).map_err(|e| crate::i18n::format("file.cannot-write", &[("path", &target.display()), ("error", &e)]))?;
-            let _ = std::fs::remove_dir_all(&dir);
+            drop(_guard);
             Ok(target)
         }))
     }
@@ -1329,8 +1372,8 @@ impl BaseEditor {
         let own_args = with_format!(self, export_args(self));
         let use_slide_size = self.kind() == ibis_formats::Kind::Presentation;
         Ok(Box::new(move || {
-            let dir = ibis_doc_model::app_temp::app_temp_dir().join(format!("ibisoffice-export-png-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = ibis_doc_model::app_temp::new_work_dir("ibisoffice-export-png").map_err(|e| e.to_string())?;
+            let _guard = TempDirGuard(dir.clone());
             let out = dir.join("out");
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             let file = dir.join(format!("{stem}.{ext}"));
@@ -1377,7 +1420,7 @@ impl BaseEditor {
                     crate::save::write_replacing(&dest, &data).map_err(|e| crate::i18n::format("file.cannot-write", &[("path", &dest.display()), ("error", &e)]))?;
                 }
             }
-            let _ = std::fs::remove_dir_all(&dir);
+            drop(_guard);
             Ok(png)
         }))
     }
@@ -1395,8 +1438,8 @@ impl BaseEditor {
         let own_args = with_format!(self, export_args(self));
         let delay_ms = ((seconds_per_slide.unwrap_or(2.0).max(0.1)) * 1000.0) as u64;
         Ok(Box::new(move || {
-            let dir = ibis_doc_model::app_temp::app_temp_dir().join(format!("ibisoffice-export-gif-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = ibis_doc_model::app_temp::new_work_dir("ibisoffice-export-gif").map_err(|e| e.to_string())?;
+            let _guard = TempDirGuard(dir.clone());
             let out = dir.join("out");
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             let file = dir.join(format!("{stem}.{ext}"));
@@ -1434,7 +1477,7 @@ impl BaseEditor {
                 encoder.encode_frame(frame).map_err(|e| e.to_string())?;
             }
 
-            let _ = std::fs::remove_dir_all(&dir);
+            drop(_guard);
             Ok(gif_path)
         }))
     }
@@ -1989,7 +2032,8 @@ impl BaseEditor {
         #[cfg(target_os = "macos")]
         {
             let (stem, _) = self.name_parts();
-            let pdf = ibis_doc_model::app_temp::app_temp_dir().join(format!("{stem}.pdf"));
+            let dir = ibis_doc_model::app_temp::new_work_dir("print").unwrap_or_else(|_| ibis_doc_model::app_temp::app_temp_dir());
+            let pdf = dir.join(format!("{stem}.pdf"));
             let job = match self.write_pdf_with(pdf, true) {
                 Ok(job) => job,
                 Err(err) => return self.report(Err(crate::i18n::format("file.print-failed", &[("error", &err)])), cx),
@@ -2046,6 +2090,88 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         self.web_print_pdf(window, cx);
+    }
+}
+
+/// Removes an ephemeral export work directory automatically on drop (including early error returns).
+#[cfg(not(target_family = "wasm"))]
+struct TempDirGuard(std::path::PathBuf);
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Returns `true` when exporting or copying `target_name` via `way` would write an unencrypted
+/// copy from a password-protected document or `.age`/OpenPGP encrypted envelope.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn export_drops_protection(
+    way: crate::save::RefusedWay,
+    target_name: &str,
+    has_protection_password: bool,
+    has_pdf_protection: bool,
+    opened_from_encrypted_envelope: bool,
+) -> bool {
+    if !(has_protection_password || has_pdf_protection || opened_from_encrypted_envelope) {
+        return false;
+    }
+    if opened_from_encrypted_envelope {
+        // Decrypted `.age` / OpenPGP envelopes are never silently re-wrapped when exporting or copying.
+        return true;
+    }
+    let ext = std::path::Path::new(target_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match way {
+        crate::save::RefusedWay::Copy => {
+            // `save_copy` preserves OOXML/PDF protection when copying within protected formats.
+            !matches!(ext.as_str(), "docx" | "docm" | "xlsx" | "xlsm" | "pptx" | "pptm" | "pdf")
+        }
+        crate::save::RefusedWay::Export => {
+            // Only OOXML -> PDF export re-applies password encryption (`write_pdf_with` AES-256).
+            !(ext == "pdf" && has_protection_password && !has_pdf_protection)
+        }
+        crate::save::RefusedWay::Save | crate::save::RefusedWay::Print => false,
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod plaintext_downgrade_tests {
+    use super::export_drops_protection;
+    use crate::save::RefusedWay;
+
+    #[test]
+    fn unprotected_documents_never_trigger_downgrade_warning() {
+        for ext in ["html", "png", "pdf", "txt", "csv", "odp"] {
+            assert!(!export_drops_protection(RefusedWay::Export, &format!("doc.{ext}"), false, false, false));
+            assert!(!export_drops_protection(RefusedWay::Copy, &format!("doc.{ext}"), false, false, false));
+        }
+    }
+
+    #[test]
+    fn password_protected_ooxml_preserves_pdf_export_and_ooxml_copy_only() {
+        assert!(!export_drops_protection(RefusedWay::Export, "report.pdf", true, false, false));
+        assert!(!export_drops_protection(RefusedWay::Copy, "report.docx", true, false, false));
+        for ext in ["html", "png", "gif", "odp", "potx", "xltx", "thmx", "txt", "md", "csv"] {
+            assert!(
+                export_drops_protection(RefusedWay::Export, &format!("report.{ext}"), true, false, false),
+                "exporting .{ext} must trigger downgrade confirmation"
+            );
+        }
+        assert!(export_drops_protection(RefusedWay::Copy, "notes.txt", true, false, false));
+    }
+
+    #[test]
+    fn pdf_protection_and_encrypted_envelopes_warn_on_downgrading_exports() {
+        assert!(export_drops_protection(RefusedWay::Export, "slide.png", false, true, false));
+        assert!(export_drops_protection(RefusedWay::Export, "slide.pdf", false, true, false));
+        assert!(!export_drops_protection(RefusedWay::Copy, "slide.pdf", false, true, false));
+        assert!(export_drops_protection(RefusedWay::Export, "secret.pdf", true, false, true));
+        assert!(export_drops_protection(RefusedWay::Copy, "secret.docx", true, false, true));
     }
 }
 
