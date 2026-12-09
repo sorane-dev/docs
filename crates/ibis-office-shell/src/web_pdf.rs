@@ -174,9 +174,35 @@ impl BaseEditor {
             let _ = (tab, opened);
             return;
         }
+        // Preserve password protection on PDF export (avoid silent plaintext downgrade).
+        let bytes = if let Some(mut password) = self.protection_password.clone() {
+            let mut rng_failed = false;
+            let sealed = ibis_pdf::PdfContainer::encrypt_bytes_aes256(
+                made.bytes,
+                &password,
+                None,
+                ibis_pdf::Permissions::ALL,
+                true,
+                &mut |buf| {
+                    if getrandom::fill(buf).is_err() {
+                        rng_failed = true;
+                    }
+                },
+            );
+            zeroize::Zeroize::zeroize(&mut password);
+            if rng_failed {
+                return self.report(Err(text("_shell.passwords-cannot-be-set-in-this-environment").to_string()), cx);
+            }
+            match sealed {
+                Ok(data) => data,
+                Err(error) => return self.report(Err(error.to_string()), cx),
+            }
+        } else {
+            made.bytes
+        };
         // The host's file window (the PDF goes to its storage; `features.export` decides) or the download; with the window the PDF is not
         // yet written.
-        if self.browser_export_noted(name, "application/pdf", made.bytes, note.clone(), window, cx) {
+        if self.browser_export_noted(name, "application/pdf", bytes, note.clone(), window, cx) {
             return;
         }
         self.report(Ok(note.unwrap_or_else(|| text("shell.web-pdf.exported").to_string())), cx);

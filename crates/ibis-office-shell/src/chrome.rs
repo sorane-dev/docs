@@ -2199,12 +2199,6 @@ impl BaseEditor {
         self.file_name_menu_button(editor, None, None)
     }
 
-    /// The browser version has no password dialog (`shell/password_window.rs`).
-    #[cfg(target_family = "wasm")]
-    fn password_panel_if_open(&mut self, _: &mut Context<Self>) -> Option<SidebarPanel> {
-        None
-    }
-
     /// The buttons the embedding page asked for at the top right of the browser version: download, then close.
     fn embed_buttons(&self, editor: &WeakEntity<BaseEditor>) -> Vec<AnyElement> {
         #[cfg(target_arch = "wasm32")]

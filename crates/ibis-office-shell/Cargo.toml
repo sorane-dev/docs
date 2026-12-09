@@ -46,6 +46,9 @@ moxcms = "0.8"
 # The glyphs of a font embedded in a pasted PDF (pdf_picture.rs). Already in the tree (MIT OR Apache-2.0).
 ttf-parser = "0.25"
 
+# The random bytes of a password-protected save (the OS generator on every OS, Web Crypto on WASM).
+getrandom = "0.3"
+
 # The same declarations as ibis-office-app's (the app's `export` feature turns this one's on): the headless renderer
 # (headless.rs), the pictures put on and read from the clipboard (native_shape_clipboard.rs, svg_pdf.rs, svg_emf.rs,
 # pdf_picture.rs).
@@ -79,8 +82,6 @@ encoding_rs = "0.8"
 sha2 = "0.10"
 time = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg", "tiff"] }
-# The random bytes of a password-protected save (the OS generator on every OS: /dev/urandom is not on Windows).
-getrandom = "0.3"
 ring = "0.17"
 url = "2"
 # The AI keys' seal (ai/key_seal.rs, 2026-12-01): AES-256-GCM (already in the build through turso) and base64 (as ibis-formats').
@@ -124,6 +125,7 @@ gpui-ios = { path = "../gpui-ios" }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 futures = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = { version = "0.3", features = ["wasm_js"] }
 wasm-bindgen = "0.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 wasm-bindgen-futures = "0.4"

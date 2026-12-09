@@ -230,7 +230,6 @@ pub mod toolbar_preview;
 pub mod update;
 pub mod about;
 pub(crate) mod modify_password;
-#[cfg(not(target_family = "wasm"))]
 pub mod password_window;
 pub mod icons;
 pub mod palette;

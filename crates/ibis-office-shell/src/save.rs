@@ -913,7 +913,6 @@ pub fn save_failure_message(detail: &str) -> String {
 }
 
 /// `package` protected with `password`: an OOXML package kept encrypted in a compound file.
-#[cfg(not(target_family = "wasm"))]
 pub(crate) fn protect(package: &[u8], password: &str) -> Result<Vec<u8>, String> {
     // The OS's random generator (getrandom: BCryptGenRandom on Windows, which has no /dev/urandom; #M146).
     let mut failed = false;
