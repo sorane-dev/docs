@@ -608,13 +608,14 @@ pub fn resolve_drop_target_in_vault(
 }
 
 fn strip_md_extension(path: &str) -> &str {
-    if path.len() > 3 && path[path.len() - 3..].eq_ignore_ascii_case(".md") {
-        &path[..path.len() - 3]
-    } else if path.len() > 9 && path[path.len() - 9..].eq_ignore_ascii_case(".markdown") {
-        &path[..path.len() - 9]
-    } else {
-        path
-    }
+    // Slice with `get` so names ending in multi-byte characters (e.g. "café", "メモ😀") never panic.
+    let strip = |ext: &str| {
+        let cut = path.len().checked_sub(ext.len()).filter(|&cut| cut > 0)?;
+        path.get(cut..)
+            .filter(|tail| tail.eq_ignore_ascii_case(ext))
+            .map(|_| &path[..cut])
+    };
+    strip(".md").or_else(|| strip(".markdown")).unwrap_or(path)
 }
 
 fn rewrite_single_link_target(
@@ -649,8 +650,9 @@ fn rewrite_single_link_target(
     let replaced_base = if is_dir {
         let old_prefix = format!("{}/", old_rel.trim_matches('/'));
         let new_prefix = format!("{}/", new_rel.trim_matches('/'));
-        if normalized.len() >= old_prefix.len()
-            && normalized[..old_prefix.len()].eq_ignore_ascii_case(&old_prefix)
+        if normalized
+            .get(..old_prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(&old_prefix))
         {
             Some(format!("{new_prefix}{}", &normalized[old_prefix.len()..]))
         } else {
@@ -1397,6 +1399,24 @@ mod tests {
         assert_eq!(roots[0], v2);
         assert_eq!(roots[1], v1);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rewrite_markdown_links_tolerates_multibyte_targets_and_names() {
+        // A folder rename must not panic when a link target has a multi-byte char at the prefix boundary.
+        let md = "[メモ](メモ) [[設計メモ]] [d](docs/設計.md)";
+        let (out, count) = rewrite_markdown_links_for_rename(md, "docs", "manual", true);
+        assert_eq!(count, 1);
+        assert_eq!(out, "[メモ](メモ) [[設計メモ]] [d](manual/設計.md)");
+
+        // File names ending in 2- or 4-byte characters must not panic either.
+        for name in ["café", "x😀", "aé", "notes/résumé.md"] {
+            let _ = rewrite_markdown_links_for_rename("[a](café) [[x😀]]", name, "renamed", false);
+        }
+        assert_eq!(strip_md_extension("café"), "café");
+        assert_eq!(strip_md_extension("メモ.MD"), "メモ");
+        assert_eq!(strip_md_extension("ノート.markdown"), "ノート");
+        assert_eq!(strip_md_extension(".md"), ".md");
     }
 
     #[test]
