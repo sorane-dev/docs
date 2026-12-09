@@ -192,13 +192,29 @@ def _find_sheet_path(zf: zipfile.ZipFile, sheet_name: str) -> str:
     raise ValueError(f"Sheet not found: {sheet_name}")
 
 
+def _spreadsheet_string(element: ET.Element) -> str:
+    # CT_Rst stores visible text in t or r/t. The separate rPh/t runs are
+    # pronunciation annotations, not part of the cell's value.
+    values = []
+    text_tag = f"{{{SS_NS}}}t"
+    run_tag = f"{{{SS_NS}}}r"
+    for child in element:
+        if child.tag == text_tag:
+            values.append(child.text or "")
+        elif child.tag == run_tag:
+            run_text = child.find(text_tag)
+            if run_text is not None:
+                values.append(run_text.text or "")
+    return "".join(values)
+
+
 def read_xlsx_cells(xlsx_path: Path, sheet_name: str) -> dict:
     with zipfile.ZipFile(xlsx_path, "r") as zf:
         shared_strings = []
         if "xl/sharedStrings.xml" in zf.namelist():
             ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
             for si in ss_root.findall(f"{{{SS_NS}}}si"):
-                shared_strings.append("".join(t.text or "" for t in si.iter(f"{{{SS_NS}}}t")))
+                shared_strings.append(_spreadsheet_string(si))
 
         sheet_path = _find_sheet_path(zf, sheet_name)
         ws_root = ET.fromstring(zf.read(sheet_path))
@@ -210,7 +226,7 @@ def read_xlsx_cells(xlsx_path: Path, sheet_name: str) -> dict:
             ctype = c.attrib.get("t")
             if ctype == "inlineStr":
                 is_el = c.find(f"{{{SS_NS}}}is")
-                cells[ref] = "".join(t.text or "" for t in is_el.iter(f"{{{SS_NS}}}t")) if is_el is not None else ""
+                cells[ref] = _spreadsheet_string(is_el) if is_el is not None else ""
                 continue
             v_el = c.find(f"{{{SS_NS}}}v")
             if v_el is None or v_el.text is None:

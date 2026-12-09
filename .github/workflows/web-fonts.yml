@@ -29,6 +29,8 @@ jobs:
       - run: npm ci
       - name: Prepare and reopen court evidence packages
         run: python3 -m unittest scripts.tests.test_court_evidence_xlsx -v
+      - name: Run building confirmation form regressions
+        run: python3 -m unittest discover -s scripts/building-confirmation -p test_building_confirmation.py -v
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-09-17
