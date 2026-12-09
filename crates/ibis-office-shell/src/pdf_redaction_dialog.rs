@@ -1154,30 +1154,36 @@ impl BaseEditor {
 
         #[cfg(target_family = "wasm")]
         {
-            match generate_foi_review_preview_pdf(&pdf_bytes, &labeled_boxes, None) {
-                Ok(bytes) => {
-                    let status_msg =
-                        tformat("shell.pdf-redact.review-saved", &[("name", &suggested)]);
-                    let status_after = status_msg.clone();
-                    let waiting = self.download_gated(
-                        suggested,
-                        "application/pdf".to_string(),
-                        bytes,
-                        crate::host::LocalSaveKind::Export,
-                        Some(Box::new(move |this, _window, cx| {
-                            this.set_status(status_after, cx);
-                        })),
-                        window,
-                        cx,
-                    );
-                    if !waiting {
-                        self.set_status(status_msg, cx);
+            crate::web::local_fonts_start();
+            cx.spawn_in(window, async move |this, cx| {
+                crate::web::ensure_pdf_banner_cjk_font().await;
+                let generated = generate_foi_review_preview_pdf(&pdf_bytes, &labeled_boxes, None);
+                let _ = this.update_in(cx, |this, window, cx| match generated {
+                    Ok(bytes) => {
+                        let status_msg =
+                            tformat("shell.pdf-redact.review-saved", &[("name", &suggested)]);
+                        let status_after = status_msg.clone();
+                        let waiting = this.download_gated(
+                            suggested,
+                            "application/pdf".to_string(),
+                            bytes,
+                            crate::host::LocalSaveKind::Export,
+                            Some(Box::new(move |this, _window, cx| {
+                                this.set_status(status_after, cx);
+                            })),
+                            window,
+                            cx,
+                        );
+                        if !waiting {
+                            this.set_status(status_msg, cx);
+                        }
                     }
-                }
-                Err(err) => {
-                    self.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
-                }
-            }
+                    Err(err) => {
+                        this.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
+                    }
+                });
+            })
+            .detach();
             return;
         }
 
@@ -1232,6 +1238,7 @@ impl BaseEditor {
                 );
                 return;
             }
+            crate::web::local_fonts_start();
             cx.spawn_in(window, async move |this, cx| {
                 let picked = match crate::web::pick_files(".pdf").await {
                     Ok(files) => files,
@@ -1268,6 +1275,7 @@ impl BaseEditor {
                     return;
                 }
 
+                crate::web::ensure_pdf_banner_cjk_font().await;
                 let profile = FoiLawProfile::jp_national_foi();
                 let config = BatchRedactionConfig {
                     presets: PiiPreset::ALL_PII.to_vec(),
@@ -1520,89 +1528,99 @@ impl BaseEditor {
 
         #[cfg(target_family = "wasm")]
         {
-            let now_unix = (crate::clock::unix_millis() / 1000) as i64;
-            let req = FoiRedactionRequest {
-                pdf_bytes: &pdf_bytes,
-                source_filename: &source_name,
-                output_filename: &suggested,
-                law_profile_id: &profile.id,
-                selected_candidates: &selected_candidates,
-                default_reason_override: reason_override.as_deref(),
-                stamp_reason_labels,
-                redact_form_xobjects,
-                redact_images,
-                strip_classification_label,
-                created_unix: now_unix,
-            };
-            match execute_foi_redaction_pipeline(&req) {
-                Ok(out) => {
-                    let count_str = out.report.boxes_applied.to_string();
-                    let status_msg = tformat(
-                        "shell.pdf-redact.saved",
-                        &[("name", &suggested), ("count", &count_str)],
-                    );
-                    let audit_download = write_audit_json
-                        .then(|| {
-                            serde_json::to_vec_pretty(&out.audit_json).ok().map(|b| {
-                                (
-                                    suggested.replace(".pdf", ".audit.json"),
-                                    "application/json".to_string(),
-                                    b,
-                                )
-                            })
-                        })
-                        .flatten();
-                    let sched_download = write_schedule.then(|| {
-                        let rows = build_schedule_rows(&source_name, &schedule_items, &profile);
-                        (
-                            suggested.replace(".pdf", "-schedule.csv"),
-                            "text/csv;charset=utf-8".to_string(),
-                            render_foi_schedule_csv(&rows, &profile),
-                        )
-                    });
-                    self.close_pdf_redaction_dialog(window, cx);
-                    let status_after = status_msg.clone();
-                    let waiting = self.download_gated(
-                        suggested,
-                        "application/pdf".to_string(),
-                        out.pdf_bytes,
-                        crate::host::LocalSaveKind::Export,
-                        Some(Box::new(move |this, _window, cx| {
-                            this.set_status(status_after, cx);
-                        })),
-                        window,
-                        cx,
-                    );
-                    if !waiting {
-                        if let Some((aname, amime, abytes)) = audit_download {
-                            let _ = self.download_gated(
-                                aname,
-                                amime,
-                                abytes,
-                                crate::host::LocalSaveKind::Export,
-                                None,
-                                window,
-                                cx,
-                            );
-                        }
-                        if let Some((sname, smime, sbytes)) = sched_download {
-                            let _ = self.download_gated(
-                                sname,
-                                smime,
-                                sbytes,
-                                crate::host::LocalSaveKind::Export,
-                                None,
-                                window,
-                                cx,
-                            );
-                        }
-                        self.set_status(status_msg, cx);
-                    }
-                }
-                Err(err) => {
-                    self.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
-                }
+            if stamp_reason_labels {
+                crate::web::local_fonts_start();
             }
+            cx.spawn_in(window, async move |this, cx| {
+                if stamp_reason_labels {
+                    crate::web::ensure_pdf_banner_cjk_font().await;
+                }
+                let now_unix = (crate::clock::unix_millis() / 1000) as i64;
+                let req = FoiRedactionRequest {
+                    pdf_bytes: &pdf_bytes,
+                    source_filename: &source_name,
+                    output_filename: &suggested,
+                    law_profile_id: &profile.id,
+                    selected_candidates: &selected_candidates,
+                    default_reason_override: reason_override.as_deref(),
+                    stamp_reason_labels,
+                    redact_form_xobjects,
+                    redact_images,
+                    strip_classification_label,
+                    created_unix: now_unix,
+                };
+                let outcome = execute_foi_redaction_pipeline(&req);
+                let _ = this.update_in(cx, |this, window, cx| match outcome {
+                    Ok(out) => {
+                        let count_str = out.report.boxes_applied.to_string();
+                        let status_msg = tformat(
+                            "shell.pdf-redact.saved",
+                            &[("name", &suggested), ("count", &count_str)],
+                        );
+                        let audit_download = write_audit_json
+                            .then(|| {
+                                serde_json::to_vec_pretty(&out.audit_json).ok().map(|b| {
+                                    (
+                                        suggested.replace(".pdf", ".audit.json"),
+                                        "application/json".to_string(),
+                                        b,
+                                    )
+                                })
+                            })
+                            .flatten();
+                        let sched_download = write_schedule.then(|| {
+                            let rows = build_schedule_rows(&source_name, &schedule_items, &profile);
+                            (
+                                suggested.replace(".pdf", "-schedule.csv"),
+                                "text/csv;charset=utf-8".to_string(),
+                                render_foi_schedule_csv(&rows, &profile),
+                            )
+                        });
+                        this.close_pdf_redaction_dialog(window, cx);
+                        let status_after = status_msg.clone();
+                        let waiting = this.download_gated(
+                            suggested,
+                            "application/pdf".to_string(),
+                            out.pdf_bytes,
+                            crate::host::LocalSaveKind::Export,
+                            Some(Box::new(move |this, _window, cx| {
+                                this.set_status(status_after, cx);
+                            })),
+                            window,
+                            cx,
+                        );
+                        if !waiting {
+                            if let Some((aname, amime, abytes)) = audit_download {
+                                let _ = this.download_gated(
+                                    aname,
+                                    amime,
+                                    abytes,
+                                    crate::host::LocalSaveKind::Export,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            }
+                            if let Some((sname, smime, sbytes)) = sched_download {
+                                let _ = this.download_gated(
+                                    sname,
+                                    smime,
+                                    sbytes,
+                                    crate::host::LocalSaveKind::Export,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            }
+                            this.set_status(status_msg, cx);
+                        }
+                    }
+                    Err(err) => {
+                        this.show_alert(text("shell.pdf-redact.title"), err.into(), cx);
+                    }
+                });
+            })
+            .detach();
             return;
         }
 

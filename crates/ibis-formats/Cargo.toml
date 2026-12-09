@@ -83,6 +83,8 @@ ovba = { version = "0.7", optional = true }
 ibis-pdf = { workspace = true, features = ["interpret"] }
 hdf5-pure = { version = "0.47.0", default-features = false, features = ["std", "checksum"], optional = true }
 laz = { version = "0.14.0", default-features = false, optional = true }
+krilla = { version = "=0.8.2", default-features = false, features = ["simple-text"], optional = true }
+rustybuzz = { version = "0.20.1", optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 fontdb = "0.24"
@@ -95,8 +97,6 @@ jxl-oxide = { version = "0.12", default-features = false, optional = true }
 # The tag names of the medical image dialog's table (list_tags; Apache-2.0 OR MIT, already a dependency of dicom-object).
 dicom-core = { version = "0.10.1", optional = true }
 dicom-dictionary-std = { version = "0.10.1", optional = true }
-krilla = { version = "=0.8.2", default-features = false, features = ["simple-text"], optional = true }
-rustybuzz = { version = "0.20.1", optional = true }
 tempfile = "3"
 wait-timeout = "0.2"
 c2pa = { version = "0.92.2", default-features = false, features = ["rust_native_crypto"], optional = true }
