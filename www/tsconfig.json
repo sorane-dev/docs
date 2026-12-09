@@ -17,6 +17,8 @@
     "heic-worker.ts",
     "ocr-worker.ts",
     "codec-worker.ts",
+    "sqlite-worker-logic.ts",
+    "sqlite-worker.ts",
     "worker-pool.ts",
     "model-store.ts",
     "boot.ts",

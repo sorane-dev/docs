@@ -159,6 +159,8 @@ declare global {
     ibisOfficeDecodeHeic: (bytes: Uint8Array) => Promise<Uint8Array>;
     /** On-demand codec Web Worker bridge (`psd`, `exr`, `jxl`, `dicom-jxl`, `jpegls`, `7z`). */
     ibisOfficeCodecRun: (op: string, bytes: Uint8Array) => Promise<Uint8Array>;
+    /** On-demand SQLite/GeoPackage/MDBX Web Worker bridge reusing `@sqlite.org/sqlite-wasm`. */
+    ibisOfficeSqliteCall: (method: string, bytes: Uint8Array, arg: string) => Promise<string>;
     /** NDLOCR-Lite v2 IndexedDB model store and dedicated Web Worker bridges. */
     ibisOfficeOcrModelsInstalled: () => Promise<string[]>;
     ibisOfficeOcrCheckQuota: (requiredBytes: number) => Promise<void>;
@@ -1342,6 +1344,24 @@ window.ibisOfficeCodecRun = async (op, bytes) => {
   return codecWorkerPool.call<Uint8Array>(
     op,
     { bytes: copy },
+    { transfer: [copy.buffer] },
+  );
+};
+
+const sqliteWorkerPool = new WorkerPoolClient({
+  createWorker: () => new Worker(new URL('./sqlite-worker.js', import.meta.url), { type: 'module' }),
+  idleTtlMs: 60_000,
+});
+window.ibisOfficeSqliteCall = async (method, bytes, arg) => {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return sqliteWorkerPool.call<string>(
+    method,
+    {
+      bytes: copy,
+      table: arg || undefined,
+      isMdbx: arg === 'mdbx',
+    },
     { transfer: [copy.buffer] },
   );
 };

@@ -582,16 +582,15 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            if !json {
-                return;
-            }
             let document_id = self.file_id;
             cx.spawn_in(window, async move |this, cx| {
-                let Ok(files) = crate::web::pick_files(".json").await else { return };
+                let accept = if json { ".json" } else { ".sqlite,.sqlite3,.db,.gpkg" };
+                let Ok(files) = crate::web::pick_files(accept).await else { return };
                 let Some((name, data)) = files.into_iter().next() else { return };
                 if let Some(query) = &existing {
                     let definition = match &query.source {
-                        Source::JsonArray { key, .. } => Source::JsonArray { name, key: key.clone() },
+                        Source::Sqlite { table, .. } if !json => Source::Sqlite { name, table: table.clone() },
+                        Source::JsonArray { key, .. } if json => Source::JsonArray { name, key: key.clone() },
                         _ => return,
                     };
                     this.update_in(cx, |this, window, cx| {
@@ -601,10 +600,26 @@ impl BaseEditor {
                     }).ok();
                     return;
                 }
-                let choices = query::json_array_choices_bytes(&data).map(|arrays| arrays.into_iter().map(|key| {
-                    let label = key.clone().unwrap_or_else(|| "$".into());
-                    (label, Source::JsonArray { name: name.clone(), key })
-                }).collect::<Vec<_>>());
+                let choices = if json {
+                    query::json_array_choices_bytes(&data).map(|arrays| {
+                        arrays
+                            .into_iter()
+                            .map(|key| {
+                                let label = key.clone().unwrap_or_else(|| "$".into());
+                                (label, Source::JsonArray { name: name.clone(), key })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                } else {
+                    crate::web::sqlite_list_tables(&data).await.map(|tables| {
+                        tables
+                            .into_iter()
+                            .map(|table| {
+                                (table.clone(), Source::Sqlite { name: name.clone(), table })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                };
                 this.update_in(cx, |this, _, cx| {
                     if this.file_id != document_id {
                         return;
@@ -612,7 +627,15 @@ impl BaseEditor {
                     let choices = match choices {
                         Ok(choices) if !choices.is_empty() => choices,
                         Ok(_) => {
-                            this.set_status(crate::shell::i18n::text("query.json-no-arrays").to_string(), cx);
+                            this.set_status(
+                                crate::shell::i18n::text(if json {
+                                    "query.json-no-arrays"
+                                } else {
+                                    "query.sqlite-no-tables"
+                                })
+                                .to_string(),
+                                cx,
+                            );
                             return;
                         }
                         Err(error) => {
@@ -622,7 +645,12 @@ impl BaseEditor {
                     };
                     let state = this.wb_mut();
                     state.close_settings();
-                    state.panels.record_source_selection = Some(RecordSourceSelection { data, choices, title: "query.json-arrays", selected: 0 });
+                    state.panels.record_source_selection = Some(RecordSourceSelection {
+                        data,
+                        choices,
+                        title: if json { "query.json-arrays" } else { "query.sqlite-tables" },
+                        selected: 0,
+                    });
                     this.sidebar_open = true;
                     cx.notify();
                 }).ok();
@@ -695,15 +723,11 @@ impl BaseEditor {
     fn read_record_source_bytes(&mut self, data: Vec<u8>, definition: Source, existing: Option<Query>, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
         let document_id = self.file_id;
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_executor().spawn({
-                let definition = definition.clone();
-                async move {
-                    match definition {
-                        Source::JsonArray { key, .. } => query::read_json_array_bytes(&data, key.as_deref()),
-                        _ => Err("Unsupported record source".into()),
-                    }
-                }
-            }).await;
+            let result = match &definition {
+                Source::Sqlite { table, .. } => crate::web::sqlite_read_table(&data, table).await,
+                Source::JsonArray { key, .. } => query::read_json_array_bytes(&data, key.as_deref()),
+                _ => Err("Unsupported record source".into()),
+            };
             this.update_in(cx, |this, window, cx| {
                 if this.file_id == document_id {
                     this.finish_external_query(definition, result, existing, refresh, window, cx);

@@ -93,6 +93,102 @@ pub(crate) async fn decode_dicom_external_frame(bytes: &[u8]) -> Result<Option<V
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(catch, js_name = ibisOfficeSqliteCall)]
+    fn sqlite_call_js(method: &str, bytes: &[u8], arg: &str) -> Result<js_sys::Promise, JsValue>;
+}
+
+async fn sqlite_call(method: &str, bytes: &[u8], arg: &str) -> Result<String, String> {
+    let describe = |error: JsValue| {
+        error
+            .as_string()
+            .or_else(|| {
+                js_sys::Reflect::get(&error, &JsValue::from_str("message"))
+                    .ok()
+                    .and_then(|v| v.as_string())
+            })
+            .unwrap_or_else(|| format!("SQLite worker ({method}) failed"))
+    };
+    let val = wasm_bindgen_futures::JsFuture::from(sqlite_call_js(method, bytes, arg).map_err(describe)?)
+        .await
+        .map_err(describe)?;
+    val.as_string()
+        .ok_or_else(|| format!("SQLite worker ({method}) returned a non-string response"))
+}
+
+pub async fn sqlite_list_tables(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let json = sqlite_call("listTables", bytes, "").await?;
+    serde_json::from_str::<Vec<String>>(&json).map_err(|e| format!("SQLite table list parse error: {e}"))
+}
+
+pub async fn sqlite_read_table(
+    bytes: &[u8],
+    table: &str,
+) -> Result<ibis_doc_model::query::QTable, String> {
+    use ibis_doc_model::CellValue;
+    use ibis_doc_model::query::{QColumn, QTable, QType};
+
+    #[derive(serde::Deserialize)]
+    struct WireCol {
+        name: String,
+        ty: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct WireTable {
+        columns: Vec<WireCol>,
+        rows: Vec<Vec<serde_json::Value>>,
+    }
+
+    let json = sqlite_call("readTable", bytes, table).await?;
+    let wire: WireTable =
+        serde_json::from_str(&json).map_err(|e| format!("SQLite table parse error: {e}"))?;
+    let columns = wire
+        .columns
+        .into_iter()
+        .map(|c| QColumn {
+            name: c.name,
+            ty: match c.ty.as_str() {
+                "whole" => QType::Whole,
+                "decimal" => QType::Decimal,
+                "text" => QType::Text,
+                _ => QType::Any,
+            },
+        })
+        .collect();
+    let rows = wire
+        .rows
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|v| match v {
+                    serde_json::Value::Null => CellValue::Empty,
+                    serde_json::Value::Number(n) => {
+                        n.as_f64().map_or(CellValue::Empty, CellValue::Number)
+                    }
+                    serde_json::Value::String(s) => CellValue::Text(s),
+                    serde_json::Value::Bool(b) => CellValue::Bool(b),
+                    other => CellValue::Text(other.to_string()),
+                })
+                .collect()
+        })
+        .collect();
+    Ok(QTable { columns, rows })
+}
+
+pub(crate) async fn open_geopackage_wasm(bytes: &[u8]) -> Result<ibis_formats::Opened, String> {
+    let json = sqlite_call("inspectGeoPackage", bytes, "").await?;
+    ibis_formats::geopackage::open_wasm_snapshot(&json)
+}
+
+pub(crate) async fn open_sqlite_workbook_wasm(
+    bytes: &[u8],
+    is_mdbx: bool,
+) -> Result<ibis_formats::Opened, String> {
+    let json = sqlite_call("exportWorkbook", bytes, if is_mdbx { "mdbx" } else { "" }).await?;
+    ibis_formats::open_sqlite_workbook_json(&json)
+}
+
+#[wasm_bindgen]
+extern "C" {
     /// Defined by `www/main.ts`: shows the browser's file picker and
     /// resolves to `{ name, bytes }`, or to `null` when cancelled.
     #[wasm_bindgen(catch, js_name = ibisOfficePickFile)]

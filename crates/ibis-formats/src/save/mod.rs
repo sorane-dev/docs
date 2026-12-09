@@ -202,7 +202,7 @@ pub fn open_xml_preview(data: &[u8]) -> Result<Option<Opened>, Error> {
         .transpose()
 }
 
-fn open_format_preview(mut markdown: String, svg: Option<String>) -> Result<Opened, Error> {
+pub(crate) fn open_format_preview(mut markdown: String, svg: Option<String>) -> Result<Opened, Error> {
     if let Some(svg) = svg
         && ["<path", "<line", "<polygon", "<polyline", "<circle", "<rect"]
             .iter()
