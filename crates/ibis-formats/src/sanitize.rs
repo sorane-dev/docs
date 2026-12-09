@@ -9,6 +9,7 @@ use ibis_ooxml::package::{Package, SaveOptions};
 use ibis_ooxml::xml::{Document, NodeId};
 use serde::{Deserialize, Serialize};
 
+mod ooxml_hardening;
 mod xlsx;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -46,6 +47,20 @@ pub struct RiskReport {
     pub embedded_parts: Vec<String>,
     #[serde(default)]
     pub c2pa_images_count: usize,
+    #[serde(default)]
+    pub cropped_images_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_slides: Vec<usize>,
+    #[serde(default)]
+    pub off_slide_objects_count: usize,
+    #[serde(default)]
+    pub has_thumbnail: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub printer_settings_parts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_link_parts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_defined_names: Vec<String>,
     pub pii_findings: Vec<PiiFinding>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sensitivity_label: Option<crate::sensitivity::SensitivityLabel>,
@@ -85,6 +100,27 @@ pub struct SanitizeOptions {
     /// Defaults to `true` so sanitization does not accidentally drop DLP classification labels.
     #[serde(default = "default_true")]
     pub preserve_sensitivity_metadata: bool,
+    /// Irreversibly crop embedded images according to `<a:srcRect>` so pixels outside the visible crop frame cannot be recovered.
+    #[serde(default)]
+    pub crop_images_irreversibly: bool,
+    /// Remove Excel pivot caches (`xl/pivotCache/*`) and pivot tables (`xl/pivotTables/*`).
+    #[serde(default)]
+    pub remove_pivot_caches: bool,
+    /// Remove embedded OLE/package objects (`*/embeddings/*`).
+    #[serde(default)]
+    pub remove_embedded_objects: bool,
+    /// Remove hidden PowerPoint slides (`show="0"`) and their exclusive notes slides.
+    #[serde(default)]
+    pub remove_hidden_slides: bool,
+    /// Remove shapes positioned completely outside the PowerPoint slide canvas.
+    #[serde(default)]
+    pub remove_off_slide_objects: bool,
+    /// Remove document thumbnails (`docProps/thumbnail.*`) and printer settings (`*/printerSettings/*`).
+    #[serde(default = "default_true")]
+    pub remove_thumbnails_and_printer_settings: bool,
+    /// Remove Excel external workbook links, DB connections, query tables, hidden defined names, and external/UNC Word templates.
+    #[serde(default)]
+    pub remove_external_links_and_connections: bool,
 }
 
 impl Default for SanitizeOptions {
@@ -98,6 +134,13 @@ impl Default for SanitizeOptions {
             remove_speaker_notes: false,
             strip_image_provenance: false,
             preserve_sensitivity_metadata: true,
+            crop_images_irreversibly: false,
+            remove_pivot_caches: false,
+            remove_embedded_objects: false,
+            remove_hidden_slides: false,
+            remove_off_slide_objects: false,
+            remove_thumbnails_and_printer_settings: true,
+            remove_external_links_and_connections: false,
         }
     }
 }
@@ -115,6 +158,20 @@ pub struct SanitizeResult {
     pub stripped_image_provenance_count: usize,
     #[serde(default)]
     pub preserved_sensitivity_properties_count: usize,
+    #[serde(default)]
+    pub cropped_images_count: usize,
+    #[serde(default)]
+    pub removed_pivot_caches: usize,
+    #[serde(default)]
+    pub removed_embedded_objects: usize,
+    #[serde(default)]
+    pub removed_hidden_slides: usize,
+    #[serde(default)]
+    pub removed_off_slide_objects: usize,
+    #[serde(default)]
+    pub removed_thumbnails_and_printer_settings: usize,
+    #[serde(default)]
+    pub removed_external_links: usize,
 }
 
 fn detect_format(pkg: &Package) -> &'static str {
@@ -281,6 +338,8 @@ pub fn inspect_ooxml_risks(bytes: &[u8]) -> Result<RiskReport, String> {
             scan_pii_in_text(&text, name, &mut report.pii_findings);
         }
     }
+
+    ooxml_hardening::inspect_ooxml_hardening(&pkg, &part_names, &mut report);
 
     Ok(report)
 }
@@ -534,6 +593,9 @@ pub fn sanitize_ooxml(bytes: &[u8], opts: SanitizeOptions) -> Result<(Vec<u8>, S
         }
     }
 
+    // 8. Blind-spot hardening (cropped pixels, pivot caches, embedded objects, hidden slides, off-slide objects, thumbnails/printerSettings, external links)
+    ooxml_hardening::sanitize_ooxml_hardening(&mut pkg, &opts, &mut res)?;
+
     let out = pkg.save(SaveOptions::default()).map_err(|e| e.to_string())?;
     Ok((out, res))
 }
@@ -753,6 +815,7 @@ mod tests {
                 remove_speaker_notes: false,
                 strip_image_provenance: false,
                 preserve_sensitivity_metadata: true,
+                ..SanitizeOptions::default()
             },
         )
         .unwrap();
@@ -802,5 +865,316 @@ mod tests {
         .unwrap();
         assert_eq!(res_strip.preserved_sensitivity_properties_count, 0);
         assert!(crate::sensitivity::inspect_ooxml_sensitivity(&stripped_bytes).unwrap().is_none());
+    }
+
+    fn make_two_half_png(width: u32, height: u32) -> Vec<u8> {
+        let mut img = image::RgbaImage::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                let px = if x < width / 2 {
+                    image::Rgba([220, 20, 20, 255]) // left half: secret red
+                } else {
+                    image::Rgba([20, 180, 40, 255]) // right half: public green
+                };
+                img.put_pixel(x, y, px);
+            }
+        }
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        buf
+    }
+
+    #[test]
+    fn sanitize_irreversibly_crops_exclusive_and_shared_src_rect_images() {
+        let png = make_two_half_png(100, 40);
+        let mut w = Writer::new();
+        w.add(
+            "[Content_Types].xml",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
+  <Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+</Types>"#,
+        ).unwrap();
+        w.add(
+            "_rels/.rels",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+</Relationships>"#,
+        ).unwrap();
+        w.add(
+            "ppt/presentation.xml",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+  <p:sldSz cx="9144000" cy="6858000"/>
+</p:presentation>"#,
+        ).unwrap();
+        w.add(
+            "ppt/_rels/presentation.xml.rels",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>"#,
+        ).unwrap();
+        // image1.png cropped to right half (l="50000"), image2.png used BOTH cropped and uncropped!
+        w.add(
+            "ppt/slides/slide1.xml",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+       xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:cSld><p:spTree>
+    <p:pic><p:blipFill><a:blip r:embed="rId1"/><a:srcRect l="50000"/></p:blipFill></p:pic>
+    <p:pic><p:blipFill><a:blip r:embed="rId2"/><a:srcRect l="50000"/></p:blipFill></p:pic>
+    <p:pic><p:blipFill><a:blip r:embed="rId2"/></p:blipFill></p:pic>
+  </p:spTree></p:cSld>
+</p:sld>"#,
+        ).unwrap();
+        w.add(
+            "ppt/slides/_rels/slide1.xml.rels",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image2.png"/>
+</Relationships>"#,
+        ).unwrap();
+        w.add("ppt/media/image1.png", EntryMeta::new(), &png).unwrap();
+        w.add("ppt/media/image2.png", EntryMeta::new(), &png).unwrap();
+        let pkg_bytes = w.finish().unwrap();
+
+        let report = inspect_ooxml_risks(&pkg_bytes).unwrap();
+        assert_eq!(report.cropped_images_count, 2);
+
+        let (out, res) = sanitize_ooxml(
+            &pkg_bytes,
+            SanitizeOptions {
+                crop_images_irreversibly: true,
+                ..SanitizeOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(res.cropped_images_count, 2);
+
+        let after = inspect_ooxml_risks(&out).unwrap();
+        assert_eq!(after.cropped_images_count, 0);
+
+        let out_pkg = Package::open(out).unwrap();
+        // Exclusive image1.png was overwritten in-place at 50x40 with ZERO secret red pixels!
+        let img1 = image::load_from_memory(&out_pkg.read("ppt/media/image1.png").unwrap())
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(img1.dimensions(), (50, 40));
+        assert_eq!(img1.get_pixel(0, 0).0[1], 180);
+        // Shared image2.png stayed 100x40 for the uncropped pic, while a cropped_1.png was created at 50x40.
+        let img2 = image::load_from_memory(&out_pkg.read("ppt/media/image2.png").unwrap())
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(img2.dimensions(), (100, 40));
+        let cropped = image::load_from_memory(&out_pkg.read("ppt/media/cropped_1.png").unwrap())
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(cropped.dimensions(), (50, 40));
+        assert_eq!(cropped.get_pixel(0, 0).0[1], 180);
+    }
+
+    #[test]
+    fn sanitize_removes_pptx_hidden_slides_off_slide_objects_thumbnails_and_links() {
+        let mut w = Writer::new();
+        w.add(
+            "[Content_Types].xml",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="jpeg" ContentType="image/jpeg"/>
+  <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
+  <Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+  <Override PartName="/ppt/slides/slide2.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+  <Override PartName="/ppt/notesSlides/notesSlide2.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>
+</Types>"#,
+        ).unwrap();
+        w.add(
+            "_rels/.rels",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail" Target="docProps/thumbnail.jpeg"/>
+</Relationships>"#,
+        ).unwrap();
+        w.add("docProps/thumbnail.jpeg", EntryMeta::new(), b"fake-thumb").unwrap();
+        w.add(
+            "ppt/presentation.xml",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldIdLst>
+    <p:sldId id="256" r:id="rId1"/>
+    <p:sldId id="257" r:id="rId2"/>
+  </p:sldIdLst>
+  <p:sldSz cx="9144000" cy="6858000"/>
+</p:presentation>"#,
+        ).unwrap();
+        w.add(
+            "ppt/_rels/presentation.xml.rels",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>
+</Relationships>"#,
+        ).unwrap();
+        w.add(
+            "ppt/slides/slide1.xml",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:cSld><p:spTree>
+    <p:sp><p:spPr><a:xfrm><a:off x="100000" y="100000"/><a:ext cx="1000000" cy="500000"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:t>Visible Title</a:t></a:r></a:p></p:txBody></p:sp>
+    <p:sp><p:spPr><a:xfrm><a:off x="-5000000" y="100000"/><a:ext cx="1000000" cy="500000"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:t>OffSlideSecretNote</a:t></a:r></a:p></p:txBody></p:sp>
+  </p:spTree></p:cSld>
+</p:sld>"#,
+        ).unwrap();
+        w.add(
+            "ppt/slides/_rels/slide1.xml.rels",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="../embeddings/secret.bin"/>
+  <Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="file://fileserver/internal/secret.xlsx" TargetMode="External"/>
+</Relationships>"#,
+        ).unwrap();
+        w.add("ppt/embeddings/secret.bin", EntryMeta::new(), b"ole-bytes").unwrap();
+        w.add(
+            "ppt/slides/slide2.xml",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sld show="0" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree/></p:cSld></p:sld>"#,
+        ).unwrap();
+        w.add(
+            "ppt/slides/_rels/slide2.xml.rels",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide2.xml"/>
+</Relationships>"#,
+        ).unwrap();
+        w.add(
+            "ppt/notesSlides/notesSlide2.xml",
+            EntryMeta::new(),
+            br#"<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld/></p:notes>"#,
+        ).unwrap();
+        let pkg_bytes = w.finish().unwrap();
+
+        let report = inspect_ooxml_risks(&pkg_bytes).unwrap();
+        assert!(report.has_thumbnail);
+        assert_eq!(report.hidden_slides, vec![2]);
+        assert_eq!(report.off_slide_objects_count, 1);
+        assert_eq!(report.embedded_parts, vec!["ppt/embeddings/secret.bin"]);
+        assert!(!report.external_link_parts.is_empty());
+
+        let (out, res) = sanitize_ooxml(
+            &pkg_bytes,
+            SanitizeOptions {
+                remove_hidden_slides: true,
+                remove_off_slide_objects: true,
+                remove_embedded_objects: true,
+                remove_external_links_and_connections: true,
+                remove_thumbnails_and_printer_settings: true,
+                ..SanitizeOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(res.removed_hidden_slides, 1);
+        assert_eq!(res.removed_off_slide_objects, 1);
+        assert_eq!(res.removed_embedded_objects, 1);
+        assert_eq!(res.removed_thumbnails_and_printer_settings, 1);
+        assert_eq!(res.removed_external_links, 1);
+
+        let after = inspect_ooxml_risks(&out).unwrap();
+        assert!(!after.has_thumbnail);
+        assert!(after.hidden_slides.is_empty());
+        assert_eq!(after.off_slide_objects_count, 0);
+        assert!(after.embedded_parts.is_empty());
+        assert!(after.external_link_parts.is_empty());
+
+        let out_pkg = Package::open(out).unwrap();
+        assert!(!out_pkg.contains("ppt/slides/slide2.xml"));
+        assert!(!out_pkg.contains("ppt/notesSlides/notesSlide2.xml"));
+        assert!(!out_pkg.contains("ppt/embeddings/secret.bin"));
+        assert!(!out_pkg.contains("docProps/thumbnail.jpeg"));
+        let slide1_text = String::from_utf8(out_pkg.read("ppt/slides/slide1.xml").unwrap()).unwrap();
+        assert!(slide1_text.contains("Visible Title"));
+        assert!(!slide1_text.contains("OffSlideSecretNote"));
+    }
+
+    #[test]
+    fn sanitize_removes_xlsx_pivot_caches_printer_settings_and_hidden_defined_names() {
+        let mut pkg = Package::open(make_test_xlsx()).unwrap();
+        pkg.set_bytes(
+            "xl/workbook.xml",
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Public" sheetId="1" r:id="rId1"/></sheets>
+  <definedNames><definedName name="_SecretInternalRange" hidden="1">Hidden!A1:Z9</definedName></definedNames>
+  <pivotCaches><pivotCache cacheId="1" r:id="rId3"/></pivotCaches>
+</workbook>"#.to_vec(),
+        );
+        pkg.set_bytes(
+            "xl/_rels/workbook.xml.rels",
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="pivotCache/pivotCacheDefinition1.xml"/>
+  <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink" Target="externalLinks/externalLink1.xml"/>
+</Relationships>"#.to_vec(),
+        );
+        pkg.set_bytes("xl/pivotCache/pivotCacheDefinition1.xml", b"<pivotCacheDefinition/>".to_vec());
+        pkg.set_bytes("xl/pivotCache/pivotCacheRecords1.xml", b"<pivotCacheRecords><r><s v=\"SecretPivotRow\"/></r></pivotCacheRecords>".to_vec());
+        pkg.set_bytes("xl/externalLinks/externalLink1.xml", b"<externalLink/>".to_vec());
+        pkg.set_bytes("xl/connections.xml", b"<connections/>".to_vec());
+        pkg.set_bytes("xl/printerSettings/printerSettings1.bin", b"\\\\corp-print\\hp-floor3".to_vec());
+        pkg.remove("xl/worksheets/sheet2.xml");
+        let bytes = pkg.save(SaveOptions::default()).unwrap();
+
+        let report = inspect_ooxml_risks(&bytes).unwrap();
+        assert_eq!(report.pivot_cache_parts.len(), 2);
+        assert_eq!(report.printer_settings_parts, vec!["xl/printerSettings/printerSettings1.bin"]);
+        assert_eq!(report.hidden_defined_names, vec!["_SecretInternalRange"]);
+        assert!(report.external_link_parts.iter().any(|p| p == "xl/connections.xml"));
+
+        let (out, res) = sanitize_ooxml(
+            &bytes,
+            SanitizeOptions {
+                remove_pivot_caches: true,
+                remove_external_links_and_connections: true,
+                remove_thumbnails_and_printer_settings: true,
+                ..SanitizeOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(res.removed_pivot_caches, 2);
+        assert!(res.removed_external_links >= 3);
+        assert_eq!(res.removed_thumbnails_and_printer_settings, 1);
+
+        let after = inspect_ooxml_risks(&out).unwrap();
+        assert!(after.pivot_cache_parts.is_empty());
+        assert!(after.printer_settings_parts.is_empty());
+        assert!(after.hidden_defined_names.is_empty());
+        assert!(after.external_link_parts.is_empty());
     }
 }

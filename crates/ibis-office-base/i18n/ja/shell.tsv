@@ -2778,3 +2778,40 @@ shell.pdf-redact.batch-choose-dir	一括墨塗りする PDF フォルダを選�
 shell.pdf-redact.batch-empty	選択したフォルダに墨塗り対象の PDF ファイルが見つかりませんでした。
 shell.pdf-redact.batch-done	一括墨塗りが完了しました: {dir}（{ok}/{total} ファイル成功・漏洩ゼロ検証 {verified} 件・開示前検品合格 {ready} 件・計 {boxes} 箇所）
 shell.pdf-redact.office-converted-note	開いている文書を自動的に PDF 化して墨塗り対象に読み込みました（元のファイルは変更されません）。
+file.sanitize	送信前リスク検査とサニタイズ…
+shell.sanitize.title	送信前リスク検査とサニタイズ（Office）
+shell.sanitize.intro	提出・共有前に、作成者情報・非表示要素・トリミング外画像・ピボットキャッシュ・外部リンク等の残留リスクを検査し、安全な別ファイルへ除去して保存します（元ファイルは変更されません）。
+shell.sanitize.use-pdf-redact	PDF ファイルの個人情報・秘密箇所の除去には「ファイル > 情報公開用の墨塗り（PDF）…」をご利用ください。
+shell.sanitize.unsupported	この形式は OOXML サニタイズ検査に対応していません: {error}
+shell.sanitize.saved	サニタイズ済みコピーを保存しました: {name}（{count} 件を除去・最適化）
+shell.sanitize.findings-heading	検出された潜在リスク
+shell.sanitize.pii-hint	個人情報・連絡先候補（値はマスク済み）:
+shell.sanitize.options-heading	除去・無害化オプション
+shell.sanitize.select-strict	すべて選択（厳格）
+shell.sanitize.badge.metadata	作成者・プロパティ: {flag}
+shell.sanitize.badge.comments	コメント: {count}
+shell.sanitize.badge.tracked	変更履歴: {count}
+shell.sanitize.badge.hidden-excel	非表示シート/行列: {count}
+shell.sanitize.badge.hidden-slides	非表示スライド: {count}
+shell.sanitize.badge.off-slide	スライド外図形: {count}
+shell.sanitize.badge.cropped	トリミング外画像: {count}
+shell.sanitize.badge.pivot-ole	ピボット/OLE埋込: {count}
+shell.sanitize.badge.thumb-ext	サムネイル/プリンタ/外部リンク: {count}
+shell.sanitize.badge.notes	発表者ノート: {count}
+shell.sanitize.badge.pii	個人情報候補: {count}
+shell.sanitize.opt-metadata	作成者・更新者・会社名・不要カスタムプロパティを消去
+shell.sanitize.opt-comments	コメント・スレッドコメントを除去
+shell.sanitize.opt-tracked	変更履歴を確定（挿入反映・削除除去）
+shell.sanitize.opt-hidden-sheets	非表示（Hidden / VeryHidden）シートを除去（Excel）
+shell.sanitize.opt-hidden-rows-cols	非表示の行・列とセルデータを除去（Excel）
+shell.sanitize.opt-crop-images	トリミング済み画像の見えない外枠ピクセルを不可逆クロップ
+shell.sanitize.opt-hidden-slides	非表示スライドと専属ノートを除去（PowerPoint）
+shell.sanitize.opt-off-slide	スライド範囲外の図形・下書きメモを除去（PowerPoint）
+shell.sanitize.opt-speaker-notes	発表者ノートを除去（PowerPoint）
+shell.sanitize.opt-pivot-caches	ピボットキャッシュ（元明細データ）とピボットテーブルを除去（Excel）
+shell.sanitize.opt-embedded	埋め込み OLE オブジェクト・添付パッケージを除去
+shell.sanitize.opt-thumbs-printer	サムネイル画像（docProps/thumbnail）とプリンタ設定を除去
+shell.sanitize.opt-external-links	外部ブック参照・DB接続設定・非表示定義名・UNCテンプレートを除去
+shell.sanitize.opt-image-provenance	画像内の撮影履歴・C2PA・EXIF メタデータを非破壊除去
+shell.sanitize.opt-preserve-sensitivity	サニタイズ時も機密区分・配布管理ラベル（Sensitivity / MSIP_Label_* 等）を保持
+shell.sanitize.export	サニタイズして別名保存…

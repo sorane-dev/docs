@@ -243,6 +243,7 @@ fn file_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
         item("file.pdf-pages", "picture_as_pdf").disabled(crate::host::is_connected())
             .on(|_, _, _| crate::web::trigger_start_action("pdf-page-tools")).into(),
         item("file.pdf-redact", "visibility_off").disabled(!editor.has_document).on(|this, window, cx| this.open_pdf_redaction_dialog(window, cx)).into(),
+        item("file.sanitize", "fact_check").disabled(!editor.has_document).on(|this, window, cx| this.open_sanitize_dialog(window, cx)).into(),
         item("file.pdf-batch-redact", "visibility_off").on(|this, window, cx| this.open_pdf_batch_redaction(window, cx)).into(),
         item("file.export-public", "download").disabled(!editor.has_document).on(|this, window, cx| this.export_public_copy(false, window, cx)).into(),
         item("file.distribution-package", "send").disabled(!editor.has_document).on(|this, window, cx| this.open_distribution_dialog(window, cx)).into(),

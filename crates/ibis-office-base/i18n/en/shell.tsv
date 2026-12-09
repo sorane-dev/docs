@@ -2780,3 +2780,40 @@ shell.pdf-redact.batch-choose-dir	Choose folder containing PDFs to batch-redact
 shell.pdf-redact.batch-empty	No source PDF files found in the selected folder.
 shell.pdf-redact.batch-done	Batch redaction finished: {dir} ({ok}/{total} succeeded, {verified} zero-leak verified, {ready} FOI-ready, {boxes} box(es))
 shell.pdf-redact.office-converted-note	Automatically converted the open document to PDF for redaction (the original file is untouched).
+file.sanitize	Inspect Risks & Sanitize Copy…
+shell.sanitize.title	Pre-Submission Risk Inspection & Sanitize (Office)
+shell.sanitize.intro	Inspects author metadata, hidden sheets/rows/slides, uncropped outer pixels, pivot caches, and external links, then exports a cleaned copy (the original file is untouched).
+shell.sanitize.use-pdf-redact	For PDF redaction, use File > FOI PDF Redaction… instead.
+shell.sanitize.unsupported	This format does not support OOXML risk inspection: {error}
+shell.sanitize.saved	Saved sanitized copy: {name} ({count} item(s) cleaned)
+shell.sanitize.findings-heading	Detected Leak Risks
+shell.sanitize.pii-hint	Masked PII candidates (raw values omitted):
+shell.sanitize.options-heading	Sanitization Options
+shell.sanitize.select-strict	Select All (Strict)
+shell.sanitize.badge.metadata	Metadata: {flag}
+shell.sanitize.badge.comments	Comments: {count}
+shell.sanitize.badge.tracked	Tracked Changes: {count}
+shell.sanitize.badge.hidden-excel	Hidden Sheets/Rows/Cols: {count}
+shell.sanitize.badge.hidden-slides	Hidden Slides: {count}
+shell.sanitize.badge.off-slide	Off-Slide Shapes: {count}
+shell.sanitize.badge.cropped	Cropped Images: {count}
+shell.sanitize.badge.pivot-ole	Pivot/Embedded: {count}
+shell.sanitize.badge.thumb-ext	Thumbnails/Printer/Links: {count}
+shell.sanitize.badge.notes	Speaker Notes: {count}
+shell.sanitize.badge.pii	PII Candidates: {count}
+shell.sanitize.opt-metadata	Clear creator, last modified by, company, and custom props
+shell.sanitize.opt-comments	Remove comments and threaded comments
+shell.sanitize.opt-tracked	Accept tracked changes (apply insertions, drop deletions)
+shell.sanitize.opt-hidden-sheets	Remove hidden and veryHidden worksheets (Excel)
+shell.sanitize.opt-hidden-rows-cols	Remove hidden rows, columns, and cell values (Excel)
+shell.sanitize.opt-crop-images	Irreversibly crop images to discard pixels outside visible bounds
+shell.sanitize.opt-hidden-slides	Remove hidden slides and their exclusive notes (PowerPoint)
+shell.sanitize.opt-off-slide	Remove shapes positioned completely outside slides (PowerPoint)
+shell.sanitize.opt-speaker-notes	Remove speaker notes (PowerPoint)
+shell.sanitize.opt-pivot-caches	Remove pivot caches and pivot tables (Excel)
+shell.sanitize.opt-embedded	Remove embedded OLE objects and packages
+shell.sanitize.opt-thumbs-printer	Remove document thumbnails and printer settings
+shell.sanitize.opt-external-links	Remove external links, DB connections, hidden defined names, and remote templates
+shell.sanitize.opt-image-provenance	Strip C2PA / EXIF / XMP metadata from embedded JPEG/PNG images
+shell.sanitize.opt-preserve-sensitivity	Preserve classification & sensitivity metadata (Sensitivity / MSIP_Label_*)
+shell.sanitize.export	Sanitize & Save Copy…
