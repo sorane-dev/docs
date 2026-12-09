@@ -2754,15 +2754,24 @@ impl SoraneWorkspace {
                 let scanned = cx
                     .background_executor()
                     .spawn(async move {
+                        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
                         let fp = compute_vault_fingerprint(&root);
                         let res = Folder::scan_dir(&root);
-                        (res, fp)
+                        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                        return (res, Some(fp));
+                        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+                        (res, Option::<(usize, u64, u128)>::None)
                     })
                     .await;
                 let _ = this.update_in(cx, |ws, window, cx| {
                     let (scanned, fp) = scanned;
                     if let Ok(folder) = scanned {
-                        ws.last_vault_fingerprint = Some(fp);
+                        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                        {
+                            ws.last_vault_fingerprint = fp;
+                        }
+                        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+                        let _ = fp;
                         ws.vault = Some(Arc::new(folder));
                         if ws.left_panel == LeftPanelKind::Search {
                             let q = ws.cached_search_query.clone();
