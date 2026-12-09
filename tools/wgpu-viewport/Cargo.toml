@@ -1,0 +1,38 @@
+[package]
+name = "ibis-wgpu-viewport"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Keep the experiment buildable without the application or its GPUI submodules.
+[workspace]
+
+[features]
+default = ["standalone"]
+standalone = ["dep:web-time", "dep:winit"]
+
+[[bin]]
+name = "ibis-wgpu-viewport"
+path = "src/main.rs"
+required-features = ["standalone"]
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+glam = "0.30"
+futures-channel = "0.3"
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+gltf = { version = "1.4", default-features = false, features = ["extras", "utils"] }
+wgpu = "29.0.4"
+winit = { version = "0.30", optional = true }
+web-time = { version = "1", optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster = "0.4"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "=0.2.128"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["CustomEvent", "CustomEventInit", "Document", "HtmlCanvasElement", "Window"] }

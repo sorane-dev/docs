@@ -1,0 +1,6 @@
+/target/
+/pkg/
+/data/
+/node_modules/
+/viewport.png
+/gpui-composition/target/

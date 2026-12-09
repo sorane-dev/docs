@@ -1,0 +1,7 @@
+{
+  "name": "ibis-wgpu-viewport-probe",
+  "private": true,
+  "dependencies": {
+    "web-ifc": "0.0.79"
+  }
+}
