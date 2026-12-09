@@ -123,6 +123,7 @@ file.start-window	スタートウィンドウ
 file.new-window	新しいウィンドウ
 file.new	新規作成
 file.recent	最近使ったファイル
+file.recent.clear	履歴をすべて消去
 file.export	書き出し
 view.zoom	ズーム
 insert.image	画像

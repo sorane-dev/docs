@@ -1066,8 +1066,7 @@ impl BaseEditor {
         });
     }
 
-    #[cfg(not(target_family = "wasm"))]
-    fn confirm_plaintext_downgrade(
+    pub(crate) fn confirm_plaintext_downgrade(
         &mut self,
         way: crate::save::RefusedWay,
         target_name: String,
@@ -1167,16 +1166,18 @@ impl BaseEditor {
             if !self.refuse_as(crate::save::RefusedWay::Copy, cx) {
                 let (stem, ext) = self.name_parts();
                 let name = crate::i18n::format("file.copy-name", &[("name", &stem), ("ext", &ext)]);
-                match self.host_bytes(window, cx) {
-                    Ok(bytes) => {
-                        // After the host's `beforeLocalSave` where it has one (K0130; the copy is `save`: the document itself).
-                        let after: crate::local_save::AfterLocalSave = Box::new(|this, _, cx| this.set_status(crate::i18n::text("_shell.copy-saved").to_string(), cx));
-                        if !self.download_gated(name, "application/octet-stream".into(), bytes, crate::host::LocalSaveKind::Save, Some(after), window, cx) {
-                            self.set_status(crate::i18n::text("_shell.copy-saved").to_string(), cx);
+                self.confirm_plaintext_downgrade(crate::save::RefusedWay::Copy, name.clone(), window, cx, move |this, window, cx| {
+                    match this.host_bytes(window, cx) {
+                        Ok(bytes) => {
+                            // After the host's `beforeLocalSave` where it has one (K0130; the copy is `save`: the document itself).
+                            let after: crate::local_save::AfterLocalSave = Box::new(|this, _, cx| this.set_status(crate::i18n::text("_shell.copy-saved").to_string(), cx));
+                            if !this.download_gated(name, "application/octet-stream".into(), bytes, crate::host::LocalSaveKind::Save, Some(after), window, cx) {
+                                this.set_status(crate::i18n::text("_shell.copy-saved").to_string(), cx);
+                            }
                         }
+                        Err(error) => this.tell_save_failure(&error, cx),
                     }
-                    Err(error) => self.tell_save_failure(&error, cx),
-                }
+                });
             }
             return;
         }
@@ -2106,7 +2107,6 @@ impl Drop for TempDirGuard {
 
 /// Returns `true` when exporting or copying `target_name` via `way` would write an unencrypted
 /// copy from a password-protected document or `.age`/OpenPGP encrypted envelope.
-#[cfg(not(target_family = "wasm"))]
 pub(crate) fn export_drops_protection(
     way: crate::save::RefusedWay,
     target_name: &str,

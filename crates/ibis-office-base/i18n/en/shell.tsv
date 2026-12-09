@@ -123,6 +123,7 @@ file.start-window	Start Window
 file.new-window	New Window
 file.new	New
 file.recent	Open Recent
+file.recent.clear	Clear Recent Files
 file.export	Export
 view.zoom	Zoom
 insert.image	Picture

@@ -4022,6 +4022,14 @@ impl BaseEditor {
         self.recent_files = crate::recent_files::add(path);
     }
 
+    /// Clear all stored recent file entries and refresh menu bars / start view.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn clear_recent_files(&mut self, cx: &mut Context<Self>) {
+        self.recent_files = crate::recent_files::clear();
+        crate::app::set_app_menus(cx);
+        cx.notify();
+    }
+
     /// The wheel over the workspace with the zoom modifier held (see
     /// `wheel_zooms`) zooms about the pointer: in with the wheel turned up
     /// (away from you), a notch by `WHEEL_ZOOM_STEP`, a trackpad smoothly.
@@ -5979,6 +5987,12 @@ impl Render for BaseEditor {
                 this.open_path_or_raise(action.path.clone(), window, cx);
                 #[cfg(target_family = "wasm")]
                 let _ = (this, action, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::actions::ClearRecentFiles, _, cx| {
+                #[cfg(not(target_family = "wasm"))]
+                this.clear_recent_files(cx);
+                #[cfg(target_family = "wasm")]
+                let _ = (this, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::actions::NewFromTemplate, window, cx| this.new_from_template(window, cx)))
             // Also on the start view (⌘W closes its window; the menu's ファイル > 閉じる was greyed there, #75).

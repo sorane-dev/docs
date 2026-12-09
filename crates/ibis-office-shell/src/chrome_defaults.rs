@@ -108,7 +108,7 @@ pub(crate) fn recent_entries(editor: &BaseEditor) -> Vec<MenuEntry> {
     let recent: Vec<MenuEntry> = if editor.recent_files.is_empty() {
         vec![MenuItem::tr("file.recent.none").disabled(true).into()]
     } else {
-        editor
+        let mut items: Vec<MenuEntry> = editor
             .recent_files
             .iter()
             .take(10)
@@ -125,7 +125,10 @@ pub(crate) fn recent_entries(editor: &BaseEditor) -> Vec<MenuEntry> {
                 let exists = path.is_file();
                 MenuItem::new("file.recent.item", name).icon(icon).disabled(!exists).on(move |this, window, cx| this.open_path_or_raise(path.clone(), window, cx)).into()
             })
-            .collect()
+            .collect();
+        items.push(SEP);
+        items.push(item("file.recent.clear", "delete").on(|this, _, cx| this.clear_recent_files(cx)).into());
+        items
     };
     #[cfg(target_family = "wasm")]
     let recent: Vec<MenuEntry> = {

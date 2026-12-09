@@ -199,9 +199,27 @@ impl BaseEditor {
         self.format_info().extension
     }
 
+    /// Returns `true` when AutoRecover snapshots must not be persisted to disk
+    /// (decrypted `.age`/OpenPGP envelopes or `Restricted` / `読後廃棄` / `持出禁止` / `機密性3` / `TLP:RED`).
+    pub(crate) fn should_skip_autorecover_for_doc(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        let path = self.path.as_deref().or_else(|| self.file_name.as_deref().map(Path::new));
+        #[cfg(target_family = "wasm")]
+        let path = self.file_name.as_deref().map(Path::new);
+        should_skip_autorecover(
+            path,
+            self.sensitivity_label.as_ref(),
+            self.opened_from_encrypted_envelope,
+        )
+    }
+
     /// A snapshot of the open file in the AutoRecover folder (`<name>_autorecover_<id>.<ext>`, the same file each time).
     #[cfg(not(target_family = "wasm"))]
     pub fn write_autorecover_snapshot(&mut self) -> Result<PathBuf, String> {
+        if self.should_skip_autorecover_for_doc() {
+            self.cleanup_active_autorecover_file();
+            return Err("autorecover disabled for protected/restricted document".to_string());
+        }
         let (stem, _) = self.name_parts();
         let config = load_autorecover_config();
         let dir = effective_autorecover_dir(&config);
@@ -226,6 +244,10 @@ impl BaseEditor {
     /// every look of the timer).
     #[cfg(not(target_family = "wasm"))]
     pub fn autorecover_tick_result(&mut self, now_ms: u64) -> Result<bool, String> {
+        if self.should_skip_autorecover_for_doc() {
+            self.cleanup_active_autorecover_file();
+            return Ok(false);
+        }
         let config = load_autorecover_config();
         let doc_freq = crate::format::with_format!(self, autorecover_minutes(self));
         if !config.enabled || self.autorecover_off || doc_freq == Some(0) || !self.has_document || self.is_recovered || !self.document.can_undo() {
@@ -285,6 +307,10 @@ impl BaseEditor {
 
     /// Closed without saving: the snapshot stays as `Unsaved_…` when that is asked for (and there are edits), else it goes.
     pub(crate) fn preserve_or_cleanup_autorecover_on_discard(&mut self) {
+        if self.should_skip_autorecover_for_doc() {
+            self.cleanup_active_autorecover_file();
+            return;
+        }
         #[cfg(not(target_family = "wasm"))]
         {
             let config = load_autorecover_config();
@@ -550,5 +576,57 @@ impl BaseEditor {
 
             .action(crate::chrome::dialog_cancel_definition(cx));
         Some(SidebarPanel::with_footer(text("shell.autorecover.recover-title"), body.into_any_element(), footer))
+    }
+}
+
+/// Returns `true` when AutoRecover snapshots and `Unsaved_*` retention must be skipped
+/// for confidential/restricted documents or encrypted `.age`/OpenPGP envelopes.
+pub(crate) fn should_skip_autorecover(
+    path: Option<&Path>,
+    label: Option<&ibis_formats::sensitivity::SensitivityLabel>,
+    opened_from_encrypted_envelope: bool,
+) -> bool {
+    crate::recent_files::should_omit_from_recent(
+        path.unwrap_or_else(|| Path::new("")),
+        label,
+        opened_from_encrypted_envelope,
+    )
+}
+
+#[cfg(test)]
+mod autorecover_dlp_tests {
+    use super::should_skip_autorecover;
+    use ibis_formats::sensitivity::SensitivityLabel;
+    use std::path::Path;
+
+    #[test]
+    fn skips_autorecover_for_encrypted_envelopes_and_restricted_labels() {
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/plain.docx")), None, true));
+        assert!(should_skip_autorecover(None, None, true));
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/secret.docx.age")), None, false));
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/secret.pdf.gpg")), None, false));
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/secret.xlsx.pgp")), None, false));
+
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/[TLP:RED]_brief.docx")), None, false));
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/[読後廃棄]_notes.docx")), None, false));
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/持出禁止_plan.xlsx")), None, false));
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/[機密性3]_memo.docx")), None, false));
+
+        let restricted = SensitivityLabel::from_name("極秘");
+        assert!(should_skip_autorecover(None, Some(&restricted), false));
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/report.docx")), Some(&restricted), false));
+
+        let mut tagged = SensitivityLabel::from_name("社内限り");
+        tagged.tags = vec!["読後廃棄".to_string()];
+        assert!(should_skip_autorecover(Some(Path::new("/tmp/doc.docx")), Some(&tagged), false));
+    }
+
+    #[test]
+    fn allows_autorecover_for_public_and_internal_documents() {
+        assert!(!should_skip_autorecover(None, None, false));
+        assert!(!should_skip_autorecover(Some(Path::new("/tmp/draft.docx")), None, false));
+
+        let internal = SensitivityLabel::from_name("社内限り");
+        assert!(!should_skip_autorecover(Some(Path::new("/tmp/notes.xlsx")), Some(&internal), false));
     }
 }
