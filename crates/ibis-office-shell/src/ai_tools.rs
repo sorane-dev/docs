@@ -320,7 +320,9 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         },
     ];
     tools.extend(ibis_doc_service::document_tools(ibis_formats::Kind::Workbook)
-        .map(|tool| editor_tool_definition(tool, !matches!(tool.name, "xlsx_find_text" | "xlsx_find_machine_readability_issues" | "xlsx_find_data_quality_issues"))));
+        .map(|tool| editor_tool_definition(tool, true)));
+    tools.push(a11y_lint_tool_definition());
+    tools.extend(delivery_tool_definitions());
     tools
 }
 
@@ -349,11 +351,20 @@ pub(crate) fn sqlite_tool_definitions() -> impl Iterator<Item = ToolDefinition> 
 
 fn editor_tool_definition(descriptor: &ibis_doc_service::Tool, active_sheet: bool) -> ToolDefinition {
     let mut parameters = (descriptor.schema)();
+    let was_required = |params: &Value, key: &str| {
+        params["required"]
+            .as_array()
+            .is_some_and(|req| req.iter().any(|item| item.as_str() == Some(key)))
+    };
+    let req_sheet = was_required(&parameters, "sheet");
+    let req_dest = was_required(&parameters, "destination_sheet");
     if let Some(properties) = parameters["properties"].as_object_mut() {
         properties.remove("document_id");
         if active_sheet {
-            for key in ["sheet", "destination_sheet"] {
-                if let Some(sheet) = properties.get_mut(key) {
+            for (key, is_req) in [("sheet", req_sheet), ("destination_sheet", req_dest)] {
+                if is_req
+                    && let Some(sheet) = properties.get_mut(key)
+                {
                     let description = sheet["description"].as_str().unwrap_or("Worksheet name.");
                     sheet["description"] = json!(format!("{description} Omit to use the active sheet."));
                 }
@@ -361,7 +372,10 @@ fn editor_tool_definition(descriptor: &ibis_doc_service::Tool, active_sheet: boo
         }
     }
     if let Some(required) = parameters["required"].as_array_mut() {
-        required.retain(|name| name != "document_id" && (!active_sheet || !matches!(name.as_str(), Some("sheet" | "destination_sheet"))));
+        required.retain(|name| {
+            name != "document_id"
+                && (!active_sheet || !matches!(name.as_str(), Some("sheet" | "destination_sheet")))
+        });
     }
     ToolDefinition {
         kind: "function",
@@ -669,7 +683,52 @@ pub fn pptx_tool_definitions() -> Vec<ToolDefinition> {
     tools.extend(ibis_doc_service::document_tools(ibis_formats::Kind::Presentation)
         .map(|tool| editor_tool_definition(tool, false)));
     tools.extend(source_tool_definitions(false));
+    tools.push(a11y_lint_tool_definition());
     tools
+}
+
+pub(crate) fn spec_diagnose_tool_definition() -> ToolDefinition {
+    ToolDefinition {
+        kind: "function",
+        function: ToolFunctionDef {
+            name: "spec_diagnose".into(),
+            description: "Run Markdown software specification and international standards (RFC 2119 / ISO / IETF / ITU-T) diagnostics on the active document or provided Markdown text.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "markdown": { "type": "string", "description": "Optional Markdown text to diagnose. Omit to diagnose the active document." },
+                    "mode": { "type": "string", "enum": ["all", "spec", "standards"], "description": "Diagnostic suite to run (default 'all')." }
+                },
+                "additionalProperties": false
+            }),
+        },
+    }
+}
+
+pub(crate) fn a11y_lint_tool_definition() -> ToolDefinition {
+    ToolDefinition {
+        kind: "function",
+        function: ToolFunctionDef {
+            name: "a11y_lint_document".into(),
+            description: "Run WCAG 2.1 AA / DS-671-2 accessibility and design-system lint checks (contrast, heading hierarchy, alt text, CUD chart palette) on the active document, workbook, presentation, or provided Markdown text.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "markdown": { "type": "string", "description": "Optional Markdown text to lint. Omit to lint the active document." },
+                    "design_system": { "type": "string", "description": "Design system profile name (default 'dads')." }
+                },
+                "additionalProperties": false
+            }),
+        },
+    }
+}
+
+pub(crate) fn delivery_tool_definitions() -> Vec<ToolDefinition> {
+    ibis_doc_service::catalog()
+        .iter()
+        .filter(|tool| matches!(tool.name, "delivery_validate_school_record" | "delivery_build_thread_card"))
+        .map(|tool| editor_tool_definition(tool, false))
+        .collect()
 }
 
 /// Tool definitions exposed to the OpenAI-compatible API for word-processing documents (DOCX).
@@ -737,7 +796,6 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
                 }),
             },
         },
-        #[cfg(not(target_family = "wasm"))]
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
@@ -756,7 +814,6 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
                 }),
             },
         },
-        #[cfg(not(target_family = "wasm"))]
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
@@ -801,6 +858,9 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
     tools.extend(ibis_doc_service::document_tools(ibis_formats::Kind::Document)
         .map(|tool| editor_tool_definition(tool, false)));
     tools.extend(source_tool_definitions(true));
+    tools.push(spec_diagnose_tool_definition());
+    tools.push(a11y_lint_tool_definition());
+    tools.extend(delivery_tool_definitions());
     tools
 }
 
@@ -870,9 +930,6 @@ pub struct SlideIndexRequiredArg {
     pub slide_index: usize,
 }
 
-fn default_twenty() -> usize {
-    20
-}
 
 #[derive(Deserialize)]
 pub struct InsertTextBoxArgs {
@@ -1288,15 +1345,16 @@ A --> C
                 let schema = &entries[0].function.parameters;
                 assert!(schema["properties"].get("document_id").is_none());
                 canonical["properties"].as_object_mut().unwrap().remove("document_id");
-                if kind == Kind::Workbook && !matches!(shared.name, "xlsx_find_text" | "xlsx_find_machine_readability_issues" | "xlsx_find_data_quality_issues")
-                    && let Some(sheet) = canonical["properties"].as_object_mut().unwrap().get_mut("sheet")
-                {
-                    *sheet = schema["properties"]["sheet"].clone();
-                    assert!(!schema["required"].as_array().unwrap().contains(&json!("sheet")));
-                }
-                if let Some(sheet) = canonical["properties"].as_object_mut().unwrap().get_mut("destination_sheet") {
-                    *sheet = schema["properties"]["destination_sheet"].clone();
-                    assert!(!schema["required"].as_array().unwrap().contains(&json!("destination_sheet")));
+                let canonical_req = canonical["required"].as_array().cloned().unwrap_or_default();
+                if kind == Kind::Workbook {
+                    for key in ["sheet", "destination_sheet"] {
+                        if canonical_req.contains(&json!(key))
+                            && let Some(sheet) = canonical["properties"].as_object_mut().unwrap().get_mut(key)
+                        {
+                            *sheet = schema["properties"][key].clone();
+                            assert!(!schema["required"].as_array().unwrap().contains(&json!(key)));
+                        }
+                    }
                 }
                 assert_eq!(schema["properties"], canonical["properties"], "{}", shared.name);
             }

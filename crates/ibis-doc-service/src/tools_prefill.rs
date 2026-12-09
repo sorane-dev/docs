@@ -84,22 +84,29 @@ fn preview(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
 
 fn plan(service: &mut Service, args: &Value) -> Result<(Value, SlideId), ToolError> {
     let source = args.str_arg("source")?;
-    let open = service.open_document(args.str_arg("document_id")?)?;
-    let sheets = sheets_of(&open.model)?;
+    let id = args.str_arg("document_id")?;
+    let (signed, sha256) = if let Some(open) = service.documents.get(id) {
+        (open.signed, open.fingerprint.sha256)
+    } else {
+        let src = service.tool_source(id)?;
+        (src.has_signature(), [0u8; 32])
+    };
+    let model = service.tool_document(id)?;
+    let sheets = sheets_of(model)?;
     let (index, _, _) = find_sheet(&sheets, args.str_arg("sheet")?)?;
-    let presentation = open.model.document.presentation();
+    let presentation = model.document.presentation();
     let slide = presentation.slides[*index].id;
     let mut report = review_prefill(
         presentation,
         slide,
-        open.signed,
+        signed,
         args.str_arg("format")?,
         source,
         &args["mappings"],
     )?;
     let mut checksum = Sha256::new();
     checksum.update(b"ibis-prefill-v1");
-    checksum.update(open.fingerprint.sha256);
+    checksum.update(sha256);
     checksum.update(Sha256::digest(source.as_bytes()));
     checksum.update(report.to_string().as_bytes());
     report["preview_id"] = json!(format!("{:x}", checksum.finalize()));
@@ -269,14 +276,16 @@ fn apply(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let command = reviewed_prefill_command(&report, sheet, &args["targets"])?;
     let targets = &args["targets"];
     let id = args.str_arg("document_id")?;
-    let open = service.open_document(id)?;
-    if !open.fingerprint.still(&open.path) {
+    if let Some(open) = service.documents.get(id)
+        && !open.fingerprint.still(&open.path)
+    {
         return Err(stale());
     }
-    execute(&mut open.model, vec![command])?;
+    let model = service.tool_document(id)?;
+    execute(model, vec![command])?;
     Ok(edited(
         id,
-        &open.model,
+        model,
         json!({"applied_targets":targets}),
         Vec::new(),
     ))

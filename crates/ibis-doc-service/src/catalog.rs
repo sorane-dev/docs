@@ -86,25 +86,17 @@ pub fn catalog() -> &'static [Tool] {
         all.extend(crate::tools_spec::tools());
         all.extend(crate::tools_a11y::tools());
         all.extend(document_tools(ibis_formats::Kind::Document).copied());
-        all.extend(tools_docx_read::tools());
-        all.extend(tools_docx_layout::edit_tools());
-        all.extend(tools_docx_more::edit_tools());
-        all.extend(tools_docx_objects::edit_tools());
-        all.extend(tools_docx_set::edit_tools());
-        all.extend(tools_docx_struct::edit_tools());
         all.extend(document_tools(ibis_formats::Kind::Workbook).copied());
-        all.extend(tools_xlsx_read::tools());
-        all.extend(tools_xlsx_set::edit_tools());
-        all.extend(tools_xlsx_struct::edit_tools());
-        all.extend(tools_xlsx_chart::edit_tools());
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        all.extend(crate::tools_xlsx_sql::tools());
-        all.push(crate::tools_prefill::tool());
-        all.push(crate::tools_prefill::apply_tool());
+        all.extend(crate::tools_xlsx_sql::file_tools());
         all.push(crate::tools_delivery::validate_tool());
         all.push(crate::tools_delivery::card_tool());
         all.extend(document_tools(ibis_formats::Kind::Presentation).copied());
-        all.extend(tools_pptx_b::tools());
+        all.extend(
+            tools_pptx_b::tools()
+                .into_iter()
+                .filter(|tool| tool.access == Access::File || !has_document_id(tool)),
+        );
         // Design 159, 3.3: every tool that changes an open document or a file (but not an export, which writes a copy) takes `expected_revision`.
         for tool in &mut all {
             if tool.access != Access::Read && tool.name != "app_export_document" {
@@ -125,6 +117,10 @@ pub fn catalog() -> &'static [Tool] {
     })
 }
 
+fn has_document_id(tool: &Tool) -> bool {
+    (tool.schema)()["properties"].get("document_id").is_some()
+}
+
 /// Catalog entries that operate on a resolved document without file or UI access.
 pub fn document_tools(kind: ibis_formats::Kind) -> impl Iterator<Item = &'static Tool> {
     use std::sync::OnceLock;
@@ -134,10 +130,82 @@ pub fn document_tools(kind: ibis_formats::Kind) -> impl Iterator<Item = &'static
     static XLSX: OnceLock<Vec<Tool>> = OnceLock::new();
     static PPTX: OnceLock<Vec<Tool>> = OnceLock::new();
     let tools: &[Tool] = match kind {
-        Kind::Document => DOCX.get_or_init(|| tools_docx::tools().into_iter().chain(tools_docx::edit_tools()).collect()),
-        Kind::Workbook => XLSX.get_or_init(|| tools_xlsx::tools().into_iter().chain(tools_xlsx::edit_tools()).collect()),
-        Kind::Presentation => PPTX.get_or_init(|| tools_pptx::tools().into_iter().chain(tools_pptx::edit_tools()).collect()),
+        Kind::Document => DOCX.get_or_init(|| {
+            tools_docx::tools()
+                .into_iter()
+                .chain(tools_docx::edit_tools())
+                .chain(tools_docx_read::tools())
+                .chain(tools_docx_layout::edit_tools())
+                .chain(tools_docx_more::edit_tools())
+                .chain(tools_docx_objects::edit_tools())
+                .chain(tools_docx_set::edit_tools())
+                .chain(tools_docx_struct::edit_tools())
+                .collect()
+        }),
+        Kind::Workbook => XLSX.get_or_init(|| {
+            tools_xlsx::tools()
+                .into_iter()
+                .chain(tools_xlsx::edit_tools())
+                .chain(tools_xlsx_read::tools())
+                .chain(tools_xlsx_set::edit_tools())
+                .chain(tools_xlsx_struct::edit_tools())
+                .chain(tools_xlsx_chart::edit_tools())
+                .chain([
+                    crate::tools_xlsx_sql::list_tool(),
+                    crate::tools_prefill::tool(),
+                    crate::tools_prefill::apply_tool(),
+                ])
+                .collect()
+        }),
+        Kind::Presentation => PPTX.get_or_init(|| {
+            tools_pptx::tools()
+                .into_iter()
+                .chain(tools_pptx::edit_tools())
+                .chain(tools_pptx_b::tools())
+                .collect()
+        }),
         _ => &[],
     };
-    tools.iter().filter(|tool| tool.access != Access::File)
+    tools
+        .iter()
+        .filter(|tool| tool.access != Access::File && has_document_id(tool))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn catalog_names_are_unique_and_cover_all_document_tools() {
+        let mut seen = BTreeSet::new();
+        for tool in catalog() {
+            assert!(
+                seen.insert(tool.name),
+                "duplicate tool name in catalog(): {}",
+                tool.name
+            );
+        }
+        for kind in [
+            ibis_formats::Kind::Document,
+            ibis_formats::Kind::Workbook,
+            ibis_formats::Kind::Presentation,
+        ] {
+            let mut kind_seen = BTreeSet::new();
+            for tool in document_tools(kind) {
+                assert!(has_document_id(tool), "{} missing document_id", tool.name);
+                assert!(
+                    kind_seen.insert(tool.name),
+                    "duplicate document_tools({kind:?}): {}",
+                    tool.name
+                );
+                assert!(
+                    seen.contains(tool.name),
+                    "document_tools({kind:?}) entry {} missing from catalog()",
+                    tool.name
+                );
+            }
+        }
+        assert!(seen.contains("pptx_replace_markdown_slide"));
+    }
 }

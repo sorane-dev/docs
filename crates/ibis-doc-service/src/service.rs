@@ -403,10 +403,38 @@ pub fn run_draft_tool(
     document: &mut Document,
     context: DraftToolContext,
     name: &str,
-    arguments: Value,
+    mut arguments: Value,
 ) -> Result<(Value, Vec<ibis_doc_model::Command>), ToolError> {
     let tool = catalog::document_tools(kind).find(|tool| tool.name == name)
         .ok_or_else(|| ToolError::new("unsupported_operation", format!("no draft tool {name}")))?;
+    if kind == Kind::Workbook
+        && let Some(args) = arguments.as_object_mut()
+    {
+        let schema = (tool.schema)();
+        if let Some(required) = schema["required"].as_array() {
+            let active_name = || -> Option<String> {
+                let sheets = crate::tools_xlsx::workbook_sheets(document.presentation());
+                if let Some(active) = context.workbook.active_sheet
+                    && let Some((index, name, _)) = sheets
+                        .iter()
+                        .find(|(idx, _, _)| document.presentation().slides.get(*idx).is_some_and(|s| s.id == active))
+                {
+                    let _ = index;
+                    return Some(name.clone());
+                }
+                sheets.first().map(|(_, name, _)| name.clone())
+            };
+            for key in ["sheet", "destination_sheet"] {
+                let was_required = required.iter().any(|item| item.as_str() == Some(key));
+                let missing = matches!(args.get(key), None | Some(Value::Null));
+                if was_required && missing
+                    && let Some(sheet_name) = active_name()
+                {
+                    args.insert(key.into(), Value::String(sheet_name));
+                }
+            }
+        }
+    }
     run_draft_operation(kind, document, context, arguments, tool.run)
 }
 

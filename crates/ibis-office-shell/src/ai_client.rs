@@ -2634,7 +2634,6 @@ pub(crate) async fn complete_inline_suggestion(prefix: &str, suffix: &str) -> Re
     Ok(clean_inline_suggestion(&text))
 }
 
-#[cfg(not(target_family = "wasm"))]
 pub(crate) fn percent_encode_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.as_bytes() {

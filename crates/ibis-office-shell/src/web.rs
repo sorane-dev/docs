@@ -123,6 +123,20 @@ pub fn local_storage_set(key: &str, value: &str) {
     let _ = local_storage_try_set(key, value);
 }
 
+pub fn local_storage_remove(key: &str) {
+    let Ok(storage) = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("localStorage")) else {
+        return;
+    };
+    if storage.is_null() || storage.is_undefined() {
+        return;
+    }
+    if let Ok(fn_val) = js_sys::Reflect::get(&storage, &JsValue::from_str("removeItem"))
+        && let Ok(remove_item) = fn_val.dyn_into::<js_sys::Function>()
+    {
+        let _ = remove_item.call1(&storage, &JsValue::from_str(key));
+    }
+}
+
 #[wasm_bindgen]
 extern "C" {
     /// Defined by `www/main.ts`: the file picker for several files (`accept` is the list of extensions); an array of `{ name, bytes }`, empty when cancelled.
