@@ -201,55 +201,25 @@ impl SoraneWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let Some(vault) = &self.vault else {
-                self.form_assist.status_message =
-                    Some(("先に Vault フォルダを開いてください。".into(), true));
-                cx.notify();
-                return;
-            };
-            let (rel, content) = starter_profile_markdown(scope);
-            let target = non_clobbering_path(vault.root(), rel);
-            if let Some(parent) = target.parent()
-                && let Err(err) = std::fs::create_dir_all(parent)
-            {
-                self.form_assist.status_message =
-                    Some((format!("フォルダ作成に失敗しました: {err}"), true));
+        let (rel, content) = starter_profile_markdown(scope);
+        let (rel_created, target) = match self.write_vault_text_file(rel, &content, window, cx) {
+            Ok(res) => res,
+            Err(err) => {
+                self.form_assist.status_message = Some((err, true));
                 cx.notify();
                 return;
             }
-            if let Err(err) = std::fs::write(&target, content) {
-                self.form_assist.status_message =
-                    Some((format!("プロフィール作成に失敗しました: {err}"), true));
-                cx.notify();
-                return;
-            }
-            self.refresh_vault_folder(window, cx);
-            if let Some(vault) = &self.vault
-                && let Some(rel_created) = vault.relative_path_for(&target)
-            {
-                self.form_assist.selected_profile_path = Some(rel_created);
-            }
-            self.form_assist.status_message = Some((
-                format!(
-                    "サンプルプロフィールを作成しました: {}",
-                    target.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                false,
-            ));
-            self.open_path_in_split_pane(target, window, cx);
-            cx.notify();
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = (scope, window);
-            self.form_assist.status_message = Some((
-                "プロフィール自動作成はデスクトップ版で利用できます。".into(),
-                true,
-            ));
-            cx.notify();
-        }
+        };
+        self.form_assist.selected_profile_path = Some(rel_created);
+        self.form_assist.status_message = Some((
+            format!(
+                "サンプルプロフィールを作成しました: {}",
+                target.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            false,
+        ));
+        self.open_path_in_split_pane(target, window, cx);
+        cx.notify();
     }
 
     pub(crate) fn save_inferred_form_mapping(
@@ -257,66 +227,44 @@ impl SoraneWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let Some(vault) = self.vault.clone() else {
-                self.form_assist.status_message =
-                    Some(("先に Vault フォルダを開いてください。".into(), true));
-                cx.notify();
-                return;
-            };
-            let Some(editor) = self.active_editor(cx) else {
-                return;
-            };
-            let inferred = {
-                let ed = editor.read(cx);
-                infer_draft_form_mapping_from_sheet(ed.presentation(), ed.current_slide)
-            };
-            let Some((mapping, markdown)) = inferred else {
-                self.form_assist.status_message = Some((
-                    "シートから自動検出できる入力欄が見つかりませんでした。".into(),
-                    true,
-                ));
-                cx.notify();
-                return;
-            };
-            let target = non_clobbering_path(vault.root(), &mapping.path);
-            if let Some(parent) = target.parent()
-                && let Err(err) = std::fs::create_dir_all(parent)
-            {
-                self.form_assist.status_message =
-                    Some((format!("forms/ フォルダ作成に失敗しました: {err}"), true));
-                cx.notify();
-                return;
-            }
-            if let Err(err) = std::fs::write(&target, markdown) {
-                self.form_assist.status_message =
-                    Some((format!("フォーム対応表の保存に失敗しました: {err}"), true));
-                cx.notify();
-                return;
-            }
-            self.refresh_vault_folder(window, cx);
-            if let Some(vault) = &self.vault
-                && let Some(rel_created) = vault.relative_path_for(&target)
-            {
-                self.form_assist.selected_mapping_path = Some(rel_created);
-            }
-            self.form_assist.status_message = Some((
-                format!("フォーム対応表を保存しました（{} 項目）", mapping.fields.len()),
-                false,
-            ));
-            self.open_path_in_split_pane(target, window, cx);
+        if self.vault.is_none() {
+            self.form_assist.status_message =
+                Some(("先に Vault フォルダを開いてください。".into(), true));
             cx.notify();
+            return;
         }
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = window;
+        let Some(editor) = self.active_editor(cx) else {
+            return;
+        };
+        let inferred = {
+            let ed = editor.read(cx);
+            infer_draft_form_mapping_from_sheet(ed.presentation(), ed.current_slide)
+        };
+        let Some((mapping, markdown)) = inferred else {
             self.form_assist.status_message = Some((
-                "フォーム対応表の保存はデスクトップ版で利用できます。".into(),
+                "シートから自動検出できる入力欄が見つかりませんでした。".into(),
                 true,
             ));
             cx.notify();
-        }
+            return;
+        };
+        let (rel_created, target) =
+            match self.write_vault_text_file(&mapping.path, &markdown, window, cx) {
+                Ok(res) => res,
+                Err(err) => {
+                    self.form_assist.status_message =
+                        Some((format!("フォーム対応表の保存に失敗しました: {err}"), true));
+                    cx.notify();
+                    return;
+                }
+            };
+        self.form_assist.selected_mapping_path = Some(rel_created);
+        self.form_assist.status_message = Some((
+            format!("フォーム対応表を保存しました（{} 項目）", mapping.fields.len()),
+            false,
+        ));
+        self.open_path_in_split_pane(target, window, cx);
+        cx.notify();
     }
 
     pub(crate) fn apply_form_assist_to_active_sheet(&mut self, cx: &mut Context<Self>) {
@@ -600,80 +548,74 @@ impl SoraneWorkspace {
     }
 
     pub(crate) fn run_vault_batch_verify(&mut self, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let Some(vault) = self.vault.clone() else {
-                self.form_assist.status_message =
-                    Some(("先に Vault フォルダを開いてください。".into(), true));
-                cx.notify();
-                return;
-            };
-            let jwk_raw = self
-                .form_assist
-                .verifier_jwk_input
-                .read(cx)
-                .value()
-                .trim()
-                .to_string();
-            let issuer_jwk_json = (!jwk_raw.is_empty()).then_some(jwk_raw);
-            let now = Some(current_unix_timestamp());
-
-            let policy = if let Some(req_path) = &self.form_assist.verifier_request_path
-                && let Some(note) = vault
-                    .vault_presentation_requests()
-                    .iter()
-                    .find(|r| &r.path == req_path)
-            {
-                BatchVerifyPolicy::from_request_note(note, issuer_jwk_json, now)
-            } else {
-                BatchVerifyPolicy {
-                    label: "Vault 全件検証".to_string(),
-                    expected_paths: Vec::new(),
-                    expected_vct: None,
-                    issuer_jwk_json,
-                    expected_audience: None,
-                    expected_nonce: None,
-                    now_unix: now,
-                }
-            };
-
-            let mut loaded: Vec<(String, String, Vec<u8>)> = Vec::new();
-            for cred in vault.vault_credentials() {
-                let full = vault.root().join(&cred.path);
-                let ext = full
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or(&cred.format)
-                    .to_string();
-                if let Ok(bytes) = std::fs::read(&full) {
-                    loaded.push((cred.path.clone(), ext, bytes));
-                }
-            }
-            let refs: Vec<(&str, &str, &[u8])> = loaded
-                .iter()
-                .map(|(p, ext, b)| (p.as_str(), ext.as_str(), b.as_slice()))
-                .collect();
-            let report = verify_credential_batch(&refs, &policy);
-            self.form_assist.status_message = Some((
-                format!(
-                    "{} 件の VC を検証しました（検証済 {} · ダイジェストOK {} · 要確認 {} · 無効 {}）",
-                    report.total,
-                    report.verified_count,
-                    report.unchecked_ok_count,
-                    report.needs_review_count,
-                    report.invalid_count
-                ),
-                report.invalid_count > 0,
-            ));
-            self.form_assist.last_verify_report = Some(report);
-            cx.notify();
-        }
-        #[cfg(target_family = "wasm")]
-        {
+        let Some(vault) = self.vault.clone() else {
             self.form_assist.status_message =
-                Some(("一括 VC 検証はデスクトップ版で利用できます。".into(), true));
+                Some(("先に Vault フォルダを開いてください。".into(), true));
             cx.notify();
+            return;
+        };
+        let jwk_raw = self
+            .form_assist
+            .verifier_jwk_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let issuer_jwk_json = (!jwk_raw.is_empty()).then_some(jwk_raw);
+        let now = Some(current_unix_timestamp());
+
+        let policy = if let Some(req_path) = &self.form_assist.verifier_request_path
+            && let Some(note) = vault
+                .vault_presentation_requests()
+                .iter()
+                .find(|r| &r.path == req_path)
+        {
+            BatchVerifyPolicy::from_request_note(note, issuer_jwk_json, now)
+        } else {
+            BatchVerifyPolicy {
+                label: "Vault 全件検証".to_string(),
+                expected_paths: Vec::new(),
+                expected_vct: None,
+                issuer_jwk_json,
+                expected_audience: None,
+                expected_nonce: None,
+                now_unix: now,
+            }
+        };
+
+        let mut loaded: Vec<(String, String, Vec<u8>)> = Vec::new();
+        for cred in vault.vault_credentials() {
+            let ext = std::path::Path::new(&cred.path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or(&cred.format)
+                .to_string();
+            #[cfg(not(target_family = "wasm"))]
+            let bytes = std::fs::read(vault.root().join(&cred.path)).ok();
+            #[cfg(target_family = "wasm")]
+            let bytes = vault.content_for(&cred.path).map(|s| s.as_bytes().to_vec());
+            if let Some(bytes) = bytes {
+                loaded.push((cred.path.clone(), ext, bytes));
+            }
         }
+        let refs: Vec<(&str, &str, &[u8])> = loaded
+            .iter()
+            .map(|(p, ext, b)| (p.as_str(), ext.as_str(), b.as_slice()))
+            .collect();
+        let report = verify_credential_batch(&refs, &policy);
+        self.form_assist.status_message = Some((
+            format!(
+                "{} 件の VC を検証しました（検証済 {} · ダイジェストOK {} · 要確認 {} · 無効 {}）",
+                report.total,
+                report.verified_count,
+                report.unchecked_ok_count,
+                report.needs_review_count,
+                report.invalid_count
+            ),
+            report.invalid_count > 0,
+        ));
+        self.form_assist.last_verify_report = Some(report);
+        cx.notify();
     }
 
     pub(crate) fn export_batch_verify_sheet_md(
@@ -681,96 +623,69 @@ impl SoraneWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let Some(vault) = self.vault.clone() else {
-                return;
-            };
-            let Some(report) = self.form_assist.last_verify_report.as_ref() else {
-                return;
-            };
-            let date = current_date_ymd().unwrap_or_else(|| "undated".to_string());
-            let rel = format!("verifications/{date}-vc-verify.sheet.md");
-            let target = non_clobbering_path(vault.root(), &rel);
-            if let Some(parent) = target.parent()
-                && let Err(err) = std::fs::create_dir_all(parent)
-            {
-                self.form_assist.status_message =
-                    Some((format!("verifications/ 作成失敗: {err}"), true));
+        let Some(report) = self.form_assist.last_verify_report.as_ref() else {
+            return;
+        };
+        let date = current_date_ymd().unwrap_or_else(|| "undated".to_string());
+        let rel = format!("verifications/{date}-vc-verify.sheet.md");
+        let md = render_batch_verify_sheet_md(report);
+        let (_, target) = match self.write_vault_text_file(&rel, &md, window, cx) {
+            Ok(res) => res,
+            Err(err) => {
+                self.form_assist.status_message = Some((format!("BI シート保存失敗: {err}"), true));
                 cx.notify();
                 return;
             }
-            let md = render_batch_verify_sheet_md(report);
-            if let Err(err) = std::fs::write(&target, md) {
-                self.form_assist.status_message =
-                    Some((format!("BI シート保存失敗: {err}"), true));
-                cx.notify();
-                return;
-            }
-            self.refresh_vault_folder(window, cx);
-            self.form_assist.status_message = Some((
-                format!(
-                    "BI 集計シートを保存して開きました: {}",
-                    target.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                false,
-            ));
-            self.open_path_in_split_pane(target, window, cx);
-            cx.notify();
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = window;
-            self.form_assist.status_message =
-                Some(("BI シート出力はデスクトップ版で利用できます。".into(), true));
-            cx.notify();
-        }
+        };
+        self.form_assist.status_message = Some((
+            format!(
+                "BI 集計シートを保存して開きました: {}",
+                target.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            false,
+        ));
+        self.open_path_in_split_pane(target, window, cx);
+        cx.notify();
     }
 
     pub(crate) fn export_batch_verify_csv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let Some(vault) = self.vault.clone() else {
-                return;
-            };
-            let Some(report) = self.form_assist.last_verify_report.as_ref() else {
-                return;
-            };
-            let date = current_date_ymd().unwrap_or_else(|| "undated".to_string());
-            let rel = format!("verifications/{date}-vc-verify.csv");
-            let target = non_clobbering_path(vault.root(), &rel);
-            if let Some(parent) = target.parent()
-                && let Err(err) = std::fs::create_dir_all(parent)
-            {
-                self.form_assist.status_message =
-                    Some((format!("verifications/ 作成失敗: {err}"), true));
-                cx.notify();
-                return;
-            }
-            let csv = render_batch_verify_csv(report);
-            if let Err(err) = std::fs::write(&target, csv) {
+        let Some(report) = self.form_assist.last_verify_report.as_ref() else {
+            return;
+        };
+        let date = current_date_ymd().unwrap_or_else(|| "undated".to_string());
+        let rel = format!("verifications/{date}-vc-verify.csv");
+        let csv = render_batch_verify_csv(report);
+        let (_, target) = match self.write_vault_text_file(&rel, &csv, window, cx) {
+            Ok(res) => res,
+            Err(err) => {
                 self.form_assist.status_message = Some((format!("CSV 保存失敗: {err}"), true));
                 cx.notify();
                 return;
             }
-            self.refresh_vault_folder(window, cx);
-            self.form_assist.status_message = Some((
-                format!(
-                    "検証結果 CSV を保存しました: {}",
-                    target.file_name().unwrap_or_default().to_string_lossy()
-                ),
-                false,
-            ));
-            self.open_path_in_split_pane(target, window, cx);
-            cx.notify();
-        }
+        };
+        let file_name = target
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         #[cfg(target_family = "wasm")]
-        {
-            let _ = window;
-            self.form_assist.status_message =
-                Some(("CSV 出力はデスクトップ版で利用できます。".into(), true));
-            cx.notify();
+        if let Some(editor) = self.active_editor(cx) {
+            let _ = editor.update(cx, |ed, cx| {
+                ed.browser_export(
+                    file_name.clone(),
+                    "text/csv;charset=utf-8",
+                    csv.as_bytes().to_vec(),
+                    window,
+                    cx,
+                );
+            });
         }
+        self.form_assist.status_message = Some((
+            format!("検証結果 CSV を保存しました: {file_name}"),
+            false,
+        ));
+        self.open_path_in_split_pane(target, window, cx);
+        cx.notify();
     }
 
 }

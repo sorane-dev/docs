@@ -62,7 +62,7 @@ impl SoraneWorkspace {
                 Button::new("ws-vc-load-webcrypto-key")
                     .xsmall()
                     .label("WebCrypto 非抽出 Holder 鍵を読み込む (IndexedDB)")
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_click(cx.listener(|_this, _, window, cx| {
                         cx.spawn_in(window, async move |this, cx| {
                             let res =
                                 ibis_office_shell::vc_transport::load_webcrypto_holder_info().await;
