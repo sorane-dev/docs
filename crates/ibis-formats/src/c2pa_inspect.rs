@@ -296,17 +296,187 @@ fn inspect_asset_with_settings(
     }
 }
 
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn scan_jpeg_c2pa_marker(bytes: &[u8]) -> Option<EmbeddedC2paStatus> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut pos = 2usize;
+    let mut has_jumbf = false;
+    let mut has_remote_xmp = false;
+
+    while pos < bytes.len() {
+        if bytes[pos] != 0xFF {
+            return None;
+        }
+        while pos < bytes.len() && bytes[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        let marker = bytes[pos];
+        pos += 1;
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        if matches!(marker, 0x01 | 0xD0..=0xD7) {
+            continue;
+        }
+        if pos + 2 > bytes.len() {
+            return None;
+        }
+        let seg_len = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        if seg_len < 2 || pos + seg_len > bytes.len() {
+            return None;
+        }
+        let payload = &bytes[pos + 2..pos + seg_len];
+        if marker == 0xEB
+            && (payload.starts_with(b"JP")
+                || contains_subslice(payload, b"jumb")
+                || contains_subslice(payload, b"c2pa"))
+        {
+            has_jumbf = true;
+        } else if marker == 0xE1
+            && (payload.starts_with(b"http://ns.adobe.com/xap/1.0/\0")
+                || payload.starts_with(b"http://ns.adobe.com/xmp/extension/\0"))
+            && contains_subslice(payload, b"dcterms:provenance")
+        {
+            has_remote_xmp = true;
+        }
+        pos += seg_len;
+    }
+
+    Some(if has_jumbf {
+        EmbeddedC2paStatus::ValidUntrusted
+    } else if has_remote_xmp {
+        EmbeddedC2paStatus::RemoteOnly
+    } else {
+        EmbeddedC2paStatus::Absent
+    })
+}
+
+fn scan_png_c2pa_marker(bytes: &[u8]) -> Option<EmbeddedC2paStatus> {
+    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.len() < 8 || &bytes[0..8] != PNG_SIG {
+        return None;
+    }
+    let mut pos = 8usize;
+    let mut has_jumbf = false;
+    let mut has_remote_xmp = false;
+
+    while pos + 12 <= bytes.len() {
+        let len =
+            u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+                as usize;
+        let chunk_type = &bytes[pos + 4..pos + 8];
+        let total = 12usize.checked_add(len)?;
+        if pos + total > bytes.len() {
+            return None;
+        }
+        let data = &bytes[pos + 8..pos + 8 + len];
+        if chunk_type == b"caBX" {
+            has_jumbf = true;
+        } else if matches!(chunk_type, b"iTXt" | b"tEXt")
+            && contains_subslice(data, b"dcterms:provenance")
+        {
+            has_remote_xmp = true;
+        }
+        pos += total;
+        if chunk_type == b"IEND" {
+            break;
+        }
+    }
+
+    Some(if has_jumbf {
+        EmbeddedC2paStatus::ValidUntrusted
+    } else if has_remote_xmp {
+        EmbeddedC2paStatus::RemoteOnly
+    } else {
+        EmbeddedC2paStatus::Absent
+    })
+}
+
+fn scan_webp_c2pa_marker(bytes: &[u8]) -> Option<EmbeddedC2paStatus> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return None;
+    }
+    let mut pos = 12usize;
+    let mut has_jumbf = false;
+    let mut has_remote_xmp = false;
+
+    while pos + 8 <= bytes.len() {
+        let fourcc = &bytes[pos..pos + 4];
+        let len = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        let data_end = pos.checked_add(8)?.checked_add(len)?;
+        if data_end > bytes.len() {
+            return None;
+        }
+        let data = &bytes[pos + 8..data_end];
+        if matches!(fourcc, b"C2PA" | b"JUMB" | b"jumb") {
+            has_jumbf = true;
+        } else if fourcc == b"XMP " && contains_subslice(data, b"dcterms:provenance") {
+            has_remote_xmp = true;
+        }
+        let padded = len.checked_add(len & 1)?;
+        pos = pos.checked_add(8)?.checked_add(padded)?;
+    }
+
+    Some(if has_jumbf {
+        EmbeddedC2paStatus::ValidUntrusted
+    } else if has_remote_xmp {
+        EmbeddedC2paStatus::RemoteOnly
+    } else {
+        EmbeddedC2paStatus::Absent
+    })
+}
+
+/// Fast zero-dependency container scan for embedded C2PA JUMBF boxes or remote XMP
+/// `dcterms:provenance` pointers in JPEG, PNG, and WebP assets.
+///
+/// Returns:
+/// - `Some(EmbeddedC2paStatus::ValidUntrusted)` when an embedded JUMBF/C2PA box is present
+///   (caller should invoke cryptographic verification for full trust/signature status),
+/// - `Some(EmbeddedC2paStatus::RemoteOnly)` when only an XMP remote provenance URL is present,
+/// - `Some(EmbeddedC2paStatus::Absent)` when a well-formed JPEG/PNG/WebP container carries no C2PA,
+/// - `None` for formats whose container layout is not scanned inline (such as TIFF or PDF) or
+///   malformed streams that must be delegated to the full C2PA SDK.
+pub fn has_c2pa_container_marker(
+    mime_type: &str,
+    bytes: &[u8],
+) -> Option<EmbeddedC2paStatus> {
+    if bytes.is_empty() || bytes.len() > MAX_SINGLE_IMAGE_BYTES {
+        return None;
+    }
+    match mime_type {
+        "image/jpeg" => scan_jpeg_c2pa_marker(bytes),
+        "image/png" => scan_png_c2pa_marker(bytes),
+        "image/webp" => scan_webp_c2pa_marker(bytes),
+        _ => None,
+    }
+}
+
 #[cfg(any(target_family = "wasm", not(feature = "c2pa-provenance")))]
 fn inspect_asset_wasm(
     location: &str,
     mime_type: &str,
     bytes: &[u8],
 ) -> EmbeddedImageProvenance {
+    let status =
+        has_c2pa_container_marker(mime_type, bytes).unwrap_or(EmbeddedC2paStatus::Unsupported);
     EmbeddedImageProvenance {
         location: location.to_string(),
         mime_type: mime_type.to_string(),
         bytes: bytes.len(),
-        status: EmbeddedC2paStatus::Unsupported,
+        status,
         signer: None,
         issuer: None,
         actions: Vec::new(),
@@ -851,5 +1021,66 @@ mod tests {
         assert_eq!(report.c2pa_images, 1);
         assert_eq!(report.trusted_count, 1);
         assert_eq!(report.ai_generated_count, 1);
+    }
+
+    #[test]
+    fn container_marker_scanner_detects_embedded_remote_and_stripped_c2pa() {
+        let raw_jpg = synthetic_image(ImageFormat::Jpeg);
+        let raw_png = synthetic_image(ImageFormat::Png);
+        assert_eq!(
+            has_c2pa_container_marker("image/jpeg", &raw_jpg),
+            Some(EmbeddedC2paStatus::Absent)
+        );
+        assert_eq!(
+            has_c2pa_container_marker("image/png", &raw_png),
+            Some(EmbeddedC2paStatus::Absent)
+        );
+        assert_eq!(has_c2pa_container_marker("image/tiff", b"II*\0"), None);
+
+        let signed_jpg = sign_synthetic(&raw_jpg, "image/jpeg");
+        let signed_png = sign_synthetic(&raw_png, "image/png");
+        assert_eq!(
+            has_c2pa_container_marker("image/jpeg", &signed_jpg),
+            Some(EmbeddedC2paStatus::ValidUntrusted)
+        );
+        assert_eq!(
+            has_c2pa_container_marker("image/png", &signed_png),
+            Some(EmbeddedC2paStatus::ValidUntrusted)
+        );
+
+        let stripped_jpg = strip_image_provenance(&signed_jpg).unwrap();
+        let stripped_png = strip_image_provenance(&signed_png).unwrap();
+        assert_eq!(
+            has_c2pa_container_marker("image/jpeg", &stripped_jpg),
+            Some(EmbeddedC2paStatus::Absent)
+        );
+        assert_eq!(
+            has_c2pa_container_marker("image/png", &stripped_png),
+            Some(EmbeddedC2paStatus::Absent)
+        );
+
+        let signer =
+            c2pa::create_signer::from_keys(TEST_SIGNER, TEST_KEY, SigningAlg::Es256, None).unwrap();
+        let ctx = C2paContext::new()
+            .with_settings(offline_settings(Some(TEST_ROOT)))
+            .unwrap();
+        let mut remote_builder = Builder::from_context(ctx)
+            .with_definition(serde_json::json!({"title": "Remote", "claim_version": 1}))
+            .unwrap();
+        remote_builder.set_remote_url("https://127.0.0.1:9/remote.c2pa");
+        remote_builder.set_no_embed(true);
+        let mut remote_jpg = Cursor::new(Vec::new());
+        remote_builder
+            .sign(
+                signer.as_ref(),
+                "image/jpeg",
+                &mut Cursor::new(&raw_jpg),
+                &mut remote_jpg,
+            )
+            .unwrap();
+        assert_eq!(
+            has_c2pa_container_marker("image/jpeg", remote_jpg.get_ref()),
+            Some(EmbeddedC2paStatus::RemoteOnly)
+        );
     }
 }

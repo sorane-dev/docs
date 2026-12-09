@@ -352,6 +352,7 @@ impl BaseEditor {
                         if !saved_name.is_empty() {
                             this.file_name = Some(saved_name.into());
                         }
+                        this.image_provenance = None;
                         if !same_revision { return; }
                         this.document.mark_clean();
                         this.is_recovered = false;

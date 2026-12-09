@@ -2604,6 +2604,9 @@ impl BaseEditor {
                     } else if sqlite_workbook_import {
                         let stem = name.rsplit_once('.').map_or(name.as_ref(), |(stem, _)| stem);
                         format!("{stem}.xlsx").into()
+                    } else if production_image {
+                        let stem = name.rsplit_once('.').map_or(name.as_ref(), |(stem, _)| stem);
+                        format!("{stem}.docx").into()
                     } else {
                         name
                     };
@@ -2634,7 +2637,7 @@ impl BaseEditor {
                     this.set_production_image_view(production_image, exposure);
                     this.image_provenance = image_provenance;
                     this.set_opened_source(std::sync::Arc::new(opened.source), production_image);
-                    if !is_tmpl && opened_import.is_none() && !sqlite_workbook_import {
+                    if !is_tmpl && !production_image && opened_import.is_none() && !sqlite_workbook_import {
                         this.web.local_file_handle = handle;
                     }
                     // (A presentation opens without the speaker notes, as a new one does.)

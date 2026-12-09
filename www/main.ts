@@ -161,6 +161,8 @@ declare global {
     ibisOfficeCodecRun: (op: string, bytes: Uint8Array) => Promise<Uint8Array>;
     /** On-demand SQLite/GeoPackage/MDBX Web Worker bridge reusing `@sqlite.org/sqlite-wasm`. */
     ibisOfficeSqliteCall: (method: string, bytes: Uint8Array, arg: string) => Promise<string>;
+    /** On-demand offline C2PA Content Credentials verification Web Worker bridge. */
+    ibisOfficeC2paInspect: (mime: string, bytes: Uint8Array) => Promise<string>;
     /** NDLOCR-Lite v2 IndexedDB model store and dedicated Web Worker bridges. */
     ibisOfficeOcrModelsInstalled: () => Promise<string[]>;
     ibisOfficeOcrCheckQuota: (requiredBytes: number) => Promise<void>;
@@ -1362,6 +1364,20 @@ window.ibisOfficeSqliteCall = async (method, bytes, arg) => {
       table: arg || undefined,
       isMdbx: arg === 'mdbx',
     },
+    { transfer: [copy.buffer] },
+  );
+};
+
+const c2paWorkerPool = new WorkerPoolClient({
+  createWorker: () => new Worker(new URL('./c2pa-worker.js', import.meta.url), { type: 'module' }),
+  idleTtlMs: 60_000,
+});
+window.ibisOfficeC2paInspect = async (mime, bytes) => {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return c2paWorkerPool.call<string>(
+    'inspect',
+    { mime, bytes: copy },
     { transfer: [copy.buffer] },
   );
 };

@@ -95,6 +95,27 @@ pub(crate) async fn decode_dicom_external_frame(bytes: &[u8]) -> Result<Option<V
 extern "C" {
     #[wasm_bindgen(catch, js_name = ibisOfficeSqliteCall)]
     fn sqlite_call_js(method: &str, bytes: &[u8], arg: &str) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeC2paInspect)]
+    fn c2pa_inspect_js(mime: &str, bytes: &[u8]) -> Result<js_sys::Promise, JsValue>;
+}
+
+pub(crate) async fn c2pa_inspect(mime: &str, bytes: &[u8]) -> Result<String, String> {
+    let describe = |error: JsValue| {
+        error
+            .as_string()
+            .or_else(|| {
+                js_sys::Reflect::get(&error, &JsValue::from_str("message"))
+                    .ok()
+                    .and_then(|v| v.as_string())
+            })
+            .unwrap_or_else(|| "C2PA worker inspection failed".to_string())
+    };
+    let val =
+        wasm_bindgen_futures::JsFuture::from(c2pa_inspect_js(mime, bytes).map_err(describe)?)
+            .await
+            .map_err(describe)?;
+    val.as_string()
+        .ok_or_else(|| "C2PA worker returned a non-string response".to_string())
 }
 
 async fn sqlite_call(method: &str, bytes: &[u8], arg: &str) -> Result<String, String> {

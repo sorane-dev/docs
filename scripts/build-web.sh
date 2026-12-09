@@ -101,6 +101,10 @@ RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo build --locked -p ibis-codec
   --target wasm32-unknown-unknown ${FLAGS[@]+"${FLAGS[@]}"}
 wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_codec_web.wasm" \
   --out-dir "$PKG/codec" --target web
+RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo build --locked -p ibis-c2pa-web --lib \
+  --target wasm32-unknown-unknown ${FLAGS[@]+"${FLAGS[@]}"}
+wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_c2pa_web.wasm" \
+  --out-dir "$PKG/c2pa" --target web
 
 if [[ "$PROFILE" == release ]]; then
   if command -v wasm-opt >/dev/null; then
@@ -110,6 +114,8 @@ if [[ "$PROFILE" == release ]]; then
       "$PKG/ocr/ibis_ocr_web_bg.wasm" -o "$PKG/ocr/ibis_ocr_web_bg.wasm"
     wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int \
       "$PKG/codec/ibis_codec_web_bg.wasm" -o "$PKG/codec/ibis_codec_web_bg.wasm"
+    wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int \
+      "$PKG/c2pa/ibis_c2pa_web_bg.wasm" -o "$PKG/c2pa/ibis_c2pa_web_bg.wasm"
   else
     echo "wasm-opt is not installed; the release module skips wasm-opt -O3" >&2
   fi
