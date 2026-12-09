@@ -776,7 +776,9 @@ impl BaseEditor {
                     crate::native_shape_clipboard::svg_as_png(&svg, xs.last().copied().unwrap_or(1.0) as f32, ys.last().copied().unwrap_or(1.0) as f32, 2.0)
                 };
                 #[cfg(not(headless_export))]
-                let png: Option<gpui_kit::Image> = None;
+                let png = self
+                    .render_range_as_picture(range)
+                    .map(|bytes| gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, bytes));
                 match png {
                     Some(png) => {
                         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&png));

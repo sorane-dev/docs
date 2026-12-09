@@ -1815,6 +1815,12 @@ shell.ai.web-unavailable	Помощник ИИ недоступен в веб-в
 shell.ai.service.bedrock	Amazon Bedrock
 shell.ai.dialog.region	Регион
 shell.ai.dialog.aws-note	Учетные данные AWS читаются при использовании подключения из переменных среды (AWS_ACCESS_KEY_ID и т. п.), профиля (AWS_PROFILE) или входа через aws sso login. Они не сохраняются.
+shell.ai.dialog.aws-profile	Профиль AWS
+shell.ai.dialog.aws-profile-auto	Авто (AWS_PROFILE / default)
+shell.ai.dialog.aws-sso-signin	Войти в AWS SSO
+shell.ai.dialog.aws-sso-signing-in	Ожидание подтверждения в браузере...
+shell.ai.dialog.aws-sso-code	Код подтверждения (скопирован): {code}
+shell.ai.dialog.aws-sso-done	Выполнен вход в AWS SSO
 shell.ai.error.aws-credentials	Не удалось подключиться. Учетные данные AWS не найдены.
 shell.ai.error.aws-sso-login	Не удалось подключиться. Войдите в AWS (aws sso login).
 shell.ai.error.no-model	Не удалось подключиться. Введите модель.

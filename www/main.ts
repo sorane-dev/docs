@@ -27,6 +27,7 @@ import init, {
   pdf_merge_files,
   pdf_transform_pages,
   open_local_file,
+  insert_dropped_image,
   open_workspace_ifc,
   set_web_vault_tree,
   hydrate_web_vault_file,
@@ -47,8 +48,10 @@ import { SubsetLoader, subsetsOf, type BlockStore } from './subset-fetch.js';
 import type { IbisOfficeEvent } from './ibisoffice-host.js';
 
 import { BRAND_NAME } from './brand.js';
+import { installA11yDomBridge } from './sorane-a11y-dom.js';
 import { installSpeechBridge } from './sorane-speech.js';
 
+installA11yDomBridge();
 installSpeechBridge();
 import { formatTimestampNoteName, suggestNoteFileNameFromContent } from './note-naming.js';
 import { loadWasm } from './wasm-loader.js';
@@ -160,6 +163,7 @@ declare global {
     ibisOfficeFontFetchText: (url: string) => Promise<string>;
     ibisOfficeFontsInstalled: () => Promise<{ file: string; size: number }[]>;
     ibisOfficeFontDownload: (file: string, url: string, size: number) => Promise<number>;
+    ibisOfficeFontStoreBytes: (file: string, bytes: Uint8Array) => Promise<number>;
     ibisOfficeFontsLoad: () => Promise<Uint8Array[]>;
     /**
      * Called from Rust for the blocks of the fonts (GitHub issue #157, stage 2): what `loader-manifest.json` lists (a JSON text of the fonts, their typefaces and each block's
@@ -583,6 +587,32 @@ async function fontDownload(file: string, url: string, size: number): Promise<nu
     tx.objectStore('fonts').put({ size: total, chunks }, file);
     await idbDone(tx);
     return total;
+  } catch (error) {
+    const tx = db.transaction('chunks', 'readwrite');
+    tx.objectStore('chunks').delete(IDBKeyRange.bound([file, 0], [file, Number.MAX_SAFE_INTEGER]));
+    await idbDone(tx).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function fontStoreBytes(file: string, bytes: Uint8Array): Promise<number> {
+  const db = await fontsDb();
+  const clearTx = db.transaction('chunks', 'readwrite');
+  clearTx.objectStore('chunks').delete(IDBKeyRange.bound([file, 0], [file, Number.MAX_SAFE_INTEGER]));
+  await idbDone(clearTx).catch(() => undefined);
+  let chunks = 0;
+  try {
+    for (let offset = 0; offset < bytes.length; offset += FONT_CHUNK) {
+      const chunk = bytes.slice(offset, Math.min(bytes.length, offset + FONT_CHUNK));
+      const tx = db.transaction('chunks', 'readwrite');
+      tx.objectStore('chunks').put(chunk, [file, chunks]);
+      await idbDone(tx);
+      chunks += 1;
+    }
+    const tx = db.transaction('fonts', 'readwrite');
+    tx.objectStore('fonts').put({ size: bytes.length, chunks }, file);
+    await idbDone(tx);
+    return bytes.length;
   } catch (error) {
     const tx = db.transaction('chunks', 'readwrite');
     tx.objectStore('chunks').delete(IDBKeyRange.bound([file, 0], [file, Number.MAX_SAFE_INTEGER]));
@@ -1206,6 +1236,7 @@ window.ibisOfficeMathFont = async () => {
 };
 window.ibisOfficeFontsInstalled = fontsInstalled;
 window.ibisOfficeFontDownload = fontDownload;
+window.ibisOfficeFontStoreBytes = fontStoreBytes;
 window.ibisOfficeFontsLoad = fontsLoad;
 window.ibisOfficeFontLoadOne = fontLoadOne;
 
@@ -1360,6 +1391,8 @@ function extensionOf(name: string): string {
   return at >= 0 ? name.slice(at + 1).toLowerCase() : '';
 }
 
+const DROPPABLE_IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'tif', 'tiff', 'emf', 'wmf']);
+
 function installLocalFileDrop(): void {
   const over = (event: DragEvent) => {
     if (event.dataTransfer?.types.includes('Files')) {
@@ -1368,21 +1401,51 @@ function installLocalFileDrop(): void {
   };
   window.addEventListener('dragover', over);
   window.addEventListener('drop', (event) => {
-    const item = event.dataTransfer?.items?.[0];
-    if (!item || item.kind !== 'file') return;
+    const dt = event.dataTransfer;
+    if (!dt) return;
+    const itemEntries = Array.from(dt.items ?? [])
+      .filter((it) => it.kind === 'file')
+      .map((item) => ({
+        handlePromise: handleFromDropItem(item),
+        fallbackFile: item.getAsFile(),
+      }));
+    const fallbackFiles = itemEntries.length === 0 ? Array.from(dt.files ?? []) : [];
+    if (itemEntries.length === 0 && fallbackFiles.length === 0) return;
     event.preventDefault();
     void (async () => {
-      const handle = await handleFromDropItem(item);
-      if (handle) {
-        const file = await handle.getFile();
-        if (![...OPEN_EXTENSIONS].includes(extensionOf(file.name) as typeof OPEN_EXTENSIONS[number])) return;
-        const picked = { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), handle };
-        openLocalPicked(picked);
-        return;
+      const resolved: { name: string; bytes: Uint8Array; handle?: FileSystemFileHandle }[] = [];
+      if (itemEntries.length > 0) {
+        for (const entry of itemEntries) {
+          const handle = await entry.handlePromise;
+          if (handle) {
+            const file = await handle.getFile();
+            resolved.push({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), handle });
+          } else if (entry.fallbackFile) {
+            resolved.push({
+              name: entry.fallbackFile.name,
+              bytes: new Uint8Array(await entry.fallbackFile.arrayBuffer()),
+            });
+          }
+        }
+      } else {
+        for (const file of fallbackFiles) {
+          resolved.push({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
+        }
       }
-      const file = item.getAsFile();
-      if (!file || ![...OPEN_EXTENSIONS].includes(extensionOf(file.name) as typeof OPEN_EXTENSIONS[number])) return;
-      openLocalPicked({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
+      for (const picked of resolved) {
+        const ext = extensionOf(picked.name);
+        if (DROPPABLE_IMAGE_EXTENSIONS.has(ext)) {
+          try {
+            if (insert_dropped_image(picked.name, picked.bytes)) {
+              continue;
+            }
+          } catch {
+            // Fall through to normal document open if editor is not ready.
+          }
+        }
+        if (![...OPEN_EXTENSIONS].includes(ext as typeof OPEN_EXTENSIONS[number])) continue;
+        openLocalPicked(picked);
+      }
     })();
   });
 }

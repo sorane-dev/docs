@@ -11,7 +11,11 @@ impl SoraneWorkspace {
             .active_editor(cx)
             .is_some_and(|e| e.read(cx).is_ai_assistant_open());
 
-        let ribbon_btn = |id: &'static str, label: &'static str, tip: &'static str, active: bool| {
+        let ribbon_btn_inner = |id: &'static str,
+                                label: &'static str,
+                                tip: &'static str,
+                                pressed: Option<bool>| {
+            let active = pressed.unwrap_or(false);
             div()
                 .id(id)
                 .w(px(30.))
@@ -22,6 +26,11 @@ impl SoraneWorkspace {
                 .justify_center()
                 .cursor_pointer()
                 .text_size(px(14.))
+                .role(Role::Button)
+                .aria_label(tip)
+                .when_some(pressed, |d, state| {
+                    d.aria_toggled(if state { Toggled::True } else { Toggled::False })
+                })
                 .when(active, |d| {
                     d.bg(theme.accent)
                         .text_color(theme.accent_foreground)
@@ -34,9 +43,17 @@ impl SoraneWorkspace {
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
                 .child(label)
         };
+        let ribbon_toggle_btn = |id: &'static str, label: &'static str, tip: &'static str, active: bool| {
+            ribbon_btn_inner(id, label, tip, Some(active))
+        };
+        let ribbon_btn = |id: &'static str, label: &'static str, tip: &'static str| {
+            ribbon_btn_inner(id, label, tip, None)
+        };
 
         v_flex()
             .id("sorane-activity-ribbon")
+            .role(Role::Toolbar)
+            .aria_label("アクティビティリボン")
             .w(px(RIBBON_WIDTH))
             .flex_shrink_0()
             .h_full()
@@ -52,7 +69,7 @@ impl SoraneWorkspace {
                     .gap(px(6.))
                     .items_center()
                     .child(
-                        ribbon_btn(
+                        ribbon_toggle_btn(
                             "ribbon-vault",
                             "📁",
                             "Vault ファイルツリー (⌘B)",
@@ -70,7 +87,7 @@ impl SoraneWorkspace {
                         })),
                     )
                     .child(
-                        ribbon_btn(
+                        ribbon_toggle_btn(
                             "ribbon-search",
                             "🔍",
                             "Vault 全文検索",
@@ -87,7 +104,7 @@ impl SoraneWorkspace {
                         })),
                     )
                     .child(
-                        ribbon_btn(
+                        ribbon_toggle_btn(
                             "ribbon-tags",
                             "#",
                             "タグブラウザ",
@@ -103,7 +120,7 @@ impl SoraneWorkspace {
                         })),
                     )
                     .child(
-                        ribbon_btn(
+                        ribbon_toggle_btn(
                             "ribbon-git",
                             "🌿",
                             "Git 変更・履歴",
@@ -120,7 +137,7 @@ impl SoraneWorkspace {
                         })),
                     )
                     .child(
-                        ribbon_btn(
+                        ribbon_toggle_btn(
                             "ribbon-base-view",
                             "📊",
                             "Live Base View (PDF / MD / XLSX / CSV 横断一覧)",
@@ -135,7 +152,7 @@ impl SoraneWorkspace {
                         })),
                     )
                     .child(
-                        ribbon_btn(
+                        ribbon_toggle_btn(
                             "ribbon-quick-switcher",
                             "⌘",
                             "クイックスイッチャー (⌘O)",
@@ -146,7 +163,7 @@ impl SoraneWorkspace {
                         })),
                     )
                     .child(
-                        ribbon_btn(
+                        ribbon_toggle_btn(
                             "ribbon-split",
                             "◫",
                             "左右ペイン分割 (⌘\\)",
@@ -161,7 +178,6 @@ impl SoraneWorkspace {
                             "ribbon-new-md",
                             "✎",
                             "新規 Markdown ノート (⌥⌘N)",
-                            false,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.new_markdown_note(window, cx);
@@ -172,7 +188,6 @@ impl SoraneWorkspace {
                             "ribbon-daily-note",
                             "📅",
                             "デイリーノートを開く (⌥⌘D)",
-                            false,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_daily_note(window, cx);
@@ -183,7 +198,6 @@ impl SoraneWorkspace {
                             "ribbon-command-palette",
                             "⚡",
                             "コマンドパレット (⌘P)",
-                            false,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_command_palette(window, cx);
@@ -199,14 +213,13 @@ impl SoraneWorkspace {
                             "ribbon-open-folder",
                             "📂",
                             "フォルダ（Vault）を開く (⇧⌘O)",
-                            false,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.pick_vault_folder(window, cx);
                         })),
                     )
                     .child(
-                        ribbon_btn(
+                        ribbon_toggle_btn(
                             "ribbon-outline",
                             "☰",
                             "アウトライン (⇧⌘U)",
@@ -217,7 +230,7 @@ impl SoraneWorkspace {
                         })),
                     )
                     .child(
-                        ribbon_btn(
+                        ribbon_toggle_btn(
                             "ribbon-backlinks",
                             "⇄",
                             "リンク: 被リンク・発リンク (⇧⌘B)",
@@ -234,7 +247,7 @@ impl SoraneWorkspace {
                         })),
                     )
                     .child(
-                        ribbon_btn(
+                        ribbon_toggle_btn(
                             "ribbon-graph",
                             "◎",
                             "ローカルリンクグラフ",
@@ -251,7 +264,7 @@ impl SoraneWorkspace {
                         })),
                     )
                     .child(
-                        ribbon_btn(
+                        ribbon_toggle_btn(
                             "ribbon-form-assist",
                             "📝",
                             "フォーム入力支援 (Form Assist)",
@@ -271,10 +284,10 @@ impl SoraneWorkspace {
                         })),
                     )
                     .child(
-                        ribbon_btn(
+                        ribbon_toggle_btn(
                             "ribbon-ai",
                             "✨",
-                            "AI アシスタント (⇧⌘L)",
+                            "AIアシスタント (⇧⌘L)",
                             ai_active,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -296,6 +309,8 @@ impl SoraneWorkspace {
 
         let mut tab_strip = h_flex()
             .id(SharedString::from(format!("pane-tabs-{}", pane_id.0)))
+            .role(Role::TabList)
+            .aria_label("ドキュメントタブ")
             .h(px(34.))
             .flex_shrink_0()
             .px_2()
@@ -307,6 +322,8 @@ impl SoraneWorkspace {
             .child(
                 div()
                     .id(SharedString::from(format!("pane-back-{}", pane_id.0)))
+                    .role(Role::Button)
+                    .aria_label("戻る")
                     .px(px(4.))
                     .py(px(2.))
                     .rounded(px(4.))
@@ -325,6 +342,8 @@ impl SoraneWorkspace {
             .child(
                 div()
                     .id(SharedString::from(format!("pane-fwd-{}", pane_id.0)))
+                    .role(Role::Button)
+                    .aria_label("進む")
                     .px(px(4.))
                     .py(px(2.))
                     .rounded(px(4.))
@@ -356,9 +375,18 @@ impl SoraneWorkspace {
             } else {
                 tab.title.clone()
             };
+            let tab_a11y_label = match (dirty, is_pinned) {
+                (true, true) => format!("{badge} {}（未保存・固定）", tab.title),
+                (true, false) => format!("{badge} {}（未保存）", tab.title),
+                (false, true) => format!("{badge} {}（固定）", tab.title),
+                (false, false) => format!("{badge} {}", tab.title),
+            };
             tab_strip = tab_strip.child(
                 h_flex()
                     .id(SharedString::from(format!("tab-{}-{}", pane_id.0, tab.id.0)))
+                    .role(Role::Tab)
+                    .aria_selected(is_active_tab)
+                    .aria_label(tab_a11y_label)
                     .h(px(26.))
                     .max_w(px(210.))
                     .px_2()
@@ -388,6 +416,8 @@ impl SoraneWorkspace {
                     .child(if is_pinned {
                         div()
                             .id(SharedString::from(format!("tab-unpin-{}-{}", pane_id.0, tab.id.0)))
+                            .role(Role::Button)
+                            .aria_label("タブの固定を解除")
                             .px(px(3.))
                             .rounded(px(3.))
                             .text_size(px(10.))
@@ -401,6 +431,8 @@ impl SoraneWorkspace {
                     } else {
                         div()
                             .id(SharedString::from(format!("tab-close-{}-{}", pane_id.0, tab.id.0)))
+                            .role(Role::Button)
+                            .aria_label("タブを閉じる")
                             .px(px(3.))
                             .rounded(px(3.))
                             .text_size(px(11.))
@@ -431,6 +463,11 @@ impl SoraneWorkspace {
                 Button::new(SharedString::from(format!("pane-toolbar-toggle-{}", pane_id.0)))
                     .ghost()
                     .xsmall()
+                    .accessibility_label(if active_toolbar_shown {
+                        "ツールバーを隠す"
+                    } else {
+                        "ツールバーを表示"
+                    })
                     .label(if active_toolbar_shown { "ツールバー隠す" } else { "ツールバー" })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(tab) = this.pane_mut(pane_id).and_then(|p| p.active_mut()) {
@@ -443,6 +480,7 @@ impl SoraneWorkspace {
                 Button::new(SharedString::from(format!("pane-add-tab-{}", pane_id.0)))
                     .ghost()
                     .xsmall()
+                    .accessibility_label("新しいタブ")
                     .label("+")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.new_tab_in_pane(pane_id, None, window, cx);
@@ -634,6 +672,8 @@ impl SoraneWorkspace {
 
         h_flex()
             .id("sorane-status-bar")
+            .role(Role::Status)
+            .aria_label("ステータスバー")
             .h(px(24.))
             .flex_shrink_0()
             .px_3()
@@ -649,9 +689,12 @@ impl SoraneWorkspace {
                     .gap_3()
                     .items_center()
                     .when_some(vault_label, |row, label| {
+                        let vault_aria = format!("Vault: {label}");
                         row.child(
                             div()
                                 .id("ws-status-vault")
+                                .role(Role::Button)
+                                .aria_label(vault_aria)
                                 .cursor_pointer()
                                 .px_1()
                                 .rounded(px(3.))
@@ -677,9 +720,12 @@ impl SoraneWorkspace {
                         )
                     })
                     .when_some(git_label, |row, label| {
+                        let git_aria = format!("Git: {label}");
                         row.child(
                             div()
                                 .id("ws-status-git")
+                                .role(Role::Button)
+                                .aria_label(git_aria)
                                 .cursor_pointer()
                                 .px_1()
                                 .rounded(px(3.))
@@ -697,9 +743,12 @@ impl SoraneWorkspace {
                         format!("{total_tabs} タブ")
                     })
                     .when_some(self.vault_notice.clone(), |row, notice| {
+                        let notice_aria = format!("通知: {notice}");
                         row.child(
                             div()
                                 .id("ws-status-notice")
+                                .role(Role::Button)
+                                .aria_label(notice_aria)
                                 .cursor_pointer()
                                 .px_1()
                                 .rounded(px(3.))

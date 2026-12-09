@@ -56,6 +56,7 @@ pub(crate) fn damaged_workbook() -> Option<PathBuf> {
 /// Panel state for opening and repairing a damaged workbook.
 pub(crate) struct RepairWorkbookPanel {
     pub(crate) file_path: Option<PathBuf>,
+    pub(crate) file_bytes: Option<(String, Vec<u8>)>,
     pub(crate) file_path_input: Entity<InputState>,
     pub(crate) mode: RepairMode,
     pub(crate) status_message: Option<String>,
@@ -68,6 +69,7 @@ impl RepairWorkbookPanel {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(""));
         Self {
             file_path: None,
+            file_bytes: None,
             file_path_input: input,
             mode: RepairMode::Repair,
             status_message: None,
@@ -81,6 +83,7 @@ impl RepairWorkbookPanel {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text_val));
         Self {
             file_path: Some(path),
+            file_bytes: None,
             file_path_input: input,
             mode: RepairMode::Repair,
             status_message: None,
@@ -96,7 +99,7 @@ impl BaseEditor {
     pub(crate) fn open_xlsx_repair_damaged(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match damaged_workbook() {
             Some(path) => self.open_xlsx_repair_file(path, window, cx),
-            None => {}
+            None => self.open_xlsx_repair_panel(window, cx),
         }
     }
 
@@ -143,55 +146,72 @@ impl BaseEditor {
             let s = val.trim();
             (!s.is_empty()).then(|| PathBuf::from(s))
         });
+        let file_bytes = panel.file_bytes.clone();
         let mode = panel.mode;
 
-        let Some(path) = path else {
-            if let Some(panel) = self.wb_mut().panels.repair.as_mut() {
-                panel.error_message = Some(text("xlsx.repair.error-no-file").to_string());
-            }
-            cx.notify();
-            return;
-        };
-
-        if !path.exists() {
-            if let Some(panel) = self.wb_mut().panels.repair.as_mut() {
-                panel.error_message = Some(text("xlsx.repair.error-not-found").to_string());
-            }
-            cx.notify();
-            return;
-        }
-
-        let data = match std::fs::read(&path) {
-            Ok(d) => d,
-            Err(e) => {
+        let (doc_name_str, data, real_path) = if let Some((picked_name, bytes)) = file_bytes {
+            let name = if picked_name.trim().is_empty() {
+                "RepairedWorkbook.xlsx".to_string()
+            } else {
+                picked_name
+            };
+            (name, bytes, None)
+        } else {
+            let Some(path) = path else {
                 if let Some(panel) = self.wb_mut().panels.repair.as_mut() {
-                    panel.error_message = Some(format!("{}: {}", text("xlsx.repair.error-read"), e));
+                    panel.error_message = Some(text("xlsx.repair.error-no-file").to_string());
+                }
+                cx.notify();
+                return;
+            };
+
+            if !path.exists() {
+                if let Some(panel) = self.wb_mut().panels.repair.as_mut() {
+                    panel.error_message = Some(text("xlsx.repair.error-not-found").to_string());
                 }
                 cx.notify();
                 return;
             }
+
+            let data = match std::fs::read(&path) {
+                Ok(d) => d,
+                Err(e) => {
+                    if let Some(panel) = self.wb_mut().panels.repair.as_mut() {
+                        panel.error_message = Some(format!("{}: {}", text("xlsx.repair.error-read"), e));
+                    }
+                    cx.notify();
+                    return;
+                }
+            };
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "RepairedWorkbook.xlsx".to_string());
+            (name, data, Some(path))
         };
 
         match repair_workbook(&data, mode) {
             Ok(repaired) => {
                 let report = repaired.report.clone();
-                let doc_name: SharedString = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "RepairedWorkbook.xlsx".to_string())
-                    .into();
+                let doc_name: SharedString = doc_name_str.clone().into();
 
                 self.load(repaired.presentation, doc_name, window, cx);
                 self.source = Some(Arc::new(repaired.source));
-                self.set_file_path(Some(path.clone()));
+                self.set_file_path(real_path.clone());
                 self.is_repaired = true;
                 self.repair_summary = Some(report.summary_text());
                 self.repair_report = Some(report.clone());
 
                 let mut new_panel = RepairWorkbookPanel::new(window, cx);
-                let path_disp = path.to_string_lossy().to_string();
+                let path_disp = real_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|| doc_name_str.clone());
                 new_panel.file_path_input.update(cx, |input, cx| input.set_value(path_disp, window, cx));
-                new_panel.file_path = Some(path);
+                new_panel.file_path = real_path.clone();
+                if real_path.is_none() {
+                    new_panel.file_bytes = Some((doc_name_str, data));
+                }
                 new_panel.mode = mode;
                 new_panel.report = Some(report);
                 new_panel.status_message = Some(text("xlsx.repair.success-msg").to_string());
@@ -341,35 +361,21 @@ impl BaseEditor {
                     .gap_1()
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_sm().child(text("xlsx.repair.file-label")))
                     .child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .child(div().flex_1().child(crate::shell::chrome::text_field(&file_input).full_width()))
-                            .child(
-                                crate::shell::chrome::action_button("repair-browse-btn")
-                                    .small()
-                                    .label(text("xlsx.repair.browse-btn"))
-                                    .on_click(cx.listener(|_this, _, window, cx| {
-                                        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
-                                            files: true,
-                                            directories: false, extensions: Vec::new(),
-                                            multiple: false,
-                                            prompt: Some(text("xlsx.repair.prompt-file").into()),
-                                        });
-                                        cx.spawn_in(window, async move |this, cx| {
-                                            let Ok(Ok(Some(paths))) = picked.await else { return };
-                                            let Some(path) = paths.into_iter().next() else { return };
-                                            this.update_in(cx, |this, window, cx| {
-                                                if let Some(panel) = this.wb_mut().panels.repair.as_mut() {
-                                                    let s = path.to_string_lossy().to_string();
-                                                    panel.file_path_input.update(cx, |input, cx| input.set_value(s, window, cx));
-                                                    panel.file_path = Some(path);
-                                                }
-                                                cx.notify();
-                                            }).ok();
-                                        }).detach();
-                                    })),
-                            ),
+                        crate::shell::chrome::text_field(&file_input)
+                            .full_width()
+                            .path_picker("repair-browse-btn", crate::shell::chrome::PathMode::File, &["xlsx", "xlsm", "xltx", "xltm"], cx, |this, path, _, _| {
+                                if let Some(panel) = this.wb_mut().panels.repair.as_mut() {
+                                    panel.file_path = Some(path);
+                                    panel.file_bytes = None;
+                                }
+                            })
+                            .web_bytes_picker(|this, name, bytes, window, cx| {
+                                if let Some(panel) = this.wb_mut().panels.repair.as_mut() {
+                                    panel.file_path_input.update(cx, |input, cx| input.set_value(name.clone(), window, cx));
+                                    panel.file_path = None;
+                                    panel.file_bytes = Some((name, bytes));
+                                }
+                            }),
                     ),
             )
             .child(

@@ -7,5 +7,5 @@
     "lib": ["es2022", "dom", "dom.iterable"]
   },
   "files": [],
-  "include": ["host-loader.ts", "ibisoffice-host.ts", "chunked-fetch.ts", "subset-fetch.ts", "local-file.ts", "pwa-register.ts", "pwa-sw-logic.ts", "sorane-speech.ts", "test/*.ts", "language.ts"]
+  "include": ["host-loader.ts", "ibisoffice-host.ts", "chunked-fetch.ts", "subset-fetch.ts", "local-file.ts", "pwa-register.ts", "pwa-sw-logic.ts", "sorane-speech.ts", "sorane-a11y-dom.ts", "test/*.ts", "language.ts"]
 }

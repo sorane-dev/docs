@@ -1815,6 +1815,12 @@ shell.ai.web-unavailable	AI 도우미는 웹 브라우저 버전에서 사용할
 shell.ai.service.bedrock	Amazon Bedrock
 shell.ai.dialog.region	리전
 shell.ai.dialog.aws-note	AWS 자격 증명은 연결을 사용할 때 환경(AWS_ACCESS_KEY_ID 등), 프로필(AWS_PROFILE) 또는 aws sso login 로그인에서 읽습니다. 보관하지 않습니다.
+shell.ai.dialog.aws-profile	AWS 프로필
+shell.ai.dialog.aws-profile-auto	자동(AWS_PROFILE / default)
+shell.ai.dialog.aws-sso-signin	AWS SSO에 로그인
+shell.ai.dialog.aws-sso-signing-in	브라우저 승인 대기 중...
+shell.ai.dialog.aws-sso-code	인증 코드(복사됨): {code}
+shell.ai.dialog.aws-sso-done	AWS SSO에 로그인했습니다
 shell.ai.error.aws-credentials	연결할 수 없습니다. AWS 자격 증명을 찾을 수 없습니다.
 shell.ai.error.aws-sso-login	연결할 수 없습니다. AWS에 로그인하십시오(aws sso login).
 shell.ai.error.no-model	연결할 수 없습니다. 모델을 입력하십시오.

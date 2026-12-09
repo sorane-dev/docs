@@ -26,6 +26,7 @@
     "sorane-google-vault.ts",
     "sorane-webcrypto-vc.ts",
     "sorane-github-vault.ts",
-    "sorane-speech.ts"
+    "sorane-speech.ts",
+    "sorane-a11y-dom.ts"
   ]
 }

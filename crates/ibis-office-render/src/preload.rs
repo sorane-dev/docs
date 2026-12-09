@@ -1260,7 +1260,7 @@ fn jpeg_components(data: &[u8]) -> Option<u8> {
 }
 
 /// A CMYK or YCCK JPEG as an RGB PNG.
-#[cfg(all(feature = "export", not(target_family = "wasm")))]
+#[cfg(any(feature = "export", target_family = "wasm"))]
 fn cmyk_jpeg_as_png(data: &[u8]) -> Option<Vec<u8>> {
     use image::ImageEncoder as _;
     // The four planes are read as they are; the profile inside the picture (whatever its connection space), else the CMYK converter in use (the chosen
@@ -1272,7 +1272,7 @@ fn cmyk_jpeg_as_png(data: &[u8]) -> Option<Vec<u8>> {
     Some(png)
 }
 
-#[cfg(any(not(feature = "export"), target_family = "wasm"))]
+#[cfg(not(any(feature = "export", target_family = "wasm")))]
 fn cmyk_jpeg_as_png(_: &[u8]) -> Option<Vec<u8>> {
     None
 }

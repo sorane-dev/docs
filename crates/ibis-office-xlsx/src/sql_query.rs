@@ -426,7 +426,6 @@ impl BaseEditor {
         .detach();
     }
 
-    #[cfg(not(target_family = "wasm"))]
     /// データ > SQL のクエリをすべて更新: every SQL query of the book (at most 12) over the files picked once (each input takes the file of its name);
     /// a query whose files are missing, or whose check is over its limit, is left as it was and named in the message.
     pub(crate) fn refresh_all_sql_queries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -436,11 +435,23 @@ impl BaseEditor {
         if queries.is_empty() {
             return self.set_status(text("query.sql-none").to_string(), cx);
         }
+        #[cfg(not(target_family = "wasm"))]
         let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions { files: true, directories: false, extensions: all_extensions(), multiple: true, prompt: None });
         let document_id = self.file_id;
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else { return };
-            let named: Vec<(String, PathBuf)> = paths.into_iter().map(|p| (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), p)).collect();
+            #[cfg(not(target_family = "wasm"))]
+            let named: Vec<(String, Located)> = {
+                let Ok(Ok(Some(paths))) = picked.await else { return };
+                paths.into_iter().map(|p| (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), p)).collect()
+            };
+            #[cfg(target_family = "wasm")]
+            let named: Vec<(String, Located)> = {
+                let Ok(files) = crate::web::pick_files(&web_input_extensions()).await else { return };
+                if files.is_empty() {
+                    return;
+                }
+                files.into_iter().map(|(name, bytes)| (name, std::sync::Arc::new(bytes))).collect()
+            };
             let results = cx
                 .background_executor()
                 .spawn({
@@ -451,7 +462,7 @@ impl BaseEditor {
                             .map(|q| {
                                 let Source::Sql { sql, inputs, checks } = &q.source else { return (q.clone(), Err(String::new())) };
                                 let found = query::match_files(inputs, &named);
-                                let ready: Result<Vec<(SqlInput, PathBuf)>, String> = inputs
+                                let ready: Result<Vec<(SqlInput, Located)>, String> = inputs
                                     .iter()
                                     .zip(found)
                                     .map(|(input, path)| path.map(|p| (input.clone(), p)).ok_or_else(|| crate::shell::i18n::format("query.sql-file-missing", &[("name", &input.name), ("alias", &input.alias)])))

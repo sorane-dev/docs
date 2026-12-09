@@ -1815,6 +1815,12 @@ shell.ai.web-unavailable	ब्राउज़र संस्करण मे�
 shell.ai.service.bedrock	Amazon Bedrock
 shell.ai.dialog.region	क्षेत्र
 shell.ai.dialog.aws-note	AWS क्रेडेंशियल कनेक्शन उपयोग होने पर एनवायरनमेंट (AWS_ACCESS_KEY_ID आदि), प्रोफ़ाइल (AWS_PROFILE) या aws sso login साइन-इन से पढ़े जाते हैं। वे सहेजे नहीं जाते।
+shell.ai.dialog.aws-profile	AWS प्रोफ़ाइल
+shell.ai.dialog.aws-profile-auto	स्वचालित (AWS_PROFILE / default)
+shell.ai.dialog.aws-sso-signin	AWS SSO में साइन इन करें
+shell.ai.dialog.aws-sso-signing-in	ब्राउज़र में स्वीकृति की प्रतीक्षा है...
+shell.ai.dialog.aws-sso-code	सत्यापन कोड (कॉपी किया गया): {code}
+shell.ai.dialog.aws-sso-done	AWS SSO में साइन इन हो गया
 shell.ai.error.aws-credentials	कनेक्ट नहीं हो सकता। AWS क्रेडेंशियल नहीं मिले।
 shell.ai.error.aws-sso-login	कनेक्ट नहीं हो सकता। AWS में साइन इन करें (aws sso login)।
 shell.ai.error.no-model	कनेक्ट नहीं हो सकता। मॉडल लिखें।

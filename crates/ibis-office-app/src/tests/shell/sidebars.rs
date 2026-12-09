@@ -425,7 +425,7 @@ fn presentation_assistant() {
     let handler = item.handler.expect("Assistant has a menu handler");
     LAST_SIDEBAR_TITLE.with(|title| title.borrow_mut().clear());
     s.update(move |editor, window, cx| handler(editor, window, cx));
-    LAST_SIDEBAR_TITLE.with(|title| assert_eq!(title.borrow().as_str(), "Assistant"));
+    LAST_SIDEBAR_TITLE.with(|title| assert_eq!(title.borrow().as_str(), crate::shell::i18n::text("sidebar.ai-assistant").as_ref()));
 }
 
 fn variant_input_docx_pptx_roundtrip() {

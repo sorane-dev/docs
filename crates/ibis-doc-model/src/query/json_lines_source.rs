@@ -1053,10 +1053,12 @@ fn json_bytes(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// The root array, or the names of array-valued fields in the root object.
-pub fn json_array_choices(path: &Path) -> Result<Vec<Option<String>>, String> {
-    let bytes = json_bytes(path)?;
-    let document: &RawValue = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+/// The root array, or the names of array-valued fields in the root object, from in-memory JSON bytes.
+pub fn json_array_choices_bytes(bytes: &[u8]) -> Result<Vec<Option<String>>, String> {
+    if bytes.len() > MAX_SOURCE_BYTES {
+        return Err("JSON source exceeds the byte limit".into());
+    }
+    let document: &RawValue = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     if document.get().starts_with('[') {
         return Ok(vec![None]);
     }
@@ -1071,6 +1073,19 @@ pub fn json_array_choices(path: &Path) -> Result<Vec<Option<String>>, String> {
         return Err("JSON source has too many arrays to list".into());
     }
     Ok(choices)
+}
+
+/// The root array, or the names of array-valued fields in the root object.
+pub fn json_array_choices(path: &Path) -> Result<Vec<Option<String>>, String> {
+    let bytes = json_bytes(path)?;
+    json_array_choices_bytes(&bytes)
+}
+
+pub fn read_json_array_bytes(bytes: &[u8], key: Option<&str>) -> Result<QTable, String> {
+    if bytes.len() > MAX_SOURCE_BYTES {
+        return Err("JSON source exceeds the byte limit".into());
+    }
+    records_from_array(bytes, key)
 }
 
 pub fn read_json_array(path: &Path, key: Option<&str>) -> Result<QTable, String> {

@@ -25,6 +25,16 @@ impl SoraneWorkspace {
 
         let mut content = v_flex()
             .id("sorane-right-sidebar-list")
+            .role(Role::Region)
+            .aria_label(match self.right_panel {
+                RightPanelKind::Backlinks => "リンクと関連コンテキスト",
+                RightPanelKind::Outline => "見出しアウトライン",
+                RightPanelKind::Proofread => "校正候補",
+                RightPanelKind::Compare => "差分比較",
+                RightPanelKind::Binary => "バイナリ・信頼解析",
+                RightPanelKind::Graph => "ローカルリンクグラフ",
+                RightPanelKind::FormAssist => "フォーム入力支援",
+            })
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -42,6 +52,8 @@ impl SoraneWorkspace {
                             tag_row = tag_row.child(
                                 div()
                                     .id(SharedString::from(format!("ws-note-tag:{idx}:{tag}")))
+                                    .role(Role::Button)
+                                    .aria_label(format!("タグ #{tag}"))
                                     .cursor_pointer()
                                     .px(px(6.))
                                     .py(px(2.))
@@ -85,9 +97,12 @@ impl SoraneWorkspace {
                             let bl_line = bl.line;
                             let bl_excerpt_active = bl.excerpt.clone();
                             let bl_excerpt_split = bl.excerpt.clone();
+                            let bl_aria = format!("{} 行 {}: {}", bl.path, bl.line, bl.excerpt);
                             content = content.child(
                                 v_flex()
                                     .id(SharedString::from(format!("ws-bl:{idx}:{}", bl.path)))
+                                    .role(Role::Button)
+                                    .aria_label(bl_aria)
                                     .cursor_pointer()
                                     .rounded(px(4.))
                                     .p(px(6.))
@@ -108,6 +123,8 @@ impl SoraneWorkspace {
                                             .child(
                                                 div()
                                                     .id(SharedString::from(format!("ws-bl-split:{idx}")))
+                                                    .role(Role::Button)
+                                                    .aria_label("分割ペインで開く")
                                                     .px(px(4.))
                                                     .rounded(px(3.))
                                                     .text_size(px(10.))
@@ -168,9 +185,12 @@ impl SoraneWorkspace {
                         for (idx, target_rel) in outgoing.into_iter().enumerate() {
                             let full = vault.root().join(&target_rel);
                             let split_path = full.clone();
+                            let out_aria = format!("発リンク {target_rel}");
                             content = content.child(
                                 h_flex()
                                     .id(SharedString::from(format!("ws-out:{idx}:{target_rel}")))
+                                    .role(Role::Button)
+                                    .aria_label(out_aria)
                                     .cursor_pointer()
                                     .rounded(px(4.))
                                     .px(px(6.))
@@ -189,6 +209,8 @@ impl SoraneWorkspace {
                                     .child(
                                         div()
                                             .id(SharedString::from(format!("ws-out-split:{idx}")))
+                                            .role(Role::Button)
+                                            .aria_label("分割ペインで開く")
                                             .px(px(4.))
                                             .rounded(px(3.))
                                             .text_size(px(10.))
@@ -233,9 +255,12 @@ impl SoraneWorkspace {
                             let full = vault.root().join(&hit.path);
                             let split_path = full.clone();
                             let reason_text = hit.reasons.join(" · ");
+                            let rel_aria = format!("{} {} ({})", hit.kind.badge(), hit.title, reason_text);
                             content = content.child(
                                 v_flex()
                                     .id(SharedString::from(format!("ws-related:{idx}:{}", hit.path)))
+                                    .role(Role::Button)
+                                    .aria_label(rel_aria)
                                     .cursor_pointer()
                                     .px_1p5()
                                     .py_1()
@@ -278,6 +303,8 @@ impl SoraneWorkspace {
                                                     .id(SharedString::from(format!(
                                                         "ws-rel-split:{idx}"
                                                     )))
+                                                    .role(Role::Button)
+                                                    .aria_label("分割ペインで開く")
                                                     .px(px(4.))
                                                     .rounded(px(3.))
                                                     .text_size(px(10.))
@@ -486,9 +513,13 @@ impl SoraneWorkspace {
                                 OutlineTarget::Paragraph(_) => format!("H{}", item.level),
                                 OutlineTarget::Slide(_) => "•".to_owned(),
                             };
+                            let outline_aria = format!("見出しレベル {}: {}", item.level, item.label);
                             content = content.child(
                                 h_flex()
                                     .id(SharedString::from(format!("ws-outline:{idx}")))
+                                    .role(Role::Button)
+                                    .aria_label(outline_aria)
+                                    .aria_level(item.level.max(1))
                                     .cursor_pointer()
                                     .rounded(px(4.))
                                     .pl(px(6. + indent))
@@ -568,6 +599,8 @@ impl SoraneWorkspace {
                                     d.child(
                                         div()
                                             .id("ws-proofread-apply-all")
+                                            .role(Role::Button)
+                                            .aria_label(format!("すべて修正 ({fixable_count})"))
                                             .cursor_pointer()
                                             .rounded(px(4.))
                                             .px(px(6.))
@@ -607,9 +640,12 @@ impl SoraneWorkspace {
                             let has_fix = item.suggestion.is_some();
                             let item_for_fix = item.clone();
                             let ed_for_item = active_editor.clone();
+                            let proof_aria = format!("{}: {title}", item.rule_label);
                             content = content.child(
                                 v_flex()
                                     .id(SharedString::from(format!("ws-proofread:{idx}")))
+                                    .role(Role::Button)
+                                    .aria_label(proof_aria)
                                     .cursor_pointer()
                                     .rounded(px(4.))
                                     .px_2()
@@ -642,6 +678,8 @@ impl SoraneWorkspace {
                                                         .id(SharedString::from(format!(
                                                             "ws-proofread-fix:{idx}"
                                                         )))
+                                                        .role(Role::Button)
+                                                        .aria_label("この項目を修正")
                                                         .cursor_pointer()
                                                         .rounded(px(4.))
                                                         .px(px(5.))
@@ -2105,9 +2143,16 @@ impl SoraneWorkspace {
                             Some(LinkDirection::Bidirectional) => "⇄ ",
                         };
                         let is_center = node.is_center;
+                        let node_aria = if is_center {
+                            format!("現在のノート: {}", node.label)
+                        } else {
+                            format!("ノートを開く: {}", node.label)
+                        };
                         graph_box = graph_box.child(
                             div()
                                 .id(SharedString::from(format!("ws-graph-node:{idx}")))
+                                .role(Role::Button)
+                                .aria_label(node_aria)
                                 .absolute()
                                 .left(px(left))
                                 .top(px(top))
@@ -2243,6 +2288,9 @@ impl SoraneWorkspace {
         let dock_tab = |id: &'static str, label: &'static str, active: bool| {
             div()
                 .id(id)
+                .role(Role::Tab)
+                .aria_selected(active)
+                .aria_label(label)
                 .cursor_pointer()
                 .px(px(5.))
                 .py(px(3.))
@@ -2267,12 +2315,18 @@ impl SoraneWorkspace {
                 .child(resize_handle)
                 .child(
                     v_flex()
+                        .id("sorane-right-sidebar")
+                        .role(Role::Complementary)
+                        .aria_label("インスペクターとコンテキスト")
                         .w(px(width))
                         .h_full()
                         .min_h_0()
                         .bg(theme.sidebar)
                         .child(
                             h_flex()
+                                .id("sorane-right-sidebar-tabs")
+                                .role(Role::TabList)
+                                .aria_label("右サイドバーパネル")
                                 .px_1()
                                 .py(px(5.))
                                 .gap(px(2.))
@@ -2360,12 +2414,14 @@ impl SoraneWorkspace {
                                 .child(div().flex_1())
                                 .child(
                                     dock_tab("ws-right-open-ai", "✨", ai_active)
+                                        .aria_label("AI アシスタント")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_ai_assistant_for_active_pane(window, cx);
                                         })),
                                 )
                                 .child(
                                     dock_tab("ws-right-toggle-inspector", "書式", inspector_active)
+                                        .aria_label("書式インスペクター")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.toggle_inspector_for_active_pane(cx);
                                         })),
@@ -2374,6 +2430,7 @@ impl SoraneWorkspace {
                                     Button::new("ws-right-close")
                                         .ghost()
                                         .xsmall()
+                                        .accessibility_label("右サイドバーを閉じる")
                                         .label("×")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.right_sidebar_open = false;

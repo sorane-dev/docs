@@ -185,7 +185,8 @@ impl BaseEditor {
         #[cfg(target_family = "wasm")]
         {
             cx.spawn_in(window, async move |this, cx| {
-                let Ok(Some((_, data))) = crate::web::pick_file().await else { return };
+                let Ok(files) = crate::web::pick_files(".xlsx,.xlsm,.xlsb,.xls,.ods,.csv").await else { return };
+                let Some((_, data)) = files.into_iter().next() else { return };
                 this.update(cx, |this, cx| this.refresh_external_book_from(index, &data, cx)).ok();
             })
             .detach();
@@ -241,7 +242,8 @@ impl BaseEditor {
         #[cfg(target_family = "wasm")]
         {
             cx.spawn_in(window, async move |this, cx| {
-                let Ok(Some((name, data))) = crate::web::pick_file().await else { return };
+                let Ok(files) = crate::web::pick_files(".xlsx,.xlsm,.xlsb,.xls,.ods,.csv").await else { return };
+                let Some((name, data)) = files.into_iter().next() else { return };
                 this.update(cx, |this, cx| this.change_external_book_source(index, name.clone(), name, &data, cx)).ok();
             })
             .detach();
@@ -282,7 +284,8 @@ impl BaseEditor {
         #[cfg(target_family = "wasm")]
         {
             cx.spawn_in(window, async move |this, cx| {
-                let Ok(Some((name, data))) = crate::web::pick_file().await else { return };
+                let Ok(files) = crate::web::pick_files(".xlsx,.xlsm,.xlsb,.xls,.ods,.csv").await else { return };
+                let Some((name, data)) = files.into_iter().next() else { return };
                 this.update(cx, |this, cx| this.add_external_link(name.clone(), name, &data, cx)).ok();
             })
             .detach();
@@ -409,7 +412,15 @@ impl BaseEditor {
                     h_flex()
                         .gap_1()
                         .flex_wrap()
-                        .child(mark(format!("update-{index}"), crate::shell::chrome::action_button(SharedString::from(format!("external-update-{index}"))).small().label(crate::shell::i18n::text("_xlsx.update-values")).on_click(cx.listener(move |this, _, _, cx| this.refresh_external_book(index, cx))).into_any_element()))
+                        .child(mark(format!("update-{index}"), crate::shell::chrome::action_button(SharedString::from(format!("external-update-{index}"))).small().label(crate::shell::i18n::text("_xlsx.update-values")).on_click(cx.listener(move |this, _, window, cx| {
+                            #[cfg(not(target_family = "wasm"))]
+                            {
+                                let _ = window;
+                                this.refresh_external_book(index, cx);
+                            }
+                            #[cfg(target_family = "wasm")]
+                            this.refresh_external_book_picked(index, window, cx);
+                        })).into_any_element()))
                         .child(mark(format!("pick-{index}"), crate::shell::chrome::action_button(SharedString::from(format!("external-pick-{index}"))).small().label(crate::shell::i18n::text("_xlsx.update-from-file")).on_click(cx.listener(move |this, _, window, cx| this.refresh_external_book_picked(index, window, cx))).into_any_element()))
                         .child(mark(format!("change-{index}"), crate::shell::chrome::action_button(SharedString::from(format!("external-change-{index}"))).small().label(crate::shell::i18n::text("xlsx.external.change-source")).on_click(cx.listener(move |this, _, window, cx| this.change_external_book_source_picked(index, window, cx))).into_any_element()))
                         .child(mark(format!("break-{index}"), crate::shell::chrome::destructive_button(SharedString::from(format!("external-break-{index}")),cx).small().label(crate::shell::i18n::text("_xlsx.break-link")).on_click(cx.listener(move |this, _, _, cx| this.break_external_link(index, cx))).into_any_element())),

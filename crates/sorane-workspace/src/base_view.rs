@@ -354,6 +354,9 @@ pub fn render_live_base_view(
             title_group = title_group.child(
                 div()
                     .id(ElementId::Name(format!("base-view-tab-{idx}").into()))
+                    .role(Role::Tab)
+                    .aria_selected(active)
+                    .aria_label(v.title.clone())
                     .px_2()
                     .py(px(2.))
                     .rounded(px(4.))
@@ -1955,8 +1958,12 @@ fn render_table_row(
     let checked = ws.base_view.bulk_selected_paths.contains(&row.path);
     let row_path = row.path.clone();
     let check_path = row.path.clone();
+    let row_aria = row.title.clone();
     let mut tr = h_flex()
         .id(ElementId::Name(format!("base-row-{row_idx}").into()))
+        .role(Role::Row)
+        .aria_selected(selected)
+        .aria_label(row_aria)
         .w_full()
         .px_2()
         .py_1p5()
@@ -1977,6 +1984,9 @@ fn render_table_row(
         .child(
             div()
                 .id(ElementId::Name(format!("base-row-chk-{row_idx}").into()))
+                .role(Role::CheckBox)
+                .aria_toggled(if checked { Toggled::True } else { Toggled::False })
+                .aria_label("行を選択")
                 .w(px(20.))
                 .flex_none()
                 .cursor_pointer()

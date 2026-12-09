@@ -70,6 +70,16 @@ pub(crate) enum TestFor {
     Save,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AwsSsoState {
+    Idle,
+    SigningIn {
+        user_code: Option<String>,
+    },
+    SignedIn,
+    Failed(String),
+}
+
 /// What the dialog keeps while it is open.
 pub struct AiEdit {
     /// The connection being edited, or the id a new one will have.
@@ -83,6 +93,16 @@ pub struct AiEdit {
     model: Entity<InputState>,
     /// Bedrock's region.
     region: Entity<InputState>,
+    /// Optional AWS CLI profile name for Bedrock (empty = automatic from AWS_PROFILE / default).
+    aws_profile: String,
+    /// Profiles discovered when the dialog opened (`config` / `credentials`); never read during render.
+    aws_profiles: Vec<String>,
+    /// IAM Identity Center SSO settings for the selected/effective AWS profile.
+    aws_sso_info: Option<super::aws::SsoProfileInfo>,
+    /// Status of the in-dialog AWS SSO device authorization login flow.
+    aws_sso_state: AwsSsoState,
+    /// Generation counter so background SSO polling stops when the dialog closes or profile changes.
+    aws_sso_generation: u64,
     /// How an OpenAI-compatible connection talks, and the reasoning effort asked for.
     api_format: connection::ApiFormat,
     reasoning: String,
@@ -437,7 +457,7 @@ impl BaseEditor {
         let existing = id.as_deref().and_then(connection::find);
         let is_new = existing.is_none();
         let key_of_existing = existing.as_ref().filter(|c| c.env.is_none()).map(|c| c.id.clone());
-        let (source, env, name, url, model, status, id, region, api_format, reasoning) = match &existing {
+        let (source, env, name, url, model, status, id, region, aws_profile, api_format, reasoning) = match &existing {
             Some(c) => (
                 c.env.map_or(Source::Service(c.service), |_| Source::Env),
                 c.env.unwrap_or(EnvVar::OpenAiApiKey),
@@ -447,14 +467,22 @@ impl BaseEditor {
                 c.status,
                 c.id.clone(),
                 if c.region.is_empty() { "us-east-1".to_string() } else { c.region.clone() },
+                c.aws_profile.clone(),
                 c.api_format,
                 c.reasoning.clone(),
             ),
             None => {
                 let default = Service::OpenAi;
-                (Source::Service(default), EnvVar::OpenAiApiKey, connection::unique_name(default.default_name(), None), default.fixed_url().unwrap_or_default().to_string(), String::new(), Status::Untested, connection::new_id(), "us-east-1".to_string(), connection::ApiFormat::Auto, String::new())
+                (Source::Service(default), EnvVar::OpenAiApiKey, connection::unique_name(default.default_name(), None), default.fixed_url().unwrap_or_default().to_string(), String::new(), Status::Untested, connection::new_id(), "us-east-1".to_string(), String::new(), connection::ApiFormat::Auto, String::new())
             }
         };
+        #[cfg(not(target_family = "wasm"))]
+        let (aws_profiles, aws_sso_info) = (
+            super::aws::list_profiles(&super::aws::SystemSource),
+            super::aws::sso_profile_info(&super::aws::SystemSource, &aws_profile),
+        );
+        #[cfg(target_family = "wasm")]
+        let (aws_profiles, aws_sso_info) = (Vec::new(), None);
         // The key field's start is decided in one place (`key_field_start`), when the editor is opened (once), and not each time it is drawn.
         let (key_placeholder, key_text) = key_field_start(key_of_existing.as_deref());
         let input = |value: String, window: &mut Window, cx: &mut Context<Self>| crate::chrome::ShownText::name_input(value, window, cx);
@@ -467,7 +495,7 @@ impl BaseEditor {
             state.focus(window, cx);
             state.select_all(window, cx);
         });
-        let edit = AiEdit { id, is_new, source, env, name: name_input, url: url_input, key: key_input, model: model_input, region: region_input, api_format, reasoning, auto_name: if is_new { name } else { String::new() }, models: Vec::new(), test: TestState::Idle, generation: 0, status, reveal: false, key_placeholder, key_saved: key_placeholder, key_real: None };
+        let edit = AiEdit { id, is_new, source, env, name: name_input, url: url_input, key: key_input, model: model_input, region: region_input, aws_profile, aws_profiles, aws_sso_info, aws_sso_state: AwsSsoState::Idle, aws_sso_generation: 0, api_format, reasoning, auto_name: if is_new { name } else { String::new() }, models: Vec::new(), test: TestState::Idle, generation: 0, status, reveal: false, key_placeholder, key_saved: key_placeholder, key_real: None };
         if let Some(settings) = self.settings.as_mut() {
             settings.ai_edit = Some(edit);
         }
@@ -586,11 +614,18 @@ impl BaseEditor {
         edit.models.clear();
         edit.test = TestState::Idle;
         edit.generation += 1;
+        edit.aws_sso_generation = edit.aws_sso_generation.wrapping_add(1);
+        edit.aws_sso_state = AwsSsoState::Idle;
+        let aws_profile = edit.aws_profile.clone();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            edit.aws_sso_info = super::aws::sso_profile_info(&super::aws::SystemSource, &aws_profile);
+        }
         let service = match source {
             Source::Service(service) => service,
             Source::Env => edit.env.service(),
         };
-        let (name, url, previous_auto) = (edit.name.clone(), edit.url.clone(), edit.auto_name.clone());
+        let (name, url, region_input, previous_auto) = (edit.name.clone(), edit.url.clone(), edit.region.clone(), edit.auto_name.clone());
         let id = edit.id.clone();
         if let Some(fixed) = service.fixed_url() {
             url.update(cx, |state, cx| state.set_value(fixed, window, cx));
@@ -598,7 +633,14 @@ impl BaseEditor {
             url.update(cx, |state, cx| state.set_value("", window, cx));
         } else if source == Source::Service(Service::Bedrock) {
             // Bedrock's runtime of the region (the address can be changed: a private endpoint).
-            let region = edit.region.read(cx).value().trim().to_string();
+            let mut region = region_input.read(cx).value().trim().to_string();
+            #[cfg(not(target_family = "wasm"))]
+            if (region.is_empty() || region == "us-east-1")
+                && let Some(detected) = super::aws::resolve_profile_region(None, Some(&aws_profile), &super::aws::SystemSource)
+            {
+                region = detected;
+                region_input.update(cx, |state, cx| state.set_value(region.clone(), window, cx));
+            }
             url.update(cx, |state, cx| state.set_value(connection::bedrock_url(if region.is_empty() { "us-east-1" } else { &region }), window, cx));
         }
         // A name the dialog gave itself follows the service; one the user typed stays.
@@ -610,6 +652,166 @@ impl BaseEditor {
             }
         }
         cx.notify();
+    }
+
+    pub(crate) fn ai_edit_set_aws_profile(&mut self, profile: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.ai_edit_mut() else { return };
+        edit.aws_profile = profile.clone();
+        edit.aws_sso_generation = edit.aws_sso_generation.wrapping_add(1);
+        edit.aws_sso_state = AwsSsoState::Idle;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            edit.aws_sso_info = super::aws::sso_profile_info(&super::aws::SystemSource, &profile);
+        }
+        let region_input = edit.region.clone();
+        let url_input = edit.url.clone();
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(detected) = super::aws::resolve_profile_region(None, Some(&profile), &super::aws::SystemSource) {
+            region_input.update(cx, |state, cx| state.set_value(detected.clone(), window, cx));
+            url_input.update(cx, |state, cx| state.set_value(connection::bedrock_url(&detected), window, cx));
+        }
+        #[cfg(target_family = "wasm")]
+        let _ = (window, region_input, url_input);
+        cx.notify();
+    }
+
+    pub(crate) fn ai_edit_cancel_aws_sso_login(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.ai_edit_mut() else { return };
+        edit.aws_sso_generation = edit.aws_sso_generation.wrapping_add(1);
+        edit.aws_sso_state = AwsSsoState::Idle;
+        cx.notify();
+    }
+
+    pub(crate) fn ai_edit_start_aws_sso_login(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = cx;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            use super::aws::SsoTokenPoll;
+            use std::time::{Duration, Instant};
+
+            let Some(edit) = self.ai_edit_mut() else { return };
+            if matches!(edit.aws_sso_state, AwsSsoState::SigningIn { .. }) {
+                return;
+            }
+            let Some(info) = edit.aws_sso_info.clone() else { return };
+            edit.aws_sso_generation = edit.aws_sso_generation.wrapping_add(1);
+            let generation = edit.aws_sso_generation;
+            let edit_id = edit.id.clone();
+            edit.aws_sso_state = AwsSsoState::SigningIn { user_code: None };
+            cx.notify();
+
+            cx.spawn(async move |this, cx| {
+                let result: Result<bool, String> = async {
+                    let info_start = info.clone();
+                    let auth = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let http = |method: &str, url: &str, headers: &[(String, String)], body: Option<&[u8]>| {
+                                super::aws::http_exchange(method, url, headers, body, Duration::from_secs(20))
+                            };
+                            super::aws::start_sso_device_auth(&super::aws::SystemSource, &info_start, &http)
+                        })
+                        .await?;
+                    let shown = this
+                        .update(cx, |editor, cx| {
+                            let Some(edit) = editor
+                                .ai_edit_mut()
+                                .filter(|e| e.id == edit_id && e.aws_sso_generation == generation)
+                            else {
+                                return false;
+                            };
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(auth.user_code.clone()));
+                            cx.open_url(&auth.verification_uri_complete);
+                            edit.aws_sso_state = AwsSsoState::SigningIn { user_code: Some(auth.user_code.clone()) };
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !shown {
+                        return Ok(false);
+                    }
+
+                    let expired = "認証コードの有効期限が切れました。もう一度お試しください。";
+                    let mut interval = Duration::from_secs(auth.interval.max(5));
+                    let deadline = Instant::now() + Duration::from_secs(auth.expires_in.min(900));
+                    let token = loop {
+                        cx.background_executor()
+                            .timer(interval.min(deadline.saturating_duration_since(Instant::now())))
+                            .await;
+                        let active = this
+                            .read_with(cx, |editor, _| {
+                                editor
+                                    .settings
+                                    .as_ref()
+                                    .and_then(|s| s.ai_edit.as_ref())
+                                    .is_some_and(|e| {
+                                        e.id == edit_id
+                                            && e.aws_sso_generation == generation
+                                            && matches!(e.aws_sso_state, AwsSsoState::SigningIn { .. })
+                                    })
+                            })
+                            .unwrap_or(false);
+                        if !active {
+                            return Ok(false);
+                        }
+                        if Instant::now() >= deadline {
+                            return Err(expired.to_string());
+                        }
+                        let auth_poll = auth.clone();
+                        let poll = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let http = |method: &str, url: &str, headers: &[(String, String)], body: Option<&[u8]>| {
+                                    super::aws::http_exchange(method, url, headers, body, Duration::from_secs(20))
+                                };
+                                super::aws::poll_sso_device_token(&super::aws::SystemSource, &auth_poll, &http)
+                            })
+                            .await?;
+                        match poll {
+                            SsoTokenPoll::Pending => {}
+                            SsoTokenPoll::SlowDown => interval += Duration::from_secs(5),
+                            SsoTokenPoll::Complete { access_token, expires_in, refresh_token } => {
+                                break (access_token, expires_in, refresh_token);
+                            }
+                        }
+                    };
+                    let auth_save = auth.clone();
+                    cx.background_executor()
+                        .spawn(async move {
+                            super::aws::save_sso_token(
+                                &super::aws::SystemSource,
+                                &auth_save,
+                                &token.0,
+                                token.1,
+                                token.2.as_deref(),
+                                crate::clock::unix_millis() / 1000,
+                            )
+                        })
+                        .await?;
+                    Ok(true)
+                }
+                .await;
+
+                let _ = this.update(cx, |editor, cx| {
+                    let Some(edit) = editor
+                        .ai_edit_mut()
+                        .filter(|e| e.id == edit_id && e.aws_sso_generation == generation)
+                    else {
+                        return;
+                    };
+                    match result {
+                        Ok(true) => edit.aws_sso_state = AwsSsoState::SignedIn,
+                        Ok(false) => {}
+                        Err(err) => edit.aws_sso_state = AwsSsoState::Failed(err),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     fn ai_edit_set_env(&mut self, env: EnvVar, window: &mut Window, cx: &mut Context<Self>) {
@@ -649,7 +851,8 @@ impl BaseEditor {
             KeyIntent::Unchanged | KeyIntent::Clear => String::new(),
         };
         let region = if service == Service::Bedrock { edit.region.read(cx).value().trim().to_string() } else { String::new() };
-        Ok((Connection { id: edit.id.clone(), name, service, base_url, env, status: edit.status, region, api_format: edit.api_format, reasoning: edit.reasoning.clone() }, key))
+        let aws_profile = if service == Service::Bedrock { edit.aws_profile.clone() } else { String::new() };
+        Ok((Connection { id: edit.id.clone(), name, service, base_url, env, status: edit.status, region, aws_profile, api_format: edit.api_format, reasoning: edit.reasoning.clone() }, key))
     }
 
     /// テスト接続 and 保存: ask the service, off the UI thread.
@@ -690,7 +893,7 @@ impl BaseEditor {
             return self.ai_edit_test_done(generation, purpose, Err(error), cx);
         }
         edit.test = TestState::Running;
-        let target = super::client::TestTarget { service: connection.service, base_url: connection.base_url.clone(), model: connection::last_model(&connection.id), key, region: connection.region.clone(), format: connection.api_format, connection_id: Some(connection.id.clone()), max_seconds: super::client::TEST_TIMEOUT_SECONDS };
+        let target = super::client::TestTarget { service: connection.service, base_url: connection.base_url.clone(), model: connection::last_model(&connection.id), key, region: connection.region.clone(), aws_profile: connection.aws_profile.clone(), format: connection.api_format, connection_id: Some(connection.id.clone()), max_seconds: super::client::TEST_TIMEOUT_SECONDS };
         cx.notify();
         cx.spawn(async move |this, cx| {
             #[cfg(not(target_family = "wasm"))]
@@ -823,8 +1026,74 @@ impl BaseEditor {
         };
 
         let key_row: AnyElement = if service == Service::Bedrock {
+            #[cfg(not(target_family = "wasm"))]
+            let profile_row = {
+                let selected_profile = edit.aws_profile.clone();
+                let mut profile_items = vec![
+                    DropdownItem::new(text("shell.ai.dialog.aws-profile-auto"))
+                        .checked(selected_profile.is_empty())
+                        .on_select(Rc::new(|e, window, cx| e.ai_edit_set_aws_profile(String::new(), window, cx))),
+                ];
+                let mut known_profiles = edit.aws_profiles.clone();
+                if !selected_profile.is_empty() && !known_profiles.iter().any(|p| p == &selected_profile) {
+                    known_profiles.insert(0, selected_profile.clone());
+                }
+                for name in known_profiles {
+                    let is_selected = name == selected_profile;
+                    let target_name = name.clone();
+                    profile_items.push(
+                        DropdownItem::new(name)
+                            .checked(is_selected)
+                            .on_select(Rc::new(move |e, window, cx| e.ai_edit_set_aws_profile(target_name.clone(), window, cx))),
+                    );
+                }
+                let profile_label: SharedString = if selected_profile.is_empty() {
+                    text("shell.ai.dialog.aws-profile-auto")
+                } else {
+                    selected_profile.into()
+                };
+                Some(dropdown_row(
+                    text("shell.ai.dialog.aws-profile"),
+                    Dropdown::new("ai-edit-aws-profile", profile_label, profile_items, &editor).fill_width(),
+                ))
+            };
+            #[cfg(target_family = "wasm")]
+            let profile_row: Option<AnyElement> = None;
             let region_row = text_field_row(text("shell.ai.dialog.region"), transient_text_field(&edit.region).full_width());
-            v_flex().gap_1().child(region_row).child(panel_note(text("shell.ai.dialog.aws-note"))).into_any_element()
+            #[cfg(not(target_family = "wasm"))]
+            let sso_row: Option<AnyElement> = edit.aws_sso_info.as_ref().map(|_| match &edit.aws_sso_state {
+                AwsSsoState::SigningIn { user_code } => {
+                    let msg: SharedString = match user_code {
+                        Some(code) => format("shell.ai.dialog.aws-sso-code", &[("code", &code.as_str())]).into(),
+                        None => text("shell.ai.dialog.aws-sso-signing-in"),
+                    };
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(action_button("ai-edit-aws-sso-cancel").label(text("_shell.cancel")).on_click(cx.listener(|e, _, _, cx| e.ai_edit_cancel_aws_sso_login(cx))))
+                        .child(div().text_sm().text_color(rgb(TEXT_SECONDARY)).child(msg))
+                        .into_any_element()
+                }
+                AwsSsoState::Idle => h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(action_button("ai-edit-aws-sso-signin").label(text("shell.ai.dialog.aws-sso-signin")).on_click(cx.listener(|e, _, _, cx| e.ai_edit_start_aws_sso_login(cx))))
+                    .into_any_element(),
+                AwsSsoState::SignedIn => h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(action_button("ai-edit-aws-sso-signin").label(text("shell.ai.dialog.aws-sso-signin")).on_click(cx.listener(|e, _, _, cx| e.ai_edit_start_aws_sso_login(cx))))
+                    .child(h_flex().gap_1().items_center().child(icon("check_circle", 16., rgb(0x1a7f37).into())).child(div().text_sm().child(text("shell.ai.dialog.aws-sso-done"))))
+                    .into_any_element(),
+                AwsSsoState::Failed(err) => v_flex()
+                    .gap_1()
+                    .child(action_button("ai-edit-aws-sso-signin").label(text("shell.ai.dialog.aws-sso-signin")).on_click(cx.listener(|e, _, _, cx| e.ai_edit_start_aws_sso_login(cx))))
+                    .child(div().text_sm().text_color(rgb(0xc5221f)).child(err.clone()))
+                    .into_any_element(),
+            });
+            #[cfg(target_family = "wasm")]
+            let sso_row: Option<AnyElement> = None;
+            v_flex().gap_1().children(profile_row).child(region_row).children(sso_row).child(panel_note(text("shell.ai.dialog.aws-note"))).into_any_element()
         } else if source == Source::Env {
             let note = if connection::env_is_set(env) { format("shell.ai.dialog.key-env-set", &[("name", &env.name())]) } else { format("shell.ai.dialog.key-env-unset", &[("name", &env.name())]) };
             let set = connection::env_is_set(env);

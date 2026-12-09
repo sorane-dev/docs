@@ -45,27 +45,84 @@ pub struct ChartTemplatePanel {
     pub(crate) ui: Rc<RefCell<BTreeMap<String, Bounds<Pixels>>>>,
 }
 
+#[cfg(target_family = "wasm")]
+const WEB_CHART_TEMPLATES_KEY: &str = "sorane.xlsx.chart_templates.v1";
+
+#[cfg(target_family = "wasm")]
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+#[cfg(target_family = "wasm")]
+fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let bytes = text.as_bytes();
+    for pair in bytes.chunks_exact(2) {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Some(out)
+}
+
+#[cfg(target_family = "wasm")]
+fn load_web_chart_templates_map() -> BTreeMap<String, String> {
+    crate::web::local_storage_get(WEB_CHART_TEMPLATES_KEY)
+        .and_then(|raw| serde_json::from_str::<BTreeMap<String, String>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+#[cfg(target_family = "wasm")]
+fn save_web_chart_templates_map(map: &BTreeMap<String, String>) -> Result<(), String> {
+    let raw = serde_json::to_string(map).map_err(|e| e.to_string())?;
+    crate::web::local_storage_try_set(WEB_CHART_TEMPLATES_KEY, &raw)
+}
+
 /// Returns the default directory where user chart templates are stored.
 pub(crate) fn default_chart_templates_dir() -> PathBuf {
     let base = crate::shell::app_data::base();
     base.unwrap_or_else(|| PathBuf::from(".")).join("ibisOffice").join("ChartTemplates")
 }
 
-/// Lists all saved `.crtx` chart templates from the templates directory.
+/// Lists all saved `.crtx` chart templates from the templates directory (or browser localStorage on WASM).
 pub(crate) fn list_saved_chart_templates() -> Vec<ChartTemplateInfo> {
-    let dir = default_chart_templates_dir();
-    let mut list = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file() && path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("crtx")) {
-                let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Template").to_string();
-                list.push(ChartTemplateInfo { name, path });
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let dir = default_chart_templates_dir();
+        let mut list = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() && path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("crtx")) {
+                    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Template").to_string();
+                    list.push(ChartTemplateInfo { name, path });
+                }
             }
         }
+        list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        list
     }
-    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    list
+    #[cfg(target_family = "wasm")]
+    {
+        let mut list: Vec<ChartTemplateInfo> = load_web_chart_templates_map()
+            .into_keys()
+            .map(|name| ChartTemplateInfo {
+                path: PathBuf::from(format!("{name}.crtx")),
+                name,
+            })
+            .collect();
+        list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        list
+    }
 }
 
 #[ibis_office_macros::editor_ext(ChartTemplate)]
@@ -128,7 +185,7 @@ impl BaseEditor {
         cx.notify();
     }
 
-    /// Saves the selected chart as a `.crtx` template file in the user's template directory.
+    /// Saves the selected chart as a `.crtx` template file in the user's template directory (or localStorage on WASM).
     pub fn save_selected_chart_template(&mut self, cx: &mut Context<Self>) {
         let Some(p) = self.wb().panels.chart_template.as_ref() else { return };
         let name = p.template_name.read(cx).text().to_string().trim().to_string();
@@ -160,22 +217,37 @@ impl BaseEditor {
             }
         };
 
-        let dir = default_chart_templates_dir();
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            if let Some(p) = self.wb_mut().panels.chart_template.as_mut() {
-                p.error = Some(crate::shell::i18n::format("_xlsx.could-not-create-the-folder-e", &[("e", &e)]).into());
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let dir = default_chart_templates_dir();
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                if let Some(p) = self.wb_mut().panels.chart_template.as_mut() {
+                    p.error = Some(crate::shell::i18n::format("_xlsx.could-not-create-the-folder-e", &[("e", &e)]).into());
+                }
+                cx.notify();
+                return;
             }
-            cx.notify();
-            return;
-        }
 
-        let target_path = dir.join(format!("{name}.crtx"));
-        if let Err(e) = std::fs::write(&target_path, &crtx_bytes) {
-            if let Some(p) = self.wb_mut().panels.chart_template.as_mut() {
-                p.error = Some(crate::shell::i18n::format("_xlsx.could-not-save-the-template-e", &[("e", &e)]).into());
+            let target_path = dir.join(format!("{name}.crtx"));
+            if let Err(e) = std::fs::write(&target_path, &crtx_bytes) {
+                if let Some(p) = self.wb_mut().panels.chart_template.as_mut() {
+                    p.error = Some(crate::shell::i18n::format("_xlsx.could-not-save-the-template-e", &[("e", &e)]).into());
+                }
+                cx.notify();
+                return;
             }
-            cx.notify();
-            return;
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let mut map = load_web_chart_templates_map();
+            map.insert(name.clone(), hex_encode(&crtx_bytes));
+            if let Err(e) = save_web_chart_templates_map(&map) {
+                if let Some(p) = self.wb_mut().panels.chart_template.as_mut() {
+                    p.error = Some(crate::shell::i18n::format("_xlsx.could-not-save-the-template-e", &[("e", &e)]).into());
+                }
+                cx.notify();
+                return;
+            }
         }
 
         self.status = Some(crate::shell::i18n::format("_xlsx.template-name-was-saved", &[("name", &name)]).into());
@@ -201,6 +273,7 @@ impl BaseEditor {
         };
         let Some(tmpl_info) = p.templates.get(idx).cloned() else { return };
 
+        #[cfg(not(target_family = "wasm"))]
         let data = match std::fs::read(&tmpl_info.path) {
             Ok(d) => d,
             Err(e) => {
@@ -209,6 +282,20 @@ impl BaseEditor {
                 }
                 cx.notify();
                 return;
+            }
+        };
+        #[cfg(target_family = "wasm")]
+        let data = {
+            let map = load_web_chart_templates_map();
+            match map.get(&tmpl_info.name).and_then(|hex| hex_decode(hex)) {
+                Some(d) => d,
+                None => {
+                    if let Some(p) = self.wb_mut().panels.chart_template.as_mut() {
+                        p.error = Some(crate::shell::i18n::format("_xlsx.could-not-load-the-template-e", &[("e", &"missing template")]).into());
+                    }
+                    cx.notify();
+                    return;
+                }
             }
         };
 
@@ -232,7 +319,14 @@ impl BaseEditor {
         let Some(idx) = p.selected_index else { return };
         let Some(tmpl_info) = p.templates.get(idx).cloned() else { return };
 
+        #[cfg(not(target_family = "wasm"))]
         let _ = std::fs::remove_file(&tmpl_info.path);
+        #[cfg(target_family = "wasm")]
+        {
+            let mut map = load_web_chart_templates_map();
+            map.remove(&tmpl_info.name);
+            let _ = save_web_chart_templates_map(&map);
+        }
         if let Some(p) = self.wb_mut().panels.chart_template.as_mut() {
             p.templates = list_saved_chart_templates();
             p.selected_index = if p.templates.is_empty() {

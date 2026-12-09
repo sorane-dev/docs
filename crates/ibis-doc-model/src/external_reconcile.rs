@@ -348,8 +348,11 @@ impl ExternalReconcileRegistry {
         source_name: String,
         overrides: ProvenanceOverrides,
     ) -> Result<ExternalDatasetStatus, String> {
-        if format != ExternalDatasetFormat::Csv {
-            return Err(format!("In-memory registration only supports CSV, got {}", format.as_str()));
+        if !matches!(format, ExternalDatasetFormat::Csv | ExternalDatasetFormat::Parquet) {
+            return Err(format!(
+                "In-memory registration supports CSV or Parquet, got {}",
+                format.as_str()
+            ));
         }
         let provenance = ExternalDatasetProvenance {
             source_name: overrides.source_name.unwrap_or(source_name),
@@ -651,6 +654,50 @@ fn load_backend(spec: &RegistrationSpec) -> Result<LoadedBackend, String> {
             let mut lines_iter = reader.lines().map_while(Result::ok);
             load_domain_csv(kind, &mut lines_iter, sha256, start.elapsed().as_millis() as u64)
         }
+        #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
+        (ExternalDatasetKind::AbrTown, ExternalDatasetFormat::Parquet, DatasetSource::Bytes(bytes)) => {
+            let sha256 = sha256_hex(bytes);
+            let index = InMemoryAbrIndex::from_parquet_bytes(bytes)?;
+            let mem = index.estimated_memory_bytes();
+            let count = index.len();
+            Ok(LoadedBackend {
+                backend: BackendImpl::AbrMemory(index),
+                sha256,
+                load_duration_ms: elapsed_ms(#[cfg(not(target_family = "wasm"))] start),
+                estimated_memory_bytes: mem,
+                record_count: Some(count),
+                lookup_mode: "in-memory",
+            })
+        }
+        #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
+        (ExternalDatasetKind::JapanPostUtfKenAll, ExternalDatasetFormat::Parquet, DatasetSource::Bytes(bytes)) => {
+            let sha256 = sha256_hex(bytes);
+            let index = InMemoryPostalIndex::from_parquet_bytes(bytes)?;
+            let mem = index.estimated_memory_bytes();
+            let count = index.len();
+            Ok(LoadedBackend {
+                backend: BackendImpl::PostalMemory(index),
+                sha256,
+                load_duration_ms: elapsed_ms(#[cfg(not(target_family = "wasm"))] start),
+                estimated_memory_bytes: mem,
+                record_count: Some(count),
+                lookup_mode: "in-memory",
+            })
+        }
+        #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
+        (
+            kind @ (ExternalDatasetKind::CorporateNumber
+            | ExternalDatasetKind::NameDictionary
+            | ExternalDatasetKind::VariantCluster
+            | ExternalDatasetKind::PhoneMunicipality),
+            ExternalDatasetFormat::Parquet,
+            DatasetSource::Bytes(bytes),
+        ) => {
+            let sha256 = sha256_hex(bytes);
+            let table = crate::query::read_parquet_bytes(bytes)?;
+            let mut lines_iter = parquet_table_csv_lines(&table).into_iter();
+            load_domain_csv(kind, &mut lines_iter, sha256, elapsed_ms(#[cfg(not(target_family = "wasm"))] start))
+        }
         #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         (ExternalDatasetKind::AbrTown, ExternalDatasetFormat::Parquet, DatasetSource::Path(path)) => {
             let sha256 = sha256_file_hex(path)?;
@@ -680,6 +727,20 @@ fn load_backend(spec: &RegistrationSpec) -> Result<LoadedBackend, String> {
                 record_count: Some(count),
                 lookup_mode: "in-memory",
             })
+        }
+        #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        (
+            kind @ (ExternalDatasetKind::CorporateNumber
+            | ExternalDatasetKind::NameDictionary
+            | ExternalDatasetKind::VariantCluster
+            | ExternalDatasetKind::PhoneMunicipality),
+            ExternalDatasetFormat::Parquet,
+            DatasetSource::Path(path),
+        ) => {
+            let sha256 = sha256_file_hex(path)?;
+            let table = crate::query::read_parquet(path)?;
+            let mut lines_iter = parquet_table_csv_lines(&table).into_iter();
+            load_domain_csv(kind, &mut lines_iter, sha256, start.elapsed().as_millis() as u64)
         }
         #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         (ExternalDatasetKind::AbrTown, ExternalDatasetFormat::Sqlite, DatasetSource::Path(path)) => {
@@ -1108,6 +1169,17 @@ impl InMemoryAbrIndex {
     #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     fn from_parquet(path: &Path) -> Result<Self, String> {
         let table = crate::query::read_parquet(path)?;
+        Self::from_parquet_table(&table)
+    }
+
+    #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
+    fn from_parquet_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let table = crate::query::read_parquet_bytes(bytes)?;
+        Self::from_parquet_table(&table)
+    }
+
+    #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
+    fn from_parquet_table(table: &crate::query::QTable) -> Result<Self, String> {
         let col_idx = |names: &[&str]| -> Option<usize> {
             table.columns.iter().position(|c| {
                 let h = c.name.trim().to_ascii_lowercase();
@@ -1317,6 +1389,17 @@ impl InMemoryPostalIndex {
     #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     fn from_parquet(path: &Path) -> Result<Self, String> {
         let table = crate::query::read_parquet(path)?;
+        Self::from_parquet_table(&table)
+    }
+
+    #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
+    fn from_parquet_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let table = crate::query::read_parquet_bytes(bytes)?;
+        Self::from_parquet_table(&table)
+    }
+
+    #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
+    fn from_parquet_table(table: &crate::query::QTable) -> Result<Self, String> {
         let col_idx = |names: &[&str]| -> Option<usize> {
             table.columns.iter().position(|c| {
                 let h = c.name.trim().to_ascii_lowercase();
@@ -1354,7 +1437,7 @@ fn normalize_postal7(raw: &str) -> String {
         .collect()
 }
 
-#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
 fn cell_as_text(cell: &crate::CellValue) -> String {
     match cell {
         crate::CellValue::Text(s) => s.clone(),
@@ -1365,8 +1448,47 @@ fn cell_as_text(cell: &crate::CellValue) -> String {
                 n.to_string()
             }
         }
+        crate::CellValue::Bool(b) => {
+            if *b {
+                "true".into()
+            } else {
+                "false".into()
+            }
+        }
         _ => String::new(),
     }
+}
+
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
+fn parquet_table_csv_lines(table: &crate::query::QTable) -> Vec<String> {
+    fn escape_csv(value: &str) -> String {
+        if value.contains([',', '"', '\n', '\r']) {
+            format!("\"{}\"", value.replace('"', "\"\""))
+        } else {
+            value.to_owned()
+        }
+    }
+    let mut lines = Vec::with_capacity(table.rows.len() + 1);
+    lines.push(
+        table
+            .columns
+            .iter()
+            .map(|c| escape_csv(&c.name))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    for row in &table.rows {
+        lines.push(
+            (0..table.columns.len())
+                .map(|i| {
+                    let s = row.get(i).map(cell_as_text).unwrap_or_default();
+                    escape_csv(&s)
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    lines
 }
 
 // ---------------------------------------------------------------------------

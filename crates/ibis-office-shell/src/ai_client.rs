@@ -17,6 +17,9 @@ pub const SETTING_MODEL: &str = "ai.model";
 pub const SETTING_API_KEY: &str = "ai.api_key";
 pub const SETTING_PROVIDER: &str = "ai.provider";
 pub const SETTING_COPILOT_TOKEN: &str = "ai.copilot_token";
+pub const SETTING_BEDROCK_PROFILE: &str = "ai.bedrock_profile";
+pub const SETTING_BEDROCK_REGION: &str = "ai.bedrock_region";
+pub const SETTING_BEDROCK_MODEL: &str = "ai.bedrock_model";
 
 pub fn load_saved_copilot_token() -> String {
     crate::settings::get(SETTING_COPILOT_TOKEN)
@@ -175,6 +178,602 @@ impl AiConfig {
             format!("{base}/chat/completions")
         }
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BedrockProfileConfig {
+    pub profile: String,
+    pub region: String,
+    pub model: String,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl BedrockProfileConfig {
+    pub fn load_saved() -> Self {
+        let get = |key| {
+            crate::settings::get(key)
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        };
+        Self {
+            profile: get(SETTING_BEDROCK_PROFILE),
+            region: get(SETTING_BEDROCK_REGION),
+            model: get(SETTING_BEDROCK_MODEL),
+        }
+    }
+
+    pub fn save(&self) {
+        let save_or_remove = |key: &str, value: &str| {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                crate::settings::remove(key);
+            } else {
+                crate::settings::set(key, trimmed);
+            }
+        };
+        save_or_remove(SETTING_BEDROCK_PROFILE, &self.profile);
+        save_or_remove(SETTING_BEDROCK_REGION, &self.region);
+        save_or_remove(SETTING_BEDROCK_MODEL, &self.model);
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn migrate_legacy_bedrock_settings() {
+    use crate::ai::connection::{self, ApiFormat, Connection, Service, Status};
+
+    let legacy = BedrockProfileConfig::load_saved();
+    let profile = legacy.profile.trim().to_string();
+    let region_input = legacy.region.trim().to_string();
+    let model = legacy.model.trim().to_string();
+    if profile.is_empty() && region_input.is_empty() && model.is_empty() {
+        return;
+    }
+
+    let existing = connection::list();
+    let had_selected = connection::selected().is_some();
+    let matched_id = existing
+        .iter()
+        .find(|c| c.service == Service::Bedrock && c.aws_profile.trim() == profile)
+        .map(|c| c.id.clone());
+
+    let target_id = if let Some(id) = matched_id {
+        id
+    } else {
+        let region = if !region_input.is_empty() {
+            region_input
+        } else {
+            crate::ai::aws::region_for_profile("", &profile, &crate::ai::aws::SystemSource)
+        };
+        let base_name = if profile.is_empty() {
+            "Amazon Bedrock".to_string()
+        } else {
+            format!("Amazon Bedrock ({profile})")
+        };
+        let id = connection::new_id();
+        let conn = Connection {
+            id: id.clone(),
+            name: connection::unique_name(&base_name, None),
+            service: Service::Bedrock,
+            base_url: connection::bedrock_url(&region),
+            env: None,
+            status: Status::Untested,
+            region,
+            aws_profile: profile,
+            api_format: ApiFormat::default(),
+            reasoning: String::new(),
+        };
+        connection::save(&conn);
+        if !had_selected {
+            connection::select(&id);
+        }
+        id
+    };
+
+    if !model.is_empty() && connection::last_model(&target_id).is_empty() {
+        connection::set_last_model(&target_id, &model);
+    }
+    BedrockProfileConfig::default().save();
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn parse_reasoning_effort(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    crate::ai::connection::REASONING_EFFORTS
+        .iter()
+        .copied()
+        .find(|effort| effort.eq_ignore_ascii_case(trimmed))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn has_explicit_provider_env(env: impl Fn(&str) -> Option<String>) -> bool {
+    let nonempty = |name: &str| env(name).is_some_and(|v| !v.trim().is_empty());
+    if nonempty("IBIS_AI_PROVIDER") {
+        return true;
+    }
+    if env("CLAUDE_CODE_USE_BEDROCK").is_some_and(|v| v.trim() == "1") {
+        return true;
+    }
+    [
+        "IBIS_AI_API_KEY",
+        "IBIS_AI_BASE_URL",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "ANTHROPIC_API_KEY",
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "IBIS_BEDROCK_MODEL_ID",
+    ]
+    .into_iter()
+    .any(nonempty)
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn has_explicit_provider_env_vars() -> bool {
+    has_explicit_provider_env(process_env)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn build_responses_url(base_url: &str) -> String {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.ends_with("/responses") {
+        base.to_string()
+    } else {
+        let base = base.strip_suffix("/chat/completions").unwrap_or(base);
+        format!("{base}/responses")
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn connection_from_upstream(
+    conn: &crate::ai::connection::Connection,
+) -> Result<NativeConnection, String> {
+    use crate::ai::connection::{self, ApiFormat, KeyPlace, Service};
+
+    let display_name = if conn.name.trim().is_empty() {
+        conn.service.default_name().to_string()
+    } else {
+        conn.name.clone()
+    };
+    let creds = connection::credentials_of(conn).map_err(|var| {
+        format!("接続「{display_name}」の環境変数 {var} が設定されていません。")
+    })?;
+    if conn.env.is_none() && !matches!(conn.service, Service::Compat | Service::Bedrock) {
+        if connection::key_place(&conn.id) == KeyPlace::Lost {
+            return Err(format!(
+                "接続「{display_name}」の API キーを復号できませんでした。設定 > AI から再入力してください。"
+            ));
+        }
+        if creds.key.trim().is_empty() {
+            return Err(format!(
+                "接続「{display_name}」に API キーが設定されていません。設定 > AI で設定してください。"
+            ));
+        }
+    }
+
+    let mut model = crate::ai::models::model_in_use(conn, &creds.model);
+    if model.trim().is_empty() {
+        model = conn
+            .service
+            .builtin_models()
+            .first()
+            .copied()
+            .unwrap_or_default()
+            .to_string();
+    }
+    if model.trim().is_empty() {
+        return Err(format!(
+            "接続「{display_name}」の使用モデルが選択されていません。モデル欄または設定 > AI で選択してください。"
+        ));
+    }
+
+    let reasoning = parse_reasoning_effort(&conn.reasoning);
+    let mut api_format = conn.api_format;
+    let (provider, base_url) = match conn.service {
+        Service::OpenAi | Service::Compat => {
+            let checked = connection::check_base_url(&conn.base_url).map_err(|_| {
+                format!("接続「{display_name}」の接続先 URL が無効です。設定 > AI で確認してください。")
+            })?;
+            if connection::uses_responses(conn) {
+                (Provider::OpenAiResponses, build_responses_url(&checked.url))
+            } else {
+                (Provider::OpenAi, checked.url)
+            }
+        }
+        Service::Claude => {
+            let checked = connection::check_base_url(&conn.base_url).map_err(|_| {
+                format!("接続「{display_name}」の接続先 URL が無効です。設定 > AI で確認してください。")
+            })?;
+            let url = if checked.url.ends_with("/v1") {
+                checked.url
+            } else {
+                format!("{}/v1", checked.url)
+            };
+            (Provider::Anthropic, url)
+        }
+        Service::Gemini => {
+            let checked = connection::check_base_url(&conn.base_url).map_err(|_| {
+                format!("接続「{display_name}」の接続先 URL が無効です。設定 > AI で確認してください。")
+            })?;
+            let url = if checked.host.eq_ignore_ascii_case("generativelanguage.googleapis.com")
+                && !checked.url.contains("/openai")
+            {
+                GEMINI_BASE_URL.to_string()
+            } else {
+                checked.url
+            };
+            api_format = ApiFormat::Chat;
+            (Provider::OpenAi, url)
+        }
+        Service::Bedrock => {
+            let aws_profile = conn.aws_profile.trim().to_string();
+            let region = crate::ai::aws::region_for_profile(
+                &conn.region,
+                &aws_profile,
+                &crate::ai::aws::SystemSource,
+            );
+            let raw_url = if conn.base_url.trim().is_empty() {
+                connection::bedrock_url(&region)
+            } else {
+                conn.base_url.clone()
+            };
+            let checked = connection::check_base_url(&raw_url).map_err(|_| {
+                format!("接続「{display_name}」の接続先 URL が無効です。設定 > AI で確認してください。")
+            })?;
+            let base_url = checked.url;
+            (
+                Provider::BedrockConverse {
+                    base_url: base_url.clone(),
+                    region,
+                    aws_profile,
+                },
+                base_url,
+            )
+        }
+    };
+
+    Ok(NativeConnection {
+        provider,
+        config: AiConfig {
+            base_url,
+            model,
+            api_key: creds.key,
+        },
+        display_label: Some(display_name),
+        upstream_id: Some(conn.id.clone()),
+        api_format,
+        reasoning,
+    })
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn preview_connection_summary(
+    conn: &crate::ai::connection::Connection,
+) -> (String, String, Option<&'static str>) {
+    use crate::ai::connection::{self, KeyPlace, Service};
+
+    let label = if conn.name.trim().is_empty() {
+        conn.service.default_name().to_string()
+    } else {
+        conn.name.clone()
+    };
+    let model = crate::ai::models::model_in_use(conn, &connection::default_model_of(conn));
+    let model = if model.trim().is_empty() {
+        conn.service
+            .builtin_models()
+            .first()
+            .copied()
+            .unwrap_or("（モデル未選択）")
+            .to_string()
+    } else {
+        model
+    };
+    let warning = if let Some(var) = conn.env {
+        (!connection::env_is_set(var)).then_some("環境変数が未設定です。")
+    } else if matches!(conn.service, Service::Compat | Service::Bedrock) {
+        None
+    } else {
+        match connection::key_place_known(&conn.id) {
+            Some(KeyPlace::Lost) => Some("API キーを復号できません。再入力してください。"),
+            Some(KeyPlace::None) => Some("API キーが未設定です。"),
+            Some(KeyPlace::Saved | KeyPlace::Session) | None => None,
+        }
+    };
+    (label, model, warning)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn bedrock_converse_body(messages: &[ChatMessage], tools: &[ToolDefinition]) -> Value {
+    use serde_json::json;
+
+    let mut system = Vec::new();
+    let mut out: Vec<Value> = Vec::new();
+
+    for message in messages {
+        if message.role == "system" {
+            if let Some(text) = message.content.as_deref().filter(|s| !s.trim().is_empty()) {
+                system.push(json!({ "text": text }));
+            }
+            continue;
+        }
+        if message.role == "tool" {
+            let block = json!({
+                "toolResult": {
+                    "toolUseId": message.tool_call_id.as_deref().unwrap_or(""),
+                    "content": [{ "text": message.content.as_deref().unwrap_or("") }],
+                }
+            });
+            if let Some(last) = out.last_mut()
+                && last.get("role").and_then(Value::as_str) == Some("user")
+                && let Some(content) = last.get_mut("content").and_then(Value::as_array_mut)
+            {
+                content.push(block);
+            } else {
+                out.push(json!({ "role": "user", "content": [block] }));
+            }
+            continue;
+        }
+        if message.role == "assistant" {
+            let mut blocks = Vec::new();
+            if let Some(text) = message.content.as_deref().filter(|s| !s.is_empty()) {
+                blocks.push(json!({ "text": text }));
+            }
+            for call in message.tool_calls.iter().flatten() {
+                let input = serde_json::from_str::<Value>(&call.function.arguments)
+                    .ok()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                blocks.push(json!({
+                    "toolUse": {
+                        "toolUseId": call.id,
+                        "name": call.function.name,
+                        "input": input,
+                    }
+                }));
+            }
+            if blocks.is_empty() {
+                continue;
+            }
+            if let Some(last) = out.last_mut()
+                && last.get("role").and_then(Value::as_str) == Some("assistant")
+                && let Some(content) = last.get_mut("content").and_then(Value::as_array_mut)
+            {
+                content.extend(blocks);
+            } else {
+                out.push(json!({ "role": "assistant", "content": blocks }));
+            }
+            continue;
+        }
+        if let Some(text) = message.content.as_deref().filter(|s| !s.is_empty()) {
+            let block = json!({ "text": text });
+            if let Some(last) = out.last_mut()
+                && last.get("role").and_then(Value::as_str) == Some("user")
+                && let Some(content) = last.get_mut("content").and_then(Value::as_array_mut)
+            {
+                content.push(block);
+            } else {
+                out.push(json!({ "role": "user", "content": [block] }));
+            }
+        }
+    }
+
+    let mut body = json!({ "messages": out });
+    if !system.is_empty() {
+        body["system"] = Value::Array(system);
+    }
+    if !tools.is_empty() {
+        let tool_list: Vec<Value> = tools
+            .iter()
+            .map(|tool| {
+                if tool.function.description.trim().is_empty() {
+                    json!({
+                        "toolSpec": {
+                            "name": tool.function.name,
+                            "inputSchema": { "json": tool.function.parameters },
+                        }
+                    })
+                } else {
+                    json!({
+                        "toolSpec": {
+                            "name": tool.function.name,
+                            "description": tool.function.description,
+                            "inputSchema": { "json": tool.function.parameters },
+                        }
+                    })
+                }
+            })
+            .collect();
+        body["toolConfig"] = json!({ "tools": tool_list });
+    }
+    body
+}
+
+#[cfg(not(target_family = "wasm"))]
+async fn stream_bedrock_converse(
+    base_url: String,
+    region: String,
+    aws_profile: String,
+    model: String,
+    body: String,
+    on_delta: &mut impl FnMut(&str),
+) -> Result<CompletionOutcome, String> {
+    stream_bedrock_converse_with_source(
+        base_url,
+        region,
+        aws_profile,
+        model,
+        body,
+        crate::ai::aws::SystemSource,
+        on_delta,
+    )
+    .await
+}
+
+#[cfg(not(target_family = "wasm"))]
+async fn stream_bedrock_converse_with_source<S: crate::ai::aws::AwsSource + Send + 'static>(
+    base_url: String,
+    region: String,
+    aws_profile: String,
+    model: String,
+    body: String,
+    source: S,
+    on_delta: &mut impl FnMut(&str),
+) -> Result<CompletionOutcome, String> {
+    use std::io::Read as _;
+    use futures::StreamExt as _;
+
+    if model.trim().is_empty() {
+        return Err("Bedrock の使用モデルが設定されていません。".into());
+    }
+    let checked = crate::ai::connection::check_base_url(&base_url)
+        .map_err(|_| "Bedrock のエンドポイント URL が無効です。".to_string())?;
+    let (tx, mut rx) =
+        futures::channel::mpsc::unbounded::<Result<Option<crate::ai::chat::Piece>, String>>();
+
+    std::thread::spawn(move || {
+        let result = (|| -> Result<(), String> {
+            use crate::ai::aws::{self, CredentialsError};
+
+            let region = aws::region_for_profile(&region, &aws_profile, &source);
+            let request = aws::bedrock_request(
+                &checked,
+                &model,
+                "converse-stream",
+                &region,
+                &aws_profile,
+                body,
+                true,
+                crate::clock::unix_millis() / 1000,
+                &source,
+            )
+            .map_err(|err| match err {
+                CredentialsError::SsoLoginNeeded(p) => format!(
+                    "AWS SSO セッションの有効期限が切れています（プロファイル: {p}）。設定 > AI から AWS SSO にサインインしてください。"
+                ),
+                CredentialsError::NotFound(p) => format!(
+                    "AWS プロファイル（{p}）の認証情報を取得できませんでした。設定 > AI または ~/.aws/credentials / ~/.aws/config を確認してください。"
+                ),
+                CredentialsError::Network(msg) => {
+                    format!("AWS 認証情報の取得中に通信エラーが発生しました: {msg}")
+                }
+            })?;
+            let mut response = aws::open_stream(&request).map_err(|err| {
+                if err.detail.is_empty() {
+                    format!("Bedrock API エラー ({})", err.summary)
+                } else {
+                    format!("Bedrock API エラー: {}", err.detail)
+                }
+            })?;
+            let status = response.status().as_u16();
+            if !(200..300).contains(&status) {
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match response.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let take = (65_536usize.saturating_sub(raw.len())).min(n);
+                            raw.extend_from_slice(&chunk[..take]);
+                            if raw.len() >= 65_536 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&raw);
+                return Err(bedrock::format_bedrock_http_error(status, &text));
+            }
+            let mut frames = Vec::new();
+            let mut finished = false;
+            let mut chunk = [0u8; 4096];
+            loop {
+                match response.read(&mut chunk) {
+                    Ok(0) => break,
+                    Err(err) => {
+                        if finished {
+                            break;
+                        }
+                        return Err(format!("Bedrock の応答受信中にエラーが発生しました: {err}"));
+                    }
+                    Ok(n) => {
+                        frames.extend_from_slice(&chunk[..n]);
+                        for frame in aws::take_frames(&mut frames) {
+                            for piece in aws::converse_pieces(&frame) {
+                                if matches!(piece, crate::ai::chat::Piece::Done) {
+                                    finished = true;
+                                }
+                                if tx.unbounded_send(Ok(Some(piece))).is_err() {
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })();
+        let _ = tx.unbounded_send(result.map(|()| None));
+    });
+
+    let mut outcome = CompletionOutcome::default();
+    while let Some(item) = rx.next().await {
+        match item? {
+            None => break,
+            Some(crate::ai::chat::Piece::Text(delta)) => {
+                outcome.content.push_str(&delta);
+                on_delta(&delta);
+            }
+            Some(crate::ai::chat::Piece::Call {
+                index,
+                id,
+                name,
+                args,
+            }) => {
+                while outcome.tool_calls.len() <= index {
+                    outcome.tool_calls.push(ToolCall {
+                        id: String::new(),
+                        kind: "function".into(),
+                        function: ToolCallFunction {
+                            name: String::new(),
+                            arguments: String::new(),
+                        },
+                    });
+                }
+                let call = &mut outcome.tool_calls[index];
+                if let Some(id) = id {
+                    call.id = id;
+                }
+                if let Some(name) = name {
+                    call.function.name = name;
+                }
+                call.function.arguments.push_str(&args);
+            }
+            Some(crate::ai::chat::Piece::Done) => {
+                outcome.received_done = true;
+            }
+            Some(crate::ai::chat::Piece::Failed(message)) => {
+                return Err(message);
+            }
+        }
+    }
+    for (n, call) in outcome.tool_calls.iter_mut().enumerate() {
+        if call.id.is_empty() {
+            call.id = format!("call_{n}");
+        }
+    }
+    outcome.tool_calls.retain(|c| !c.function.name.is_empty());
+    if !outcome.received_done && outcome.content.is_empty() && outcome.tool_calls.is_empty() {
+        return Err("Bedrock Converse ストリームが完了前に終了しました。".into());
+    }
+    outcome.finish_reason = Some(
+        if outcome.tool_calls.is_empty() {
+            "stop"
+        } else {
+            "tool_calls"
+        }
+        .into(),
+    );
+    Ok(outcome)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -574,14 +1173,14 @@ impl ConnectionChoice {
         }
         if matches!(self, Self::Auto | Self::GoogleOAuth) {
             if let Some((id, model)) = crate::mobile_google::connection() {
-                return Ok(NativeConnection {
-                    provider: Provider::OpenAi,
-                    config: AiConfig {
+                return Ok(NativeConnection::plain(
+                    Provider::OpenAi,
+                    AiConfig {
                         base_url: crate::mobile_google::CHAT_BASE.into(),
                         model,
                         api_key: id,
                     },
-                });
+                ));
             }
             if self == Self::GoogleOAuth {
                 return Err("Google でログインしてください。".into());
@@ -596,19 +1195,24 @@ impl ConnectionChoice {
             let token = token.ok_or("モデル選択から GitHub にログインしてください。")?;
             #[cfg(not(target_os = "android"))]
             let token = token.ok_or("GitHub にログインするか、設定欄に Copilot Requests (Read-only) 権限付きの Fine-grained PAT (github_pat_...) を入力してください。")?;
-            return Ok(NativeConnection {
-                provider: Provider::GitHubCopilot {
+            return Ok(NativeConnection::plain(
+                Provider::GitHubCopilot {
                     github_token: token,
                     resolved: false,
                 },
-                config: AiConfig {
+                AiConfig {
                     base_url: sorane_github::GITHUB_COPILOT_API_BASE_URL.to_string(),
                     model: saved.model.trim().to_string(),
                     api_key: String::new(),
                 },
-            });
+            ));
         }
-        let (provider, config) = Provider::resolve(saved, |name| match (self, name) {
+        let bedrock_saved = if self == Self::BedrockProfile {
+            BedrockProfileConfig::load_saved()
+        } else {
+            BedrockProfileConfig::default()
+        };
+        let (provider, config) = Provider::resolve_with_bedrock(saved, &bedrock_saved, |name| match (self, name) {
             (Self::OpenAi, "IBIS_AI_PROVIDER") => Some("openai".into()),
             (Self::Claude, "IBIS_AI_PROVIDER") => Some("anthropic".into()),
             (Self::Gemini, "IBIS_AI_PROVIDER") => Some("gemini".into()),
@@ -622,22 +1226,22 @@ impl ConnectionChoice {
             && config.api_key.is_empty()
             && let Some(token) = load_github_copilot_token()
         {
-            return Ok(NativeConnection {
-                provider: Provider::GitHubCopilot {
+            return Ok(NativeConnection::plain(
+                Provider::GitHubCopilot {
                     github_token: token,
                     resolved: false,
                 },
-                config: AiConfig {
+                AiConfig {
                     base_url: sorane_github::GITHUB_COPILOT_API_BASE_URL.to_string(),
                     model: saved.model.trim().to_string(),
                     api_key: String::new(),
                 },
-            });
+            ));
         }
         if self == Self::BedrockKey && provider != Provider::Bedrock {
             return Err("AWS_BEARER_TOKEN_BEDROCK を設定してください。".into());
         }
-        Ok(NativeConnection { provider, config })
+        Ok(NativeConnection::plain(provider, config))
     }
 
     #[cfg(not(target_os = "android"))]
@@ -654,6 +1258,13 @@ impl ConnectionChoice {
     }
 
     pub(crate) fn load(self) -> Result<NativeConnection, String> {
+        #[cfg(not(target_os = "android"))]
+        if self == Self::Auto
+            && !has_explicit_provider_env(process_env)
+            && let Some(conn) = crate::ai::connection::selected()
+        {
+            return connection_from_upstream(&conn);
+        }
         self.resolve(&AiConfig::load_saved(), process_env)
     }
 }
@@ -1106,10 +1717,33 @@ fn resolve_copilot_session(
 pub(crate) struct NativeConnection {
     provider: Provider,
     config: AiConfig,
+    display_label: Option<String>,
+    upstream_id: Option<String>,
+    api_format: crate::ai::connection::ApiFormat,
+    reasoning: Option<&'static str>,
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl NativeConnection {
+    fn plain(provider: Provider, config: AiConfig) -> Self {
+        Self {
+            provider,
+            config,
+            display_label: None,
+            upstream_id: None,
+            api_format: crate::ai::connection::ApiFormat::default(),
+            reasoning: None,
+        }
+    }
+
+    pub(crate) fn is_upstream(&self) -> bool {
+        self.upstream_id.is_some()
+    }
+
+    pub(crate) fn upstream_id(&self) -> Option<&str> {
+        self.upstream_id.as_deref()
+    }
+
     /// Approximate input budget, with room for the response and estimation error.
     pub(crate) fn input_budget_bytes(&self) -> usize {
         let model_key = format!("ai.context_tokens.{}", self.config.model);
@@ -1121,25 +1755,31 @@ impl NativeConnection {
         (tokens - tokens / 4) * 3
     }
 
-    pub(crate) fn caption(&self) -> (&'static str, String) {
+    pub(crate) fn caption(&self) -> (String, String) {
         #[cfg(not(target_family = "wasm"))]
         if self.config.base_url == crate::mobile_google::CHAT_BASE {
-            return ("Google Gemini（Google ログイン）", self.config.model.clone());
+            return ("Google Gemini（Google ログイン）".to_string(), self.config.model.clone());
         }
-        let choice = match self.provider {
-            Provider::GitHubCopilot { .. } => ConnectionChoice::GitHubCopilot,
-            Provider::OpenAi if self.config.base_url == GEMINI_BASE_URL => ConnectionChoice::Gemini,
-            Provider::OpenAi | Provider::OpenAiResponses => ConnectionChoice::OpenAi,
-            Provider::Anthropic => ConnectionChoice::Claude,
-            Provider::Bedrock => ConnectionChoice::BedrockKey,
-            Provider::BedrockProfile { .. } => ConnectionChoice::BedrockProfile,
-        };
+        let label = self.display_label.clone().unwrap_or_else(|| {
+            match self.provider {
+                Provider::GitHubCopilot { .. } => ConnectionChoice::GitHubCopilot,
+                Provider::OpenAi if self.config.base_url == GEMINI_BASE_URL => ConnectionChoice::Gemini,
+                Provider::OpenAi | Provider::OpenAiResponses => ConnectionChoice::OpenAi,
+                Provider::Anthropic => ConnectionChoice::Claude,
+                Provider::Bedrock => ConnectionChoice::BedrockKey,
+                Provider::BedrockProfile { .. } | Provider::BedrockConverse { .. } => {
+                    ConnectionChoice::BedrockProfile
+                }
+            }
+            .label()
+            .to_string()
+        });
         let model = if self.config.model.is_empty() {
             "（接続時に自動選択）".to_string()
         } else {
             self.config.model.clone()
         };
-        (choice.label(), model)
+        (label, model)
     }
 
     pub(crate) fn endpoint(&self) -> Option<&str> {
@@ -1193,10 +1833,41 @@ impl NativeConnection {
                 self.config.model = model_id;
                 *resolved = true;
             }
-            Provider::BedrockProfile { region } => {
-                let selected_region = bedrock::check_profile(region.clone())?;
+            Provider::BedrockProfile { profile, region } => {
+                let selected_region = bedrock::check_profile(profile.clone(), region.clone())?;
                 self.config.base_url = bedrock::messages_url(&selected_region)?;
                 *region = Some(selected_region);
+            }
+            Provider::BedrockConverse {
+                base_url,
+                region,
+                aws_profile,
+            } => {
+                crate::ai::connection::check_base_url(base_url)
+                    .map_err(|_| "Bedrock のエンドポイント URL が無効です。".to_string())?;
+                let resolved_region = crate::ai::aws::region_for_profile(
+                    region,
+                    aws_profile,
+                    &crate::ai::aws::SystemSource,
+                );
+                if region.trim().is_empty() {
+                    *region = resolved_region.clone();
+                }
+                if base_url.trim().is_empty() {
+                    let url = crate::ai::connection::bedrock_url(&resolved_region);
+                    *base_url = url.clone();
+                    self.config.base_url = url;
+                }
+                let has_bearer = aws_profile.trim().is_empty()
+                    && crate::ai::aws::AwsSource::var(
+                        &crate::ai::aws::SystemSource,
+                        "AWS_BEARER_TOKEN_BEDROCK",
+                    )
+                    .is_some();
+                if !has_bearer {
+                    let profile = (!aws_profile.trim().is_empty()).then_some(aws_profile.as_str());
+                    bedrock::check_profile(profile.map(str::to_string), Some(resolved_region))?;
+                }
             }
             _ => {}
         }
@@ -1212,13 +1883,29 @@ enum Provider {
     OpenAiResponses,
     Anthropic,
     Bedrock,
-    BedrockProfile { region: Option<String> },
+    BedrockProfile {
+        profile: Option<String>,
+        region: Option<String>,
+    },
+    BedrockConverse {
+        base_url: String,
+        region: String,
+        aws_profile: String,
+    },
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl Provider {
     fn resolve(
         saved: &AiConfig,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<(Self, AiConfig), String> {
+        Self::resolve_with_bedrock(saved, &BedrockProfileConfig::default(), env)
+    }
+
+    fn resolve_with_bedrock(
+        saved: &AiConfig,
+        bedrock_saved: &BedrockProfileConfig,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<(Self, AiConfig), String> {
         let env = |name| {
@@ -1302,6 +1989,13 @@ impl Provider {
                         _ => None,
                     })
                     .or_else(|| env("ANTHROPIC_DEFAULT_MODEL"))
+                    .or_else(|| match provider {
+                        Self::Bedrock => {
+                            let saved_model = bedrock_saved.model.trim();
+                            (!saved_model.is_empty()).then(|| saved_model.to_string())
+                        }
+                        _ => None,
+                    })
                     .ok_or_else(|| {
                         "ANTHROPIC_MODEL にモデル ID を設定してください。".to_string()
                     })?;
@@ -1311,12 +2005,17 @@ impl Provider {
                     }
                     "https://api.anthropic.com/v1".into()
                 } else {
-                    let region = env("AWS_REGION").or_else(|| env("AWS_DEFAULT_REGION"));
+                    let region = (!bedrock_saved.region.trim().is_empty())
+                        .then(|| bedrock_saved.region.trim().to_string())
+                        .or_else(|| env("AWS_REGION"))
+                        .or_else(|| env("AWS_DEFAULT_REGION"));
+                    let profile = (!bedrock_saved.profile.trim().is_empty())
+                        .then(|| bedrock_saved.profile.trim().to_string());
                     if api_key.is_none() {
                         if let Some(region) = &region {
                             bedrock::messages_url(region)?;
                         }
-                        provider = Self::BedrockProfile { region };
+                        provider = Self::BedrockProfile { profile, region };
                         String::new()
                     } else {
                         let region = region.ok_or_else(|| {
@@ -1331,6 +2030,7 @@ impl Provider {
                 (base_url, model, api_key)
             }
             Self::BedrockProfile { .. }
+            | Self::BedrockConverse { .. }
             | Self::OpenAiResponses
             | Self::GitHubCopilot { .. } => unreachable!(),
         };
@@ -1638,7 +2338,38 @@ pub(crate) async fn stream_chat_completion(
     let NativeConnection {
         provider,
         mut config,
+        upstream_id,
+        api_format,
+        reasoning,
+        ..
     } = conn;
+    if let Provider::BedrockConverse {
+        base_url,
+        region,
+        aws_profile,
+    } = provider
+    {
+        let model = if config.model.trim().is_empty() {
+            crate::ai::connection::Service::Bedrock
+                .builtin_models()
+                .first()
+                .copied()
+                .unwrap_or_default()
+                .to_string()
+        } else {
+            config.model
+        };
+        let body = bedrock_converse_body(messages, &tools).to_string();
+        return stream_bedrock_converse(
+            base_url,
+            region,
+            aws_profile,
+            model,
+            body,
+            &mut on_delta,
+        )
+        .await;
+    }
     if matches!(provider, Provider::GitHubCopilot { .. }) {
         return stream_chat_completion_once(
             &config,
@@ -1651,18 +2382,66 @@ pub(crate) async fn stream_chat_completion(
         .await;
     }
     if provider == Provider::OpenAi
+        && api_format != crate::ai::connection::ApiFormat::Chat
         && let Some(url) = openai_responses_url(&config)
     {
         config.base_url = url;
-        return stream_chat_completion_once(
+        return match stream_chat_completion_once(
             &config,
             Provider::OpenAiResponses,
             messages,
-            tools,
-            None,
+            tools.clone(),
+            reasoning,
             &mut on_delta,
         )
-        .await;
+        .await
+        {
+            Err(err)
+                if reasoning.is_some()
+                    && err.starts_with("HTTP 400:")
+                    && err.to_ascii_lowercase().contains("reasoning") =>
+            {
+                stream_chat_completion_once(
+                    &config,
+                    Provider::OpenAiResponses,
+                    messages,
+                    tools,
+                    None,
+                    &mut on_delta,
+                )
+                .await
+            }
+            other => other,
+        };
+    }
+    if provider == Provider::OpenAiResponses {
+        return match stream_chat_completion_once(
+            &config,
+            Provider::OpenAiResponses,
+            messages,
+            tools.clone(),
+            reasoning,
+            &mut on_delta,
+        )
+        .await
+        {
+            Err(err)
+                if reasoning.is_some()
+                    && err.starts_with("HTTP 400:")
+                    && err.to_ascii_lowercase().contains("reasoning") =>
+            {
+                stream_chat_completion_once(
+                    &config,
+                    Provider::OpenAiResponses,
+                    messages,
+                    tools,
+                    None,
+                    &mut on_delta,
+                )
+                .await
+            }
+            other => other,
+        };
     }
     if provider != Provider::OpenAi {
         let outcome =
@@ -1674,7 +2453,7 @@ pub(crate) async fn stream_chat_completion(
         return Ok(outcome);
     }
     let config = &config;
-    let initial = default_reasoning_effort(&config.model, !tools.is_empty());
+    let initial = reasoning.or_else(|| default_reasoning_effort(&config.model, !tools.is_empty()));
     match stream_chat_completion_once(
         config,
         Provider::OpenAi,
@@ -1686,20 +2465,42 @@ pub(crate) async fn stream_chat_completion(
     .await
     {
         Ok(outcome) => Ok(outcome),
-        Err(err) if responses_required(&err) => {
+        Err(err)
+            if api_format != crate::ai::connection::ApiFormat::Chat
+                && responses_required(&err) =>
+        {
+            if let Some(id) = &upstream_id {
+                crate::ai::connection::remember_responses(id);
+            }
             let mut config = config.clone();
-            let base = config.base_url.trim_end_matches('/');
-            let base = base.strip_suffix("/chat/completions").unwrap_or(base);
-            config.base_url = format!("{base}/responses");
-            stream_chat_completion_once(
+            config.base_url = build_responses_url(&config.base_url);
+            match stream_chat_completion_once(
                 &config,
                 Provider::OpenAiResponses,
                 messages,
-                tools,
-                None,
+                tools.clone(),
+                reasoning,
                 &mut on_delta,
             )
             .await
+            {
+                Err(err)
+                    if reasoning.is_some()
+                        && err.starts_with("HTTP 400:")
+                        && err.to_ascii_lowercase().contains("reasoning") =>
+                {
+                    stream_chat_completion_once(
+                        &config,
+                        Provider::OpenAiResponses,
+                        messages,
+                        tools,
+                        None,
+                        &mut on_delta,
+                    )
+                    .await
+                }
+                other => other,
+            }
         }
         Err(err)
             if err.starts_with("HTTP 400:")
@@ -1741,9 +2542,15 @@ async fn stream_chat_completion_once(
     let responses = provider == Provider::OpenAiResponses;
     let is_copilot = matches!(provider, Provider::GitHubCopilot { .. });
     let (url, payload) = if responses {
+        let mut body = responses_request(&config.model, messages, tools);
+        if let Some(effort) = reasoning_effort
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert("reasoning".into(), serde_json::json!({ "effort": effort }));
+        }
         (
             config.base_url.clone(),
-            serde_json::to_vec(&responses_request(&config.model, messages, tools))
+            serde_json::to_vec(&body)
                 .map_err(|error| format!("failed to serialize request: {error}"))?,
         )
     } else if provider == Provider::OpenAi || is_copilot {
@@ -1788,8 +2595,8 @@ async fn stream_chat_completion_once(
     let openai = responses || provider == Provider::OpenAi || is_copilot;
     #[cfg(any(target_os = "android", target_os = "ios"))]
     std::thread::spawn(move || {
-        if let Provider::BedrockProfile { region } = provider {
-            let result = bedrock::stream_profile(region, &model, &payload, |event| {
+        if let Provider::BedrockProfile { profile, region } = provider {
+            let result = bedrock::stream_profile(profile, region, &model, &payload, |event| {
                 tx.unbounded_send(Ok(Some(event))).is_ok()
             });
             let _ = tx.unbounded_send(result.map(|()| None));
@@ -1847,8 +2654,8 @@ async fn stream_chat_completion_once(
     });
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     std::thread::spawn(move || {
-        if let Provider::BedrockProfile { region } = provider {
-            let result = bedrock::stream_profile(region, &model, &payload, |event| {
+        if let Provider::BedrockProfile { profile, region } = provider {
+            let result = bedrock::stream_profile(profile, region, &model, &payload, |event| {
                 tx.unbounded_send(Ok(Some(event))).is_ok()
             });
             let _ = tx.unbounded_send(result.map(|()| None));
@@ -2669,7 +3476,7 @@ mod tests {
         };
         let connection = ConnectionChoice::Gemini.resolve(&saved, env).unwrap();
         assert_eq!(connection.config.api_key, "gemini-key");
-        assert_eq!(connection.caption(), ("Google Gemini（環境変数）", "gemini-example".into()));
+        assert_eq!(connection.caption(), ("Google Gemini（環境変数）".into(), "gemini-example".into()));
         assert_eq!(connection.endpoint(), Some("generativelanguage.googleapis.com"));
         assert!(ConnectionChoice::Gemini.resolve(&saved, |_| None).is_err());
     }
@@ -2907,7 +3714,7 @@ mod tests {
             _ => None,
         })
         .unwrap();
-        assert!(provider == Provider::BedrockProfile { region: None });
+        assert!(provider == Provider::BedrockProfile { profile: None, region: None });
         assert_eq!(config.model, "global.anthropic.test-model");
         assert!(config.api_key.is_empty());
 
@@ -2937,8 +3744,36 @@ mod tests {
             _ => None,
         })
         .unwrap();
-        assert!(provider == Provider::BedrockProfile { region: None });
+        assert!(provider == Provider::BedrockProfile { profile: None, region: None });
         assert_eq!(config.model, "global.anthropic.test-model");
+        assert!(config.api_key.is_empty());
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn bedrock_profile_config_resolves_saved_profile_region_and_model() {
+        let saved = AiConfig {
+            base_url: String::new(),
+            model: String::new(),
+            api_key: String::new(),
+        };
+        let bedrock = BedrockProfileConfig {
+            profile: "work-sso".into(),
+            region: "ap-northeast-1".into(),
+            model: "us.anthropic.claude-sonnet-4-5-20250929-v1:0".into(),
+        };
+        let (provider, config) = Provider::resolve_with_bedrock(&saved, &bedrock, |name| {
+            (name == "IBIS_AI_PROVIDER").then(|| "bedrock".into())
+        })
+        .unwrap();
+        assert!(
+            provider
+                == Provider::BedrockProfile {
+                    profile: Some("work-sso".into()),
+                    region: Some("ap-northeast-1".into()),
+                }
+        );
+        assert_eq!(config.model, "us.anthropic.claude-sonnet-4-5-20250929-v1:0");
         assert!(config.api_key.is_empty());
     }
 
@@ -3139,5 +3974,319 @@ mod tests {
     fn clean_inline_suggestion_strips_markdown_fences() {
         let raw = "\n```markdown\nこれは補完テキストです。\n```\n";
         assert_eq!(clean_inline_suggestion(raw), "これは補完テキストです。");
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn upstream_connections_map_all_services_and_sealed_keys() {
+        use crate::ai::connection::{self, ApiFormat, Connection, Service, Status};
+
+        let _env = connection::tests::isolated("sorane-bridge");
+
+        assert!(has_explicit_provider_env(|n| {
+            (n == "OPENAI_API_KEY").then(|| "sk-env".into())
+        }));
+        assert!(!has_explicit_provider_env(|n| {
+            (n == "AWS_PROFILE").then(|| "dev".into())
+        }));
+
+        let openai_id = connection::new_id();
+        connection::save(&Connection {
+            id: openai_id.clone(),
+            name: "Work OpenAI".into(),
+            service: Service::OpenAi,
+            base_url: Service::OpenAi.fixed_url().unwrap().into(),
+            env: None,
+            status: Status::Untested,
+            region: String::new(),
+            aws_profile: String::new(),
+            api_format: ApiFormat::Auto,
+            reasoning: "high".into(),
+        });
+        connection::save_key(&openai_id, "sk-openai-1");
+        connection::set_last_model(&openai_id, "gpt-5.4");
+        let openai_conn = connection_from_upstream(&connection::find(&openai_id).unwrap()).unwrap();
+        assert!(openai_conn.provider == Provider::OpenAi);
+        assert_eq!(openai_conn.config.api_key, "sk-openai-1");
+        assert_eq!(openai_conn.config.model, "gpt-5.4");
+        assert_eq!(openai_conn.reasoning, Some("high"));
+        assert!(openai_conn.is_upstream());
+        assert_eq!(openai_conn.upstream_id(), Some(openai_id.as_str()));
+        assert_eq!(
+            openai_conn.caption(),
+            ("Work OpenAI".to_string(), "gpt-5.4".to_string())
+        );
+
+        connection::remember_responses(&openai_id);
+        let openai_resp = connection_from_upstream(&connection::find(&openai_id).unwrap()).unwrap();
+        assert!(openai_resp.provider == Provider::OpenAiResponses);
+        assert_eq!(openai_resp.config.base_url, "https://api.openai.com/v1/responses");
+
+        let claude_id = connection::new_id();
+        connection::save(&Connection {
+            id: claude_id.clone(),
+            name: "Claude".into(),
+            service: Service::Claude,
+            base_url: Service::Claude.fixed_url().unwrap().into(),
+            env: None,
+            status: Status::Untested,
+            region: String::new(),
+            aws_profile: String::new(),
+            api_format: ApiFormat::default(),
+            reasoning: String::new(),
+        });
+        connection::save_key(&claude_id, "sk-ant-1");
+        let claude_conn = connection_from_upstream(&connection::find(&claude_id).unwrap()).unwrap();
+        assert!(claude_conn.provider == Provider::Anthropic);
+        assert_eq!(claude_conn.config.base_url, "https://api.anthropic.com/v1");
+        assert_eq!(claude_conn.config.api_key, "sk-ant-1");
+
+        let gemini_id = connection::new_id();
+        connection::save(&Connection {
+            id: gemini_id.clone(),
+            name: "Gemini".into(),
+            service: Service::Gemini,
+            base_url: Service::Gemini.fixed_url().unwrap().into(),
+            env: None,
+            status: Status::Untested,
+            region: String::new(),
+            aws_profile: String::new(),
+            api_format: ApiFormat::default(),
+            reasoning: String::new(),
+        });
+        connection::save_key(&gemini_id, "AIza-test");
+        let gemini_conn = connection_from_upstream(&connection::find(&gemini_id).unwrap()).unwrap();
+        assert!(gemini_conn.provider == Provider::OpenAi);
+        assert_eq!(gemini_conn.config.base_url, GEMINI_BASE_URL);
+        assert_eq!(gemini_conn.api_format, ApiFormat::Chat);
+
+        let compat_id = connection::new_id();
+        connection::save(&Connection {
+            id: compat_id.clone(),
+            name: "Local Ollama".into(),
+            service: Service::Compat,
+            base_url: "http://localhost:11434/v1".into(),
+            env: None,
+            status: Status::Untested,
+            region: String::new(),
+            aws_profile: String::new(),
+            api_format: ApiFormat::Chat,
+            reasoning: String::new(),
+        });
+        connection::set_last_model(&compat_id, "llama3.3");
+        let compat_conn = connection_from_upstream(&connection::find(&compat_id).unwrap()).unwrap();
+        assert!(compat_conn.provider == Provider::OpenAi);
+        assert_eq!(compat_conn.endpoint(), Some("localhost:11434"));
+        assert!(compat_conn.config.api_key.is_empty());
+
+        let bedrock_id = connection::new_id();
+        connection::save(&Connection {
+            id: bedrock_id.clone(),
+            name: "Bedrock Prod".into(),
+            service: Service::Bedrock,
+            base_url: connection::bedrock_url("ap-northeast-1"),
+            env: None,
+            status: Status::Untested,
+            region: "ap-northeast-1".into(),
+            aws_profile: "work-sso".into(),
+            api_format: ApiFormat::default(),
+            reasoning: String::new(),
+        });
+        let bedrock_conn = connection_from_upstream(&connection::find(&bedrock_id).unwrap()).unwrap();
+        assert!(
+            bedrock_conn.provider
+                == Provider::BedrockConverse {
+                    base_url: "https://bedrock-runtime.ap-northeast-1.amazonaws.com".into(),
+                    region: "ap-northeast-1".into(),
+                    aws_profile: "work-sso".into(),
+                }
+        );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn bedrock_converse_body_and_stream_round_trip() {
+        use std::sync::Arc;
+        use crate::ai::aws::AwsSource;
+        use crate::ai::client::fake::{FakeAi, Recorded};
+
+        fn aws_event_frame(kind: &str, payload: &str) -> Vec<u8> {
+            let mut headers = Vec::new();
+            for (name, value) in [(":event-type", kind), (":content-type", "application/json")] {
+                headers.push(name.len() as u8);
+                headers.extend_from_slice(name.as_bytes());
+                headers.push(7);
+                headers.extend_from_slice(&(value.len() as u16).to_be_bytes());
+                headers.extend_from_slice(value.as_bytes());
+            }
+            let total = 12 + headers.len() + payload.len() + 4;
+            let mut out = Vec::new();
+            out.extend_from_slice(&(total as u32).to_be_bytes());
+            out.extend_from_slice(&(headers.len() as u32).to_be_bytes());
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            out.extend_from_slice(&headers);
+            out.extend_from_slice(payload.as_bytes());
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            out
+        }
+
+        struct TestAwsSource;
+        impl AwsSource for TestAwsSource {
+            fn var(&self, name: &str) -> Option<String> {
+                match name {
+                    "AWS_ACCESS_KEY_ID" => Some("AKIDTEST".into()),
+                    "AWS_SECRET_ACCESS_KEY" => Some("SECRET-TEST-KEY".into()),
+                    "AWS_SESSION_TOKEN" => Some("TOKEN-TEST".into()),
+                    _ => None,
+                }
+            }
+
+            fn aws_file(&self, _name: &str) -> Option<String> {
+                None
+            }
+        }
+
+        let messages = vec![
+            ChatMessage::system("System instruction"),
+            ChatMessage::user("Read sheets"),
+            ChatMessage::assistant(
+                Some("Checking".into()),
+                vec![
+                    ToolCall {
+                        id: "tu-1".into(),
+                        kind: "function".into(),
+                        function: ToolCallFunction {
+                            name: "xlsx_get_cells".into(),
+                            arguments: r#"{"sheet":"S1"}"#.into(),
+                        },
+                    },
+                    ToolCall {
+                        id: "tu-2".into(),
+                        kind: "function".into(),
+                        function: ToolCallFunction {
+                            name: "xlsx_get_cells".into(),
+                            arguments: r#"{"sheet":"S2"}"#.into(),
+                        },
+                    },
+                ],
+            ),
+            ChatMessage::tool_result("tu-1", r#"{"a":1}"#),
+            ChatMessage::tool_result("tu-2", r#"{"b":2}"#),
+        ];
+        let tools = vec![ToolDefinition {
+            kind: "function".into(),
+            function: ToolFunctionDef {
+                name: "xlsx_get_cells".into(),
+                description: "Read sheet cells".into(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {"sheet": {"type": "string"}}
+                }),
+            },
+        }];
+
+        let body_val = bedrock_converse_body(&messages, &tools);
+        assert_eq!(body_val["system"][0]["text"], "System instruction");
+        assert_eq!(body_val["messages"].as_array().unwrap().len(), 3);
+        assert_eq!(body_val["messages"][1]["role"], "assistant");
+        assert_eq!(body_val["messages"][2]["role"], "user");
+        let tool_results = body_val["messages"][2]["content"].as_array().unwrap();
+        assert_eq!(tool_results.len(), 2);
+        assert_eq!(tool_results[0]["toolResult"]["toolUseId"], "tu-1");
+        assert_eq!(tool_results[1]["toolResult"]["toolUseId"], "tu-2");
+        assert_eq!(
+            body_val["toolConfig"]["tools"][0]["toolSpec"]["name"],
+            "xlsx_get_cells"
+        );
+
+        let fake = FakeAi::start_bytes(Arc::new(|_r: &Recorded| {
+            let mut out = Vec::new();
+            out.extend(aws_event_frame(
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":0,"delta":{"text":"こん"}}"#,
+            ));
+            out.extend(aws_event_frame(
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":0,"delta":{"text":"にちは"}}"#,
+            ));
+            out.extend(aws_event_frame(
+                "contentBlockStart",
+                r#"{"contentBlockIndex":1,"start":{"toolUse":{"toolUseId":"tu-1","name":"xlsx_get_cells"}}}"#,
+            ));
+            out.extend(aws_event_frame(
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":1,"delta":{"toolUse":{"input":"{\"sheet\":"}}}"#,
+            ));
+            out.extend(aws_event_frame(
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":1,"delta":{"toolUse":{"input":"\"S1\"}"}}}"#,
+            ));
+            out.extend(aws_event_frame("messageStop", r#"{"stopReason":"tool_use"}"#));
+            (200, out, vec![])
+        }));
+
+        let mut streamed = String::new();
+        let outcome = futures::executor::block_on(stream_bedrock_converse_with_source(
+            fake.url(),
+            "ap-northeast-1".into(),
+            String::new(),
+            "anthropic.claude-test-v1:0".into(),
+            body_val.to_string(),
+            TestAwsSource,
+            &mut |delta| streamed.push_str(delta),
+        ))
+        .unwrap();
+
+        assert_eq!(streamed, "こんにちは");
+        assert_eq!(outcome.content, "こんにちは");
+        assert_eq!(outcome.finish_reason.as_deref(), Some("tool_calls"));
+        assert_eq!(outcome.tool_calls.len(), 1);
+        assert_eq!(outcome.tool_calls[0].id, "tu-1");
+        assert_eq!(outcome.tool_calls[0].function.name, "xlsx_get_cells");
+        assert_eq!(outcome.tool_calls[0].function.arguments, r#"{"sheet":"S1"}"#);
+
+        let req = fake.all()[0].clone();
+        assert_eq!(req.path, "/model/anthropic.claude-test-v1%3A0/converse-stream");
+        let header = |name: &str| {
+            req.headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+        };
+        assert!(header("authorization").is_some_and(|v| v.starts_with("AWS4-HMAC-SHA256 ")));
+        assert_eq!(header("x-amz-security-token"), Some("TOKEN-TEST"));
+        assert!(header("x-amz-date").is_some());
+        assert!(!req.headers.iter().any(|(_, v)| v.contains("SECRET-TEST-KEY")));
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn migrate_legacy_bedrock_settings_creates_upstream_bedrock_connection() {
+        use crate::ai::connection::{self, Service};
+
+        let _env = connection::tests::isolated("sorane-bedrock-migrate");
+        BedrockProfileConfig {
+            profile: "corp-sso".into(),
+            region: "ap-northeast-1".into(),
+            model: "us.anthropic.claude-sonnet-4-5-20250929-v1:0".into(),
+        }
+        .save();
+
+        migrate_legacy_bedrock_settings();
+
+        assert_eq!(BedrockProfileConfig::load_saved(), BedrockProfileConfig::default());
+        let selected = connection::selected().expect("migrated Bedrock connection is selected");
+        assert_eq!(selected.service, Service::Bedrock);
+        assert_eq!(selected.aws_profile, "corp-sso");
+        assert_eq!(selected.region, "ap-northeast-1");
+        assert_eq!(selected.name, "Amazon Bedrock (corp-sso)");
+        assert_eq!(
+            connection::last_model(&selected.id),
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+        );
+
+        // Idempotent when called again on subsequent startups.
+        migrate_legacy_bedrock_settings();
+        assert_eq!(connection::list().len(), 1);
     }
 }

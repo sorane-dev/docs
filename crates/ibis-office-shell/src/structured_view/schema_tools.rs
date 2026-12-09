@@ -30,6 +30,13 @@ struct Draft {
     input: Entity<InputState>,
 }
 
+fn has_json_extension_name(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn has_json_extension(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
@@ -37,10 +44,7 @@ fn has_json_extension(path: &Path) -> bool {
 
 impl Source {
     pub fn is_schema_document(&self) -> bool {
-        self.path
-            .as_ref()
-            .and_then(|path| path.file_name())
-            .and_then(|name| name.to_str())
+        self.file_name()
             .is_some_and(|name| name.to_ascii_lowercase().ends_with(".schema.json"))
     }
 
@@ -49,9 +53,8 @@ impl Source {
             && self.inventory.is_none()
             && !self.is_schema_document()
             && self
-                .path
-                .as_ref()
-                .is_some_and(|path| self.lines || has_json_extension(path))
+                .file_name()
+                .is_some_and(|name| self.lines || has_json_extension_name(name))
     }
 }
 
@@ -72,12 +75,18 @@ fn edited_bytes(bytes: &[u8], edits: &BTreeMap<usize, (usize, String)>) -> Vec<u
     output
 }
 
+fn validate_edited_json(bytes: &[u8]) -> Result<(), String> {
+    serde_json::from_slice::<&RawValue>(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn save_copy(input: &Path, destination: &Path, bytes: &[u8]) -> Result<(), String> {
     if !has_json_extension(destination) || crate::save::same_file(input, destination) {
         return Err(i18n::text("structured.schema-edit-output").to_string());
     }
-    serde_json::from_slice::<&RawValue>(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
-        .map_err(|error| error.to_string())?;
+    validate_edited_json(bytes)?;
     crate::save::write_replacing(destination, bytes).map_err(|error| error.to_string())
 }
 
@@ -150,90 +159,148 @@ impl View {
         let Some(source) = self.source.clone() else {
             return;
         };
-        let Some(input) = source.path.as_ref() else {
-            return;
-        };
-        let Some(directory) = input.parent() else {
-            return;
-        };
-        let stem = input.file_stem().unwrap_or_default().to_string_lossy();
-        let name = format!(
-            "{}-edited.schema.json",
-            stem.strip_suffix(".schema").unwrap_or(&stem)
-        );
-        let edits = self.schema_tools.edits.clone();
-        let picked = cx.prompt_for_new_path(directory, Some(&name));
-        self.schema_tools.busy = true;
-        cx.notify();
-        cx.spawn_in(window, async move |view, cx| {
-            let result = match picked.await {
-                Ok(Ok(Some(destination))) => Some(
-                    cx.background_executor()
-                        .spawn(async move {
-                            let bytes = edited_bytes(&source.bytes, &edits);
-                            save_copy(source.path.as_ref().unwrap(), &destination, &bytes)
-                        })
-                        .await,
-                ),
-                Ok(Err(error)) => Some(Err(error.to_string())),
-                _ => None,
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(input) = source.path.as_ref() else {
+                return;
             };
-            let _ = view.update(cx, |view, cx| {
-                view.schema_tools.busy = false;
-                view.schema_tools.status = result.map(|result| match result {
-                    Ok(()) => i18n::text("structured.schema-edit-saved"),
-                    Err(error) => {
-                        i18n::format("structured.schema-edit-save-error", &[("error", &error)])
-                            .into()
-                    }
+            let Some(directory) = input.parent() else {
+                return;
+            };
+            let stem = input.file_stem().unwrap_or_default().to_string_lossy();
+            let name = format!(
+                "{}-edited.schema.json",
+                stem.strip_suffix(".schema").unwrap_or(&stem)
+            );
+            let edits = self.schema_tools.edits.clone();
+            let picked = cx.prompt_for_new_path(directory, Some(&name));
+            self.schema_tools.busy = true;
+            cx.notify();
+            cx.spawn_in(window, async move |view, cx| {
+                let result = match picked.await {
+                    Ok(Ok(Some(destination))) => Some(
+                        cx.background_executor()
+                            .spawn(async move {
+                                let bytes = edited_bytes(&source.bytes, &edits);
+                                save_copy(source.path.as_ref().unwrap(), &destination, &bytes)
+                            })
+                            .await,
+                    ),
+                    Ok(Err(error)) => Some(Err(error.to_string())),
+                    _ => None,
+                };
+                let _ = view.update(cx, |view, cx| {
+                    view.schema_tools.busy = false;
+                    view.schema_tools.status = result.map(|result| match result {
+                        Ok(()) => i18n::text("structured.schema-edit-saved"),
+                        Err(error) => {
+                            i18n::format("structured.schema-edit-save-error", &[("error", &error)])
+                                .into()
+                        }
+                    });
+                    cx.notify();
                 });
-                cx.notify();
-            });
-        })
-        .detach();
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let file_name = source.file_name().unwrap_or("schema.schema.json");
+            let stem = Path::new(file_name)
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy();
+            let name = format!(
+                "{}-edited.schema.json",
+                stem.strip_suffix(".schema").unwrap_or(&stem)
+            );
+            let bytes = edited_bytes(&source.bytes, &self.schema_tools.edits);
+            match validate_edited_json(&bytes) {
+                Ok(()) => {
+                    self.export_bytes_on_web(
+                        name,
+                        "application/schema+json",
+                        bytes,
+                        window,
+                        cx,
+                    );
+                    self.schema_tools.status = Some(i18n::text("structured.schema-edit-saved"));
+                }
+                Err(error) => {
+                    self.schema_tools.status = Some(
+                        i18n::format("structured.schema-edit-save-error", &[("error", &error)])
+                            .into(),
+                    );
+                }
+            }
+            cx.notify();
+        }
     }
 
     fn choose_schema(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(source) = self.source.clone() else {
             return;
         };
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            extensions: vec!["json".into()],
-            prompt: Some(i18n::text("structured.schema-choose").into()),
-        });
-        self.schema_tools.busy = true;
-        cx.notify();
-        cx.spawn_in(window, async move |view, cx| {
-            let result = if let Ok(Ok(Some(paths))) = picked.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let result = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let name = path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned();
-                        (name, row_schema::review(&path, &source))
-                    })
-                    .await;
-                Some(result)
-            } else {
-                None
-            };
-            let _ = view.update(cx, |view, cx| {
-                view.schema_tools.busy = false;
-                if let Some(result) = result {
-                    view.schema_tools.review = Some(result);
-                }
-                cx.notify();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                extensions: vec!["json".into()],
+                prompt: Some(i18n::text("structured.schema-choose").into()),
             });
-        })
-        .detach();
+            self.schema_tools.busy = true;
+            cx.notify();
+            cx.spawn_in(window, async move |view, cx| {
+                let result = if let Ok(Ok(Some(paths))) = picked.await
+                    && let Some(path) = paths.into_iter().next()
+                {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let name = path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned();
+                            (name, row_schema::review(&path, &source))
+                        })
+                        .await;
+                    Some(result)
+                } else {
+                    None
+                };
+                let _ = view.update(cx, |view, cx| {
+                    view.schema_tools.busy = false;
+                    if let Some(result) = result {
+                        view.schema_tools.review = Some(result);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.schema_tools.busy = true;
+            cx.notify();
+            cx.spawn_in(window, async move |view, cx| {
+                let result = crate::web::pick_files(".json")
+                    .await
+                    .ok()
+                    .and_then(|files| files.into_iter().next())
+                    .map(|(name, bytes)| (name, row_schema::review_bytes(&bytes, &source)));
+                let _ = view.update(cx, |view, cx| {
+                    view.schema_tools.busy = false;
+                    if let Some(result) = result {
+                        view.schema_tools.review = Some(result);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     pub(super) fn schema_actions(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {

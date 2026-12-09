@@ -1218,7 +1218,7 @@ sidebar.spelling	スペルチェックと文章校正
 sidebar.thesaurus	類義語辞典
 sidebar.word-count	文字カウント
 sidebar.accessibility	アクセシビリティ チェック
-sidebar.ai-assistant	アシスタント
+sidebar.ai-assistant	AIアシスタント
 sidebar.machine-readability	デジタル庁: 機械可読性チェック
 sidebar.filter	フィルター
 sidebar.screen-reader	スクリーン リーダー ナビゲーション
@@ -2512,6 +2512,12 @@ shell.ai.web-unavailable	AIアシスタントは、ブラウザー版では使�
 shell.ai.service.bedrock	Amazon Bedrock
 shell.ai.dialog.region	リージョン
 shell.ai.dialog.aws-note	AWS の認証情報は、環境変数（AWS_ACCESS_KEY_ID など）、プロファイル（AWS_PROFILE）、または aws sso login のサインインから、使うときに読みます。保存しません。
+shell.ai.dialog.aws-profile	AWS プロファイル
+shell.ai.dialog.aws-profile-auto	自動（環境変数 / default）
+shell.ai.dialog.aws-sso-signin	AWS SSO にサインイン
+shell.ai.dialog.aws-sso-signing-in	ブラウザで承認待ち…
+shell.ai.dialog.aws-sso-code	認証コード（コピー済み）: {code}
+shell.ai.dialog.aws-sso-done	AWS SSO にサインインしました
 shell.ai.error.aws-credentials	接続できません。AWS の認証情報が見つかりません。
 shell.ai.error.aws-sso-login	接続できません。AWS にサインインしてください（aws sso login）。
 shell.ai.error.no-model	接続できません。モデルを入力してください。
