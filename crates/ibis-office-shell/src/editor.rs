@@ -2326,6 +2326,7 @@ impl BaseEditor {
             let mut structured_source = None;
             let mut read_only_preview = false;
             let mut csv_exceeded = false;
+            let mut sqlite_workbook_import = false;
             let common = if ibis_formats::dicom::extract_external_codec_frame(&data).is_some() {
                 let decoded_png = crate::web::decode_dicom_external_frame(&data).await.ok().flatten();
                 match ibis_formats::dicom::input_to_markdown_with_decoded_png(&data, decoded_png.as_deref())
@@ -2496,6 +2497,30 @@ impl BaseEditor {
                     read_only_preview = true;
                     crate::web::open_7z(&data).await.map(|opened| (opened, None))
                 }
+                Ok(None) if ibis_formats::geopackage::is_geopackage(&data) => {
+                    read_only_preview = true;
+                    crate::web::open_geopackage_wasm(&data).await.map(|opened| (opened, None))
+                }
+                Ok(None)
+                    if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("mdbx")) =>
+                {
+                    sqlite_workbook_import = true;
+                    crate::web::open_sqlite_workbook_wasm(&data, true)
+                        .await
+                        .map(|opened| (opened, None))
+                }
+                Ok(None)
+                    if extension.is_some_and(|ext| {
+                        ["sqlite", "sqlite3", "db"]
+                            .iter()
+                            .any(|f| ext.eq_ignore_ascii_case(f))
+                    }) || data.starts_with(b"SQLite format 3\0") =>
+                {
+                    sqlite_workbook_import = true;
+                    crate::web::open_sqlite_workbook_wasm(&data, false)
+                        .await
+                        .map(|opened| (opened, None))
+                }
                 // Editable Office documents need their original package for Save.
                 // View-only links and other formats can take the lightweight startup path.
                 Ok(None) if initial && used_password.is_none() && !production_image && !crate::embed::show_download()
@@ -2576,6 +2601,9 @@ impl BaseEditor {
                     } else if let Some(import) = opened_import {
                         let stem = name.rsplit_once('.').map_or(name.as_ref(), |(stem, _)| stem);
                         format!("{stem}.{}", import.save_extension()).into()
+                    } else if sqlite_workbook_import {
+                        let stem = name.rsplit_once('.').map_or(name.as_ref(), |(stem, _)| stem);
+                        format!("{stem}.xlsx").into()
                     } else {
                         name
                     };
@@ -2598,14 +2626,15 @@ impl BaseEditor {
                     this.web.law_source = law_source;
                     this.bom_source = bom_source;
                     this.structured_source = structured_source;
-                    this.web.requires_new_xlsx = matches!(
-                        opened_import,
-                        Some(crate::read_file::EditableImport::XmlSpreadsheet | crate::read_file::EditableImport::EdinetReport)
-                    );
+                    this.web.requires_new_xlsx = sqlite_workbook_import
+                        || matches!(
+                            opened_import,
+                            Some(crate::read_file::EditableImport::XmlSpreadsheet | crate::read_file::EditableImport::EdinetReport)
+                        );
                     this.set_production_image_view(production_image, exposure);
                     this.image_provenance = image_provenance;
                     this.set_opened_source(std::sync::Arc::new(opened.source), production_image);
-                    if !is_tmpl && opened_import.is_none() {
+                    if !is_tmpl && opened_import.is_none() && !sqlite_workbook_import {
                         this.web.local_file_handle = handle;
                     }
                     // (A presentation opens without the speaker notes, as a new one does.)

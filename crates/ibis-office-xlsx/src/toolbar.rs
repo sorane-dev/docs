@@ -2931,18 +2931,19 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
             Err(back) => from_table = back,
         }
     }
-    // External data queries: Parquet, Arrow IPC, JSON Lines, JSON Array, Delimited, and SQL run in memory on WASM as well as desktop; Avro and SQLite file queries remain desktop-only.
+    // External data queries: Parquet, Arrow IPC, JSON Lines, JSON Array, Delimited, SQLite, and SQL run in memory on WASM as well as desktop; Avro remains desktop-only.
     #[cfg(target_family = "wasm")]
     {
         let json_lines = MenuItem::tr("xlsx.query-from-json-lines").icon("table_chart").on(|this, window, cx| this.pick_single_file_query(crate::query_editor::SingleFileQuery::JsonLines, None, false, window, cx));
         let parquet = MenuItem::tr("xlsx.query-from-parquet").icon("table_chart").on(|this, window, cx| this.pick_parquet_query(false, None, false, window, cx));
         let arrow = MenuItem::tr("xlsx.query-from-arrow-ipc").icon("table_chart").on(|this, window, cx| this.pick_single_file_query(crate::query_editor::SingleFileQuery::ArrowIpc, None, false, window, cx));
+        let sqlite = MenuItem::tr("xlsx.query-from-sqlite").icon("table_chart").on(|this, window, cx| this.pick_record_source(false, None, false, window, cx));
         let sql = MenuItem::tr("xlsx.query-from-sql").icon("table_chart").on(|this, window, cx| this.open_sql_query_panel(None, window, cx));
         let sql_all = MenuItem::tr("xlsx.refresh-sql-queries").icon("table_chart").on(|this, window, cx| this.refresh_all_sql_queries(window, cx));
         let json = MenuItem::tr("xlsx.query-from-json-array").icon("table_chart").on(|this, window, cx| this.pick_record_source(true, None, false, window, cx));
         let delimited = MenuItem::tr("xlsx.query-from-delimited").icon("table_chart").on(|this, window, cx| this.open_delimited_query(window, cx));
         let folder = MenuItem::tr("xlsx.query-from-parquet-folder").icon("table_chart").on(|this, window, cx| this.pick_parquet_query(true, None, false, window, cx));
-        for mut source in [sql_all.into(), sql.into(), folder.into(), delimited.into(), json.into(), arrow.into(), json_lines.into(), parquet.into()] {
+        for mut source in [sql_all.into(), sql.into(), folder.into(), delimited.into(), json.into(), sqlite.into(), arrow.into(), json_lines.into(), parquet.into()] {
             for (_, entries) in menus.menus.iter_mut() {
                 match insert_after(entries, "xlsx.import-text", source) {
                     Ok(()) => break,

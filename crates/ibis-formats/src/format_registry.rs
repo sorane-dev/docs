@@ -823,7 +823,7 @@ const GEOPACKAGE: FormatDesc = FormatDesc {
     id: "geopackage",
     extensions: &["gpkg"],
     mime_by_ext: &[],
-    web_open: false,
+    web_open: true,
     sniff: Some(crate::geopackage::is_geopackage),
     extract: Some(ExtractHow::ExtOrSniff(crate::geopackage::to_markdown)),
     svg: Some(SvgHow::Custom(export_geopackage_svg)),

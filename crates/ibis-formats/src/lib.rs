@@ -429,7 +429,7 @@ impl Kind {
             "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" | "ots" | "csv" | "tsv" | "tab" | "xltx" | "xltm" | "xlk" | "jsd" | "jst" | "dbf" | "mdb" | "accdb" | "mde" | "accde" | "mdbx" | "sqlite" | "sqlite3" | "db" | "parquet" | "arrow" | "ipc" | "feather" => Some(Kind::Workbook),
             "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot" | "odt" | "ott" | "hwp" | "hwpx" | "epub" | "uot" | "wpd" | "wp6" | "jtd" | "jtt" | "jttc" | "oas" | "oa2" | "lawtext" | "dcm" | "dicom" | "json" | "xml" | "sd-jwt" | "mdoc" | "md" | "markdown" | "cin" | "dpx" | "exr" | "psd" | "tga" | "tif" | "tiff" | "jp2" | "j2k" | "j2c" | "jxl" | "heic" | "heif" | "dxf" | "sfc" | "p21" | "p2z" | "sfz" | "jww" | "las" | "laz" | "geojson" | "shp" | "kml" | "kmz" | "gpx" | "zip" | "eml" | "msg" | "mbox" | "dat" | "lzh" | "7z" | "etax" | "xtx" | "gml" | "citygml" | "ifc" | "idml" | "mpp" | "mpx" | "mspdi" | "xsn" | "pub" | "vsd" | "one" | "onepkg" | "onetoc2" | "pages" | "numbers" | "key" | "stl" | "obj" | "glb" | "ics" | "vcf" | "p7s" | "drawio" | "dio" | "bpmn" | "xbrl" | "tex" | "adoc" | "rst" | "ttf" | "otf" | "jsonld" | "jsonl" | "ndjson" | "yaml" | "yml" | "toml" | "ipynb" | "rdf" | "owl" | "ttl" | "nt" | "nq" | "trig" | "sql" | "age" => Some(Kind::Document),
             "h5" | "hdf5" | "he5" => Some(Kind::Document),
-            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
             "gpkg" => Some(Kind::Document),
             "pdf" | "ofd" | "xps" | "oxps" | "xdw" | "xbd" | "vsdx" => Some(Kind::Pdf),
             _ => None,
@@ -443,7 +443,7 @@ impl Kind {
 
     /// The extensions of the files that can be opened (what `from_extension` knows), for the file dialog.
     pub const OPENABLE_EXTENSIONS: &[&str] = &[
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
         "gpkg",
         "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot", "odp", "otp", "xlsx", "xlsm", "xlsb", "xls", "ods", "ots", "csv", "tsv", "tab", "xltx", "xltm", "xlk", "jsd", "jst", "dbf", "mdbx", "sqlite", "sqlite3", "db", "parquet", "arrow", "ipc", "feather", "docx", "docm", "dotx", "dotm", "doc", "dot", "odt", "ott", "hwp", "hwpx", "epub", "uot", "wpd", "wp6", "jtd", "jtt", "jttc", "oas", "oa2", "lawtext", "dcm", "dicom", "json", "xml", "sd-jwt", "mdoc", "md", "markdown", "pdf", "ofd", "xps", "oxps", "xdw", "xbd", "vsdx", "cin", "dpx", "exr", "psd", "tga", "tif", "tiff", "jp2", "j2k", "j2c", "jxl", "heic", "heif", "dxf", "sfc", "p21", "p2z", "sfz", "jww", "las", "laz", "geojson", "shp", "kml", "kmz", "gpx", "zip", "h5", "hdf5", "he5", "jhd", "jhb", "eml", "msg", "mbox", "dat", "lzh", "7z", "mdb", "accdb", "mde", "accde", "etax", "xtx", "gml", "citygml", "ifc", "idml", "mpp", "mpx", "mspdi", "xsn", "pub", "vsd", "one", "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb", "ics", "vcf", "p7s", "drawio", "dio", "bpmn", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "jsonld", "jsonl", "ndjson", "yaml", "yml", "toml", "ipynb", "rdf", "owl", "ttl", "nt", "nq", "trig", "sql", "age"];
 
@@ -620,6 +620,95 @@ pub fn open_imported_workbook(imported: &Presentation) -> Result<Opened, Error> 
     }
     let xlsx = assembled.source.save(&assembled.presentation, SaveOptions::default())?;
     open(xlsx)
+}
+
+/// Assemble an editable multi-sheet XLSX workbook from a JSON table snapshot
+/// extracted by `www/sqlite-worker.ts` (`.sqlite` / `.sqlite3` / `.db` / `.mdbx`).
+pub fn open_sqlite_workbook_json(json: &str) -> Result<Opened, String> {
+    #[derive(serde::Deserialize)]
+    struct WireSheet {
+        name: String,
+        columns: Vec<String>,
+        rows: Vec<Vec<serde_json::Value>>,
+    }
+    #[derive(serde::Deserialize)]
+    struct WireWorkbook {
+        sheets: Vec<WireSheet>,
+    }
+
+    fn sanitize_sheet_tab(raw: &str, used: &mut Vec<String>) -> String {
+        let mut clean: String = raw
+            .chars()
+            .map(|c| match c {
+                ':' | '\\' | '/' | '?' | '*' | '[' | ']' => '_',
+                c if c.is_control() => ' ',
+                c => c,
+            })
+            .collect();
+        clean = clean.trim().trim_matches('\'').to_string();
+        if clean.is_empty() {
+            clean = "Sheet".to_string();
+        }
+        let base: String = clean.chars().take(31).collect();
+        if !used.iter().any(|u| u.eq_ignore_ascii_case(&base)) {
+            used.push(base.clone());
+            return base;
+        }
+        for idx in 2..=999 {
+            let suffix = format!("_{idx}");
+            let prefix: String = clean.chars().take(31usize.saturating_sub(suffix.len())).collect();
+            let candidate = format!("{prefix}{suffix}");
+            if !used.iter().any(|u| u.eq_ignore_ascii_case(&candidate)) {
+                used.push(candidate.clone());
+                return candidate;
+            }
+        }
+        base
+    }
+
+    let wire: WireWorkbook =
+        serde_json::from_str(json).map_err(|e| format!("SQLite workbook parse error: {e}"))?;
+    if wire.sheets.is_empty() {
+        return Err("SQLite database contains no tables".into());
+    }
+    let assembled = workbook_assembly::assemble(|template| {
+        let mut used_names = Vec::new();
+        let mut prepared = Vec::with_capacity(wire.sheets.len());
+        for s in wire.sheets {
+            let tab_name = sanitize_sheet_tab(&s.name, &mut used_names);
+            let mut records = Vec::with_capacity(1 + s.rows.len());
+            records.push(
+                s.columns
+                    .into_iter()
+                    .map(ibis_doc_model::CellValue::Text)
+                    .collect(),
+            );
+            for row in s.rows {
+                records.push(
+                    row.into_iter()
+                        .map(|v| match v {
+                            serde_json::Value::Null => ibis_doc_model::CellValue::Empty,
+                            serde_json::Value::Number(n) => n
+                                .as_f64()
+                                .map_or(ibis_doc_model::CellValue::Empty, ibis_doc_model::CellValue::Number),
+                            serde_json::Value::String(text) => ibis_doc_model::CellValue::Text(text),
+                            serde_json::Value::Bool(b) => ibis_doc_model::CellValue::Bool(b),
+                            other => ibis_doc_model::CellValue::Text(other.to_string()),
+                        })
+                        .collect(),
+                );
+            }
+            let sheet = workbook_assembly::table_sheet(template, records)?;
+            prepared.push((tab_name, sheet));
+        }
+        Ok(prepared)
+    })
+    .map_err(|e| e.to_string())?;
+    let xlsx = assembled
+        .source
+        .save(&assembled.presentation, SaveOptions::default())
+        .map_err(|e| e.to_string())?;
+    open(xlsx).map_err(|e| e.to_string())
 }
 
 /// Read a `.xlsx` workbook: one slide per visible worksheet.

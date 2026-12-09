@@ -6,16 +6,12 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags, config::DbConfig, types::ValueRef};
 
+use super::{MAX_DRAW_LAYERS, MAX_LAYERS, MAX_ROWS, MAX_VERTICES, cell, format_crs, geometry};
 use crate::Error;
-use crate::gis::{GisDataset, GisFeature, GisGeometry, dataset_to_svg};
+use crate::gis::{GisDataset, GisFeature, dataset_to_svg};
 
 const MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
-const MAX_LAYERS: usize = 128;
-const MAX_DRAW_LAYERS: usize = 8;
-const MAX_ROWS: usize = 128;
 const MAX_BLOB_BYTES: usize = 512 * 1024;
-const MAX_VERTICES: usize = 20_000;
-const MAX_DEPTH: usize = 16;
 
 fn error(message: impl std::fmt::Display) -> Error {
     Error::new(format!("GeoPackage: {message}"))
@@ -62,14 +58,7 @@ pub(super) fn preview(data: &[u8]) -> Result<(String, Option<String>), Error> {
         let id: Option<i64> = row.get(3).map_err(error)?;
         let authority: Option<String> = row.get(4).map_err(error)?;
         let code: Option<i64> = row.get(5).map_err(error)?;
-        let crs = match (id, authority.as_deref(), code) {
-            (Some(-1 | 0), _, _) => "未定義".to_owned(),
-            (_, Some(authority), Some(code)) if !authority.eq_ignore_ascii_case("none") => {
-                format!("{}:{code}", cell(authority))
-            }
-            (Some(id), _, _) => format!("SRS ID {id}"),
-            _ => "—".to_owned(),
-        };
+        let crs = format_crs(id, authority.as_deref(), code);
         let bounds = [6, 7, 8, 9].map(|column| row.get::<_, f64>(column).ok());
         let extent = match bounds {
             [Some(x1), Some(y1), Some(x2), Some(y2)] => format!("{x1}, {y1}, {x2}, {y2}"),
@@ -134,26 +123,6 @@ pub(super) fn preview(data: &[u8]) -> Result<(String, Option<String>), Error> {
     Ok((markdown, None))
 }
 
-fn cell(text: &str) -> String {
-    let mut output = String::new();
-    for c in text.chars().take(160) {
-        match c {
-            '|' => output.push_str("&#124;"),
-            '\\' => output.push_str("&#92;"),
-            '<' => output.push_str("&lt;"),
-            '>' => output.push_str("&gt;"),
-            '&' => output.push_str("&amp;"),
-            '*' | '_' | '`' | '[' | ']' | '!' => {
-                output.push('\\');
-                output.push(c);
-            }
-            c if c.is_control() => output.push(' '),
-            _ => output.push(c),
-        }
-    }
-    output
-}
-
 fn identifier(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
@@ -208,160 +177,10 @@ fn layer(
     Ok((dataset, geometry_type, skipped, truncated))
 }
 
-fn geometry(
-    data: &[u8],
-    expected_srs: Option<i64>,
-    budget: &mut usize,
-) -> Option<Vec<GisGeometry>> {
-    if data.get(..3)? != b"GP\0" {
-        return None;
-    }
-    let flags = data[3];
-    if flags & 0xf0 != 0 {
-        return None; // Empty, extended, or reserved.
-    }
-    let envelope_bytes = match (flags >> 1) & 7 {
-        0 => 0,
-        1 => 32,
-        2 | 3 => 48,
-        4 => 64,
-        _ => return None,
-    };
-    let mut header = Wkb { data: &data[4..] };
-    let srs = header.integer(flags & 1 == 1)? as i32;
-    if expected_srs != Some(i64::from(srs)) {
-        return None;
-    }
-    let mut reader = Wkb {
-        data: header.data.get(envelope_bytes..)?,
-    };
-    let mut shapes = Vec::new();
-    let mut remaining = *budget;
-    reader.shape(None, MAX_DEPTH, &mut remaining, &mut shapes)?;
-    if !reader.data.is_empty() {
-        return None;
-    }
-    *budget = remaining;
-    Some(shapes)
-}
-
-struct Wkb<'a> {
-    data: &'a [u8],
-}
-
-impl Wkb<'_> {
-    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
-        let (head, rest) = self.data.split_first_chunk::<N>()?;
-        self.data = rest;
-        Some(*head)
-    }
-
-    fn integer(&mut self, little: bool) -> Option<u32> {
-        let bytes = self.take()?;
-        Some(if little {
-            u32::from_le_bytes(bytes)
-        } else {
-            u32::from_be_bytes(bytes)
-        })
-    }
-
-    fn coordinate(&mut self, little: bool, dims: usize) -> Option<(f64, f64)> {
-        let bytes = self.take()?;
-        let number = if little {
-            f64::from_le_bytes
-        } else {
-            f64::from_be_bytes
-        };
-        let x = number(bytes);
-        let y = number(self.take()?);
-        self.data = self.data.get((dims - 2) * 8..)?;
-        // Keep SVG coordinate arithmetic and its decimal representation bounded.
-        (x.abs() <= 1e15 && y.abs() <= 1e15).then_some((x, y))
-    }
-
-    fn vertices(
-        &mut self,
-        little: bool,
-        dims: usize,
-        budget: &mut usize,
-    ) -> Option<Vec<(f64, f64)>> {
-        let count = self.integer(little)? as usize;
-        if count > self.data.len() / (dims * 8) {
-            return None;
-        }
-        *budget = budget.checked_sub(count)?;
-        (0..count).map(|_| self.coordinate(little, dims)).collect()
-    }
-
-    fn shape(
-        &mut self,
-        expected: Option<u32>,
-        depth: usize,
-        budget: &mut usize,
-        shapes: &mut Vec<GisGeometry>,
-    ) -> Option<()> {
-        if depth == 0 {
-            return None;
-        }
-        let little = match self.take::<1>()?[0] {
-            0 => false,
-            1 => true,
-            _ => return None,
-        };
-        let ty = self.integer(little)?;
-        let dims = match ty / 1000 {
-            0 => 2,
-            1 | 2 => 3,
-            3 => 4,
-            _ => return None,
-        };
-        let kind = ty % 1000;
-        if expected.is_some_and(|expected| expected != kind) {
-            return None;
-        }
-        match kind {
-            1 => {
-                *budget = budget.checked_sub(1)?;
-                let (x, y) = self.coordinate(little, dims)?;
-                shapes.push(GisGeometry::Point(x, y));
-            }
-            2 => {
-                let points = self.vertices(little, dims, budget)?;
-                if !points.is_empty() {
-                    shapes.push(GisGeometry::LineString(points));
-                }
-            }
-            3 => {
-                let rings = self.integer(little)? as usize;
-                if rings > self.data.len() / 4 || rings > *budget {
-                    return None;
-                }
-                let rings = (0..rings)
-                    .map(|_| self.vertices(little, dims, budget))
-                    .collect::<Option<Vec<_>>>()?;
-                if rings.iter().any(|ring| !ring.is_empty()) {
-                    shapes.push(GisGeometry::Polygon(rings));
-                }
-            }
-            4..=7 => {
-                let count = self.integer(little)? as usize;
-                if count > self.data.len() / 9 {
-                    return None;
-                }
-                let child_kind = (kind < 7).then_some(kind - 3);
-                for _ in 0..count {
-                    self.shape(child_kind, depth - 1, budget, shapes)?;
-                }
-            }
-            _ => return None,
-        }
-        Some(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gis::GisGeometry;
 
     #[test]
     fn geopackage_opens_quoted_tables_and_keeps_coordinate_systems_separate() {
