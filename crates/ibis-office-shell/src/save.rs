@@ -741,7 +741,13 @@ impl BaseEditor {
                     }
                     // Write file-backed documents to disk directly when no step needs their full bytes.
                     if source.is_file_backed() && !self.signature.present && self.protection_password.is_none() {
-                        crate::format::with_format!(self, backup_before_write(self, &path));
+                        if !crate::autorecover::should_skip_autorecover(
+                            Some(&path),
+                            self.sensitivity_label.as_ref(),
+                            self.opened_from_encrypted_envelope,
+                        ) {
+                            crate::format::with_format!(self, backup_before_write(self, &path));
+                        }
                         backed_up = true;
                         streamed_hash = stream_save(&source, &self.presentation_for_save(), &path)?;
                     }
@@ -757,7 +763,13 @@ impl BaseEditor {
         let other_kind = self.path.as_deref().and_then(|own| own.extension()).map(|e| e.to_ascii_lowercase()) != path.extension().map(|e| e.to_ascii_lowercase());
         let (bytes, signatures_removed) = self.without_signatures(bytes, other_kind);
         // 常にバックアップ コピーを作成する: what the file is now is kept, where the format has the option.
-        if !backed_up {
+        if !backed_up
+            && !crate::autorecover::should_skip_autorecover(
+                Some(&path),
+                self.sensitivity_label.as_ref(),
+                self.opened_from_encrypted_envelope,
+            )
+        {
             crate::format::with_format!(self, backup_before_write(self, &path));
         }
         // Protected with the password the file has (パスワードを使用して暗号化).

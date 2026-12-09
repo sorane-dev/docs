@@ -198,6 +198,9 @@ pub fn create_backup_copy_if_enabled(
         if !target_path.exists() {
             return Ok(None);
         }
+        if crate::recent_files::should_omit_from_recent(target_path, None, false) {
+            return Ok(None);
+        }
         let config = load_backup_save_config();
         let should_backup = workbook_override.unwrap_or(config.always_create_backup);
         if !should_backup {
@@ -232,4 +235,33 @@ pub struct BackupSaveSettingsPanel {
     pub default_save_folder_input: Entity<InputState>,
     pub workbook_override: Option<bool>,
     pub message: Option<String>,
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod backup_save_dlp_tests {
+    use super::create_backup_copy_if_enabled;
+
+    #[test]
+    fn skips_workbook_backup_for_sensitive_and_encrypted_paths_and_allows_regular() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "secret.xlsx.age",
+            "[TLP:RED]_roster.xlsx",
+            "[機密性3]_budget.xlsx",
+            "[読後廃棄]_plan.xlsx",
+        ] {
+            let p = dir.path().join(name);
+            std::fs::write(&p, b"sensitive").unwrap();
+            assert_eq!(create_backup_copy_if_enabled(&p, Some(true)).unwrap(), None, "{name}");
+        }
+
+        let regular = dir.path().join("regular_budget.xlsx");
+        std::fs::write(&regular, b"regular").unwrap();
+        let backup = create_backup_copy_if_enabled(&regular, Some(true))
+            .unwrap()
+            .expect("workbook backup should be created");
+        assert!(backup.exists());
+        assert_eq!(std::fs::read(&backup).unwrap(), b"regular");
+        let _ = std::fs::remove_file(&backup);
+    }
 }
