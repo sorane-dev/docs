@@ -10,7 +10,9 @@ use std::collections::HashMap;
 
 use gpui_kit::*;
 
-use super::client::{TestTarget, list_models};
+#[cfg(not(target_family = "wasm"))]
+use super::client::list_models;
+use super::client::TestTarget;
 use super::connection::{self, Connection, Service};
 use crate::editor::BaseEditor;
 
@@ -98,7 +100,10 @@ impl BaseEditor {
             max_seconds: 10,
         };
         cx.spawn(async move |this, cx| {
+            #[cfg(not(target_family = "wasm"))]
             let result = cx.background_executor().spawn(async move { list_models(&target) }).await;
+            #[cfg(target_family = "wasm")]
+            let result = super::client::list_models_async(&target).await;
             let state = match result {
                 Ok(list) => Models::Ready(list),
                 Err(error) => Models::Failed(error.summary),

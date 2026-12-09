@@ -103,18 +103,24 @@ pub fn local_storage_get(key: &str) -> Option<String> {
     val.as_string()
 }
 
-pub fn local_storage_set(key: &str, value: &str) {
-    let Ok(storage) = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("localStorage")) else {
-        return;
-    };
+pub fn local_storage_try_set(key: &str, value: &str) -> Result<(), String> {
+    let storage = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("localStorage"))
+        .map_err(describe)?;
     if storage.is_null() || storage.is_undefined() {
-        return;
+        return Err("localStorage is unavailable".into());
     }
-    if let Ok(set_item) = js_sys::Reflect::get(&storage, &JsValue::from_str("setItem"))
-        .and_then(|v| v.dyn_into::<js_sys::Function>())
-    {
-        let _ = set_item.call2(&storage, &JsValue::from_str(key), &JsValue::from_str(value));
-    }
+    let set_item = js_sys::Reflect::get(&storage, &JsValue::from_str("setItem"))
+        .map_err(describe)?
+        .dyn_into::<js_sys::Function>()
+        .map_err(|_| "localStorage.setItem is not a function".to_string())?;
+    set_item
+        .call2(&storage, &JsValue::from_str(key), &JsValue::from_str(value))
+        .map_err(describe)?;
+    Ok(())
+}
+
+pub fn local_storage_set(key: &str, value: &str) {
+    let _ = local_storage_try_set(key, value);
 }
 
 #[wasm_bindgen]
