@@ -3341,10 +3341,7 @@ impl SoraneWorkspace {
         let file_name = if !spec.path.is_empty() && spec.path.ends_with(".base.md") {
             spec.path.clone()
         } else {
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+            let ts = ibis_office_shell::clock::unix_millis() / 1000;
             if spec.title == "Vault Base" || spec.title == "Instant Base" {
                 spec.title = format!("カスタムビュー {ts}");
             }
@@ -3400,10 +3397,7 @@ impl SoraneWorkspace {
 
         #[cfg(not(target_family = "wasm"))]
         {
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+            let ts = ibis_office_shell::clock::unix_millis() / 1000;
             let file_name = format!("base-export-{ts}.xlsx");
             let out_path = vault.root().join(&file_name);
             match std::fs::write(&out_path, &bytes) {
@@ -3458,10 +3452,7 @@ impl SoraneWorkspace {
 
         #[cfg(not(target_family = "wasm"))]
         {
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+            let ts = ibis_office_shell::clock::unix_millis() / 1000;
             let file_name = format!("ontology-export-{ts}.json");
             let out_path = vault.root().join(&file_name);
             match std::fs::write(&out_path, rendered.as_bytes()) {
@@ -3553,10 +3544,7 @@ impl SoraneWorkspace {
         };
         #[cfg(not(target_family = "wasm"))]
         {
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+            let ts = ibis_office_shell::clock::unix_millis() / 1000;
             let file_name = if as_marp_deck {
                 format!("briefing-deck-{ts}.md")
             } else {
@@ -3706,10 +3694,7 @@ impl SoraneWorkspace {
                 render_vault_tech_review_deck,
             };
             let taxonomy = Some(vault.classification_taxonomy());
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+            let ts = ibis_office_shell::clock::unix_millis() / 1000;
             let res: Result<(String, Vec<u8>, &'static str), String> = match action_kind {
                 OntologyActionKind::GenerateMarpDeck => {
                     let eval =

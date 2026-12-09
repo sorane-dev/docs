@@ -8,7 +8,6 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -721,10 +720,7 @@ pub fn move_to_vault_trash(vault_root: &Path, target_rel: &str) -> Result<PathBu
 
 /// Format today's UTC date as `YYYY-MM-DD` for Daily Notes (pure Rust, zero extra dependencies).
 pub fn today_iso_date() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let secs = ibis_office_shell::clock::unix_millis() / 1000;
     format_unix_days_iso((secs / 86_400) as i64)
 }
 
@@ -850,10 +846,7 @@ pub fn current_note_timestamp_stem() -> String {
     }
     #[cfg(not(target_family = "wasm"))]
     {
-        let secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let secs = ibis_office_shell::clock::unix_millis() / 1000;
         format_unix_timestamp_stem(secs)
     }
 }
