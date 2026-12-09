@@ -5103,12 +5103,7 @@ impl BaseEditor {
             Some(panel.modal_named("classification_dialog"))
         } else if let Some(panel) = self.pdf_redaction_dialog(cx) {
             Some(panel.modal_named("pdf_redaction_dialog"))
-        } else if let Some(panel) = {
-            #[cfg(not(target_family = "wasm"))]
-            { self.distribution_dialog(cx) }
-            #[cfg(target_family = "wasm")]
-            { None::<SidebarPanel> }
-        } {
+        } else if let Some(panel) = self.distribution_dialog(cx) {
             Some(panel.modal_named("distribution_dialog"))
         } else if let Some(panel) = {
             #[cfg(not(target_family = "wasm"))]
