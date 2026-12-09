@@ -10203,6 +10203,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ibis-spelling-web"
+version = "0.8.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "harper-core",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "ibis-test-support"
 version = "0.8.0"
 

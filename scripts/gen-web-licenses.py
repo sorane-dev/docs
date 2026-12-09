@@ -37,12 +37,12 @@ BUILDS = {
 }
 # What each build ships besides the app: the AppImage's runtime is in the Linux one.
 EXTRA_PACKAGES = {
-    "web": ["ibis-heic-web", "ibis-ocr-web", "ibis-codec-web", "ibis-c2pa-web", "ibis-asr-web"],
+    "web": ["ibis-heic-web", "ibis-ocr-web", "ibis-codec-web", "ibis-c2pa-web", "ibis-asr-web", "ibis-spelling-web"],
     "macos": ["ibis-office-updater"],
     "windows": ["ibis-office-updater"],
     "linux": ["ibis-appimage", "ibis-office-updater"],
 }
-OWN = {"ibis-heic-web", "ibis-ocr", "ibis-ocr-web", "ibis-codec-web", "ibis-c2pa-web", "ibis-asr", "ibis-asr-web", "ibis-office-app", "ibis-office-shell", "ibis-office-pptx", "ibis-office-docx", "ibis-office-xlsx", "ibis-office-render", "ibis-office-base", "ibis-office-macros", "ibis-doc-model", "ibis-formats", "ibis-emf", "ibis-eot", "ibis-imgdiff", "ibis-appimage"}
+OWN = {"ibis-heic-web", "ibis-ocr", "ibis-ocr-web", "ibis-codec-web", "ibis-c2pa-web", "ibis-asr", "ibis-asr-web", "ibis-spelling-web", "ibis-office-app", "ibis-office-shell", "ibis-office-pptx", "ibis-office-docx", "ibis-office-xlsx", "ibis-office-render", "ibis-office-base", "ibis-office-macros", "ibis-doc-model", "ibis-formats", "ibis-emf", "ibis-eot", "ibis-imgdiff", "ibis-appimage"}
 
 
 def run(*args):

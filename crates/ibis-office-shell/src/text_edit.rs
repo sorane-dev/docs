@@ -1092,6 +1092,11 @@ impl BaseEditor {
             return Vec::new();
         }
         let Some(text) = self.edited_text() else { return Vec::new() };
+        #[cfg(target_family = "wasm")]
+        if !crate::spelling::is_cached_for_wasm(&text) {
+            crate::spelling::request_check_for_wasm(&text);
+            return Vec::new();
+        }
         let mut cache = self.shape_edit.spell_cache.borrow_mut();
         if let Some((cached, found)) = cache.as_ref().filter(|(t, _)| *t == text) {
             let _ = cached;

@@ -156,6 +156,41 @@ impl BaseEditor {
         }
         self.sidebar_open = true;
         self.spelling_goto(0, window, cx);
+        #[cfg(target_family = "wasm")]
+        {
+            let mut texts = Vec::new();
+            for slide in &self.presentation().slides {
+                for shape in &slide.shapes {
+                    if let Some(b) = shape.text_body() {
+                        let t = b.text();
+                        if !t.trim().is_empty() {
+                            texts.push(t);
+                        }
+                    }
+                    if let ShapeKind::Table(table) = &shape.kind {
+                        for r in &table.rows {
+                            for c in r.cells.iter().filter(|c| !c.merged) {
+                                let t = c.text.text();
+                                if !t.trim().is_empty() {
+                                    texts.push(t);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !texts.is_empty() {
+                cx.spawn_in(window, async move |this, cx| {
+                    crate::spelling::prefetch_texts(&texts).await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if this.shape_edit.spelling.is_some() {
+                            this.spelling_rescan(0, window, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
     }
 
     pub fn close_spelling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
