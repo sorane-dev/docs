@@ -288,7 +288,6 @@ pub mod signature_trust;
 pub mod pii_check;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod submission_copy;
-#[cfg(not(target_family = "wasm"))]
 pub mod dicom_dialog;
 pub mod save_location;
 #[cfg(all(any(target_os = "macos", target_os = "linux", windows), feature = "scenarios"))]

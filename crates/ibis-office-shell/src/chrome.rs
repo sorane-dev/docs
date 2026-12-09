@@ -5128,12 +5128,7 @@ impl BaseEditor {
             Some(panel.modal_named("replace_fonts_panel"))
         } else if let Some(panel) = self.rename_file_panel_if_open(cx) {
             Some(panel.modal_named("rename_file_panel"))
-        } else if let Some(panel) = {
-            #[cfg(not(target_family = "wasm"))]
-            { self.dicom_dialog_panel(cx) }
-            #[cfg(target_family = "wasm")]
-            { None::<SidebarPanel> }
-        } {
+        } else if let Some(panel) = self.dicom_dialog_panel(cx) {
             Some(panel.modal_named("dicom_dialog"))
         } else if let Some(panel) = self.zoom_panel_if_open(cx) {
             Some(panel.modal_named("zoom_dialog"))
