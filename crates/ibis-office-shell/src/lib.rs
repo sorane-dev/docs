@@ -312,6 +312,7 @@ pub mod scenario_menus;
 #[path = "tests/k0111_default_app.rs"]
 mod k0111_default_app_tests;
 pub mod sidebars;
+pub mod a11y_canvas;
 pub mod draw_menu;
 pub(crate) mod bar_keys;
 pub mod start_view;

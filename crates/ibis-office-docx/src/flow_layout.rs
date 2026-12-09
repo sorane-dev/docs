@@ -139,6 +139,18 @@ pub struct Page {
     pub(crate) text_area: [f32; 4],
 }
 
+impl Page {
+    /// Number of layout items that belong to the document body (before headers and footers).
+    pub fn body_items_count(&self) -> usize {
+        self.body_items_count
+    }
+
+    /// The body's area on the paper in points (`[left, top, right, bottom]`).
+    pub fn text_area(&self) -> [f32; 4] {
+        self.text_area
+    }
+}
+
 /// The pages of a document.
 #[derive(Debug, Default)]
 pub struct Pagination {

@@ -780,6 +780,161 @@ impl FormatEditor for Document {
         if text.trim().is_empty() { None } else { Some(text) }
     }
 
+    fn workspace_a11y_snapshot(
+        editor: &BaseEditor,
+    ) -> Option<crate::shell::a11y_canvas::WorkspaceA11ySnapshot> {
+        use crate::shell::a11y_canvas::{A11yCanvasNode, A11yNodeKind, WorkspaceA11ySnapshot};
+        use ibis_doc_model::flow::{Block, FlowRunKind};
+
+        let doc = editor.flow()?;
+        let state = editor.doc_state();
+        let caret = state.and_then(|s| s.caret);
+        let anchor = state.and_then(|s| s.anchor);
+        let mut nodes = Vec::new();
+        let mut live_announcement = None;
+
+        for block in doc.body.iter().take(160) {
+            match block {
+                Block::Paragraph(p) => {
+                    let level = p
+                        .style
+                        .as_deref()
+                        .and_then(|s| {
+                            s.strip_prefix("Heading")
+                                .or_else(|| s.strip_prefix("heading "))
+                        })
+                        .and_then(|n| n.trim().parse::<u8>().ok())
+                        .filter(|&l| (1..=6).contains(&l));
+                    let text = p.text();
+                    let is_active = caret.is_some_and(|c| c.para == p.id);
+                    let selection_utf8 = if is_active {
+                        caret.map(|c| {
+                            let end = c.offset.min(text.len());
+                            let start = anchor
+                                .filter(|a| a.para == p.id)
+                                .map(|a| a.offset.min(text.len()))
+                                .unwrap_or(end);
+                            (start, end)
+                        })
+                    } else {
+                        None
+                    };
+                    if is_active {
+                        live_announcement = Some(match level {
+                            Some(lvl) => format!("見出し {lvl}: {}", text.trim()),
+                            None => text.trim().to_owned(),
+                        });
+                    }
+                    let kind = match level {
+                        Some(level) => A11yNodeKind::Heading { level },
+                        None => A11yNodeKind::Paragraph,
+                    };
+                    if !text.trim().is_empty() || level.is_some() || is_active {
+                        nodes.push(A11yCanvasNode {
+                            key: format!("p:{}", p.id),
+                            kind,
+                            label: if text.trim().is_empty() {
+                                "空白段落".to_owned()
+                            } else {
+                                text.clone()
+                            },
+                            value: Some(text),
+                            description: None,
+                            selected: is_active
+                                && selection_utf8.is_some_and(|(a, b)| a != b),
+                            active: is_active,
+                            selection_utf8,
+                        });
+                    }
+                    for (r_idx, run) in p.runs.iter().enumerate() {
+                        if let FlowRunKind::Picture { look, .. } = &run.kind
+                            && !look.decorative
+                        {
+                            let alt = if !look.alt_text.description.trim().is_empty() {
+                                look.alt_text.description.trim().to_owned()
+                            } else if !look.alt_text.title.trim().is_empty() {
+                                look.alt_text.title.trim().to_owned()
+                            } else {
+                                "画像".to_owned()
+                            };
+                            nodes.push(A11yCanvasNode {
+                                key: format!("p:{}:img:{r_idx}", p.id),
+                                kind: A11yNodeKind::Figure,
+                                label: alt,
+                                value: None,
+                                description: None,
+                                selected: false,
+                                active: false,
+                                selection_utf8: None,
+                            });
+                        }
+                    }
+                }
+                Block::Table(t) => {
+                    let row_count = t.rows.len();
+                    let col_count = t.columns.len().max(
+                        t.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0),
+                    );
+                    let mut table_active = false;
+                    let mut header_preview = Vec::new();
+                    for (r_idx, row) in t.rows.iter().enumerate() {
+                        for cell in &row.cells {
+                            for b in &cell.blocks {
+                                if let Block::Paragraph(cp) = b {
+                                    if caret.is_some_and(|c| c.para == cp.id) {
+                                        table_active = true;
+                                        if live_announcement.is_none() {
+                                            live_announcement = Some(format!(
+                                                "表内セル: {}",
+                                                cp.text().trim()
+                                            ));
+                                        }
+                                    }
+                                    if r_idx == 0 {
+                                        let txt = cp.text();
+                                        let trimmed = txt.trim();
+                                        if !trimmed.is_empty() {
+                                            header_preview.push(trimmed.to_owned());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    nodes.push(A11yCanvasNode {
+                        key: format!("tbl:{}", t.id),
+                        kind: A11yNodeKind::Table {
+                            rows: row_count,
+                            cols: col_count,
+                        },
+                        label: format!("表 ({row_count} 行 × {col_count} 列)"),
+                        value: None,
+                        description: (!header_preview.is_empty())
+                            .then(|| format!("列見出し: {}", header_preview.join(" | "))),
+                        selected: table_active,
+                        active: table_active,
+                        selection_utf8: None,
+                    });
+                }
+            }
+        }
+
+        let title = editor
+            .file_name
+            .as_ref()
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "文書".to_owned());
+        Some(WorkspaceA11ySnapshot {
+            format: "docx".to_owned(),
+            container_role: "document".to_owned(),
+            title,
+            live_announcement,
+            row_count: None,
+            col_count: None,
+            nodes,
+        })
+    }
+
     fn ai_replacement_target(editor: &BaseEditor) -> Option<crate::shell::ai_assistant::AiReplacementTarget> {
         let state = editor.doc_state()?;
         if editor.is_read_only() || editor.shape_is_selected() || state.box_edit.is_some() || editor.has_extra_selections() {

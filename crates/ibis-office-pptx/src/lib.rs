@@ -1241,4 +1241,75 @@ impl FormatEditor for Presentation {
     fn ignored_scenarios() -> Vec<(&'static str, fn())> {
         scenarios::ignored()
     }
+
+    fn workspace_a11y_snapshot(
+        editor: &BaseEditor,
+    ) -> Option<crate::shell::a11y_canvas::WorkspaceA11ySnapshot> {
+        use crate::shell::a11y_canvas::{
+            A11yCanvasNode, A11yNodeKind, WorkspaceA11ySnapshot, is_title_placeholder,
+            shape_a11y_role_and_label,
+        };
+        use ibis_doc_model::ShapeKind;
+
+        let pres = editor.presentation();
+        let total = pres.slides.len().max(1);
+        let slide_idx = pres.slide_index(editor.current_slide).unwrap_or(0);
+        let slide = pres.slides.get(slide_idx)?;
+        let mut nodes = Vec::new();
+        let mut live_announcement = None;
+        let mut slide_heading = None;
+
+        for shape in slide.shapes.iter().take(128) {
+            let Some((_, label)) = shape_a11y_role_and_label(slide, shape) else {
+                continue;
+            };
+            let is_title = is_title_placeholder(slide, shape);
+            if is_title && slide_heading.is_none() {
+                slide_heading = Some(label.clone());
+            }
+            let kind = if is_title {
+                A11yNodeKind::Heading { level: 1 }
+            } else {
+                match &shape.kind {
+                    ShapeKind::Picture(_) | ShapeKind::Chart(_) => A11yNodeKind::Figure,
+                    ShapeKind::Table(tbl) => A11yNodeKind::Table {
+                        rows: tbl.rows.len(),
+                        cols: tbl.columns.len(),
+                    },
+                    _ => A11yNodeKind::Shape,
+                }
+            };
+            let selected = editor.selection == Some(shape.id);
+            if selected {
+                live_announcement = Some(format!("選択図形: {label}"));
+            }
+            nodes.push(A11yCanvasNode {
+                key: format!("shape:{}", shape.id.0),
+                kind,
+                label: label.clone(),
+                value: Some(label),
+                description: None,
+                selected,
+                active: selected,
+                selection_utf8: None,
+            });
+        }
+
+        let title = match slide_heading {
+            Some(ref h) if !h.is_empty() => format!("スライド {} / {}: {h}", slide_idx + 1, total),
+            _ => format!("スライド {} / {}", slide_idx + 1, total),
+        };
+        if live_announcement.is_none() {
+            live_announcement = Some(title.clone());
+        }
+        Some(WorkspaceA11ySnapshot {
+            format: "pptx".to_owned(),
+            container_role: "region".to_owned(),
+            title,
+            live_announcement,
+            row_count: None,
+            col_count: None,
+            nodes,
+        })
+    }
 }

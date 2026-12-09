@@ -6336,12 +6336,39 @@ impl BaseEditor {
             None
         };
         self.body_width = f32::from(window.viewport_size().width) - paddings_total_of(window) - crate::safe_area::current()[0] - crate::safe_area::current()[2] - if sidebar.is_some() { self.sidebar_width.max(crate::chrome::SIDEBAR_WIDTH) } else { 0.0 };
+        let a11y_snapshot = with_format!(self, workspace_a11y_snapshot(self));
+        #[cfg(target_family = "wasm")]
+        if let Some(snap) = &a11y_snapshot {
+            if self.focus_handle.contains_focused(window, cx) || window.focused(cx).is_none() {
+                crate::web::sync_web_a11y_snapshot(snap);
+            }
+        }
         let body = with_format!(self, render_body(self, window, cx));
+        let wrap_canvas_a11y = |content: AnyElement, entity_id: EntityId, snapshot: Option<crate::a11y_canvas::WorkspaceA11ySnapshot>| {
+            div()
+                .id(("editor-canvas-a11y", entity_id.as_u64()))
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .when_some(snapshot, |el, snap| {
+                    let role = crate::a11y_canvas::container_accesskit_role(&snap);
+                    let label = snap.title.clone();
+                    el.role(role)
+                        .when(!label.is_empty(), |el| el.aria_label(label))
+                        .a11y_synthetic_children(move |builder| {
+                            crate::a11y_canvas::populate_accesskit_subtree(&snap, builder);
+                        })
+                })
+                .child(content)
+        };
         // K0089: a row of the body that goes under the toolbar in a narrow touch window (the worksheet's formula bar); it is drawn after the body, which leaves it out.
         let bottom_row = if at_bottom && !focus { with_format!(self, render_bottom_row(self, window, cx)) } else { None };
         self.apply_edge_colors(true, self.bottom_row_kind(at_bottom, bottom_bars, keyboard_bar, focus, bottom_row.is_some()), window, cx);
         if self.grid_only {
-            return d.child(div().relative().flex().flex_col().flex_1().min_w_0().min_h_0().child(body).child(crate::input::input_region(cx)));
+            return d.child(wrap_canvas_a11y(body, self.entity_id, a11y_snapshot).child(crate::input::input_region(cx)));
         }
         let mobile_pill = if !focus && sidebar.is_none() {
             self.render_mobile_viewer_pill(narrow_phone, cx)
@@ -6369,14 +6396,7 @@ impl BaseEditor {
                 .children(left_pane)
                 // Text input goes to the format (shell/input.rs).
                 .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .child(body)
+                    wrap_canvas_a11y(body, self.entity_id, a11y_snapshot)
                         .child(crate::input::input_region(cx))
                         .children(mobile_pill)
                         .children(mobile_page_picker)

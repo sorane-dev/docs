@@ -794,3 +794,36 @@ pub fn autorecover_rename(old_name: &str, new_name: &str, modified_ms: u64) {
         });
     }
 }
+
+thread_local! {
+    static LAST_WEB_A11Y_HASH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Forward active canvas accessibility metadata and live announcement to `www/sorane-a11y-dom.ts`
+/// (`globalThis.__soraneA11yUpdate`), skipping duplicate frames by snapshot content hash.
+pub fn sync_web_a11y_snapshot(snapshot: &crate::a11y_canvas::WorkspaceA11ySnapshot) {
+    let hash = crate::a11y_canvas::snapshot_hash(snapshot);
+    let unchanged = LAST_WEB_A11Y_HASH.with(|last| {
+        if last.get() == hash && hash != 0 {
+            true
+        } else {
+            last.set(hash);
+            false
+        }
+    });
+    if unchanged {
+        return;
+    }
+    let Ok(payload) = serde_json::to_string(snapshot) else {
+        return;
+    };
+    let Ok(func_val) =
+        js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("__soraneA11yUpdate"))
+    else {
+        return;
+    };
+    if let Some(func) = func_val.dyn_ref::<js_sys::Function>() {
+        let _ = func.call1(&js_sys::global(), &JsValue::from_str(&payload));
+    }
+}
+

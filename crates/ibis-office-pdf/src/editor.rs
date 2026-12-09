@@ -651,6 +651,79 @@ impl FormatEditor for PdfDocument {
         true
     }
 
+    fn workspace_a11y_snapshot(
+        editor: &BaseEditor,
+    ) -> Option<ibis_office_shell::a11y_canvas::WorkspaceA11ySnapshot> {
+        use ibis_office_shell::a11y_canvas::{
+            A11yCanvasNode, A11yNodeKind, WorkspaceA11ySnapshot,
+        };
+
+        let state = editor.format_state::<State>()?;
+        let Ok(mut guard) = state.viewer.try_lock() else {
+            return None;
+        };
+        let page_count = guard.pages.len().max(1);
+        let current_page = guard.current_page.min(page_count.saturating_sub(1));
+        let selected_text = guard.selected_text();
+        let page_text = if guard.pages.is_empty() {
+            String::new()
+        } else if let Ok(scene) = guard.page_scene(current_page) {
+            let count = scene.text_index.chars.len();
+            if count == 0 {
+                String::new()
+            } else {
+                scene
+                    .text_index
+                    .text_between(0, count - 1)
+                    .chars()
+                    .take(1200)
+                    .collect()
+            }
+        } else {
+            String::new()
+        };
+
+        let title = format!("PDF ページ {} / {}", current_page + 1, page_count);
+        let live_announcement = if !selected_text.trim().is_empty() {
+            Some(format!("選択テキスト: {}", selected_text.trim()))
+        } else {
+            Some(title.clone())
+        };
+        let node_label = if page_text.trim().is_empty() {
+            title.clone()
+        } else {
+            page_text.clone()
+        };
+        let selection_utf8 = if !selected_text.trim().is_empty() {
+            page_text
+                .find(selected_text.trim())
+                .map(|start| (start, start + selected_text.trim().len()))
+        } else {
+            None
+        };
+
+        Some(WorkspaceA11ySnapshot {
+            format: "pdf".to_owned(),
+            container_role: "document".to_owned(),
+            title,
+            live_announcement,
+            row_count: None,
+            col_count: None,
+            nodes: vec![A11yCanvasNode {
+                key: format!("pdf:page:{}", current_page + 1),
+                kind: A11yNodeKind::PdfPage {
+                    number: current_page + 1,
+                },
+                label: node_label,
+                value: (!page_text.is_empty()).then_some(page_text),
+                description: None,
+                selected: selection_utf8.is_some(),
+                active: true,
+                selection_utf8,
+            }],
+        })
+    }
+
     /// A file opens at 100% (a desktop window); where the widest page would not fit a narrow window it opens fitted to the width (no zoom: it follows the window, see `scale_for`),
     /// see `FormatEditor::narrow_open_zoom`.
     fn narrow_open_zoom(editor: &BaseEditor, view_width: f32) -> Option<f32> {
