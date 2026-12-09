@@ -23,7 +23,6 @@ pub mod markdown;
 pub mod docx;
 mod docx_tags;
 pub mod text;
-#[cfg(feature = "ocr")]
 pub mod ocr;
 pub use editor::PdfDocument;
 /// How a page's text is laid out by the Markdown and text exports (`--text-layout`).

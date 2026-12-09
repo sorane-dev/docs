@@ -85,7 +85,6 @@ pub(crate) fn menus(editor: &BaseEditor) -> Menus {
                 // Not with `?fd=0` (the playground: no guidance to the downloads).
                 if crate::embed::font_prompt() {
                     entries.push(item("help.setup", "download").on(|this, window, cx| this.open_font_setup(window, cx)).into());
-                    #[cfg(not(target_family = "wasm"))]
                     entries.push(item("help.ocr-setup", "download").on(|this, window, cx| this.open_ocr_setup(window, cx)).into());
                     #[cfg(not(target_family = "wasm"))]
                     entries.push(item("help.asr-setup", "download").on(|this, window, cx| this.open_asr_setup(window, cx)).into());

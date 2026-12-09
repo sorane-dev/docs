@@ -7,17 +7,25 @@
 //! (e.g. scanned PDFs, OFDs, XPS, or XDW pages) and populates [`PageTextIndex`]
 //! so selection, search, copy, and Markdown export work seamlessly.
 
+#[cfg(feature = "ocr")]
 use std::path::Path;
+#[cfg(feature = "ocr")]
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(feature = "ocr")]
 use ibis_ocr::engine::NdlOcrEngine;
 use ibis_ocr::{OcrLine, OcrPage};
-use ibis_pdf::scene::{CharBox, DisplayCmd, PageScene, PageTextIndex, PdfRect};
+use ibis_pdf::scene::{CharBox, PageTextIndex, PdfRect};
+#[cfg(feature = "ocr")]
+use ibis_pdf::scene::{DisplayCmd, PageScene};
+#[cfg(feature = "ocr")]
 use image::{DynamicImage, RgbaImage};
 
+#[cfg(feature = "ocr")]
 static SHARED_ENGINE: OnceLock<Mutex<Option<(std::path::PathBuf, NdlOcrEngine)>>> = OnceLock::new();
 
 /// Run OCR on `scene` using the cached [`NdlOcrEngine`] loaded from `model_dir`.
+#[cfg(feature = "ocr")]
 pub fn ocr_page_scene_from_dir(
     model_dir: &Path,
     scene: &PageScene,
@@ -45,6 +53,7 @@ pub fn ocr_page_scene_from_dir(
 /// Recognize text from all raster images in `scene` and return a [`PageTextIndex`].
 ///
 /// Pages that already have extractable text are returned unchanged unless `force` is `true`.
+#[cfg(feature = "ocr")]
 pub fn ocr_page_scene(
     engine: &mut NdlOcrEngine,
     scene: &PageScene,

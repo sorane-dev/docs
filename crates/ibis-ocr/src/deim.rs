@@ -13,26 +13,7 @@ use tract_onnx::prelude::*;
 
 use crate::{Error, Result};
 
-/// Layout classes from `ndlocr-lite/src/config/ndl.yaml`.
-pub const NDL_CLASSES: [&str; 17] = [
-    "text_block",
-    "line_main",
-    "line_caption",
-    "line_ad",
-    "line_note",
-    "line_note_tochu",
-    "block_fig",
-    "block_ad",
-    "block_pillar",
-    "block_folio",
-    "block_rubi",
-    "block_chart",
-    "block_eqn",
-    "block_cfm",
-    "block_eng",
-    "block_table",
-    "line_title",
-];
+pub use crate::NDL_CLASSES;
 
 /// Returns `true` if `class_index` is a text line that should be passed to PARSeq.
 pub fn is_text_line_class(class_index: usize) -> bool {

@@ -191,7 +191,6 @@ pub(crate) mod ai_dlp;
 pub mod format;
 pub mod font_list;
 pub mod font_setup;
-#[cfg(not(target_family = "wasm"))]
 pub mod ocr_setup;
 #[cfg(not(target_family = "wasm"))]
 pub mod asr_setup;
@@ -202,7 +201,6 @@ pub mod pdf_redaction_dialog;
 pub mod sanitize_dialog;
 pub mod tabular_anonymize_dialog;
 pub mod distribution_dialog;
-#[cfg(not(target_family = "wasm"))]
 pub mod ocr_setup_dialog;
 #[cfg(not(target_family = "wasm"))]
 pub mod asr_setup_dialog;

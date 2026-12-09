@@ -846,3 +846,140 @@ pub fn sync_web_a11y_snapshot(snapshot: &crate::a11y_canvas::WorkspaceA11ySnapsh
     }
 }
 
+// ---- NDLOCR-Lite v2 IndexedDB Model Store & Web Worker bridges (`www/model-store.ts`, `www/ocr-worker.ts`) -----------------
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = ibisOfficeOcrModelsInstalled)]
+    fn ocr_models_installed_js() -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeOcrCheckQuota)]
+    fn ocr_check_quota_js(required_bytes: f64) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeOcrModelDownload)]
+    fn ocr_model_download_js(
+        file: &str,
+        expected_sha256: &str,
+        approx_size: f64,
+    ) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(js_name = ibisOfficeOcrDownloadProgress)]
+    fn ocr_download_progress_js() -> f64;
+    #[wasm_bindgen(js_name = ibisOfficeOcrDownloadCancel)]
+    fn ocr_download_cancel_js();
+    #[wasm_bindgen(catch, js_name = ibisOfficeOcrModelImport)]
+    fn ocr_model_import_js(raw_name: &str, bytes: &[u8]) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeOcrModelsRemove)]
+    fn ocr_models_remove_js() -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = ibisOfficeOcrRecognizeRgba)]
+    fn ocr_recognize_rgba_js(width: u32, height: u32, rgba: &[u8]) -> Result<js_sys::Promise, JsValue>;
+}
+
+pub async fn ocr_models_installed() -> Vec<String> {
+    let Ok(promise) = ocr_models_installed_js() else {
+        return Vec::new();
+    };
+    let Ok(value) = wasm_bindgen_futures::JsFuture::from(promise).await else {
+        return Vec::new();
+    };
+    js_sys::Array::from(&value)
+        .iter()
+        .filter_map(|item| item.as_string())
+        .collect()
+}
+
+pub async fn ocr_check_quota(required_bytes: u64) -> Result<(), String> {
+    let promise = ocr_check_quota_js(required_bytes as f64).map_err(describe)?;
+    wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map_err(describe)?;
+    Ok(())
+}
+
+pub async fn ocr_model_download(
+    file: &str,
+    expected_sha256: &str,
+    approx_size: u64,
+) -> Result<u64, String> {
+    let promise =
+        ocr_model_download_js(file, expected_sha256, approx_size as f64).map_err(describe)?;
+    let value = wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map_err(describe)?;
+    Ok(value.as_f64().unwrap_or(0.0).max(0.0) as u64)
+}
+
+pub fn ocr_download_progress() -> u64 {
+    ocr_download_progress_js().max(0.0) as u64
+}
+
+pub fn ocr_download_cancel() {
+    ocr_download_cancel_js();
+}
+
+pub async fn ocr_model_import(raw_name: &str, bytes: &[u8]) -> Result<String, String> {
+    let promise = ocr_model_import_js(raw_name, bytes).map_err(describe)?;
+    let value = wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map_err(describe)?;
+    value
+        .as_string()
+        .ok_or_else(|| "invalid imported OCR model filename".to_string())
+}
+
+pub async fn ocr_models_remove() -> Result<(), String> {
+    let promise = ocr_models_remove_js().map_err(describe)?;
+    wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map_err(describe)?;
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct WebOcrLineDto {
+    box_xyxy: [u32; 4],
+    class_index: usize,
+    confidence: f32,
+    pred_char_count: f32,
+    is_vertical: bool,
+    text: String,
+    order: usize,
+}
+
+#[derive(serde::Deserialize)]
+struct WebOcrPageDto {
+    width: u32,
+    height: u32,
+    lines: Vec<WebOcrLineDto>,
+}
+
+pub async fn ocr_recognize_rgba(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<ibis_ocr::OcrPage, String> {
+    let promise = ocr_recognize_rgba_js(width, height, rgba).map_err(describe)?;
+    let value = wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map_err(describe)?;
+    let json = value
+        .as_string()
+        .ok_or_else(|| "OCR worker returned non-string response".to_string())?;
+    let dto: WebOcrPageDto =
+        serde_json::from_str(&json).map_err(|e| format!("invalid OCR worker JSON: {e}"))?;
+    Ok(ibis_ocr::OcrPage {
+        width: dto.width,
+        height: dto.height,
+        lines: dto
+            .lines
+            .into_iter()
+            .map(|l| ibis_ocr::OcrLine {
+                box_xyxy: l.box_xyxy,
+                class_index: l.class_index,
+                class_name: ibis_ocr::class_name_for_index(l.class_index),
+                confidence: l.confidence,
+                pred_char_count: l.pred_char_count,
+                is_vertical: l.is_vertical,
+                text: l.text,
+                order: l.order,
+            })
+            .collect(),
+    })
+}

@@ -84,6 +84,16 @@ import {
   renameAutoRecoverSnapshot,
   type AutoRecoverMeta,
 } from './autorecover.js';
+import { WorkerPoolClient } from './worker-pool.js';
+import {
+  CORE_OCR_MODELS,
+  buildOcrModelUrls,
+  checkStorageQuota,
+  clearModels,
+  downloadAndStoreModel,
+  importLocalOcrModel,
+  listInstalledModels,
+} from './model-store.js';
 
 /** A file chosen by the user or loaded at startup. */
 interface PickedFile {
@@ -126,6 +136,8 @@ interface EmbedOptions {
   startView?: Record<string, unknown>;
   /** Optional same-origin document URL to open by default when no `?open=`, `?local`, or `?start` query is given. */
   defaultOpen?: string;
+  /** Optional mirror base URL for on-demand NDLOCR-Lite v2 ONNX models (defaults to `/api/ocr-models` with NDL fallback). */
+  ocrModelBaseUrl?: string;
 }
 
 declare global {
@@ -145,6 +157,15 @@ declare global {
     /** Record a file in the local recent-files history (no contents). */
     soraneRecordRecent?: (input: RecentOpenInput) => Promise<void>;
     ibisOfficeDecodeHeic: (bytes: Uint8Array) => Promise<Uint8Array>;
+    /** NDLOCR-Lite v2 IndexedDB model store and dedicated Web Worker bridges. */
+    ibisOfficeOcrModelsInstalled: () => Promise<string[]>;
+    ibisOfficeOcrCheckQuota: (requiredBytes: number) => Promise<void>;
+    ibisOfficeOcrModelDownload: (file: string, expectedSha256: string, approxSize: number) => Promise<number>;
+    ibisOfficeOcrDownloadProgress: () => number;
+    ibisOfficeOcrDownloadCancel: () => void;
+    ibisOfficeOcrModelImport: (rawName: string, bytes: Uint8Array) => Promise<string>;
+    ibisOfficeOcrModelsRemove: () => Promise<void>;
+    ibisOfficeOcrRecognizeRgba: (width: number, height: number, rgba: Uint8Array) => Promise<string>;
     /** Called from Rust for the SQL query's files (several at once; the browser asks for a user action each time). */
     ibisOfficePickFiles: (accept: string) => Promise<PickedFile[]>;
     /** Called from Rust for the CMYK profile setting (ICC file picker, kept in IndexedDB). */
@@ -237,7 +258,7 @@ const ifcWorkspace = document.body.hasAttribute('data-ifc-workspace');
 if (ifcWorkspace) installIfcWorkspace();
 
 /** The embedding options: JavaScript's over the URL's, and everything off by default. */
-function embedOptions(): Required<Omit<EmbedOptions, 'eventTarget' | 'chunk' | 'startView' | 'defaultOpen'>> & Pick<EmbedOptions, 'eventTarget'> {
+function embedOptions(): Required<Omit<EmbedOptions, 'eventTarget' | 'chunk' | 'startView' | 'defaultOpen' | 'ocrModelBaseUrl'>> & Pick<EmbedOptions, 'eventTarget'> {
   const params = new URLSearchParams(location.search);
   const js = window.ibisOfficeOptions ?? {};
   // The standalone editor owns its phone mode in the shell.
@@ -1239,6 +1260,75 @@ window.ibisOfficeFontDownload = fontDownload;
 window.ibisOfficeFontStoreBytes = fontStoreBytes;
 window.ibisOfficeFontsLoad = fontsLoad;
 window.ibisOfficeFontLoadOne = fontLoadOne;
+
+const ocrWorkerPool = new WorkerPoolClient({
+  createWorker: () => new Worker(new URL('./ocr-worker.js', import.meta.url), { type: 'module' }),
+  idleTtlMs: 180_000,
+});
+let ocrDownloadAbort: AbortController | null = null;
+let ocrDownloadReceived = 0;
+
+window.ibisOfficeOcrModelsInstalled = async () => {
+  const metas = await listInstalledModels('ocr');
+  const byFile = new Map(metas.map((m) => [m.file, m]));
+  return CORE_OCR_MODELS
+    .filter((spec) => {
+      const rec = byFile.get(spec.filename);
+      return rec && rec.sha256.toLowerCase() === spec.sha256.toLowerCase() && rec.size > 0;
+    })
+    .map((spec) => spec.filename);
+};
+window.ibisOfficeOcrCheckQuota = (requiredBytes) => checkStorageQuota(requiredBytes);
+window.ibisOfficeOcrModelDownload = async (file, expectedSha256, approxSize) => {
+  ocrDownloadReceived = 0;
+  const controller = new AbortController();
+  ocrDownloadAbort = controller;
+  try {
+    const customBase = window.ibisOfficeOptions?.ocrModelBaseUrl;
+    const meta = await downloadAndStoreModel({
+      namespace: 'ocr',
+      file,
+      urls: buildOcrModelUrls(file, customBase),
+      expectedSha256: expectedSha256 || undefined,
+      approxSizeBytes: approxSize,
+      signal: controller.signal,
+      onProgress: (received) => {
+        ocrDownloadReceived = received;
+      },
+    });
+    return meta.size;
+  } finally {
+    if (ocrDownloadAbort === controller) {
+      ocrDownloadAbort = null;
+    }
+  }
+};
+window.ibisOfficeOcrDownloadProgress = () => ocrDownloadReceived;
+window.ibisOfficeOcrDownloadCancel = () => {
+  ocrDownloadAbort?.abort();
+  ocrDownloadAbort = null;
+};
+window.ibisOfficeOcrModelImport = async (rawName, bytes) => {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const meta = await importLocalOcrModel(rawName, copy);
+  return meta.file;
+};
+window.ibisOfficeOcrModelsRemove = async () => {
+  ocrDownloadAbort?.abort();
+  ocrDownloadAbort = null;
+  ocrWorkerPool.terminate('OCR models removed');
+  await clearModels('ocr');
+};
+window.ibisOfficeOcrRecognizeRgba = async (width, height, rgba) => {
+  const copy = new Uint8Array(rgba.byteLength);
+  copy.set(rgba);
+  return ocrWorkerPool.call<string>(
+    'recognize',
+    { width, height, rgba: copy },
+    { transfer: [copy.buffer] },
+  );
+};
 
 /** Called from Rust when a document the page was given cannot be opened (#321): `ibisoffice:open-failed` (`detail`: `name`, `error`), and the same to the parent window. */
 function openFailed(name: string, error: string): void {

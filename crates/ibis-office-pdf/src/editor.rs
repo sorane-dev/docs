@@ -597,7 +597,6 @@ impl FormatEditor for PdfDocument {
                 item.disabled = !enabled;
             }
         }
-        #[cfg(not(target_family = "wasm"))]
         if has_pages {
             use ibis_office_shell::chrome::{MenuEntry, MenuId, MenuItem};
             let tools = menus.items_mut(MenuId::Tools);
@@ -637,7 +636,6 @@ impl FormatEditor for PdfDocument {
                     }
                 }).into());
         }
-        #[cfg(not(target_family = "wasm"))]
         if viewer_of(editor).is_some_and(|viewer| !viewer.lock().expect("pdf viewer lock").pages.is_empty()) {
             items.push(
                 ToolButton::new("fixed-layout-ocr", "text_fields", text("fixed-layout.ocr"))
@@ -1635,14 +1633,14 @@ fn redaction_draw_bar(editor: &BaseEditor, cx: &mut Context<BaseEditor>) -> AnyE
         .top(px(12.0))
         .right(px(24.0))
         .child(div().text_xs().child(status));
-    #[cfg(all(feature = "ocr", not(target_family = "wasm")))]
+    #[cfg(any(feature = "ocr", target_family = "wasm"))]
     {
         bar = bar.child(
             action_button("pdf-redact-ocr-scan")
                 .small()
                 .label(text("shell.pdf-redact.ocr-scan-page"))
                 .on_click(cx.listener(|editor, _, window, cx| {
-                    PdfDocument::run_ocr_on_current_page(editor, window, cx);
+                    run_ocr_on_current_page(editor, window, cx);
                 })),
         );
     }
@@ -1749,19 +1747,65 @@ fn grey_buttons(items: Vec<ibis_office_shell::chrome::ToolItem>) -> Vec<ibis_off
         .collect()
 }
 
-#[cfg(not(target_family = "wasm"))]
+fn apply_recognized_text_index(
+    editor: &mut BaseEditor,
+    page_index: usize,
+    text_index: ibis_pdf::scene::PageTextIndex,
+    cx: &mut Context<BaseEditor>,
+) {
+    if text_index.chars.is_empty() {
+        editor.set_status(
+            ibis_office_shell::i18n::text("fixed-layout.ocr.empty").to_string(),
+            cx,
+        );
+        cx.notify();
+        return;
+    }
+    let char_count = text_index.chars.len();
+    let mut page_info_opt = None;
+    if let Some(viewer_arc) = viewer_of(editor) {
+        let mut viewer = viewer_arc.lock().expect("pdf viewer lock");
+        page_info_opt = viewer.pages.get(page_index).cloned();
+        if let Ok(cached) = viewer.page_scene(page_index) {
+            let mut updated = (*cached).clone();
+            updated.text_index = text_index.clone();
+            viewer.cache.insert_scene(page_index, Arc::new(updated));
+            viewer.text_found = Some(true);
+        }
+    }
+    if editor.pdf_redaction_session_active()
+        && let Some(ref page_info) = page_info_opt
+    {
+        let added = editor.pdf_redaction_ingest_ocr_page(page_info, &text_index, cx);
+        editor.set_status(
+            ibis_office_shell::i18n::format(
+                "shell.pdf-redact.ocr-added",
+                &[("count", &added.to_string())],
+            ),
+            cx,
+        );
+        cx.notify();
+        return;
+    }
+    editor.set_status(
+        ibis_office_shell::i18n::format("fixed-layout.ocr.done", &[("chars", &char_count)]),
+        cx,
+    );
+    cx.notify();
+}
+
 fn run_ocr_on_current_page(
     editor: &mut BaseEditor,
     window: &mut Window,
     cx: &mut Context<BaseEditor>,
 ) {
-    #[cfg(not(feature = "ocr"))]
+    #[cfg(all(not(feature = "ocr"), not(target_family = "wasm")))]
     {
-        let _ = window;
+        let _ = (window, apply_recognized_text_index as fn(&mut BaseEditor, usize, ibis_pdf::scene::PageTextIndex, &mut Context<BaseEditor>));
         editor.set_status(ibis_office_shell::i18n::text("fixed-layout.ocr.unavailable").to_string(), cx);
     }
 
-    #[cfg(feature = "ocr")]
+    #[cfg(all(feature = "ocr", not(target_family = "wasm")))]
     {
         if !ibis_office_shell::ocr_setup::are_models_installed() {
             editor.open_ocr_setup(window, cx);
@@ -1792,7 +1836,6 @@ fn run_ocr_on_current_page(
         };
 
         if !scene.text_index.chars.is_empty() {
-            #[cfg(not(target_family = "wasm"))]
             if editor.pdf_redaction_session_active()
                 && let Some(page_info) = viewer_of(editor)
                     .and_then(|v| v.lock().ok()?.pages.get(page_index).cloned())
@@ -1836,58 +1879,133 @@ fn run_ocr_on_current_page(
                 }
             };
 
-            let _ = this.update(cx, |editor, cx| {
-                match result {
-                    Ok(text_index) if text_index.chars.is_empty() => {
-                        editor.set_status(ibis_office_shell::i18n::text("fixed-layout.ocr.empty").to_string(), cx);
-                    }
-                    Ok(text_index) => {
-                        let char_count = text_index.chars.len();
-                        let mut page_info_opt = None;
-                        if let Some(viewer_arc) = viewer_of(editor) {
-                            let mut viewer = viewer_arc.lock().expect("pdf viewer lock");
-                            page_info_opt = viewer.pages.get(page_index).cloned();
-                            if let Ok(cached) = viewer.page_scene(page_index) {
-                                let mut updated = (*cached).clone();
-                                updated.text_index = text_index.clone();
-                                viewer.cache.insert_scene(page_index, Arc::new(updated));
-                                viewer.text_found = Some(true);
-                            }
-                        }
-                        #[cfg(not(target_family = "wasm"))]
-                        if editor.pdf_redaction_session_active()
-                            && let Some(ref page_info) = page_info_opt
-                        {
-                            let added = editor.pdf_redaction_ingest_ocr_page(page_info, &text_index, cx);
-                            editor.set_status(
-                                ibis_office_shell::i18n::format(
-                                    "shell.pdf-redact.ocr-added",
-                                    &[("count", &added.to_string())],
-                                ),
-                                cx,
-                            );
-                            cx.notify();
-                            return;
-                        }
-                        editor.set_status(
-                            ibis_office_shell::i18n::format(
-                                "fixed-layout.ocr.done",
-                                &[("chars", &char_count)],
-                            ),
-                            cx,
-                        );
+            let _ = this.update(cx, |editor, cx| match result {
+                Ok(text_index) => apply_recognized_text_index(editor, page_index, text_index, cx),
+                Err(err) => {
+                    editor.set_status(
+                        ibis_office_shell::i18n::format(
+                            "fixed-layout.ocr.failed",
+                            &[("error", &err.to_string())],
+                        ),
+                        cx,
+                    );
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(target_family = "wasm")]
+    {
+        let Some(viewer_arc) = viewer_of(editor) else {
+            return;
+        };
+        let (page_index, scene) = {
+            let mut viewer = viewer_arc.lock().expect("pdf viewer lock");
+            let page_index = viewer.current_page;
+            match viewer.page_scene(page_index) {
+                Ok(scene) => (page_index, scene),
+                Err(err) => {
+                    editor.set_status(
+                        ibis_office_shell::i18n::format(
+                            "fixed-layout.ocr.failed",
+                            &[("error", &err.to_string())],
+                        ),
+                        cx,
+                    );
+                    return;
+                }
+            }
+        };
+
+        if !scene.text_index.chars.is_empty() {
+            if editor.pdf_redaction_session_active()
+                && let Some(page_info) = viewer_of(editor)
+                    .and_then(|v| v.lock().ok()?.pages.get(page_index).cloned())
+            {
+                let added = editor.pdf_redaction_ingest_ocr_page(&page_info, &scene.text_index, cx);
+                editor.set_status(
+                    ibis_office_shell::i18n::format(
+                        "shell.pdf-redact.ocr-added",
+                        &[("count", &added.to_string())],
+                    ),
+                    cx,
+                );
+                return;
+            }
+            editor.set_status(ibis_office_shell::i18n::text("fixed-layout.ocr.already").to_string(), cx);
+            return;
+        }
+
+        let raster_ops: Vec<(usize, ibis_pdf::scene::PdfRect, u32, u32, Vec<u8>)> = scene
+            .display_list
+            .iter()
+            .enumerate()
+            .filter_map(|(op_idx, cmd)| match cmd {
+                ibis_pdf::scene::DisplayCmd::DrawImage {
+                    bounds,
+                    width,
+                    height,
+                    rgba,
+                } if *width > 0 && *height > 0 => {
+                    Some((op_idx, *bounds, *width, *height, rgba.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+
+        let page_num = page_index + 1;
+        cx.spawn_in(window, async move |this, cx| {
+            let installed = ibis_office_shell::web::ocr_models_installed().await;
+            ibis_office_shell::ocr_setup::set_web_installed_models(installed.clone());
+            if !ibis_office_shell::ocr_setup::has_web_core_models(&installed) {
+                let _ = this.update_in(cx, |editor, window, cx| {
+                    editor.open_ocr_setup(window, cx);
+                });
+                return;
+            }
+            if raster_ops.is_empty() {
+                let _ = this.update_in(cx, |editor, _, cx| {
+                    editor.set_status(
+                        ibis_office_shell::i18n::text("fixed-layout.ocr.empty").to_string(),
+                        cx,
+                    );
+                    cx.notify();
+                });
+                return;
+            }
+            let _ = this.update_in(cx, |editor, _, cx| {
+                editor.set_status(
+                    ibis_office_shell::i18n::format("fixed-layout.ocr.running", &[("page", &page_num)]),
+                    cx,
+                );
+                cx.notify();
+            });
+
+            let mut out = ibis_pdf::scene::PageTextIndex::default();
+            let mut err_msg: Option<String> = None;
+            for (op_idx, bounds, width, height, rgba) in raster_ops {
+                match ibis_office_shell::web::ocr_recognize_rgba(width, height, &rgba).await {
+                    Ok(ocr_page) => {
+                        crate::ocr::append_ocr_page_to_index(&ocr_page, bounds, op_idx, &mut out);
                     }
                     Err(err) => {
-                        editor.set_status(
-                            ibis_office_shell::i18n::format(
-                                "fixed-layout.ocr.failed",
-                                &[("error", &err.to_string())],
-                            ),
-                            cx,
-                        );
+                        err_msg = Some(err);
+                        break;
                     }
                 }
-                cx.notify();
+            }
+
+            let _ = this.update_in(cx, |editor, _, cx| match err_msg {
+                Some(err) => {
+                    editor.set_status(
+                        ibis_office_shell::i18n::format("fixed-layout.ocr.failed", &[("error", &err)]),
+                        cx,
+                    );
+                    cx.notify();
+                }
+                None => apply_recognized_text_index(editor, page_index, out, cx),
             });
         })
         .detach();
