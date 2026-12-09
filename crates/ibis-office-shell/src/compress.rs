@@ -10,7 +10,7 @@
 use crate::chrome::Checkbox;
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
-#[cfg(all(any(target_os = "macos", windows, target_os = "linux"), feature = "export"))]
+#[cfg(any(all(any(target_os = "macos", windows, target_os = "linux"), feature = "export"), target_family = "wasm"))]
 use image::{ImageEncoder as _, ImageFormat};
 use ibis_doc_model::{Command, Crop, MediaFormat, MediaId, ShapeId, ShapeKind};
 
@@ -25,7 +25,6 @@ const EMU_PER_INCH: f64 = 914_400.0;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Resolution {
     /// 高精細 (330 ppi). Only `from_dpi` makes it (the document's panel, where pictures can be compressed).
-    #[cfg_attr(not(all(target_os = "macos", feature = "export")), allow(dead_code))]
     Hd,
     /// 印刷用 (220 ppi).
     #[default]
@@ -46,7 +45,6 @@ impl Resolution {
         }
     }
 
-    #[cfg(all(target_os = "macos", feature = "export"))]
     pub fn from_dpi(dpi: u32) -> Self {
         match dpi {
             330.. => Resolution::Hd,
@@ -79,7 +77,7 @@ pub struct Compressed {
 /// Picture `data` (`format`) shown `width_emu` × `height_emu` with `crop`,
 /// compressed to `ppi`, with the cropped parts taken off if `delete_crop`;
 /// `None` when it cannot be read or does not get smaller.
-#[cfg(all(any(target_os = "macos", windows, target_os = "linux"), feature = "export"))]
+#[cfg(any(all(any(target_os = "macos", windows, target_os = "linux"), feature = "export"), target_family = "wasm"))]
 pub fn compress_picture(data: &[u8], format: MediaFormat, width_emu: i64, height_emu: i64, crop: Crop, ppi: f64, delete_crop: bool) -> Option<Compressed> {
     let (kind, is_jpeg) = match format {
         MediaFormat::Jpeg => (ImageFormat::Jpeg, true),
@@ -122,8 +120,8 @@ pub fn compress_picture(data: &[u8], format: MediaFormat, width_emu: i64, height
     (out.len() < data.len()).then_some(Compressed { data: out, format, width, height })
 }
 
-#[cfg(not(all(any(target_os = "macos", windows, target_os = "linux"), feature = "export")))]
-pub(crate) fn compress_picture(_data: &[u8], _format: MediaFormat, _width_emu: i64, _height_emu: i64, _crop: Crop, _ppi: f64, _delete_crop: bool) -> Option<Compressed> {
+#[cfg(not(any(all(any(target_os = "macos", windows, target_os = "linux"), feature = "export"), target_family = "wasm")))]
+pub fn compress_picture(_data: &[u8], _format: MediaFormat, _width_emu: i64, _height_emu: i64, _crop: Crop, _ppi: f64, _delete_crop: bool) -> Option<Compressed> {
     None
 }
 

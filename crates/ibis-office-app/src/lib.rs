@@ -2632,6 +2632,28 @@ mod web {
         if opened.flatten().is_some() { Ok(()) } else { Err(JsValue::from_str("the editor is not running")) }
     }
 
+    /// Insert a dropped picture file into the active DOCX, XLSX, or PPTX editor if one is currently editable.
+    /// Returns `false` when on the Start View, a read-only preview, or PDF/Diagram so the caller can fall back to opening the file.
+    #[wasm_bindgen]
+    pub fn insert_dropped_image(name: String, bytes: Vec<u8>) -> bool {
+        with_app(|cx| {
+            let mut payload = Some((name, bytes));
+            if let Some(inserted) = with_workspace(cx, |ws, _, cx| {
+                payload
+                    .take()
+                    .is_some_and(|(n, b)| ws.insert_dropped_picture(&n, b, cx))
+            }) {
+                return Some(inserted);
+            }
+            let (n, b) = payload.take()?;
+            crate::shell::host_editor::with_editor(cx, |editor, _, cx| {
+                editor.insert_dropped_picture(&n, b, cx)
+            })
+        })
+        .flatten()
+        .unwrap_or(false)
+    }
+
     /// Route the browser's local IFC picker into the workspace, when one is open.
     #[wasm_bindgen]
     pub fn open_workspace_ifc(name: String, bytes: Vec<u8>) -> bool {

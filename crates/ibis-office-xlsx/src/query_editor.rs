@@ -74,10 +74,15 @@ pub(crate) struct QueriesPanel {
     pub(crate) ui: std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<String, Bounds<Pixels>>>>,
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(crate) struct ParquetSelection {
+    #[cfg(not(target_family = "wasm"))]
     folder: Option<std::path::PathBuf>,
+    #[cfg(not(target_family = "wasm"))]
     paths: Vec<std::path::PathBuf>,
+    #[cfg(target_family = "wasm")]
+    files: Vec<(String, Vec<u8>)>,
+    #[cfg(target_family = "wasm")]
+    folder_mode: bool,
     columns: Vec<query::ParquetColumn>,
     selected: Vec<bool>,
 }
@@ -95,18 +100,20 @@ fn input(text: &str, placeholder: &str, window: &mut Window, cx: &mut Context<Ba
     state
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 #[derive(Clone, Copy)]
 pub(crate) enum SingleFileQuery {
     JsonLines,
     ArrowIpc,
+    #[cfg(not(target_family = "wasm"))]
     Avro,
     Delimited,
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub(crate) struct RecordSourceSelection {
+    #[cfg(not(target_family = "wasm"))]
     path: std::path::PathBuf,
+    #[cfg(target_family = "wasm")]
+    data: Vec<u8>,
     choices: Vec<(String, Source)>,
     title: &'static str,
     selected: usize,
@@ -159,59 +166,96 @@ impl BaseEditor {
         self.open_query_editor(query, window, cx);
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub(crate) fn pick_parquet_query(&mut self, folder: bool, existing: Option<Query>, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_cell_edit(cx);
-        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
-            files: !folder, directories: folder, extensions: if folder { Vec::new() } else { vec!["parquet".into()] },
-            multiple: !folder, prompt: Some(crate::shell::i18n::text(if folder { "xlsx.query-from-parquet-folder" } else { "query.parquet-pick-files" })),
-        });
-        let document_id = self.file_id;
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(mut paths))) = picked.await else { return };
-            if paths.is_empty() {
-                return;
-            }
-            paths.sort_by(|left, right| left.file_name().cmp(&right.file_name()).then(left.cmp(right)));
-            let folder = folder.then(|| paths[0].clone());
-            if existing.is_some() {
-                this.update_in(cx, |this, window, cx| {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                files: !folder, directories: folder, extensions: if folder { Vec::new() } else { vec!["parquet".into()] },
+                multiple: !folder, prompt: Some(crate::shell::i18n::text(if folder { "xlsx.query-from-parquet-folder" } else { "query.parquet-pick-files" })),
+            });
+            let document_id = self.file_id;
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(mut paths))) = picked.await else { return };
+                if paths.is_empty() {
+                    return;
+                }
+                paths.sort_by(|left, right| left.file_name().cmp(&right.file_name()).then(left.cmp(right)));
+                let folder = folder.then(|| paths[0].clone());
+                if existing.is_some() {
+                    this.update_in(cx, |this, window, cx| {
+                        if this.file_id != document_id {
+                            return;
+                        }
+                        let columns = match existing.as_ref().map(|q| &q.source) {
+                            Some(Source::Parquet { columns, .. } | Source::ParquetFolder { columns, .. }) => columns.clone(),
+                            _ => return,
+                        };
+                        this.read_parquet_query(paths, folder, columns, existing, refresh, window, cx);
+                    }).ok();
+                    return;
+                }
+                let schema = cx.background_executor().spawn({
+                    let paths = paths.clone();
+                    let folder = folder.clone();
+                    async move {
+                        let files = match folder {
+                            Some(root) => query::parquet_folder_files(&root)?,
+                            None => paths,
+                        };
+                        let columns = query::parquet_files_columns(&files)?;
+                        Ok::<_, String>((files, columns))
+                    }
+                }).await;
+                this.update_in(cx, |this, _, cx| {
                     if this.file_id != document_id {
                         return;
                     }
-                    let columns = match existing.as_ref().map(|q| &q.source) {
-                        Some(Source::Parquet { columns, .. } | Source::ParquetFolder { columns, .. }) => columns.clone(),
-                        _ => return,
-                    };
-                    this.read_parquet_query(paths, folder, columns, existing, refresh, window, cx);
+                    match schema {
+                        Ok((files, columns)) => this.choose_parquet_columns(files, folder, columns, cx),
+                        Err(error) => this.set_status(error, cx),
+                    }
                 }).ok();
-                return;
-            }
-            let schema = cx.background_executor().spawn({
-                let paths = paths.clone();
-                let folder = folder.clone();
-                async move {
-                    let files = match folder {
-                        Some(root) => query::parquet_folder_files(&root)?,
-                        None => paths,
-                    };
-                    let columns = query::parquet_files_columns(&files)?;
-                    Ok::<_, String>((files, columns))
-                }
-            }).await;
-            this.update_in(cx, |this, _, cx| {
-                if this.file_id != document_id {
+            }).detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let document_id = self.file_id;
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(mut files) = crate::web::pick_files(".parquet").await else { return };
+                if files.is_empty() {
                     return;
                 }
-                match schema {
-                    Ok((files, columns)) => this.choose_parquet_columns(files, folder, columns, cx),
-                    Err(error) => this.set_status(error, cx),
+                files.sort_by(|(a, _), (b, _)| a.cmp(b));
+                if existing.is_some() {
+                    this.update_in(cx, |this, window, cx| {
+                        if this.file_id != document_id {
+                            return;
+                        }
+                        let columns = match existing.as_ref().map(|q| &q.source) {
+                            Some(Source::Parquet { columns, .. } | Source::ParquetFolder { columns, .. }) => columns.clone(),
+                            _ => return,
+                        };
+                        this.read_parquet_bytes_query(files, folder, columns, existing, refresh, window, cx);
+                    }).ok();
+                    return;
                 }
-            }).ok();
-        }).detach();
+                let refs: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+                let schema = query::parquet_multi_bytes_columns(&refs);
+                this.update_in(cx, |this, _, cx| {
+                    if this.file_id != document_id {
+                        return;
+                    }
+                    match schema {
+                        Ok(columns) => this.choose_parquet_bytes_columns(files, folder, columns, cx),
+                        Err(error) => this.set_status(error, cx),
+                    }
+                }).ok();
+            }).detach();
+        }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    #[cfg(not(target_family = "wasm"))]
     fn choose_parquet_columns(&mut self, paths: Vec<std::path::PathBuf>, folder: Option<std::path::PathBuf>, columns: Vec<query::ParquetColumn>, cx: &mut Context<Self>) {
         let selected = columns.iter().map(|column| column.ty.is_some()).collect();
         let state = self.wb_mut();
@@ -221,14 +265,27 @@ impl BaseEditor {
         cx.notify();
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    #[cfg(target_family = "wasm")]
+    fn choose_parquet_bytes_columns(&mut self, files: Vec<(String, Vec<u8>)>, folder_mode: bool, columns: Vec<query::ParquetColumn>, cx: &mut Context<Self>) {
+        let selected = columns.iter().map(|column| column.ty.is_some()).collect();
+        let state = self.wb_mut();
+        state.close_settings();
+        state.panels.parquet_selection = Some(ParquetSelection { files, folder_mode, columns, selected });
+        self.sidebar_open = true;
+        cx.notify();
+    }
+
     pub(crate) fn parquet_columns_panel(&mut self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
         use gpui_kit::component::checkbox::Checkbox;
         let p = self.sheet_state()?.panels.parquet_selection.as_ref()?;
         let text = crate::shell::i18n::text;
         let mut body = v_flex().gap_2().px(px(18.)).py(px(8.));
-        if p.paths.len() > 1 {
-            body = body.child(crate::shell::i18n::format("query.parquet-file-count", &[("count", &p.paths.len())]));
+        #[cfg(not(target_family = "wasm"))]
+        let file_count = p.paths.len();
+        #[cfg(target_family = "wasm")]
+        let file_count = p.files.len();
+        if file_count > 1 {
+            body = body.child(crate::shell::i18n::format("query.parquet-file-count", &[("count", &file_count)]));
         }
         for (index, column) in p.columns.iter().enumerate() {
             let kind = column.ty
@@ -271,7 +328,10 @@ impl BaseEditor {
                         .filter(|(_, checked)| *checked)
                         .map(|(column, _)| column.name)
                         .collect();
+                    #[cfg(not(target_family = "wasm"))]
                     this.read_parquet_query(p.paths, p.folder, columns, None, false, window, cx);
+                    #[cfg(target_family = "wasm")]
+                    this.read_parquet_bytes_query(p.files, p.folder_mode, columns, None, false, window, cx);
                     cx.notify();
                 })))
         } else {
@@ -280,56 +340,94 @@ impl BaseEditor {
         Some(SidebarPanel::with_footer(text("query.parquet-columns"), body.into_any_element(), actions))
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub(crate) fn pick_single_file_query(&mut self, format: SingleFileQuery, existing: Option<Query>, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_cell_edit(cx);
         let extensions: &[&str] = match format {
             SingleFileQuery::JsonLines => &["jsonl", "ndjson"],
             SingleFileQuery::ArrowIpc => &["arrow", "ipc", "feather"],
+            #[cfg(not(target_family = "wasm"))]
             SingleFileQuery::Avro => &["avro"],
             SingleFileQuery::Delimited => &["csv", "tsv", "txt"],
         };
-        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
-            files: true, directories: false, extensions: extensions.iter().map(|extension| (*extension).into()).collect(),
-            multiple: false, prompt: None,
-        });
-        let document_id = self.file_id;
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let definition = match format {
-                SingleFileQuery::JsonLines => Source::JsonLines { name },
-                SingleFileQuery::ArrowIpc => Source::ArrowIpc { name },
-                SingleFileQuery::Avro => Source::Avro { name },
-                SingleFileQuery::Delimited => match existing.as_ref().map(|query| &query.source) {
-                    Some(Source::Delimited { encoding, delimiter, start_row, headers, .. }) =>
-                        Source::Delimited { name, encoding: encoding.clone(), delimiter: *delimiter, start_row: *start_row, headers: *headers },
-                    _ => return,
-                },
-            };
-            let result = cx.background_executor().spawn({
-                let definition = definition.clone();
-                async move {
-                    match definition {
-                        Source::JsonLines { .. } => query::read_json_lines(&path),
-                        Source::ArrowIpc { .. } => query::read_arrow_ipc(&path),
-                        Source::Avro { .. } => query::read_avro(&path),
-                        Source::Delimited { encoding, delimiter, start_row, headers, .. } =>
-                            crate::import_delimited::read_delimited_query(&path, &encoding, delimiter, start_row, headers),
-                        _ => Err("Unsupported file source".into()),
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                files: true, directories: false, extensions: extensions.iter().map(|extension| (*extension).into()).collect(),
+                multiple: false, prompt: None,
+            });
+            let document_id = self.file_id;
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else { return };
+                let Some(path) = paths.into_iter().next() else { return };
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let definition = match format {
+                    SingleFileQuery::JsonLines => Source::JsonLines { name },
+                    SingleFileQuery::ArrowIpc => Source::ArrowIpc { name },
+                    SingleFileQuery::Avro => Source::Avro { name },
+                    SingleFileQuery::Delimited => match existing.as_ref().map(|query| &query.source) {
+                        Some(Source::Delimited { encoding, delimiter, start_row, headers, .. }) =>
+                            Source::Delimited { name, encoding: encoding.clone(), delimiter: *delimiter, start_row: *start_row, headers: *headers },
+                        _ => return,
+                    },
+                };
+                let result = cx.background_executor().spawn({
+                    let definition = definition.clone();
+                    async move {
+                        match definition {
+                            Source::JsonLines { .. } => query::read_json_lines(&path),
+                            Source::ArrowIpc { .. } => query::read_arrow_ipc(&path),
+                            Source::Avro { .. } => query::read_avro(&path),
+                            Source::Delimited { encoding, delimiter, start_row, headers, .. } =>
+                                crate::import_delimited::read_delimited_query(&path, &encoding, delimiter, start_row, headers),
+                            _ => Err("Unsupported file source".into()),
+                        }
                     }
-                }
-            }).await;
-            this.update_in(cx, |this, window, cx| {
-                if this.file_id == document_id {
-                    this.finish_external_query(definition, result, existing, refresh, window, cx);
-                }
-            }).ok();
-        }).detach();
+                }).await;
+                this.update_in(cx, |this, window, cx| {
+                    if this.file_id == document_id {
+                        this.finish_external_query(definition, result, existing, refresh, window, cx);
+                    }
+                }).ok();
+            }).detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let accept = extensions.iter().map(|ext| format!(".{ext}")).collect::<Vec<_>>().join(",");
+            let document_id = self.file_id;
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(files) = crate::web::pick_files(&accept).await else { return };
+                let Some((name, data)) = files.into_iter().next() else { return };
+                let definition = match format {
+                    SingleFileQuery::JsonLines => Source::JsonLines { name },
+                    SingleFileQuery::ArrowIpc => Source::ArrowIpc { name },
+                    SingleFileQuery::Delimited => match existing.as_ref().map(|query| &query.source) {
+                        Some(Source::Delimited { encoding, delimiter, start_row, headers, .. }) =>
+                            Source::Delimited { name, encoding: encoding.clone(), delimiter: *delimiter, start_row: *start_row, headers: *headers },
+                        _ => return,
+                    },
+                };
+                let result = cx.background_executor().spawn({
+                    let definition = definition.clone();
+                    async move {
+                        match definition {
+                            Source::JsonLines { .. } => query::read_json_lines_bytes(&data),
+                            Source::ArrowIpc { .. } => query::read_arrow_ipc_bytes(&data),
+                            Source::Delimited { encoding, delimiter, start_row, headers, .. } =>
+                                crate::import_delimited::read_delimited_query_bytes(&data, &encoding, delimiter, start_row, headers),
+                            _ => Err("Unsupported file source".into()),
+                        }
+                    }
+                }).await;
+                this.update_in(cx, |this, window, cx| {
+                    if this.file_id == document_id {
+                        this.finish_external_query(definition, result, existing, refresh, window, cx);
+                    }
+                }).ok();
+            }).detach();
+        }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    #[cfg(not(target_family = "wasm"))]
     fn read_parquet_query(&mut self, paths: Vec<std::path::PathBuf>, folder: Option<std::path::PathBuf>, columns: Vec<String>, existing: Option<Query>, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
         let name = |path: &std::path::Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let definition = match &folder {
@@ -343,6 +441,37 @@ impl BaseEditor {
                     Some(root) => query::read_parquet_folder(&root, &columns),
                     None => query::read_parquet_files(&paths, &columns),
                 }
+            }).await;
+            this.update_in(cx, |this, window, cx| {
+                if this.file_id != document_id {
+                    return;
+                }
+                this.finish_external_query(definition, result, existing, refresh, window, cx);
+            }).ok();
+        }).detach();
+    }
+
+    #[cfg(target_family = "wasm")]
+    #[allow(clippy::too_many_arguments)]
+    fn read_parquet_bytes_query(&mut self, files: Vec<(String, Vec<u8>)>, folder_mode: bool, columns: Vec<String>, existing: Option<Query>, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
+        let definition = if folder_mode {
+            let folder_name = existing
+                .as_ref()
+                .and_then(|q| match &q.source {
+                    Source::ParquetFolder { name, .. } => Some(name.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| names.join(", "));
+            Source::ParquetFolder { name: folder_name, columns: columns.clone() }
+        } else {
+            Source::Parquet { names, columns: columns.clone() }
+        };
+        let document_id = self.file_id;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move {
+                let refs: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+                query::read_parquet_multi_bytes(&refs, &columns)
             }).await;
             this.update_in(cx, |this, window, cx| {
                 if this.file_id != document_id {
@@ -386,72 +515,121 @@ impl BaseEditor {
         }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub(crate) fn pick_record_source(&mut self, json: bool, existing: Option<Query>, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_cell_edit(cx);
-        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
-            files: true, directories: false,
-            extensions: if json { vec!["json".into()] } else { ["sqlite", "sqlite3", "db"].map(String::from).to_vec() },
-            multiple: false, prompt: None,
-        });
-        let document_id = self.file_id;
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            if let Some(query) = &existing {
-                let definition = match &query.source {
-                    Source::Sqlite { table, .. } => Source::Sqlite { name, table: table.clone() },
-                    Source::JsonArray { key, .. } => Source::JsonArray { name, key: key.clone() },
-                    _ => return,
-                };
-                this.update_in(cx, |this, window, cx| {
-                    if this.file_id == document_id {
-                        this.read_record_source(path, definition, existing, refresh, window, cx);
-                    }
-                }).ok();
-                return;
-            }
-            let choices = cx.background_executor().spawn({
-                let path = path.clone();
-                async move {
-                    if json {
-                        query::json_array_choices(&path).map(|arrays| arrays.into_iter().map(|key| {
-                            let label = key.clone().unwrap_or_else(|| "$".into());
-                            (label, Source::JsonArray { name: name.clone(), key })
-                        }).collect::<Vec<_>>())
-                    } else {
-                        query::sqlite_tables(&path).map(|tables| tables.into_iter().map(|table| {
-                            (table.clone(), Source::Sqlite { name: name.clone(), table })
-                        }).collect())
-                    }
-                }
-            }).await;
-            this.update_in(cx, |this, _, cx| {
-                if this.file_id != document_id {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                files: true, directories: false,
+                extensions: if json { vec!["json".into()] } else { ["sqlite", "sqlite3", "db"].map(String::from).to_vec() },
+                multiple: false, prompt: None,
+            });
+            let document_id = self.file_id;
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else { return };
+                let Some(path) = paths.into_iter().next() else { return };
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                if let Some(query) = &existing {
+                    let definition = match &query.source {
+                        Source::Sqlite { table, .. } => Source::Sqlite { name, table: table.clone() },
+                        Source::JsonArray { key, .. } => Source::JsonArray { name, key: key.clone() },
+                        _ => return,
+                    };
+                    this.update_in(cx, |this, window, cx| {
+                        if this.file_id == document_id {
+                            this.read_record_source(path, definition, existing, refresh, window, cx);
+                        }
+                    }).ok();
                     return;
                 }
-                let choices = match choices {
-                    Ok(choices) if !choices.is_empty() => choices,
-                    Ok(_) => {
-                        this.set_status(crate::shell::i18n::text(if json { "query.json-no-arrays" } else { "query.sqlite-no-tables" }).to_string(), cx);
+                let choices = cx.background_executor().spawn({
+                    let path = path.clone();
+                    async move {
+                        if json {
+                            query::json_array_choices(&path).map(|arrays| arrays.into_iter().map(|key| {
+                                let label = key.clone().unwrap_or_else(|| "$".into());
+                                (label, Source::JsonArray { name: name.clone(), key })
+                            }).collect::<Vec<_>>())
+                        } else {
+                            query::sqlite_tables(&path).map(|tables| tables.into_iter().map(|table| {
+                                (table.clone(), Source::Sqlite { name: name.clone(), table })
+                            }).collect())
+                        }
+                    }
+                }).await;
+                this.update_in(cx, |this, _, cx| {
+                    if this.file_id != document_id {
                         return;
                     }
-                    Err(error) => {
-                        this.set_status(error, cx);
+                    let choices = match choices {
+                        Ok(choices) if !choices.is_empty() => choices,
+                        Ok(_) => {
+                            this.set_status(crate::shell::i18n::text(if json { "query.json-no-arrays" } else { "query.sqlite-no-tables" }).to_string(), cx);
+                            return;
+                        }
+                        Err(error) => {
+                            this.set_status(error, cx);
+                            return;
+                        }
+                    };
+                    let state = this.wb_mut();
+                    state.close_settings();
+                    state.panels.record_source_selection = Some(RecordSourceSelection { path, choices, title: if json { "query.json-arrays" } else { "query.sqlite-tables" }, selected: 0 });
+                    this.sidebar_open = true;
+                    cx.notify();
+                }).ok();
+            }).detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            if !json {
+                return;
+            }
+            let document_id = self.file_id;
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(files) = crate::web::pick_files(".json").await else { return };
+                let Some((name, data)) = files.into_iter().next() else { return };
+                if let Some(query) = &existing {
+                    let definition = match &query.source {
+                        Source::JsonArray { key, .. } => Source::JsonArray { name, key: key.clone() },
+                        _ => return,
+                    };
+                    this.update_in(cx, |this, window, cx| {
+                        if this.file_id == document_id {
+                            this.read_record_source_bytes(data, definition, existing, refresh, window, cx);
+                        }
+                    }).ok();
+                    return;
+                }
+                let choices = query::json_array_choices_bytes(&data).map(|arrays| arrays.into_iter().map(|key| {
+                    let label = key.clone().unwrap_or_else(|| "$".into());
+                    (label, Source::JsonArray { name: name.clone(), key })
+                }).collect::<Vec<_>>());
+                this.update_in(cx, |this, _, cx| {
+                    if this.file_id != document_id {
                         return;
                     }
-                };
-                let state = this.wb_mut();
-                state.close_settings();
-                state.panels.record_source_selection = Some(RecordSourceSelection { path, choices, title: if json { "query.json-arrays" } else { "query.sqlite-tables" }, selected: 0 });
-                this.sidebar_open = true;
-                cx.notify();
-            }).ok();
-        }).detach();
+                    let choices = match choices {
+                        Ok(choices) if !choices.is_empty() => choices,
+                        Ok(_) => {
+                            this.set_status(crate::shell::i18n::text("query.json-no-arrays").to_string(), cx);
+                            return;
+                        }
+                        Err(error) => {
+                            this.set_status(error, cx);
+                            return;
+                        }
+                    };
+                    let state = this.wb_mut();
+                    state.close_settings();
+                    state.panels.record_source_selection = Some(RecordSourceSelection { data, choices, title: "query.json-arrays", selected: 0 });
+                    this.sidebar_open = true;
+                    cx.notify();
+                }).ok();
+            }).detach();
+        }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub(crate) fn record_sources_panel(&mut self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
         use gpui_kit::component::radio::{Radio, RadioGroup};
         use crate::shell::chrome::{ActionButtonKind, ActionDefinition, action_bar};
@@ -482,13 +660,16 @@ impl BaseEditor {
                 .on_click(cx.listener(|this, _, window, cx| {
                     let Some(selection) = this.wb_mut().panels.record_source_selection.take() else { return };
                     let Some((_, definition)) = selection.choices.into_iter().nth(selection.selected) else { return };
+                    #[cfg(not(target_family = "wasm"))]
                     this.read_record_source(selection.path, definition, None, false, window, cx);
+                    #[cfg(target_family = "wasm")]
+                    this.read_record_source_bytes(selection.data, definition, None, false, window, cx);
                     cx.notify();
                 })));
         Some(SidebarPanel::with_footer(text(selection.title), body.into_any_element(), actions))
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    #[cfg(not(target_family = "wasm"))]
     fn read_record_source(&mut self, path: std::path::PathBuf, definition: Source, existing: Option<Query>, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
         let document_id = self.file_id;
         cx.spawn_in(window, async move |this, cx| {
@@ -498,6 +679,27 @@ impl BaseEditor {
                     match definition {
                         Source::Sqlite { table, .. } => query::read_sqlite_table(&path, &table),
                         Source::JsonArray { key, .. } => query::read_json_array(&path, key.as_deref()),
+                        _ => Err("Unsupported record source".into()),
+                    }
+                }
+            }).await;
+            this.update_in(cx, |this, window, cx| {
+                if this.file_id == document_id {
+                    this.finish_external_query(definition, result, existing, refresh, window, cx);
+                }
+            }).ok();
+        }).detach();
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn read_record_source_bytes(&mut self, data: Vec<u8>, definition: Source, existing: Option<Query>, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let document_id = self.file_id;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn({
+                let definition = definition.clone();
+                async move {
+                    match definition {
+                        Source::JsonArray { key, .. } => query::read_json_array_bytes(&data, key.as_deref()),
                         _ => Err("Unsupported record source".into()),
                     }
                 }
@@ -859,26 +1061,19 @@ impl BaseEditor {
 
     pub(crate) fn edit_query(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(query) = self.presentation().workbook.as_ref().and_then(|w| w.queries.get(index)).cloned() else { return };
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        if matches!(query.source, Source::Parquet { .. }) {
-            return self.pick_parquet_query(false, Some(query), false, window, cx);
-        }
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         match query.source {
+            Source::Parquet { .. } => return self.pick_parquet_query(false, Some(query), false, window, cx),
+            Source::ParquetFolder { .. } => return self.pick_parquet_query(true, Some(query), false, window, cx),
             Source::JsonLines { .. } => return self.pick_single_file_query(SingleFileQuery::JsonLines, Some(query), false, window, cx),
             Source::ArrowIpc { .. } => return self.pick_single_file_query(SingleFileQuery::ArrowIpc, Some(query), false, window, cx),
+            #[cfg(not(target_family = "wasm"))]
             Source::Avro { .. } => return self.pick_single_file_query(SingleFileQuery::Avro, Some(query), false, window, cx),
-            Source::ParquetFolder { .. } => return self.pick_parquet_query(true, Some(query), false, window, cx),
             Source::Delimited { .. } => return self.pick_single_file_query(SingleFileQuery::Delimited, Some(query), false, window, cx),
+            #[cfg(not(target_family = "wasm"))]
             Source::Sqlite { .. } => return self.pick_record_source(false, Some(query), false, window, cx),
             Source::Sql { .. } => return self.open_sql_query_panel(Some(query), window, cx),
             Source::JsonArray { .. } => return self.pick_record_source(true, Some(query), false, window, cx),
             _ => {}
-        }
-        // The browser version keeps the SQL queries it can run (over CSV files in memory).
-        #[cfg(target_family = "wasm")]
-        if matches!(query.source, Source::Sql { .. }) {
-            return self.open_sql_query_panel(Some(query), window, cx);
         }
         self.open_query_editor(query, window, cx);
     }
@@ -901,25 +1096,19 @@ impl BaseEditor {
     pub(crate) fn refresh_query(&mut self, index: usize, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(wb) = self.presentation().workbook.as_ref() else { return };
         let Some(query) = wb.queries.get(index).cloned() else { return };
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        if matches!(query.source, Source::Parquet { .. }) {
-            return self.pick_parquet_query(false, Some(query), true, _window, cx);
-        }
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         match query.source {
+            Source::Parquet { .. } => return self.pick_parquet_query(false, Some(query), true, _window, cx),
+            Source::ParquetFolder { .. } => return self.pick_parquet_query(true, Some(query), true, _window, cx),
             Source::JsonLines { .. } => return self.pick_single_file_query(SingleFileQuery::JsonLines, Some(query), true, _window, cx),
             Source::ArrowIpc { .. } => return self.pick_single_file_query(SingleFileQuery::ArrowIpc, Some(query), true, _window, cx),
+            #[cfg(not(target_family = "wasm"))]
             Source::Avro { .. } => return self.pick_single_file_query(SingleFileQuery::Avro, Some(query), true, _window, cx),
-            Source::ParquetFolder { .. } => return self.pick_parquet_query(true, Some(query), true, _window, cx),
             Source::Delimited { .. } => return self.pick_single_file_query(SingleFileQuery::Delimited, Some(query), true, _window, cx),
+            #[cfg(not(target_family = "wasm"))]
             Source::Sqlite { .. } => return self.pick_record_source(false, Some(query), true, _window, cx),
             Source::Sql { .. } => return self.refresh_sql_query(query, _window, cx),
             Source::JsonArray { .. } => return self.pick_record_source(true, Some(query), true, _window, cx),
             _ => {}
-        }
-        #[cfg(target_family = "wasm")]
-        if matches!(query.source, Source::Sql { .. }) {
-            return self.refresh_sql_query(query, _window, cx);
         }
         let table = match query::result_of(self.presentation(), &query, &wb.queries, &wb.query_parameters, 0) {
             Ok(t) => t,

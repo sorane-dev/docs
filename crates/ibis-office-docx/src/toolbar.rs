@@ -1721,7 +1721,7 @@ pub(crate) fn menus(_editor: &BaseEditor, menus: &mut Menus) {
         print_at + 5,
         MenuItem::tr("docx.file.repair")
             .icon("cleaning_services")
-            .disabled(super::repair::damaged_document().is_none())
+            .disabled(cfg!(not(target_family = "wasm")) && super::repair::damaged_document().is_none())
             .on(|this, window, cx| this.open_docx_repair_damaged(window, cx))
             .into(),
     );
@@ -3240,7 +3240,7 @@ pub(crate) fn menus(_editor: &BaseEditor, menus: &mut Menus) {
         menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.print-settings").icon("tune").on(|this, window, cx| this.open_doc_print_panel(window, cx)).into());
         menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.reference.source-manager").icon("manage_accounts").on(|this, window, cx| this.open_source_manager_panel(window, cx)).into());
         menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.options.user-info").icon("person").on(|this, window, cx| this.open_user_info_panel(window, cx)).into());
-        menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.file.repair").icon("cleaning_services").disabled(super::repair::damaged_document().is_none()).on(|this, window, cx| this.open_docx_repair_damaged(window, cx)).into());
+        menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.file.repair").icon("cleaning_services").disabled(cfg!(not(target_family = "wasm")) && super::repair::damaged_document().is_none()).on(|this, window, cx| this.open_docx_repair_damaged(window, cx)).into());
     }
     menus.connect("docx.protect.formatting", |this, _, cx| {
         let next = !this.is_formatting_protected();

@@ -3396,6 +3396,9 @@ struct FieldTrailingIcon {
     clicked: Handler,
 }
 
+type BytesSelectedHandler =
+    Rc<dyn Fn(&mut BaseEditor, String, Vec<u8>, &mut Window, &mut Context<BaseEditor>)>;
+
 #[derive(Clone, Copy)]
 pub enum PathMode { File, Folder }
 struct FieldPathPicker {
@@ -3404,6 +3407,7 @@ struct FieldPathPicker {
     extensions: Vec<String>,
     editor: WeakEntity<BaseEditor>,
     selected: Rc<dyn Fn(&mut BaseEditor, std::path::PathBuf, &mut Window, &mut Context<BaseEditor>)>,
+    selected_bytes: Option<BytesSelectedHandler>,
 }
 
 impl TextField {
@@ -3415,7 +3419,15 @@ impl TextField {
 
     /// A path input with a standard Browse button; selection changes the draft only.
     pub fn path_picker(mut self, id: impl Into<SharedString>, mode: PathMode, extensions: &[&str], cx: &Context<BaseEditor>, selected: impl Fn(&mut BaseEditor, std::path::PathBuf, &mut Window, &mut Context<BaseEditor>) + 'static) -> Self {
-        self.picker = Some(FieldPathPicker { id: id.into(), mode, extensions: extensions.iter().map(|s| s.to_string()).collect(), editor: cx.weak_entity(), selected: Rc::new(selected) }); self
+        self.picker = Some(FieldPathPicker { id: id.into(), mode, extensions: extensions.iter().map(|s| s.to_string()).collect(), editor: cx.weak_entity(), selected: Rc::new(selected), selected_bytes: None }); self
+    }
+
+    /// Supply an in-memory `(file_name, bytes)` handler so the Browse button also works in the browser.
+    pub fn web_bytes_picker(mut self, selected_bytes: impl Fn(&mut BaseEditor, String, Vec<u8>, &mut Window, &mut Context<BaseEditor>) + 'static) -> Self {
+        if let Some(picker) = self.picker.as_mut() {
+            picker.selected_bytes = Some(Rc::new(selected_bytes));
+        }
+        self
     }
     /// All the text is selected when the field gets the focus by the keyboard or by `focus()` (the find panels' fields). A click that
     /// gives the focus puts the caret where it was pressed. A number field (with `.spinner`) does this without the attribute.
@@ -3562,21 +3574,50 @@ impl RenderOnce for TextField {
         }
         if let Some(picker) = self.picker {
             let input = self.input.clone();
+            let web_supported = matches!(picker.mode, PathMode::File) && picker.selected_bytes.is_some();
             let browse = action_button(picker.id).label(crate::i18n::text("field.browse"))
-                .disabled(self.disabled || cfg!(target_family = "wasm"))
+                .disabled(self.disabled || (cfg!(target_family = "wasm") && !web_supported))
                 .on_click(move |_, window, cx| {
-                    let input = input.clone(); let extensions = picker.extensions.clone(); let selected = picker.selected.clone();
-                    let _ = picker.editor.update(cx, |_, cx| {
-                        let picked = cx.prompt_for_paths(PathPromptOptions { files: matches!(picker.mode, PathMode::File), directories: matches!(picker.mode, PathMode::Folder), extensions, multiple: false, prompt: None });
-                        cx.spawn_in(window, async move |this, cx| {
-                            let Ok(Ok(Some(paths))) = picked.await else { return };
-                            let Some(path) = paths.into_iter().next() else { return };
-                            let _ = this.update_in(cx, |this, window, cx| {
-                                input.update(cx, |i, cx| i.set_value(path.to_string_lossy().into_owned(), window, cx));
-                                selected(this, path, window, cx); cx.notify();
-                            });
-                        }).detach();
-                    });
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        let input = input.clone(); let extensions = picker.extensions.clone(); let selected = picker.selected.clone();
+                        let _ = picker.editor.update(cx, |_, cx| {
+                            let picked = cx.prompt_for_paths(PathPromptOptions { files: matches!(picker.mode, PathMode::File), directories: matches!(picker.mode, PathMode::Folder), extensions, multiple: false, prompt: None });
+                            cx.spawn_in(window, async move |this, cx| {
+                                let Ok(Ok(Some(paths))) = picked.await else { return };
+                                let Some(path) = paths.into_iter().next() else { return };
+                                let _ = this.update_in(cx, |this, window, cx| {
+                                    input.update(cx, |i, cx| i.set_value(path.to_string_lossy().into_owned(), window, cx));
+                                    selected(this, path, window, cx); cx.notify();
+                                });
+                            }).detach();
+                        });
+                    }
+                    #[cfg(target_family = "wasm")]
+                    if let Some(selected_bytes) = picker.selected_bytes.clone() {
+                        let input = input.clone();
+                        let accept = picker
+                            .extensions
+                            .iter()
+                            .map(|ext| format!(".{}", ext.trim_start_matches('.')))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        let _ = picker.editor.update(cx, |_, cx| {
+                            cx.spawn_in(window, async move |this, cx| {
+                                let picked = if accept.is_empty() {
+                                    crate::web::pick_file().await
+                                } else {
+                                    crate::web::pick_files(&accept).await.map(|v| v.into_iter().next())
+                                };
+                                let Ok(Some((name, bytes))) = picked else { return };
+                                let _ = this.update_in(cx, |this, window, cx| {
+                                    input.update(cx, |i, cx| i.set_value(name.clone(), window, cx));
+                                    selected_bytes(this, name, bytes, window, cx);
+                                    cx.notify();
+                                });
+                            }).detach();
+                        });
+                    }
                 });
             return h_flex().gap_2().items_center().w_full().child(div().flex_1().min_w_0().child(field)).child(browse).into_any_element();
         }
@@ -3871,7 +3912,42 @@ fn render_dropdown(
                 .when(!show_search, |d|d.track_focus(&menu_focus))
                 .w(px(fixed_width))
                 .on_mouse_down_stop()
-                .when(show_search, |d| d.child(text_field(&input).full_width()))
+                .when(show_search, |d| {
+                    if id == "menu-search" && crate::speech::capabilities().stt {
+                        let listening = ed.read(cx).speech.listening;
+                        let hover_bg = gpui_kit::component::ActiveTheme::theme(&**cx).list_hover;
+                        let voice_ed = ed.clone();
+                        d.child(
+                            gpui_kit::component::h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_1()
+                                .pr_1()
+                                .child(div().flex_1().min_w_0().child(text_field(&input).full_width()))
+                                .child(
+                                    div()
+                                        .id("menu-search-voice")
+                                        .size(px(26.))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(4.))
+                                        .cursor_pointer()
+                                        .when(listening, |b| b.bg(rgb(PRIMARY_BUTTON_BG)).text_color(gpui::white()))
+                                        .when(!listening, |b| b.text_color(rgb(TEXT_SECONDARY)).hover(move |s| s.bg(hover_bg)))
+                                        .child(icon(if listening { "mic" } else { "mic_none" }, 16.0, if listening { gpui::white() } else { rgb(TEXT_SECONDARY).into() }))
+                                        .on_click(move |_, window, cx| {
+                                            voice_ed.update(cx, |editor, cx| {
+                                                editor.toggle_voice_command_search(window, cx);
+                                            });
+                                        }),
+                                ),
+                        )
+                    } else {
+                        d.child(text_field(&input).full_width())
+                    }
+                })
                 .child(
                     div()
                         .relative()

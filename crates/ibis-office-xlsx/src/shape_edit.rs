@@ -1079,9 +1079,12 @@ impl BaseEditor {
         #[cfg(target_family = "wasm")]
         {
             cx.spawn_in(window, async move |this, cx| {
-                let Ok(Some((name, data))) = crate::web::pick_file().await else { return };
+                let Ok(items) = crate::web::pick_files(".png,.jpg,.jpeg,.gif,.bmp,.webp,.svg,.tif,.tiff").await else { return };
+                if items.is_empty() {
+                    return;
+                }
                 this.update(cx, |this, cx| {
-                    this.insert_sheet_pictures_in_cells(vec![(name, data)], col, row, cx);
+                    this.insert_sheet_pictures_in_cells(items, col, row, cx);
                 })
                 .ok();
             })
@@ -2102,9 +2105,15 @@ impl BaseEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = window;
-            self.status = Some(crate::shell::i18n::text("pptx.3d-model.not-available-here"));
-            cx.notify();
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(files) = crate::web::pick_files(".glb,.gltf,.obj,.3mf").await else { return };
+                let Some((name, _)) = files.into_iter().next() else { return };
+                this.update(cx, |this, cx| {
+                    this.insert_sheet_3d_model(std::path::Path::new(&name), cx);
+                })
+                .ok();
+            })
+            .detach();
         }
     }
 

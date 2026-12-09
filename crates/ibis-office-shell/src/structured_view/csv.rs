@@ -35,7 +35,6 @@ fn cell_text(bytes: &[u8]) -> Cow<'_, str> {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn write_report_row(out: &mut String, fields: impl IntoIterator<Item = impl AsRef<str>>) {
     for (index, field) in fields.into_iter().enumerate() {
         if index > 0 {
@@ -216,7 +215,6 @@ impl Csv {
         Ok(unavailable)
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub fn issue_workbook(
         &self,
         bytes: &[u8],

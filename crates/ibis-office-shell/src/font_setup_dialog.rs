@@ -539,6 +539,18 @@ impl BaseEditor {
 
         let any_checked = rows.iter().any(|r| r.checked);
         let mut actions = chrome::action_bar();
+        #[cfg(target_family = "wasm")]
+        if matches!(phase, Phase::Idle | Phase::Done) {
+            let upload_label = if crate::i18n::language() == ibis_office_base::i18n::Language::Japanese {
+                "ローカルフォントを追加…"
+            } else {
+                "Add Local Fonts…"
+            };
+            actions = actions.action(
+                chrome::ActionDefinition::new("font-setup-upload", upload_label, chrome::ActionButtonKind::Normal)
+                    .on_click(cx.listener(|e, _, w, cx| e.font_setup_upload_local(w, cx))),
+            );
+        }
         match phase {
             Phase::Downloading { .. } => {
                 actions = actions.action(
@@ -566,6 +578,59 @@ impl BaseEditor {
             }
         }
         Some(chrome::SidebarPanel::with_footer(text("shell.font-setup.title"), body.into_any_element(), actions))
+    }
+
+    /// Pick local `.ttf` / `.otf` / `.ttc` font files in the browser, persist them in IndexedDB, and register them immediately.
+    #[cfg(target_family = "wasm")]
+    fn font_setup_upload_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pick = crate::web::pick_files(".ttf,.otf,.ttc");
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(picked) = pick.await else { return };
+            let mut added_names: Vec<String> = Vec::new();
+            let mut added_bytes: Vec<Vec<u8>> = Vec::new();
+            for (raw_name, bytes) in picked {
+                let valid_magic = bytes.starts_with(&[0, 1, 0, 0])
+                    || bytes.starts_with(b"OTTO")
+                    || bytes.starts_with(b"true")
+                    || bytes.starts_with(b"ttcf");
+                if !valid_magic {
+                    continue;
+                }
+                let base_name = raw_name
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or(&raw_name)
+                    .trim()
+                    .to_string();
+                if base_name.is_empty() || base_name.starts_with('.') {
+                    continue;
+                }
+                if crate::web::font_store_bytes(&base_name, &bytes).await.is_ok() {
+                    let _ = ibis_formats::register_pdf_banner_font(base_name.clone(), bytes.clone(), 0);
+                    added_names.push(base_name);
+                    added_bytes.push(bytes);
+                }
+            }
+            if added_bytes.is_empty() {
+                return;
+            }
+            this.update_in(cx, |editor, _, cx| {
+                if crate::render::shape_view::add_fonts_now(cx, added_bytes) {
+                    cx.refresh_windows();
+                }
+                if let Some(state) = editor.font_setup_state() {
+                    let mut s = state.borrow_mut();
+                    s.rows.retain(|r| !added_names.iter().any(|n| n.eq_ignore_ascii_case(&r.entry.file)));
+                    s.message = Some(text("shell.font-setup.done"));
+                    if s.rows.is_empty() {
+                        s.phase = Phase::Done;
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 }
 

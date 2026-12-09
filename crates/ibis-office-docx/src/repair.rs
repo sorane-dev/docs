@@ -58,6 +58,7 @@ pub(crate) fn damaged_document() -> Option<PathBuf> {
 /// Panel state for opening and repairing a damaged Word document.
 pub(crate) struct RepairDocumentPanel {
     pub(crate) file_path: Option<PathBuf>,
+    pub(crate) file_bytes: Option<(String, Vec<u8>)>,
     pub(crate) file_path_input: Entity<InputState>,
     pub(crate) mode: RepairMode,
     pub(crate) status_message: Option<String>,
@@ -70,6 +71,7 @@ impl RepairDocumentPanel {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(""));
         Self {
             file_path: None,
+            file_bytes: None,
             file_path_input: input,
             mode: RepairMode::Repair,
             status_message: None,
@@ -83,6 +85,7 @@ impl RepairDocumentPanel {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text_val));
         Self {
             file_path: Some(path),
+            file_bytes: None,
             file_path_input: input,
             mode: RepairMode::Repair,
             status_message: None,
@@ -180,64 +183,79 @@ impl BaseEditor {
     }
 
     pub(crate) fn execute_docx_repair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (path, mode) = {
+        let (path, file_bytes, mode) = {
             let Some(panel) = self.doc_state().and_then(|s| s.repair.as_ref()) else { return };
             let path = panel.file_path.clone().or_else(|| {
                 let val = panel.file_path_input.read(cx).value();
                 let s = val.trim();
                 (!s.is_empty()).then(|| PathBuf::from(s))
             });
-            let mode = panel.mode;
-            (path, mode)
+            (path, panel.file_bytes.clone(), panel.mode)
         };
 
-        let Some(path) = path else {
-            if let Some(panel) = self.doc_state_mut().and_then(|s| s.repair.as_mut()) {
-                panel.error_message = Some(text("docx.repair.error-no-file").to_string());
-            }
-            cx.notify();
-            return;
-        };
-
-        if !path.exists() {
-            if let Some(panel) = self.doc_state_mut().and_then(|s| s.repair.as_mut()) {
-                panel.error_message = Some(text("docx.repair.error-not-found").to_string());
-            }
-            cx.notify();
-            return;
-        };
-
-        let data = match std::fs::read(&path) {
-            Ok(d) => d,
-            Err(e) => {
+        let (doc_name_str, data, real_path) = if let Some((picked_name, bytes)) = file_bytes {
+            let name = if picked_name.trim().is_empty() {
+                "RepairedDocument.docx".to_string()
+            } else {
+                picked_name
+            };
+            (name, bytes, None)
+        } else {
+            let Some(path) = path else {
                 if let Some(panel) = self.doc_state_mut().and_then(|s| s.repair.as_mut()) {
-                    panel.error_message = Some(format!("{}: {}", text("docx.repair.error-read"), e));
+                    panel.error_message = Some(text("docx.repair.error-no-file").to_string());
                 }
                 cx.notify();
                 return;
-            }
+            };
+
+            if !path.exists() {
+                if let Some(panel) = self.doc_state_mut().and_then(|s| s.repair.as_mut()) {
+                    panel.error_message = Some(text("docx.repair.error-not-found").to_string());
+                }
+                cx.notify();
+                return;
+            };
+
+            let data = match std::fs::read(&path) {
+                Ok(d) => d,
+                Err(e) => {
+                    if let Some(panel) = self.doc_state_mut().and_then(|s| s.repair.as_mut()) {
+                        panel.error_message = Some(format!("{}: {}", text("docx.repair.error-read"), e));
+                    }
+                    cx.notify();
+                    return;
+                }
+            };
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "RepairedDocument.docx".to_string());
+            (name, data, Some(path))
         };
 
         match repair_document(&data, mode) {
             Ok(repaired) => {
                 let report = repaired.report.clone();
-                let doc_name: SharedString = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "RepairedDocument.docx".to_string())
-                    .into();
+                let doc_name: SharedString = doc_name_str.clone().into();
 
                 self.load(repaired.presentation, doc_name, window, cx);
                 self.source = Some(Arc::new(repaired.source));
-                self.set_file_path(Some(path.clone()));
+                self.set_file_path(real_path.clone());
                 self.is_repaired = true;
                 self.repair_summary = Some(report.summary_text());
                 self.repair_report = Some(report.clone());
 
                 let mut new_panel = RepairDocumentPanel::new(window, cx);
-                let path_disp = path.to_string_lossy().to_string();
+                let path_disp = real_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|| doc_name_str.clone());
                 new_panel.file_path_input.update(cx, |input, cx| input.set_value(path_disp, window, cx));
-                new_panel.file_path = Some(path);
+                new_panel.file_path = real_path.clone();
+                if real_path.is_none() {
+                    new_panel.file_bytes = Some((doc_name_str, data));
+                }
                 new_panel.mode = mode;
                 new_panel.report = Some(report);
                 new_panel.status_message = Some(text("docx.repair.success-msg").to_string());
@@ -389,9 +407,21 @@ impl BaseEditor {
                     .gap_1()
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_sm().child(text("docx.repair.file-label")))
                     .child(
-                        crate::shell::chrome::text_field(&file_input).full_width().path_picker("docx-repair-browse-btn",crate::shell::chrome::PathMode::File,&["docx","docm","dotx","dotm"],cx,|this,path,_,_|{
-                            if let Some(p)=this.doc_state_mut().and_then(|s|s.repair.as_mut()){p.file_path=Some(path);}
-                        })
+                        crate::shell::chrome::text_field(&file_input)
+                            .full_width()
+                            .path_picker("docx-repair-browse-btn", crate::shell::chrome::PathMode::File, &["docx", "docm", "dotx", "dotm"], cx, |this, path, _, _| {
+                                if let Some(p) = this.doc_state_mut().and_then(|s| s.repair.as_mut()) {
+                                    p.file_path = Some(path);
+                                    p.file_bytes = None;
+                                }
+                            })
+                            .web_bytes_picker(|this, name, bytes, window, cx| {
+                                if let Some(p) = this.doc_state_mut().and_then(|s| s.repair.as_mut()) {
+                                    p.file_path_input.update(cx, |input, cx| input.set_value(name.clone(), window, cx));
+                                    p.file_path = None;
+                                    p.file_bytes = Some((name, bytes));
+                                }
+                            })
                     ),
             )
             .child(

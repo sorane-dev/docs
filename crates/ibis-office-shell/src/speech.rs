@@ -356,6 +356,23 @@ fn push_flow_speech_segments(blocks: &[Block], depth: usize, out: &mut Vec<Speec
     }
 }
 
+/// Speak a single text utterance immediately via the platform TTS engine if available.
+pub fn speak_text(text: &str, rate: f32) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || !capabilities().tts {
+        return false;
+    }
+    platform_stop_speak();
+    platform_speak(trimmed, speech_lang(), rate)
+}
+
+/// Stop any active platform TTS utterance immediately.
+pub fn stop_speaking() {
+    if capabilities().tts {
+        platform_stop_speak();
+    }
+}
+
 impl BaseEditor {
     /// Extract speakable segments from the currently open document (flow, slides, or workbook).
     pub(crate) fn extract_speech_segments(&self) -> Vec<SpeechSegment> {
@@ -363,6 +380,34 @@ impl BaseEditor {
         let pres = self.presentation();
         if let Some(flow) = pres.flow.as_ref() {
             push_flow_speech_segments(&flow.body, 0, &mut out);
+            return out;
+        }
+        if pres.workbook.is_some() {
+            if let Some(slide) = pres.slide(self.current_slide)
+                && let Some(sheet) = ibis_doc_model::sheet_calc::sheet_of_slide(slide)
+            {
+                let mut rows: std::collections::BTreeMap<u32, Vec<(u32, String)>> = std::collections::BTreeMap::new();
+                for cell in &sheet.cells {
+                    let text = cell.text.trim();
+                    if !text.is_empty() {
+                        rows.entry(cell.row).or_default().push((cell.column, text.to_string()));
+                    }
+                }
+                for (_, mut cols) in rows {
+                    if out.len() >= 400 {
+                        break;
+                    }
+                    cols.sort_by_key(|(c, _)| *c);
+                    let line = cols.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("、");
+                    for chunk in chunk_speech_text(&line, 220) {
+                        out.push(SpeechSegment {
+                            text: chunk,
+                            paragraph_id: None,
+                            slide_id: Some(self.current_slide),
+                        });
+                    }
+                }
+            }
             return out;
         }
         let start_idx = pres.slide_index(self.current_slide).unwrap_or(0);
@@ -571,6 +616,9 @@ impl BaseEditor {
             input.update(cx, |state, cx| {
                 state.set_value(trimmed, window, cx);
             });
+        }
+        if self.toolbar_search_open == Some("menu-search") {
+            self.set_menu_search_text(trimmed, window, cx);
         }
     }
 }

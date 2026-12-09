@@ -19,10 +19,8 @@ use crate::shell::chrome::{Dropdown, DropdownItem, SidebarPanel, action_button, 
 use crate::shell::editor::{BaseEditor, sheet_of};
 use crate::shell::i18n::{format, text};
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 #[path = "table_compare_recipe.rs"]
 pub(crate) mod recipe;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use recipe::ComparisonRecipeExtCrate as _;
 
 const MAX_PINS: usize = 3;
@@ -1240,7 +1238,6 @@ impl BaseEditor {
                     .into_any_element(),
             });
         };
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         let body = body.child(
             action_button("compare-recipe-save")
                 .small()

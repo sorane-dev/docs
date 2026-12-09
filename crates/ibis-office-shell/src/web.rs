@@ -259,6 +259,9 @@ extern "C" {
     /// Defined by `www/main.ts`: downloads `url` and keeps it in IndexedDB in 1 MiB chunks under the font file's name; resolves to the size.
     #[wasm_bindgen(catch, js_name = ibisOfficeFontDownload)]
     fn font_download_js(file: &str, url: &str, size: f64) -> Result<js_sys::Promise, JsValue>;
+    /// Defined by `www/main.ts`: keeps user-uploaded font `bytes` in IndexedDB in 1 MiB chunks under `file`; resolves to the size.
+    #[wasm_bindgen(catch, js_name = ibisOfficeFontStoreBytes)]
+    fn font_store_bytes_js(file: &str, bytes: &[u8]) -> Result<js_sys::Promise, JsValue>;
     /// Defined by `www/main.ts`: every font kept, put back together; an array of `Uint8Array`.
     #[wasm_bindgen(catch, js_name = ibisOfficeFontsLoad)]
     fn fonts_load_js() -> Result<js_sys::Promise, JsValue>;
@@ -374,9 +377,25 @@ pub(crate) async fn fonts_installed() -> Result<Vec<String>, String> {
     Ok(list.iter().filter_map(|item| js_sys::Reflect::get(&item, &JsValue::from_str("file")).ok()?.as_string()).collect())
 }
 
+/// Public wrapper returning the file names of all fonts persisted in IndexedDB.
+pub async fn fonts_installed_files() -> Vec<String> {
+    fonts_installed().await.unwrap_or_default()
+}
+
+/// Public wrapper loading a single persisted font file by name from IndexedDB.
+pub async fn load_font_file(file: &str) -> Option<Vec<u8>> {
+    font_load_one(file).await
+}
+
 /// Download the font file at `url` into IndexedDB (in chunks), under `file`; `size` (0 when unknown) is checked.
 pub(crate) async fn font_download(file: &str, url: &str, size: u64) -> Result<(), String> {
     wasm_bindgen_futures::JsFuture::from(font_download_js(file, url, size as f64).map_err(describe)?).await.map_err(describe)?;
+    Ok(())
+}
+
+/// Store user-uploaded font `bytes` into IndexedDB (in chunks) under `file`.
+pub(crate) async fn font_store_bytes(file: &str, bytes: &[u8]) -> Result<(), String> {
+    wasm_bindgen_futures::JsFuture::from(font_store_bytes_js(file, bytes).map_err(describe)?).await.map_err(describe)?;
     Ok(())
 }
 
