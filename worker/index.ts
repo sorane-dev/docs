@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { dispatchAuthHub, type AuthHubEnv } from './auth-hub';
 import { dispatchGitHubVault, type GitHubVaultEnv } from './github-vault';
 import { dispatchGoogleVault, type GoogleVaultEnv } from './google-vault';
 import { dispatchSpotRelay, type SpotRelayEnv } from './spot-relay';
@@ -37,6 +38,8 @@ export default {
     const spotResponse = await dispatchSpotRelay(request, env as unknown as SpotRelayEnv, spotStore);
     if (spotResponse) return spotResponse;
 
+    const authHubResponse = await dispatchAuthHub(request, env as unknown as AuthHubEnv);
+    if (authHubResponse) return authHubResponse;
     const githubResponse = await dispatchGitHubVault(request, env as unknown as GitHubVaultEnv);
     if (githubResponse) return githubResponse;
     const googleResponse = await dispatchGoogleVault(request, env as unknown as GoogleVaultEnv);

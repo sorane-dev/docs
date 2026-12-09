@@ -5,6 +5,16 @@
 
 import { BodyTooLargeError, readBody, readJsonObject } from './request-body.js';
 import { HELP_FILES, normalizeHelpLocale, type HelpFile, type HelpLocale } from './help-content.js';
+import {
+  buildClearCookieHeader,
+  buildSetCookieHeader,
+  cookieFlags,
+  jsonResponse as json,
+  parseCookies,
+  refreshOAuthToken,
+  sealCookiePayload,
+  unsealCookiePayload,
+} from './oauth-client.js';
 
 export interface GitHubVaultEnv {
   GITHUB_APP_CLIENT_ID?: string;
@@ -41,42 +51,10 @@ const SUPPORTED_EXT_RE = /\.(?:md|markdown|docx|xlsx|pptx|csv|tsv|jtd|vsdx|xdw|j
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const SAFE_BRANCH_RE = /^[A-Za-z0-9._/-]{1,120}$/;
 
-function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-      ...extraHeaders,
-    },
-  });
-}
-
-function parseCookies(header: string | null): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!header) return out;
-  for (const part of header.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx <= 0) continue;
-    const k = part.slice(0, idx).trim();
-    const v = part.slice(idx + 1).trim();
-    if (k) out[k] = v;
-  }
-  return out;
-}
-
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function fromBase64Url(str: string): Uint8Array {
-  const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (str.length % 4)) % 4);
-  const binary = atob(padded);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-  return out;
 }
 
 function toBase64(bytes: Uint8Array): string {
@@ -90,52 +68,30 @@ function toBase64(bytes: Uint8Array): string {
 
 const GITHUB_COOKIE_KDF_DOMAIN = 'sorane.github-vault.cookie.v1\u0000';
 
-async function deriveKey(secret: string): Promise<CryptoKey> {
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${GITHUB_COOKIE_KDF_DOMAIN}${secret}`));
-  return crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
-}
-
 export async function sealSession(payload: GitHubSessionPayload, secret: string): Promise<string> {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveKey(secret);
-  const plaintext = new TextEncoder().encode(JSON.stringify(payload));
-  const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext));
-  const combined = new Uint8Array(iv.length + ciphertext.length);
-  combined.set(iv, 0);
-  combined.set(ciphertext, iv.length);
-  return toBase64Url(combined);
+  return sealCookiePayload(GITHUB_COOKIE_KDF_DOMAIN, secret, payload, 'concat');
 }
 
 export async function unsealSession(token: string, secret: string): Promise<GitHubSessionPayload | null> {
-  try {
-    const raw = fromBase64Url(token);
-    if (raw.length < 13) return null;
-    const iv = raw.slice(0, 12);
-    const ciphertext = raw.slice(12);
-    const key = await deriveKey(secret);
-    const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
-    const parsed = JSON.parse(new TextDecoder().decode(plaintext)) as Partial<GitHubSessionPayload>;
-    if (typeof parsed.accessToken !== 'string' || typeof parsed.login !== 'string') return null;
-    return {
-      accessToken: parsed.accessToken,
-      ...(typeof parsed.refreshToken === 'string' ? { refreshToken: parsed.refreshToken } : {}),
-      ...(typeof parsed.expiresAt === 'number' ? { expiresAt: parsed.expiresAt } : {}),
-      login: parsed.login,
-      vault: parsed.vault ?? null,
-      iat: typeof parsed.iat === 'number' ? parsed.iat : 0,
-    };
-  } catch {
-    return null;
-  }
+  const parsed = await unsealCookiePayload<Partial<GitHubSessionPayload>>(
+    GITHUB_COOKIE_KDF_DOMAIN,
+    secret,
+    token,
+    'concat',
+  );
+  if (!parsed || typeof parsed.accessToken !== 'string' || typeof parsed.login !== 'string') return null;
+  return {
+    accessToken: parsed.accessToken,
+    ...(typeof parsed.refreshToken === 'string' ? { refreshToken: parsed.refreshToken } : {}),
+    ...(typeof parsed.expiresAt === 'number' ? { expiresAt: parsed.expiresAt } : {}),
+    login: parsed.login,
+    vault: parsed.vault ?? null,
+    iat: typeof parsed.iat === 'number' ? parsed.iat : 0,
+  };
 }
 
 function isConfigured(env: GitHubVaultEnv): boolean {
   return Boolean(env.GITHUB_APP_CLIENT_ID && env.GITHUB_APP_CLIENT_SECRET && env.GITHUB_SESSION_SECRET);
-}
-
-function cookieFlags(request: Request): string {
-  const secure = new URL(request.url).protocol === 'https:' ? '; Secure' : '';
-  return `HttpOnly; SameSite=Lax; Path=/${secure}`;
 }
 
 function sanitizeRootPath(raw: unknown): string {
@@ -518,46 +474,37 @@ export async function dispatchGitHubVault(request: Request, env: GitHubVaultEnv)
 async function maybeRefreshGitHubSession(
   session: GitHubSessionPayload | null,
   env: GitHubVaultEnv,
-): Promise<{ session: GitHubSessionPayload | null; refreshed: boolean }> {
+): Promise<{ session: GitHubSessionPayload | null; refreshed: boolean; clearCookie: boolean }> {
   if (!session || !session.refreshToken || !session.expiresAt) {
-    return { session, refreshed: false };
+    return { session, refreshed: false, clearCookie: false };
   }
   if (Date.now() < session.expiresAt - 60_000) {
-    return { session, refreshed: false };
+    return { session, refreshed: false, clearCookie: false };
   }
-  try {
-    const res = await fetch('https://github.com/login/oauth/access_token', {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        'User-Agent': 'soraneDocs-Web',
-      },
-      body: JSON.stringify({
-        client_id: env.GITHUB_APP_CLIENT_ID!,
-        client_secret: env.GITHUB_APP_CLIENT_SECRET!,
-        grant_type: 'refresh_token',
-        refresh_token: session.refreshToken,
-      }),
-    });
-    if (!res.ok) return { session, refreshed: false };
-    const data = (await res.json()) as {
-      access_token?: string;
-      refresh_token?: string;
-      expires_in?: number;
-    };
-    if (!data.access_token) return { session, refreshed: false };
+  const result = await refreshOAuthToken({
+    tokenEndpoint: 'https://github.com/login/oauth/access_token',
+    clientId: env.GITHUB_APP_CLIENT_ID!,
+    clientSecret: env.GITHUB_APP_CLIENT_SECRET!,
+    refreshToken: session.refreshToken,
+    bodyFormat: 'json',
+    userAgent: 'soraneDocs-Web',
+  });
+  if (result.status === 'ok') {
     const updated: GitHubSessionPayload = {
       ...session,
-      accessToken: data.access_token,
-      refreshToken: data.refresh_token || session.refreshToken,
-      expiresAt: typeof data.expires_in === 'number' ? Date.now() + data.expires_in * 1000 : session.expiresAt,
+      accessToken: result.tokens.accessToken,
+      refreshToken: result.tokens.refreshToken || session.refreshToken,
+      expiresAt: typeof result.tokens.expiresIn === 'number'
+        ? Date.now() + result.tokens.expiresIn * 1000
+        : session.expiresAt,
       iat: Date.now(),
     };
-    return { session: updated, refreshed: true };
-  } catch {
-    return { session, refreshed: false };
+    return { session: updated, refreshed: true, clearCookie: false };
   }
+  if (result.status === 'invalid_grant') {
+    return { session: null, refreshed: false, clearCookie: true };
+  }
+  return { session, refreshed: false, clearCookie: false };
 }
 
 async function withRefreshedSessionCookie(
@@ -566,13 +513,19 @@ async function withRefreshedSessionCookie(
   session: GitHubSessionPayload | null,
   refreshed: boolean,
   secret: string,
+  clearCookie = false,
 ): Promise<Response> {
+  if (clearCookie && !response.headers.has('Set-Cookie')) {
+    const headers = new Headers(response.headers);
+    headers.append('Set-Cookie', buildClearCookieHeader(SESSION_COOKIE, request));
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  }
   if (!refreshed || !session || response.headers.has('Set-Cookie')) {
     return response;
   }
   const sealed = await sealSession(session, secret);
   const headers = new Headers(response.headers);
-  headers.append('Set-Cookie', `${SESSION_COOKIE}=${sealed}; Max-Age=${SESSION_MAX_AGE}; ${cookieFlags(request)}`);
+  headers.append('Set-Cookie', buildSetCookieHeader(SESSION_COOKIE, sealed, SESSION_MAX_AGE, request));
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
@@ -594,9 +547,10 @@ async function handleGitHubVault(request: Request, env: GitHubVaultEnv): Promise
     const rawSession = cookies[SESSION_COOKIE]
       ? await unsealSession(cookies[SESSION_COOKIE], env.GITHUB_SESSION_SECRET!)
       : null;
-    const { session, refreshed } = await maybeRefreshGitHubSession(rawSession, env);
+    const { session, refreshed, clearCookie } = await maybeRefreshGitHubSession(rawSession, env);
     if (!session) {
-      return json({ configured: true, loggedIn: false, login: null, vault: null, installUrl });
+      const res = json({ configured: true, loggedIn: false, login: null, vault: null, installUrl });
+      return withRefreshedSessionCookie(res, request, null, false, env.GITHUB_SESSION_SECRET!, clearCookie);
     }
     const res = json({
       configured: true,
@@ -722,9 +676,9 @@ async function handleGitHubVault(request: Request, env: GitHubVaultEnv): Promise
   const rawSession = cookies[SESSION_COOKIE]
     ? await unsealSession(cookies[SESSION_COOKIE], env.GITHUB_SESSION_SECRET!)
     : null;
-  const { session, refreshed } = await maybeRefreshGitHubSession(rawSession, env);
+  const { session, refreshed, clearCookie } = await maybeRefreshGitHubSession(rawSession, env);
   const res = await dispatchAuthenticatedGitHubRoutes(request, url, pathname, env, session, installUrl);
-  return withRefreshedSessionCookie(res, request, session, refreshed, env.GITHUB_SESSION_SECRET!);
+  return withRefreshedSessionCookie(res, request, session, refreshed, env.GITHUB_SESSION_SECRET!, clearCookie);
 }
 
 async function dispatchAuthenticatedGitHubRoutes(
