@@ -114,7 +114,9 @@ fn acp_editor_tool_access(name: &str) -> Option<ibis_doc_service::Access> {
         "select_range" | "switch_sheet" | "select_slide" | "audit_formulas" |
         "inspect_vc_bindings" | "infer_vc_schema" | "parse_vc_token" |
         "export_active_lawtext" | "generate_lawtext_5set" | "verify_lawtext_aratame" |
-        "lint_lawtext" | "search_egov_law" | "fetch_egov_law" | "get_vc_public_keys" => Some(Read),
+        "lint_lawtext" | "search_egov_law" | "fetch_egov_law" | "get_vc_public_keys" |
+        "spec_diagnose" | "a11y_lint_document" | "delivery_validate_school_record" |
+        "delivery_build_thread_card" => Some(Read),
         "insert_rows_or_cols" | "delete_rows_or_cols" | "merge_cells" |
         "set_axis_size" | "set_cell_comment" | "apply_vc_template" | "bind_vc_claim" |
         "issue_vc_preview" | "prepare_oid4vp_presentation" |
@@ -269,7 +271,6 @@ enum AssistantSettingsTab {
 
 pub struct AiAssistantState {
     pub prompt_input: Entity<TextareaState>,
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     selected_skill: Option<ibis_formats::agent_skill::Skill>,
     pub base_url_input: Entity<InputState>,
     pub model_input: Entity<InputState>,
@@ -378,7 +379,6 @@ struct AssistantTurn {
     source_edit: Option<SourceEdit>,
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn append_assistant_skill_context(skill: &ibis_formats::agent_skill::Skill, content: &mut String) {
     let name = &skill.metadata.name;
     content.push_str(&format!(
@@ -1017,7 +1017,6 @@ enum BrowserScope {
     Selection,
 }
 
-#[cfg(target_family = "wasm")]
 struct TextBudget {
     text: String,
     units: usize,
@@ -1025,7 +1024,6 @@ struct TextBudget {
     overflow: bool,
 }
 
-#[cfg(target_family = "wasm")]
 impl TextBudget {
     fn new(limit: usize) -> Self {
         Self { text: String::new(), units: 0, limit, overflow: false }
@@ -1054,7 +1052,6 @@ impl TextBudget {
     }
 }
 
-#[cfg(target_family = "wasm")]
 fn push_flow_table(table: &ibis_doc_model::flow::FlowTable, depth: usize, out: &mut TextBudget) {
     if depth > 8 || out.overflow {
         return;
@@ -1073,7 +1070,6 @@ fn push_flow_table(table: &ibis_doc_model::flow::FlowTable, depth: usize, out: &
     }
 }
 
-#[cfg(target_family = "wasm")]
 fn push_cell_text(blocks: &[Block], depth: usize, out: &mut TextBudget) {
     if depth > 8 || out.overflow {
         return;
@@ -1099,7 +1095,6 @@ fn push_cell_text(blocks: &[Block], depth: usize, out: &mut TextBudget) {
     }
 }
 
-#[cfg(target_family = "wasm")]
 fn push_flow_blocks(blocks: &[Block], depth: usize, out: &mut TextBudget) {
     if depth > 8 || out.overflow {
         return;
@@ -1603,7 +1598,6 @@ impl BaseEditor {
             });
             self.ai_assistant = Some(AiAssistantState {
                 prompt_input: prompt_input.clone(),
-                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
                 selected_skill: None,
                 base_url_input,
                 model_input,
@@ -1825,17 +1819,27 @@ impl BaseEditor {
         #[cfg(target_family = "wasm")]
         {
             cx.spawn_in(window, async move |this, cx| {
-                let Ok(Some((name, data))) = crate::web::pick_file().await else { return };
+                let Ok(picked) = crate::web::pick_files("").await else { return };
+                if picked.is_empty() {
+                    return;
+                }
                 let _ = this.update(cx, |editor, cx| {
                     let Some(panel) = editor.ai_assistant.as_mut() else { return };
                     if panel.prompt_input.entity_id() != panel_id || panel.streaming {
                         return;
                     }
-                    panel.pending_attachments.push(ChatAttachment {
-                        name,
-                        bytes: Some(data),
-                        url: None,
-                    });
+                    for (name, data) in picked {
+                        let dup = panel.pending_attachments.iter().any(|a| {
+                            a.name == name && a.bytes.as_ref().map(Vec::len) == Some(data.len())
+                        });
+                        if !dup {
+                            panel.pending_attachments.push(ChatAttachment {
+                                name,
+                                bytes: Some(data),
+                                url: None,
+                            });
+                        }
+                    }
                     cx.notify();
                 });
             })
@@ -1868,11 +1872,43 @@ impl BaseEditor {
                         .unwrap_or_default();
                     if matches!(
                         ext.as_str(),
-                        "md" | "markdown" | "txt" | "csv" | "json" | "jsonl" | "ndjson" | "xml" | "lawtext" | "yaml" | "yml"
+                        "md" | "markdown" | "txt" | "csv" | "tsv" | "json" | "jsonl" | "ndjson" | "xml" | "lawtext" | "yaml" | "yml"
                     ) && bytes.len() <= 32 * 1024
                         && let Ok(text) = std::str::from_utf8(bytes)
                     {
                         out.push_str(&format!("\n```{ext}\n{text}\n```"));
+                    } else if bytes.len() <= 8 * 1024 * 1024
+                        && matches!(
+                            ext.as_str(),
+                            "docx" | "doc" | "jtd" | "odt" | "rtf" | "xlsx" | "xls" | "ods" | "pptx" | "ppt" | "odp"
+                        )
+                        && let Ok(opened) = ibis_formats::open(bytes.clone())
+                    {
+                        let mut excerpt = TextBudget::new(8_000);
+                        if let Some(flow) = opened.presentation.flow.as_ref() {
+                            push_flow_blocks(&flow.body, 0, &mut excerpt);
+                        } else if opened.presentation.workbook.is_some() {
+                            for slide in &opened.presentation.slides {
+                                if let Some(sheet) = ibis_doc_model::sheet_calc::sheet_of_slide(slide) {
+                                    for cell in sheet.cells.iter().take(200) {
+                                        if !cell.text.is_empty() {
+                                            excerpt.push_str(&cell.text);
+                                            excerpt.push_str("\t");
+                                        }
+                                    }
+                                    excerpt.push_str("\n");
+                                }
+                            }
+                        } else {
+                            for slide in &opened.presentation.slides {
+                                for shape in &slide.shapes {
+                                    push_shape_body(shape, &mut excerpt);
+                                }
+                            }
+                        }
+                        if !excerpt.text.trim().is_empty() {
+                            out.push_str(&format!("\n```text\n{}\n```", excerpt.text.trim()));
+                        }
                     }
                 }
             }
@@ -3723,8 +3759,8 @@ impl BaseEditor {
         cx.notify();
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     fn load_assistant_skill(&self, name: &str) -> Result<ibis_formats::agent_skill::Skill, String> {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if let Some(pane) = self.folder_pane.as_ref()
             && pane.folder.skills.iter().any(|skill| skill.name == name)
         {
@@ -3737,14 +3773,12 @@ impl BaseEditor {
         Err(format!("Skill not found: {name}"))
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     pub(crate) fn clear_assistant_skill(&mut self) {
         if let Some(panel) = self.ai_assistant.as_mut() {
             panel.selected_skill = None;
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     fn select_assistant_skill(&mut self, name: Option<&str>, cx: &mut Context<Self>) {
         if self.ai_assistant.as_ref().is_none_or(|panel| panel.check_prompt_available().is_err()) {
             return;
@@ -5811,7 +5845,12 @@ impl BaseEditor {
             !tools.is_empty(),
             tool_groups,
         );
-        let web_system_prompt = sorane_github::assistant_harness::build_system_prompt(&harness_ctx);
+        let mut web_system_prompt = sorane_github::assistant_harness::build_system_prompt(&harness_ctx);
+        if !rewrite_selection
+            && let Some(skill) = self.ai_assistant.as_mut().and_then(|panel| panel.selected_skill.take())
+        {
+            append_assistant_skill_context(&skill, &mut web_system_prompt);
+        }
         let system_units = utf16_units(&web_system_prompt);
         let fit_budget = budget.saturating_sub(system_units);
         let overview_context = if use_doc_tools {
@@ -5849,6 +5888,29 @@ impl BaseEditor {
         };
         let shown = format!("{prompt}{note}");
         let cfg = AiConfig::load();
+        {
+            let log_host = cfg
+                .base_url
+                .trim()
+                .strip_prefix("https://")
+                .or_else(|| cfg.base_url.trim().strip_prefix("http://"))
+                .and_then(|rest| rest.split('/').next())
+                .filter(|h| !h.is_empty())
+                .unwrap_or("docs.sorane.dev")
+                .to_string();
+            let log_range = if rewrite_selection || selection {
+                "selection"
+            } else if self.has_document {
+                "document"
+            } else {
+                "instruction"
+            };
+            crate::ai::send_log::record(&crate::ai::send_log::Entry {
+                host: log_host,
+                characters: prompt_with_attachments.chars().count() + document.chars().count(),
+                range: log_range.to_string(),
+            });
+        }
         let (run_id, history_start, mut outbound, checkpoint) = {
             let Some(panel) = self.ai_assistant.as_mut() else { return };
             panel.browser_pending = None;
@@ -6096,6 +6158,70 @@ impl BaseEditor {
                                             panel.history.push(tool_msg.clone());
                                         }
                                         outbound.push(tool_msg);
+                                        panel.scroll_handle.scroll_to_bottom();
+                                        cx.notify();
+                                        true
+                                    }).unwrap_or(false);
+                                    if !active { return; }
+                                } else if matches!(call.function.name.as_str(), "search_egov_law" | "fetch_egov_law") {
+                                    let still_active = this.read_with(cx, |editor, _| {
+                                        editor.ai_assistant.as_ref().is_some_and(|panel| panel.streaming && panel.run_id == run_id)
+                                    }).unwrap_or(false);
+                                    if !still_active { return; }
+                                    let (result_json, log_text, new_baseline) = if call.function.name == "search_egov_law" {
+                                        match serde_json::from_str::<crate::ai_tools::SearchEgovLawArgs>(&call.function.arguments) {
+                                            Ok(args) => match crate::egov_law_client::search_egov_law_async(args).await {
+                                                Ok(val) => (val.to_string(), "✓ 法令を検索".to_string(), None),
+                                                Err(err) => (json!({ "error": err }).to_string(), format!("✗ 法令検索: {err}"), None),
+                                            },
+                                            Err(err) => (json!({ "error": format!("invalid arguments: {err}") }).to_string(), format!("✗ search_egov_law: {err}"), None),
+                                        }
+                                    } else {
+                                        match serde_json::from_str::<FetchEgovLawArgs>(&call.function.arguments) {
+                                            Ok(a) => match crate::egov_law_client::fetch_egov_law_xml_async(
+                                                a.law_title.as_deref(),
+                                                a.law_num.as_deref(),
+                                                a.law_revision_id.as_deref().or(a.law_id.as_deref()),
+                                            ).await {
+                                                Ok(law) => match ibis_lawtext::parse_law_xml(&law.xml) {
+                                                    Ok(doc) => {
+                                                        let lt = ibis_lawtext::to_lawtext(&doc);
+                                                        let set_baseline = a.set_as_baseline.unwrap_or(true);
+                                                        let baseline = set_baseline.then(|| (format!("{}.xml", doc.law_title), law.xml));
+                                                        (
+                                                            json!({
+                                                                "law_id": law.law_id,
+                                                                "law_revision_id": law.revision,
+                                                                "source_url": law.source_url,
+                                                                "law_title": if doc.law_title.is_empty() { law.title } else { doc.law_title },
+                                                                "law_num": doc.law_num,
+                                                                "set_as_baseline": set_baseline,
+                                                                "lawtext": lt,
+                                                            }).to_string(),
+                                                            format!("✓ fetch_egov_law ({})", law.revision),
+                                                            baseline,
+                                                        )
+                                                    }
+                                                    Err(e) => (json!({ "error": e.to_string() }).to_string(), format!("✗ fetch_egov_law parse: {e}"), None),
+                                                },
+                                                Err(e) => (json!({ "error": e }).to_string(), format!("✗ fetch_egov_law: {e}"), None),
+                                            },
+                                            Err(e) => (json!({ "error": format!("invalid arguments: {e}") }).to_string(), format!("✗ fetch_egov_law: {e}"), None),
+                                        }
+                                    };
+                                    let (masked_result, _) = crate::ai_dlp::mask_tool_result_for_ai(&result_json, is_local_llm, dlp_mode);
+                                    let active = this.update(cx, |editor, cx| {
+                                        let Some(panel) = editor.ai_assistant.as_mut() else { return false };
+                                        if !panel.streaming || panel.run_id != run_id {
+                                            return false;
+                                        }
+                                        if let Some(baseline) = new_baseline {
+                                            panel.pending_old_lawtext = Some(baseline);
+                                        }
+                                        let tool_msg = ChatMessage::tool_result(&call.id, masked_result);
+                                        outbound.push(tool_msg.clone());
+                                        panel.history.push(tool_msg);
+                                        panel.messages.push(UiMessage::new(UiMessageKind::Tool, log_text));
                                         panel.scroll_handle.scroll_to_bottom();
                                         cx.notify();
                                         true
@@ -6568,6 +6694,162 @@ impl BaseEditor {
         report["text_overflow"] = json!(overflow);
     }
 
+    fn execute_shared_read_tool(
+        format: ibis_formats::Kind,
+        call: &ToolCall,
+        turn: &AssistantTurn,
+    ) -> Option<(String, Vec<Command>, String)> {
+        let name = call.function.name.as_str();
+        match name {
+            "delivery_validate_school_record" | "delivery_build_thread_card" => {
+                let parsed: serde_json::Value = match serde_json::from_str(&call.function.arguments) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return Some((
+                            json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                            Vec::new(),
+                            format!("✗ {name}: {e}"),
+                        ));
+                    }
+                };
+                let mut svc = ibis_doc_service::Service::new(&[], true, ibis_doc_service::Limits::default());
+                let res = match svc.call(name, &parsed) {
+                    Ok(val) => (val.to_string(), Vec::new(), format!("✓ {name}")),
+                    Err(err) => (
+                        json!({ "error": err.message }).to_string(),
+                        Vec::new(),
+                        format!("✗ {name}: {err}"),
+                    ),
+                };
+                Some(res)
+            }
+            "spec_diagnose" => {
+                let parsed: serde_json::Value = match serde_json::from_str(&call.function.arguments) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return Some((
+                            json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                            Vec::new(),
+                            format!("✗ spec_diagnose: {e}"),
+                        ));
+                    }
+                };
+                let mode = parsed.get("mode").and_then(|v| v.as_str()).unwrap_or("all");
+                let markdown = if let Some(md) = parsed.get("markdown").and_then(|v| v.as_str()) {
+                    md.to_owned()
+                } else if let Some((md, _, _)) = turn.source.as_ref().and_then(|s| s.original_markdown()) {
+                    md.to_owned()
+                } else if let Some(flow) = turn.draft.presentation().flow.as_ref() {
+                    let mut budget = TextBudget::new(256_000);
+                    push_flow_blocks(&flow.body, 0, &mut budget);
+                    budget.text
+                } else {
+                    String::new()
+                };
+                let run_spec = matches!(mode, "all" | "spec");
+                let run_standards = matches!(mode, "all" | "standards");
+                let spec_report = run_spec.then(|| {
+                    ibis_formats::markdown::diagnose_markdown_specification(&markdown, None, None)
+                });
+                let standards_report = run_standards.then(|| {
+                    ibis_formats::markdown::standards::diagnose_standards_document(&markdown)
+                });
+                let total = spec_report.as_ref().map_or(0, |r| r.diagnostics.len())
+                    + standards_report.as_ref().map_or(0, |r| r.diagnostics.len());
+                Some((
+                    json!({
+                        "source": "<active_document>",
+                        "mode": mode,
+                        "total_diagnostics": total,
+                        "spec": spec_report,
+                        "standards": standards_report,
+                    })
+                    .to_string(),
+                    Vec::new(),
+                    format!("✓ spec_diagnose ({total} findings)"),
+                ))
+            }
+            "a11y_lint_document" => {
+                use ibis_formats::design_system_lint::{
+                    lint_flow_document, lint_markdown_document, lint_presentation, lint_workbook,
+                    resolve_design_system_theme,
+                };
+                let parsed: serde_json::Value = match serde_json::from_str(&call.function.arguments) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return Some((
+                            json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                            Vec::new(),
+                            format!("✗ a11y_lint_document: {e}"),
+                        ));
+                    }
+                };
+                let ds_name = parsed
+                    .get("design_system")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("dads");
+                let inline_md = parsed
+                    .get("markdown")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        turn.source
+                            .as_ref()
+                            .and_then(|s| s.original_markdown())
+                            .map(|(md, _, _)| md.to_owned())
+                    });
+                let outcome = if let Some(md) = inline_md {
+                    lint_markdown_document(&md, None, None)
+                        .map(|report| ("markdown", report))
+                        .map_err(|e| format!("design-system lint failed: {e}"))
+                } else {
+                    resolve_design_system_theme(ds_name, None, None)
+                        .map_err(|e| format!("design system '{ds_name}': {e}"))
+                        .and_then(|theme| match format {
+                            ibis_formats::Kind::Document => turn
+                                .draft
+                                .presentation()
+                                .flow
+                                .as_ref()
+                                .map(|flow| ("docx", lint_flow_document(flow, &theme, ds_name)))
+                                .ok_or_else(|| "document has no flow content".to_string()),
+                            ibis_formats::Kind::Presentation => Ok((
+                                "pptx",
+                                lint_presentation(turn.draft.presentation(), Some(&theme), ds_name),
+                            )),
+                            ibis_formats::Kind::Workbook => Ok((
+                                "xlsx",
+                                lint_workbook(turn.draft.presentation(), Some(&theme), ds_name),
+                            )),
+                            _ => Err("unsupported format for accessibility lint".to_string()),
+                        })
+                };
+                Some(match outcome {
+                    Ok((fmt_label, report)) => {
+                        let compliant = report.is_compliant();
+                        (
+                            json!({
+                                "source": "<active_document>",
+                                "format": fmt_label,
+                                "compliant": compliant,
+                                "report": report,
+                            })
+                            .to_string(),
+                            Vec::new(),
+                            format!("✓ a11y_lint_document ({fmt_label}, compliant={compliant})"),
+                        )
+                    }
+                    Err(e) => (
+                        json!({ "error": e }).to_string(),
+                        Vec::new(),
+                        format!("✗ a11y_lint_document: {e}"),
+                    ),
+                })
+            }
+            _ => None,
+        }
+    }
+
     fn stage_document_tool(
         kind: AiDocKind, format: ibis_formats::Kind, call: &ToolCall, turn: &mut AssistantTurn,
         law_baseline: &mut Option<(String, String)>,
@@ -6575,6 +6857,9 @@ impl BaseEditor {
         let name = call.function.name.as_str();
         if ibis_doc_service::document_tools(format).any(|tool| tool.name == name) {
             return Self::stage_catalog_tool(format, call, turn);
+        }
+        if let Some(shared) = Self::execute_shared_read_tool(format, call, turn) {
+            return shared;
         }
         let (result, command, label) = match kind {
             AiDocKind::Xlsx => Self::execute_xlsx_tool(call, turn),
@@ -9377,7 +9662,6 @@ impl BaseEditor {
         });
         #[cfg(not(target_family = "wasm"))]
         let rewrite_button: Option<Button> = None;
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         let skill_picker = {
             let skills = self.available_assistant_skills();
             (!skills.is_empty()).then(|| {
@@ -9401,17 +9685,64 @@ impl BaseEditor {
                         .overflow_y_scroll().text_xs().whitespace_normal().child(skill.instructions.clone())))
             })
         };
+        let attachment_chips = (!panel.pending_attachments.is_empty()).then(|| {
+            let theme = cx.theme();
+            let mut att_row = h_flex().w_full().flex_wrap().gap_1().items_center();
+            for (att_idx, att) in panel.pending_attachments.iter().enumerate() {
+                let att_open = att.clone();
+                att_row = att_row.child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py(px(2.))
+                        .rounded(px(999.))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.secondary.opacity(0.35))
+                        .child(
+                            div()
+                                .id(("ai-sidebar-pending-att", att_idx as u64))
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .cursor_pointer()
+                                .hover(|s| s.underline())
+                                .child(format!("📎 {}", att.name))
+                                .on_click(cx.listener(move |editor, _, _, cx| {
+                                    editor.open_chat_attachment_in_new_tab(&att_open, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(("ai-sidebar-pending-att-rm", att_idx as u64))
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(theme.foreground))
+                                .child("×")
+                                .on_click(cx.listener(move |editor, _, _, cx| {
+                                    if let Some(p) = editor.ai_assistant.as_mut()
+                                        && att_idx < p.pending_attachments.len()
+                                    {
+                                        p.pending_attachments.remove(att_idx);
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                );
+            }
+            att_row
+        });
         let composer_control_size = px(ibis_office_base::touch_mode::control_size(32.));
         let footer = v_flex()
             .children(rewrite_button)
+            .children(attachment_chips)
             .gap_2()
             .w_full()
             .px_1()
             .pb_1()
-            .child(Textarea::new(&prompt_input).small());
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        let footer = footer.children(skill_picker);
-        let footer = footer
+            .child(Textarea::new(&prompt_input).small())
+            .children(skill_picker)
             .child(
                 h_flex()
                     .w_full()
@@ -9485,6 +9816,20 @@ impl BaseEditor {
                                 row
                             }
                         };
+                        let row = row.child(
+                            crate::chrome::action_button("ai-assistant-attach")
+                                .outline()
+                                .small()
+                                .h(composer_control_size)
+                                .min_h(composer_control_size)
+                                .min_w(composer_control_size)
+                                .accessibility_label("ファイルを添付")
+                                .tooltip("ファイルを添付")
+                                .icon(gpui_kit::component::Icon::new(crate::icons::Material("attachment")).size(px(16.)))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.pick_chat_attachments(window, cx);
+                                })),
+                        );
                         #[cfg(target_family = "wasm")]
                         let row = row.child(
                             Button::new("ai-assistant-voice")

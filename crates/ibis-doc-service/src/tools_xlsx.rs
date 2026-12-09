@@ -33,8 +33,7 @@ pub(crate) fn workbook_document<'a>(service: &'a mut Service, id: &str) -> Resul
 
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        crate::tools_sqlite::LIST_QUERY_REPORTS,
+        crate::tools_query_reports::LIST_QUERY_REPORTS,
         crate::tools_pivot::LIST_PIVOTS,
         Tool { name: "xlsx_list_sheets", description: "The sheets of the workbook in order, hidden ones too: name, state (visible, hidden, very_hidden), used range, whether the sheet is protected, and whether the workbook structure is locked.", access: Access::Read, returns_content: false, schema: &|| object(&[document_id()], &["document_id"]), run: list_sheets },
         Tool { name: "xlsx_get_used_range", description: "The range of a sheet that holds anything, and its hidden rows and columns.", access: Access::Read, returns_content: false, schema: &|| object(&[document_id(), ("sheet", string("The sheet's name."))], &["document_id", "sheet"]), run: get_used_range },
@@ -535,10 +534,8 @@ use crate::tools_docx::{color_schema, font_schema};
 
 pub(crate) fn edit_tools() -> Vec<Tool> {
     vec![
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        crate::tools_sqlite::SET_QUERY_REPORT_CHECKS,
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        crate::tools_sqlite::SET_QUERY_REPORT_COMPARISON,
+        crate::tools_query_reports::SET_QUERY_REPORT_CHECKS,
+        crate::tools_query_reports::SET_QUERY_REPORT_COMPARISON,
         SET_CELLS, CLEAR_CELLS, SET_FORMAT, crate::tools_chart::tool(), crate::tools_pivot::CREATE_PIVOT, crate::tools_pivot::REFRESH_PIVOT,
         Tool {
             name: "xlsx_set_range_validation",

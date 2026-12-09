@@ -305,20 +305,29 @@ impl BaseEditor {
             .flex_wrap()
             .child(action_button("settings-ai-log-open").label(text("shell.ai.log.open")).disabled(!has_log).on_click(cx.listener(|_, _, _, cx| {
                 #[cfg(target_family = "wasm")]
-                let _ = cx;
+                {
+                    let _ = cx;
+                    if let Some(tsv) = send_log::read_text() {
+                        crate::web::download_bytes(
+                            send_log::FILE_NAME,
+                            "text/tab-separated-values;charset=utf-8",
+                            tsv.as_bytes(),
+                        );
+                    }
+                }
                 #[cfg(not(target_family = "wasm"))]
                 if let Some(path) = send_log::path() {
                     crate::external::open_with_system(&path, cx);
                 }
-            })))
+            })));
+        #[cfg(not(target_family = "wasm"))]
+        let log_buttons = log_buttons
             .child(action_button("settings-ai-log-folder").label(text(folder_button_id())).disabled(!has_log).on_click(cx.listener(|_, _, _, cx| {
-                #[cfg(target_family = "wasm")]
-                let _ = cx;
-                #[cfg(not(target_family = "wasm"))]
                 if let Some(path) = send_log::path() {
                     crate::external::reveal_path(&path, cx);
                 }
-            })))
+            })));
+        let log_buttons = log_buttons
             .child(destructive_button("settings-ai-log-delete", cx).label(text("shell.ai.log.delete")).disabled(!has_log).on_click(cx.listener(|e, _, _, cx| e.ai_ask_delete_log(cx))));
 
         v_flex()
