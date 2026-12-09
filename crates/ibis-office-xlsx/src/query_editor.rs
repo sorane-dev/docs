@@ -74,6 +74,7 @@ pub(crate) struct QueriesPanel {
     pub(crate) ui: std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<String, Bounds<Pixels>>>>,
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
 pub(crate) struct ParquetSelection {
     #[cfg(not(target_family = "wasm"))]
     folder: Option<std::path::PathBuf>,
@@ -100,6 +101,7 @@ fn input(text: &str, placeholder: &str, window: &mut Window, cx: &mut Context<Ba
     state
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
 #[derive(Clone, Copy)]
 pub(crate) enum SingleFileQuery {
     JsonLines,
@@ -109,6 +111,7 @@ pub(crate) enum SingleFileQuery {
     Delimited,
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
 pub(crate) struct RecordSourceSelection {
     #[cfg(not(target_family = "wasm"))]
     path: std::path::PathBuf,
@@ -166,6 +169,7 @@ impl BaseEditor {
         self.open_query_editor(query, window, cx);
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
     pub(crate) fn pick_parquet_query(&mut self, folder: bool, existing: Option<Query>, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_cell_edit(cx);
         #[cfg(not(target_family = "wasm"))]
@@ -255,7 +259,7 @@ impl BaseEditor {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn choose_parquet_columns(&mut self, paths: Vec<std::path::PathBuf>, folder: Option<std::path::PathBuf>, columns: Vec<query::ParquetColumn>, cx: &mut Context<Self>) {
         let selected = columns.iter().map(|column| column.ty.is_some()).collect();
         let state = self.wb_mut();
@@ -275,6 +279,7 @@ impl BaseEditor {
         cx.notify();
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
     pub(crate) fn parquet_columns_panel(&mut self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
         use gpui_kit::component::checkbox::Checkbox;
         let p = self.sheet_state()?.panels.parquet_selection.as_ref()?;
@@ -340,6 +345,7 @@ impl BaseEditor {
         Some(SidebarPanel::with_footer(text("query.parquet-columns"), body.into_any_element(), actions))
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
     pub(crate) fn pick_single_file_query(&mut self, format: SingleFileQuery, existing: Option<Query>, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_cell_edit(cx);
         let extensions: &[&str] = match format {
@@ -427,7 +433,7 @@ impl BaseEditor {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn read_parquet_query(&mut self, paths: Vec<std::path::PathBuf>, folder: Option<std::path::PathBuf>, columns: Vec<String>, existing: Option<Query>, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
         let name = |path: &std::path::Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let definition = match &folder {
@@ -515,6 +521,7 @@ impl BaseEditor {
         }
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
     pub(crate) fn pick_record_source(&mut self, json: bool, existing: Option<Query>, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_cell_edit(cx);
         #[cfg(not(target_family = "wasm"))]
@@ -658,6 +665,7 @@ impl BaseEditor {
         }
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
     pub(crate) fn record_sources_panel(&mut self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
         use gpui_kit::component::radio::{Radio, RadioGroup};
         use crate::shell::chrome::{ActionButtonKind, ActionDefinition, action_bar};
@@ -697,7 +705,7 @@ impl BaseEditor {
         Some(SidebarPanel::with_footer(text(selection.title), body.into_any_element(), actions))
     }
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn read_record_source(&mut self, path: std::path::PathBuf, definition: Source, existing: Option<Query>, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
         let document_id = self.file_id;
         cx.spawn_in(window, async move |this, cx| {
@@ -1085,6 +1093,7 @@ impl BaseEditor {
 
     pub(crate) fn edit_query(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(query) = self.presentation().workbook.as_ref().and_then(|w| w.queries.get(index)).cloned() else { return };
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
         match query.source {
             Source::Parquet { .. } => return self.pick_parquet_query(false, Some(query), false, window, cx),
             Source::ParquetFolder { .. } => return self.pick_parquet_query(true, Some(query), false, window, cx),
@@ -1120,6 +1129,7 @@ impl BaseEditor {
     pub(crate) fn refresh_query(&mut self, index: usize, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(wb) = self.presentation().workbook.as_ref() else { return };
         let Some(query) = wb.queries.get(index).cloned() else { return };
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
         match query.source {
             Source::Parquet { .. } => return self.pick_parquet_query(false, Some(query), true, _window, cx),
             Source::ParquetFolder { .. } => return self.pick_parquet_query(true, Some(query), true, _window, cx),

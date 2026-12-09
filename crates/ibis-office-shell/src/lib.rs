@@ -325,3 +325,9 @@ pub mod ribbon {
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile_ifc;
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    all(test, any(target_os = "macos", target_os = "linux"))
+))]
+mod mobile_ifc_scene;

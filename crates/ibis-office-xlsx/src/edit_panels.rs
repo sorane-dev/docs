@@ -24,7 +24,9 @@ pub struct EditPanels {
     /// データ > 複数のファイルを SQL で集計… (GitHub issue #263).
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
     pub(crate) sql_query: Option<super::sql_query::SqlQueryPanel>,
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
     pub(crate) parquet_selection: Option<super::query_editor::ParquetSelection>,
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
     pub(crate) record_source_selection: Option<super::query_editor::RecordSourceSelection>,
     /// データ > クエリと接続.
     pub(crate) queries: Option<super::query_editor::QueriesPanel>,
@@ -189,9 +191,15 @@ impl EditPanels {
         self.text_columns = None;
         self.import_text = None;
         self.query_editor = None;
-        self.sql_query = None;
-        self.parquet_selection = None;
-        self.record_source_selection = None;
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
+        {
+            self.sql_query = None;
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
+        {
+            self.parquet_selection = None;
+            self.record_source_selection = None;
+        }
         self.queries = None;
         self.cells_dialog = None;
         self.paste_special_dialog = None;
@@ -268,6 +276,7 @@ impl EditPanels {
 impl crate::shell::editor::BaseEditor {
     /// The editing basics' panel open, for the sidebar.
     pub(crate) fn edit_panel(&mut self, cx: &mut gpui_kit::Context<Self>) -> Option<crate::shell::chrome::SidebarPanel> {
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
         if let Some(panel) = self.parquet_columns_panel(cx) {
             return Some(panel.modal_named("parquet_columns_panel"));
         }
@@ -275,6 +284,7 @@ impl crate::shell::editor::BaseEditor {
         if let Some(panel) = self.sql_query_panel(cx) {
             return Some(panel.modal_named("sql_query_panel"));
         }
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
         if let Some(panel) = self.record_sources_panel(cx) {
             return Some(panel.modal_named("record_sources_panel"));
         }
