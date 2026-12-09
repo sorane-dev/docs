@@ -1,0 +1,30 @@
+{
+  "format": "sorane-form/0.1",
+  "publication": {"kind": "local_draft"},
+  "id": "demo.sumida-childcare",
+  "version": "R9-draft-1",
+  "title": "墨田区 保育施設利用申込",
+  "document": {"name": "childcare.xlsx", "sha256": "27312c0967f6817eea22301b2eaaddf77e60c37b737f82c1a3b86de3dfa16c22"},
+  "bindings": [
+    {"sheet": "申込書（表）", "fields": [
+      {"path": "guardian_a", "label": "父氏名", "cell": "E10", "source": "Wallet の合成プロフィール"},
+      {"path": "guardian_b", "label": "母氏名", "cell": "E15", "source": "本人が選んだ合成プロフィール"},
+      {"path": "child", "label": "入所希望児童氏名", "cell": "C21", "source": "本人が選んだ合成プロフィール"}
+    ]},
+    {"sheet": "申込書（裏）", "fields": [
+      {"path": "sibling", "label": "同居親族氏名", "cell": "C33", "source": "本人が選んだ合成プロフィール"}
+    ]}
+  ],
+  "evidence": {
+    "kind": "employment_certificate",
+    "required_when": "external_employment",
+    "match_subject_by": ["name", "birth_date"],
+    "blank_template_sha256": "cd73f518e477d062d0eb1c8434224ae4b9340add233c68894a3e76156621a7fd"
+  },
+  "manual": [
+    "裏面の「外勤」チェック欄は XLSX に反映していません。",
+    "色付きの事務欄と個人番号欄は空欄です。個人番号の要否は公式案内で確認してください。",
+    "裏面に残る令和6年表記、別紙の同意書、その他の未記入欄を提出前に確認してください。"
+  ],
+  "submission": {"channel": "sorane-send", "destination": "local-demo", "output": "zip"}
+}

@@ -1,0 +1,10 @@
+{
+  "format": "sorane-form-proposal/0.1",
+  "document_sha256": "27312c0967f6817eea22301b2eaaddf77e60c37b737f82c1a3b86de3dfa16c22",
+  "fields": [
+    {"path": "guardian_a", "sheet": "申込書（表）", "cell": "E11"},
+    {"path": "guardian_b", "sheet": "申込書（表）", "cell": "E15"},
+    {"path": "child", "sheet": "申込書（表）", "cell": "C21"},
+    {"path": "sibling", "sheet": "申込書（裏）", "cell": "C33"}
+  ]
+}
