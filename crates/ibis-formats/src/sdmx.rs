@@ -357,6 +357,159 @@ pub fn open(data: &[u8]) -> Result<Opened, Error> {
     crate::markdown::open_markdown(md.into_bytes())
 }
 
+fn text_cell(s: &str) -> ibis_doc_model::CellValue {
+    ibis_doc_model::CellValue::Text(s.to_string().into())
+}
+
+fn num_or_text(s: &str) -> ibis_doc_model::CellValue {
+    s.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(ibis_doc_model::CellValue::Number)
+        .unwrap_or_else(|| text_cell(s))
+}
+
+/// Open an SDMX-ML, SDMX-JSON, or e-Stat XML/JSON dataset as an editable workbook.
+pub fn open_workbook(data: &[u8]) -> Result<Opened, Error> {
+    if is_sdmx_or_estat_xml(data) {
+        let text = decode_text_auto(data);
+        let doc = Document::parse(text.trim_start_matches('\u{FEFF}'))
+            .map_err(|e| Error::new(format!("Invalid SDMX / e-Stat XML: {e}")))?;
+        let root = doc.root_element();
+        if matches!(root.tag_name().name(), "GET_STATS_DATA" | "STATISTICAL_DATA") {
+            let mut rows = vec![vec![
+                text_cell("分類キー"),
+                text_cell("値"),
+                text_cell("単位"),
+            ]];
+            for v in root
+                .descendants()
+                .filter(|n| n.is_element() && n.tag_name().name() == "VALUE")
+                .take(10_000)
+            {
+                let dims: Vec<String> = v
+                    .attributes()
+                    .filter(|a| a.name() != "unit")
+                    .map(|a| format!("{}:{}", a.name(), a.value()))
+                    .collect();
+                let unit = v.attribute("unit").unwrap_or("");
+                let val = v.text().map(str::trim).unwrap_or("");
+                rows.push(vec![
+                    text_cell(&dims.join(" / ")),
+                    num_or_text(val),
+                    text_cell(unit),
+                ]);
+            }
+            return crate::workbook_assembly::assemble(|tpl| {
+                Ok(vec![(
+                    "e-Stat".to_string(),
+                    crate::workbook_assembly::table_sheet(tpl, rows)?,
+                )])
+            });
+        }
+        let mut rows = vec![vec![
+            text_cell("系列キー"),
+            text_cell("時点"),
+            text_cell("値"),
+        ]];
+        for series in root
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == "Series")
+        {
+            let mut dims = Vec::new();
+            for attr in series.attributes() {
+                dims.push(format!("{}={}", attr.name(), attr.value()));
+            }
+            for vn in series
+                .descendants()
+                .filter(|n| n.is_element() && n.tag_name().name() == "Value")
+            {
+                if let (Some(id), Some(val)) = (vn.attribute("id"), vn.attribute("value")) {
+                    dims.push(format!("{id}={val}"));
+                }
+            }
+            let key = dims.join(", ");
+            for obs in series
+                .children()
+                .filter(|n| n.is_element() && n.tag_name().name() == "Obs")
+            {
+                let period = obs
+                    .attribute("TIME_PERIOD")
+                    .map(str::to_string)
+                    .or_else(|| {
+                        obs.descendants()
+                            .find(|n| n.is_element() && n.tag_name().name() == "ObsDimension")
+                            .and_then(|n| n.attribute("value").map(str::to_string))
+                    })
+                    .unwrap_or_default();
+                let val = obs
+                    .attribute("OBS_VALUE")
+                    .map(str::to_string)
+                    .or_else(|| {
+                        obs.descendants()
+                            .find(|n| n.is_element() && n.tag_name().name() == "ObsValue")
+                            .and_then(|n| n.attribute("value").map(str::to_string))
+                    })
+                    .unwrap_or_default();
+                rows.push(vec![text_cell(&key), text_cell(&period), num_or_text(&val)]);
+                if rows.len() > 10_000 {
+                    break;
+                }
+            }
+            if rows.len() > 10_000 {
+                break;
+            }
+        }
+        return crate::workbook_assembly::assemble(|tpl| {
+            Ok(vec![(
+                "SDMX".to_string(),
+                crate::workbook_assembly::table_sheet(tpl, rows)?,
+            )])
+        });
+    }
+    if is_sdmx_or_estat_json(data) {
+        let val: Value = serde_json::from_slice(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data))
+            .map_err(|e| Error::new(format!("Invalid SDMX / e-Stat JSON: {e}")))?;
+        let mut rows = vec![vec![
+            text_cell("属性"),
+            text_cell("値"),
+            text_cell("単位"),
+        ]];
+        if let Some(arr) = val
+            .get("GET_STATS_DATA")
+            .and_then(|g| g.get("STATISTICAL_DATA"))
+            .and_then(|s| s.get("DATA_INF"))
+            .and_then(|d| d.get("VALUE"))
+            .and_then(|v| v.as_array())
+        {
+            for item in arr.iter().take(10_000) {
+                let val_str = item.get("$").and_then(|v| v.as_str()).unwrap_or("");
+                let unit = item.get("@unit").and_then(|v| v.as_str()).unwrap_or("");
+                let dims: Vec<String> = item
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _)| k.starts_with('@') && k.as_str() != "@unit")
+                    .map(|(k, v)| format!("{}:{}", k.trim_start_matches('@'), v.as_str().unwrap_or("")))
+                    .collect();
+                rows.push(vec![
+                    text_cell(&dims.join(" / ")),
+                    num_or_text(val_str),
+                    text_cell(unit),
+                ]);
+            }
+        }
+        return crate::workbook_assembly::assemble(|tpl| {
+            Ok(vec![(
+                "SDMX_eStat".to_string(),
+                crate::workbook_assembly::table_sheet(tpl, rows)?,
+            )])
+        });
+    }
+    Err(Error::new("Not an SDMX or e-Stat document"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
