@@ -11,6 +11,8 @@
 
 use std::path::PathBuf;
 
+use ibis_office_shell::window_editors::WorkspaceEditorHost as _;
+
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -65,7 +67,7 @@ pub(crate) enum SwitcherAction {
     OpenFile(PathBuf),
     CreateNote { rel_label: String, full_path: PathBuf },
     RunCommand(WorkspaceCommand),
-    CopyInsertText(String),
+    InsertOrCopyText(String),
 }
 
 #[derive(Clone, Debug)]
@@ -82,6 +84,7 @@ pub(crate) struct QuickSwitcherState {
     pub(crate) mode: PaletteMode,
     pub(crate) input: Entity<InputState>,
     pub(crate) selected: usize,
+    pub(crate) replace_before_chars: usize,
     pub(crate) _sub: Subscription,
 }
 
@@ -266,10 +269,29 @@ impl SoraneWorkspace {
     }
 
     pub(crate) fn open_link_inserter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_palette(PaletteMode::InsertLink, window, cx);
+        self.open_palette_with_replace(PaletteMode::InsertLink, 0, window, cx);
+    }
+
+    pub(crate) fn open_link_inserter_replacing(
+        &mut self,
+        replace_before_chars: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_palette_with_replace(PaletteMode::InsertLink, replace_before_chars, window, cx);
     }
 
     fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette_with_replace(mode, 0, window, cx);
+    }
+
+    fn open_palette_with_replace(
+        &mut self,
+        mode: PaletteMode,
+        replace_before_chars: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(existing) = self.quick_switcher.as_ref()
             && existing.mode == mode
         {
@@ -282,7 +304,7 @@ impl SoraneWorkspace {
             }
             PaletteMode::Commands => "コマンドを検索… (Enter: 実行 / Esc: 閉じる)",
             PaletteMode::InsertLink => {
-                "[[Wikiリンク]] または #タグ を検索… (Enter: コピー / Esc: 閉じる)"
+                "[[Wikiリンク]] または #タグ を検索… (Enter: 挿入 / Esc: 閉じる)"
             }
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
@@ -299,6 +321,7 @@ impl SoraneWorkspace {
             mode,
             input,
             selected: 0,
+            replace_before_chars,
             _sub: sub,
         });
         cx.notify();
@@ -403,9 +426,29 @@ impl SoraneWorkspace {
                             label: snippet.clone(),
                             subtitle: rel.clone(),
                             badge: "LINK",
-                            shortcut: Some("Copy"),
+                            shortcut: Some("挿入"),
                             is_open: false,
-                            action: SwitcherAction::CopyInsertText(snippet),
+                            action: SwitcherAction::InsertOrCopyText(snippet),
+                        },
+                    ));
+                }
+            }
+
+            if !tag_only && !query.is_empty() {
+                let direct_snippet = format!("[[{query}]]");
+                let already_present = items
+                    .iter()
+                    .any(|(_, c)| c.label.eq_ignore_ascii_case(&direct_snippet));
+                if !already_present {
+                    items.push((
+                        0,
+                        SwitcherCandidate {
+                            label: direct_snippet.clone(),
+                            subtitle: "新しい [[Wikiリンク]] として挿入".to_owned(),
+                            badge: "NEW",
+                            shortcut: Some("挿入"),
+                            is_open: false,
+                            action: SwitcherAction::InsertOrCopyText(direct_snippet),
                         },
                     ));
                 }
@@ -424,9 +467,9 @@ impl SoraneWorkspace {
                         label: hash_tag.clone(),
                         subtitle: format!("{count} 件のノートで使用中"),
                         badge: "TAG",
-                        shortcut: Some("Copy"),
+                        shortcut: Some("挿入"),
                         is_open: false,
-                        action: SwitcherAction::CopyInsertText(hash_tag),
+                        action: SwitcherAction::InsertOrCopyText(hash_tag),
                     },
                 ));
             }
@@ -641,6 +684,10 @@ impl SoraneWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let replace_before_chars = self
+            .quick_switcher
+            .as_ref()
+            .map_or(0, |qs| qs.replace_before_chars);
         self.quick_switcher = None;
         match action {
             SwitcherAction::OpenFile(path) => {
@@ -659,11 +706,26 @@ impl SoraneWorkspace {
             SwitcherAction::RunCommand(cmd) => {
                 self.execute_workspace_command(cmd, window, cx);
             }
-            SwitcherAction::CopyInsertText(text) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                self.vault_notice =
-                    Some(format!("コピーしました: {text}（⌘V / Ctrl+V で貼り付け）").into());
-                self.focus_active_editor(window, cx);
+            SwitcherAction::InsertOrCopyText(text) => {
+                let inserted = self.active_editor(cx).is_some_and(|ed| {
+                    ed.update(cx, |ed, cx| {
+                        ibis_office_shell::variant_input::insert_text_at_caret(
+                            ed,
+                            &text,
+                            replace_before_chars,
+                            window,
+                            cx,
+                        )
+                    })
+                });
+                if inserted {
+                    self.vault_notice = Some(format!("挿入しました: {text}").into());
+                } else {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    self.vault_notice =
+                        Some(format!("コピーしました: {text}（⌘V / Ctrl+V で貼り付け）").into());
+                    self.focus_active_editor(window, cx);
+                }
                 cx.notify();
             }
         }
@@ -759,7 +821,7 @@ impl SoraneWorkspace {
                 let split_action = item.action.clone();
                 let can_split = !matches!(
                     item.action,
-                    SwitcherAction::RunCommand(_) | SwitcherAction::CopyInsertText(_)
+                    SwitcherAction::RunCommand(_) | SwitcherAction::InsertOrCopyText(_)
                 );
                 let option_label = if item.subtitle.is_empty() {
                     item.label.clone()
