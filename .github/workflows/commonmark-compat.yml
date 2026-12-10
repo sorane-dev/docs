@@ -1,0 +1,48 @@
+name: CommonMark compatibility
+on:
+  push:
+    branches: [sorane]
+    paths:
+      - 'crates/ibis-formats/**'
+      - 'crates/ibis-doc-model/**'
+      - 'Cargo.lock'
+      - 'scripts/test-data/fetch-commonmark-spec.sh'
+      - '.github/workflows/commonmark-compat.yml'
+  pull_request:
+    paths:
+      - 'crates/ibis-formats/**'
+      - 'crates/ibis-doc-model/**'
+      - 'Cargo.lock'
+      - 'scripts/test-data/fetch-commonmark-spec.sh'
+      - '.github/workflows/commonmark-compat.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  commonmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUST_MIN_STACK: 16777216
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-10-28
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Markdown unit tests
+        run: cargo test --locked -p ibis-formats --lib markdown::tests
+      - name: Fetch CommonMark 0.31.2 spec
+        run: bash scripts/test-data/fetch-commonmark-spec.sh
+      - name: Run CommonMark 0.31.2 roundtrip suite (652 examples)
+        run: cargo test --locked -p ibis-formats --test commonmark_roundtrip -- --ignored --nocapture
+      - name: Upload failures report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: commonmark-failures
+          path: target/commonmark/failures.tsv
+          if-no-files-found: ignore
