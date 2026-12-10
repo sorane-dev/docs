@@ -194,9 +194,3 @@ pub struct OpenRecent {
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = ibis_office, no_json)]
 pub struct ClearRecentFiles;
-
-#[derive(Clone, PartialEq, Action)]
-#[action(namespace = ibis_office, no_json)]
-pub struct OpenPublicPki {
-    pub id: String,
-}

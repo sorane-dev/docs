@@ -11078,6 +11078,41 @@ pub fn update_fields_on_open(presentation: &mut ibis_doc_model::Presentation, re
     }
 }
 
+/// Fill the cached page fields of a Markdown guideline TOC without rebuilding its styled entries.
+pub fn update_guideline_toc_pages(doc: &mut Arc<FlowDocument>, res: &Resources) {
+    let Some(entries) = ibis_formats::markdown::guideline_toc_entries(doc) else { return };
+    let bookmarks: std::collections::HashMap<&str, u32> = doc.body.iter().filter_map(|block| {
+        if let Block::Paragraph(p) = block { Some(p) } else { None }
+    }).flat_map(|p| p.bookmarks.iter().map(|name| (name.as_str(), p.id))).collect();
+    let pagination = pages(doc, res);
+    let mut numbers = std::collections::HashMap::new();
+    for page in &pagination.pages {
+        for item in &page.items {
+            if let Item::Line { para, .. } = item {
+                numbers.entry(*para).or_insert(page.number);
+            }
+        }
+    }
+    let updates: Vec<_> = entries.flat_map(|index| {
+        let Block::Paragraph(p) = &doc.body[index] else { return Vec::new() };
+        p.runs.iter().enumerate().filter_map(|(run_index, run)| {
+            let FlowRunKind::PageRef { bookmark, shown } = &run.kind else { return None };
+            let number = numbers.get(bookmarks.get(bookmark.as_str())?)?.to_string();
+            (number != *shown).then_some((index, run_index, number))
+        }).collect::<Vec<_>>()
+    }).collect();
+    if !updates.is_empty() {
+        let doc = Arc::make_mut(doc);
+        for (index, run_index, number) in updates {
+            if let Block::Paragraph(p) = &mut doc.body[index]
+                && let FlowRunKind::PageRef { shown, .. } = &mut p.runs[run_index].kind
+            {
+                *shown = number;
+            }
+        }
+    }
+}
+
 /// The tables of contents (TOC) a file marks for making again, made as Word makes them as it opens the file (measured on
 /// Word 16 with its alerts off: a TOC field marked `w:dirty="true"` is made again, empty or with a placeholder result,
 /// inside a content control or not; with `w:updateFields` in the settings every TOC is; one with neither is left as it is,
@@ -11086,11 +11121,13 @@ pub fn update_fields_on_open(presentation: &mut ibis_doc_model::Presentation, re
 fn make_marked_tocs(doc: &mut Arc<ibis_doc_model::FlowDocument>, res: &Resources) {
     use ibis_doc_model::flow_command::{self, FlowCommand};
     let all = doc.update_fields;
+    let guideline_toc = ibis_formats::markdown::guideline_toc_entries(doc).map(|range| *range.start());
     let wanted: Vec<(u32, String)> = doc
         .body
         .iter()
-        .filter_map(|b| match b {
-            Block::Paragraph(p) if all || p.field_dirty => p.field_start.as_ref().filter(|f| f.trim_start().to_ascii_uppercase().starts_with("TOC")).map(|f| (p.id, f.clone())),
+        .enumerate()
+        .filter_map(|(index, b)| match b {
+            Block::Paragraph(p) if Some(index) != guideline_toc && (all || p.field_dirty) => p.field_start.as_ref().filter(|f| f.trim_start().to_ascii_uppercase().starts_with("TOC")).map(|f| (p.id, f.clone())),
             _ => None,
         })
         .collect();
@@ -11374,6 +11411,7 @@ pub fn expand_pages(presentation: &mut ibis_doc_model::Presentation, res: &Resou
     if file_name.is_some() {
         Arc::make_mut(&mut doc).file_name = file_name.map(str::to_string);
     }
+    update_guideline_toc_pages(&mut doc, res);
     presentation.flow = Some(doc.clone());
     let pagination = pages(&doc, res);
     let count = pagination.pages.len().max(1);

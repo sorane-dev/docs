@@ -175,10 +175,32 @@ pub(super) struct SeqDiagram {
     pub(super) items: Vec<SeqItem>,
     pub(super) autonumber: bool,
     pub(super) mirror_actors: bool,
+    pub(super) max_message_width: Option<f32>,
     pub(super) boxes: Vec<SeqBox>,
     pub(super) title: Option<String>,
     pub(super) created_at: HashMap<usize, usize>,
     pub(super) destroyed_at: HashMap<usize, usize>,
+}
+
+impl SeqDiagram {
+    pub(super) fn smallest_font_px(&self) -> f32 {
+        let mut size = if self.autonumber { 10.0f32 } else { PARTICIPANT_FONT };
+        if self.boxes.iter().any(|b| !b.title.is_empty()) || self.participants.iter().any(|p| !p.links.is_empty()) {
+            size = size.min(11.0);
+        }
+        for item in &self.items {
+            let font = match item {
+                SeqItem::Autonumber(SeqAutonumberOp::Start { .. } | SeqAutonumberOp::Resume) => 10.0,
+                SeqItem::Ref { .. } => 10.5,
+                SeqItem::BlockStart { .. } | SeqItem::BlockElse { .. } => 11.0,
+                SeqItem::Note { .. } | SeqItem::Divider { .. } | SeqItem::Delay { .. } => NOTE_FONT,
+                SeqItem::Message { .. } | SeqItem::Gate { .. } => MESSAGE_FONT,
+                _ => continue,
+            };
+            size = size.min(font);
+        }
+        size
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,7 +220,7 @@ fn push_seq_autonumber(svg: &mut String, x: f32, y: f32, num: usize) {
 
 pub(super) fn render_sequence_svg(source: &str) -> Option<(Vec<u8>, u32, u32)> {
     let diagram = parse_mermaid_sequence(source)?;
-    render_seq_diagram_svg(&diagram)
+    render_seq_diagram_svg(&diagram, None)
 }
 
 fn parse_mermaid_sequence(source: &str) -> Option<SeqDiagram> {
@@ -427,6 +449,7 @@ fn parse_mermaid_sequence(source: &str) -> Option<SeqDiagram> {
         items,
         autonumber,
         mirror_actors: true,
+        max_message_width: None,
         boxes,
         title,
         created_at,
@@ -434,74 +457,305 @@ fn parse_mermaid_sequence(source: &str) -> Option<SeqDiagram> {
     })
 }
 
-pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u32, u32)> {
+const MESSAGE_FONT: f32 = 12.0;
+const NOTE_FONT: f32 = 11.5;
+const PARTICIPANT_FONT: f32 = 13.0;
+const SELF_LOOP_WIDTH: f32 = 38.0;
+const PROTECTED_MARGIN: f32 = 8.0;
+
+struct SeqLabel {
+    lines: Vec<String>,
+    width: f32,
+    font: f32,
+}
+
+impl SeqLabel {
+    fn new(source: &str, font: f32, max_width: f32) -> Self {
+        let mut lines = Vec::new();
+        let mut width = 0.0f32;
+        if source.is_empty() {
+            return Self { lines, width, font };
+        }
+        for line in break_label(source).split('\n') {
+            let mut start = 0;
+            let mut previous = 0;
+            let mut used = 0.0;
+            for (end, _) in unicode_linebreak::linebreaks(line) {
+                // Keep identifiers such as ML-DSA-65 together.
+                if line[..end].ends_with('-')
+                    && line.as_bytes().get(end).is_some_and(u8::is_ascii_alphanumeric)
+                {
+                    continue;
+                }
+                let segment = &line[previous..end];
+                if previous > start && used + estimate_text_width(segment.trim_end(), font) > max_width {
+                    let piece = line[start..previous].trim();
+                    width = width.max(estimate_text_width(piece, font));
+                    lines.push(piece.to_owned());
+                    start = previous;
+                    used = 0.0;
+                }
+                used += estimate_text_width(segment, font);
+                previous = end;
+            }
+            let piece = line[start..].trim();
+            width = width.max(estimate_text_width(piece, font));
+            lines.push(piece.to_owned());
+        }
+        Self { lines, width, font }
+    }
+
+    fn extra_height(&self) -> f32 {
+        self.lines.len().saturating_sub(1) as f32 * self.font * 1.25
+    }
+
+    fn draw(&self, svg: &mut String, x: f32, baseline: f32, attrs: &str) {
+        for (i, line) in self.lines.iter().enumerate() {
+            let y = baseline + i as f32 * self.font * 1.25;
+            svg.push_str(&format!(
+                r##"<text x="{x:.1}" y="{y:.1}" font-size="{}"{attrs}>{}</text>"##,
+                self.font,
+                escape_xml(line),
+            ));
+        }
+    }
+}
+
+struct SequenceLayout {
+    columns: Vec<f32>,
+    centers: Vec<f32>,
+    participants: Vec<SeqLabel>,
+    labels: Vec<SeqLabel>,
+    box_titles: Vec<SeqLabel>,
+    title: Option<SeqLabel>,
+    width: u32,
+}
+
+impl SequenceLayout {
+    fn new(diagram: &SeqDiagram, target_width: Option<f32>) -> Self {
+        let compact = target_width.is_some();
+        let budget = target_width.unwrap_or(f32::INFINITY);
+        let (padding, gap, margin, min_column) = if compact {
+            (18.0, 22.0, 16.0, 48.0)
+        } else {
+            (32.0, 56.0, 32.0, 96.0)
+        };
+        let count = diagram.participants.len();
+        let gap_count = count.saturating_sub(1);
+        let column_budget = (budget - 2.0 * margin - gap_count as f32 * gap) / count as f32;
+        let participants: Vec<_> = diagram.participants.iter().map(|p| {
+            let inset = if p.kind.is_some() { padding + 24.0 } else { padding };
+            SeqLabel::new(&p.label, PARTICIPANT_FONT, (column_budget - inset).max(28.0))
+        }).collect();
+        let columns: Vec<_> = diagram.participants.iter().zip(&participants).map(|(p, label)| {
+            (label.width + padding + if p.kind.is_some() { 24.0 } else { 0.0 }).max(min_column)
+        }).collect();
+
+        let mut centers = Vec::with_capacity(count);
+        let mut cursor = margin;
+        for &width in &columns {
+            centers.push(cursor + width / 2.0);
+            cursor += width + gap;
+        }
+        let base_width = cursor - gap + margin;
+        let extra_gap = if compact {
+            (budget - base_width).max(0.0) / gap_count.max(1) as f32
+        } else {
+            f32::INFINITY
+        };
+        let mut gap_growth = vec![0.0f32; gap_count];
+        let mut labels = Vec::with_capacity(diagram.items.len());
+        let outside_budget = (budget * 0.22).max(60.0);
+        for (index, item) in diagram.items.iter().enumerate() {
+            let label = match item {
+                SeqItem::Message { from, to, label, .. } if from != to => {
+                    let lo = (*from).min(*to);
+                    let hi = (*from).max(*to);
+                    let distance = centers[hi] - centers[lo];
+                    let shortening = if diagram.created_at.get(to) == Some(&index) {
+                        columns[*to] / 2.0
+                    } else {
+                        0.0
+                    };
+                    let clearance = (if compact { 18.0 } else { 28.0 }) + shortening;
+                    let width = (distance + extra_gap * (hi - lo) as f32 - clearance).max(36.0);
+                    let label = SeqLabel::new(label, MESSAGE_FONT, width.min(diagram.max_message_width.unwrap_or(f32::INFINITY)));
+                    let grow = (label.width + clearance - distance).max(0.0) / (hi - lo) as f32;
+                    for g in &mut gap_growth[lo..hi] {
+                        *g = g.max(grow);
+                    }
+                    label
+                }
+                SeqItem::Message { label, .. } | SeqItem::Gate { label, .. } => {
+                    SeqLabel::new(label, MESSAGE_FONT, outside_budget.min(diagram.max_message_width.unwrap_or(f32::INFINITY)))
+                }
+                SeqItem::Note { text, pos, .. } => {
+                    let width = if *pos == SeqNotePos::Over { budget * 0.55 } else { outside_budget };
+                    SeqLabel::new(text, NOTE_FONT, width)
+                }
+                SeqItem::Ref { label, .. } => SeqLabel::new(label, MESSAGE_FONT, (budget - 72.0).max(60.0)),
+                SeqItem::Divider { label } => SeqLabel::new(label, NOTE_FONT, (budget - 60.0).max(60.0)),
+                SeqItem::Delay { label } => SeqLabel::new(if label.is_empty() { "..." } else { label }, NOTE_FONT, (budget - 48.0).max(60.0)),
+                SeqItem::BlockStart { label, .. } | SeqItem::BlockElse { label } => {
+                    let text = if label.is_empty() { String::new() } else { format!("[{label}]") };
+                    SeqLabel::new(&text, 11.0, (budget - 126.0).max(60.0))
+                }
+                _ => SeqLabel::new("", MESSAGE_FONT, f32::INFINITY),
+            };
+            labels.push(label);
+        }
+        let mut growth = 0.0;
+        for (index, center) in centers.iter_mut().enumerate() {
+            *center += growth;
+            growth += gap_growth.get(index).copied().unwrap_or_default();
+        }
+
+        let mut left = 0.0f32;
+        let mut right = base_width + growth;
+        let mut centered_width = 0.0f32;
+        let mut depth = 0usize;
+        for (item, label) in diagram.items.iter().zip(&labels) {
+            match item {
+                SeqItem::Note { from, to, pos, .. } => {
+                    let (x, width) = note_extent(&centers, *from, *to, *pos, label);
+                    left = left.min(x - PROTECTED_MARGIN);
+                    right = right.max(x + width + PROTECTED_MARGIN);
+                }
+                SeqItem::Message { from, to, .. } if from == to => {
+                    let x = centers[*from];
+                    if compact {
+                        let mid = x + SELF_LOOP_WIDTH / 2.0;
+                        left = left.min(mid - label.width / 2.0 - PROTECTED_MARGIN);
+                        right = right.max(mid + label.width / 2.0 + PROTECTED_MARGIN);
+                    } else {
+                        right = right.max(x + SELF_LOOP_WIDTH + 6.0 + label.width + PROTECTED_MARGIN);
+                    }
+                    right = right.max(x + SELF_LOOP_WIDTH + 10.0);
+                }
+                SeqItem::Ref { from, to, .. } => {
+                    let (x, width) = ref_extent(&centers, &columns, *from, *to, label);
+                    left = left.min(x - PROTECTED_MARGIN);
+                    right = right.max(x + width + PROTECTED_MARGIN);
+                }
+                SeqItem::Gate { target, from_left, .. } => {
+                    let span = (label.width + 28.0).max(48.0);
+                    if *from_left {
+                        left = left.min(centers[*target] - span - 14.0);
+                    } else {
+                        right = right.max(centers[*target] + span + 14.0);
+                    }
+                }
+                SeqItem::Divider { .. } | SeqItem::Delay { .. } => {
+                    centered_width = centered_width.max(label.width + 48.0);
+                }
+                SeqItem::BlockStart { kind, .. } => {
+                    centered_width = centered_width.max(fragment_tag_width(kind) + label.width + 48.0 + depth as f32 * 16.0);
+                    depth += 1;
+                }
+                SeqItem::BlockEnd => depth = depth.saturating_sub(1),
+                SeqItem::BlockElse { .. } => centered_width = centered_width.max(label.width + 52.0),
+                _ => {}
+            }
+        }
+        let box_titles: Vec<_> = diagram.boxes.iter().map(|group| {
+            SeqLabel::new(&group.title, 11.0, (budget - 48.0).max(60.0))
+        }).collect();
+        for (group, title) in diagram.boxes.iter().zip(&box_titles) {
+            if let Some(&first) = group.members.iter().min() {
+                let text_start = centers[first] - columns[first] / 2.0 - 2.0;
+                right = right.max(text_start + title.width + PROTECTED_MARGIN);
+            }
+        }
+        for (i, participant) in diagram.participants.iter().enumerate() {
+            for title in &participant.links {
+                let text_start = centers[i] + columns[i] / 2.0 + 6.0;
+                right = right.max(text_start + estimate_text_width(title, 11.0) + PROTECTED_MARGIN);
+            }
+        }
+        let title = diagram.title.as_ref().map(|title| SeqLabel::new(title, 16.0, (budget - 32.0).max(60.0)));
+        if let Some(title) = &title {
+            centered_width = centered_width.max(title.width + 32.0);
+        }
+        let extra = (centered_width - (right - left)).max(0.0);
+        let shift = -left + extra / 2.0;
+        for x in &mut centers {
+            *x += shift;
+        }
+        Self { columns, centers, participants, labels, box_titles, title, width: (right - left + extra).ceil() as u32 }
+    }
+}
+
+fn fragment_tag_width(kind: &str) -> f32 {
+    (estimate_text_width(kind, 11.0) + 18.0).max(46.0)
+}
+
+fn note_extent(centers: &[f32], from: usize, to: usize, pos: SeqNotePos, label: &SeqLabel) -> (f32, f32) {
+    let width = (label.width + 24.0).max(64.0);
+    let x = match pos {
+        SeqNotePos::Left => centers[from] - width - 12.0,
+        SeqNotePos::Right => centers[from] + 12.0,
+        SeqNotePos::Over => (centers[from] + centers[to]) / 2.0 - width / 2.0,
+    };
+    (x, width)
+}
+
+fn ref_extent(centers: &[f32], columns: &[f32], from: usize, to: usize, label: &SeqLabel) -> (f32, f32) {
+    let lo = from.min(to);
+    let hi = from.max(to);
+    let min_x = centers[lo] - columns[lo] / 2.0;
+    let max_x = centers[hi] + columns[hi] / 2.0;
+    let width = (max_x - min_x).max(label.width + 24.0).max(110.0);
+    ((min_x + max_x - width) / 2.0, width)
+}
+
+pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram, target: Option<(u32, u32)>) -> Option<(Vec<u8>, u32, u32)> {
+    if diagram.participants.is_empty() {
+        return None;
+    }
+    let natural = draw_sequence(diagram, SequenceLayout::new(diagram, None), false);
+    let Some((width, height)) = target else {
+        return Some(natural);
+    };
+    if natural.1 <= width && natural.2 <= height {
+        return Some(natural);
+    }
+    let compact = draw_sequence(diagram, SequenceLayout::new(diagram, Some(width as f32)), true);
+    let scale = |w, h| sequence_fit_scale((w, h), (width, height));
+    Some(if scale(compact.1, compact.2) >= scale(natural.1, natural.2) { compact } else { natural })
+}
+
+pub(super) fn sequence_fit_scale((width, height): (u32, u32), (max_width, max_height): (u32, u32)) -> f32 {
+    (max_width as f32 / width.max(1) as f32)
+        .min(max_height as f32 / height.max(1) as f32)
+        .min(1.0)
+}
+
+fn draw_sequence(diagram: &SeqDiagram, layout: SequenceLayout, compact: bool) -> (Vec<u8>, u32, u32) {
     let participants = &diagram.participants;
     let items = &diagram.items;
     let boxes = &diagram.boxes;
     let created_at = &diagram.created_at;
     let destroyed_at = &diagram.destroyed_at;
-    if participants.is_empty() {
-        return None;
-    }
-
-    // Layout geometry
-    let has_left_gate = items
-        .iter()
-        .any(|item| matches!(item, SeqItem::Gate { from_left: true, .. }));
-    let has_right_gate = items
-        .iter()
-        .any(|item| matches!(item, SeqItem::Gate { from_left: false, .. }));
-    let margin_left = if has_left_gate { 76.0f32 } else { 32.0f32 };
-    let margin_right = if has_right_gate { 76.0f32 } else { 32.0f32 };
-    let top_y = 24.0f32;
-    let box_h = 38.0f32;
-    let col_widths: Vec<f32> = participants
-        .iter()
-        .map(|p| (estimate_text_width(&p.label, 13.0) + if p.kind.is_some() { 56.0 } else { 32.0 }).max(96.0))
-        .collect();
-
-    // Compute horizontal centers ensuring message labels have room.
-    let mut col_gaps: Vec<f32> = vec![56.0; participants.len().saturating_sub(1)];
-    for item in items {
-        if let SeqItem::Message { from, to, label, .. } = item
-            && from != to
-        {
-            let a = (*from).min(*to);
-            let b = (*from).max(*to);
-            let needed = estimate_text_width(label, 12.0) + 44.0;
-            let span_cols = (b - a) as f32;
-            let per_gap = (needed / span_cols - 60.0).max(48.0);
-            for g in &mut col_gaps[a..b] {
-                if per_gap > *g {
-                    *g = per_gap;
-                }
-            }
-        }
-    }
-
-    let mut centers = Vec::with_capacity(participants.len());
-    let mut cursor_x = margin_left;
-    for (idx, w) in col_widths.iter().enumerate() {
-        centers.push(cursor_x + w / 2.0);
-        cursor_x += w;
-        if idx < col_gaps.len() {
-            cursor_x += col_gaps[idx];
-        }
-    }
-    let total_w = (cursor_x + margin_right).ceil() as u32;
+    let SequenceLayout { columns: col_widths, centers, participants: names, labels, box_titles, title, width: total_w } = layout;
+    let title_band = title.as_ref().map_or(0.0, |title| 40.0 + title.extra_height());
+    let box_title_extra = box_titles.iter().map(SeqLabel::extra_height).fold(0.0, f32::max);
+    let top_y = 24.0 + title_band + box_title_extra;
+    let box_h = 38.0 + names.iter().map(SeqLabel::extra_height).fold(0.0, f32::max);
 
     let mut y = top_y + box_h + 28.0;
-    let row_step = 44.0f32;
-    let self_step = 54.0f32;
+    let row_step = if compact { 32.0 } else { 44.0 };
+    let self_step = if compact { 52.0 } else { 54.0 };
+    let mut numbered = diagram.autonumber;
     let mut item_y = Vec::with_capacity(items.len());
     let mut block_stack: Vec<(usize, f32)> = Vec::new();
-    let mut block_boxes: Vec<(String, String, Option<String>, f32, f32, usize)> = Vec::new();
+    let mut block_boxes: Vec<(usize, f32, f32, usize)> = Vec::new();
     let mut rect_stack: Vec<(usize, f32)> = Vec::new();
     // (color, first item, last item, top, bottom, depth)
     let mut rect_boxes: Vec<(String, usize, usize, f32, f32, usize)> = Vec::new();
     let creating: Vec<usize> = created_at.values().copied().collect();
 
     for (idx, item) in items.iter().enumerate() {
+        let extra = labels[idx].extra_height();
         match item {
             SeqItem::Message { from, to, .. } => {
                 // A message that creates its participant draws the participant's box on the arrow.
@@ -509,13 +763,17 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
                 if creates {
                     y += box_h / 2.0;
                 }
+                if from != to || compact {
+                    y += extra + if numbered { 14.0 } else { 0.0 };
+                }
                 item_y.push(y);
-                y += if from == to { self_step } else { row_step };
+                y += if from == to { self_step + if compact { 0.0 } else { extra } } else { row_step };
                 if creates {
                     y += box_h / 2.0;
                 }
             }
             SeqItem::Gate { .. } => {
+                y += extra + if numbered { 14.0 } else { 0.0 };
                 item_y.push(y);
                 y += row_step;
             }
@@ -537,41 +795,39 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
                 item_y.push(y);
                 y += 8.0;
             }
-            SeqItem::Autonumber(_) => {
+            SeqItem::Autonumber(op) => {
+                numbered = !matches!(op, SeqAutonumberOp::Stop);
                 item_y.push(y);
             }
             SeqItem::Note { .. } => {
                 item_y.push(y);
-                y += 42.0;
+                y += 42.0 + extra;
             }
             SeqItem::Divider { .. } => {
                 item_y.push(y);
-                y += 38.0;
+                y += 38.0 + extra;
             }
             SeqItem::Delay { .. } => {
                 item_y.push(y);
-                y += 36.0;
+                y += 36.0 + extra;
             }
             SeqItem::Ref { .. } => {
                 item_y.push(y);
-                y += 48.0;
+                y += 48.0 + extra;
             }
-            SeqItem::BlockStart { kind, label, .. } => {
+            SeqItem::BlockStart { .. } => {
                 item_y.push(y);
                 block_stack.push((idx, y - 14.0));
-                let _ = (kind, label);
-                y += 28.0;
+                y += 28.0 + extra;
             }
             SeqItem::BlockElse { .. } => {
                 item_y.push(y);
-                y += 26.0;
+                y += 26.0 + extra;
             }
             SeqItem::BlockEnd => {
                 item_y.push(y);
-                if let Some((start_idx, start_y)) = block_stack.pop()
-                    && let SeqItem::BlockStart { kind, label, color } = &items[start_idx]
-                {
-                    block_boxes.push((kind.clone(), label.clone(), color.clone(), start_y, y + 6.0, block_stack.len()));
+                if let Some((start_idx, start_y)) = block_stack.pop() {
+                    block_boxes.push((start_idx, start_y, y + 6.0, block_stack.len()));
                 }
                 y += 22.0;
             }
@@ -603,7 +859,11 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
         r##"<rect width="{total_w}" height="{total_h}" fill="#ffffff"/>"##
     ));
 
-    for seq_box in boxes {
+    if let Some(title) = &title {
+        title.draw(&mut svg, total_w as f32 / 2.0, 27.0, r##" text-anchor="middle" font-weight="bold" fill="#0f172a" data-role="diagram-title""##);
+    }
+
+    for (seq_box, title) in boxes.iter().zip(&box_titles) {
         if seq_box.members.is_empty() {
             continue;
         }
@@ -611,7 +871,7 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
         let max_i = *seq_box.members.iter().max().unwrap_or(&0);
         let x = centers[min_i] - col_widths[min_i] / 2.0 - 10.0;
         let right = centers[max_i] + col_widths[max_i] / 2.0 + 10.0;
-        let y = (top_y - 22.0).max(4.0);
+        let y = (top_y - 22.0 - box_title_extra).max(4.0 + title_band);
         let bottom_extent = if diagram.mirror_actors { bottom_box_y + box_h } else { bottom_box_y };
         let height = bottom_extent - y + 8.0;
         svg.push_str(&format!(
@@ -619,12 +879,7 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
             right - x
         ));
         if !seq_box.title.is_empty() {
-            svg.push_str(&format!(
-                r##"<text x="{:.1}" y="{:.1}" font-size="11" font-weight="600" fill="#475569">{}</text>"##,
-                x + 8.0,
-                y + 14.0,
-                escape_xml(&seq_box.title)
-            ));
+            title.draw(&mut svg, x + 8.0, y + 14.0, r##" font-weight="600" fill="#475569""##);
         }
     }
 
@@ -669,8 +924,9 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
     }
 
     // Combined fragment frames (`alt`, `loop`, `group`, etc.)
-    for (kind, label, color, sy, ey, depth) in &block_boxes {
-        let inset = (*depth as f32) * 8.0;
+    for (index, sy, ey, depth) in block_boxes {
+        let SeqItem::BlockStart { kind, label, color } = &items[index] else { continue };
+        let inset = depth as f32 * 8.0;
         let bx = 14.0 + inset;
         let bw = (total_w as f32) - 28.0 - inset * 2.0;
         let bh = (ey - sy).max(28.0);
@@ -684,7 +940,7 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
         svg.push_str(&format!(
             r##"<rect x="{bx:.1}" y="{sy:.1}" width="{bw:.1}" height="{bh:.1}" rx="4" fill="{fill}" fill-opacity="{opacity:.2}" stroke="#64748b" stroke-width="1.2"/>"##
         ));
-        let tag_w = (estimate_text_width(kind, 11.0) + 18.0).max(46.0);
+        let tag_w = fragment_tag_width(kind);
         svg.push_str(&format!(
             r##"<path d="M {bx:.1} {sy:.1} H {:.1} V {:.1} L {:.1} {:.1} H {bx:.1} Z" fill="#e2e8f0" stroke="#64748b" stroke-width="1"/>"##,
             bx + tag_w,
@@ -699,12 +955,7 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
             escape_xml(kind)
         ));
         if !label.is_empty() {
-            svg.push_str(&format!(
-                r##"<text x="{:.1}" y="{:.1}" font-size="11" fill="#334155">[{}]</text>"##,
-                bx + tag_w + 8.0,
-                sy + 14.0,
-                escape_xml(label)
-            ));
+            labels[index].draw(&mut svg, bx + tag_w + 8.0, sy + 14.0, r##" fill="#334155""##);
         }
     }
 
@@ -714,6 +965,8 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
     let mut msg_step = 1usize;
     for (idx, item) in items.iter().enumerate() {
         let y = item_y[idx];
+        let text = &labels[idx];
+        let extra = text.extra_height();
         match item {
             SeqItem::Autonumber(op) => match *op {
                 SeqAutonumberOp::Start { start, step } => {
@@ -739,23 +992,20 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
                     y + 2.0
                 ));
                 if !label.is_empty() {
-                    let pw = (estimate_text_width(label, 11.5) + 24.0).max(72.0);
+                    let pw = (text.width + 24.0).max(72.0);
                     let px = total_w as f32 / 2.0 - pw / 2.0;
+                    let h = 22.0 + extra;
                     svg.push_str(&format!(
-                        r##"<rect x="{px:.1}" y="{:.1}" width="{pw:.1}" height="22" rx="4" fill="#e2e8f0" stroke="#64748b" stroke-width="1"/>"##,
+                        r##"<rect x="{px:.1}" y="{:.1}" width="{pw:.1}" height="{h:.1}" rx="4" fill="#e2e8f0" stroke="#64748b" stroke-width="1"/>"##,
                         y - 11.0
                     ));
-                    svg.push_str(&format!(
-                        r##"<text x="{:.1}" y="{:.1}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#1e293b">{}</text>"##,
-                        total_w as f32 / 2.0,
-                        y + 4.0,
-                        escape_xml(label)
-                    ));
+                    text.draw(&mut svg, total_w as f32 / 2.0, y + 4.0, r##" text-anchor="middle" font-weight="600" fill="#1e293b""##);
                 }
             }
-            SeqItem::Delay { label } => {
+            SeqItem::Delay { .. } => {
+                let h = 22.0 + extra;
                 svg.push_str(&format!(
-                    r##"<rect x="12" y="{:.1}" width="{:.1}" height="22" fill="#ffffff" data-shape="seq-delay"/>"##,
+                    r##"<rect x="12" y="{:.1}" width="{:.1}" height="{h:.1}" fill="#ffffff" data-shape="seq-delay"/>"##,
                     y - 11.0,
                     total_w as f32 - 24.0
                 ));
@@ -763,26 +1013,15 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
                     svg.push_str(&format!(
                         r##"<line x1="{cx:.1}" y1="{:.1}" x2="{cx:.1}" y2="{:.1}" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="2,4"/>"##,
                         y - 10.0,
-                        y + 10.0
+                        y + 10.0 + extra
                     ));
                 }
-                let text = if label.is_empty() { "..." } else { label.as_str() };
-                svg.push_str(&format!(
-                    r##"<text x="{:.1}" y="{:.1}" text-anchor="middle" font-size="11.5" font-style="italic" fill="#475569">{}</text>"##,
-                    total_w as f32 / 2.0,
-                    y + 4.0,
-                    escape_xml(text)
-                ));
+                text.draw(&mut svg, total_w as f32 / 2.0, y + 4.0, r##" text-anchor="middle" font-style="italic" fill="#475569""##);
             }
-            SeqItem::Ref { from, to, label } => {
-                let lo = (*from).min(*to);
-                let hi = (*from).max(*to);
-                let min_x = centers[lo] - col_widths[lo] / 2.0;
-                let max_x = centers[hi] + col_widths[hi] / 2.0;
-                let rw = (max_x - min_x).max(estimate_text_width(label, 12.0) + 48.0).max(110.0);
-                let rx = ((min_x + max_x) / 2.0 - rw / 2.0).max(10.0);
+            SeqItem::Ref { from, to, .. } => {
+                let (rx, rw) = ref_extent(&centers, &col_widths, *from, *to, text);
                 let ry = y - 16.0;
-                let rh = 36.0f32;
+                let rh = 36.0 + extra;
                 svg.push_str(&format!(
                     r##"<rect x="{rx:.1}" y="{ry:.1}" width="{rw:.1}" height="{rh:.1}" rx="4" fill="#f8fafc" stroke="#475569" stroke-width="1.2" data-shape="seq-ref"/>"##
                 ));
@@ -799,12 +1038,7 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
                     rx + 8.0,
                     ry + 12.0
                 ));
-                svg.push_str(&format!(
-                    r##"<text x="{:.1}" y="{:.1}" text-anchor="middle" font-size="12" fill="#0f172a">{}</text>"##,
-                    rx + rw / 2.0,
-                    ry + 25.0,
-                    escape_xml(label)
-                ));
+                text.draw(&mut svg, rx + rw / 2.0, ry + 25.0, r##" text-anchor="middle" fill="#0f172a""##);
             }
             SeqItem::Gate {
                 target,
@@ -833,29 +1067,19 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
                 svg.push_str(&format!(
                     r##"<line x1="{x1:.1}" y1="{y:.1}" x2="{x2:.1}" y2="{y:.1}" stroke="#334155" stroke-width="1.4"{dash_attr}{marker_attr} data-role="message" data-shape="seq-gate"/>"##
                 ));
-                if autonumber_active {
-                    push_seq_autonumber(&mut svg, (x1 + x2) / 2.0, y - 10.0, msg_num);
-                    msg_num += msg_step;
-                }
                 if *cross_end {
                     svg.push_str(&format!(
                         r##"<path d="M {:.1} {:.1} L {:.1} {:.1} M {:.1} {:.1} L {:.1} {:.1}" stroke="#dc2626" stroke-width="1.6"/>"##,
                         x2 - 5.0, y - 5.0, x2 + 5.0, y + 5.0, x2 + 5.0, y - 5.0, x2 - 5.0, y + 5.0
                     ));
                 }
+                let mid_x = (x1 + x2) / 2.0;
                 if !label.is_empty() {
-                    let mid_x = (x1 + x2) / 2.0;
-                    let tw = estimate_text_width(label, 12.0) + 8.0;
-                    svg.push_str(&format!(
-                        r##"<rect x="{:.1}" y="{:.1}" width="{tw:.1}" height="16" fill="#ffffff" fill-opacity="0.88"/>"##,
-                        mid_x - tw / 2.0,
-                        y - 19.0
-                    ));
-                    svg.push_str(&format!(
-                        r##"<text x="{mid_x:.1}" y="{:.1}" text-anchor="middle" font-size="12" fill="#0f172a">{}</text>"##,
-                        y - 7.0,
-                        escape_xml(label)
-                    ));
+                    draw_message_label(&mut svg, text, mid_x, y);
+                }
+                if autonumber_active {
+                    push_seq_autonumber(&mut svg, mid_x, y - 24.0 - extra, msg_num);
+                    msg_num += msg_step;
                 }
             }
             SeqItem::BlockElse { label } => {
@@ -864,22 +1088,12 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
                     total_w as f32 - 18.0
                 ));
                 if !label.is_empty() {
-                    svg.push_str(&format!(
-                        r##"<text x="28" y="{:.1}" font-size="11" fill="#475569">[{}]</text>"##,
-                        y + 14.0,
-                        escape_xml(label)
-                    ));
+                    text.draw(&mut svg, 28.0, y + 14.0, r##" fill="#475569""##);
                 }
             }
-            SeqItem::Note { from, to, pos, text, shape, color } => {
-                let nw = (estimate_text_width(text, 11.5) + 22.0).max(80.0);
-                let nh = 28.0f32;
-                let nx = match pos {
-                    SeqNotePos::Left => centers[*from] - nw - 12.0,
-                    SeqNotePos::Right => centers[*from] + 12.0,
-                    SeqNotePos::Over => (centers[*from] + centers[*to]) / 2.0 - nw / 2.0,
-                }
-                .max(8.0);
+            SeqItem::Note { from, to, pos, shape, color, .. } => {
+                let (nx, nw) = note_extent(&centers, *from, *to, *pos, text);
+                let nh = 28.0 + extra;
                 let fill = match color.as_deref() {
                     Some(c) => seq_rect_paint(c).0,
                     None => "#fef9c3".to_string(),
@@ -900,6 +1114,7 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
                     SeqNoteShape::Hexagon => {
                         let top = y - 14.0;
                         let bot = top + nh;
+                        let y = (top + bot) / 2.0;
                         let inset = 8.0f32;
                         svg.push_str(&format!(
                             r##"<polygon points="{:.1},{top:.1} {:.1},{top:.1} {:.1},{y:.1} {:.1},{bot:.1} {:.1},{bot:.1} {nx:.1},{y:.1}" fill="{fill}" stroke="#ca8a04" stroke-width="1.1" data-shape="seq-hnote"/>"##,
@@ -911,17 +1126,12 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
                         ));
                     }
                 }
-                svg.push_str(&format!(
-                    r##"<text x="{:.1}" y="{:.1}" text-anchor="middle" font-size="11.5" fill="#713f12">{}</text>"##,
-                    nx + nw / 2.0,
-                    y + 4.0,
-                    escape_xml(text)
-                ));
+                text.draw(&mut svg, nx + nw / 2.0, y + 4.0, r##" text-anchor="middle" fill="#713f12""##);
             }
             SeqItem::Message {
                 from,
                 to,
-                label,
+                label: _,
                 dashed,
                 open_arrow,
                 cross_end,
@@ -940,7 +1150,6 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
                 } else {
                     None
                 };
-                let display_label = label.clone();
                 let x1 = centers[*from];
                 let mut x2 = centers[*to];
                 // The creating message ends at the new participant's box.
@@ -958,29 +1167,29 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
 
                 let start_marker = if *bidirectional { r##" marker-start="url(#seq-arrow)""## } else { "" };
                 if from == to {
-                    let loop_w = 38.0;
+                    let loop_w = SELF_LOOP_WIDTH;
                     let loop_h = 24.0;
                     svg.push_str(&format!(
                         r##"<path d="M {x1:.1} {y:.1} H {:.1} V {:.1} H {x1:.1}" fill="none" stroke="#334155" stroke-width="1.4"{dash_attr}{start_marker}{marker_attr} data-role="message"/>"##,
                         x1 + loop_w,
                         y + loop_h
                     ));
-                    svg.push_str(&format!(
-                        r##"<text x="{:.1}" y="{:.1}" font-size="12" fill="#0f172a">{}</text>"##,
-                        x1 + loop_w + 6.0,
-                        y + loop_h / 2.0 + 4.0,
-                        escape_xml(&display_label)
-                    ));
-                    if let Some(num) = current_num {
-                        push_seq_autonumber(&mut svg, x1 + loop_w, y - 2.0, num);
+                    if compact {
+                        let mid = x1 + loop_w / 2.0;
+                        draw_message_label(&mut svg, text, mid, y);
+                        if let Some(num) = current_num {
+                            push_seq_autonumber(&mut svg, mid, y - 24.0 - extra, num);
+                        }
+                    } else {
+                        text.draw(&mut svg, x1 + loop_w + 6.0, y + loop_h / 2.0 + 4.0, r##" fill="#0f172a""##);
+                        if let Some(num) = current_num {
+                            push_seq_autonumber(&mut svg, x1 + loop_w, y - 2.0, num);
+                        }
                     }
                 } else {
                     svg.push_str(&format!(
                         r##"<line x1="{x1:.1}" y1="{y:.1}" x2="{x2:.1}" y2="{y:.1}" stroke="#334155" stroke-width="1.4"{dash_attr}{start_marker}{marker_attr} data-role="message"/>"##
                     ));
-                    if let Some(num) = current_num {
-                        push_seq_autonumber(&mut svg, (x1 + x2) / 2.0, y - 10.0, num);
-                    }
                     if *cross_end {
                         svg.push_str(&format!(
                             r##"<path d="M {:.1} {:.1} L {:.1} {:.1} M {:.1} {:.1} L {:.1} {:.1}" stroke="#dc2626" stroke-width="1.6"/>"##,
@@ -988,17 +1197,10 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
                         ));
                     }
                     let mid_x = (x1 + x2) / 2.0;
-                    let tw = estimate_text_width(&display_label, 12.0) + 8.0;
-                    svg.push_str(&format!(
-                        r##"<rect x="{:.1}" y="{:.1}" width="{tw:.1}" height="16" fill="#ffffff" fill-opacity="0.88"/>"##,
-                        mid_x - tw / 2.0,
-                        y - 19.0
-                    ));
-                    svg.push_str(&format!(
-                        r##"<text x="{mid_x:.1}" y="{:.1}" text-anchor="middle" font-size="12" fill="#0f172a">{}</text>"##,
-                        y - 7.0,
-                        escape_xml(&display_label)
-                    ));
+                    draw_message_label(&mut svg, text, mid_x, y);
+                    if let Some(num) = current_num {
+                        push_seq_autonumber(&mut svg, mid_x, y - 24.0 - extra, num);
+                    }
                 }
                 // Mermaid's () markers sit on the participants, not in their names.
                 for (enabled, cx, cy) in [(*circle_from, x1, y), (*circle_to, x2, if from == to { y + 24.0 } else { y })] {
@@ -1060,11 +1262,9 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
                     cx
                 }
             };
-            svg.push_str(&format!(
-                r##"<text x="{text_x:.1}" y="{:.1}" text-anchor="middle" font-size="13" font-weight="600" fill="#0f172a">{}</text>"##,
-                by + box_h / 2.0 + 4.5,
-                escape_xml(&p.label)
-            ));
+            let label = &names[idx];
+            let baseline = by + (box_h - label.extra_height()) / 2.0 + 4.5;
+            label.draw(&mut svg, text_x, baseline, r##" text-anchor="middle" font-weight="600" fill="#0f172a""##);
             // mermaid.js draws `link` / `links` titles as a menu beside the actor.
             if row_i == 0 {
                 for (li, title) in p.links.iter().enumerate() {
@@ -1080,10 +1280,18 @@ pub(super) fn render_seq_diagram_svg(diagram: &SeqDiagram) -> Option<(Vec<u8>, u
     }
 
     svg.push_str("</svg>");
-    match &diagram.title {
-        Some(title) => Some(add_svg_title(svg.into_bytes(), total_w, total_h, title)),
-        None => Some((svg.into_bytes(), total_w, total_h)),
-    }
+    (svg.into_bytes(), total_w, total_h)
+}
+
+fn draw_message_label(svg: &mut String, label: &SeqLabel, mid_x: f32, arrow_y: f32) {
+    let width = label.width + 8.0;
+    let height = 16.0 + label.extra_height();
+    svg.push_str(&format!(
+        r##"<rect x="{:.1}" y="{:.1}" width="{width:.1}" height="{height:.1}" fill="#ffffff" fill-opacity="0.88"/>"##,
+        mid_x - width / 2.0,
+        arrow_y - height - 3.0,
+    ));
+    label.draw(svg, mid_x, arrow_y - 7.0 - label.extra_height(), r##" text-anchor="middle" fill="#0f172a""##);
 }
 
 /// A participant of a mermaid type: databases, queues and collections change the box itself;

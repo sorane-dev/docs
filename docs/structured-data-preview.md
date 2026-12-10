@@ -312,8 +312,9 @@ PEM はブロックごとに表示します。ETSI Trusted List／LOTL と Adobe
 
 ### 公開 PKI 資料の取得と信頼リストの関係図
 
-**ファイル → 公開 PKI 資料から開く** で公式配布元を選びます。EU LOTL、オーストリア
-の信頼リスト、Adobe AATL、日本の GPKI、米国の FPKI、ISRG Root X1 CRL を登録しています。
+開始画面の **サンプル → サンプル集 → 公開 PKI 資料** で公式配布元の資料を選びます。
+EU LOTL、オーストリアの信頼リスト、Adobe AATL、日本の GPKI、米国の FPKI、
+ISRG Root X1 CRL を閲覧できます。Web では [サンプルギャラリー](https://docs.sorane.dev/gallery/#public-pki) からも開けます。
 デスクトップでは配布元から取得して、資料に取得日時と SHA-256 を表示します。読み取れた
 ファイルをアプリデータの `ibisOffice/public-pki` に保存し、更新に失敗したときは前回の
 取得分をその日時とともに開きます。Web は登録済みの資料を同一オリジン経由で開きます。

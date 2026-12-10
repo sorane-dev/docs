@@ -742,9 +742,14 @@ handling_notice: 外部共有前に公開版へ差し替えてください
                 }
                 if in_cover {
                     for run in &p.runs {
-                        if let ibis_doc_model::FlowRunKind::Picture { look, .. } = &run.kind
-                            && look.decorative
-                        {
+                        let decorative = match &run.kind {
+                            ibis_doc_model::FlowRunKind::Picture { look, .. } => look.decorative,
+                            ibis_doc_model::FlowRunKind::Shape(shape) => matches!(
+                                &shape.kind, ibis_doc_model::ShapeKind::Picture(picture) if picture.decorative
+                            ),
+                            _ => false,
+                        };
+                        if decorative {
                             cover_decorative_pics += 1;
                         }
                     }

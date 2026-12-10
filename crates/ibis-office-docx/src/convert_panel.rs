@@ -6,6 +6,7 @@
 use std::path::Path;
 use gpui_kit::*;
 use ibis_formats::docx_convert::DocxConvertFormat;
+use crate::markdown_source::MarkdownSourceCrate as _;
 use crate::shell::editor::BaseEditor;
 use crate::shell::i18n::text;
 
@@ -29,7 +30,21 @@ fn import_docx_format(data: &[u8], format: DocxConvertFormat) -> Result<ibis_for
 impl BaseEditor {
     /// File > Export > a supported text-document format.
     pub(crate) fn export_docx_format_dialog(&mut self, format: DocxConvertFormat, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_composition(window, cx);
         self.commit_edit(window, cx);
+        if format == DocxConvertFormat::Docx && !self.sync_markdown_source_if_dirty(cx) {
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if format == DocxConvertFormat::Docx {
+            let (stem, _) = self.name_parts();
+            self.ask_path(format!("{stem}.docx"), window, cx, |editor, path, _, cx| {
+                if let Err(error) = editor.export_docx_to_file(DocxConvertFormat::Docx, &path, cx) {
+                    editor.tell_save_failure(error, cx);
+                }
+            });
+            return;
+        }
         #[cfg(not(target_family = "wasm"))]
         {
             let (stem, _) = self.name_parts();
@@ -67,6 +82,7 @@ impl BaseEditor {
                 DocxConvertFormat::Txt => "text/plain;charset=utf-8",
                 DocxConvertFormat::Rtf => "application/rtf",
                 DocxConvertFormat::Markdown => "text/markdown;charset=utf-8",
+                DocxConvertFormat::Docx => crate::shell::web::mime_for_file_name(&name),
                 _ => "application/octet-stream",
             };
             if format == DocxConvertFormat::Html && self.presentation().flow.is_some() {
@@ -84,19 +100,20 @@ impl BaseEditor {
                 );
                 return;
             }
-            match export_docx_format(&self.presentation().clone(), format) {
+            match self.document_export_bytes(format) {
                 Ok(bytes) => {
                     // A host that keeps the files takes the export in its file window; else it is downloaded.
                     if !self.browser_export(name.clone(), mime, bytes, window, cx) {
                         self.set_status(format!("{}: {name}", text("docx.convert.exported")), cx);
                     }
                 }
-                Err(error) => self.set_status(error.to_string(), cx),
+                Err(error) => self.tell_save_failure(error, cx),
             }
         }
     }
 
     /// Export the current DOCX document to the given format and file path.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn export_docx_to_file(
         &mut self,
         format: DocxConvertFormat,
@@ -104,15 +121,35 @@ impl BaseEditor {
         cx: &mut Context<Self>,
     ) -> Result<usize, String> {
         self.check_standard_output(path).map_err(|e| e.to_string())?;
-        let pres = self.presentation().clone();
-        let bytes = export_docx_format(&pres, format).map_err(|e| e.to_string())?;
+        if format == DocxConvertFormat::Docx {
+            let extension = path.extension().and_then(|part| part.to_str()).unwrap_or("");
+            if !extension.eq_ignore_ascii_case("docx") {
+                return Err(crate::shell::i18n::format("file.save-extension-not-written", &[("ext", &extension)]));
+            }
+        }
+        let bytes = self.document_export_bytes(format)?;
         let len = bytes.len();
-        std::fs::write(path, &bytes).map_err(|e| format!("{}: {}", path.display(), e))?;
+        crate::shell::save::write_replacing(path, &bytes).map_err(|e| format!("{}: {}", path.display(), e))?;
         self.set_status(
             format!("{}: {}", text("docx.convert.exported"), path.display()),
             cx,
         );
         Ok(len)
+    }
+
+    fn document_export_bytes(&self, format: DocxConvertFormat) -> Result<Vec<u8>, String> {
+        match format {
+            DocxConvertFormat::Markdown if self.is_markdown_path() => self.current_bytes(),
+            DocxConvertFormat::Docx if self.is_markdown_path() => {
+                let source = self.source.as_ref().ok_or_else(|| text("_shell.this-file-cannot-be-saved-yet").to_string())?;
+                let mut presentation = self.presentation().clone();
+                if let Some(doc) = &mut presentation.flow {
+                    crate::flow_layout::update_guideline_toc_pages(doc, &self.resources);
+                }
+                source.save(&presentation, Default::default()).map_err(|error| error.to_string())
+            }
+            _ => export_docx_format(self.presentation(), format).map_err(|error| error.to_string()),
+        }
     }
 
     /// Import an external document (`.doc`, `.rtf`, `.txt`, `.html`, `.odt`, `.pdf`) into the editor as a DOCX document.

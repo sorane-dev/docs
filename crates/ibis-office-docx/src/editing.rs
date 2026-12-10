@@ -7954,8 +7954,7 @@ impl BaseEditor {
                 }
                 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
                 {
-                    let _ = window;
-                    false
+                    self.follow_builtin_help_link(url, window, cx)
                 }
             }) {
                 crate::shell::links::open_external_url(url, cx);
