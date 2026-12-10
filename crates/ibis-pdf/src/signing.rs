@@ -60,6 +60,25 @@ pub fn sign_detached(
     pdf_date: &str,
     sign: impl FnOnce([u8; 32]) -> Result<Vec<u8>>,
 ) -> Result<Vec<u8>> {
+    sign_detached_with_ranges(input, signer_name, pdf_date, |ranges| {
+        let mut digest = Sha256::new();
+        for part in ranges {
+            digest.update(part);
+        }
+        sign(digest.finalize().into())
+    })
+}
+
+/// Add an invisible approval signature using a detached CMS returned by `sign`.
+/// The callback receives the two signed PDF byte-range slices directly so callers
+/// can compute algorithm-appropriate digests (e.g. SHA-512 for ML-DSA-87 CMS).
+/// The embedded key is checked against the returned signature before output.
+pub fn sign_detached_with_ranges(
+    input: Vec<u8>,
+    signer_name: &str,
+    pdf_date: &str,
+    sign: impl FnOnce([&[u8]; 2]) -> Result<Vec<u8>>,
+) -> Result<Vec<u8>> {
     let mut document = PdfContainer::from_bytes(input)?;
     let (root_id, mut root) = document.catalog()?;
     if document.is_encrypted() || root.get(b"AcroForm").is_some() || root.get(b"Perms").is_some() {
@@ -154,11 +173,7 @@ pub fn sign_detached(
     bytes[range_pos..range_pos + range.len()].copy_from_slice(range.as_bytes());
 
     let ranges = [&bytes[..contents.start], &bytes[contents.end..]];
-    let mut digest = Sha256::new();
-    for part in ranges {
-        digest.update(part);
-    }
-    let cms = sign(digest.finalize().into())?;
+    let cms = sign(ranges)?;
     if cms.len() > RESERVED_CMS_BYTES {
         return Err(Error::new(
             "CMS signature exceeds the reserved PDF Contents space",
