@@ -527,6 +527,61 @@ const ETAX: FormatDesc = FormatDesc {
     preview: Some(PreviewHow::MarkdownOnly(crate::etax::is_etax, crate::etax::to_markdown)),
 };
 
+const EGOV_ZIP: FormatDesc = FormatDesc {
+    id: "egov-zip",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::egov::is_egov_zip),
+    extract: Some(ExtractHow::SniffOnly(crate::egov::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::egov::is_egov_zip, crate::egov::to_markdown)),
+};
+
+const EGOV_XML: FormatDesc = FormatDesc {
+    id: "egov-xml",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::egov::is_egov_xml),
+    extract: Some(ExtractHow::SniffOnly(crate::egov::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::egov::is_egov_xml, crate::egov::to_markdown)),
+};
+
+const MYNA_ZIP: FormatDesc = FormatDesc {
+    id: "myna-zip",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::myna_xml::is_myna_zip),
+    extract: Some(ExtractHow::SniffOnly(crate::myna_xml::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::myna_xml::is_myna_zip, crate::myna_xml::to_markdown)),
+};
+
+const MYNA_XML: FormatDesc = FormatDesc {
+    id: "myna-xml",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::myna_xml::is_myna_xml),
+    extract: Some(ExtractHow::SniffOnly(crate::myna_xml::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::myna_xml::is_myna_xml, crate::myna_xml::to_markdown)),
+};
+
+const JPO_XML: FormatDesc = FormatDesc {
+    id: "jpo-xml",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::jpo_xml::is_jpo_xml),
+    extract: Some(ExtractHow::SniffOnly(crate::jpo_xml::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::jpo_xml::is_jpo_xml, crate::jpo_xml::to_markdown)),
+};
+
 const MS_PROJECT: FormatDesc = FormatDesc {
     id: "msproject",
     extensions: &["mpp", "mpx", "mspdi"],
@@ -854,8 +909,8 @@ const PKI: FormatDesc = FormatDesc {
 
 /// Extract walk order: the historical `extract_to_markdown` chain after the JTD guard.
 pub static EXTRACT_ORDER: &[&FormatDesc] = &[
-    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
-    &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
+    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EGOV_ZIP, &MYNA_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
+    &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IDML, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
     &IWORK, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &CALS_XML, &GTFS, &JUST_LEGACY, &ACCESS, &OASYS, &DICOM, &ARCHIVE, &EMAIL,
 ];
 
@@ -869,15 +924,15 @@ pub static SVG_ORDER: &[&FormatDesc] = &[
 /// dedicated `open()` arms (EPUB, UOT, iWork, Publisher, MS Project, Visio, …)
 /// are left in place so this does not rewrite that chain.
 pub static PREVIEW_ORDER: &[&FormatDesc] = &[
-    &EMAIL, &ETAX, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &ONENOTE,
+    &EMAIL, &ETAX, &EGOV_ZIP, &EGOV_XML, &MYNA_ZIP, &MYNA_XML, &JPO_XML, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &ONENOTE,
     &MODEL3D, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &PIM, &PUBLISHER, &CALS_XML, &GEOPACKAGE, &HDF5, &CAD, &SHP_ZIP, &KSJ_GEOJSON_ZIP, &GIS,
     &GTFS, &ACCESS, &ARCHIVE,
 ];
 
 /// All descriptors, including picker-only entries such as OASYS.
 pub static FORMATS: &[&FormatDesc] = &[
-    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
-    &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
+    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EGOV_ZIP, &MYNA_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
+    &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IDML, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
     &IWORK, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL, &CALS_XML, &GTFS, &JUST_LEGACY,
     &ACCESS, &OASYS, &DICOM, &PKI,
 ];
@@ -925,7 +980,9 @@ pub fn is_extractable_zip(data: &[u8]) -> bool {
             || crate::gtfs::is_gtfs(data)
             || crate::mlit_gis::jpgis::is_jpgis(data)
             || crate::mlit_gis::is_geojson_zip(data)
-            || crate::citygml::plateau::is_package(data))
+            || crate::citygml::plateau::is_package(data)
+            || crate::egov::is_egov_zip(data)
+            || crate::myna_xml::is_myna_zip(data))
 }
 
 /// Walk [`EXTRACT_ORDER`] and return the first match.
@@ -954,7 +1011,7 @@ pub fn export_svg(ext: Option<&str>, data: &[u8]) -> Result<Option<String>, Erro
 /// XML profiles offered by the shared document opener. Prefer schema-specific
 /// reports and drawings before falling back to the generic XML tree.
 pub(crate) fn preview_xml(data: &[u8]) -> Result<Option<(String, Option<String>)>, Error> {
-    for format in [&LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &MS_PROJECT, &INFOPATH, &XBRL, &ETAX, &CALS_XML, &GIS, &BPMN, &DIAGRAM] {
+    for format in [&LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &MS_PROJECT, &INFOPATH, &XBRL, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &CALS_XML, &GIS, &BPMN, &DIAGRAM] {
         if let Some(preview) = format.try_preview(data)? {
             return Ok(Some(preview));
         }
