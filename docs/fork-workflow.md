@@ -168,7 +168,7 @@ Flatpak はパッケージと BOM を同じタグのビルドで生成する。�
 公開時にも `sorane` の履歴にあることを確認し、既存 Release は上書きしない。
 タグを付け替えて再利用せず、修正には新しいタグを使う。Release は自動公開される。
 macOS arm64 の `Docs-<version>-macOS-arm64.zip` には、Developer ID で署名し、
-Apple の公証チケットを付けた `Docs.app` が入る。Windows は未署名。
+Apple の公証チケットを付けた `soraneDocs.app` が入る。Windows は未署名。
 公開前には対象コミットの CI と配布内容を確認する。
 
 ### macOS 直接配布
