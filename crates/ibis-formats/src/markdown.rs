@@ -56,6 +56,7 @@ pub mod faq_dataset;
 pub mod legal_policy;
 pub mod oss_manual;
 pub mod reproducible;
+pub mod security_blocks;
 mod spec_blocks;
 pub mod standards;
 pub mod vault_impact;
@@ -509,6 +510,17 @@ fn preprocess_extended_markdown(
             {
                 owned = Some(res.markdown);
             }
+        }
+    }
+
+    // Pass A2: Security engineering blocks (:::finding, :::finding-summary, :::ioc, :::timeline, :::internal-only, :::redacted)
+    {
+        let cur = owned.as_deref().unwrap_or(raw_text);
+        let audience = extract_simple_frontmatter_str(cur, "audience");
+        if let Some(sec_md) =
+            security_blocks::preprocess_security_markdown_with_audience(cur, audience.as_deref())
+        {
+            owned = Some(sec_md);
         }
     }
 
@@ -2531,7 +2543,7 @@ fn is_document_frontmatter_key(key: &str) -> bool {
         "margins.top" | "margins.bottom" | "margins.left" | "margins.right" |
         "page.columns" | "page.column_separator" | "page.direction" | "page.line_numbers" |
         "sensitivity" | "confidentiality" | "classification" | "security_classification" |
-        "securityclassification" | "sensitivity_level" | "classification_profile" |
+        "securityclassification" | "sensitivity_level" | "classification_profile" | "tlp" |
         "classification_tags" | "handling_tags" | "restriction_tags" | "distribution_scope" |
         "scope" | "audience" | "distribution_purpose" | "purpose" | "handling_notice" |
         "handling" | "classification_owner" | "label_owner" | "owner" |
@@ -19381,5 +19393,91 @@ contact: 内線 1234
         )
         .unwrap();
         assert!(exported_myst.contains("> [!WARNING]"), "exported_myst={exported_myst}");
+    }
+
+    #[test]
+    fn security_markdown_tlp_and_findings_end_to_end() {
+        let md = "\
+---
+title: 脆弱性診断報告書
+tlp: AMBER+STRICT
+---
+
+# サマリー
+
+:::finding-summary
+
+# 詳細
+
+:::finding
+id: SEC-001
+title: SSRF in Webhook Endpoint
+cvss: CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:L/A:N
+cwe: CWE-918
+status: open
+affected: /api/webhooks/test
+remediation: Allowlist outbound hosts and block link-local metadata IPs.
+:::
+
+:::ioc
+- URL | hxxps://169.254.169[.]254/latest/meta-data/ | Metadata probe
+:::
+
+:::timeline
+- 2026-12-01T12:00:00Z | Discovery | Reproduced SSRF
+- 2026-12-01T09:00:00Z | Recon | Identified webhook endpoint
+:::
+";
+        let opened = open_markdown(md.as_bytes().to_vec()).expect("open security markdown");
+        let flow = opened.presentation.flow.as_deref().expect("flow");
+        let header_text: String = flow
+            .header
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => Some(flow_paragraph_plain_text(p)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            header_text.contains("TLP:AMBER+STRICT"),
+            "expected TLP:AMBER+STRICT header banner, got: {header_text}"
+        );
+
+        let mut body_text = String::new();
+        for b in &flow.body {
+            if let Block::Table(t) = b {
+                for row in &t.rows {
+                    for cell in &row.cells {
+                        for cb in &cell.blocks {
+                            if let Block::Paragraph(p) = cb {
+                                body_text.push_str(&flow_paragraph_plain_text(p));
+                                body_text.push(' ');
+                            }
+                        }
+                    }
+                    body_text.push('\n');
+                }
+            }
+        }
+        assert!(body_text.contains("SEC-001"), "expected SEC-001: {body_text}");
+        assert!(body_text.contains("8.5"), "expected CVSS 8.5: {body_text}");
+        assert!(body_text.contains("[HIGH]"), "expected [HIGH] badge: {body_text}");
+        assert!(
+            body_text.contains("hxxps://169.254.169[.]254/latest/meta-data/"),
+            "expected defanged IOC: {body_text}"
+        );
+
+        let docx = opened
+            .source
+            .save(&opened.presentation, crate::SaveOptions::default())
+            .expect("save DOCX");
+        let inspected = crate::sensitivity::inspect_ooxml_sensitivity(&docx)
+            .unwrap()
+            .expect("tlp metadata in docx");
+        assert!(
+            inspected.tags.iter().any(|t| t == "TLP:AMBER+STRICT"),
+            "tags={:?}",
+            inspected.tags
+        );
     }
 }

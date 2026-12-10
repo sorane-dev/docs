@@ -492,4 +492,105 @@ fn reads_sql_ddl_and_queries_and_supports_columnar_extensions() {
     )));
 }
 
+#[test]
+fn reads_sarif_tfplan_and_hcl_for_govcloud_iac() {
+    use structured_preview::{CalloutTone, PreviewBlock};
+
+    for ext in ["sarif", "tf", "tfvars"] {
+        assert!(structured_preview::supports_extension(ext));
+    }
+
+    // 1. SARIF 2.1.0
+    let sarif = br#"{
+        "version": "2.1.0",
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "runs": [{
+            "tool": { "driver": { "name": "checkov", "version": "3.2.0" } },
+            "results": [{
+                "ruleId": "CKV_AWS_19",
+                "level": "error",
+                "message": { "text": "Ensure all data stored in the S3 bucket is securely encrypted at rest" },
+                "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "main.tf" }, "region": { "startLine": 12 } } }]
+            }]
+        }]
+    }"#;
+    let sarif_prev = structured_preview::read("sarif", sarif).unwrap();
+    assert_eq!(sarif_prev.format, "SARIF");
+    assert_eq!(sarif_prev.summary.detected_schema.as_deref(), Some("SARIF 2.1.0"));
+    assert!(sarif_prev.blocks.iter().any(|b| matches!(
+        b,
+        PreviewBlock::Callout { tone: CalloutTone::Danger, .. }
+    )));
+    assert!(sarif_prev.blocks.iter().any(|b| matches!(
+        b,
+        PreviewBlock::Table { title: Some(t), rows, .. } if t == "SARIF Findings" && rows.len() == 1
+    )));
+
+    // 2. Terraform Plan JSON
+    let tfplan = br#"{
+        "format_version": "1.2",
+        "terraform_version": "1.9.0",
+        "resource_changes": [
+            {
+                "address": "oci_database_autonomous_database.gov_db",
+                "type": "oci_database_autonomous_database",
+                "provider_name": "registry.terraform.io/oracle/oci",
+                "change": { "actions": ["create"] }
+            },
+            {
+                "address": "sakuracloud_server.portal",
+                "type": "sakuracloud_server",
+                "provider_name": "registry.terraform.io/sacloud/sakuracloud",
+                "change": { "actions": ["delete", "create"] },
+                "action_reason": "replace_because_cannot_update"
+            }
+        ]
+    }"#;
+    let plan_prev = structured_preview::read("json", tfplan).unwrap();
+    assert_eq!(plan_prev.summary.detected_schema.as_deref(), Some("Terraform Plan (1.2)"));
+    assert!(plan_prev.blocks.iter().any(|b| matches!(
+        b,
+        PreviewBlock::Callout { tone: CalloutTone::Warning, .. }
+    )));
+    assert!(plan_prev.blocks.iter().any(|b| matches!(
+        b,
+        PreviewBlock::Table { title: Some(t), rows, .. } if t == "Resource Changes" && rows.len() == 2
+    )));
+
+    // 3. Terraform HCL (.tf) + .tfvars
+    let tf_hcl = br#"
+        # VPC configuration
+        provider "aws" {
+          region = "ap-northeast-1"
+        }
+        resource "aws_vpc" "gov_core" {
+          cidr_block = "10.10.0.0/16"
+        }
+        variable "allowed_cidr" {
+          type = string
+          default = "0.0.0.0/0"
+          description = "Check open CIDR warning"
+        }
+    "#;
+    let tf_prev = structured_preview::read("tf", tf_hcl).unwrap();
+    assert_eq!(tf_prev.format, "Terraform HCL");
+    assert!(!tf_prev.summary.warnings.is_empty());
+    assert!(tf_prev.blocks.iter().any(|b| matches!(
+        b,
+        PreviewBlock::Table { title: Some(t), rows, .. } if t == "Resources / Data / Modules" && rows.len() == 1
+    )));
+
+    let tfvars = br#"
+        region = "ap-tokyo-1"
+        compartment_id = "ocid1.compartment.oc1..example"
+    "#;
+    let vars_prev = structured_preview::read("tfvars", tfvars).unwrap();
+    assert_eq!(vars_prev.format, "Terraform Vars");
+    assert!(vars_prev.blocks.iter().any(|b| matches!(
+        b,
+        PreviewBlock::Table { title: Some(t), rows, .. } if t == "Terraform Variables (.tfvars)" && rows.len() == 2
+    )));
+}
+
+
 

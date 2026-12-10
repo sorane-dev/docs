@@ -48,6 +48,7 @@ mod tools_mail_merge;
 mod tools_consolidate;
 mod tools_archive;
 mod tools_diff;
+mod tools_secops;
 mod tools_vba;
 mod tools_delivery;
 mod tools_spec;

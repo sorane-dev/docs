@@ -907,6 +907,17 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
     {
         return Err("--export cbom-draft requires one PKI artifact input and --out-file <draft.cdx.json>".into());
     }
+    if args.export.as_deref() == Some("sarif-review")
+        && (input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path))
+    {
+        return Err("--export sarif-review requires one SARIF JSON input and --out-file <review.xlsx>".into());
+    }
+    if args.export.as_deref() == Some("openvex") && input_count != 1 {
+        return Err("--export openvex requires one reviewed .xlsx workbook".into());
+    }
+    if args.export.as_deref() == Some("static-triage") && input_count != 1 {
+        return Err("--export static-triage requires one input file".into());
+    }
     let has_area_options = args.gis_area_layer.is_some() || args.gis_area_key.is_some()
         || args.gis_area_where.is_some() || args.gis_value.is_some() || args.gis_keep_unmatched;
     if matches!(args.export.as_deref(), Some("gis-xlsx" | "gis-html")) {
@@ -1217,6 +1228,40 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             &[(art_name.as_ref(), &art_bytes)],
         )?;
         return write_export_bytes(args.out_file.as_deref(), &report);
+    }
+    if format == "sarif-review" {
+        let path = args.path.as_deref().ok_or("SARIF review requires one SARIF JSON input")?;
+        let (name, bytes) = read_sbom_input(path)?;
+        let report = ibis_formats::sbom_review::sarif_review_xlsx((name.as_ref(), &bytes))?;
+        return write_export_bytes(args.out_file.as_deref(), &report);
+    }
+    if format == "openvex" {
+        let path = args.path.as_deref().ok_or("OpenVEX export requires one reviewed .xlsx workbook")?;
+        let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let opened = ibis_formats::open(bytes).map_err(|err| err.to_string())?;
+        let vex = ibis_formats::sbom_review::export_openvex_from_workbook(
+            &opened.presentation,
+            "soraneDocs",
+            "2026-01-01T00:00:00Z",
+        )?;
+        return write_export_bytes(args.out_file.as_deref(), vex.as_bytes());
+    }
+    if format == "static-triage" {
+        let path = args.path.as_deref().ok_or("Static triage requires one input file")?;
+        let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let report = match ext.as_str() {
+            "csv" => ibis_formats::static_triage::triage_csv_bytes(&bytes),
+            "pdf" => ibis_formats::static_triage::triage_pdf_bytes(&bytes),
+            _ => ibis_formats::static_triage::triage_ooxml_bytes(&bytes)?,
+        };
+        let is_md = args.out_file.as_ref().and_then(|p| p.extension()).is_some_and(|e| e.eq_ignore_ascii_case("md"));
+        let payload = if is_md {
+            report.to_markdown().into_bytes()
+        } else {
+            serde_json::to_vec_pretty(&report).map_err(|err| err.to_string())?
+        };
+        return write_export_bytes(args.out_file.as_deref(), &payload);
     }
     if format == "sbom-review" {
         let inputs = args.sbom_review_inputs.iter().flatten()
