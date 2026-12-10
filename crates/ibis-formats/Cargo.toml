@@ -78,6 +78,7 @@ url = "2"
 sha2 = "0.10"
 lewton = "0.10"
 serde-saphyr = "2.2"
+unicode-linebreak = "0.1.5"
 unicode-segmentation = "1.13.3"
 ovba = { version = "0.7", optional = true }
 ibis-pdf = { workspace = true, features = ["interpret"] }

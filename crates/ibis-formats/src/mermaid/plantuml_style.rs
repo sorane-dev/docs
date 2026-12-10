@@ -80,7 +80,7 @@ pub(super) fn apply_plantuml_lightweight_theme(
     if !handled_lines.is_empty() {
         render
             .unsupported
-            .retain(|u| !handled_lines.contains(&u.line));
+            .retain(|u| u.kind == "fit" || !handled_lines.contains(&u.line));
     }
     if (cfg.theme.is_some() || !cfg.vars.is_empty())
         && let Some(MermaidOutput::Svg {
