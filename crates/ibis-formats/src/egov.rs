@@ -9,7 +9,7 @@ use std::fmt::Write;
 use roxmltree::{Document, Node};
 
 use crate::format_util::{decode_text_auto, escape_md_cell};
-use crate::xmldsig::{append_signature_markdown, inspect_signatures};
+use crate::xmldsig::inspect_signatures;
 use crate::zip::Archive;
 use crate::{Error, Opened};
 
@@ -213,7 +213,8 @@ fn format_xml_report(name: Option<&str>, data: &[u8]) -> Result<String, Error> {
         }
     }
 
-    append_signature_markdown(&mut md, &sigs);
+    let sig_checks = crate::xmldsig::verify_xml_signatures(text.as_bytes());
+    crate::xmldsig::append_signature_markdown_with_checks(&mut md, &sigs, &sig_checks);
 
     if !fields.is_empty() {
         md.push_str("\n## 記載項目一覧\n\n| パス | 値 |\n| --- | --- |\n");

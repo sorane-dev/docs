@@ -208,9 +208,27 @@ fn render_ndl(doc: &Document<'_>) -> Result<String, Error> {
     Ok(md)
 }
 
+fn strip_external_doctype(text: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = text.trim_start_matches('\u{FEFF}');
+    if let Some(dt_start) = trimmed.find("<!DOCTYPE") {
+        let after = &trimmed[dt_start..];
+        if let Some(dt_end) = after.find('>') {
+            let decl = &after[..=dt_end];
+            if !decl.contains('[') {
+                let mut out = String::with_capacity(trimmed.len() - decl.len());
+                out.push_str(&trimmed[..dt_start]);
+                out.push_str(&after[dt_end + 1..]);
+                return std::borrow::Cow::Owned(out);
+            }
+        }
+    }
+    std::borrow::Cow::Borrowed(trimmed)
+}
+
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     let text = decode_text_auto(data);
-    let doc = Document::parse(text.trim_start_matches('\u{FEFF}'))
+    let clean = strip_external_doctype(&text);
+    let doc = Document::parse(&clean)
         .map_err(|e| Error::new(format!("Invalid scholarly/archive XML: {e}")))?;
     if is_jats_xml(data) {
         render_jats(&doc)

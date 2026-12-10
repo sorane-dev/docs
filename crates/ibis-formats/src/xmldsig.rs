@@ -163,7 +163,27 @@ pub fn inspect_signatures(doc: &Document<'_>) -> Vec<XmlSignatureInfo> {
     out
 }
 
+pub use ibis_ooxml::signature::{Check as XmlSigCheck, StandaloneXmlSigCheck, verify_standalone_xml_signatures as verify_xml_signatures};
+
+pub fn format_check_label(check: &XmlSigCheck) -> &'static str {
+    match check {
+        XmlSigCheck::Match => "一致 (検証成功)",
+        XmlSigCheck::Mismatch => "不一致 (改ざん・破損の可能性)",
+        XmlSigCheck::PartMissing => "対象欠落",
+        XmlSigCheck::Unsupported(_) => "未対応アルゴリズム/形式",
+        XmlSigCheck::Uninspectable(_) => "検証不可",
+    }
+}
+
 pub fn append_signature_markdown(md: &mut String, sigs: &[XmlSignatureInfo]) {
+    append_signature_markdown_with_checks(md, sigs, &[]);
+}
+
+pub fn append_signature_markdown_with_checks(
+    md: &mut String,
+    sigs: &[XmlSignatureInfo],
+    checks: &[StandaloneXmlSigCheck],
+) {
     if sigs.is_empty() {
         return;
     }
@@ -176,6 +196,21 @@ pub fn append_signature_markdown(md: &mut String, sigs: &[XmlSignatureInfo]) {
             .unwrap_or_else(|| format!("署名 #{}", idx + 1));
         let _ = writeln!(md, "### {label}\n");
         md.push_str("| 項目 | 値 |\n| --- | --- |\n");
+        if let Some(chk) = checks.get(idx) {
+            let _ = writeln!(
+                md,
+                "| 暗号署名検証 (SignedInfo) | **{}** |",
+                format_check_label(&chk.signature_check)
+            );
+            for (uri, rchk) in chk.reference_checks.iter().take(5) {
+                let target = if uri.is_empty() { "(文書全体)" } else { uri.as_str() };
+                let _ = writeln!(
+                    md,
+                    "| ダイジェスト検証 (`{target}`) | {} |",
+                    format_check_label(rchk)
+                );
+            }
+        }
         if let Some(m) = sig.signature_method.as_deref() {
             let _ = writeln!(md, "| 署名アルゴリズム | `{}` |", short_algorithm_name(m));
         }
@@ -367,5 +402,18 @@ mod tests {
         assert!(md.contains("rsa-sha256"));
         assert!(md.contains("2026-12-01T09:00:00Z"));
         assert!(md.contains("タイムスタンプ | あり"));
+    }
+
+    #[test]
+    fn verifies_rsa_sha256_signature_and_detects_tampering() {
+        let valid = include_bytes!("../../ibis-ooxml/tests/fixtures/signatures/rsa-sha256-synthetic.xml");
+        let checks = verify_xml_signatures(valid);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].signature_check, XmlSigCheck::Match);
+
+        let tampered = String::from_utf8_lossy(valid).replace("#test", "#evil");
+        let tampered_checks = verify_xml_signatures(tampered.as_bytes());
+        assert_eq!(tampered_checks.len(), 1);
+        assert_eq!(tampered_checks[0].signature_check, XmlSigCheck::Mismatch);
     }
 }
