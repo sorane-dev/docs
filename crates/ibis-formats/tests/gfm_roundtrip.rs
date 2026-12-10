@@ -112,10 +112,11 @@ fn gfm_extensions_survive_open_save_and_write_back() {
         examples.len()
     );
     // Known gaps in target/gfm/failures.tsv:
-    // - Footnotes: Word footnote export renumbers named labels (`[^a]` -> `[^1]`).
+    // - Footnotes ex 23: pulldown-cmark emits footnote definitions in-place (including [^unused])
+    //   rather than collecting referenced definitions at the end like cmark-gfm.
     assert!(
-        passed >= 27,
-        "GFM roundtrip regressed below baseline 27/{} (got {}): see target/gfm/failures.tsv",
+        passed >= 29,
+        "GFM roundtrip regressed below baseline 29/{} (got {}): see target/gfm/failures.tsv",
         examples.len(),
         passed
     );
