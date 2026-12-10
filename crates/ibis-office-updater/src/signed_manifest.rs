@@ -13,10 +13,43 @@ const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 const MAX_LIFETIME: u64 = 31 * 24 * 60 * 60;
 const MAX_ARTIFACT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManifestSignatureAlg {
+    Ed25519,
+    MlDsa65,
+    Ed25519MlDsa65,
+}
+
+impl ManifestSignatureAlg {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ed25519 => "ed25519",
+            Self::MlDsa65 => "ml-dsa-65",
+            Self::Ed25519MlDsa65 => "ed25519+ml-dsa-65",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "ed25519" => Some(Self::Ed25519),
+            "ml-dsa-65" => Some(Self::MlDsa65),
+            "ed25519+ml-dsa-65" => Some(Self::Ed25519MlDsa65),
+            _ => None,
+        }
+    }
+}
+
+const ED25519_PUBKEY_LEN: usize = 32;
+const ED25519_SIG_LEN: usize = 64;
+const MLDSA65_PUBKEY_LEN: usize = 1952;
+const MLDSA65_SIG_LEN: usize = 3309;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub schema: u32,
+    #[serde(default)]
+    pub alg: Option<String>,
     pub product: String,
     pub channel: String,
     pub version: String,
@@ -44,6 +77,32 @@ pub(crate) fn safe_filename(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+fn verify_ed25519(bytes: &[u8], sig: &[u8], public_key: &[u8]) -> Result<(), &'static str> {
+    if sig.len() != ED25519_SIG_LEN || public_key.len() != ED25519_PUBKEY_LEN {
+        return Err("invalid metadata size");
+    }
+    signature::UnparsedPublicKey::new(&signature::ED25519, public_key)
+        .verify(bytes, sig)
+        .map_err(|_| "invalid manifest signature")
+}
+
+fn verify_mldsa65(bytes: &[u8], sig: &[u8], public_key: &[u8]) -> Result<(), &'static str> {
+    if sig.len() != MLDSA65_SIG_LEN || public_key.len() != MLDSA65_PUBKEY_LEN {
+        return Err("invalid metadata size");
+    }
+    let encoded = public_key
+        .try_into()
+        .map_err(|_| "invalid metadata size")?;
+    let key = ml_dsa::VerifyingKey::<ml_dsa::MlDsa65>::decode(&encoded);
+    let parsed_sig =
+        ml_dsa::Signature::<ml_dsa::MlDsa65>::try_from(sig).map_err(|_| "invalid metadata size")?;
+    if key.verify_with_context(bytes, b"", &parsed_sig) {
+        Ok(())
+    } else {
+        Err("invalid manifest signature")
+    }
+}
+
 /// Verify signature and policy before exposing any release information.
 /// `now` is Unix time in seconds; an incorrect system clock fails closed.
 pub fn verify_manifest(
@@ -52,13 +111,49 @@ pub fn verify_manifest(
     public_key: &[u8],
     now: u64,
 ) -> Result<Manifest, &'static str> {
-    if bytes.len() > MAX_MANIFEST_BYTES || sig.len() != 64 || public_key.len() != 32 {
+    verify_manifest_with_alg(bytes, sig, public_key, ManifestSignatureAlg::Ed25519, now)
+}
+
+/// Verify signature with an explicit signature algorithm (classical, PQC, or hybrid)
+/// and policy before exposing any release information.
+/// `now` is Unix time in seconds; an incorrect system clock fails closed.
+pub fn verify_manifest_with_alg(
+    bytes: &[u8],
+    sig: &[u8],
+    public_key: &[u8],
+    alg: ManifestSignatureAlg,
+    now: u64,
+) -> Result<Manifest, &'static str> {
+    if bytes.len() > MAX_MANIFEST_BYTES {
         return Err("invalid metadata size");
     }
-    signature::UnparsedPublicKey::new(&signature::ED25519, public_key)
-        .verify(bytes, sig)
-        .map_err(|_| "invalid manifest signature")?;
+    match alg {
+        ManifestSignatureAlg::Ed25519 => verify_ed25519(bytes, sig, public_key)?,
+        ManifestSignatureAlg::MlDsa65 => verify_mldsa65(bytes, sig, public_key)?,
+        ManifestSignatureAlg::Ed25519MlDsa65 => {
+            if sig.len() != ED25519_SIG_LEN + MLDSA65_SIG_LEN
+                || public_key.len() != ED25519_PUBKEY_LEN + MLDSA65_PUBKEY_LEN
+            {
+                return Err("invalid metadata size");
+            }
+            verify_ed25519(
+                bytes,
+                &sig[..ED25519_SIG_LEN],
+                &public_key[..ED25519_PUBKEY_LEN],
+            )?;
+            verify_mldsa65(
+                bytes,
+                &sig[ED25519_SIG_LEN..],
+                &public_key[ED25519_PUBKEY_LEN..],
+            )?;
+        }
+    }
     let m: Manifest = serde_json::from_slice(bytes).map_err(|_| "invalid manifest")?;
+    if let Some(declared_alg) = m.alg.as_deref() {
+        if declared_alg != alg.as_str() {
+            return Err("manifest algorithm mismatch");
+        }
+    }
     if m.schema != 1
         || m.product != "Sorane Docs"
         || m.channel != "stable"
@@ -337,5 +432,112 @@ mod tests {
             .is_err()
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn verifies_mldsa65_and_hybrid_ed25519_mldsa65_and_rejects_downgrade() {
+        use ml_dsa::signature::Signer as _;
+        use ml_dsa::{Keypair, MlDsa65, Seed, SigningKey};
+
+        let ed = key();
+        let seed = Seed::from([9u8; 32]);
+        let sk = SigningKey::<MlDsa65>::from_seed(&seed);
+        let pq_pub = sk.verifying_key().encode();
+        assert_eq!(pq_pub.len(), MLDSA65_PUBKEY_LEN);
+
+        let raw_manifest = manifest();
+        let pq_sig = sk.sign(raw_manifest.as_bytes()).encode();
+        assert_eq!(pq_sig.len(), MLDSA65_SIG_LEN);
+
+        // Pure ML-DSA-65
+        let m = verify_manifest_with_alg(
+            raw_manifest.as_bytes(),
+            &pq_sig,
+            &pq_pub,
+            ManifestSignatureAlg::MlDsa65,
+            1500,
+        )
+        .unwrap();
+        assert_eq!(m.version, "1.2.3");
+
+        // Tampered ML-DSA-65 fails
+        let mut bad_pq_sig = pq_sig.clone();
+        bad_pq_sig[0] ^= 0x01;
+        assert!(
+            verify_manifest_with_alg(
+                raw_manifest.as_bytes(),
+                &bad_pq_sig,
+                &pq_pub,
+                ManifestSignatureAlg::MlDsa65,
+                1500,
+            )
+            .is_err()
+        );
+
+        // Hybrid Ed25519+ML-DSA-65 with explicit alg in manifest
+        let hybrid_manifest = raw_manifest.replacen(
+            r#""schema":1,"#,
+            r#""schema":1,"alg":"ed25519+ml-dsa-65","#,
+            1,
+        );
+        let ed_sig = ed.sign(hybrid_manifest.as_bytes());
+        let pq_hybrid_sig = sk.sign(hybrid_manifest.as_bytes()).encode();
+
+        let mut hybrid_pub = Vec::with_capacity(ED25519_PUBKEY_LEN + MLDSA65_PUBKEY_LEN);
+        hybrid_pub.extend_from_slice(ed.public_key().as_ref());
+        hybrid_pub.extend_from_slice(&pq_pub);
+
+        let mut hybrid_sig = Vec::with_capacity(ED25519_SIG_LEN + MLDSA65_SIG_LEN);
+        hybrid_sig.extend_from_slice(ed_sig.as_ref());
+        hybrid_sig.extend_from_slice(&pq_hybrid_sig);
+
+        let verified = verify_manifest_with_alg(
+            hybrid_manifest.as_bytes(),
+            &hybrid_sig,
+            &hybrid_pub,
+            ManifestSignatureAlg::Ed25519MlDsa65,
+            1500,
+        )
+        .unwrap();
+        assert_eq!(verified.alg.as_deref(), Some("ed25519+ml-dsa-65"));
+
+        // Corrupting either half of hybrid signature fails
+        let mut bad_ed_half = hybrid_sig.clone();
+        bad_ed_half[0] ^= 0x01;
+        assert!(
+            verify_manifest_with_alg(
+                hybrid_manifest.as_bytes(),
+                &bad_ed_half,
+                &hybrid_pub,
+                ManifestSignatureAlg::Ed25519MlDsa65,
+                1500,
+            )
+            .is_err()
+        );
+
+        let mut bad_pq_half = hybrid_sig.clone();
+        bad_pq_half[ED25519_SIG_LEN] ^= 0x01;
+        assert!(
+            verify_manifest_with_alg(
+                hybrid_manifest.as_bytes(),
+                &bad_pq_half,
+                &hybrid_pub,
+                ManifestSignatureAlg::Ed25519MlDsa65,
+                1500,
+            )
+            .is_err()
+        );
+
+        // Downgrade / alg mismatch: Ed25519 signature over a manifest declaring ed25519+ml-dsa-65 fails
+        assert_eq!(
+            verify_manifest(
+                hybrid_manifest.as_bytes(),
+                ed_sig.as_ref(),
+                ed.public_key().as_ref(),
+                1500,
+            )
+            .unwrap_err(),
+            "manifest algorithm mismatch"
+        );
     }
 }

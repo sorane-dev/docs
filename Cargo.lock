@@ -10096,6 +10096,7 @@ dependencies = [
 name = "ibis-office-updater"
 version = "0.8.0"
 dependencies = [
+ "ml-dsa",
  "ring",
  "serde",
  "serde_json",

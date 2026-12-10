@@ -35,3 +35,16 @@ soraneSpot は、フォームを配布し、インストール不要のブラウ
 ## 旧リレーの運用切り替え
 
 Docs の旧配信 API `/api/delivery/v1` は終了する。新規配信は独立した Send リレーを使う。旧 URL の転送や旧データの移行を切り替えの条件に含めない。現在の Spot が使用する Durable Object の構成と保存済みデータは、Docs の配信 API の終了とは別に管理する。
+
+## 暗号アジリティーと PQC 連携方針
+
+`sorane-dev/send`（`crates/send-crypto` および `protocol/crypto-agility.ts`）は、すでに `AgilityPolicy`（`preferred` / `allowed` / `verify-only` / `denied`）、`ML-DSA-65` / `ML-DSA-87`、`ML-KEM-1024`、soraneSpot `COSE_Encrypt0` 向けの `X-Wing` ハイブリッド KEM、および CNSA 2.0 厳格プロファイルを実装済みである（[crypto-agility-and-fire-drill-ja.md](https://github.com/sorane-dev/send/blob/main/docs/design/crypto-agility-and-fire-drill-ja.md)）。
+
+この所有境界に基づき、暗号アジリティーと PQC 対応は次のように分担する。
+
+- **soraneSend 側が担う領域**: 配信封筒・Spot `COSE_Encrypt0` の `X-Wing` / `ML-KEM-1024` 化、リレー・レシートの `ML-DSA` 署名、`AgilityPolicy` による暗号ライフサイクル制御、OID4VP JAR / ホルダー鍵束縛の PQC 対応。Docs 側の旧 `/api/relay/v1`（[`www/spot/cose-envelope.ts`](../../www/spot/cose-envelope.ts)）には独自の PQC KEM を重複実装せず、Send SDK への移行によってこれらを取り込む。
+- **soraneDocs 側が担う領域**:
+  - アプリ更新マニフェスト（[`crates/ibis-office-updater/src/signed_manifest.rs`](../../crates/ibis-office-updater/src/signed_manifest.rs)）の `Ed25519+ML-DSA-65` ハイブリッド署名検証と `alg` ダウングレード防止。
+  - PDF CMS 署名・検証（[`crates/ibis-pdf/src/signature_cms.rs`](../../crates/ibis-pdf/src/signature_cms.rs)、[`signing.rs`](../../crates/ibis-pdf/src/signing.rs)）の `ML-DSA-87` / 任意ハッシュ範囲への対応。
+  - VC 発行基盤（[`crates/sorane-vc/src/sd_jwt.rs`](../../crates/sorane-vc/src/sd_jwt.rs) の `JwsSigner`）とクロスデバイス QR エンベロープ（[`www/sorane-webcrypto-vc.ts`](../../www/sorane-webcrypto-vc.ts) の `v: 2` HKDF-SHA256 導出）のアルゴリズム抽象化。
+
