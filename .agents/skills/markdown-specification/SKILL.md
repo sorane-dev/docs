@@ -13,8 +13,8 @@ Use [the Markdown block guide](../../../assets/help/ja/markdown-blocks.md) to ch
 2. Choose a fence that matches the source of truth:
    - **API & schema contracts**: `openapi`, `json-schema`, `api`, `protobuf` / `proto`, `graphql`, `asyncapi`.
    - **Behavior, rules & verification**: `state-table` (validated for reachability and unknown target states), `gherkin`, `dmn` / `decision-table`, `test-vectors`, `bpmn-yaml`.
-   - **Architecture & diagrams**: `arch`, `tree`, `mermaid`, and `ascii-art` / `aasvg` / `ditaa` / `rfc-diagram` (pure-Rust SVG renderer supporting both IETF RFC packet headers and box-and-arrow diagrams).
-   - **Governance, operations & security**: `rev-history` (revision log + approval seal block), `adr`, `roadmap`, `raci`, `slo`, `stride`, `incident`.
+   - **Architecture & diagrams**: `arch` / `c4` (YAML declarative with 5-CSP `aws:` / `azure:` / `gcp:` / `oci:` / `sakura:` icons and `boundary` / `region` / `cidr` / `account` zone metadata), `tree`, `mermaid`, and `ascii-art` / `aasvg` / `ditaa` / `rfc-diagram` (pure-Rust SVG renderer supporting both IETF RFC packet headers and box-and-arrow diagrams).
+   - **Governance, operations, cloud & security**: `rev-history` (revision log + approval seal block), `adr`, `roadmap`, `raci`, `slo`, `stride`, `incident`, `finding` / `vuln`, `fw-rule` / `network-matrix`, and `iam-matrix`.
 3. **Separate visual UI mockups from item specifications**:
    - Put interactive/visual HTML mockups in ```` ```browser html annotate=true ```` with `data-spec-id="F-01"` attributes to auto-overlay red callout pins.
    - Put the structured field contract (labels, types, lengths, validations, API bindings, `req: REQ-*`) in ```` ```ui-spec ````.
