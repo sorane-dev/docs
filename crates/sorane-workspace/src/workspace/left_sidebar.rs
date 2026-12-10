@@ -660,6 +660,161 @@ impl SoraneWorkspace {
                     list = list.child(switcher);
                 }
                 if query.is_empty() {
+                    if !self.bookmarks.is_empty() {
+                        let mut bm_box = v_flex()
+                            .px_2()
+                            .py_1()
+                            .gap(px(2.))
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.muted_foreground)
+                                    .child("★ ブックマーク"),
+                            );
+                        let mut any_bm = false;
+                        for (idx, rel) in self.bookmarks.iter().enumerate() {
+                            if !vault.files().iter().any(|p| p == rel) {
+                                continue;
+                            }
+                            any_bm = true;
+                            let path_open = vault.root().join(rel);
+                            let rel_remove = rel.clone();
+                            let name = rel.rsplit('/').next().unwrap_or(rel).to_owned();
+                            bm_box = bm_box.child(
+                                h_flex()
+                                    .id(SharedString::from(format!("ws-bm-{idx}")))
+                                    .px_1()
+                                    .py(px(2.))
+                                    .rounded(px(4.))
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_1()
+                                    .hover(|s| s.bg(theme.secondary))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("ws-bm-open-{idx}")))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .cursor_pointer()
+                                            .child(format!("★ {name}"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_path_in_active_pane(
+                                                    path_open.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!("ws-bm-del-{idx}")))
+                                            .ghost()
+                                            .xsmall()
+                                            .label("×")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_bookmark(&rel_remove, cx);
+                                            })),
+                                    ),
+                            );
+                        }
+                        if any_bm {
+                            list = list.child(bm_box);
+                        }
+                    }
+
+                    let templates: Vec<&String> = vault
+                        .files()
+                        .iter()
+                        .filter(|f| {
+                            let lower = f.to_ascii_lowercase();
+                            (lower.starts_with("templates/") || lower.starts_with("_templates/"))
+                                && (lower.ends_with(".md")
+                                    || lower.ends_with(".markdown")
+                                    || lower.ends_with(".txt"))
+                        })
+                        .collect();
+                    if !templates.is_empty() {
+                        let mut tpl_box = v_flex()
+                            .px_2()
+                            .py_1()
+                            .gap(px(2.))
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.muted_foreground)
+                                    .child("📄 テンプレート"),
+                            );
+                        for (idx, rel) in templates.into_iter().take(12).enumerate() {
+                            let tpl_path = vault.root().join(rel);
+                            let tpl_name = rel.rsplit('/').next().unwrap_or(rel).to_owned();
+                            let stem = tpl_name
+                                .strip_suffix(".md")
+                                .or_else(|| tpl_name.strip_suffix(".markdown"))
+                                .unwrap_or(&tpl_name)
+                                .to_owned();
+                            tpl_box = tpl_box.child(
+                                h_flex()
+                                    .id(SharedString::from(format!("ws-tpl-{idx}")))
+                                    .px_1()
+                                    .py(px(2.))
+                                    .rounded(px(4.))
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_1()
+                                    .hover(|s| s.bg(theme.secondary))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .child(tpl_name),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!("ws-tpl-new-{idx}")))
+                                            .ghost()
+                                            .xsmall()
+                                            .label("新規")
+                                            .tooltip("このテンプレートから新しいノートを作成")
+                                            .on_click(cx.listener({
+                                                let tpl_path = tpl_path.clone();
+                                                let stem = stem.clone();
+                                                move |this, _, window, cx| {
+                                                    this.create_note_from_template(
+                                                        &tpl_path,
+                                                        &stem,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!("ws-tpl-ins-{idx}")))
+                                            .ghost()
+                                            .xsmall()
+                                            .label("挿入")
+                                            .tooltip("編集中のノートのカーソル位置へ挿入")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.insert_template_into_editor(
+                                                    &tpl_path,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
+                            );
+                        }
+                        list = list.child(tpl_box);
+                    }
+
                     if let Some(create) = self.inline_vault_create.as_ref()
                         && create.parent_dir.is_empty()
                     {

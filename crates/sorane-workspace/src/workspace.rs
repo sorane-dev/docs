@@ -42,7 +42,7 @@ use sorane_github::{
 
 use crate::actions::*;
 use crate::github::{self, GitHubSession};
-use crate::local_graph::{LinkDirection, compute_local_graph_layout};
+use crate::local_graph::LinkDirection;
 use crate::model::*;
 #[cfg(not(target_family = "wasm"))]
 use crate::binary_panel::{diff_files_for_panel, execute_rescue_for_panel, inspect_file_for_panel};
@@ -165,6 +165,19 @@ pub struct SoraneWorkspace {
 
     // Quick Switcher / Command Palette overlay (`Cmd/Ctrl+O` / `Cmd/Ctrl+P`)
     pub(crate) quick_switcher: Option<QuickSwitcherState>,
+    last_key_open_bracket: bool,
+
+    // Inline Properties bar & Vault Bookmarks
+    pub(crate) properties_bar_expanded: bool,
+    pub(crate) properties_adding: bool,
+    pub(crate) properties_key_input: Entity<InputState>,
+    pub(crate) properties_val_input: Entity<InputState>,
+    pub(crate) bookmarks: Vec<String>,
+
+    // Extended Local Graph controls
+    pub(crate) graph_hops: u8,
+    pub(crate) graph_filter_markdown_only: bool,
+    pub(crate) graph_expanded: bool,
 
     // GitHub App Vault integration (Device Flow + GIT_ASKPASS sync)
     github_session: Option<GitHubSession>,
@@ -313,6 +326,10 @@ impl SoraneWorkspace {
                     this.github_push_current_vault(window, cx);
                 }
             });
+        let properties_key_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("項目名 (status / topic / tags)…"));
+        let properties_val_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("値…"));
         let base_view = crate::base_view::BaseViewUiState::new(window, cx);
         let base_search_sub = cx.subscribe(&base_view.search_input, |_this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -378,6 +395,15 @@ impl SoraneWorkspace {
             base_view,
             _base_search_sub: base_search_sub,
             quick_switcher: None,
+            last_key_open_bracket: false,
+            properties_bar_expanded: true,
+            properties_adding: false,
+            properties_key_input,
+            properties_val_input,
+            bookmarks: Vec::new(),
+            graph_hops: 1,
+            graph_filter_markdown_only: false,
+            graph_expanded: false,
             github_session: saved_github_session,
             github_catalog: None,
             github_repo_filter,
@@ -2118,6 +2144,131 @@ impl SoraneWorkspace {
         self.create_and_open_vault_note(full_path, &today, false, window, cx);
     }
 
+    fn read_vault_template_text(&self, template_path: &Path) -> Option<String> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            std::fs::read_to_string(template_path).ok()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let vault = self.vault.as_ref()?;
+            let rel = vault.relative_path_for(template_path)?;
+            vault.web_file_bytes(&rel).map(|b| String::from_utf8_lossy(b).into_owned())
+        }
+    }
+
+    fn expand_template_text(raw: &str, title: &str) -> String {
+        let today = today_iso_date();
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let hh = (secs / 3600) % 24;
+        let mm = (secs / 60) % 60;
+        let time_str = format!("{hh:02}:{mm:02}");
+        raw.replace("{{date}}", &today)
+            .replace("{{DATE}}", &today)
+            .replace("{{time}}", &time_str)
+            .replace("{{TIME}}", &time_str)
+            .replace("{{title}}", title)
+            .replace("{{TITLE}}", title)
+    }
+
+    pub(crate) fn create_note_from_template(
+        &mut self,
+        template_path: &Path,
+        template_stem: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let Some(raw) = self.read_vault_template_text(template_path) else {
+            self.vault_notice = Some("テンプレートを読み込めませんでした".into());
+            cx.notify();
+            return;
+        };
+        let today = today_iso_date();
+        let mut idx = 1usize;
+        let (rel, title) = loop {
+            let candidate_title = if idx == 1 {
+                format!("{today}-{template_stem}")
+            } else {
+                format!("{today}-{template_stem}-{idx}")
+            };
+            let candidate_rel = format!("{candidate_title}.md");
+            if !vault.files().iter().any(|f| f == &candidate_rel)
+                && !vault.root().join(&candidate_rel).exists()
+            {
+                break (candidate_rel, candidate_title);
+            }
+            idx += 1;
+        };
+        let content = Self::expand_template_text(&raw, &title);
+        let full_path = vault.root().join(&rel);
+        #[cfg(target_family = "wasm")]
+        {
+            self.hydrate_web_vault_file(rel.clone(), content.clone(), cx);
+            ibis_office_shell::web::persist_web_vault_file(&rel, content.as_bytes());
+            self.open_web_bytes_tab_with_path(
+                Some(full_path),
+                rel.clone(),
+                content.into_bytes(),
+                false,
+                window,
+                cx,
+            );
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if let Err(err) = std::fs::write(&full_path, content.as_bytes()) {
+                self.vault_status = Some(format!("ノートを作成できませんでした: {err}").into());
+                cx.notify();
+                return;
+            }
+            self.refresh_vault_folder(window, cx);
+            self.open_path_in_active_pane(full_path, window, cx);
+        }
+        self.vault_notice = Some(format!("テンプレートから作成しました: {rel}").into());
+        cx.notify();
+    }
+
+    pub(crate) fn insert_template_into_editor(
+        &mut self,
+        template_path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(raw) = self.read_vault_template_text(template_path) else {
+            self.vault_notice = Some("テンプレートを読み込めませんでした".into());
+            cx.notify();
+            return;
+        };
+        let title = self
+            .active_vault_relative(cx)
+            .and_then(|rel| {
+                rel.rsplit('/')
+                    .next()
+                    .map(|n| n.strip_suffix(".md").unwrap_or(n).to_owned())
+            })
+            .unwrap_or_else(|| "Untitled".to_owned());
+        let expanded = Self::expand_template_text(&raw, &title);
+        let inserted = self.active_editor(cx).is_some_and(|ed| {
+            ed.update(cx, |ed, cx| {
+                ibis_office_shell::variant_input::insert_text_at_caret(ed, &expanded, 0, window, cx)
+            })
+        });
+        if inserted {
+            self.vault_notice = Some("テンプレートを挿入しました".into());
+        } else {
+            cx.write_to_clipboard(ClipboardItem::new_string(expanded));
+            self.vault_notice =
+                Some("テンプレートをコピーしました（⌘V / Ctrl+V で貼り付け）".into());
+        }
+        cx.notify();
+    }
+
     fn snapshot_session(&self, cx: &App) -> WorkspaceSession {
         let split_ratio = match self.layout {
             SplitLayout::Single(_) => None,
@@ -2174,6 +2325,7 @@ impl SoraneWorkspace {
             panes,
             selected_profile_path: self.form_assist.selected_profile_path.clone(),
             selected_base_view: self.base_view.selected_view_path.clone(),
+            bookmarks: self.bookmarks.clone(),
         }
     }
 
@@ -2183,6 +2335,7 @@ impl SoraneWorkspace {
             && snap.panes.is_empty()
             && snap.selected_profile_path.is_none()
             && snap.selected_base_view.is_none()
+            && snap.bookmarks.is_empty()
         {
             return false;
         }
@@ -2202,6 +2355,7 @@ impl SoraneWorkspace {
         self.right_sidebar_open = session.right_sidebar_open;
         self.right_panel = session.right_panel;
         self.right_sidebar_width = clamp_right_sidebar_width(session.right_sidebar_width);
+        self.bookmarks = session.bookmarks.clone();
         if let Some(ref prof) = session.selected_profile_path {
             self.form_assist.selected_profile_path = Some(prof.clone());
         }
@@ -3329,6 +3483,38 @@ impl Render for SoraneWorkspace {
                 if this.on_quick_switcher_key_down(event, window, cx) {
                     window.prevent_default();
                     cx.stop_propagation();
+                    return;
+                }
+                let mods = event.keystroke.modifiers;
+                let key = event.keystroke.key.as_str();
+                if this.quick_switcher.is_none()
+                    && this.vault.is_some()
+                    && !mods.platform
+                    && !mods.control
+                    && !mods.alt
+                    && this
+                        .active_editor(cx)
+                        .is_some_and(|ed| ed.read(cx).focus_handle.is_focused(window))
+                {
+                    let is_open_bracket = key == "["
+                        || event.keystroke.key_char.as_deref() == Some("[");
+                    if is_open_bracket {
+                        if this.last_key_open_bracket {
+                            this.last_key_open_bracket = false;
+                            let weak = cx.entity().downgrade();
+                            window.on_next_frame(move |window, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.open_link_inserter_replacing(2, window, cx);
+                                });
+                            });
+                        } else {
+                            this.last_key_open_bracket = true;
+                        }
+                    } else if key != "shift" {
+                        this.last_key_open_bracket = false;
+                    }
+                } else if key != "shift" {
+                    this.last_key_open_bracket = false;
                 }
             }))
             .on_action(cx.listener(|this, _: &QuickSwitcher, window, cx| {

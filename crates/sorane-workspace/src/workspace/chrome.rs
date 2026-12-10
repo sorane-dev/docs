@@ -525,8 +525,235 @@ impl SoraneWorkspace {
                 }),
             )
             .when(!hide_tabs, |pane_el| pane_el.child(tab_strip))
+            .when(!hide_tabs && pane_id == self.active_pane, |pane_el| {
+                pane_el.children(self.render_inline_properties_bar(cx))
+            })
             .child(div().flex_1().min_w_0().min_h_0().w_full().child(editor_view))
             .into_any_element()
+    }
+
+    pub(crate) fn toggle_bookmark(&mut self, rel: &str, cx: &mut Context<Self>) {
+        if let Some(pos) = self.bookmarks.iter().position(|b| b == rel) {
+            self.bookmarks.remove(pos);
+            self.vault_notice = Some(format!("ブックマーク解除: {rel}").into());
+        } else {
+            self.bookmarks.push(rel.to_owned());
+            self.vault_notice = Some(format!("ブックマーク追加: {rel}").into());
+        }
+        let _ = self.save_workspace_session(cx);
+        cx.notify();
+    }
+
+    fn save_active_inline_property(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rel) = self.active_vault_relative(cx) else {
+            return;
+        };
+        #[allow(unused_mut)]
+        let mut vault = match self.vault.clone() {
+            Some(v) => v,
+            None => return,
+        };
+        let raw_key = self.properties_key_input.read(cx).value().trim().to_owned();
+        let raw_val = self.properties_val_input.read(cx).value().trim().to_owned();
+        if raw_key.is_empty() || raw_val.is_empty() {
+            return;
+        }
+        let key_lower = raw_key.to_ascii_lowercase();
+        let mut updates = std::collections::BTreeMap::new();
+        let mut tags_update: Option<Vec<String>> = None;
+        if key_lower == "tags" || key_lower == "tag" || raw_key == "#" || raw_key == "タグ" {
+            let mut merged: Vec<String> = vault
+                .base_objects()
+                .iter()
+                .find(|o| o.path == rel)
+                .map(|o| o.tags.clone())
+                .unwrap_or_default();
+            for part in raw_val.split(|c: char| c == ',' || c.is_whitespace()) {
+                let t = part.trim().trim_start_matches('#');
+                if !t.is_empty() && !merged.iter().any(|x| x == t) {
+                    merged.push(t.to_owned());
+                }
+            }
+            tags_update = Some(merged);
+        } else {
+            updates.insert(
+                raw_key,
+                Some(ibis_formats::base_view::PropertyValue::Text(raw_val)),
+            );
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        let res = vault
+            .set_object_properties(&rel, &updates, tags_update.as_deref())
+            .map(|_| ());
+        #[cfg(target_family = "wasm")]
+        let res = {
+            let is_connected = vault.is_connected_web_vault();
+            vault
+                .with_updated_object_properties_persisted(&rel, &updates, tags_update.as_deref())
+                .map(|(updated, written_rel, written_text)| {
+                    vault = Arc::new(updated);
+                    if is_connected {
+                        ibis_office_shell::web::persist_web_vault_file(
+                            &written_rel,
+                            written_text.as_bytes(),
+                        );
+                    }
+                })
+        };
+        match res {
+            Ok(()) => {
+                #[cfg(not(target_family = "wasm"))]
+                self.refresh_vault_folder(window, cx);
+                #[cfg(target_family = "wasm")]
+                {
+                    let _ = window;
+                    self.vault = Some(vault);
+                }
+                self.properties_key_input.update(cx, |s, cx| s.set_value("", window, cx));
+                self.properties_val_input.update(cx, |s, cx| s.set_value("", window, cx));
+                self.properties_adding = false;
+                self.vault_notice = Some("プロパティを保存しました".into());
+            }
+            Err(err) => {
+                self.vault_notice = Some(format!("プロパティ保存に失敗: {err}").into());
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_inline_properties_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let rel = self.active_vault_relative(cx)?;
+        let vault = self.vault.as_ref()?;
+        let theme = cx.theme().clone();
+        let is_bookmarked = self.bookmarks.iter().any(|b| b == &rel);
+        let obj = vault.base_objects().into_iter().find(|o| o.path == rel);
+
+        let mut row = h_flex()
+            .id("inline-properties-bar")
+            .w_full()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py(px(3.))
+            .bg(theme.tab_bar)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                Button::new("props-toggle-btn")
+                    .ghost()
+                    .xsmall()
+                    .label(if self.properties_bar_expanded {
+                        "▾ プロパティ"
+                    } else {
+                        "▸ プロパティ"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.properties_bar_expanded = !this.properties_bar_expanded;
+                        cx.notify();
+                    })),
+            );
+
+        let bookmark_rel = rel.clone();
+        row = row.child(
+            Button::new("props-bookmark-btn")
+                .ghost()
+                .xsmall()
+                .label(if is_bookmarked { "★" } else { "☆" })
+                .tooltip(if is_bookmarked {
+                    "ブックマークを解除"
+                } else {
+                    "このファイルをブックマーク"
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_bookmark(&bookmark_rel, cx);
+                })),
+        );
+
+        if self.properties_bar_expanded {
+            if let Some(ref obj) = obj {
+                let mut shown = 0usize;
+                for (k, prop) in &obj.properties {
+                    if matches!(
+                        k.as_str(),
+                        "title" | "kind" | "modified" | "size_bytes" | "row_count_est" | "column_count"
+                    ) {
+                        continue;
+                    }
+                    let val = prop.value.display_text();
+                    if val.trim().is_empty() {
+                        continue;
+                    }
+                    shown += 1;
+                    if shown > 6 {
+                        break;
+                    }
+                    row = row.child(
+                        div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(theme.secondary)
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .child(format!("{k}: {val}")),
+                    );
+                }
+                for tag in obj.tags.iter().take(6) {
+                    row = row.child(
+                        div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(999.))
+                            .bg(theme.accent)
+                            .text_xs()
+                            .text_color(theme.accent_foreground)
+                            .child(format!("#{tag}")),
+                    );
+                }
+            }
+            row = row.child(
+                Button::new("props-add-btn")
+                    .ghost()
+                    .xsmall()
+                    .label(if self.properties_adding { "×" } else { "+ プロパティ" })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.properties_adding = !this.properties_adding;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        if self.properties_bar_expanded && self.properties_adding {
+            let editor_row = h_flex()
+                .w_full()
+                .items_center()
+                .gap_1()
+                .pt(px(2.))
+                .child(div().w(px(150.)).child(Input::new(&self.properties_key_input).xsmall()))
+                .child(div().w(px(180.)).child(Input::new(&self.properties_val_input).xsmall()))
+                .child(
+                    Button::new("props-save-btn")
+                        .primary()
+                        .xsmall()
+                        .label("保存")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.save_active_inline_property(window, cx);
+                        })),
+                );
+            return Some(
+                v_flex()
+                    .w_full()
+                    .child(row)
+                    .child(div().px_2().pb_1().bg(theme.tab_bar).border_b_1().border_color(theme.border).child(editor_row))
+                    .into_any_element(),
+            );
+        }
+
+        Some(row.into_any_element())
     }
 
     pub(super) fn render_panes_area(&self, cx: &mut Context<Self>) -> AnyElement {
