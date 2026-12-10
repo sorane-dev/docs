@@ -15,6 +15,11 @@ pub use crypto::is_cbom_inventory;
 pub use crypto::migration_ledger_xlsx as cbom_migration_xlsx;
 pub use crypto::reconcile_cbom_with_files_xlsx;
 pub use crypto::refresh_migration_ledger_xlsx as refresh_cbom_migration_xlsx;
+pub use crypto::{
+    CryptoAgilityPath, CryptoAgilityReport, analyze_crypto_dependency_paths,
+    audit_signed_documents_xlsx, cbom_from_tls_scan, crypto_agility_xlsx,
+    pqc_milestone_progress_markdown,
+};
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod build_search;
 mod ledger;
