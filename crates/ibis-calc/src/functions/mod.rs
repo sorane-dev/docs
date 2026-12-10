@@ -19,6 +19,7 @@ mod dist;
 mod engineering;
 mod ets;
 mod field_match;
+pub use field_match::field_match_grade;
 mod financial;
 mod groupby;
 mod identifier_match;

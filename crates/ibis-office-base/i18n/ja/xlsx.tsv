@@ -3038,7 +3038,12 @@ xlsx.data-cleanse.format-corp	法人番号
 xlsx.data-cleanse.format-empty	選択範囲に形式異常や正規化候補はありません。
 xlsx.data-cleanse.format-invalid	形式不正
 xlsx.variant-review.unavailable	異体字辞書が組み込まれていないか、読み込めません。
-xlsx.variant-review.title	異体字を考慮して照合…
+xlsx.variant-review.title	表記揺れを考慮して照合
+xlsx.variant-review.status	表記揺れ照合（基準: {row}行目）— 一致 {matched} / 要確認 {review} / 不一致 {mismatch}
+xlsx.variant-review.cleared	表記揺れ照合の表示を解除しました
+xlsx.variant-review.no-columns	照合対象の列（氏名・振り仮名・生年月日・住所など）が見つかりません
+xlsx.variant-review.banner-text	名寄せ候補列を検出しました（{columns}）— 表記揺れを考慮して照合できます
+xlsx.variant-review.banner-enable	表記揺れ照合を有効にする
 xlsx.variant-review.explanation	選択範囲の文字列を異体字クラスタに基づいて照合します。候補は同一人物や安全な置換を意味しません。セルの値は変更しません。
 xlsx.variant-review.empty	異なる表記の一致候補はありません。
 xlsx.variant-review.group	一致候補

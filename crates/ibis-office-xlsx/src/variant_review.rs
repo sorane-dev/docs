@@ -1,409 +1,280 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) masanork
-//! Read-only comparison of strings under the variant cluster relation.
+//! Non-destructive field attribute inference and variant-tolerant cell reconciliation
+//! (`SORANE.FIELDMATCH`) rendered directly as green/yellow/red cell highlights.
+
 use crate::ext::*;
 use crate::shell::{
-    chrome::{ActionButtonKind, ActionDefinition, SidebarPanel, action_bar},
     editor::BaseEditor,
-    i18n::text,
+    i18n::{format as tr_format, text},
+    icons::Material,
 };
-use gpui_kit::component::v_flex;
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::*;
-use ibis_doc_model::variant_clusters::{self, VariantClusters};
-use ibis_doc_model::{CellRange, CellValue, Sheet, cell_name};
-use std::collections::BTreeMap;
+use ibis_doc_model::SlideId;
+use ibis_doc_model::field_match_review::{
+    FieldMatchReviewResult, InferredFieldMode, MatchGrade, detect_table_range,
+    evaluate_sheet_field_match, probe_sheet_field_match_columns,
+};
 
-const MAX_CELLS: usize = 100_000;
-const MAX_GROUPS: usize = 200;
-const MAX_LOCATIONS: usize = 10;
-const MAX_FORMS: usize = 20;
-const MAX_TEXT_CHARS: usize = 4096;
-const MAX_TOTAL_CHARS: usize = 1_000_000;
-#[derive(Default)]
-struct Form {
-    count: usize,
-    cells: Vec<(u32, u32)>,
+const MATCH_FILL: u32 = 0x22C55E38;
+const REVIEW_FILL: u32 = 0xEAB30848;
+const MISMATCH_FILL: u32 = 0xEF44443D;
+const REFERENCE_BORDER: u32 = 0x16A34A99;
+
+pub(crate) struct VariantReviewHighlights {
+    pub(crate) slide: SlideId,
+    pub(crate) result: FieldMatchReviewResult,
 }
-struct MatchGroup {
-    forms: Vec<(String, Form)>,
-    more_forms: usize,
+
+pub(crate) struct VariantReviewNotice {
+    pub(crate) slide: SlideId,
+    pub(crate) columns: Vec<(u32, InferredFieldMode)>,
 }
-pub(crate) struct VariantReviewPanel {
-    available: bool,
-    matches: Vec<MatchGroup>,
-    skipped: usize,
-    truncated: bool,
-    pup_fonts: super::variant_pup_fonts::PupFonts,
-}
-fn variation_selector(c: char) -> bool {
-    matches!(c as u32, 0xfe00..=0xfe0f | 0xe0100..=0xe01ef)
-}
-// Cluster numbers are outside the Unicode scalar range, so unmapped characters
-// can never collide with a dictionary group. No normalization beyond clustering.
-fn key(value: &str, dict: &VariantClusters) -> Option<Vec<u32>> {
-    let mut out = Vec::new();
-    for c in value.chars() {
-        if variation_selector(c) || out.len() == MAX_TEXT_CHARS {
-            return None;
-        }
-        out.push(dict.cluster_index(c).map_or(c as u32, |g| 0x110000 + g));
-    }
-    Some(out)
-}
-fn candidates(
-    sheet: &Sheet,
-    range: CellRange,
-    dict: &VariantClusters,
-) -> (Vec<MatchGroup>, usize, bool) {
-    let mut cells: Vec<_> = sheet
-        .cells
-        .iter()
-        .filter(|c| {
-            c.row >= range.first_row
-                && c.row <= range.last_row
-                && c.column >= range.first_column
-                && c.column <= range.last_column
-        })
-        .collect();
-    cells.sort_by_key(|c| (c.row, c.column));
-    let mut indexed: BTreeMap<Vec<u32>, BTreeMap<String, Form>> = BTreeMap::new();
-    let mut skipped = 0;
-    let mut visited = 0;
-    let mut total_chars = 0;
-    let mut truncated = false;
-    for cell in cells {
-        let CellValue::Text(value) = &cell.value else {
-            continue;
-        };
-        if value.is_empty() {
-            continue;
-        }
-        if visited == MAX_CELLS {
-            truncated = true;
-            break;
-        }
-        visited += 1;
-        let Some(key) = key(value, dict) else {
-            skipped += 1;
-            continue;
-        };
-        total_chars += key.len();
-        if total_chars > MAX_TOTAL_CHARS {
-            truncated = true;
-            break;
-        }
-        let form = indexed
-            .entry(key)
-            .or_default()
-            .entry(value.clone())
-            .or_default();
-        form.count += 1;
-        if form.cells.len() < MAX_LOCATIONS {
-            form.cells.push((cell.row, cell.column));
-        }
-    }
-    let mut matches = Vec::new();
-    for (_, forms) in indexed {
-        if forms.len() < 2 {
-            continue;
-        }
-        if matches.len() == MAX_GROUPS {
-            truncated = true;
-            break;
-        }
-        let more_forms = forms.len().saturating_sub(MAX_FORMS);
-        matches.push(MatchGroup {
-            forms: forms.into_iter().take(MAX_FORMS).collect(),
-            more_forms,
-        });
-    }
-    (matches, skipped, truncated)
-}
+
 #[ibis_office_macros::editor_ext(VariantReview)]
 impl BaseEditor {
-    pub fn open_sheet_variant_review(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_cell_edit(cx);
-        let Some(range) = self.selected_range() else {
+    pub fn variant_review_active(&self) -> bool {
+        self.sheet_state().is_some_and(|s| {
+            s.variant_review_highlights
+                .as_ref()
+                .is_some_and(|h| h.slide == self.current_slide)
+        })
+    }
+
+    /// Run a lightweight, bounded probe after initial render to detect matchable columns
+    /// and surface a non-intrusive recommendation banner.
+    pub fn probe_variant_review_notice(&mut self, cx: &mut Context<Self>) {
+        if self.variant_review_active() {
             return;
-        };
+        }
         let Some((_, sheet)) = self.current_sheet() else {
             return;
         };
-        let (available, matches, skipped, truncated) = match variant_clusters::embedded() {
-            Some(dict) => {
-                let (m, s, t) = candidates(sheet, range, dict);
-                (true, m, s, t)
-            }
-            None => (false, Vec::new(), 0, false),
+        let Some(columns) = probe_sheet_field_match_columns(sheet) else {
+            return;
         };
-        let pup_fonts = super::variant_pup_fonts::PupFonts::discover(cx);
-        let s = self.wb_mut();
-        s.custom_format = None;
-        s.page_setup = false;
-        s.names = None;
-        s.validation = None;
-        s.find = None;
-        s.link = None;
-        s.conditional_edit = None;
-        s.sort_edit = None;
-        s.close_settings();
-        s.panels.variant_review = Some(VariantReviewPanel {
-            available,
-            matches,
-            skipped,
-            truncated,
-            pup_fonts,
-        });
-        self.sidebar_open = true;
+        let slide = self.current_slide;
+        if let Some(s) = self.sheet_state_mut() {
+            s.variant_review_notice = Some(VariantReviewNotice { slide, columns });
+        }
         cx.notify();
     }
-    pub fn sheet_variant_review_panel(&mut self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
-        let p = self.sheet_state()?.panels.variant_review.as_ref()?;
-        let mut body = v_flex().gap_2().px(px(18.)).py(px(8.)).child(
-            div()
-                .text_sm()
-                .child(text("xlsx.variant-review.explanation")),
-        );
-        if !p.available {
-            body = body.child(
-                div()
-                    .text_sm()
-                    .child(text("xlsx.variant-review.unavailable")),
-            );
-        } else if p.matches.is_empty() {
-            body = body.child(div().text_sm().child(text("xlsx.variant-review.empty")));
-        }
-        for (index, group) in p.matches.iter().enumerate() {
-            let mut block = v_flex()
-                .gap_1()
-                .py(px(4.))
-                .child(div().text_sm().child(format!(
-                    "{} {}",
-                    text("xlsx.variant-review.group"),
-                    index + 1
-                )));
-            let characters: Vec<Vec<char>> = group
-                .forms
-                .iter()
-                .map(|(value, _)| value.chars().collect())
-                .collect();
-            let different: Vec<usize> = (0..characters[0].len())
-                .filter(|&pos| {
-                    characters
-                        .iter()
-                        .skip(1)
-                        .any(|row| row[pos] != characters[0][pos])
-                })
-                .collect();
-            for ((value, form), chars) in group.forms.iter().zip(&characters) {
-                let mut codes = different
-                    .iter()
-                    .take(12)
-                    .map(|&pos| format!("U+{:04X}", chars[pos] as u32))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if different.len() > 12 {
-                    codes.push_str(" …");
-                }
-                let mut cells = form
-                    .cells
-                    .iter()
-                    .map(|(r, c)| cell_name(*c, *r))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                if form.count > form.cells.len() {
-                    cells.push_str(", …");
-                }
-                let line = format!(
-                    "{} [{}]　({}: {} / {})",
-                    value,
-                    codes,
-                    text("xlsx.variant-review.cells"),
-                    cells,
-                    form.count
-                );
-                let (line, overrides) = p.pup_fonts.display(&line);
-                // Highlights create run boundaries; font-family overrides then preserve
-                // the original UTF-8 and inherit the surrounding UI style.
-                let boundaries = overrides
-                    .iter()
-                    .map(|(range, _)| (range.clone(), HighlightStyle::default()))
-                    .collect::<Vec<_>>();
-                let line = StyledText::new(line)
-                    .with_highlights(boundaries)
-                    .with_font_family_overrides(overrides);
-                block = block.child(div().text_sm().child(line));
-            }
-            if group.more_forms > 0 {
-                block = block.child(div().text_sm().child(format!(
-                    "{} {}",
-                    text("xlsx.variant-review.more-forms"),
-                    group.more_forms
-                )));
-            }
-            body = body.child(block);
-        }
-        if p.skipped > 0 {
-            body = body.child(div().text_sm().child(format!(
-                "{} {}",
-                text("xlsx.variant-review.skipped"),
-                p.skipped
-            )));
-        }
-        if p.truncated {
-            body = body.child(div().text_sm().child(text("xlsx.variant-review.truncated")));
-        }
-        let footer = action_bar().action(
-            ActionDefinition::new("variant-review-close", "", ActionButtonKind::Normal)
-                .label(text("_shell.close"))
-                .on_click(cx.listener(|e, _, w, cx| e.close_dialog(w, cx))),
-        );
-        Some(SidebarPanel::with_footer(
-            text("xlsx.variant-review.title"),
-            body.into_any_element(),
-            footer,
-        ))
-    }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::{MAX_TEXT_CHARS, VariantClusters, candidates, key};
-    use ibis_doc_model::{CellKind, CellRange, CellValue, Sheet, SheetCell};
-    fn dictionary() -> VariantClusters {
-        let mut v = vec![0; 16 + 4352 * 2];
-        v[0..4].copy_from_slice(&4u32.to_le_bytes());
-        v[4..8].copy_from_slice(&2u32.to_le_bytes());
-        v[8..12].copy_from_slice(&1u32.to_le_bytes());
-        v[16..18].copy_from_slice(&1u16.to_le_bytes());
-        let mut page = [0u8; 36];
-        page[12..16].copy_from_slice(&30u32.to_le_bytes());
-        v.extend(page);
-        for x in [0u16, 0, 1, 1] {
-            v.extend(x.to_le_bytes());
+    pub fn dismiss_variant_review_banner(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = self.sheet_state_mut() {
+            s.variant_review_notice = None;
         }
-        for x in [0u32, 2, 4, 0x41, 0x43, 0x41, 0x42, 0x43, 0x44] {
-            v.extend(x.to_le_bytes());
+        cx.notify();
+    }
+
+    pub(crate) fn render_variant_review_banner(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.variant_review_active() {
+            return None;
         }
-        VariantClusters::from_bytes(v).unwrap()
+        let notice = self
+            .sheet_state()?
+            .variant_review_notice
+            .as_ref()
+            .filter(|n| n.slide == self.current_slide)?;
+        let is_ja = text("xlsx.variant-review.banner-enable") == "表記揺れ照合を有効にする";
+        let cols_summary: String = notice
+            .columns
+            .iter()
+            .take(5)
+            .map(|(_, mode)| {
+                if is_ja {
+                    mode.label_ja()
+                } else {
+                    mode.as_str()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(if is_ja { "・" } else { ", " });
+        let text_color = rgb(0x1e4620);
+        Some(
+            h_flex()
+                .id("variant-review-banner")
+                .w_full()
+                .py_1()
+                .px_3()
+                .bg(rgb(0xedf7ed))
+                .border_b_1()
+                .border_color(rgb(0xb7dfb9))
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(Icon::new(Material("rule")).size(px(16.)).text_color(text_color))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(text_color)
+                                .child(tr_format(
+                                    "xlsx.variant-review.banner-text",
+                                    &[("columns", &cols_summary)],
+                                )),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            crate::shell::chrome::action_button("variant-review-banner-enable")
+                                .small()
+                                .ghost()
+                                .label(text("xlsx.variant-review.banner-enable"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_sheet_variant_review(window, cx);
+                                })),
+                        )
+                        .child(
+                            crate::shell::chrome::action_button("variant-review-banner-close")
+                                .small()
+                                .label(text("xlsx.links-banner.close"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dismiss_variant_review_banner(cx);
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
-    fn cell(row: u32, value: &str) -> SheetCell {
-        SheetCell {
-            row,
-            column: 0,
-            value: CellValue::Text(value.into()),
-            text: value.into(),
-            kind: CellKind::Text,
-            formula: None,
-            style: 0,
-            phonetic: None,
-            runs: None,
-        }
-    }
-    fn range() -> CellRange {
-        CellRange {
-            first_row: 0,
-            last_row: 7,
-            first_column: 0,
-            last_column: 0,
-        }
-    }
-    #[test]
-    fn comparison_keeps_unrelated_characters_and_ivs_separate() {
-        let d = dictionary();
-        assert_eq!(key("AC", &d), key("BD", &d));
-        assert_ne!(key("AC", &d), key("BCx", &d));
-        assert_ne!(key("A", &d), key("C", &d));
-        assert!(key("A\u{fe0f}", &d).is_none());
-        assert!(key(&"A".repeat(MAX_TEXT_CHARS + 1), &d).is_none());
-    }
-    #[test]
-    fn selected_distinct_spellings_group_without_modifying_cells() {
-        let mut sheet = Sheet::default();
-        sheet.cells = vec![
-            cell(0, "AC"),
-            cell(1, "BD"),
-            cell(2, "AC"),
-            cell(3, "ADx"),
-            cell(4, "AC\u{e0100}"),
-            cell(8, "BD"),
-        ]
-        .into();
-        let (m, skipped, truncated) = candidates(&sheet, range(), &dictionary());
-        assert_eq!(m.len(), 1);
-        assert_eq!(skipped, 1);
-        assert!(!truncated);
-        assert_eq!(m[0].forms[0].0, "AC");
-        assert_eq!(m[0].forms[0].1.count, 2);
-        assert_eq!(m[0].forms[1].0, "BD");
-        assert_eq!(m[0].forms[1].1.cells, vec![(1, 0)]);
-        assert_eq!(sheet.cells[0].value, CellValue::Text("AC".into()));
-    }
-    #[test]
-    fn bundled_gjs_dictionary_groups_high_variants_at_their_original_cells() {
-        if option_env!("IBIS_VARIANT_BITMAP").is_some() {
+
+    pub fn open_sheet_variant_review(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_cell_edit(cx);
+        if self.variant_review_active() {
+            if let Some(s) = self.sheet_state_mut() {
+                s.variant_review_highlights = None;
+            }
+            self.status = Some(text("xlsx.variant-review.cleared").into());
+            cx.notify();
             return;
         }
-        let dict = ibis_doc_model::variant_clusters::embedded().expect("bundled gjs dictionary");
-        let mut sheet = Sheet::default();
-        sheet.cells = vec![
-            cell(0, "髙橋花子"),
-            SheetCell {
-                column: 1,
-                ..cell(0, "高橋花子")
-            },
-            cell(1, "山田花子"),
-            cell(2, "高\u{e0100}橋花子"),
-            SheetCell {
-                column: 2,
-                ..cell(2, "髙橋花子")
-            },
-        ]
-        .into();
-        let selection = CellRange {
-            last_column: 1,
-            ..range()
+        let Some((_, sheet)) = self.current_sheet() else {
+            return;
         };
-        let (matches, skipped, truncated) = candidates(&sheet, selection, dict);
-
-        assert_eq!(skipped, 1);
-        assert!(!truncated);
-        assert_eq!(matches.len(), 1);
-        let forms: Vec<_> = matches[0]
-            .forms
-            .iter()
-            .map(|(text, form)| (text.as_str(), form.count, form.cells.as_slice()))
-            .collect();
-        assert_eq!(
-            forms,
-            [
-                ("高橋花子", 1, [(0, 1)].as_slice()),
-                ("髙橋花子", 1, [(0, 0)].as_slice()),
-            ]
+        let active_cell = self.current_cell();
+        let (active_col, active_row) = active_cell.unwrap_or((0, 0));
+        let range = match self.selected_range() {
+            Some(r) if r.first_row != r.last_row || r.first_column != r.last_column => r,
+            _ => match detect_table_range(sheet, active_col, active_row) {
+                Some(r) => r,
+                None => {
+                    self.status = Some(text("xlsx.variant-review.no-columns").into());
+                    cx.notify();
+                    return;
+                }
+            },
+        };
+        let date1904 = self.presentation().workbook.as_ref().is_some_and(|w| w.date1904);
+        let one_sheet = super::conditional::OneSheet(sheet);
+        let Some(result) = evaluate_sheet_field_match(
+            sheet,
+            &one_sheet,
+            date1904,
+            range,
+            active_cell.map(|(_, r)| r),
+        ) else {
+            self.status = Some(text("xlsx.variant-review.no-columns").into());
+            cx.notify();
+            return;
+        };
+        let ref_row_1based = (result.reference_row + 1).to_string();
+        let matched = result.match_count.to_string();
+        let review = result.review_count.to_string();
+        let mismatch = result.mismatch_count.to_string();
+        let slide = self.current_slide;
+        if let Some(s) = self.sheet_state_mut() {
+            s.variant_review_highlights = Some(VariantReviewHighlights { slide, result });
+            s.variant_review_notice = None;
+        }
+        self.status = Some(
+            tr_format(
+                "xlsx.variant-review.status",
+                &[
+                    ("row", &ref_row_1based),
+                    ("matched", &matched),
+                    ("review", &review),
+                    ("mismatch", &mismatch),
+                ],
+            )
+            .into(),
         );
+        cx.notify();
     }
 
-    #[test]
-    fn total_character_limit_reports_incomplete_results() {
-        let mut sheet = Sheet::default();
-        sheet.cells = (0..246)
-            .map(|row| cell(row, &"A".repeat(MAX_TEXT_CHARS)))
-            .collect::<Vec<_>>()
-            .into();
-        let all = CellRange {
-            first_row: 0,
-            last_row: 245,
-            first_column: 0,
-            last_column: 0,
+    /// Draw non-destructive green/yellow/red highlights over cells evaluated by variant review.
+    pub fn render_variant_review_highlights(&self, scale: f32) -> Option<Div> {
+        let highlights = self
+            .sheet_state()?
+            .variant_review_highlights
+            .as_ref()
+            .filter(|h| h.slide == self.current_slide)?;
+        let (shape, sheet) = self.current_sheet()?;
+        if highlights.result.cell_grades.is_empty() {
+            return None;
+        }
+        let (xs, ys) = (sheet.column_offsets(), sheet.row_offsets());
+        let at_x = |offsets: &[i64], i: u32| {
+            let len = offsets.len();
+            if (i as usize) < len {
+                offsets[i as usize]
+            } else {
+                let last = offsets.last().copied().unwrap_or(0);
+                last + (i as usize - (len - 1)) as i64 * sheet.default_column
+            }
         };
-        let (_, skipped, truncated) = candidates(&sheet, all, &dictionary());
-        assert!(truncated);
-        assert_eq!(skipped, 0);
-    }
-    #[test]
-    fn identical_values_alone_are_not_reported() {
-        let mut sheet = Sheet::default();
-        sheet.cells = vec![cell(0, "AC"), cell(1, "AC")].into();
-        assert!(candidates(&sheet, range(), &dictionary()).0.is_empty());
+        let at_y = |offsets: &[i64], i: u32| {
+            let len = offsets.len();
+            if (i as usize) < len {
+                offsets[i as usize]
+            } else {
+                let last = offsets.last().copied().unwrap_or(0);
+                last + (i as usize - (len - 1)) as i64 * sheet.default_row
+            }
+        };
+        let x = |c: u32| shape.frame.x as f32 * scale + (at_x(&xs, c) as f32 * scale).round();
+        let y = |r: u32| shape.frame.y as f32 * scale + (at_y(&ys, r) as f32 * scale).round();
+        let direction = ibis_office_base::text_direction::Direction::from_right_to_left(sheet.right_to_left);
+        let (fx, sheet_width) = (
+            shape.frame.x as f32 * scale,
+            super::sheet_view::canvas_size(sheet, shape.frame, scale, &self.resources).0,
+        );
+        let turned = |v: f32| fx + direction.x(v - fx, sheet_width);
+        let xl = |c: u32| if direction.is_right_to_left() { turned(x(c + 1)) } else { x(c) };
+        let xr = |c: u32| if direction.is_right_to_left() { turned(x(c)) } else { x(c + 1) };
+
+        let mut layer = div().absolute().top_0().left_0().size_full();
+        for &((row, col), grade) in &highlights.result.cell_grades {
+            let (x0, x1) = (xl(col), xr(col));
+            let (y0, y1) = (y(row), y(row + 1));
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            let color = match grade {
+                MatchGrade::Match => MATCH_FILL,
+                MatchGrade::Review => REVIEW_FILL,
+                MatchGrade::Mismatch => MISMATCH_FILL,
+            };
+            let mut cell_box = div()
+                .absolute()
+                .left(px(x0))
+                .top(px(y0))
+                .w(px(x1 - x0))
+                .h(px(y1 - y0))
+                .bg(rgba(color));
+            if row == highlights.result.reference_row {
+                cell_box = cell_box.border_1().border_color(rgba(REFERENCE_BORDER));
+            }
+            layer = layer.child(cell_box);
+        }
+        Some(layer)
     }
 }

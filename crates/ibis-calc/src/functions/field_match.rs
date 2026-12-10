@@ -48,74 +48,105 @@ pub(super) fn field_match(ctx: &mut Ctx, args: &[Expr]) -> Value {
             return err(CellError::Value);
         };
         let (left, right) = (&values[0], &values[1]);
-        let result = if mode.eq_ignore_ascii_case("name-with-kana") {
-            let [_, _, _, left_kana, right_kana] = values else {
-                return err(CellError::Value);
-            };
-            let name = super::name_match::compare(left, right, is_default_wildcard, |c| ctx.book.name_variant_cluster(c));
-            let kana = super::kana_match::compare_optional(left_kana, right_kana);
-            name.zip(kana).map(|(name, kana)| name.min(kana))
-        } else if values.len() > 4 {
-            return err(CellError::Value);
-        } else if mode.eq_ignore_ascii_case("address") || mode.eq_ignore_ascii_case("name") {
-            let extra = match values.get(3) {
-                None | Some(Value::Empty) => "",
-                Some(Value::Text(text)) => text,
-                _ => return err(CellError::Value),
-            };
-            let extra: HashSet<char> = extra.chars().collect();
-            let wildcard = |c| is_wildcard(c, &extra);
-            if mode.eq_ignore_ascii_case("name") {
-                super::name_match::compare(left, right, wildcard, |c| ctx.book.name_variant_cluster(c))
-            } else {
-                match_addresses(ctx.book, text_value(left).unwrap_or(""), text_value(right).unwrap_or(""), &fixed_addresses, wildcard)
-            }
-        } else if values.len() > 3 {
-            return err(CellError::Value);
-        } else if mode.eq_ignore_ascii_case("date") {
-            compare_dates(left, right, ctx.date1904())
-        } else if mode.eq_ignore_ascii_case("phone") {
-            super::contact_match::compare_phones(left, right)
-        } else if mode.eq_ignore_ascii_case("postal") {
-            super::contact_match::compare_postal_codes(left, right)
-        } else if mode.eq_ignore_ascii_case("email") {
-            compare_keys(left, right, |v| super::identifier_match::email_key(text_value(v)?))
-        } else if mode.eq_ignore_ascii_case("corporate-number") {
-            use super::identifier_match::corporate_number;
-            let pair = corporate_number(left).zip(corporate_number(right));
-            pair.and_then(|(a, b)| {
-                if a != b {
-                    Some(0)
-                } else if ctx.book.corporate_number_is_listed(&a) == Some(false) {
-                    None
-                } else {
-                    Some(2)
-                }
-            })
-        } else if mode.eq_ignore_ascii_case("invoice-registration") {
-            invoice_registration(ctx.book, left, right, ctx.date1904())
-        } else if mode.eq_ignore_ascii_case("corporate-address") {
-            super::identifier_match::corporate_number(left).zip(text_value(right)).and_then(|(number, supplied)| {
-                let official = ctx.book.registered_corporate_address(&number)?;
-                match_addresses(ctx.book, &official, supplied, &[None, None], is_default_wildcard)
-            })
-        } else if mode.eq_ignore_ascii_case("corporate-name") {
-            corporate_name_match(ctx.book, left, right)
-        } else if mode.eq_ignore_ascii_case("mynumber") {
-            compare_keys(left, right, super::identifier_match::mynumber)
-        } else if mode.eq_ignore_ascii_case("drivers-license") {
-            super::identifier_match::compare_drivers_licenses(left, right)
-        } else if mode.eq_ignore_ascii_case("passport-jp") {
-            compare_keys(left, right, super::identifier_match::japanese_passport_number)
-        } else if mode.eq_ignore_ascii_case("kana") {
-            text_value(left).zip(text_value(right)).and_then(|(a, b)| super::kana_match::compare(a, b))
-        } else if mode.eq_ignore_ascii_case("gender") {
-            compare_keys(left, right, |v| gender_key(text_value(v)?))
-        } else {
-            return err(CellError::Value);
-        };
-        result.map_or_else(|| err(CellError::NA), |rank| number(f64::from(rank)))
+        let rest = &values[3..];
+        match compare_field_values(ctx.book, ctx.date1904(), mode, left, right, rest, &fixed_addresses) {
+            Ok(Some(rank)) => number(f64::from(rank)),
+            Ok(None) => err(CellError::NA),
+            Err(error) => err(error),
+        }
     })
+}
+
+/// Compare two cell values using `SORANE.FIELDMATCH` semantics without formula evaluation.
+/// Returns `Ok(Some(2))` for match, `Ok(Some(1))` for review/fuzzy match, `Ok(Some(0))` for mismatch,
+/// `Ok(None)` when not comparable (`#N/A`), or `Err(CellError)` for invalid mode/input.
+pub fn field_match_grade(
+    book: &dyn crate::eval::Book,
+    date1904: bool,
+    mode: &str,
+    left: &crate::CellValue,
+    right: &crate::CellValue,
+) -> Result<Option<u8>, CellError> {
+    let left_val = Value::from(left.clone());
+    let right_val = Value::from(right.clone());
+    compare_field_values(book, date1904, mode, &left_val, &right_val, &[], &[None, None])
+}
+
+fn compare_field_values(
+    book: &dyn crate::eval::Book,
+    date1904: bool,
+    mode: &str,
+    left: &Value,
+    right: &Value,
+    rest: &[Value],
+    fixed_addresses: &[Option<Option<String>>; 2],
+) -> Result<Option<u8>, CellError> {
+    if mode.eq_ignore_ascii_case("name-with-kana") {
+        let [left_kana, right_kana] = rest else {
+            return Err(CellError::Value);
+        };
+        let name = super::name_match::compare(left, right, is_default_wildcard, |c| book.name_variant_cluster(c));
+        let kana = super::kana_match::compare_optional(left_kana, right_kana);
+        Ok(name.zip(kana).map(|(name, kana)| name.min(kana)))
+    } else if rest.len() > 1 {
+        Err(CellError::Value)
+    } else if mode.eq_ignore_ascii_case("address") || mode.eq_ignore_ascii_case("name") {
+        let extra = match rest.first() {
+            None | Some(Value::Empty) => "",
+            Some(Value::Text(text)) => text,
+            _ => return Err(CellError::Value),
+        };
+        let extra: HashSet<char> = extra.chars().collect();
+        let wildcard = |c| is_wildcard(c, &extra);
+        if mode.eq_ignore_ascii_case("name") {
+            Ok(super::name_match::compare(left, right, wildcard, |c| book.name_variant_cluster(c)))
+        } else {
+            Ok(match_addresses(book, text_value(left).unwrap_or(""), text_value(right).unwrap_or(""), fixed_addresses, wildcard))
+        }
+    } else if !rest.is_empty() {
+        Err(CellError::Value)
+    } else if mode.eq_ignore_ascii_case("date") {
+        Ok(compare_dates(left, right, date1904))
+    } else if mode.eq_ignore_ascii_case("phone") {
+        Ok(super::contact_match::compare_phones(left, right))
+    } else if mode.eq_ignore_ascii_case("postal") {
+        Ok(super::contact_match::compare_postal_codes(left, right))
+    } else if mode.eq_ignore_ascii_case("email") {
+        Ok(compare_keys(left, right, |v| super::identifier_match::email_key(text_value(v)?)))
+    } else if mode.eq_ignore_ascii_case("corporate-number") {
+        use super::identifier_match::corporate_number;
+        let pair = corporate_number(left).zip(corporate_number(right));
+        Ok(pair.and_then(|(a, b)| {
+            if a != b {
+                Some(0)
+            } else if book.corporate_number_is_listed(&a) == Some(false) {
+                None
+            } else {
+                Some(2)
+            }
+        }))
+    } else if mode.eq_ignore_ascii_case("invoice-registration") {
+        Ok(invoice_registration(book, left, right, date1904))
+    } else if mode.eq_ignore_ascii_case("corporate-address") {
+        Ok(super::identifier_match::corporate_number(left).zip(text_value(right)).and_then(|(number, supplied)| {
+            let official = book.registered_corporate_address(&number)?;
+            match_addresses(book, &official, supplied, &[None, None], is_default_wildcard)
+        }))
+    } else if mode.eq_ignore_ascii_case("corporate-name") {
+        Ok(corporate_name_match(book, left, right))
+    } else if mode.eq_ignore_ascii_case("mynumber") {
+        Ok(compare_keys(left, right, super::identifier_match::mynumber))
+    } else if mode.eq_ignore_ascii_case("drivers-license") {
+        Ok(super::identifier_match::compare_drivers_licenses(left, right))
+    } else if mode.eq_ignore_ascii_case("passport-jp") {
+        Ok(compare_keys(left, right, super::identifier_match::japanese_passport_number))
+    } else if mode.eq_ignore_ascii_case("kana") {
+        Ok(text_value(left).zip(text_value(right)).and_then(|(a, b)| super::kana_match::compare(a, b)))
+    } else if mode.eq_ignore_ascii_case("gender") {
+        Ok(compare_keys(left, right, |v| gender_key(text_value(v)?)))
+    } else {
+        Err(CellError::Value)
+    }
 }
 
 /// Combine explicit field grades, retaining conflicts and missing evidence.
