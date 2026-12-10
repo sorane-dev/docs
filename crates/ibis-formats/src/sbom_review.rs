@@ -28,6 +28,11 @@ pub use crypto::{
     AlgorithmClassificationRule, LedgerProfile, ProfileColumnDef, TargetDateRule,
     generate_profile_ledger_xlsx, refresh_profile_ledger_xlsx,
 };
+pub use crypto::{
+    ComplianceFinding, ComplianceProfile, ComplianceReport, FlagAlgorithmRule,
+    RequiredPropertyRule, RollupSnapshot, SystemRollupRow, aggregate_migration_ledgers,
+    cbom_compliance_xlsx, check_cbom_compliance, rollup_snapshot_csv, rollup_snapshot_xlsx,
+};
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod build_search;
 mod ledger;
