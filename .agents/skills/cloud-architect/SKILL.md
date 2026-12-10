@@ -1,8 +1,8 @@
 ---
-name: govcloud-architect
-description: Author and validate Japanese Government Cloud (AWS, Azure, OCI, Google Cloud, Sakura Internet) architecture diagrams, network/firewall matrices, IAM matrices, and IaC/SARIF-derived design docs in soraneDocs Markdown. Use when generating or reviewing multi-cloud architecture diagrams (`arch`/`c4`), `fw-rule`, `iam-matrix`, or converting `.tf`/`tfplan.json`/`.sarif` into DOCX/PPTX/XLSX deliverables.
+name: cloud-architect
+description: Author and validate multi-cloud (AWS, Azure, OCI, Google Cloud, Sakura Internet, Cloudflare, Kubernetes) architecture diagrams, network/firewall matrices, IAM matrices, and IaC/SARIF-derived design docs in soraneDocs Markdown. Use when generating or reviewing cloud architecture diagrams (`arch`/`c4`), `fw-rule`, `iam-matrix`, or converting `.tf`/`tfplan.json`/`.sarif` into DOCX/PPTX/XLSX deliverables.
 ---
-# Government Cloud 5-CSP Architecture & Design Workflow
+# Multi-Cloud Architecture & Design Workflow
 
 Use this skill to turn requirements, Terraform (`.tf`, `.tfvars`, `tfplan.json`), or SARIF (`.sarif`) inputs into a single-source soraneDocs Markdown manuscript that exports cleanly to **DOCX** (design spec), **PPTX** (architecture deck), and **XLSX** (parameter/finding sheets).
 
@@ -11,14 +11,15 @@ See [CSP icon packs](../../../docs/csp-icon-packs-ja.md) and [the 5-CSP sample](
 ## 1. Prefer YAML `arch` over raw Mermaid for Cloud Diagrams
 
 - Use ```` ```arch ```` (or ```` ```c4 ````) instead of complex Mermaid flowcharts when drawing multi-zone cloud topologies. YAML `zones` / `nodes` / `edges` are easier to diff, less error-prone, and render as native editable PowerPoint shapes (PPTX) + structured tables (DOCX).
-- Always qualify CSP services with the 5-CSP icon taxonomy:
+- Always qualify CSP services with the CSP icon taxonomy:
   - `aws:<service>` (e.g. `aws:transit-gateway`, `aws:ecs`, `aws:s3`)
   - `azure:<service>` (e.g. `azure:entra-id`, `azure:functions`)
   - `oci:<service>` (e.g. `oci:vcn`, `oci:autonomous-database`)
   - `gcp:<service>` (e.g. `gcp:bigquery`, `gcp:cloud-run`)
   - `sakura:<service>` (e.g. `sakura:cloud-server`, `sakura:object-storage`)
-- Annotate each `zone` with Government Cloud boundary metadata when known:
-  - `boundary`: `lgwan` | `closed` | `internet` | `mgmt`
+  - `cf:<service>` / `k8s:<service>` (for Cloudflare / Kubernetes)
+- Annotate each `zone` with network/account boundary metadata when known:
+  - `boundary`: `internet` | `closed` | `lgwan` | `mgmt` | `dmz`
   - `provider`: `aws` | `azure` | `oci` | `gcp` | `sakura`
   - `region`: e.g. `ap-northeast-1`, `japaneast`, `ap-tokyo-1`, `asia-northeast1`, `is1a`
   - `cidr`: e.g. `10.10.0.0/16`
