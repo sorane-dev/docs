@@ -51,10 +51,15 @@ mod impact;
 mod migration;
 mod observed;
 mod pqc_insights;
+mod tls_scan;
 pub use pqc_insights::{
     CryptoAgilityPath, CryptoAgilityReport, analyze_crypto_dependency_paths,
     audit_signed_documents_xlsx, cbom_from_tls_scan, crypto_agility_xlsx,
     pqc_milestone_progress_markdown,
+};
+pub use tls_scan::{
+    ObservedTlsHost, enrich_hosts_from_csv, normalize_kex_group, parse_tls_scan_bytes,
+    tls_hosts_to_cbom_json, tls_posture_summary_xlsx,
 };
 pub use migration::{
     can_refresh_migration_ledger, migration_ledger_xlsx, refresh_migration_ledger_xlsx,
