@@ -101,10 +101,22 @@ macOS arm64、Windows x64、Linux x64 AppImage をビルドする。PR はマー
 版を成果物の `build-info.json` に記録する。各ジョブはパッケージを検証して
 `SHA256SUMS` とともに Actions artifact として14日間保存する。
 
-これらは **CI 検証用**であり、公開リリースではない。macOS は ad-hoc 署名で
-公証されておらず、Windows も配布署名はない。通常のブランチ CI は GitHub Release を作成せず、署名鍵やデプロイ権限も含めない。
-CI の起動テストは異常な引数の
-終了コードやパッケージ構造を確認するもので、GUI 操作の検証ではない。
+PR と通常の手動実行の成果物は CI 検証用に保存する。macOS の通常の検証ビルドは
+ad-hoc 署名で、Windows に配布署名はない。CI の起動テストでは異常な引数の終了コードや
+パッケージ構造を確認する。
+
+### macOS のビルドごとの公開
+
+`sorane` への push で開始したmacOS arm64ビルドは、Developer ID 署名、公証、
+展開後の検証と BOM の照合を通過すると、GitHub Releases に公開する。
+タグは `sorane-macos-v0.8.11-build900`、ZIP は `Docs-0.8.11-build900-macOS-arm64.zip` の
+形式で、ビルド番号には `sorane` のコミットの first-parent 件数を使用する。
+アプリの `CFBundleShortVersionString` は三要素のバージョン番号、`CFBundleVersion` はビルド番号を持つ。
+公開する ZIP にはチェックサム、SBOM、CBOM と `build-info.json` を添付する。
+
+ビルドごとの配布はプレリリース扱いで、安定版の Latest と自動更新用メタデータは
+マイルストーン Release で管理する。公開ジョブを再実行すると同じ実行の下書きから
+再開できる。公開済みの成果物は保持する。
 
 ### 配布物の SBOM と CBOM
 
