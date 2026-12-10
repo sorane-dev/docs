@@ -24,6 +24,7 @@ pub use crypto::{
 mod build_search;
 mod ledger;
 mod sarif_vex;
+mod supply_chain_audit;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub use build_search::{
     search_crypto_xlsx as search_cbom_builds_xlsx, search_xlsx as search_sbom_builds_xlsx,
@@ -32,6 +33,11 @@ pub use ledger::{can_refresh, open_action_queue, refresh_xlsx};
 pub use sarif_vex::{
     csaf_review_xlsx, export_openvex_from_workbook, extract_spdx_inventory, parse_csaf_to_markdown,
     refresh_sarif_review_xlsx, sarif_review_xlsx,
+};
+pub use supply_chain_audit::{
+    SlsaAuditReport, SlsaCheck, WorkflowFinding, audit_github_workflow,
+    audit_github_workflow_sarif, audit_slsa_provenance, diff_lockfiles, diff_lockfiles_markdown,
+    slsa_audit_xlsx, triage_license_and_export_xlsx,
 };
 
 type Package = (String, String);
