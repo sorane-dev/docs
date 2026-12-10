@@ -280,7 +280,7 @@ const ifcWorkspace = document.body.hasAttribute('data-ifc-workspace');
 if (ifcWorkspace) installIfcWorkspace();
 
 /** The embedding options: JavaScript's over the URL's, and everything off by default. */
-function embedOptions(): Required<Omit<EmbedOptions, 'eventTarget' | 'chunk' | 'startView' | 'defaultOpen' | 'ocrModelBaseUrl'>> & Pick<EmbedOptions, 'eventTarget'> {
+function embedOptions(): Required<Omit<EmbedOptions, 'eventTarget' | 'chunk' | 'startView' | 'defaultOpen' | 'ocrModelBaseUrl' | 'asrModelBaseUrl'>> & Pick<EmbedOptions, 'eventTarget'> {
   const params = new URLSearchParams(location.search);
   const js = window.ibisOfficeOptions ?? {};
   // The standalone editor owns its phone mode in the shell.
