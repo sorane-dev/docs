@@ -145,6 +145,14 @@ fn real_downloaded_public_samples_if_present() {
         let svg = export_svg(Some("fgb"), &bytes).unwrap().unwrap();
         assert!(svg.contains("<rect"));
     }
+
+    let jats = base.join("pmc_jats.xml");
+    if jats.exists() {
+        let bytes = std::fs::read(&jats).unwrap();
+        let res = extract_to_markdown(Some("xml"), &bytes).unwrap();
+        assert_eq!(res.format, "scholarly-xml");
+        assert!(res.markdown.contains("JATS XML"));
+    }
 }
 
 #[test]
