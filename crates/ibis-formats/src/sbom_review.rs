@@ -24,6 +24,10 @@ pub use crypto::{
     ObservedTlsHost, enrich_hosts_from_csv, normalize_kex_group, parse_tls_scan_bytes,
     tls_hosts_to_cbom_json, tls_posture_summary_xlsx,
 };
+pub use crypto::{
+    AlgorithmClassificationRule, LedgerProfile, ProfileColumnDef, TargetDateRule,
+    generate_profile_ledger_xlsx, refresh_profile_ledger_xlsx,
+};
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod build_search;
 mod ledger;
@@ -585,7 +589,9 @@ fn comparison_input_artifacts<'a>(
     ("Input artifacts", &["Role", "File", "SHA-256"], rows)
 }
 
-fn write_workbook(tables: impl IntoIterator<Item = Table>) -> Result<Vec<u8>, String> {
+fn write_workbook<'a>(
+    tables: impl IntoIterator<Item = (&'a str, &'a [&'a str], Vec<Vec<String>>)>,
+) -> Result<Vec<u8>, String> {
     let opened = assemble_workbook(tables)?;
     opened
         .source
@@ -593,7 +599,9 @@ fn write_workbook(tables: impl IntoIterator<Item = Table>) -> Result<Vec<u8>, St
         .map_err(|e| e.to_string())
 }
 
-fn assemble_workbook(tables: impl IntoIterator<Item = Table>) -> Result<crate::Opened, String> {
+fn assemble_workbook<'a>(
+    tables: impl IntoIterator<Item = (&'a str, &'a [&'a str], Vec<Vec<String>>)>,
+) -> Result<crate::Opened, String> {
     use ibis_doc_model::{
         AutoFilter, CellRange, CellStyle, CellValue,
         sheet::{CellKind, SheetCell},

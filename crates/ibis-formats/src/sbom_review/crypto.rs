@@ -48,10 +48,15 @@ const RELATIONSHIP_COLUMNS: &[&str] = &[
 ];
 
 mod impact;
+mod ledger_profile;
 mod migration;
 mod observed;
 mod pqc_insights;
 mod tls_scan;
+pub use ledger_profile::{
+    AlgorithmClassificationRule, LedgerProfile, ProfileColumnDef, TargetDateRule,
+    generate_profile_ledger_xlsx, refresh_profile_ledger_xlsx,
+};
 pub use pqc_insights::{
     CryptoAgilityPath, CryptoAgilityReport, analyze_crypto_dependency_paths,
     audit_signed_documents_xlsx, cbom_from_tls_scan, crypto_agility_xlsx,
