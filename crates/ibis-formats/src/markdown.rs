@@ -4447,17 +4447,32 @@ fn parse_blocks_at_quote_depth(
         }
 
         // Pipe table: row followed by separator row `| --- | --- |`
-        if is_table_row(trimmed) && i + 1 < lines.len() && is_table_separator(lines[i + 1].trim()) {
+        if is_table_row(trimmed)
+            && i + 1 < lines.len()
+            && is_table_separator(lines[i + 1].trim())
+        {
             let header_cells = split_table_row(trimmed);
             let alignments = parse_table_alignments(lines[i + 1].trim());
-            i += 2;
-            let mut body_rows = Vec::new();
-            while i < lines.len() && is_table_row(lines[i].trim()) {
-                body_rows.push(split_table_row(lines[i].trim()));
-                i += 1;
+            if header_cells.len() == alignments.len() {
+                i += 2;
+                let mut body_rows = Vec::new();
+                while i < lines.len() {
+                    let row_trimmed = lines[i].trim();
+                    if !is_table_row(row_trimmed)
+                        || row_trimmed.starts_with('>')
+                        || row_trimmed.starts_with("```")
+                        || row_trimmed.starts_with("~~~")
+                        || parse_atx_heading(row_trimmed).is_some()
+                        || parse_list_marker(lines[i]).is_some()
+                    {
+                        break;
+                    }
+                    body_rows.push(split_table_row(row_trimmed));
+                    i += 1;
+                }
+                blocks.push(build_table_block(header_cells, alignments, body_rows, ctx, 0));
+                continue;
             }
-            blocks.push(build_table_block(header_cells, alignments, body_rows, ctx, 0));
-            continue;
         }
 
         // Blockquote or GitHub Alert: `> ...`
@@ -4662,7 +4677,8 @@ fn starts_markdown_block(lines: &[&str], i: usize) -> bool {
         || list_interrupts_paragraph(l_raw)
         || (is_table_row(l_trim)
             && i + 1 < lines.len()
-            && is_table_separator(lines[i + 1].trim()))
+            && is_table_separator(lines[i + 1].trim())
+            && split_table_row(l_trim).len() == split_table_row(lines[i + 1].trim()).len())
         || (l_trim.starts_with("[^") && l_trim.contains("]:"))
 }
 
@@ -5383,9 +5399,23 @@ fn plain_quote_paragraph(lines: &[&str], ctx: &mut ParseContext<'_>) -> FlowPara
 // Pipe Table parsing
 // ============================================================================
 
+fn has_unescaped_pipe(s: &str) -> bool {
+    let mut escaped = false;
+    for ch in s.chars() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '|' {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_table_row(s: &str) -> bool {
     let s = s.trim();
-    s.starts_with('|') && s.ends_with('|') && s.len() >= 3
+    !s.is_empty() && has_unescaped_pipe(s)
 }
 
 fn is_table_separator(s: &str) -> bool {
@@ -5396,14 +5426,18 @@ fn is_table_separator(s: &str) -> bool {
     !cells.is_empty()
         && cells.iter().all(|c| {
             let t = c.trim().trim_start_matches(':').trim_end_matches(':');
-            t.len() >= 3 && t.chars().all(|ch| ch == '-')
+            !t.is_empty() && t.chars().all(|ch| ch == '-')
         })
 }
 
 pub fn split_table_row(s: &str) -> Vec<String> {
     let trimmed = s.trim();
     let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
-    let inner = inner.strip_suffix('|').unwrap_or(inner);
+    let inner = if inner.ends_with('|') && !inner.ends_with("\\|") {
+        &inner[..inner.len() - 1]
+    } else {
+        inner
+    };
     let mut cells = Vec::new();
     let mut cur = String::new();
     let mut chars = inner.chars().peekable();
@@ -10431,11 +10465,21 @@ fn serialize_paragraph(
         ..
     }) = p.runs.first()
     {
+        let level = p.list.map(|l| l.level as usize).unwrap_or_else(|| {
+            p.direct
+                .left
+                .map(|left| (left / (18 * EMU_PER_PT)).max(0) as usize)
+                .unwrap_or(0)
+        });
+        let indent = " ".repeat(
+            markdown_quoted_list_style(p.style.as_deref())
+                .map_or(level * 2, |(indent, _, _)| indent),
+        );
         let rest_runs: Vec<FlowRun> = p.runs[1..].to_vec();
         let text = serialize_runs(&rest_runs, media, comments);
         let text = text.strip_prefix(' ').unwrap_or(&text);
         let mark = if *checked { "[x]" } else { "[ ]" };
-        out.push_str(&format!("- {mark} {text}{attr_suffix}\n"));
+        out.push_str(&format!("{indent}- {mark} {text}{attr_suffix}\n"));
         return;
     }
 

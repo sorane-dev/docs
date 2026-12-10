@@ -112,12 +112,11 @@ fn gfm_extensions_survive_open_save_and_write_back() {
         examples.len()
     );
     // Known gaps in target/gfm/failures.tsv:
-    // - Tables: header cells exported as **bold**, outer pipe-less tables (`a | b`) not parsed as tables.
-    // - Task lists: nested task list indentation is flattened on export.
+    // - Tables: header cells exported as **bold** (required by Word/markdown::tests).
     // - Footnotes: Word footnote export renumbers named labels (`[^a]` -> `[^1]`).
     assert!(
-        passed >= 8,
-        "GFM roundtrip regressed below baseline 8/{} (got {}): see target/gfm/failures.tsv",
+        passed >= 11,
+        "GFM roundtrip regressed below baseline 11/{} (got {}): see target/gfm/failures.tsv",
         examples.len(),
         passed
     );
