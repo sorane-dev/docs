@@ -261,6 +261,8 @@ fn file_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
         SEP,
         item("file.info", "info").into(),
         item("file.signature-inspect", "verified_user").disabled(!editor.has_document || editor.source.is_none()).on(|this, window, cx| this.inspect_document_signatures(window, cx)).into(),
+        #[cfg(not(target_family = "wasm"))]
+        item("file.pdf-sign", "draw").disabled(!editor.can_sign_pdf()).on(|this, window, cx| this.open_pdf_signing(window, cx)).into(),
         item("file.classification", "label").disabled(!editor.has_document).on(|this, window, cx| this.open_classification_dialog(window, cx)).into(),
         #[cfg(target_family = "wasm")]
         item("file.pdf-pages", "picture_as_pdf").disabled(crate::host::is_connected())

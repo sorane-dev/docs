@@ -5176,6 +5176,13 @@ impl BaseEditor {
             Some(panel.modal_named("font_setup_dialog"))
         } else if let Some(panel) = self.classification_dialog(cx) {
             Some(panel.modal_named("classification_dialog"))
+        } else if let Some(panel) = {
+            #[cfg(not(target_family = "wasm"))]
+            { self.pdf_signing_panel(cx) }
+            #[cfg(target_family = "wasm")]
+            { None }
+        } {
+            Some(panel.modal_named("pdf_signing_dialog"))
         } else if let Some(panel) = self.pdf_redaction_dialog(cx) {
             Some(panel.modal_named("pdf_redaction_dialog"))
         } else if let Some(panel) = self.sanitize_dialog(cx) {
@@ -5222,7 +5229,7 @@ impl BaseEditor {
     }
 
     /// The shell's modal dialogs: the keys `choose_dialog_panel_without` gives its dialogs (the one list: a dialog of the shell leaves the open panel in view, `panel_kept_behind_dialog`; a test keeps this list whole).
-    pub(crate) const SHELL_DIALOG_KEYS: [&'static str; 21] = [
+    pub(crate) const SHELL_DIALOG_KEYS: [&'static str; 22] = [
         "host_file_dialog",
         crate::toolbar_customize::DIALOG_KEY,
         crate::ai::settings_page::DIALOG_KEY,
@@ -5232,6 +5239,7 @@ impl BaseEditor {
         "font_setup_dialog",
         "classification_dialog",
         "pdf_redaction_dialog",
+        "pdf_signing_dialog",
         "sanitize_dialog",
         "tabular_anonymize_dialog",
         "distribution_dialog",

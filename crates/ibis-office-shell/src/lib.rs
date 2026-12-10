@@ -198,6 +198,10 @@ pub mod resource_list;
 pub mod font_setup_dialog;
 pub mod classification_dialog;
 pub mod pdf_redaction_dialog;
+#[cfg(not(target_family = "wasm"))]
+mod jpki_document_signing;
+#[cfg(not(target_family = "wasm"))]
+mod pdf_signing_dialog;
 pub mod sanitize_dialog;
 pub mod tabular_anonymize_dialog;
 pub mod distribution_dialog;

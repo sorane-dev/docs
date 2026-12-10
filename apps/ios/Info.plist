@@ -114,7 +114,7 @@
     <key>UIFileSharingEnabled</key>
     <true/>
     <key>NFCReaderUsageDescription</key>
-    <string>マイナンバーカード・運転免許証・パスポートの本人確認証跡を読み取るために NFC を使用します。</string>
+    <string>本人確認証跡の読み取りと、マイナンバーカードによる文書への電子署名に NFC を使用します。</string>
     <key>com.apple.developer.nfc.readersession.iso7816.select-identifiers</key>
     <array>
         <string>D392F000260100000001</string>

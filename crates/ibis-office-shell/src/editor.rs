@@ -557,6 +557,8 @@ pub struct BaseEditor {
     pub host: crate::host_editor::EditorHost,
     /// パスワード (the dialog that asks for or sets a password: `shell/password_window.rs`).
     pub password_dialog: Option<crate::password_window::PasswordState>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) pdf_signing: Option<crate::pdf_signing_dialog::PdfSigningDialog>,
     #[cfg(target_os = "macos")]
     pub(crate) card_scan: Option<crate::card_scan_dialog::CardScanDialog>,
     #[cfg(target_os = "macos")]
@@ -1080,6 +1082,8 @@ impl BaseEditor {
             dicom_dialog: None,
             host: Default::default(),
             password_dialog: None,
+            #[cfg(not(target_family = "wasm"))]
+            pdf_signing: None,
             #[cfg(target_os = "macos")]
             card_scan: None,
             #[cfg(target_os = "macos")]
@@ -1733,6 +1737,8 @@ impl BaseEditor {
         with_format!(self, show_end(self, window, cx));
         self.opened_from_legacy = presentation.opened_from_legacy;
         self.signature = Default::default();
+        #[cfg(not(target_family = "wasm"))]
+        { self.pdf_signing = None; }
         self.save_loss_acknowledged = false;
         self.jtd.original = None;
         self.jtd.omissions = None;
@@ -7119,6 +7125,8 @@ impl BaseEditor {
                 dicom_dialog: _,
                 host: _,
                 password_dialog: _,
+                #[cfg(not(target_family = "wasm"))]
+                pdf_signing: _,
                 #[cfg(target_os = "macos")]
                 card_scan: _,
                 #[cfg(target_os = "macos")]

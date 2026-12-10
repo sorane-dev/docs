@@ -2871,3 +2871,24 @@ shell.anonymize.export	匿名化コピーを保存…
 shell.anonymize.saved	匿名化コピーを保存しました: {name}（{rows_out}/{rows_in} 行・最小 k={min_k}・残留 DLP {dlp} 件）
 shell.anonymize.wasm-note	エクスポート時には毎回ブラウザ内 CSPRNG による使い捨てソルトで再計算されます。
 shell.anonymize.preview-error	プレビュー計算エラー: {error}
+file.pdf-sign	PDFに電子署名…
+pdf-sign.review	開いているPDFの内容を確認し、マイナンバーカードの署名用電子証明書を読み取ります。
+pdf-sign.read	署名用証明書を読み取る
+pdf-sign.signer	署名者　{name}
+pdf-sign.disclosure	氏名・住所・生年月日・性別を含む署名用電子証明書がPDFに埋め込まれます。
+pdf-sign.pin	署名用暗証番号（英大文字・数字で6〜16文字）
+pdf-sign.invalid-pin	署名用暗証番号を英大文字・数字で6〜16文字入力してください。
+pdf-sign.sign	PDFに署名
+pdf-sign.signed	PDFと署名が一致しました。署名済みのコピーを保存してください。
+pdf-sign.save	署名済みコピーを保存…
+pdf-sign.save-first	PDFの変更を保存してから署名してください。
+pdf-sign.too-large	64 MiB 以下のPDFに署名できます。
+pdf-sign.working	処理中…
+pdf-sign.tap-card	マイナンバーカードを端末にかざしてください。
+pdf-sign.card-busy	他のカード操作が終わってから、もう一度お試しください。
+pdf-sign.no-card	接続したカードリーダーにマイナンバーカードを置いてください。
+pdf-sign.multiple-cards	署名に使うマイナンバーカードだけをリーダーに置いてください。
+pdf-sign.cancelled	署名をキャンセルしました。
+pdf-sign.extension	署名済みコピーは拡張子 .pdf で保存してください。
+pdf-sign.destination	選択した場所に署名済みコピーを書き込めませんでした。
+pdf-sign.saved	署名済みPDF {name} を保存しました。

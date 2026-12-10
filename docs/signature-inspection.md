@@ -315,6 +315,23 @@ for later edits, and evidence renewal are outside the current checks.
 [RFC 6960](https://www.rfc-editor.org/rfc/rfc6960.html) ·
 [ETSI EN 319 142-1](https://www.etsi.org/deliver/etsi_en/319100_319199/31914201/01.03.01_60/en_31914201v010301p.pdf)
 
+## Sign a PDF with a My Number Card
+
+1. Open and review the PDF. Choose **File → Digitally Sign PDF…** on desktop
+   or **Digitally Sign PDF…** in the mobile viewer menu.
+2. Read the signing certificate. Use a connected PC/SC reader on desktop or
+   hold the card near the iOS or Android device.
+3. Check the signer name and the certificate information that will be included
+   in the PDF. Enter the signature PIN and choose **Sign PDF**. On mobile,
+   hold the same card near the device again.
+4. Choose **Save Signed Copy…**. The original PDF is kept. On iOS, find the
+   signed copy in the app's Documents folder in Files.
+
+The current signing workflow supports unsigned, unencrypted PDFs without
+forms or document permissions, up to 64 MiB. Docs checks the new signature
+against the saved PDF's byte ranges. Use the recipient's procedure to
+establish certificate trust, revocation status and acceptance.
+
 ## JPKI PDF approval signature pilot
 
 Use the desktop `sorane-card` command with a compatible PC/SC reader and
