@@ -277,7 +277,7 @@ jobs:
         run: |
           set -euo pipefail
           scripts/bundle-macos.sh --release
-          app="target/release/Docs.app"
+          app="target/release/soraneDocs.app"
           codesign --verify --deep --strict --verbose=2 "$app"
           plutil -lint "$app/Contents/Info.plist"
           file "$app/Contents/MacOS/ibisOffice" | grep -q 'arm64'
@@ -302,7 +302,7 @@ jobs:
           ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
-        run: scripts/notarize-macos-release.sh target/release/Docs.app
+        run: scripts/notarize-macos-release.sh target/release/soraneDocs.app
       - name: Archive and verify macOS app
         if: matrix.platform == 'macos-arm64'
         shell: bash
@@ -310,11 +310,11 @@ jobs:
           NOTARIZE_MACOS: ${{ needs.validate-source.outputs.notarize_macos }}
         run: |
           set -euo pipefail
-          app="target/release/Docs.app"
+          app="target/release/soraneDocs.app"
           ditto -c -k --keepParent "$app" ci-artifact/desktop-macos-arm64-ci.zip
           mkdir -p "$RUNNER_TEMP/verify-app"
           ditto -x -k ci-artifact/desktop-macos-arm64-ci.zip "$RUNNER_TEMP/verify-app"
-          verified_app="$RUNNER_TEMP/verify-app/Docs.app"
+          verified_app="$RUNNER_TEMP/verify-app/soraneDocs.app"
           codesign --verify --deep --strict "$verified_app"
           if [[ "$NOTARIZE_MACOS" == "true" ]]; then
             xcrun stapler validate "$verified_app"
@@ -378,7 +378,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${{ matrix.platform }}" == macos-arm64 ]]; then
-            app="$RUNNER_TEMP/verify-app/Docs.app/Contents/MacOS/ibisOffice"
+            app="$RUNNER_TEMP/verify-app/soraneDocs.app/Contents/MacOS/ibisOffice"
           else
             app="$RUNNER_TEMP/verify-windows/ibisOffice/ibisOffice.exe"
           fi
