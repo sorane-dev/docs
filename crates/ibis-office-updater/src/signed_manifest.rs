@@ -651,8 +651,7 @@ mod tests {
     fn verifies_slhdsa_and_fndsa_and_hybrids() {
         use fn_dsa::{
             DOMAIN_NONE, FN_DSA_LOGN_512, HASH_ID_RAW, KeyPairGenerator, KeyPairGeneratorStandard,
-            SigningKey as _, SigningKeyStandard, VerifyingKey as _, sign_key_size, signature_size,
-            vrfy_key_size,
+            SigningKey as _, SigningKeyStandard, sign_key_size, signature_size, vrfy_key_size,
         };
         use rand_chacha::ChaCha20Rng;
         use rand_chacha::rand_core::SeedableRng;

@@ -33,16 +33,16 @@ pub use ecdsa_sd_2023::{
     verify_ecdsa_sd_2023_derived_proof,
 };
 pub use sd_jwt::{
-    DcqlCredentialQuery, DcqlCredentialSet, Es256KeyPair, ExistingSdJwtPresentation, JwsSigner,
-    KeyBindingJwtOutput, Oid4vpRequest, PLACEHOLDER_VERIFIER_CLIENT_ID,
-    PreparedExternalSdJwtPresentation, SdJwtDisclosure, SdJwtOptions, SdJwtOutput,
-    SplitWalletPartition, assemble_kb_jwt_from_raw_sig, assemble_kb_jwt_from_sig_bytes,
-    base64url_decode, base64url_encode, build_kb_jwt_signing_input,
+    DcqlCredentialQuery, DcqlCredentialSet, Es256KeyPair, Es256VerifyingKey,
+    ExistingSdJwtPresentation, JwsSigner, JwsVerifier, KeyBindingJwtOutput, Oid4vpRequest,
+    PLACEHOLDER_VERIFIER_CLIENT_ID, PreparedExternalSdJwtPresentation, SdJwtDisclosure,
+    SdJwtOptions, SdJwtOutput, SplitWalletPartition, assemble_kb_jwt_from_raw_sig,
+    assemble_kb_jwt_from_sig_bytes, base64url_decode, base64url_encode, build_kb_jwt_signing_input,
     build_kb_jwt_signing_input_with_alg, hmac_sha256, issue_kb_jwt, issue_kb_jwt_with_signer,
     issue_sd_jwt, issue_sd_jwt_with_signer, issue_sheet_sd_jwt, list_sd_jwt_disclosure_paths,
     p256_base_mul_uncompressed, p256_point_add_uncompressed, p256_point_mul_uncompressed,
     percent_encode_form_component, prepare_existing_sd_jwt_for_external_signer,
-    present_existing_sd_jwt, sha256, verify_es256,
+    present_existing_sd_jwt, sha256, verify_es256, verify_jws_with_verifier,
 };
 pub use sd_jwt_binding::{
     BindingSource, BoundClaim, ClaimValue, DiscloseBinding, SdJwtTemplateKind, SheetClaimBindings,

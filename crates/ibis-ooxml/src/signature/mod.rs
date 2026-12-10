@@ -700,11 +700,18 @@ fn check_signature_value(doc: &Document, root: NodeId, signed_info: NodeId, sign
         return (first_signer, Check::Unsupported("InclusiveNamespaces".to_string()));
     }
     let signature_method = doc.child(signed_info, "SignatureMethod").and_then(|m| doc.attr(m, "Algorithm")).unwrap_or("");
-    let hash = match signature_method {
-        "http://www.w3.org/2000/09/xmldsig#rsa-sha1" => x509::Hash::Sha1,
-        "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256" => x509::Hash::Sha256,
-        "http://www.w3.org/2001/04/xmldsig-more#rsa-sha384" => x509::Hash::Sha384,
-        "http://www.w3.org/2001/04/xmldsig-more#rsa-sha512" => x509::Hash::Sha512,
+    #[derive(Clone, Copy)]
+    enum SignatureKind {
+        Rsa(x509::Hash),
+        Ecdsa(x509::Hash),
+    }
+    let sig_kind = match signature_method {
+        "http://www.w3.org/2000/09/xmldsig#rsa-sha1" => SignatureKind::Rsa(x509::Hash::Sha1),
+        "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256" => SignatureKind::Rsa(x509::Hash::Sha256),
+        "http://www.w3.org/2001/04/xmldsig-more#rsa-sha384" => SignatureKind::Rsa(x509::Hash::Sha384),
+        "http://www.w3.org/2001/04/xmldsig-more#rsa-sha512" => SignatureKind::Rsa(x509::Hash::Sha512),
+        "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256" => SignatureKind::Ecdsa(x509::Hash::Sha256),
+        "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384" => SignatureKind::Ecdsa(x509::Hash::Sha384),
         other => return (first_signer, Check::Unsupported(other.to_string())),
     };
     if certificates.is_empty() {
@@ -712,19 +719,31 @@ fn check_signature_value(doc: &Document, root: NodeId, signed_info: NodeId, sign
     }
     let message = c14n::canonicalize_subtree(doc, signed_info, exclusive);
     let mut other_key = None;
-    let mut any_rsa = false;
+    let mut any_matching_family = false;
     for c in &certificates {
-        match &c.key {
-            x509::PublicKey::Rsa { modulus, exponent } => {
-                any_rsa = true;
+        match (sig_kind, &c.key) {
+            (SignatureKind::Rsa(hash), x509::PublicKey::Rsa { modulus, exponent }) => {
+                any_matching_family = true;
                 if x509::rsa_pkcs1_v15_verify(modulus, exponent, hash, &message, signature) {
                     return (c.subject.clone().or(first_signer), Check::Match);
                 }
             }
-            x509::PublicKey::Other(oid) => other_key = Some(oid.clone()),
+            (SignatureKind::Ecdsa(hash), x509::PublicKey::Ec { curve_oid, sec1_bytes }) => {
+                if let Some(ok) = x509::ecdsa_verify(curve_oid, sec1_bytes, hash, &message, signature) {
+                    any_matching_family = true;
+                    if ok {
+                        return (c.subject.clone().or(first_signer), Check::Match);
+                    }
+                } else {
+                    other_key = Some(curve_oid.clone());
+                }
+            }
+            (_, x509::PublicKey::Rsa { .. }) => other_key = Some("RSA".to_string()),
+            (_, x509::PublicKey::Ec { curve_oid, .. }) => other_key = Some(curve_oid.clone()),
+            (_, x509::PublicKey::Other(oid)) => other_key = Some(oid.clone()),
         }
     }
-    if any_rsa {
+    if any_matching_family {
         (first_signer, Check::Mismatch)
     } else {
         (first_signer, Check::Unsupported(format!("public key {}", other_key.unwrap_or_default())))
