@@ -1,8 +1,31 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import catalog from '../../data/public-pki-sources.json' with { type: 'json' };
+import { HELP_FILES } from '../../worker/help-content.js';
 import { dispatchPublicPki } from '../../worker/public-pki.js';
 
 const path = 'https://docs.sorane.dev/api/public-pki/eu-lotl/eu-lotl.xml';
+
+test('the sample collection and gallery link to the public PKI catalog', () => {
+  for (const [locale, files] of Object.entries(HELP_FILES)) {
+    const help = files.find((file) => file.path === 'help/samples/index.md')?.content;
+    assert.equal(help, readFileSync(new URL(`../../assets/help/${locale}/samples/index.md`, import.meta.url), 'utf8'));
+    const ids = [...help.matchAll(/\[\[help\/samples\/public-pki\/([^|]+)\|/g)].map((match) => match[1]);
+    assert.deepEqual(ids.sort(), catalog.map((source) => source.id).sort());
+  }
+
+  const gallery = readFileSync(new URL('../../www/gallery/index.html', import.meta.url), 'utf8');
+  const section = gallery.match(/<section id="public-pki"[^>]*>([\s\S]*?)<\/section>/)?.[1];
+  assert.ok(section);
+  const links = [...section.matchAll(/href="([^"]+)"/g)].map((match) => {
+    const url = new URL(match[1], path);
+    return url.pathname === '/editor' ? url.searchParams.get('open') : url.href;
+  });
+  assert.deepEqual(links.sort(), catalog.map((source) => source.web
+    ? `/api/public-pki/${source.id}/${source.name}`
+    : source.url).sort());
+});
 
 test('only registered public PKI files are fetched, without passing user credentials', async () => {
   const request = new Request(path, { headers: { Cookie: 'session=example', Authorization: 'Bearer example' } });

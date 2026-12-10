@@ -50,3 +50,17 @@ Real excerpt (Chapter 1: General Provisions) fetched from the official e-Gov Law
    * **What to look for**: Hierarchical seismic station metadata XML rendered in the structured data viewer.
 10. **Field-Matching Candidate Roster (CSV)**: [[help/samples/field-match-candidates.csv|field-match-candidates.csv]]
     * **What to look for**: Japanese name/address CSV loaded directly into the spreadsheet grid for inspection and matching.
+
+## Public PKI material
+
+Explore trust-list relationship diagrams, certificate fields, and revocation-list entries from official sources.
+
+- [[help/samples/public-pki/eu-lotl|EU List of Trusted Lists (LOTL, XML)]]
+- [[help/samples/public-pki/at-trust-list|Austrian Trusted List (XML)]]
+- [[help/samples/public-pki/adobe-aatl|Adobe Approved Trust List (AATL)]]
+- [[help/samples/public-pki/gpki-bridge|Japan GPKI Bridge CA certificate (DER)]]
+- [[help/samples/public-pki/gpki-official|Japan GPKI Official Position CA certificate (P7B)]]
+- [[help/samples/public-pki/fpki-fcpca|US FPKI Federal Common Policy CA certificates (P7C)]]
+- [[help/samples/public-pki/isrg-x1-crl|ISRG Root X1 certificate revocation list (CRL)]]
+
+On the web, the Adobe AATL link goes to the official download. Use **Open** in the app to view the downloaded `.acrobatsecuritysettings` file.

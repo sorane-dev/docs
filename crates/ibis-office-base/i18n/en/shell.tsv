@@ -2344,7 +2344,6 @@ submission-copy.suffix	submission
 submission-copy.review	Review the prepared submission copy
 submission-copy.save	Choose save location…
 submission-copy.saved	Saved submission copy: {file}
-file.open-public-pki	Open public PKI material
 settings.ai	AI
 settings.associations	File associations
 settings.assoc.note	The files of the checked extensions are listed under "Open with ibisOffice", and Explorer shows their thumbnails (large icons) and previews drawn by ibisOffice. Unchecking one takes all of it away and gives back what another program (Office) had.
