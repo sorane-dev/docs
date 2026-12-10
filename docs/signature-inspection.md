@@ -330,7 +330,8 @@ for later edits, and evidence renewal are outside the current checks.
 
 PDF signing adds one approval signature to an unsigned, unencrypted PDF
 without forms or document permissions, up to 64 MiB. Office signing embeds
-an OPC signature in a saved, unsigned DOCX, XLSX or PPTX. ZIP signing produces
+an OPC signature in a saved, unsigned DOCX, XLSX or PPTX. Office core properties
+remain package metadata. ZIP signing produces
 a detached CMS signature (`.zip.p7s`) for the exact archive bytes, up to 64 MiB.
 Keep the ZIP and its signature file together. Docs checks the new signature
 against the selected file. Use the recipient's procedure to establish

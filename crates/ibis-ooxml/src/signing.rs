@@ -76,8 +76,8 @@ impl PreparedPackageSignature {
     }
 }
 
-/// Sign the original parts and their relationships in an unsigned package. The
-/// whole bytes of each relationship part are covered by the manifest.
+/// Sign the original parts and their relationships in an unsigned package.
+/// Relationship references use the OPC transform and list the original IDs.
 pub fn prepare_package_signature(
     mut package: Package,
     utc_time: &str,
@@ -168,8 +168,18 @@ pub fn prepare_package_signature(
                         .all(|byte| byte.is_ascii_alphanumeric() || b"-.+/".contains(&byte))
             })
             .ok_or_else(|| Error::new("Unsupported or missing package content type"))?;
-        let digest = encode(&Sha256::digest(package.read(part)?));
-        write!(manifest, r#"<Reference URI="/{part}?ContentType={content_type}"><DigestMethod Algorithm="{SHA256_URI}"/><DigestValue>{digest}</DigestValue></Reference>"#)
+        // Office validators can treat core properties as package metadata.
+        if content_type == "application/vnd.openxmlformats-package.core-properties+xml" {
+            continue;
+        }
+        let (transforms, bytes) =
+            if content_type == "application/vnd.openxmlformats-package.relationships+xml" {
+                relationship_manifest_part(&package, part)?
+            } else {
+                (String::new(), package.read(part)?)
+            };
+        let digest = encode(&Sha256::digest(bytes));
+        write!(manifest, r#"<Reference URI="/{part}?ContentType={content_type}">{transforms}<DigestMethod Algorithm="{SHA256_URI}"/><DigestValue>{digest}</DigestValue></Reference>"#)
             .expect("writing into String");
     }
     drop(types);
@@ -191,6 +201,53 @@ pub fn prepare_package_signature(
         objects: package_object + &office_object,
         digest,
     })
+}
+
+fn relationship_manifest_part(package: &Package, part: &str) -> Result<(String, Vec<u8>), Error> {
+    const REL_TRANSFORM: &str =
+        "http://schemas.openxmlformats.org/package/2006/RelationshipTransform";
+
+    let relationships = package.xml_view(part)?;
+    let root = relationships
+        .root_element()
+        .ok_or_else(|| Error::new("Missing relationships element"))?;
+    let mut selectors = String::new();
+    for relation in relationships.elements(root) {
+        if relationships.attr(relation, "Type") == Some(ORIGIN_REL) && part == "_rels/.rels" {
+            continue;
+        }
+        let id = relationships
+            .attr(relation, "Id")
+            .ok_or_else(|| Error::new("Missing relationship ID"))?;
+        write!(
+            selectors,
+            r#"<RelationshipReference xmlns="{OPC}" SourceId=""#
+        )
+        .expect("writing into String");
+        signatures::escape_c14n_attr(&mut selectors, id);
+        selectors.push_str("\"/>");
+    }
+    if selectors.is_empty() {
+        // An empty relationships part has no relationships to filter.
+        // Use compact XML so raw-part consumers and the XML-aware Office
+        // validators compare the same byte stream.
+        let bytes = package.read(part)?;
+        if bytes.iter().any(|byte| matches!(*byte, b'\r' | b'\n')) {
+            return Err(Error::new("Empty relationships part contains line breaks"));
+        }
+        return Ok((String::new(), bytes));
+    }
+    let transforms = format!(
+        r#"<Transforms xmlns="{DS}"><Transform Algorithm="{REL_TRANSFORM}">{selectors}</Transform><Transform Algorithm="{C14N}"/></Transforms>"#,
+    );
+    let doc = crate::XmlDocument::parse(transforms.as_bytes())
+        .map_err(|error| Error::new(error.to_string()))?;
+    let root = doc
+        .root_element()
+        .ok_or_else(|| Error::new("Missing relationship transform"))?;
+    let transformed = signatures::relationship_transform(package, part, &doc, root)?
+        .ok_or_else(|| Error::new("Unsupported package relationship markup"))?;
+    Ok((transforms, transformed.bytes))
 }
 
 /// Verify that a returned signed package is the approval copy of the original.

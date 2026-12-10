@@ -90,9 +90,10 @@ fn approval_signing_binds_word_excel_and_powerpoint_parts() {
         assert_eq!(signed.read(part).unwrap(), original.read(part).unwrap());
 
         assert!(prepare_package_signature(signed.clone(), DATE).is_err());
-        let mut relationships = signed.read("_rels/.rels").unwrap();
-        relationships.extend_from_slice(b"\n");
-        signed.set_bytes("_rels/.rels", relationships);
+        let relationships = String::from_utf8(signed.read("_rels/.rels").unwrap()).unwrap();
+        let changed = relationships.replacen(part, "other.xml", 1);
+        assert_ne!(changed, relationships);
+        signed.set_bytes("_rels/.rels", changed.into_bytes());
         assert_eq!(only_report(&signed).status, Status::Mismatch);
         assert!(verify_package_signature_copy(original, signed).is_err());
     }
