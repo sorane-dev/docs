@@ -1,0 +1,4 @@
+host,system_name,owner,group
+legacy.example.test,旧申請システム,sec-ops@example.test,Ministry-A
+api.example.test,共通認証基盤,platform@example.test,Ministry-A
+pqc.example.test,次世代ゲートウェイ,net-team@example.test,Ministry-B
