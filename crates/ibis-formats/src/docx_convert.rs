@@ -33,12 +33,14 @@ pub enum DocxConvertFormat {
     Odt,
     /// リッチ Markdown (`.md`)
     Markdown,
+    /// Editable Word document (`.docx`).
+    Docx,
     /// PDF から文書への変換 (`.pdf`) — `DOCX-FILE-013`
     Pdf,
 }
 
 impl DocxConvertFormat {
-    pub const EXPORTABLE: [Self; 6] = [Self::Doc, Self::Rtf, Self::Txt, Self::Html, Self::Odt, Self::Markdown];
+    pub const EXPORTABLE: [Self; 7] = [Self::Doc, Self::Rtf, Self::Txt, Self::Html, Self::Odt, Self::Markdown, Self::Docx];
     pub const IMPORTABLE: [Self; 7] = [Self::Doc, Self::Rtf, Self::Txt, Self::Html, Self::Odt, Self::Markdown, Self::Pdf];
 
     pub fn extension(self) -> &'static str {
@@ -49,6 +51,7 @@ impl DocxConvertFormat {
             Self::Html => "html",
             Self::Odt => "odt",
             Self::Markdown => "md",
+            Self::Docx => "docx",
             Self::Pdf => "pdf",
         }
     }
@@ -2466,6 +2469,10 @@ pub fn export_docx_format(
         DocxConvertFormat::Html => export_docx_to_html(presentation),
         DocxConvertFormat::Odt => export_docx_to_odt(presentation),
         DocxConvertFormat::Markdown => crate::markdown::export_presentation_to_markdown(presentation).map(String::into_bytes),
+        DocxConvertFormat::Docx => {
+            let blank = crate::open(crate::blank_file(crate::Kind::Document)?)?;
+            blank.source.save(presentation, Default::default())
+        }
         DocxConvertFormat::Pdf => Err(Error::new("PDF の書き出しは export_pdf を使用してください")),
     }
 }
@@ -2479,6 +2486,7 @@ pub fn import_docx_format(data: &[u8], format: DocxConvertFormat) -> Result<Open
         DocxConvertFormat::Html => import_html(data),
         DocxConvertFormat::Odt => import_odt(data),
         DocxConvertFormat::Markdown => crate::markdown::open_markdown(data.to_vec()),
+        DocxConvertFormat::Docx => crate::open(data.to_vec()),
         DocxConvertFormat::Pdf => import_pdf(data),
     }
 }

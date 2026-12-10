@@ -1099,7 +1099,7 @@ impl BaseEditor {
     /// Ask for a new path (in the file's folder, named `name`), then run
     /// `then` with it.
     #[cfg(not(target_family = "wasm"))]
-    fn ask_path(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, std::path::PathBuf, &mut Window, &mut Context<Self>) + 'static) {
+    pub fn ask_path(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, std::path::PathBuf, &mut Window, &mut Context<Self>) + 'static) {
         self.ask_path_as(crate::save::RefusedWay::Export, name, window, cx, then);
     }
 

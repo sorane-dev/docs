@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) masanork
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
-//! Integration tests for DS-671.1-inspired Digital Agency Design System (DADS)
+//! Integration tests for DS-670.1-inspired Digital Agency Design System (DADS)
 //! guideline document rendering (cover page, Normative/Informative badges,
 //! draft & sensitivity labels, dotted H2 borders, TOC, DOCX save/reload).
 
-use ibis_doc_model::{Block, BorderStyle, FlowRunKind, Rgb};
+use ibis_doc_model::{Block, BorderStyle, FlowRunKind, Rgb, ShapeKind};
 use ibis_formats::markdown::open_markdown;
 
 #[test]
@@ -33,7 +33,7 @@ fn dads_guideline_public_informative_cover_styles_and_docx_roundtrip() {
     assert!(all_text.contains("Informative"), "missing Informative badge");
     assert!(all_text.contains("CONTENTS"), "missing CONTENTS TOC heading");
 
-    // 4. H2 style carries DS-671.1 signature dotted blue top border
+    // 4. H2 style carries DS-670.1 signature dotted blue top border
     let h2 = flow
         .styles
         .styles
@@ -67,7 +67,32 @@ fn dads_guideline_public_informative_cover_styles_and_docx_roundtrip() {
         .expect("save public DADS guideline DOCX");
     assert!(docx_bytes.starts_with(b"PK\x03\x04"), "valid ZIP/DOCX header");
     let reopened = ibis_formats::read(&docx_bytes).expect("reopen saved DOCX");
-    assert!(reopened.flow.is_some());
+    let flow = reopened.flow.as_ref().expect("reopened Word document");
+    let first = match &flow.body[0] {
+        Block::Paragraph(paragraph) => paragraph,
+        _ => panic!("the cover starts with a paragraph"),
+    };
+    let gradient = first.runs.iter().find_map(|run| match &run.kind {
+        FlowRunKind::Shape(shape) if matches!(&shape.kind, ShapeKind::Picture(picture) if picture.decorative) => Some(shape),
+        _ => None,
+    }).expect("decorative cover picture");
+    let anchor = gradient.floating.as_ref().expect("floating cover picture");
+    assert!(anchor.behind_doc);
+    assert_eq!((&*anchor.relative_h, &*anchor.relative_v), ("page", "page"));
+    assert_eq!(anchor.offset_x, 0);
+    assert_eq!(gradient.frame.width, flow.page.size.width);
+    assert!((anchor.offset_y + gradient.frame.height - flow.page.size.height).abs() <= 635);
+
+    let toc = flow.body.iter().find_map(|block| match block {
+        Block::Paragraph(p) if p.field_start.as_deref().is_some_and(|field| field.starts_with("TOC")) => Some(p),
+        _ => None,
+    }).expect("native TOC");
+    assert!(matches!(&toc.runs[0].kind, FlowRunKind::Text(number) if number == "1"));
+    assert_eq!(toc.runs[0].format.size, Some(4400));
+    assert!(toc.runs.iter().any(|run|
+        matches!(&run.kind, FlowRunKind::Text(title) if title == "概要") && run.link.is_some()
+    ));
+    assert!(toc.runs.iter().any(|run| matches!(&run.kind, FlowRunKind::PageRef { .. })));
 }
 
 #[test]

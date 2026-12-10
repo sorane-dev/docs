@@ -2382,6 +2382,20 @@ fn resolve_all_blocks(blocks: &mut [Block], styles: &FlowStyles) {
     }
 }
 
+/// Entries of the generated guideline TOC, whose page fields can be refreshed
+/// independently of its template-specific layout once pagination is available.
+pub fn guideline_toc_entries(doc: &FlowDocument) -> Option<std::ops::RangeInclusive<usize>> {
+    let start = doc.body.iter().position(|block| matches!(block, Block::Paragraph(p)
+        if p.bookmarks.iter().any(|name| name == document_template::TOC_HEADING_BOOKMARK)))? + 1;
+    let Block::Paragraph(first) = doc.body.get(start)? else { return None };
+    if !first.field_start.as_deref().is_some_and(|code| code.trim_start().starts_with("TOC")) {
+        return None;
+    }
+    let end = start + doc.body[start..].iter().position(|block| matches!(block, Block::Paragraph(p) if p.field_end))?;
+    doc.body[start..=end].iter().any(|block| matches!(block, Block::Paragraph(p)
+        if p.runs.iter().any(|run| matches!(run.kind, FlowRunKind::PageRef { .. })))).then_some(start..=end)
+}
+
 fn populate_toc_blocks(doc: &mut FlowDocument) {
     // Collect headings in body.
     let mut headings: Vec<(u8, String, String)> = Vec::new();
