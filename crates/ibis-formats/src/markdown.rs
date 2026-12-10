@@ -5628,11 +5628,17 @@ fn build_table_block(
     ctx: &mut ParseContext<'_>,
     depth: usize,
 ) -> Block {
-    let col_count = header_cells
-        .len()
-        .max(alignments.len())
-        .max(body_rows.iter().map(Vec::len).max().unwrap_or(0))
-        .max(1);
+    let gfm_col_count = (!header_cells.is_empty()
+        && header_cells.len() == alignments.len()
+        && !header_cells.first().is_some_and(|cell| cell.contains("<!-- docx-table:")))
+    .then_some(header_cells.len());
+    let col_count = gfm_col_count.unwrap_or_else(|| {
+        header_cells
+            .len()
+            .max(alignments.len())
+            .max(body_rows.iter().map(Vec::len).max().unwrap_or(0))
+            .max(1)
+    });
 
     let layout = header_cells.first_mut().and_then(|cell| form_table_layout(cell, col_count));
     let first_row_header = layout.as_ref().map(|layout| layout.first_row_header).unwrap_or_else(|| !header_cells.first_mut().is_some_and(|cell| {
@@ -9411,7 +9417,7 @@ fn prepare_ai_edit(
         let comments = HashMap::new();
         let render = |paragraph: &FlowParagraph| {
             if cell_edit {
-                return serialize_table_paragraph(paragraph, media, &comments);
+                return serialize_table_paragraph(paragraph, media, &comments, false);
             }
             let mut out = String::new();
             serialize_paragraph(paragraph, doc, media, &comments, &mut out, false, &mut Vec::new(), None);
@@ -10574,12 +10580,31 @@ fn serialize_form_runs(
     text
 }
 
-fn serialize_table_paragraph(p: &FlowParagraph, media: &[Media], comments: &HashMap<u32, &Comment>) -> String {
+fn serialize_table_paragraph(
+    p: &FlowParagraph,
+    media: &[Media],
+    comments: &HashMap<u32, &Comment>,
+    strip_header_bold: bool,
+) -> String {
     let mut text = String::new();
     for bookmark in p.bookmarks.iter().filter(|b| is_word_bookmark(b)) {
         text.push_str(&format!("{TABLE_BOOKMARK_MARKER}{bookmark} --> "));
     }
-    text.push_str(&serialize_runs(&p.runs, media, comments));
+    let mut stripped;
+    let runs = if strip_header_bold
+        && !p.runs.is_empty()
+        && p.runs.iter().all(|r| r.format.bold == Some(true))
+    {
+        stripped = FlowParagraph { runs: p.runs.clone(), ..FlowParagraph::default() };
+        for run in &mut stripped.runs {
+            run.format.bold = None;
+        }
+        stripped.normalize();
+        &stripped.runs
+    } else {
+        &p.runs
+    };
+    text.push_str(&serialize_runs(runs, media, comments));
     escape_table_paragraph(text)
 }
 
@@ -10671,7 +10696,12 @@ fn serialize_table<'a>(
                         text.push_str(&serialize_form_runs(paragraph, media, comments, false));
                         cell_parts.push(escape_table_paragraph(text));
                     }
-                    Block::Paragraph(paragraph) => cell_parts.push(serialize_table_paragraph(paragraph, media, comments)),
+                    Block::Paragraph(paragraph) => cell_parts.push(serialize_table_paragraph(
+                        paragraph,
+                        media,
+                        comments,
+                        row.header && !form_layout,
+                    )),
                     Block::Table(table) => {
                         let mut source = String::new();
                         serialize_table(table, media, comments, &mut source, &mut |_, _, _, _, _| {});
@@ -12995,7 +13025,7 @@ mod tests {
         let opened = open_markdown(source.as_bytes().to_vec()).unwrap();
         check(&opened.presentation);
         let saved = export_presentation_to_markdown(&opened.presentation).unwrap();
-        assert!(saved.contains("    > > | **Label** | **Status** | **Count** |\n    > > | :--- | :---: | ---: |\n    > > | A \\| B | **Ready** | 42 |\n    > >\n    > > Still inside."), "{saved}");
+        assert!(saved.contains("    > > | Label | Status | Count |\n    > > | :--- | :---: | ---: |\n    > > | A \\| B | **Ready** | 42 |\n    > >\n    > > Still inside."), "{saved}");
         assert!(saved.ends_with("    > Outer quote again.\n\n11. Publish\n\nOutside.\n"), "{saved}");
         let reopened = open_markdown(saved.as_bytes().to_vec()).unwrap();
         check(&reopened.presentation);
@@ -13010,7 +13040,7 @@ mod tests {
         let source = "- > | Name | Count |\n  > | :--- | ---: |\n  > | A | 42 |\n\n- Next.\n";
         let docx = import_markdown_to_docx_bytes(source.as_bytes()).unwrap();
         let saved = export_docx_to_markdown(&docx).unwrap();
-        assert!(saved.starts_with("- \n  > | **Name** | **Count** |\n  > | :--- | ---: |"), "{saved}");
+        assert!(saved.starts_with("- \n  > | Name | Count |\n  > | :--- | ---: |"), "{saved}");
         let reopened = open_markdown(saved.as_bytes().to_vec()).unwrap();
         assert_eq!(export_presentation_to_markdown(&reopened.presentation).unwrap(), saved);
     }
@@ -13050,7 +13080,7 @@ mod tests {
         let opened = open_markdown(source.as_bytes().to_vec()).unwrap();
         check(&opened.presentation);
         let saved = export_presentation_to_markdown(&opened.presentation).unwrap();
-        assert!(saved.contains("> > | **Name** | **Status** | **Count** |\n> > | :--- | :---: | ---: |\n> > | A \\| B | **Ready** | 42 |\n> >\n> > After the table."), "{saved}");
+        assert!(saved.contains("> > | Name | Status | Count |\n> > | :--- | :---: | ---: |\n> > | A \\| B | **Ready** | 42 |\n> >\n> > After the table."), "{saved}");
         assert!(saved.ends_with("> Back outside the inner quote.\n\nOutside every quote.\n"), "{saved}");
         let reopened = open_markdown(saved.as_bytes().to_vec()).unwrap();
         check(&reopened.presentation);
@@ -13091,7 +13121,7 @@ mod tests {
             let opened = open_markdown(source.as_bytes().to_vec()).unwrap();
             check(&opened.presentation);
             let saved = export_presentation_to_markdown(&opened.presentation).unwrap();
-            assert!(saved.contains(&format!("\n\n{indent}| **Label** | **Status** | **Count** |\n{indent}| :--- | :---: | ---: |")), "{saved}");
+            assert!(saved.contains(&format!("\n\n{indent}| Label | Status | Count |\n{indent}| :--- | :---: | ---: |")), "{saved}");
             assert!(saved.contains(&format!("\n\n{next} Publish\n\nOutside.")), "{saved}");
             let reopened = open_markdown(saved.as_bytes().to_vec()).unwrap();
             check(&reopened.presentation);
@@ -13107,7 +13137,7 @@ mod tests {
         let source = "- | Name | Count |\n  | :--- | ---: |\n  | A | 42 |\n\n- Next\n";
         let docx = import_markdown_to_docx_bytes(source.as_bytes()).unwrap();
         let saved = export_docx_to_markdown(&docx).unwrap();
-        assert!(saved.starts_with("- \n  | **Name** | **Count** |\n  | :--- | ---: |"), "{saved}");
+        assert!(saved.starts_with("- \n  | Name | Count |\n  | :--- | ---: |"), "{saved}");
         let reopened = open_markdown(saved.as_bytes().to_vec()).unwrap();
         let flow = reopened.presentation.flow.as_deref().unwrap();
         assert!(matches!(flow.body.as_slice(), [Block::Paragraph(item), Block::Table(table), Block::Paragraph(next)]
@@ -14525,7 +14555,7 @@ series:
         assert!(out.contains("- level 0"));
         assert!(out.contains("  - level 1"));
         assert!(out.contains("    - level 2"));
-        assert!(out.contains("| **Left** | **Center** | **Right** |"));
+        assert!(out.contains("| Left | Center | Right |"));
         assert!(out.contains("| :--- | :---: | ---: |"));
         assert!(out.contains("| a | b | c |"));
     }
