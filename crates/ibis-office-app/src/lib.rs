@@ -918,6 +918,17 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
     if args.export.as_deref() == Some("static-triage") && input_count != 1 {
         return Err("--export static-triage requires one input file".into());
     }
+    if args.export.as_deref() == Some("tls-cbom") && input_count != 1 {
+        return Err("--export tls-cbom requires one TLS scan JSON/XML input".into());
+    }
+    if args.export.as_deref() == Some("cbom-plan")
+        && (input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path))
+    {
+        return Err("--export cbom-plan requires one CBOM JSON input and --out-file <plan.xlsx>".into());
+    }
+    if args.export.as_deref() == Some("cbom-check") && input_count != 1 {
+        return Err("--export cbom-check requires one CBOM JSON input".into());
+    }
     let has_area_options = args.gis_area_layer.is_some() || args.gis_area_key.is_some()
         || args.gis_area_where.is_some() || args.gis_value.is_some() || args.gis_keep_unmatched;
     if matches!(args.export.as_deref(), Some("gis-xlsx" | "gis-html")) {
@@ -1262,6 +1273,56 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             serde_json::to_vec_pretty(&report).map_err(|err| err.to_string())?
         };
         return write_export_bytes(args.out_file.as_deref(), &payload);
+    }
+    if format == "tls-cbom" {
+        let path = args.path.as_deref().ok_or("TLS CBOM export requires one scan file")?;
+        let (name, bytes) = read_sbom_input(path)?;
+        let hosts = ibis_formats::sbom_review::parse_tls_scan_bytes(&bytes)?;
+        let out = args.out_file.as_deref();
+        let payload = if out.is_some_and(is_xlsx_path) {
+            ibis_formats::sbom_review::tls_posture_summary_xlsx(&hosts)?
+        } else {
+            ibis_formats::sbom_review::tls_hosts_to_cbom_json(&hosts, name.as_ref())?
+        };
+        return write_export_bytes(out, &payload);
+    }
+    if format == "cbom-plan" {
+        let path = args.path.as_deref().ok_or("CBOM plan requires one CBOM JSON input")?;
+        let (name, bytes) = read_sbom_input(path)?;
+        let profile = ibis_formats::sbom_review::LedgerProfile::from_yaml_str(
+            include_str!("../../../docs/templates/pqc-ledger-nist.yaml"),
+        )?;
+        let report = ibis_formats::sbom_review::generate_profile_ledger_xlsx(
+            (name.as_ref(), &bytes),
+            &profile,
+            &std::collections::BTreeMap::new(),
+        )?;
+        return write_export_bytes(args.out_file.as_deref(), &report);
+    }
+    if format == "cbom-check" {
+        let path = args.path.as_deref().ok_or("CBOM check requires one CBOM JSON input")?;
+        let (_name, bytes) = read_sbom_input(path)?;
+        let profile = ibis_formats::sbom_review::ComplianceProfile::from_yaml_str(
+            include_str!("../../../docs/templates/pqc-compliance-nist.yaml"),
+        )?;
+        let report = ibis_formats::sbom_review::check_cbom_compliance(&bytes, &profile)?;
+        if let Some(out) = args.out_file.as_deref() {
+            let payload = if is_xlsx_path(out) {
+                ibis_formats::sbom_review::cbom_compliance_xlsx(&bytes, &profile)?
+            } else {
+                report.to_markdown().into_bytes()
+            };
+            write_export_bytes(Some(out), &payload)?;
+        } else {
+            println!("{}", report.to_markdown());
+        }
+        if !report.passed {
+            return Err(format!(
+                "CBOM compliance check failed with {} error(s) and {} warning(s)",
+                report.error_count, report.warning_count
+            ));
+        }
+        return Ok(());
     }
     if format == "sbom-review" {
         let inputs = args.sbom_review_inputs.iter().flatten()
