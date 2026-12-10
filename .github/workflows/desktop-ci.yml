@@ -16,6 +16,10 @@ on:
         description: Publish a GitHub Release with build-numbered packages (e.g. 0.8.9.<run_number>)
         type: boolean
         default: false
+      notarize_macos:
+        description: Sign and notarize the macOS artifact for testing without publishing a release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -43,6 +47,7 @@ jobs:
       publish_release: ${{ steps.meta.outputs.publish_release }}
       release_version: ${{ steps.meta.outputs.release_version }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
+      notarize_macos: ${{ steps.meta.outputs.notarize_macos }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,29 +60,41 @@ jobs:
           TAG: ${{ github.ref_name }}
           RUN_NUMBER: ${{ github.run_number }}
           INPUT_PUBLISH: ${{ inputs.publish_release }}
+          INPUT_NOTARIZE_MACOS: ${{ inputs.notarize_macos }}
+          APPIMAGE_ONLY: ${{ inputs.appimage_only }}
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+          publish=false
+          notarize=false
+          rel_ver=
+          release_tag=
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             [[ "$TAG" =~ ^sorane-v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]
-            git merge-base --is-ancestor "$EXPECTED_SOURCE_SHA" origin/sorane
             test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$EXPECTED_SOURCE_SHA"
             rel_ver="${TAG#sorane-v}"
-            echo "publish_release=true" >> "$GITHUB_OUTPUT"
-            echo "release_version=$rel_ver" >> "$GITHUB_OUTPUT"
-            echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
-          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "$INPUT_PUBLISH" == "true" ]]; then
-            git merge-base --is-ancestor "$EXPECTED_SOURCE_SHA" origin/sorane
+            release_tag="$TAG"
+            publish=true
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$INPUT_PUBLISH" == "true" ]]; then
             base_ver=$(awk -F'\t' '$1 == "Windows" { sub(/\r$/, "", $2); print $2 }' version.txt)
             [[ "$base_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
             rel_ver="${base_ver}.${RUN_NUMBER}"
-            echo "publish_release=true" >> "$GITHUB_OUTPUT"
-            echo "release_version=$rel_ver" >> "$GITHUB_OUTPUT"
-            echo "release_tag=sorane-v${rel_ver}" >> "$GITHUB_OUTPUT"
-          else
-            echo "publish_release=false" >> "$GITHUB_OUTPUT"
-            echo "release_version=" >> "$GITHUB_OUTPUT"
-            echo "release_tag=" >> "$GITHUB_OUTPUT"
+            release_tag="sorane-v${rel_ver}"
+            publish=true
           fi
+          if [[ "$publish" == "true" || ( "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$INPUT_NOTARIZE_MACOS" == "true" ) ]]; then
+            if [[ "$APPIMAGE_ONLY" == "true" ]]; then
+              echo "::error::macOS notarization and release publishing require the desktop build."
+              exit 1
+            fi
+            git merge-base --is-ancestor "$EXPECTED_SOURCE_SHA" origin/sorane
+            notarize=true
+          fi
+          {
+            echo "publish_release=$publish"
+            echo "notarize_macos=$notarize"
+            echo "release_version=$rel_ver"
+            echo "release_tag=$release_tag"
+          } >> "$GITHUB_OUTPUT"
 
   desktop:
     if: github.event_name != 'workflow_dispatch' || !inputs.appimage_only
@@ -275,11 +292,45 @@ jobs:
           test -s "$app/Contents/Resources/Licenses/license.md"
           test -z "$(find "$app" -iname '*onnx*' -print -quit)"
           test -s "$app/Contents/Resources/artborders/OfficeOpenXML-WordprocessingMLArtBorders.zip"
+      - name: Sign and notarize macOS app
+        if: matrix.platform == 'macos-arm64' && needs.validate-source.outputs.notarize_macos == 'true'
+        shell: bash
+        env:
+          MACOS_DEVELOPER_ID_CERT_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_CERT_P12_BASE64 }}
+          MACOS_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_CERT_PASSWORD }}
+          MACOS_DEVELOPER_ID_PROFILE_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_PROFILE_BASE64 }}
+          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+        run: scripts/notarize-macos-release.sh target/release/Docs.app
+      - name: Archive and verify macOS app
+        if: matrix.platform == 'macos-arm64'
+        shell: bash
+        env:
+          NOTARIZE_MACOS: ${{ needs.validate-source.outputs.notarize_macos }}
+        run: |
+          set -euo pipefail
+          app="target/release/Docs.app"
           ditto -c -k --keepParent "$app" ci-artifact/desktop-macos-arm64-ci.zip
           mkdir -p "$RUNNER_TEMP/verify-app"
           ditto -x -k ci-artifact/desktop-macos-arm64-ci.zip "$RUNNER_TEMP/verify-app"
           verified_app="$RUNNER_TEMP/verify-app/Docs.app"
           codesign --verify --deep --strict "$verified_app"
+          if [[ "$NOTARIZE_MACOS" == "true" ]]; then
+            xcrun stapler validate "$verified_app"
+            spctl --assess --type execute --verbose=2 "$verified_app"
+            codesign --display --entitlements - --xml "$verified_app" |
+              python3 -c '
+          import plistlib
+          import sys
+
+          entitlements = plistlib.load(sys.stdin.buffer)
+          if entitlements.get("com.apple.security.app-sandbox"):
+              sys.exit("The direct distribution must run without App Sandbox.")
+          if entitlements.get("com.apple.developer.associated-domains") != ["webcredentials:docs.sorane.dev"]:
+              sys.exit("Missing the webcredentials entitlement for Passkey PRF.")
+          '
+          fi
           python3 scripts/check-bundled-variant-dictionary.py \
             "$verified_app/Contents/MacOS/ibisOffice" \
             "$verified_app/Contents/Resources/Licenses/license.md"
@@ -584,6 +635,7 @@ jobs:
           fi
           git merge-base --is-ancestor "$EXPECTED_SOURCE_SHA" origin/sorane
           mkdir release
+          macos_zip="Docs-${REL_VERSION}-macOS-arm64.zip"
           for platform in linux-x64 macos-arm64 windows-x64 android-arm64 ios-arm64; do
             dir="artifacts/desktop-ci-$platform"
             (cd "$dir" && sha256sum -c SHA256SUMS)
@@ -595,7 +647,12 @@ jobs:
               android-arm64) package=desktop-android-arm64-ci.apk ;;
               ios-arm64) package=desktop-ios-arm64-ci.zip ;;
             esac
-            cp "$dir/$package" "$dir/"*.cdx.json release/
+            if [[ "$platform" == "macos-arm64" ]]; then
+              cp "$dir/$package" "release/$macos_zip"
+            else
+              cp "$dir/$package" release/
+            fi
+            cp "$dir/"*.cdx.json release/
             cp "$dir/build-info.json" "release/build-info-$platform.json"
           done
           for arch in x86_64 aarch64; do
@@ -627,7 +684,7 @@ jobs:
               --private-key "$key_file" \
               --days 30 \
               --out update-meta \
-              macos-arm64=release/desktop-macos-arm64-ci.zip \
+              macos-arm64="release/$macos_zip" \
               windows-x64=release/desktop-windows-x64-ci.zip \
               linux-x64-appimage=release/desktop-linux-x64-ci.AppImage
             cp update-meta/sorane-update.json update-meta/sorane-update.json.sig release/
@@ -642,5 +699,5 @@ jobs:
             release_flags+=(--target "$EXPECTED_SOURCE_SHA")
           fi
           gh release create "$TAG" "${release_flags[@]}" --title "Docs $TAG" \
-            --notes "Release build $REL_VERSION from commit $EXPECTED_SOURCE_SHA. macOS is ad-hoc signed and not notarized; Windows is unsigned." \
+            --notes "Release build $REL_VERSION from commit $EXPECTED_SOURCE_SHA. The macOS ZIP is Developer ID signed and notarized. Windows is unsigned." \
             release/*
