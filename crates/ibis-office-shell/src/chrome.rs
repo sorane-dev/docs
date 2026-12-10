@@ -5176,13 +5176,8 @@ impl BaseEditor {
             Some(panel.modal_named("font_setup_dialog"))
         } else if let Some(panel) = self.classification_dialog(cx) {
             Some(panel.modal_named("classification_dialog"))
-        } else if let Some(panel) = {
-            #[cfg(not(target_family = "wasm"))]
-            { self.pdf_signing_panel(cx) }
-            #[cfg(target_family = "wasm")]
-            { None }
-        } {
-            Some(panel.modal_named("pdf_signing_dialog"))
+        } else if let Some(panel) = self.pdf_signing_panel(cx) {
+            Some(panel.modal_named(crate::pdf_signing_dialog::DIALOG_KEY))
         } else if let Some(panel) = self.pdf_redaction_dialog(cx) {
             Some(panel.modal_named("pdf_redaction_dialog"))
         } else if let Some(panel) = self.sanitize_dialog(cx) {

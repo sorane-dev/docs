@@ -332,6 +332,14 @@ forms or document permissions, up to 64 MiB. Docs checks the new signature
 against the saved PDF's byte ranges. Use the recipient's procedure to
 establish certificate trust, revocation status and acceptance.
 
+### From the browser
+
+Open the original PDF and choose **Digitally Sign PDF…**. Save the original
+and open it in soraneDocs on a card-capable device. Return to the browser and
+choose **Select Signed Copy…** after signing. The browser checks that the copy
+contains only the approval signature update for the exact original, then offers
+the signed PDF for download. Both PDF files are processed locally.
+
 ## JPKI PDF approval signature pilot
 
 Use the desktop `sorane-card` command with a compatible PC/SC reader and

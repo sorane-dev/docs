@@ -2894,3 +2894,8 @@ pdf-sign.cancelled	Signing was cancelled.
 pdf-sign.extension	Save the signed copy with the .pdf file extension.
 pdf-sign.destination	The signed copy could not be written to the selected location.
 pdf-sign.saved	Saved signed PDF {name}.
+pdf-sign.handoff-help	Save the original PDF and open it in soraneDocs on a device that can sign with your My Number Card. Return here and select the signed copy.
+pdf-sign.handoff-download	Save Original PDF…
+pdf-sign.handoff-pick	Select Signed Copy…
+pdf-sign.handoff-verified	The signature matches the original PDF. You can save the signed copy.
+pdf-sign.handoff-mismatch	This file does not contain a valid soraneDocs approval signature on the original PDF.

@@ -96,24 +96,6 @@ enum CardResult {
 }
 
 impl BaseEditor {
-    pub(crate) fn can_sign_pdf(&self) -> bool {
-        self.has_document
-            && !self.loading
-            && self.host.read_only.is_none()
-            && crate::host::export_allowed("pdf")
-            && self
-                .presentation()
-                .pdf_bytes
-                .as_deref()
-                .is_some_and(|bytes| {
-                    bytes
-                        .get(..1024)
-                        .unwrap_or(bytes)
-                        .windows(5)
-                        .any(|header| header == b"%PDF-")
-                })
-    }
-
     pub(crate) fn open_pdf_signing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_sign_pdf() || self.pdf_signing.is_some() {
             return;

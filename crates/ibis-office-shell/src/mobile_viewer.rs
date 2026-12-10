@@ -300,24 +300,14 @@ impl BaseEditor {
                             #[cfg(not(any(target_os = "android", target_os = "ios")))]
                             { menu }
                         })
-                        .when({
-                            #[cfg(not(target_family = "wasm"))]
-                            { self.can_sign_pdf() }
-                            #[cfg(target_family = "wasm")]
-                            { false }
-                        }, |menu| {
-                            #[cfg(not(target_family = "wasm"))]
-                            {
-                                menu.child(
-                                    row("mobile-menu-pdf-sign", "draw", crate::i18n::text("file.pdf-sign"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.mobile_viewer_menu_open = false;
-                                            this.open_pdf_signing(window, cx);
-                                        })),
-                                )
-                            }
-                            #[cfg(target_family = "wasm")]
-                            { menu }
+                        .when(self.can_sign_pdf(), |menu| {
+                            menu.child(
+                                row("mobile-menu-pdf-sign", "draw", crate::i18n::text("file.pdf-sign"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.mobile_viewer_menu_open = false;
+                                        this.open_pdf_signing(window, cx);
+                                    })),
+                            )
                         })
                         .when(can_export_pdf, |menu| {
                             menu.child(

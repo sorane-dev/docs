@@ -46,6 +46,24 @@ const DETAIL_LINES: usize = 5;
 
 impl BaseEditor {
     /// Whether the file as opened has digital signatures.
+    pub(crate) fn can_sign_pdf(&self) -> bool {
+        self.has_document
+            && !self.loading
+            && self.host.read_only.is_none()
+            && crate::host::export_allowed("pdf")
+            && self
+                .presentation()
+                .pdf_bytes
+                .as_deref()
+                .is_some_and(|bytes| {
+                    bytes
+                        .get(..1024)
+                        .unwrap_or(bytes)
+                        .windows(5)
+                        .any(|header| header == b"%PDF-")
+                })
+    }
+
     pub fn has_digital_signature(&self) -> bool {
         self.signature.present
     }

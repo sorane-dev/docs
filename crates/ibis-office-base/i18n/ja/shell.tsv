@@ -2892,3 +2892,8 @@ pdf-sign.cancelled	署名をキャンセルしました。
 pdf-sign.extension	署名済みコピーは拡張子 .pdf で保存してください。
 pdf-sign.destination	選択した場所に署名済みコピーを書き込めませんでした。
 pdf-sign.saved	署名済みPDF {name} を保存しました。
+pdf-sign.handoff-help	元のPDFを保存し、マイナンバーカードで署名できる端末のsoraneDocsで開いてください。署名後にこの画面で署名済みのコピーを選びます。
+pdf-sign.handoff-download	元のPDFを保存…
+pdf-sign.handoff-pick	署名済みのコピーを選ぶ…
+pdf-sign.handoff-verified	元のPDFと署名が一致しました。署名済みのコピーを保存できます。
+pdf-sign.handoff-mismatch	元のPDFに対するsoraneDocsの承認署名を確認できませんでした。

@@ -243,3 +243,38 @@ pub fn prepare_approval_signature(
 
     Ok(PreparedApprovalSignature { bytes, contents })
 }
+
+/// Verify a signed copy produced by the approval-signing workflow against its
+/// exact original. Authentication and certificate revocation are separate.
+pub fn verify_approval_copy(original: &[u8], candidate: &[u8]) -> Result<()> {
+    use crate::signature::{ByteRangeStatus, SubFilter, inspect_signatures};
+
+    let mismatch = || Error::new("This PDF is not the expected signed approval copy");
+    if candidate.len() <= original.len() || !candidate.starts_with(original) {
+        return Err(mismatch());
+    }
+    let mut document = PdfContainer::from_bytes(candidate)?;
+    let records = inspect_signatures(&mut document)?;
+    let [record] = records.as_slice() else {
+        return Err(mismatch());
+    };
+    if record.status != ByteRangeStatus::CoversWholeFile
+        || record.sub_filter != Some(SubFilter::AdbePkcs7Detached)
+    {
+        return Err(mismatch());
+    }
+    let signer = record.signer_name.as_deref().ok_or_else(mismatch)?;
+    let CosObj::Dict(signature) = document.resolve(record.sig_obj)? else {
+        return Err(mismatch());
+    };
+    let Some(CosObj::Str(date)) = signature.get(b"M") else {
+        return Err(mismatch());
+    };
+    let date = std::str::from_utf8(date.as_bytes()).map_err(|_| mismatch())?;
+    let canonical =
+        prepare_approval_signature(original.to_vec(), signer, date)?.finish(&record.cms_bytes)?;
+    if canonical != candidate {
+        return Err(mismatch());
+    }
+    Ok(())
+}

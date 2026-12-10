@@ -350,7 +350,7 @@ fn rejects_wrong_signature_value_with_matching_content_digest() {
 
 #[test]
 fn approval_signing_keeps_the_original_and_covers_the_new_revision() {
-    use ibis_pdf::signing::{create_rsa_sha256, sign_detached};
+    use ibis_pdf::signing::{create_rsa_sha256, sign_detached, verify_approval_copy};
     use rsa::pkcs1v15::Pkcs1v15Sign;
     use rsa::pkcs8::DecodePrivateKey;
 
@@ -362,13 +362,22 @@ fn approval_signing_keeps_the_original_and_covers_the_new_revision() {
     ))
     .unwrap();
     let cert = include_bytes!("fixtures/signatures/synthetic-signing-cert.der");
-    let signed = sign_detached(original.clone(), name, date, |digest| {
-        create_rsa_sha256(digest, cert, None, |digest| {
-            Ok(key.sign(Pkcs1v15Sign::new::<Sha256>(), &digest).unwrap())
-        })
-    })
-    .unwrap();
+    let sign = |digest| create_rsa_sha256(digest, cert, None, |digest| {
+        Ok(key.sign(Pkcs1v15Sign::new::<Sha256>(), &digest).unwrap())
+    });
+    let signed = sign_detached(original.clone(), name, date, sign).unwrap();
     assert!(signed.starts_with(&original));
+    verify_approval_copy(&original, &signed).unwrap();
+
+    // A signed incremental revision can retain the original prefix while
+    // changing its contents. The handoff only accepts the approval update.
+    let mut changed = PdfContainer::from_bytes(original.clone()).unwrap();
+    changed.alloc_object(CosObj::Int(42));
+    let changed = changed.save(SaveMode::Incremental).unwrap();
+    let substituted = sign_detached(changed, name, date, sign).unwrap();
+    assert!(substituted.starts_with(&original));
+    assert!(verify_approval_copy(&original, &substituted).is_err());
+    assert!(verify_approval_copy(&original, &original).is_err());
     let mut document = PdfContainer::from_bytes(signed.clone()).unwrap();
     let signatures = inspect_signatures(&mut document).unwrap();
     assert_eq!(signatures.len(), 1);

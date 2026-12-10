@@ -481,7 +481,6 @@ impl BaseEditor {
             "zoom_dialog" => { self.zoom_dialog_open = false; return; }
             "font_setup_dialog" => { self.font_setup_discard(); return; }
             "classification_dialog" => { self.classification_dialog_discard(); return; }
-            #[cfg(not(target_family = "wasm"))]
             crate::pdf_signing_dialog::DIALOG_KEY => { self.pdf_signing = None; return; }
             "pdf_redaction_dialog" => { self.pdf_redaction_dialog_discard(); return; }
             "sanitize_dialog" => { self.sanitize_dialog_discard(); return; }
