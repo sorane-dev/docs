@@ -460,6 +460,7 @@ pub(crate) fn all() -> Vec<(&'static str, fn())> {
         ("docx::math001_002_023_inplace_edit_and_skewed_linear_frac_roundtrip", math001_002_023_inplace_edit_and_skewed_linear_frac_roundtrip),
         ("docx::float016_group_and_ungroup_shapes", float016_group_and_ungroup_shapes),
         ("docx::file010_012_013_sec019_document_conversions", file010_012_013_sec019_document_conversions),
+        ("docx::markdown_docx_export", markdown_docx_export),
         ("docx::access007_009_cloud020_screen_reader_read_aloud_and_customize", access007_009_cloud020_screen_reader_read_aloud_and_customize),
         ("docx::audit_core_editing_formatting_layout_and_review", audit_core_editing_formatting_layout_and_review),
         ("docx::k0323_a_still_picture_let_go_of_is_drawn_again_right", k0323_a_still_picture_let_go_of_is_drawn_again_right),
@@ -26733,6 +26734,47 @@ fn float016_group_and_ungroup_shapes() {
     assert_eq!(s.document().shape_groups.len(), 1);
     s.key("cmd-shift-z");
     assert!(s.document().shape_groups.is_empty());
+}
+
+fn markdown_docx_export() {
+    use crate::shell::chrome::{MenuEntry, MenuId};
+    use ibis_formats::docx_convert::DocxConvertFormat;
+
+    let mut scenario = Scenario::open("docs/templates/dads-ds-guideline.md");
+    let source = scenario.dir().join("dads-ds-guideline.md");
+    let original = std::fs::read(&source).unwrap();
+    let output = scenario.dir().join("markdown-export.docx");
+    scenario.with(|editor, _| {
+        let menus = editor.menus();
+        let export = menus.menus.iter().find(|(id, _)| *id == MenuId::File)
+            .and_then(|(_, entries)| entries.iter().find_map(|entry| match entry {
+                MenuEntry::Submenu(submenu) if submenu.id == "file.export" => Some(submenu),
+                _ => None,
+            })).expect("File > Export");
+        assert!(matches!(export.items.as_slice(),
+            [MenuEntry::Item(markdown), MenuEntry::Item(docx), ..] if markdown.id == "docx.file.export.md"
+                && docx.id == "docx.file.export.docx" && docx.handler.is_some()
+        ));
+    });
+    scenario.update(|editor, _, cx| {
+        let markdown = String::from_utf8(original.clone()).unwrap()
+            .replace("Practice Guidebook Template", "Updated subtitle");
+        assert!(editor.replace_markdown_text(&markdown, true, cx));
+        editor.export_docx_to_file(DocxConvertFormat::Docx, &output, cx).unwrap();
+        assert_eq!(editor.file_path().as_deref(), Some(source.as_path()));
+    });
+    assert_eq!(std::fs::read(source).unwrap(), original);
+    let exported = crate::read_file(&output).expect("open exported Word document");
+    let paragraphs = body(flow(&exported.presentation));
+    assert!(paragraphs.iter().any(|paragraph| paragraph.text() == "Updated subtitle"));
+    let toc = paragraphs.iter().find(|paragraph| {
+        paragraph.field_start.as_deref().is_some_and(|field| field.starts_with("TOC"))
+    }).expect("exported table of contents");
+    assert!(matches!(&toc.runs[0].kind, FlowRunKind::Text(number) if number == "1"));
+    assert_eq!(toc.runs[0].format.size, Some(4400));
+    assert!(toc.runs.iter().any(|run| matches!(&run.kind,
+        FlowRunKind::PageRef { shown, .. } if shown.parse::<u32>().is_ok_and(|page| page >= 3)
+    )), "the TOC must have a page number before Word opens it");
 }
 
 /// DOCX-SEC-019 (旧doc・RTF・テキスト変換), DOCX-FILE-010 (docxと旧docの変換),

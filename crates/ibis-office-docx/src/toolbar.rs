@@ -1734,18 +1734,34 @@ pub(crate) fn menus(_editor: &BaseEditor, menus: &mut Menus) {
     );
 
 
-    // Format conversion is a File > Export choice, not a separate settings screen.
-    for (id, key, format) in [
-        ("docx.file.export.doc", "docx.convert.format.doc", ibis_formats::docx_convert::DocxConvertFormat::Doc),
-        ("docx.file.export.rtf", "docx.convert.format.rtf", ibis_formats::docx_convert::DocxConvertFormat::Rtf),
-        ("docx.file.export.txt", "docx.convert.format.txt", ibis_formats::docx_convert::DocxConvertFormat::Txt),
-        ("docx.file.export.html", "docx.convert.format.html", ibis_formats::docx_convert::DocxConvertFormat::Html),
-        ("docx.file.export.odt", "docx.convert.format.odt", ibis_formats::docx_convert::DocxConvertFormat::Odt),
-        ("docx.file.export.md", "docx.convert.format.md", ibis_formats::docx_convert::DocxConvertFormat::Markdown),
-    ] {
-        let entry = MenuItem::new(id, crate::shell::i18n::text(key)).icon("description")
-            .on(move |editor, window, cx| editor.export_docx_format_dialog(format, window, cx)).into();
-        let _ = push_into(menus.items_mut(MenuId::File), "file.export", entry);
+    // Markdown writers can reach source and Word output without scrolling past the other conversions.
+    if let Some(export) = menus.items_mut(MenuId::File).iter_mut().find_map(|entry| match entry {
+        MenuEntry::Submenu(menu) if menu.id == "file.export" => Some(menu),
+        _ => None,
+    }) {
+        use ibis_formats::docx_convert::DocxConvertFormat as Format;
+        let markdown = _editor.is_markdown_path();
+        for (id, key, format) in [
+            ("docx.file.export.doc", "docx.convert.format.doc", Format::Doc),
+            ("docx.file.export.rtf", "docx.convert.format.rtf", Format::Rtf),
+            ("docx.file.export.txt", "docx.convert.format.txt", Format::Txt),
+            ("docx.file.export.html", "docx.convert.format.html", Format::Html),
+            ("docx.file.export.odt", "docx.convert.format.odt", Format::Odt),
+            ("docx.file.export.md", "docx.convert.format.md", Format::Markdown),
+            ("docx.file.export.docx", "file.save-format.docx", Format::Docx),
+        ] {
+            if format == Format::Docx && !markdown {
+                continue;
+            }
+            let entry = MenuItem::new(id, crate::shell::i18n::text(key)).icon("description")
+                .disabled(!crate::shell::host::export_allowed(format.extension()))
+                .on(move |editor, window, cx| editor.export_docx_format_dialog(format, window, cx)).into();
+            match format {
+                Format::Markdown if markdown => export.items.insert(0, entry),
+                Format::Docx => export.items.insert(1, entry),
+                _ => export.items.push(entry),
+            }
+        }
     }
 
     menus.connect("tools.word-count", |this, window, cx| this.open_word_count_panel(window, cx));

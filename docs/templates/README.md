@@ -1,6 +1,6 @@
-# デジタル庁デザインシステム（DS-671.1 準拠）文書雛形
+# デジタル庁デザインシステムの文書雛形
 
-デジタル庁「DS-671.1 ユーザビリティ導入ガイドブック」のデザインを参考にした、デジタル庁デザインシステム（DADS）準拠の Markdown / Word（`.docx`）文書雛形です。
+2026年6月12日版の「DS-670.1 ユーザビリティガイドライン」の誌面を参考にした、Markdown / Word（`.docx`）文書雛形です。[デジタル庁の原本 PDF](https://www.digital.go.jp/assets/contents/node/basic_page/field_ref_resources/e2a06143-ed29-4f1d-9c31-0f06fca67afc/a0942cf4/20260612_usability_guidelines.pdf)
 
 Markdown の YAML フロントマターに DS 番号・位置づけ（`Normative` / `Informative`）・ドラフト状態・機密性ラベルを記述するだけで、表紙・バッジ・目次・章見出し・青い点線付き節見出し・表・ヘッダー／フッター・透かしまで自動整形された `.docx` / `.pdf` を生成できます。
 
@@ -32,12 +32,12 @@ ibisOffice --export pdf  --out-dir ./out docs/templates/dads-ds-guideline-draft.
 ### soraneDocs（Web / デスクトップ）で編集する
 
 1. 雛形 `.md` ファイルを soraneDocs で開き、Split ビューでリアルタイムプレビューしながら本文を執筆します。
-2. 右上の「DOCX 出力」または「PDF 出力」から、そのまま配布可能な Word 文書・PDF を書き出せます。
+2. **ファイル → エクスポート** で **Markdown 文書 (.md)**、**Word 文書 (.docx)**、または **PDF** を選びます。
 3. Word だけで編集したい場合は、`.docx` 雛形を直接開いて利用できます。
 
 ## YAML フロントマター仕様
 
-`doc_template: ds-guideline`（または `design_system: dads` と `ds_number` / `normative_status` の併用）を指定すると、DS-671.1 準拠のレイアウトが自動で有効になります。
+`doc_template: ds-guideline`（または `design_system: dads` と `ds_number` / `normative_status` の併用）を指定すると、DS-670.1 の誌面を参考にしたレイアウトが自動で有効になります。
 
 ### 基本メタデータ（表紙・ヘッダー・フッター）
 
@@ -58,8 +58,8 @@ ibisOffice --export pdf  --out-dir ./out docs/templates/dads-ds-guideline-draft.
 
 | キー | 値 | 表紙の表示スタイル |
 | :--- | :--- | :--- |
-| `normative_status`（別名: `conformance`, `normative`, `位置づけ`） | `Informative`（または `参考`） | 白背景＋`#0017C1` 1pt 枠線＋`#0017C1` 太字（DS-671.1 準拠） |
-| `normative_status` | `Normative`（または `規定`） | `#0017C1` 塗りつぶし＋白抜き太字 |
+| `normative_status`（別名: `conformance`, `normative`, `位置づけ`） | `Informative`（または `参考`） | 白背景＋`#0017C1` 1pt 枠線＋`#0017C1` 太字 |
+| `normative_status` | `Normative`（または `規定`） | 白背景＋`#0017C1` 1pt 枠線＋`#0017C1` 太字 |
 
 ### ドラフト段階のラベル・透かし
 
@@ -85,11 +85,11 @@ soraneDocs の既存の機密性・配布管理メタデータとそのまま連
 | `classification_contact` | `連絡先` | `design-review@example.go.jp` |
 | `valid_until` | `有効期限` | `"2026-09-30"` |
 
-## 自動整形されるデザイン要素（DS-671.1 準拠）
+## 自動整形されるデザイン要素
 
-- **表紙**: DS 番号＋シリーズ名、28pt タイトル、英語副題、発行日・組織、バッジ帯（Normative/Informative・DRAFT・機密性）、取扱注意カード、下部のデジタル庁ブルー（`#0017C1`）グラデーション装飾
-- **目次（`::: toc`）**: `CONTENTS` 見出し＋章ごとの水平区切り線＋改ページ
-- **章見出し（`# 1 概要`）**: 章ごとの自動改ページ＋48pt ブルー章番号と 20pt 太字タイトルの 2 段組ロックアップ
+- **表紙**: DS 番号＋シリーズ名、28pt タイトル、英語副題、発行日・組織、バッジ帯（Normative/Informative・DRAFT・機密性）、取扱注意カード、下部のデジタル庁ブルー（`#0017C1`）グラデーションを表紙の左右端と下端まで配置（A4 で 300 ppi）
+- **目次（`::: toc`）**: `CONTENTS` 見出し、左側に独立した 44pt の章番号、章ごとの水平区切り線、見出しへのリンクとページ番号
+- **章見出し（`# 1 概要`）**: 章ごとの自動改ページ＋54pt ブルー章番号と 20pt 太字タイトルの 2 段組ロックアップ
 - **節見出し（`## 1.1 ...`）**: 上部に `#0017C1` の 1.5pt 点線罫線＋14pt ブルー太字
 - **表**: `#E8EEFF` ヘッダー背景・`#0017C1` 太字・`#0017C1` 1.5pt 下部アクセント線＋淡色ゼブラ行
 - **ヘッダー・フッター（2ページ目以降、`title_page` で表紙は非表示）**:
@@ -106,7 +106,7 @@ soraneDocs の既存の機密性・配布管理メタデータとそのまま連
 
 | `design_system` | 表紙装飾 (`cover_accent`) | 章見出し (`chapter_heading`) | 節罫線 (`section_rule`) | 表 (`table_style`) |
 | :--- | :--- | :--- | :--- | :--- |
-| `dads`（デジタル庁） | 下部ブルーグラデーション | 48pt 章番号＋タイトル | 上部点線 | 淡色ヘッダー＋強調下線 |
+| `dads`（デジタル庁） | 下部ブルーグラデーション | 54pt 章番号＋タイトル | 上部点線 | 淡色ヘッダー＋強調下線 |
 | `gov-uk` | 上部カラーバー | 下部太実線 | 下部細線 | ベタ塗り白抜きヘッダー |
 | `uswds` | 左縦アクセント帯 | 下部太実線 | 上部実線 | 淡色ヘッダー＋強調下線 |
 | `carbon` | 左縦アクセント帯 | 左アクセントバー | 上部実線 | ベタ塗り白抜きヘッダー |

@@ -107,8 +107,9 @@ wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_c2pa_web.wasm" \
   --out-dir "$PKG/c2pa" --target web
 RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo build --locked -p ibis-asr-web --lib \
   --target wasm32-unknown-unknown ${FLAGS[@]+"${FLAGS[@]}"}
+# Strip symbol names so the ASR worker fits the static asset limit in debug builds too.
 wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_asr_web.wasm" \
-  --out-dir "$PKG/asr" --target web
+  --out-dir "$PKG/asr" --target web --remove-name-section
 RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo build --locked -p ibis-spelling-web --lib \
   --target wasm32-unknown-unknown ${FLAGS[@]+"${FLAGS[@]}"}
 wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_spelling_web.wasm" \
