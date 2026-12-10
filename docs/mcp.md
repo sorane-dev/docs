@@ -280,13 +280,13 @@ Windows (use the folder ibisOffice is installed in; `--mcp` is not needed):
 }
 ```
 
-macOS:
+macOS (use the installed app's path if an older build is still named `Docs.app`):
 
 ```json
 {
   "mcpServers": {
     "ibisoffice": {
-      "command": "/Applications/Docs.app/Contents/MacOS/ibisOffice",
+      "command": "/Applications/soraneDocs.app/Contents/MacOS/ibisOffice",
       "args": ["--mcp", "--allow-dir", "/Users/me/Documents"]
     }
   }
@@ -308,7 +308,7 @@ claude mcp add ibisoffice -- "C:\Program Files\ibisOffice\ibisOffice-mcp.exe" --
 macOS:
 
 ```
-claude mcp add ibisoffice -- /Applications/Docs.app/Contents/MacOS/ibisOffice --mcp --allow-dir ~/Documents
+claude mcp add ibisoffice -- /Applications/soraneDocs.app/Contents/MacOS/ibisOffice --mcp --allow-dir ~/Documents
 ```
 
 Everything after `--` is the command that Claude Code starts. `claude mcp list` shows whether it is connected.
@@ -320,7 +320,7 @@ These tools run on your computer and start the server themselves, so **no tunnel
 | Platform | `command` | `args` |
 |---|---|---|
 | Windows | `ibisOffice-mcp.exe` in the folder where you installed or extracted ibisOffice (no `--mcp`) | `["--allow-dir", "C:\\Users\\me\\Documents"]` |
-| macOS | `/Applications/Docs.app/Contents/MacOS/ibisOffice` | `["--mcp", "--allow-dir", "/Users/me/Documents"]` |
+| macOS | `/Applications/soraneDocs.app/Contents/MacOS/ibisOffice` | `["--mcp", "--allow-dir", "/Users/me/Documents"]` |
 | Linux | the path of the AppImage | `["--mcp", "--allow-dir", "/home/me/Documents"]` |
 
 Use absolute paths, and restart the tool (or reload its MCP list) after editing. The settings below are from each tool's official documentation (checked 2026-11-29) and have **not yet been tested on a real machine** with ibisOffice; if a tool's settings have changed, follow its own documentation. The examples use the macOS path; use the row of your platform from the table.
@@ -331,14 +331,14 @@ The CLI, the IDE extension and the ChatGPT desktop app share `~/.codex/config.to
 
 ```toml
 [mcp_servers.ibisoffice]
-command = "/Applications/Docs.app/Contents/MacOS/ibisOffice"
+command = "/Applications/soraneDocs.app/Contents/MacOS/ibisOffice"
 args = ["--mcp", "--allow-dir", "/Users/me/Documents"]
 ```
 
 or run:
 
 ```
-codex mcp add ibisoffice -- /Applications/Docs.app/Contents/MacOS/ibisOffice --mcp --allow-dir ~/Documents
+codex mcp add ibisoffice -- /Applications/soraneDocs.app/Contents/MacOS/ibisOffice --mcp --allow-dir ~/Documents
 ```
 
 (On Windows: `codex mcp add ibisoffice -- C:\path\to\ibisOffice\ibisOffice-mcp.exe --allow-dir C:\Users\me\Documents`.) In the ChatGPT desktop app you can instead open Settings, MCP servers, add a server, choose STDIO (or Streamable HTTP), and restart the app. A local MCP server may not work in the app's cloud "Work" sessions. Source: [learn.chatgpt.com/docs/extend/mcp](https://learn.chatgpt.com/docs/extend/mcp).
@@ -351,7 +351,7 @@ Edit `~/.gemini/config/mcp_config.json` (for one workspace, `<workspace>/.agents
 {
   "mcpServers": {
     "ibisoffice": {
-      "command": "/Applications/Docs.app/Contents/MacOS/ibisOffice",
+      "command": "/Applications/soraneDocs.app/Contents/MacOS/ibisOffice",
       "args": ["--mcp", "--allow-dir", "/Users/me/Documents"]
     }
   }
@@ -377,7 +377,7 @@ Edit `.vscode/mcp.json` in the workspace, or the user file (run "MCP: Open User 
   "servers": {
     "ibisoffice": {
       "type": "stdio",
-      "command": "/Applications/Docs.app/Contents/MacOS/ibisOffice",
+      "command": "/Applications/soraneDocs.app/Contents/MacOS/ibisOffice",
       "args": ["--mcp", "--allow-dir", "/Users/me/Documents"]
     }
   }

@@ -68,7 +68,8 @@ fn oid(content: &[u8]) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PublicKey {
     Rsa { modulus: Vec<u8>, exponent: Vec<u8> },
-    /// Another kind of key: the algorithm's OID (`1.2.840.10045.2.1` for an elliptic-curve key).
+    Ec { curve_oid: String, sec1_bytes: Vec<u8> },
+    /// Another kind of key: the algorithm's OID.
     Other(String),
 }
 
@@ -80,6 +81,41 @@ pub struct Certificate {
 }
 
 const OID_RSA: &str = "1.2.840.113549.1.1.1";
+const OID_EC: &str = "1.2.840.10045.2.1";
+pub(crate) const OID_P256: &str = "1.2.840.10045.3.1.7";
+pub(crate) const OID_P384: &str = "1.3.132.0.34";
+
+pub(crate) fn ecdsa_verify(
+    curve_oid: &str,
+    sec1_bytes: &[u8],
+    hash: Hash,
+    message: &[u8],
+    signature: &[u8],
+) -> Option<bool> {
+    match (curve_oid, hash) {
+        (OID_P256, Hash::Sha256) => {
+            use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
+            let Ok(vk) = VerifyingKey::from_sec1_bytes(sec1_bytes) else {
+                return Some(false);
+            };
+            let Ok(sig) = Signature::from_slice(signature) else {
+                return Some(false);
+            };
+            Some(vk.verify(message, &sig).is_ok())
+        }
+        (OID_P384, Hash::Sha384) => {
+            use p384::ecdsa::{Signature, VerifyingKey, signature::Verifier};
+            let Ok(vk) = VerifyingKey::from_sec1_bytes(sec1_bytes) else {
+                return Some(false);
+            };
+            let Ok(sig) = Signature::from_slice(signature) else {
+                return Some(false);
+            };
+            Some(vk.verify(message, &sig).is_ok())
+        }
+        _ => None,
+    }
+}
 
 pub fn parse_certificate(der: &[u8]) -> Option<Certificate> {
     let (cert, _) = read(der)?;
@@ -114,6 +150,16 @@ pub fn parse_certificate(der: &[u8]) -> Option<Certificate> {
         let (rsa, _) = read(bits.content.get(1..)?)?;
         let parts = items(rsa.content)?;
         PublicKey::Rsa { modulus: strip_zeros(parts.first()?.content), exponent: strip_zeros(parts.get(1)?.content) }
+    } else if algorithm_oid == OID_EC && bits.tag == 0x03 {
+        let curve_param = algorithm.get(1)?;
+        if curve_param.tag == 0x06 {
+            PublicKey::Ec {
+                curve_oid: oid(curve_param.content),
+                sec1_bytes: bits.content.get(1..)?.to_vec(),
+            }
+        } else {
+            PublicKey::Other(algorithm_oid)
+        }
     } else {
         PublicKey::Other(algorithm_oid)
     };

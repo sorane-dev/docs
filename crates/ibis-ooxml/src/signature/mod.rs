@@ -700,11 +700,18 @@ fn check_signature_value(doc: &Document, root: NodeId, signed_info: NodeId, sign
         return (first_signer, Check::Unsupported("InclusiveNamespaces".to_string()));
     }
     let signature_method = doc.child(signed_info, "SignatureMethod").and_then(|m| doc.attr(m, "Algorithm")).unwrap_or("");
-    let hash = match signature_method {
-        "http://www.w3.org/2000/09/xmldsig#rsa-sha1" => x509::Hash::Sha1,
-        "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256" => x509::Hash::Sha256,
-        "http://www.w3.org/2001/04/xmldsig-more#rsa-sha384" => x509::Hash::Sha384,
-        "http://www.w3.org/2001/04/xmldsig-more#rsa-sha512" => x509::Hash::Sha512,
+    #[derive(Clone, Copy)]
+    enum SignatureKind {
+        Rsa(x509::Hash),
+        Ecdsa(x509::Hash),
+    }
+    let sig_kind = match signature_method {
+        "http://www.w3.org/2000/09/xmldsig#rsa-sha1" => SignatureKind::Rsa(x509::Hash::Sha1),
+        "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256" => SignatureKind::Rsa(x509::Hash::Sha256),
+        "http://www.w3.org/2001/04/xmldsig-more#rsa-sha384" => SignatureKind::Rsa(x509::Hash::Sha384),
+        "http://www.w3.org/2001/04/xmldsig-more#rsa-sha512" => SignatureKind::Rsa(x509::Hash::Sha512),
+        "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256" => SignatureKind::Ecdsa(x509::Hash::Sha256),
+        "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384" => SignatureKind::Ecdsa(x509::Hash::Sha384),
         other => return (first_signer, Check::Unsupported(other.to_string())),
     };
     if certificates.is_empty() {
@@ -712,21 +719,148 @@ fn check_signature_value(doc: &Document, root: NodeId, signed_info: NodeId, sign
     }
     let message = c14n::canonicalize_subtree(doc, signed_info, exclusive);
     let mut other_key = None;
-    let mut any_rsa = false;
+    let mut any_matching_family = false;
     for c in &certificates {
-        match &c.key {
-            x509::PublicKey::Rsa { modulus, exponent } => {
-                any_rsa = true;
+        match (sig_kind, &c.key) {
+            (SignatureKind::Rsa(hash), x509::PublicKey::Rsa { modulus, exponent }) => {
+                any_matching_family = true;
                 if x509::rsa_pkcs1_v15_verify(modulus, exponent, hash, &message, signature) {
                     return (c.subject.clone().or(first_signer), Check::Match);
                 }
             }
-            x509::PublicKey::Other(oid) => other_key = Some(oid.clone()),
+            (SignatureKind::Ecdsa(hash), x509::PublicKey::Ec { curve_oid, sec1_bytes }) => {
+                if let Some(ok) = x509::ecdsa_verify(curve_oid, sec1_bytes, hash, &message, signature) {
+                    any_matching_family = true;
+                    if ok {
+                        return (c.subject.clone().or(first_signer), Check::Match);
+                    }
+                } else {
+                    other_key = Some(curve_oid.clone());
+                }
+            }
+            (_, x509::PublicKey::Rsa { .. }) => other_key = Some("RSA".to_string()),
+            (_, x509::PublicKey::Ec { curve_oid, .. }) => other_key = Some(curve_oid.clone()),
+            (_, x509::PublicKey::Other(oid)) => other_key = Some(oid.clone()),
         }
     }
-    if any_rsa {
+    if any_matching_family {
         (first_signer, Check::Mismatch)
     } else {
         (first_signer, Check::Unsupported(format!("public key {}", other_key.unwrap_or_default())))
     }
+}
+
+/// Cryptographic verification summary for a standalone `<ds:Signature>` element.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StandaloneXmlSigCheck {
+    pub id: Option<String>,
+    pub signer: Option<String>,
+    pub signature_check: Check,
+    pub reference_checks: Vec<(String, Check)>,
+}
+
+fn find_element_by_id(doc: &Document, id_val: &str) -> Option<NodeId> {
+    let root = doc.root_element()?;
+    doc.descendants(root).into_iter().find(|&node| {
+        doc.is_element(node)
+            && (doc.attr(node, "Id") == Some(id_val)
+                || doc.attr(node, "ID") == Some(id_val)
+                || doc.attr(node, "id") == Some(id_val))
+    })
+}
+
+/// Verify all `<ds:Signature>` elements in a standalone XML document (e-Gov, e-Tax, MynaPortal, etc.).
+pub fn verify_standalone_xml_signatures(xml_bytes: &[u8]) -> Vec<StandaloneXmlSigCheck> {
+    let bytes = xml_bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(xml_bytes);
+    let Ok(doc) = Document::parse(bytes) else {
+        return Vec::new();
+    };
+    let Some(root) = doc.root_element() else {
+        return Vec::new();
+    };
+
+    let sigs: Vec<NodeId> = doc
+        .descendants(root)
+        .into_iter()
+        .filter(|&node| {
+            doc.is_element(node)
+                && doc.local_name(node) == "Signature"
+                && doc.namespace(node) == Some(NS_DSIG)
+        })
+        .collect();
+
+    let mut out = Vec::new();
+    for sig in sigs {
+        let id = doc.attr(sig, "Id").map(str::to_string);
+        let Some(signed_info) = doc.child(sig, "SignedInfo") else {
+            out.push(StandaloneXmlSigCheck {
+                id,
+                signer: None,
+                signature_check: Check::Uninspectable(Reason::TargetMissing),
+                reference_checks: Vec::new(),
+            });
+            continue;
+        };
+        let sig_val_b64 = doc
+            .child(sig, "SignatureValue")
+            .map(|n| doc.text(n))
+            .unwrap_or_default();
+        let (signer, signature_check) = match crate::base64::decode(&sig_val_b64) {
+            Some(sig_bytes) => check_signature_value(&doc, sig, signed_info, &sig_bytes),
+            None => (None, Check::Uninspectable(Reason::BadKey)),
+        };
+
+        let mut reference_checks = Vec::new();
+        for r in doc.children_named(signed_info, "Reference") {
+            let uri = doc.attr(r, "URI").unwrap_or("");
+            let dm = doc
+                .child(r, "DigestMethod")
+                .and_then(|n| doc.attr(n, "Algorithm"))
+                .unwrap_or("");
+            let dv_b64 = doc
+                .child(r, "DigestValue")
+                .map(|n| doc.text(n))
+                .unwrap_or_default();
+            let check = match (digest_hash(dm), crate::base64::decode(&dv_b64)) {
+                (None, _) => Check::Unsupported(dm.to_string()),
+                (_, None) => Check::Uninspectable(Reason::NotXml),
+                (Some(hash), Some(expected)) => {
+                    if let Some(target_id) = uri.strip_prefix('#') {
+                        if let Some(target) = find_element_by_id(&doc, target_id) {
+                            let exclusive = doc
+                                .child(r, "Transforms")
+                                .map(|ts| {
+                                    doc.children_named(ts, "Transform").any(|t| {
+                                        doc.attr(t, "Algorithm")
+                                            .is_some_and(|a| a.contains("xml-exc-c14n"))
+                                    })
+                                })
+                                .unwrap_or(false);
+                            let canonical = c14n::canonicalize_subtree(&doc, target, exclusive);
+                            if hash.digest(&canonical) == expected {
+                                Check::Match
+                            } else {
+                                Check::Mismatch
+                            }
+                        } else {
+                            Check::Uninspectable(Reason::TargetMissing)
+                        }
+                    } else if uri.is_empty() {
+                        Check::Unsupported("enveloped-empty-uri".to_string())
+                    } else {
+                        Check::Uninspectable(Reason::External)
+                    }
+                }
+            };
+            reference_checks.push((uri.to_string(), check));
+        }
+
+        out.push(StandaloneXmlSigCheck {
+            id,
+            signer,
+            signature_check,
+            reference_checks,
+        });
+    }
+    out
 }

@@ -505,6 +505,79 @@ const PLATEAU_ZIP: FormatDesc = FormatDesc {
     preview: Some(PreviewHow::MarkdownOnly(crate::citygml::plateau::is_package, crate::citygml::plateau::catalog)),
 };
 
+const MOJ_MAP: FormatDesc = FormatDesc {
+    id: "moj-map",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::moj_map::is_moj_map),
+    extract: Some(ExtractHow::SniffOnly(crate::moj_map::to_markdown)),
+    svg: Some(SvgHow::SniffOnly(crate::moj_map::to_svg)),
+    preview: Some(PreviewHow::Custom(|data| {
+        if crate::moj_map::is_moj_map(data) {
+            crate::moj_map::preview(data).map(Some)
+        } else {
+            Ok(None)
+        }
+    })),
+};
+
+const SIMA: FormatDesc = FormatDesc {
+    id: "sima",
+    extensions: &["sim"],
+    mime_by_ext: &[],
+    web_open: true,
+    sniff: Some(crate::sima::is_sima),
+    extract: Some(ExtractHow::ExtOrSniff(crate::sima::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::sima::to_svg)),
+    preview: Some(PreviewHow::Custom(|data| {
+        if crate::sima::is_sima(data) {
+            crate::sima::preview(data).map(Some)
+        } else {
+            Ok(None)
+        }
+    })),
+};
+
+const CLOUD_GIS: FormatDesc = FormatDesc {
+    id: "cloud-gis",
+    extensions: &["fgb", "pmtiles"],
+    mime_by_ext: &[],
+    web_open: true,
+    sniff: Some(crate::cloud_gis::is_cloud_gis),
+    extract: Some(ExtractHow::ExtOrSniff(crate::cloud_gis::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::cloud_gis::to_svg)),
+    preview: Some(PreviewHow::Custom(|data| {
+        if crate::cloud_gis::is_cloud_gis(data) {
+            crate::cloud_gis::preview(data).map(Some)
+        } else {
+            Ok(None)
+        }
+    })),
+};
+
+const JMA_COMMONS: FormatDesc = FormatDesc {
+    id: "jma-commons",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::jma_commons::is_jma_or_commons),
+    extract: Some(ExtractHow::SniffOnly(crate::jma_commons::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::jma_commons::is_jma_or_commons, crate::jma_commons::to_markdown)),
+};
+
+const TRANSIT_EXT: FormatDesc = FormatDesc {
+    id: "transit-ext",
+    extensions: &["pb"],
+    mime_by_ext: &[],
+    web_open: true,
+    sniff: Some(crate::transit_ext::is_transit_ext),
+    extract: Some(ExtractHow::ExtOrSniff(crate::transit_ext::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::transit_ext::is_transit_ext, crate::transit_ext::to_markdown)),
+};
+
 const IDML: FormatDesc = FormatDesc {
     id: "idml",
     extensions: &["idml"],
@@ -525,6 +598,61 @@ const ETAX: FormatDesc = FormatDesc {
     extract: Some(ExtractHow::ExtOrSniff(crate::etax::to_markdown)),
     svg: None,
     preview: Some(PreviewHow::MarkdownOnly(crate::etax::is_etax, crate::etax::to_markdown)),
+};
+
+const EGOV_ZIP: FormatDesc = FormatDesc {
+    id: "egov-zip",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::egov::is_egov_zip),
+    extract: Some(ExtractHow::SniffOnly(crate::egov::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::egov::is_egov_zip, crate::egov::to_markdown)),
+};
+
+const EGOV_XML: FormatDesc = FormatDesc {
+    id: "egov-xml",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::egov::is_egov_xml),
+    extract: Some(ExtractHow::SniffOnly(crate::egov::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::egov::is_egov_xml, crate::egov::to_markdown)),
+};
+
+const MYNA_ZIP: FormatDesc = FormatDesc {
+    id: "myna-zip",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::myna_xml::is_myna_zip),
+    extract: Some(ExtractHow::SniffOnly(crate::myna_xml::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::myna_xml::is_myna_zip, crate::myna_xml::to_markdown)),
+};
+
+const MYNA_XML: FormatDesc = FormatDesc {
+    id: "myna-xml",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::myna_xml::is_myna_xml),
+    extract: Some(ExtractHow::SniffOnly(crate::myna_xml::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::myna_xml::is_myna_xml, crate::myna_xml::to_markdown)),
+};
+
+const JPO_XML: FormatDesc = FormatDesc {
+    id: "jpo-xml",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::jpo_xml::is_jpo_xml),
+    extract: Some(ExtractHow::SniffOnly(crate::jpo_xml::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::jpo_xml::is_jpo_xml, crate::jpo_xml::to_markdown)),
 };
 
 const MS_PROJECT: FormatDesc = FormatDesc {
@@ -694,6 +822,72 @@ const XBRL: FormatDesc = FormatDesc {
     preview: Some(PreviewHow::MarkdownAndSvg(crate::xbrl::is_xbrl, crate::xbrl::to_markdown, crate::xbrl::to_svg)),
 };
 
+const IXBRL: FormatDesc = FormatDesc {
+    id: "ixbrl",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::xbrl::is_inline_xbrl),
+    extract: Some(ExtractHow::SniffOnly(crate::xbrl::inline_or_tdnet_to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::xbrl::is_inline_xbrl, crate::xbrl::inline_or_tdnet_to_markdown)),
+};
+
+const TDNET_ZIP: FormatDesc = FormatDesc {
+    id: "tdnet-zip",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::xbrl::is_tdnet_zip),
+    extract: Some(ExtractHow::SniffOnly(crate::xbrl::inline_or_tdnet_to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::xbrl::is_tdnet_zip, crate::xbrl::inline_or_tdnet_to_markdown)),
+};
+
+const JP_PINT_XML: FormatDesc = FormatDesc {
+    id: "jp-pint",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::jp_pint::is_ubl_invoice),
+    extract: Some(ExtractHow::SniffOnly(crate::jp_pint::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::jp_pint::is_ubl_invoice, crate::jp_pint::to_markdown)),
+};
+
+const SDMX: FormatDesc = FormatDesc {
+    id: "sdmx",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::sdmx::is_sdmx_or_estat),
+    extract: Some(ExtractHow::SniffOnly(crate::sdmx::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::sdmx::is_sdmx_or_estat, crate::sdmx::to_markdown)),
+};
+
+const OPEN_DATA: FormatDesc = FormatDesc {
+    id: "open-data",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::open_data::is_open_data),
+    extract: Some(ExtractHow::SniffOnly(crate::open_data::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::open_data::is_open_data, crate::open_data::to_markdown)),
+};
+
+const SCHOLARLY_XML: FormatDesc = FormatDesc {
+    id: "scholarly-xml",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::scholarly_xml::is_scholarly_xml),
+    extract: Some(ExtractHow::SniffOnly(crate::scholarly_xml::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::scholarly_xml::is_scholarly_xml, crate::scholarly_xml::to_markdown)),
+};
+
 const TECHDOC: FormatDesc = FormatDesc {
     id: "techdoc",
     extensions: &["tex", "adoc", "rst", "ttf", "otf"],
@@ -854,14 +1048,14 @@ const PKI: FormatDesc = FormatDesc {
 
 /// Extract walk order: the historical `extract_to_markdown` chain after the JTD guard.
 pub static EXTRACT_ORDER: &[&FormatDesc] = &[
-    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
-    &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
+    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EGOV_ZIP, &MYNA_ZIP, &TDNET_ZIP, &MOJ_MAP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
+    &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &IDML, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
     &IWORK, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &CALS_XML, &GTFS, &JUST_LEGACY, &ACCESS, &OASYS, &DICOM, &ARCHIVE, &EMAIL,
 ];
 
 /// SVG walk order: the historical `export_svg` chain.
 pub static SVG_ORDER: &[&FormatDesc] = &[
-    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &IDML, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &CAD,
+    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &MOJ_MAP, &SIMA, &CLOUD_GIS, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &IDML, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &CAD,
     &GIS, &VSD, &ONENOTE, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &JUST_LEGACY,
 ];
 
@@ -869,15 +1063,15 @@ pub static SVG_ORDER: &[&FormatDesc] = &[
 /// dedicated `open()` arms (EPUB, UOT, iWork, Publisher, MS Project, Visio, …)
 /// are left in place so this does not rewrite that chain.
 pub static PREVIEW_ORDER: &[&FormatDesc] = &[
-    &EMAIL, &ETAX, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &ONENOTE,
+    &EMAIL, &ETAX, &EGOV_ZIP, &EGOV_XML, &MYNA_ZIP, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &TDNET_ZIP, &MOJ_MAP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &ONENOTE,
     &MODEL3D, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &PIM, &PUBLISHER, &CALS_XML, &GEOPACKAGE, &HDF5, &CAD, &SHP_ZIP, &KSJ_GEOJSON_ZIP, &GIS,
     &GTFS, &ACCESS, &ARCHIVE,
 ];
 
 /// All descriptors, including picker-only entries such as OASYS.
 pub static FORMATS: &[&FormatDesc] = &[
-    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
-    &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
+    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EGOV_ZIP, &MYNA_ZIP, &TDNET_ZIP, &MOJ_MAP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
+    &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &IDML, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
     &IWORK, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL, &CALS_XML, &GTFS, &JUST_LEGACY,
     &ACCESS, &OASYS, &DICOM, &PKI,
 ];
@@ -897,6 +1091,7 @@ const TOOL_EXTRACTABLE_EXTENSIONS: &[&str] = &[
     "ics", "vcf", "p7s", "lzh", "7z", "eml", "msg", "mbox", "dat",
     "drawio", "dio", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "tif", "tiff",
     "jsd", "jst", "jhd", "jhb", "mdb", "accdb", "mde", "accde",
+    "sim", "fgb", "pmtiles", "pb",
 ];
 
 /// Extensions accepted by `app_get_document_markdown` and `app_get_document_structure`.
@@ -925,7 +1120,11 @@ pub fn is_extractable_zip(data: &[u8]) -> bool {
             || crate::gtfs::is_gtfs(data)
             || crate::mlit_gis::jpgis::is_jpgis(data)
             || crate::mlit_gis::is_geojson_zip(data)
-            || crate::citygml::plateau::is_package(data))
+            || crate::citygml::plateau::is_package(data)
+            || crate::egov::is_egov_zip(data)
+            || crate::myna_xml::is_myna_zip(data)
+            || crate::xbrl::is_tdnet_zip(data)
+            || crate::moj_map::is_moj_map_zip(data))
 }
 
 /// Walk [`EXTRACT_ORDER`] and return the first match.
@@ -954,7 +1153,7 @@ pub fn export_svg(ext: Option<&str>, data: &[u8]) -> Result<Option<String>, Erro
 /// XML profiles offered by the shared document opener. Prefer schema-specific
 /// reports and drawings before falling back to the generic XML tree.
 pub(crate) fn preview_xml(data: &[u8]) -> Result<Option<(String, Option<String>)>, Error> {
-    for format in [&LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &MS_PROJECT, &INFOPATH, &XBRL, &ETAX, &CALS_XML, &GIS, &BPMN, &DIAGRAM] {
+    for format in [&LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &MOJ_MAP, &JMA_COMMONS, &TRANSIT_EXT, &MS_PROJECT, &INFOPATH, &XBRL, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &CALS_XML, &GIS, &BPMN, &DIAGRAM] {
         if let Some(preview) = format.try_preview(data)? {
             return Ok(Some(preview));
         }

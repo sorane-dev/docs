@@ -365,6 +365,38 @@ struct Algorithm {
     signature: AlgorithmIdentifier,
 }
 
+const fn slh_dsa_alg_id(last_arc: u8) -> AlgorithmIdentifier {
+    // DER OID 2.16.840.1.101.3.4.3.<last_arc> without parameters.
+    // `rustls-pki-types` AlgorithmIdentifier::from_slice expects the inner DER bytes (without outer SEQUENCE tag/len).
+    match last_arc {
+        20 => AlgorithmIdentifier::from_slice(&[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 20]),
+        21 => AlgorithmIdentifier::from_slice(&[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 21]),
+        22 => AlgorithmIdentifier::from_slice(&[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 22]),
+        23 => AlgorithmIdentifier::from_slice(&[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 23]),
+        24 => AlgorithmIdentifier::from_slice(&[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 24]),
+        25 => AlgorithmIdentifier::from_slice(&[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 25]),
+        26 => AlgorithmIdentifier::from_slice(&[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 26]),
+        27 => AlgorithmIdentifier::from_slice(&[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 27]),
+        28 => AlgorithmIdentifier::from_slice(&[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 28]),
+        29 => AlgorithmIdentifier::from_slice(&[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 29]),
+        30 => AlgorithmIdentifier::from_slice(&[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 30]),
+        _ => AlgorithmIdentifier::from_slice(&[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 31]),
+    }
+}
+
+const SLH_DSA_SHA2_128S: AlgorithmIdentifier = slh_dsa_alg_id(20);
+const SLH_DSA_SHA2_128F: AlgorithmIdentifier = slh_dsa_alg_id(21);
+const SLH_DSA_SHA2_192S: AlgorithmIdentifier = slh_dsa_alg_id(22);
+const SLH_DSA_SHA2_192F: AlgorithmIdentifier = slh_dsa_alg_id(23);
+const SLH_DSA_SHA2_256S: AlgorithmIdentifier = slh_dsa_alg_id(24);
+const SLH_DSA_SHA2_256F: AlgorithmIdentifier = slh_dsa_alg_id(25);
+const SLH_DSA_SHAKE_128S: AlgorithmIdentifier = slh_dsa_alg_id(26);
+const SLH_DSA_SHAKE_128F: AlgorithmIdentifier = slh_dsa_alg_id(27);
+const SLH_DSA_SHAKE_192S: AlgorithmIdentifier = slh_dsa_alg_id(28);
+const SLH_DSA_SHAKE_192F: AlgorithmIdentifier = slh_dsa_alg_id(29);
+const SLH_DSA_SHAKE_256S: AlgorithmIdentifier = slh_dsa_alg_id(30);
+const SLH_DSA_SHAKE_256F: AlgorithmIdentifier = slh_dsa_alg_id(31);
+
 const ALGORITHMS: &[&dyn SignatureVerificationAlgorithm] = &[
     &Algorithm {
         key: alg_id::RSA_ENCRYPTION,
@@ -387,8 +419,64 @@ const ALGORITHMS: &[&dyn SignatureVerificationAlgorithm] = &[
         signature: alg_id::ECDSA_SHA384,
     },
     &Algorithm {
+        key: alg_id::ML_DSA_44,
+        signature: alg_id::ML_DSA_44,
+    },
+    &Algorithm {
+        key: alg_id::ML_DSA_65,
+        signature: alg_id::ML_DSA_65,
+    },
+    &Algorithm {
         key: alg_id::ML_DSA_87,
         signature: alg_id::ML_DSA_87,
+    },
+    &Algorithm {
+        key: SLH_DSA_SHA2_128S,
+        signature: SLH_DSA_SHA2_128S,
+    },
+    &Algorithm {
+        key: SLH_DSA_SHA2_128F,
+        signature: SLH_DSA_SHA2_128F,
+    },
+    &Algorithm {
+        key: SLH_DSA_SHA2_192S,
+        signature: SLH_DSA_SHA2_192S,
+    },
+    &Algorithm {
+        key: SLH_DSA_SHA2_192F,
+        signature: SLH_DSA_SHA2_192F,
+    },
+    &Algorithm {
+        key: SLH_DSA_SHA2_256S,
+        signature: SLH_DSA_SHA2_256S,
+    },
+    &Algorithm {
+        key: SLH_DSA_SHA2_256F,
+        signature: SLH_DSA_SHA2_256F,
+    },
+    &Algorithm {
+        key: SLH_DSA_SHAKE_128S,
+        signature: SLH_DSA_SHAKE_128S,
+    },
+    &Algorithm {
+        key: SLH_DSA_SHAKE_128F,
+        signature: SLH_DSA_SHAKE_128F,
+    },
+    &Algorithm {
+        key: SLH_DSA_SHAKE_192S,
+        signature: SLH_DSA_SHAKE_192S,
+    },
+    &Algorithm {
+        key: SLH_DSA_SHAKE_192F,
+        signature: SLH_DSA_SHAKE_192F,
+    },
+    &Algorithm {
+        key: SLH_DSA_SHAKE_256S,
+        signature: SLH_DSA_SHAKE_256S,
+    },
+    &Algorithm {
+        key: SLH_DSA_SHAKE_256F,
+        signature: SLH_DSA_SHAKE_256F,
     },
 ];
 

@@ -61,7 +61,7 @@ HTTPS 取得は実行環境の `curl` に委譲するため、TLS バックエ�
 | 対象 | 照合する CI 成果物 | 同梱物の検証 |
 | --- | --- | --- |
 | Linux x64 | AppImage | 展開したファイルと直接 ELF 依存名を収集し、別ランナーで AppImage のハッシュと署名付き来歴を検証 |
-| macOS arm64 | `Docs.app` の ZIP | 実行ファイルと更新ヘルパーを含む ZIP の全ファイルとシンボリックリンクを照合 |
+| macOS arm64 | `soraneDocs.app` の ZIP | 実行ファイルと更新ヘルパーを含む ZIP の全ファイルとシンボリックリンクを照合 |
 | Windows x64 | ibisOffice の ZIP | 実行ファイルと更新ヘルパーを含む ZIP の全ファイルを照合 |
 | iOS arm64 | デバイス向け `IbisOffice.app` の ZIP | 実行ファイルと `Info.plist` を含む ZIP の全ファイルを照合 |
 | Android arm64 | APK | マニフェスト、DEX、arm64 共有ライブラリを含む APK の全ファイルを照合 |

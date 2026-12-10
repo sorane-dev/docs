@@ -4,9 +4,9 @@
 # Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 # Build the desktop version as a macOS app bundle:
 #
-#   scripts/bundle-macos.sh            debug build   (target/debug/Docs.app)
-#   scripts/bundle-macos.sh --release  release build (target/release/Docs.app)
-#   scripts/bundle-macos.sh --quick    the everyday release build (target/release/Docs.app) for this Mac only:
+#   scripts/bundle-macos.sh            debug build   (target/debug/soraneDocs.app)
+#   scripts/bundle-macos.sh --release  release build (target/release/soraneDocs.app)
+#   scripts/bundle-macos.sh --quick    the everyday release build (target/release/soraneDocs.app) for this Mac only:
 #                                      the development profile (incremental) in target/release, so an up-to-date
 #                                      target/release/ibisOffice is packed as it is (seconds) and a stale one is brought up
 #                                      to date first. Its executable keeps this Mac's paths: never distribute it.
@@ -65,9 +65,9 @@ fi
 # version, per line).
 VERSION=$(awk -F'\t' '$1 == "macOS" { sub(/\r$/, "", $2); print $2 }' crates/build-version.txt)
 [[ -n $VERSION ]] || { echo "build-version.txt has no macOS line" >&2; exit 1; }
-BUNDLE_VERSION="${MAS_BUNDLE_VERSION:-$VERSION}"
+BUNDLE_VERSION="${MAS_BUNDLE_VERSION:-${MACOS_BUNDLE_VERSION:-$VERSION}}"
 
-APP="target/$PROFILE/Docs.app"
+APP="target/$PROFILE/soraneDocs.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/ibisOffice" "$APP/Contents/MacOS/ibisOffice"

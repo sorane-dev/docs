@@ -288,6 +288,102 @@ pub fn open_named_workbook(filename: &str, data: &[u8]) -> Result<Opened, Error>
     edinet::open_instance_workbook(filename, data)
 }
 
+/// Returns `true` if `data` is a standalone Inline XBRL (`.xhtml` / `.htm`) document.
+pub fn is_inline_xbrl(data: &[u8]) -> bool {
+    let head = std::str::from_utf8(&data[..data.len().min(4096)]).unwrap_or("");
+    (head.contains("http://www.xbrl.org/2013/inlineXBRL")
+        || head.contains("http://www.xbrl.org/2008/inlineXBRL"))
+        && (head.contains("<html") || head.contains(":html"))
+}
+
+/// Returns `true` if `data` is a TDnet timely disclosure XBRL ZIP (`XBRLData/Summary/*.htm` or `*.xbrl`).
+pub fn is_tdnet_zip(data: &[u8]) -> bool {
+    if !data.starts_with(b"PK\x03\x04") {
+        return false;
+    }
+    let Ok(archive) = crate::zip::Archive::new(data) else {
+        return false;
+    };
+    archive
+        .names()
+        .iter()
+        .any(|n| n.starts_with("XBRLData/") && (n.ends_with(".htm") || n.ends_with(".xbrl")))
+}
+
+fn parse_inline_xbrl_facts(data: &[u8], out: &mut Vec<(String, String, String, String)>) -> Result<(), Error> {
+    let text = crate::format_util::decode_text_auto(data);
+    let doc = roxmltree::Document::parse(text.trim_start_matches('\u{FEFF}'))
+        .map_err(|e| Error::new(format!("Invalid Inline XBRL: {e}")))?;
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        let local = node.tag_name().name();
+        let ns = node.tag_name().namespace().unwrap_or("");
+        if (ns == "http://www.xbrl.org/2013/inlineXBRL"
+            || ns == "http://www.xbrl.org/2008/inlineXBRL")
+            && matches!(local, "nonFraction" | "nonNumeric")
+        {
+            let name = node.attribute("name").unwrap_or("-");
+            let ctx = node.attribute("contextRef").unwrap_or("-");
+            let unit = node.attribute("unitRef").unwrap_or("-");
+            let val: String = node
+                .descendants()
+                .filter(|n| n.is_text())
+                .filter_map(|n| n.text())
+                .collect::<Vec<_>>()
+                .join(" ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !val.is_empty() {
+                out.push((name.to_string(), ctx.to_string(), unit.to_string(), val));
+            }
+            if out.len() >= 200 {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn inline_or_tdnet_to_markdown(data: &[u8]) -> Result<String, Error> {
+    use std::fmt::Write;
+    let mut facts = Vec::new();
+    let mut title = "Inline XBRL (iXBRL)";
+    if data.starts_with(b"PK\x03\x04") {
+        title = "TDnet 適時開示 XBRL パッケージ (ZIP)";
+        let archive = crate::zip::Archive::new(data)?;
+        let mut names = archive.names();
+        names.sort();
+        for name in names {
+            if name.starts_with("XBRLData/") && (name.ends_with(".htm") || name.ends_with(".xhtml"))
+                && let Ok(Some(bytes)) = archive.read(&name)
+            {
+                let _ = parse_inline_xbrl_facts(&bytes, &mut facts);
+                if facts.len() >= 200 {
+                    break;
+                }
+            }
+        }
+    } else {
+        parse_inline_xbrl_facts(data, &mut facts)?;
+    }
+
+    let mut md = format!("# {title}\n\n抽出ファクト数: {} 件\n\n", facts.len());
+    if !facts.is_empty() {
+        md.push_str("| タグ | コンテキスト | 単位 | 値 |\n| --- | --- | --- | --- |\n");
+        for (name, ctx, unit, val) in facts {
+            let _ = writeln!(
+                md,
+                "| `{}` | `{}` | `{}` | {} |",
+                crate::format_util::escape_md_cell(&name),
+                crate::format_util::escape_md_cell(&ctx),
+                crate::format_util::escape_md_cell(&unit),
+                crate::format_util::escape_md_cell(&val)
+            );
+        }
+    }
+    Ok(md)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

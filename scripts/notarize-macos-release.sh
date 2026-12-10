@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [[ $# -ne 1 || ! -f "$1/Contents/Info.plist" ]]; then
-  echo "Usage: $0 path/to/Docs.app" >&2
+  echo "Usage: $0 path/to/soraneDocs.app" >&2
   exit 2
 fi
 app="$1"

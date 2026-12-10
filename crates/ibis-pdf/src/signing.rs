@@ -14,7 +14,7 @@ use crate::{
     CosDict, CosObj, CosString, Error, ObjectId, PdfContainer, Result, SaveMode, XrefEntry,
 };
 
-pub use crate::signature_cms::create_rsa_sha256;
+pub use crate::signature_cms::{create_mldsa87_cms, create_pqc_detached_cms, create_rsa_sha256};
 
 const RESERVED_CMS_BYTES: usize = 16 * 1024;
 const RANGE_PLACEHOLDER: &[u8] = b"[0 9999999999 9999999999 9999999999]";

@@ -334,6 +334,319 @@ fn party(xml: &mut String, tag: &str, endpoint: &str, name: &str, registration: 
     writeln!(xml, "</cac:PartyLegalEntity></cac:Party></cac:{tag}>").unwrap();
 }
 
+const UBL_INVOICE_NS: &str = "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2";
+const UBL_CREDIT_NOTE_NS: &str = "urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2";
+
+/// Returns `true` if `data` is a UBL 2.1 Invoice or CreditNote XML (JP PINT / Peppol BIS).
+pub fn is_ubl_invoice(data: &[u8]) -> bool {
+    crate::format_util::matches_xml_root(data, |name, namespace| {
+        (name == "Invoice" && namespace == UBL_INVOICE_NS)
+            || (name == "CreditNote" && namespace == UBL_CREDIT_NOTE_NS)
+    })
+}
+
+fn ubl_child_text<'a>(node: roxmltree::Node<'a, 'a>, local: &str) -> Option<&'a str> {
+    node.children()
+        .find(|n| n.is_element() && n.tag_name().name() == local)
+        .and_then(|n| n.text())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn ubl_desc_text<'a>(node: roxmltree::Node<'a, 'a>, local: &str) -> Option<&'a str> {
+    node.descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == local)
+        .and_then(|n| n.text())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Parse a JP PINT / Peppol BIS / UBL 2.1 Invoice or CreditNote XML into Markdown.
+pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
+    let text = crate::format_util::decode_text_auto(data);
+    let text = text.trim_start_matches('\u{FEFF}');
+    let doc = roxmltree::Document::parse(text)
+        .map_err(|e| Error::new(format!("Invalid UBL / JP PINT XML: {e}")))?;
+    let root = doc.root_element();
+    let root_name = root.tag_name().name();
+    let is_credit_note = root_name == "CreditNote";
+    if !matches!(
+        (root_name, root.default_namespace()),
+        ("Invoice", Some(UBL_INVOICE_NS)) | ("CreditNote", Some(UBL_CREDIT_NOTE_NS))
+    ) {
+        return Err(Error::new("Not a UBL 2.1 Invoice or CreditNote XML"));
+    }
+
+    let esc = crate::format_util::escape_md_cell;
+    let customization = ubl_child_text(root, "CustomizationID").unwrap_or("-");
+    let profile = ubl_child_text(root, "ProfileID").unwrap_or("-");
+    let id = ubl_child_text(root, "ID").unwrap_or("-");
+    let issue_date = ubl_child_text(root, "IssueDate").unwrap_or("-");
+    let due_date = ubl_child_text(root, "DueDate").unwrap_or("-");
+    let currency = ubl_child_text(root, "DocumentCurrencyCode").unwrap_or("-");
+    let is_jp_pint = customization.contains("pint") && customization.contains("jp");
+
+    let supplier = root
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "AccountingSupplierParty");
+    let customer = root
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "AccountingCustomerParty");
+    let supplier_name = supplier
+        .and_then(|n| ubl_desc_text(n, "RegistrationName").or_else(|| ubl_desc_text(n, "Name")))
+        .unwrap_or("-");
+    let supplier_tax_id = supplier.and_then(|n| {
+        n.descendants()
+            .find(|c| c.is_element() && c.tag_name().name() == "PartyTaxScheme")
+            .and_then(|pts| ubl_desc_text(pts, "CompanyID"))
+    });
+    let customer_name = customer
+        .and_then(|n| ubl_desc_text(n, "RegistrationName").or_else(|| ubl_desc_text(n, "Name")))
+        .unwrap_or("-");
+
+    let monetary = root
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "LegalMonetaryTotal");
+    let tax_excl = monetary
+        .and_then(|m| ubl_child_text(m, "TaxExclusiveAmount"))
+        .unwrap_or("-");
+    let tax_incl = monetary
+        .and_then(|m| ubl_child_text(m, "TaxInclusiveAmount"))
+        .unwrap_or("-");
+    let payable = monetary
+        .and_then(|m| ubl_child_text(m, "PayableAmount"))
+        .unwrap_or("-");
+    let tax_total = root
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "TaxTotal")
+        .and_then(|t| ubl_child_text(t, "TaxAmount"))
+        .unwrap_or("-");
+
+    let mut md = String::new();
+    let kind_label = match (is_jp_pint, is_credit_note) {
+        (true, false) => "JP PINT デジタルインボイス (請求書)",
+        (true, true) => "JP PINT デジタルインボイス (クレジットノート)",
+        (false, false) => "Peppol BIS / UBL 2.1 Invoice",
+        (false, true) => "Peppol BIS / UBL 2.1 CreditNote",
+    };
+    let _ = writeln!(md, "# {kind_label} — {id}\n");
+    md.push_str("| 項目 | 値 |\n| --- | --- |\n");
+    let _ = writeln!(md, "| 請求書番号 (ID) | `{}` |", esc(id));
+    let _ = writeln!(md, "| 発行日 / 支払期日 | `{}` / `{}` |", esc(issue_date), esc(due_date));
+    let _ = writeln!(md, "| 通貨 | `{}` |", esc(currency));
+    let _ = writeln!(md, "| 売手 (Supplier) | {} |", esc(supplier_name));
+    if let Some(tid) = supplier_tax_id {
+        let _ = writeln!(md, "| 登録番号 / Tax ID | `{}` |", esc(tid));
+    }
+    let _ = writeln!(md, "| 買手 (Customer) | {} |", esc(customer_name));
+    let _ = writeln!(md, "| 税抜合計 | {tax_excl} {currency} |");
+    let _ = writeln!(md, "| 消費税合計 | {tax_total} {currency} |");
+    let _ = writeln!(md, "| 税込合計 / 支払請求額 | **{payable} {currency}** (税込: {tax_incl}) |");
+    let _ = writeln!(md, "| CustomizationID | `{}` |", esc(customization));
+    let _ = writeln!(md, "| ProfileID | `{}` |", esc(profile));
+
+    // Tax breakdown
+    let subtotals: Vec<_> = root
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "TaxSubtotal")
+        .collect();
+    if !subtotals.is_empty() {
+        md.push_str("\n## 税率別内訳\n\n| 税区分 | 税率 (%) | 課税対象額 | 税額 |\n| --- | ---: | ---: | ---: |\n");
+        for sub in subtotals {
+            let cat = sub
+                .children()
+                .find(|n| n.is_element() && n.tag_name().name() == "TaxCategory");
+            let cat_id = cat.and_then(|c| ubl_child_text(c, "ID")).unwrap_or("-");
+            let pct = cat.and_then(|c| ubl_child_text(c, "Percent")).unwrap_or("-");
+            let taxable = ubl_child_text(sub, "TaxableAmount").unwrap_or("-");
+            let tax = ubl_child_text(sub, "TaxAmount").unwrap_or("-");
+            let _ = writeln!(md, "| `{cat_id}` | {pct} | {taxable} | {tax} |");
+        }
+    }
+
+    // Invoice lines
+    let line_tag = if is_credit_note { "CreditNoteLine" } else { "InvoiceLine" };
+    let qty_tag = if is_credit_note { "CreditedQuantity" } else { "InvoicedQuantity" };
+    let lines: Vec<_> = root
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == line_tag)
+        .collect();
+    if !lines.is_empty() {
+        md.push_str("\n## 明細行\n\n| 行ID | 品目 | 数量 | 単価 | 金額 | 税区分 (%) |\n| --- | --- | ---: | ---: | ---: | --- |\n");
+        for line in lines.into_iter().take(500) {
+            let lid = ubl_child_text(line, "ID").unwrap_or("-");
+            let qty = ubl_child_text(line, qty_tag).unwrap_or("-");
+            let ext = ubl_child_text(line, "LineExtensionAmount").unwrap_or("-");
+            let item = line
+                .children()
+                .find(|n| n.is_element() && n.tag_name().name() == "Item");
+            let name = item
+                .and_then(|i| ubl_child_text(i, "Name"))
+                .unwrap_or("-");
+            let tax_cat = item.and_then(|i| {
+                i.children()
+                    .find(|n| n.is_element() && n.tag_name().name() == "ClassifiedTaxCategory")
+            });
+            let cat_id = tax_cat.and_then(|c| ubl_child_text(c, "ID")).unwrap_or("-");
+            let pct = tax_cat.and_then(|c| ubl_child_text(c, "Percent")).unwrap_or("-");
+            let price = line
+                .children()
+                .find(|n| n.is_element() && n.tag_name().name() == "Price")
+                .and_then(|p| ubl_child_text(p, "PriceAmount"))
+                .unwrap_or("-");
+            let _ = writeln!(
+                md,
+                "| `{}` | {} | {} | {} | {} | `{}` ({}%) |",
+                esc(lid),
+                esc(name),
+                esc(qty),
+                esc(price),
+                esc(ext),
+                esc(cat_id),
+                esc(pct)
+            );
+        }
+    }
+
+    Ok(md)
+}
+
+pub fn open(data: &[u8]) -> Result<crate::Opened, Error> {
+    let md = to_markdown(data)?;
+    crate::markdown::open_markdown(md.into_bytes())
+}
+
+fn txt(s: &str) -> CellValue {
+    CellValue::Text(s.to_string().into())
+}
+
+fn num_cell(s: &str) -> CellValue {
+    s.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(CellValue::Number)
+        .unwrap_or_else(|| txt(s))
+}
+
+/// Open a JP PINT / Peppol BIS / UBL 2.1 Invoice XML as a two-sheet (`Invoice`, `Lines`) workbook.
+pub fn invoice_to_workbook(data: &[u8]) -> Result<crate::Opened, Error> {
+    let text = crate::format_util::decode_text_auto(data);
+    let doc = roxmltree::Document::parse(text.trim_start_matches('\u{FEFF}'))
+        .map_err(|e| Error::new(format!("Invalid UBL / JP PINT XML: {e}")))?;
+    let root = doc.root_element();
+    let root_name = root.tag_name().name();
+    let is_credit_note = root_name == "CreditNote";
+    if !matches!(
+        (root_name, root.default_namespace()),
+        ("Invoice", Some(UBL_INVOICE_NS)) | ("CreditNote", Some(UBL_CREDIT_NOTE_NS))
+    ) {
+        return Err(Error::new("Not a UBL 2.1 Invoice or CreditNote XML"));
+    }
+
+    let supplier = root
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "AccountingSupplierParty");
+    let customer = root
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "AccountingCustomerParty");
+    let supplier_name = supplier
+        .and_then(|n| ubl_desc_text(n, "RegistrationName").or_else(|| ubl_desc_text(n, "Name")))
+        .unwrap_or("");
+    let supplier_reg = supplier
+        .and_then(|n| {
+            n.descendants()
+                .find(|c| c.is_element() && c.tag_name().name() == "PartyTaxScheme")
+                .and_then(|pts| ubl_desc_text(pts, "CompanyID"))
+        })
+        .unwrap_or("");
+    let customer_name = customer
+        .and_then(|n| ubl_desc_text(n, "RegistrationName").or_else(|| ubl_desc_text(n, "Name")))
+        .unwrap_or("");
+    let customer_endpoint = customer
+        .and_then(|n| ubl_desc_text(n, "EndpointID"))
+        .unwrap_or("");
+
+    let period = root
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "InvoicePeriod");
+    let invoice_rows = vec![
+        vec![txt("number"), txt(ubl_child_text(root, "ID").unwrap_or(""))],
+        vec![txt("issue_date"), txt(ubl_child_text(root, "IssueDate").unwrap_or(""))],
+        vec![txt("due_date"), txt(ubl_child_text(root, "DueDate").unwrap_or(""))],
+        vec![
+            txt("period_start"),
+            txt(period.and_then(|p| ubl_child_text(p, "StartDate")).unwrap_or("")),
+        ],
+        vec![
+            txt("period_end"),
+            txt(period.and_then(|p| ubl_child_text(p, "EndDate")).unwrap_or("")),
+        ],
+        vec![txt("seller_name"), txt(supplier_name)],
+        vec![txt("seller_registration"), txt(supplier_reg)],
+        vec![txt("buyer_name"), txt(customer_name)],
+        vec![txt("buyer_endpoint"), txt(customer_endpoint)],
+        vec![
+            txt("currency"),
+            txt(ubl_child_text(root, "DocumentCurrencyCode").unwrap_or("JPY")),
+        ],
+    ];
+
+    let line_tag = if is_credit_note { "CreditNoteLine" } else { "InvoiceLine" };
+    let qty_tag = if is_credit_note { "CreditedQuantity" } else { "InvoicedQuantity" };
+    let mut line_rows = vec![vec![
+        txt("item"),
+        txt("quantity"),
+        txt("unit_price"),
+        txt("tax_rate"),
+        txt("line_amount"),
+    ]];
+    for line in root
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == line_tag)
+        .take(MAX_LINES)
+    {
+        let item = line
+            .children()
+            .find(|n| n.is_element() && n.tag_name().name() == "Item");
+        let name = item.and_then(|i| ubl_child_text(i, "Name")).unwrap_or("");
+        let qty = ubl_child_text(line, qty_tag).unwrap_or("1");
+        let price = line
+            .children()
+            .find(|n| n.is_element() && n.tag_name().name() == "Price")
+            .and_then(|p| ubl_child_text(p, "PriceAmount"))
+            .unwrap_or("0");
+        let rate = item
+            .and_then(|i| {
+                i.children()
+                    .find(|n| n.is_element() && n.tag_name().name() == "ClassifiedTaxCategory")
+            })
+            .and_then(|c| ubl_child_text(c, "Percent"))
+            .unwrap_or("0");
+        let amt = ubl_child_text(line, "LineExtensionAmount").unwrap_or("0");
+        line_rows.push(vec![
+            txt(name),
+            num_cell(qty),
+            num_cell(price),
+            num_cell(rate),
+            num_cell(amt),
+        ]);
+    }
+
+    crate::workbook_assembly::assemble(|tpl| {
+        Ok(vec![
+            (
+                "Invoice".to_string(),
+                crate::workbook_assembly::table_sheet(tpl, invoice_rows)?,
+            ),
+            (
+                "Lines".to_string(),
+                crate::workbook_assembly::table_sheet(tpl, line_rows)?,
+            ),
+        ])
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,7 +675,7 @@ mod tests {
 "#;
 
     #[test]
-    fn generates_invoice_from_an_xlsx_workbook() {
+    fn generates_and_roundtrips_jp_pint_invoice() {
         // The first row of the Invoice sheet is data, even when it is displayed
         // as a Markdown table header by the fixture builder.
         let xlsx = crate::markdown::import_markdown_to_xlsx_bytes(EXAMPLE.as_bytes()).unwrap();
@@ -371,6 +684,14 @@ mod tests {
         assert!(xml.contains("<cbc:PayableAmount currencyID=\"JPY\">257</cbc:PayableAmount>"));
         assert!(xml.contains("<cbc:ID>AA</cbc:ID>"));
         assert!(xml.contains("<cbc:ID>E</cbc:ID>"));
+
+        assert!(is_ubl_invoice(xml.as_bytes()));
+        let md = to_markdown(xml.as_bytes()).unwrap();
+        assert!(md.contains("JP PINT デジタルインボイス"));
+        assert!(md.contains("SYN-001"));
+        assert!(md.contains("T1234567890123"));
+        assert!(md.contains("257 JPY"));
+        assert!(md.contains("備品"));
     }
 
     #[test]

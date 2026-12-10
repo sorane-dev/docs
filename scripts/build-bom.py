@@ -182,17 +182,39 @@ def add_crypto(platform, components, edges):
                **{name: {"primitive": "hash", "cryptoFunctions": ["digest"]}
                   for name in ("MD5", "SHA-256", "SHA-384", "SHA-512")},
            })
-    record("ibis-pdf", ("cms", "der", "rsa", "p256", "p384", "ml-dsa", "sha2", "x509-cert"),
+    slh_dsa_variants = [
+        ("SLH-DSA-SHA2-128s", "2.16.840.1.101.3.4.3.20", "128s"),
+        ("SLH-DSA-SHA2-128f", "2.16.840.1.101.3.4.3.21", "128f"),
+        ("SLH-DSA-SHA2-192s", "2.16.840.1.101.3.4.3.22", "192s"),
+        ("SLH-DSA-SHA2-192f", "2.16.840.1.101.3.4.3.23", "192f"),
+        ("SLH-DSA-SHA2-256s", "2.16.840.1.101.3.4.3.24", "256s"),
+        ("SLH-DSA-SHA2-256f", "2.16.840.1.101.3.4.3.25", "256f"),
+        ("SLH-DSA-SHAKE-128s", "2.16.840.1.101.3.4.3.26", "128s"),
+        ("SLH-DSA-SHAKE-128f", "2.16.840.1.101.3.4.3.27", "128f"),
+        ("SLH-DSA-SHAKE-192s", "2.16.840.1.101.3.4.3.28", "192s"),
+        ("SLH-DSA-SHAKE-192f", "2.16.840.1.101.3.4.3.29", "192f"),
+        ("SLH-DSA-SHAKE-256s", "2.16.840.1.101.3.4.3.30", "256s"),
+        ("SLH-DSA-SHAKE-256f", "2.16.840.1.101.3.4.3.31", "256f"),
+    ]
+    record("ibis-pdf", ("cms", "der", "rsa", "p256", "p384", "ml-dsa", "slh-dsa", "sha2", "x509-cert"),
            "crates/ibis-pdf/src/signature_cms.rs", "PDF detached CMS signature verification", {
                **{f"RSA-PKCS1-v1_5-{digest}": {"primitive": "signature", "cryptoFunctions": ["verify"]}
                   for digest in ("SHA-256", "SHA-384", "SHA-512")},
                **{f"ECDSA-P-{bits}-SHA-{bits}": {
                    "primitive": "signature", "curve": f"P-{bits}", "cryptoFunctions": ["verify"],
                } for bits in (256, 384)},
-               "ML-DSA-87": {
-                   "primitive": "signature", "parameterSetIdentifier": "87", "cryptoFunctions": ["verify"],
-               },
-           }, oids={"ML-DSA-87": "2.16.840.1.101.3.4.3.19"})
+               **{f"ML-DSA-{lvl}": {
+                   "primitive": "signature", "parameterSetIdentifier": lvl, "cryptoFunctions": ["verify"],
+               } for lvl in ("44", "65", "87")},
+               **{name: {
+                   "primitive": "signature", "parameterSetIdentifier": param, "cryptoFunctions": ["verify"],
+               } for name, _, param in slh_dsa_variants},
+           }, oids={
+               "ML-DSA-44": "2.16.840.1.101.3.4.3.17",
+               "ML-DSA-65": "2.16.840.1.101.3.4.3.18",
+               "ML-DSA-87": "2.16.840.1.101.3.4.3.19",
+               **{name: oid for name, oid, _ in slh_dsa_variants},
+           })
     record("ibis-pdf", ("sha1", "x509-cert", "x509-ocsp", "rustls-webpki"),
            "crates/ibis-pdf/src/signature_evidence.rs",
            "Offline PDF PKIX, CRL and OCSP verification and RFC 3161 certificate binding", {
@@ -218,15 +240,59 @@ def add_crypto(platform, components, edges):
                "SM2-with-SM3": {"primitive": "signature", "cryptoFunctions": ["verify"]},
                "SM3": {"primitive": "hash", "cryptoFunctions": ["digest"]},
            })
+    record("sorane-pki", ("aes-gcm", "ed25519-dalek", "hkdf", "hmac", "p256", "p384", "rsa", "sha2"),
+           "crates/sorane-pki/src/age_crypto.rs",
+           "Detached OpenPGP/SSHSIG verification, age-v1 X25519/ChaCha20-Poly1305, and OpenPGP v6 AES-256-GCM", {
+               "AES-256-GCM": {
+                   "primitive": "ae", "mode": "gcm",
+                   "parameterSetIdentifier": "256", "cryptoFunctions": ["encrypt", "decrypt"],
+               },
+               "ChaCha20-Poly1305": {"primitive": "ae", "cryptoFunctions": ["encrypt", "decrypt"]},
+               "X25519": {"primitive": "key-agree", "cryptoFunctions": ["keyderive"]},
+               "Ed25519": {"primitive": "signature", "cryptoFunctions": ["sign", "verify"]},
+               "HKDF-SHA-256": {"primitive": "kdf", "cryptoFunctions": ["keyderive"]},
+           })
+    record("sorane-vc", ("p256", "sha2"), "crates/sorane-vc/src/sd_jwt.rs",
+           "SD-JWT VC, ISO 18013-5 mDoc, and ECDSA-SD-2023 issuance and verification", {
+               "ECDSA-P-256-SHA-256": {
+                   "primitive": "signature", "curve": "P-256", "cryptoFunctions": ["verify"],
+               },
+               "SHA-256": {"primitive": "hash", "cryptoFunctions": ["digest"]},
+           })
+    record("sorane-identity", ("aes", "p256", "p384", "rsa", "sha2"),
+           "crates/sorane-identity/src/passport_signature.rs",
+           "JPKI MyNumber card and ICAO 9303 ePassport Passive Authentication / PACE", {
+               "RSA-PKCS1-v1_5-SHA-256": {"primitive": "signature", "cryptoFunctions": ["verify"]},
+               "AES-128-CBC": aes["AES-128-CBC"],
+               "AES-256-CBC": aes["AES-256-CBC"],
+           })
 
     if platform in ("android-arm64", "ios-arm64", "wasm"):
         return
     updater = record(
-        "ibis-office-updater", ("ring",), "crates/ibis-office-updater/src/signed_manifest.rs",
-        "Verify the signed desktop update manifest and digest the downloaded artifact",
+        "ibis-office-updater", ("ring", "ml-dsa", "slh-dsa", "fn-dsa"),
+        "crates/ibis-office-updater/src/signed_manifest.rs",
+        "Verify the signed desktop update manifest (Ed25519, ML-DSA-65, SLH-DSA, FN-DSA-512, and hybrids) and digest the downloaded artifact",
         {
             "Ed25519": {"primitive": "signature", "cryptoFunctions": ["verify"]},
+            "ML-DSA-65": {
+                "primitive": "signature", "parameterSetIdentifier": "65", "cryptoFunctions": ["verify"],
+            },
+            "SLH-DSA-SHA2-128f": {
+                "primitive": "signature", "parameterSetIdentifier": "128f", "cryptoFunctions": ["verify"],
+            },
+            "SLH-DSA-SHA2-256f": {
+                "primitive": "signature", "parameterSetIdentifier": "256f", "cryptoFunctions": ["verify"],
+            },
+            "FN-DSA-512": {
+                "primitive": "signature", "parameterSetIdentifier": "512", "cryptoFunctions": ["verify"],
+            },
             "SHA-256": {"primitive": "hash", "cryptoFunctions": ["digest"]},
+        },
+        oids={
+            "ML-DSA-65": "2.16.840.1.101.3.4.3.18",
+            "SLH-DSA-SHA2-128f": "2.16.840.1.101.3.4.3.21",
+            "SLH-DSA-SHA2-256f": "2.16.840.1.101.3.4.3.25",
         },
     )
     if updater is not None:

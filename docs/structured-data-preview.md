@@ -12,11 +12,10 @@ JSON の文字列は引用符で囲み、数値は元の精度で表示します
 
 ## XMLを用途に合ったビューで開く
 
-拡張子が `.xml` でも、XBRL、MS Project（MSPDI）、J-LandXML、
-基盤地図情報GML、CALS/ECなどを内容から認識します。該当する場合は、財務の概要、
-ガント図、測量・地図の図と集計、電子納品の項目一覧などを最初に表示します。
-法令、医療、建築確認、Excel XMLの取り込みも従来どおり利用できます。
-形式別の表示に該当しないXMLは、汎用の構造化ビューで開きます。
+拡張子が `.xml` でも、XBRL、Inline XBRL、JP PINT / Peppol BIS / UBL 2.1、e-Tax / eLTAX、e-Gov 電子申請・公文書（ZIP+XSL含む）、マイナポータル医療費通知・特定健診 CDA、特許庁 ST.96/ST.36、SDMX-ML / e-Stat、JATS / TEI / NDL Search、MS Project（MSPDI）、J-LandXML、基盤地図情報 GML、法務省 登記所備付地図 XML、気象庁防災情報 XML / 公共情報コモンズ（EDXL-DE）、NeTEx、CALS/EC などを内容から認識します。該当する場合は、それぞれの専用サマリ・財務概要・ガント図・測量/地図 SVG・電子納品一覧などを表示します。
+JSON / バイナリ形式でも、CKAN・DCAT-AP・OCDS・Data Package・SIMA 測量（`.sim`）・FlatGeobuf（`.fgb`）・PMTiles（`.pmtiles`）・3D Tiles（`tileset.json`）・GTFS-Realtime（`.pb`）などを自動認識します。
+法令、医療、建築確認、Excel XML の取り込みも従来どおり利用できます。
+形式別の表示に該当しない XML は、汎用の構造化ビューで開きます。
 開始画面の [工程表サンプル](../www/samples/project-plan-sample.xml) では、
 ファイル名を変えずにガント図を表示できます。
 

@@ -28,6 +28,7 @@ pub struct ColumnarPreviewData {
     pub total_rows: usize,
     pub row_groups: Option<usize>,
     pub created_by: Option<String>,
+    pub geo_metadata: Option<String>,
     pub schema: Vec<ColumnarSchemaField>,
     pub headers: Vec<String>,
     pub rows: Vec<Vec<ColumnarCell>>,
@@ -45,6 +46,10 @@ pub fn inspect_parquet(bytes: &[u8], max_rows: usize) -> Result<ColumnarPreviewD
     let total_rows = usize::try_from(file_meta.num_rows()).unwrap_or(0);
     let row_groups = Some(meta.num_row_groups());
     let created_by = file_meta.created_by().map(str::to_string);
+    let geo_metadata = file_meta
+        .key_value_metadata()
+        .and_then(|kvs| kvs.iter().find(|kv| kv.key == "geo"))
+        .and_then(|kv| kv.value.clone());
 
     let schema_descr = file_meta.schema_descr();
     let mut schema = Vec::new();
@@ -87,11 +92,18 @@ pub fn inspect_parquet(bytes: &[u8], max_rows: usize) -> Result<ColumnarPreviewD
         truncated = true;
     }
 
+    let format_label = if geo_metadata.is_some() {
+        "GeoParquet"
+    } else {
+        "Apache Parquet"
+    };
+
     Ok(ColumnarPreviewData {
-        format_label: "Apache Parquet",
+        format_label,
         total_rows,
         row_groups,
         created_by,
+        geo_metadata,
         schema,
         headers,
         rows,
@@ -253,6 +265,7 @@ pub fn inspect_arrow_ipc(bytes: &[u8], max_rows: usize) -> Result<ColumnarPrevie
         total_rows,
         row_groups: Some(batches.len()),
         created_by: None,
+        geo_metadata: None,
         schema,
         headers,
         rows,
