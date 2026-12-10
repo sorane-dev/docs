@@ -1157,43 +1157,66 @@ pub(crate) fn render_stencil_pane(editor: &BaseEditor, cx: &mut Context<BaseEdit
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
-            sec = sec.child(
-                h_flex()
-                    .id("visio-install-dads-icons")
-                    .w_full()
-                    .items_center()
-                    .gap_1p5()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.sidebar_border)
-                    .bg(theme.background)
-                    .hover(|s| s.bg(theme.accent).border_color(theme.primary))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|_this, _, _window, cx| {
-                        cx.spawn(async move |this, cx| {
-                            let res = cx
-                                .background_executor()
-                                .spawn(async move {
-                                    let packs = crate::shell::icon_pack_setup::builtin_packs();
-                                    if let Some(dads) = packs.into_iter().find(|p| p.provider == "dads") {
-                                        crate::shell::icon_pack_setup::download_and_install(&dads)
-                                    } else {
-                                        Ok(0)
-                                    }
-                                })
-                                .await;
-                            if let Err(err) = res {
-                                log::warn!("DADS icon pack install failed: {err}");
-                            }
-                            let _ = this.update(cx, |_, cx| cx.notify());
-                        })
-                        .detach();
-                    }))
-                    .child(Icon::new(Material("download")).size_3p5().text_color(theme.primary))
-                    .child(div().text_xs().text_color(theme.foreground).truncate().child(text("vsdx.stencil.icons.install-dads"))),
-            );
+            let mut installer_list = v_flex().gap_1();
+            for (idx, pack) in crate::shell::icon_pack_setup::builtin_packs()
+                .into_iter()
+                .filter(|p| p.download_url.is_some())
+                .enumerate()
+            {
+                let installed = crate::shell::icon_pack_setup::is_installed(&pack.provider);
+                let pack_id = pack.id.clone();
+                let label = pack.display_name().to_owned();
+                installer_list = installer_list.child(
+                    h_flex()
+                        .id(("visio-install-pack", idx))
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_1p5()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(if installed { theme.primary } else { theme.sidebar_border })
+                        .bg(theme.background)
+                        .hover(|s| s.bg(theme.accent).border_color(theme.primary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |_this, _, _window, cx| {
+                            let target_id = pack_id.clone();
+                            cx.spawn(async move |this, cx| {
+                                let res = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        let packs = crate::shell::icon_pack_setup::builtin_packs();
+                                        if let Some(entry) = packs.into_iter().find(|p| p.id == target_id) {
+                                            crate::shell::icon_pack_setup::download_and_install(&entry)
+                                        } else {
+                                            Ok(0)
+                                        }
+                                    })
+                                    .await;
+                                if let Err(err) = res {
+                                    log::warn!("Icon pack install failed: {err}");
+                                }
+                                let _ = this.update(cx, |_, cx| cx.notify());
+                            })
+                            .detach();
+                        }))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .min_w_0()
+                                .child(
+                                    Icon::new(Material(if installed { "check_circle" } else { "download" }))
+                                        .size_3p5()
+                                        .text_color(theme.primary),
+                                )
+                                .child(div().text_xs().text_color(theme.foreground).truncate().child(label)),
+                        ),
+                );
+            }
+            sec = sec.child(installer_list);
         }
         sec
     };
