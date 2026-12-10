@@ -286,9 +286,7 @@ pub fn convert_plantuml_sequence(source: &str) -> PlantUmlConversion {
                 out_lines.push(format!("{}{}: {}", indent(&blocks), note.header, text));
                 has_sequence_content = true;
             } else {
-                if !trimmed.is_empty() {
-                    note.lines.push(trimmed.to_string());
-                }
+                note.lines.push(trimmed.to_string());
                 pending_note = Some(note);
             }
             continue;
@@ -2086,21 +2084,30 @@ impl PlantUmlNativeRender {
 /// IR and existing sequence SVG renderer, preserving the original source verbatim and
 /// reporting only constructs that remain unsupported even natively.
 pub fn render_plantuml_sequence_native(source: &str) -> PlantUmlNativeRender {
+    render_plantuml_sequence_in_viewport(source, None)
+}
+
+pub(super) fn render_plantuml_sequence_in_viewport(source: &str, viewport: Option<(u32, u32)>) -> PlantUmlNativeRender {
+    use super::sequence::{render_seq_diagram_svg, sequence_fit_scale};
+
     let original = source.to_string();
-    let (diagram, unsupported) = parse_plantuml_sequence_ir(source);
-    let output = diagram
-        .as_ref()
-        .and_then(super::sequence::render_seq_diagram_svg)
-        .map(|(bytes, width_px, height_px)| super::MermaidOutput::Svg {
-            bytes,
-            width_px,
-            height_px,
-        });
-    PlantUmlNativeRender {
-        original,
-        output,
-        unsupported,
-    }
+    let (diagram, mut unsupported) = parse_plantuml_sequence_ir(source);
+    let output = diagram.as_ref().and_then(|diagram| {
+        let (bytes, width_px, height_px) = render_seq_diagram_svg(diagram, viewport)?;
+        if let Some(viewport) = viewport {
+            let size_pt = diagram.smallest_font_px() * 0.75 * sequence_fit_scale((width_px, height_px), viewport);
+            if size_pt < 7.5 {
+                unsupported.push(PlantUmlUnsupported {
+                    line: source.lines().position(|l| l.trim_start().starts_with("@startuml")).map_or(1, |i| i + 1),
+                    kind: "fit",
+                    source: String::new(),
+                    reason: format!("本文領域に収めると図の文字が {size_pt:.1} pt になります。7.5 pt を確保できるよう、図を分割するか、広いセクションに配置してください。"),
+                });
+            }
+        }
+        Some(super::MermaidOutput::Svg { bytes, width_px, height_px })
+    });
+    PlantUmlNativeRender { original, output, unsupported }
 }
 
 struct NativePendingNote {
@@ -2277,6 +2284,29 @@ fn parse_autonumber_args(arg: &str) -> Option<super::sequence::SeqAutonumberOp> 
     None
 }
 
+/// Expand display escapes after parsing the source line and resolving aliases.
+fn sequence_label(raw: &str) -> String {
+    let mut label = String::with_capacity(raw.len());
+    let mut rest = raw.trim();
+    while !rest.is_empty() {
+        if let Some(tail) = rest.strip_prefix("\\\\") {
+            label.push('\\');
+            rest = tail;
+        } else if let Some(tail) = rest.strip_prefix("\\n")
+            .or_else(|| rest.strip_prefix("%n()"))
+            .or_else(|| rest.strip_prefix("%newline()"))
+        {
+            label.push('\n');
+            rest = tail;
+        } else {
+            let ch = rest.chars().next().unwrap();
+            label.push(ch);
+            rest = &rest[ch.len_utf8()..];
+        }
+    }
+    label
+}
+
 fn parse_plantuml_sequence_ir(
     source: &str,
 ) -> (Option<super::sequence::SeqDiagram>, Vec<PlantUmlUnsupported>) {
@@ -2301,6 +2331,7 @@ fn parse_plantuml_sequence_ir(
     let mut across_note_indices: Vec<usize> = Vec::new();
     let mut autonumber = false;
     let mut mirror_actors = true;
+    let mut max_message_width = None;
     let mut title: Option<String> = None;
     let mut has_any_order = false;
     let mut saw_box = false;
@@ -2338,7 +2369,7 @@ fn parse_plantuml_sequence_ir(
         let key = strip_quotes(raw.trim()).to_string();
         let idx = if let Some(&existing) = alias_map.get(&key) {
             if let Some(lbl) = label {
-                let clean = sanitize_label(lbl);
+                let clean = sequence_label(lbl);
                 if !clean.is_empty() {
                     participants[existing].label = clean;
                 }
@@ -2359,7 +2390,7 @@ fn parse_plantuml_sequence_ir(
             existing
         } else {
             let idx = participants.len();
-            let display = sanitize_label(label.unwrap_or(&key));
+            let display = sequence_label(label.unwrap_or(&key));
             participants.push(SeqParticipant {
                 _id: key.clone(),
                 label: if display.is_empty() { key.clone() } else { display },
@@ -2413,7 +2444,7 @@ fn parse_plantuml_sequence_ir(
             if mode == SkipUntil::TitleBlock {
                 if done {
                     if let Some((_, lines)) = pending_title.take() {
-                        let joined = sanitize_label(&lines.join(" / "));
+                        let joined = sequence_label(&lines.join("\n"));
                         if !joined.is_empty() {
                             title = Some(joined);
                         }
@@ -2436,7 +2467,7 @@ fn parse_plantuml_sequence_ir(
                 lower.as_str(),
                 "end note" | "endnote" | "end hnote" | "end rnote"
             ) {
-                let text = sanitize_label(&note.lines.join(" / "));
+                let text = sequence_label(&note.lines.join("\n"));
                 if note.is_across {
                     across_note_indices.push(items.len());
                 }
@@ -2460,7 +2491,7 @@ fn parse_plantuml_sequence_ir(
         if let Some(mut r) = pending_ref.take() {
             let lower = trimmed.to_ascii_lowercase();
             if lower == "end ref" || lower == "endref" {
-                let label = sanitize_label(&r.lines.join(" / "));
+                let label = sequence_label(&r.lines.join("\n"));
                 items.push(SeqItem::Ref {
                     from: r.from,
                     to: r.to,
@@ -2550,6 +2581,15 @@ fn parse_plantuml_sequence_ir(
 
         // Styling / layout
         if lower.starts_with("skinparam") {
+            let words: Vec<_> = trimmed.split_whitespace().collect();
+            if let [directive, key, value] = words.as_slice()
+                && directive.eq_ignore_ascii_case("skinparam")
+                && key.eq_ignore_ascii_case("maxMessageSize")
+                && let Ok(width) = value.parse::<u32>()
+            {
+                max_message_width = (width > 0).then_some(width as f32);
+                continue;
+            }
             push_unsupported(
                 line_no,
                 "styling",
@@ -2636,7 +2676,7 @@ fn parse_plantuml_sequence_ir(
 
         // Native divider: `== Title ==`
         if trimmed.starts_with("==") && trimmed.ends_with("==") && trimmed.len() >= 4 {
-            let label = sanitize_label(trimmed.trim_matches('=').trim());
+            let label = sequence_label(trimmed.trim_matches('=').trim());
             items.push(SeqItem::Divider { label });
             continue;
         }
@@ -2649,7 +2689,7 @@ fn parse_plantuml_sequence_ir(
                 ""
             };
             items.push(SeqItem::Delay {
-                label: sanitize_label(inner),
+                label: sequence_label(inner),
             });
             continue;
         }
@@ -2657,7 +2697,7 @@ fn parse_plantuml_sequence_ir(
         // Native interaction-use frame: `ref over A, B : label` or multi-line `ref over A, B\n...\nend ref`
         if let Some(rest) = strip_prefix_ci(trimmed, "ref over ") {
             let (targets_raw, inline_label) = match split_colon_outside_quotes(rest) {
-                Some((t, l)) => (t.trim(), Some(sanitize_label(l))),
+                Some((t, l)) => (t.trim(), Some(sequence_label(l))),
                 None => (rest.trim(), None),
             };
             let targets: Vec<&str> = split_all_commas_outside_quotes(targets_raw)
@@ -2742,7 +2782,7 @@ fn parse_plantuml_sequence_ir(
                 &mut boxes,
                 in_box,
             );
-            let label = sanitize_label(link_title.unwrap_or(url));
+            let label = sequence_label(link_title.unwrap_or(url));
             if !label.is_empty() {
                 participants[pid].links.push(label);
             }
@@ -2756,7 +2796,7 @@ fn parse_plantuml_sequence_ir(
             continue;
         }
         if let Some(rest) = strip_prefix_ci(trimmed, "title ") {
-            let t = sanitize_label(rest.trim());
+            let t = sequence_label(rest.trim());
             if !t.is_empty() {
                 title = Some(t);
             }
@@ -2782,7 +2822,7 @@ fn parse_plantuml_sequence_ir(
             let rest = trimmed.get(3..).unwrap_or("").trim();
             let (box_title, _color) = parse_box_args(rest);
             boxes.push(SeqBox {
-                title: sanitize_label(&box_title),
+                title: sequence_label(&box_title),
                 members: Vec::new(),
             });
             blocks.push((BlockKind::Box, line_no));
@@ -2930,7 +2970,7 @@ fn parse_plantuml_sequence_ir(
 
         // `return [label]`
         if lower == "return" || lower.starts_with("return ") {
-            let label = sanitize_label(trimmed.get(6..).unwrap_or("").trim());
+            let label = sequence_label(trimmed.get(6..).unwrap_or("").trim());
             if let Some((caller, callee)) = activation_stack.pop() {
                 items.push(SeqItem::Message {
                     from: callee,
@@ -2976,7 +3016,7 @@ fn parse_plantuml_sequence_ir(
             let (label_clean, color) = extract_leading_fragment_color(rest);
             items.push(SeqItem::BlockStart {
                 kind: kw_str.to_string(),
-                label: sanitize_label(label_clean),
+                label: sequence_label(label_clean),
                 color,
             });
             blocks.push((kind, line_no));
@@ -3004,7 +3044,7 @@ fn parse_plantuml_sequence_ir(
                 )
             ) {
                 items.push(SeqItem::BlockElse {
-                    label: sanitize_label(label_clean),
+                    label: sequence_label(label_clean),
                 });
             } else {
                 push_unsupported(
@@ -3020,7 +3060,7 @@ fn parse_plantuml_sequence_ir(
             && matches!(blocks.last(), Some((BlockKind::Critical, _)))
         {
             items.push(SeqItem::BlockElse {
-                label: sanitize_label(trimmed.get(6..).unwrap_or("").trim()),
+                label: sequence_label(trimmed.get(6..).unwrap_or("").trim()),
             });
             continue;
         }
@@ -3071,7 +3111,7 @@ fn parse_plantuml_sequence_ir(
                 );
             }
             let (target_raw, inline_text) = match split_colon_outside_quotes(rest) {
-                Some((t, text)) => (t.trim(), Some(sanitize_label(text))),
+                Some((t, text)) => (t.trim(), Some(sequence_label(text))),
                 None => (rest.trim(), None),
             };
             let (target_clean, color) = extract_trailing_color(target_raw);
@@ -3203,7 +3243,7 @@ fn parse_plantuml_sequence_ir(
                 target,
                 incoming: gate.incoming,
                 from_left: gate.from_left,
-                label: sanitize_label(gate.label),
+                label: sequence_label(gate.label),
                 dashed: gate.dashed,
                 open_arrow: gate.open_arrow,
                 cross_end: gate.cross_end,
@@ -3307,7 +3347,7 @@ fn parse_plantuml_sequence_ir(
             items.push(SeqItem::Message {
                 from,
                 to,
-                label: sanitize_label(msg.label),
+                label: sequence_label(msg.label),
                 dashed,
                 open_arrow,
                 cross_end,
@@ -3450,6 +3490,7 @@ fn parse_plantuml_sequence_ir(
             items,
             autonumber,
             mirror_actors,
+            max_message_width,
             boxes,
             title,
             created_at,
@@ -3463,6 +3504,47 @@ fn parse_plantuml_sequence_ir(
 mod tests {
     use super::*;
     use crate::mermaid::{MermaidOutput, render_mermaid};
+
+    #[test]
+    fn native_sequence_measures_breaks_wraps_messages_and_keeps_side_labels_in_view() {
+        let source = r#"@startuml
+participant "旧鍵\n（ES256）" as A
+participant "新鍵%n()（ML-DSA）" as B
+skinparam maxMessageSize 96
+A -> B : 検証%n()方法%newline()手順<br/>結果
+A -> B : 日本語メッセージは文字間で折り返す
+B -> B : 右端の自己メッセージ
+note left of A : 左端からはみ出しうる長いノート
+note right of B
+  左右の余白で注記が隠れない
+  二行目
+end note
+@enduml"#;
+        let rendered = render_plantuml_sequence_native(source);
+        assert!(rendered.unsupported.is_empty(), "{:?}", rendered.unsupported);
+        let Some(MermaidOutput::Svg { bytes, width_px, height_px }) = rendered.output else {
+            panic!("expected native SVG");
+        };
+        let svg = std::str::from_utf8(&bytes).unwrap();
+        let xml = roxmltree::Document::parse(svg).unwrap();
+        let texts: Vec<_> = xml.descendants().filter(|node| node.has_tag_name("text")).collect();
+        let get = |text| texts.iter().find(|node| node.text() == Some(text)).unwrap();
+        let coord = |node: &roxmltree::Node<'_, '_>, name| node.attribute(name).unwrap().parse::<f32>().unwrap();
+        for pair in [("旧鍵", "（ES256）"), ("新鍵", "（ML-DSA）"), ("検証", "方法"),
+            ("方法", "手順"), ("手順", "結果"), ("左右の余白で注記が隠れない", "二行目")] {
+            assert!(coord(get(pair.0), "y") < coord(get(pair.1), "y"));
+        }
+        assert!(!texts.iter().any(|node| node.text() == Some("日本語メッセージは文字間で折り返す")));
+        assert!(texts.iter().any(|node| node.text().is_some_and(|line| line.starts_with("日本語"))));
+        for node in &texts {
+            let x = coord(node, "x");
+            let y = coord(node, "y");
+            let width = super::super::text::estimate_text_width(node.text().unwrap_or(""), coord(node, "font-size"));
+            let left = if node.attribute("text-anchor") == Some("middle") { x - width / 2.0 } else { x };
+            assert!(left >= 0.0 && left + width <= width_px as f32, "{node:?}");
+            assert!(y >= 0.0 && y <= height_px as f32, "{node:?}");
+        }
+    }
 
     #[test]
     fn converts_basic_sequence_and_renders_with_existing_mermaid_renderer() {
@@ -3894,7 +3976,7 @@ note across : 全体完了
         assert!(svg.contains(r#"data-shape="seq-delay""#), "{svg}");
         assert!(svg.contains("5分待機"), "{svg}");
         assert!(svg.contains(r#"data-shape="seq-ref""#), "{svg}");
-        assert!(svg.contains("認証トークン検証 / 監査ログ出力"), "{svg}");
+        assert!(svg.contains(">認証トークン検証</text>") && svg.contains(">監査ログ出力</text>"), "{svg}");
         assert_eq!(svg.matches(r#"data-shape="seq-gate""#).count(), 2, "{svg}");
         assert!(svg.contains("外部リクエスト") && svg.contains("外部コールバック"), "{svg}");
         assert!(svg.contains(r#"data-shape="seq-hnote""#), "{svg}");

@@ -108,6 +108,7 @@ pub use plantuml::{
     render_plantuml_sequence_native,
 };
 pub use plantuml_uml::render_plantuml;
+pub(crate) use plantuml_uml::render_plantuml_in_viewport;
 
 /// Convert a PlantUML basic sequence diagram to Mermaid and render it with the existing
 /// Mermaid sequence renderer when conversion produced a sequence diagram.

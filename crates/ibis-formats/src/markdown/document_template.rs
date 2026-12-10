@@ -13,11 +13,12 @@
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
+use std::sync::{Arc, Mutex};
 
 use ibis_doc_model::{
-    AltText, Block, BorderStyle, Emu, EmuSize, FlowAlign, FlowBorder, FlowCell, FlowDocument,
+    AltText, Block, BorderStyle, Emu, EmuRect, EmuSize, FloatingAnchor, FlowAlign, FlowBorder, FlowCell, FlowDocument,
     FlowParagraph, FlowRow, FlowRun, FlowRunKind, FlowRunStyle, FlowStyle, FlowStyles, FlowTable,
-    LineHeight, Media, MediaFormat, MediaId, ParaFormat, PictureLook, Rgb, RunFormat, StyleKind,
+    LineHeight, Media, MediaFormat, MediaId, ParaFormat, Picture, PictureLook, Rgb, RunFormat, Shape, ShapeId, ShapeKind, StyleKind,
     TabAlign, TabChange, TabLeader, TabStop, ThemeFontLang, Watermark,
 };
 
@@ -664,13 +665,12 @@ pub(super) fn apply_postprocess(
     // 1b. Harmonize GitHub Alert / callout accents with the theme's semantic palette
     apply_semantic_callout_colors(doc, theme);
 
+    let content_width = (doc.page.size.width - doc.page.left - doc.page.right).max(1_000_000);
     // 2. Style TOC blocks if `::: toc` was expanded
-    style_toc_section(doc, &rs, &mut fresh_id);
+    style_toc_section(doc, &rs, content_width, &mut fresh_id);
 
     // 3. Format H1 chapter headings
-    format_chapter_headings(doc, &rs, meta.cover);
-
-    let content_width = (doc.page.size.width - doc.page.left - doc.page.right).max(1_000_000);
+    format_chapter_headings(doc, &rs);
 
     // 4. Prepend cover page
     if meta.cover {
@@ -679,7 +679,7 @@ pub(super) fn apply_postprocess(
             &rs,
             sensitivity,
             content_width,
-            &doc.styles,
+            doc,
             media,
             next_media_id,
             &mut fresh_id,
@@ -892,6 +892,7 @@ fn style_table(
 fn style_toc_section(
     doc: &mut FlowDocument,
     rs: &ResolvedStyle<'_>,
+    content_width: Emu,
     fresh_id: &mut impl FnMut() -> u32,
 ) {
     let Some(start_idx) = doc.body.iter().position(|b| {
@@ -912,35 +913,95 @@ fn style_toc_section(
         .map(|rel| start_idx + rel)
         .unwrap_or(start_idx);
 
-    for (offset, block) in doc.body[start_idx..=end_idx].iter_mut().enumerate() {
-        if let Block::Paragraph(p) = block {
-            let left_emu = p.direct.left.unwrap_or(0);
-            let is_chapter = left_emu == 0;
-            if is_chapter {
-                p.direct.before = Some(if offset == 0 { 8 } else { 10 } * EMU_PER_PT);
-                p.direct.after = Some(4 * EMU_PER_PT);
-                p.direct.borders[0] = Some(Some(FlowBorder {
-                    width: (0.75 * EMU_PER_PT as f64) as Emu,
-                    color: TOC_RULE,
-                    style: BorderStyle::Single,
-                    space: 6 * EMU_PER_PT,
-                    art: None,
-                }));
-                for run in &mut p.runs {
-                    run.format.bold = Some(true);
-                    run.format.size = Some(1100);
-                    run.format.color = Some(rs.primary);
-                }
-            } else {
-                p.direct.before = Some(1 * EMU_PER_PT);
-                p.direct.after = Some(2 * EMU_PER_PT);
-                for run in &mut p.runs {
-                    run.format.size = Some(900);
-                    run.format.color = Some(rs.text);
-                }
+    let dads_layout = rs.profile.chapter_heading == ChapterHeadingStyle::OversizedNumeralStack;
+    for index in start_idx..=end_idx {
+        let has_subsection = index < end_idx && matches!(
+            &doc.body[index + 1], Block::Paragraph(next) if next.direct.left.unwrap_or(0) > 0
+        );
+        let Block::Paragraph(p) = &mut doc.body[index] else { continue };
+        let left = p.direct.left.unwrap_or(0);
+        let is_chapter = left == 0;
+        if is_chapter {
+            let gap = if index == start_idx { 8 } else if dads_layout { 16 } else { 10 };
+            p.direct.before = Some(gap * EMU_PER_PT);
+            p.direct.after = Some(4 * EMU_PER_PT);
+            if dads_layout && has_subsection {
+                p.direct.keep_next = Some(true);
             }
-            p.resolve(&doc.styles);
+            p.direct.borders[0] = Some(Some(FlowBorder {
+                width: EMU_PER_PT / 2,
+                color: if dads_layout { rs.text } else { TOC_RULE },
+                style: BorderStyle::Single,
+                space: 6 * EMU_PER_PT,
+                art: None,
+            }));
+        } else {
+            p.direct.before = Some(0);
+            p.direct.after = Some(2 * EMU_PER_PT);
         }
+        if dads_layout {
+            let title_column = content_width * 18 / 100;
+            let numeral_column = if is_chapter { 0 } else { content_width * 3 / 10 + left - 12 * EMU_PER_PT };
+            let text_column = if is_chapter { title_column } else { content_width * 40 / 100 };
+            let title_size = if is_chapter { 1300 } else { 900 };
+            let mut chapter_number = false;
+            if let Some(run) = p.runs.first().cloned()
+                && let FlowRunKind::Text(text) = &run.kind
+            {
+                let color = if is_chapter { rs.primary } else { rs.text };
+                let link = run.link.clone();
+                let mut entry = Vec::new();
+                if let Some((number, title)) = split_numbered_heading(text) {
+                    chapter_number = is_chapter;
+                    p.direct.left = Some(text_column);
+                    p.direct.first_line = Some(numeral_column - text_column);
+                    p.direct.tabs.push(toc_tab(text_column, TabAlign::Left, TabLeader::None));
+                    entry.push(styled_run(number, if is_chapter { 4400 } else { 900 }, !is_chapter, rs.primary, rs, true));
+                    entry.push(FlowRun::new(FlowRunKind::Tab, FlowRunStyle::default()));
+                    let mut title_run = styled_run(title, title_size, is_chapter, color, rs, true);
+                    if is_chapter {
+                        title_run.format.raise = Some(40);
+                    }
+                    entry.push(title_run);
+                } else {
+                    p.direct.left = Some(text_column);
+                    if is_chapter {
+                        // Hang the first line at the margin, so its rule spans the page.
+                        p.direct.first_line = Some(-text_column);
+                        p.direct.tabs.push(toc_tab(text_column, TabAlign::Left, TabLeader::None));
+                        entry.push(FlowRun::new(FlowRunKind::Tab, FlowRunStyle::default()));
+                    }
+                    entry.push(styled_run(text, title_size, is_chapter, color, rs, true));
+                }
+                for run in &mut entry {
+                    run.link = link.clone();
+                }
+                if let Some(ibis_doc_model::Link::Anchor(bookmark)) = link {
+                    p.direct.tabs.push(toc_tab(content_width, TabAlign::Right, TabLeader::Dot));
+                    let mut leader = styled_run("", 900, false, rs.primary, rs, false);
+                    if chapter_number {
+                        leader.format.raise = Some(40);
+                    }
+                    let mut page = leader.clone();
+                    leader.kind = FlowRunKind::Tab;
+                    entry.push(leader);
+                    page.kind = FlowRunKind::PageRef { bookmark: bookmark.clone(), shown: String::new() };
+                    page.link = Some(ibis_doc_model::Link::Anchor(bookmark));
+                    entry.push(page);
+                }
+                p.runs = entry;
+            }
+            p.direct.keep_lines = Some(true);
+            let line_pt = if chapter_number { 48 } else if is_chapter { 22 } else { 15 };
+            p.direct.line = Some(LineHeight::Exact(line_pt * EMU_PER_PT));
+        } else {
+            for run in &mut p.runs {
+                run.format.bold = is_chapter.then_some(true);
+                run.format.size = Some(if is_chapter { 1100 } else { 900 });
+                run.format.color = Some(if is_chapter { rs.primary } else { rs.text });
+            }
+        }
+        p.resolve(&doc.styles);
     }
 
     let mut contents_p = FlowParagraph {
@@ -949,7 +1010,7 @@ fn style_toc_section(
         direct: ParaFormat {
             align: Some(FlowAlign::Left),
             before: Some(4 * EMU_PER_PT),
-            after: Some(12 * EMU_PER_PT),
+            after: Some(if dads_layout { 72 } else { 12 } * EMU_PER_PT),
             keep_next: Some(true),
             ..ParaFormat::default()
         },
@@ -984,57 +1045,51 @@ fn is_heading_1(block: &Block) -> bool {
     })
 }
 
-fn split_chapter_heading(text: &str) -> Option<(&str, &str)> {
-    let trimmed = text.trim();
-    let num_end = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
-    if num_end == 0 || num_end > 2 {
-        return None;
-    }
-    let num = &trimmed[..num_end];
-    let rest = &trimmed[num_end..];
-    let rest = rest.strip_prefix('.').unwrap_or(rest);
-    if !rest.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let title = rest.trim();
-    if title.is_empty() {
-        return None;
-    }
-    Some((num, title))
+fn toc_tab(position: Emu, align: TabAlign, leader: TabLeader) -> TabChange {
+    TabChange { position, stop: Some(TabStop { position, align, leader }) }
 }
 
-fn format_chapter_headings(doc: &mut FlowDocument, rs: &ResolvedStyle<'_>, has_cover: bool) {
-    let mut seen_h1 = 0usize;
-    let mut seen_non_empty_before_h1 = false;
+/// Accept a dotted section number or a chapter number with an optional trailing period.
+fn split_numbered_heading(text: &str) -> Option<(&str, &str)> {
+    let (number, title) = text.trim().split_once(char::is_whitespace)?;
+    let number = number.trim_end_matches('.');
+    let title = title.trim_start();
+    if title.is_empty() || !number.split('.').all(|part| {
+        !part.is_empty() && part.len() <= 3 && part.bytes().all(|b| b.is_ascii_digit())
+    }) {
+        return None;
+    }
+    Some((number, title))
+}
+
+fn format_chapter_headings(doc: &mut FlowDocument, rs: &ResolvedStyle<'_>) {
+    let mut has_previous_block = false;
 
     for block in &mut doc.body {
         if is_heading_1(block) {
             if let Block::Paragraph(p) = block {
-                if seen_h1 > 0 || (seen_non_empty_before_h1 && !has_cover) || seen_non_empty_before_h1
-                {
+                if has_previous_block {
                     p.direct.page_break_before = Some(true);
                 }
 
                 if rs.profile.chapter_heading == ChapterHeadingStyle::OversizedNumeralStack {
                     let full_text = p.text();
-                    if let Some((num, title)) = split_chapter_heading(&full_text) {
+                    if let Some((num, title)) = split_numbered_heading(&full_text) {
                         let num_owned = num.to_string();
                         let title_owned = title.to_string();
-                        let num_run = styled_run(&num_owned, 4800, false, rs.primary, rs, true);
+                        let num_run = styled_run(&num_owned, 5400, false, rs.primary, rs, true);
                         let br_run = FlowRun::new(FlowRunKind::LineBreak, FlowRunStyle::default());
                         let title_run = styled_run(&title_owned, 2000, true, rs.primary, rs, true);
                         p.runs = vec![num_run, br_run, title_run];
                         p.direct.line = Some(LineHeight::Auto(276));
                         p.direct.before = Some(0);
-                        p.direct.after = Some(16 * EMU_PER_PT);
+                        p.direct.after = Some(40 * EMU_PER_PT);
                     }
                 }
                 p.resolve(&doc.styles);
             }
-            seen_h1 += 1;
-        } else {
-            seen_non_empty_before_h1 = true;
         }
+        has_previous_block = true;
     }
 }
 
@@ -1065,28 +1120,40 @@ fn styled_run(
     r
 }
 
+fn cover_has_handling_card(sensitivity: Option<&SensitivityLabel>) -> bool {
+    sensitivity.is_some_and(|label| {
+        label.distribution_scope.is_some()
+            || label.distribution_purpose.is_some()
+            || label.handling_notice.is_some()
+            || label.owner.is_some()
+            || label.contact.is_some()
+            || label.valid_until.is_some()
+            || !label.tags.is_empty()
+    })
+}
+
 fn build_cover_blocks(
     meta: &DocumentMeta,
     rs: &ResolvedStyle<'_>,
     sensitivity: Option<&SensitivityLabel>,
     content_width: Emu,
-    styles: &FlowStyles,
+    doc: &FlowDocument,
     media: &mut Vec<Media>,
     next_media_id: &mut u64,
     fresh_id: &mut impl FnMut() -> u32,
 ) -> Vec<Block> {
     let mut blocks = Vec::new();
+    let styles = &doc.styles;
     let default_style = styles.default_paragraph.clone();
 
-    let has_handling_card = sensitivity.is_some_and(|l| {
-        l.distribution_scope.is_some()
-            || l.distribution_purpose.is_some()
-            || l.handling_notice.is_some()
-            || l.owner.is_some()
-            || l.contact.is_some()
-            || l.valid_until.is_some()
-            || !l.tags.is_empty()
-    });
+    let has_handling_card = cover_has_handling_card(sensitivity);
+    let cover_leading = |points, auto| {
+        if rs.profile.cover_accent == CoverAccentStyle::BottomGradientDither {
+            LineHeight::Exact(points * EMU_PER_PT)
+        } else {
+            LineHeight::Auto(auto)
+        }
+    };
 
     // Optional organization logo declared in `styles.yaml` (`document.cover_logo`)
     if let Some(logo_path) = rs.profile.cover_logo.as_deref()
@@ -1159,7 +1226,7 @@ fn build_cover_blocks(
                 align: Some(FlowAlign::Left),
                 before: Some(4 * EMU_PER_PT),
                 after: Some(if has_handling_card { 6 } else { 10 } * EMU_PER_PT),
-                line: Some(LineHeight::Auto(264)),
+                line: Some(cover_leading(31, 264)),
                 ..ParaFormat::default()
             },
             runs,
@@ -1178,7 +1245,7 @@ fn build_cover_blocks(
                 align: Some(FlowAlign::Left),
                 before: Some(2 * EMU_PER_PT),
                 after: Some(if has_handling_card { 6 } else { 8 } * EMU_PER_PT),
-                line: Some(LineHeight::Auto(288)),
+                line: Some(cover_leading(if has_handling_card { 31 } else { 35 }, 288)),
                 ..ParaFormat::default()
             },
             runs: vec![styled_run(title, title_hp, true, rs.primary, rs, true)],
@@ -1197,7 +1264,7 @@ fn build_cover_blocks(
                 align: Some(FlowAlign::Left),
                 before: Some(0),
                 after: Some(if has_handling_card { 10 } else { 16 } * EMU_PER_PT),
-                line: Some(LineHeight::Auto(264)),
+                line: Some(cover_leading(25, 264)),
                 ..ParaFormat::default()
             },
             runs: vec![styled_run(subtitle, sub_hp, true, rs.primary, rs, true)],
@@ -1225,7 +1292,7 @@ fn build_cover_blocks(
                 align: Some(FlowAlign::Left),
                 before: Some(2 * EMU_PER_PT),
                 after: Some(if has_handling_card { 12 } else { 18 } * EMU_PER_PT),
-                line: Some(LineHeight::Auto(300)),
+                line: Some(cover_leading(17, 300)),
                 ..ParaFormat::default()
             },
             runs,
@@ -1278,23 +1345,17 @@ fn build_cover_blocks(
 
     // Badge bar: Normative/Informative + Draft + Sensitivity (enforce >= 4.5:1 text contrast)
     let mut badges: Vec<(String, Rgb, Rgb, Rgb, Emu)> = Vec::new();
-    if let Some(ns) = meta.normative_status {
-        match ns {
-            NormativeStatus::Informative => badges.push((
-                ns.label().to_string(),
-                Rgb::WHITE,
-                rs.primary,
-                ensure_contrast(rs.primary, Rgb::WHITE, 4.5),
-                (1.0 * EMU_PER_PT as f64) as Emu,
-            )),
-            NormativeStatus::Normative => badges.push((
-                ns.label().to_string(),
-                rs.primary,
-                rs.primary,
-                ensure_contrast(Rgb::WHITE, rs.primary, 4.5),
-                (1.0 * EMU_PER_PT as f64) as Emu,
-            )),
-        }
+    if let Some(status) = meta.normative_status {
+        let outlined = status == NormativeStatus::Informative
+            || rs.profile.chapter_heading == ChapterHeadingStyle::OversizedNumeralStack;
+        let (background, ink) = if outlined { (Rgb::WHITE, rs.primary) } else { (rs.primary, Rgb::WHITE) };
+        badges.push((
+            status.label().to_string(),
+            background,
+            rs.primary,
+            ensure_contrast(ink, background, 4.5),
+            EMU_PER_PT,
+        ));
     }
     if let Some(draft_text) = meta.effective_draft_badge() {
         badges.push((
@@ -1329,6 +1390,7 @@ fn build_cover_blocks(
     // Cover bottom/closing accent + page break (custom `cover_background` overrides built-in accent).
     // Decorative graphics are flagged `decorative: true` (a1611:decorative) and positioned via
     // paragraph `before` spacing rather than empty spacer paragraphs (WCAG 1.1.1 / DS-671-2).
+    let mut use_gradient = false;
     if let Some(bg_path) = rs.profile.cover_background.as_deref()
         && let Some((format, bytes, _px_w, _px_h)) = load_image_asset(bg_path)
     {
@@ -1371,49 +1433,6 @@ fn build_cover_blocks(
         blocks.push(Block::Paragraph(bg_p));
     } else {
         match rs.profile.cover_accent {
-            CoverAccentStyle::BottomGradientDither => {
-                let gradient_height_mm = if has_handling_card { 38.0 } else { 88.0 };
-                let spacer_pt = if has_handling_card { 16 } else { 64 };
-                let png_bytes = generate_cover_gradient_png(640, 320, rs.primary);
-                let media_id = MediaId(*next_media_id);
-                *next_media_id += 1;
-                media.push(Media {
-                    id: media_id,
-                    format: MediaFormat::Png,
-                    data: png_bytes.into(),
-                });
-                let grad_size = EmuSize::new(
-                    content_width,
-                    (gradient_height_mm * 36_000.0f64).round() as Emu,
-                );
-                let mut grad_p = FlowParagraph {
-                    id: fresh_id(),
-                    style: default_style.clone(),
-                    direct: ParaFormat {
-                        before: Some(spacer_pt * EMU_PER_PT),
-                        after: Some(0),
-                        align: Some(FlowAlign::Center),
-                        ..ParaFormat::default()
-                    },
-                    runs: vec![
-                        FlowRun::new(
-                            FlowRunKind::Picture {
-                                media: media_id,
-                                size: grad_size,
-                                look: PictureLook {
-                                    decorative: true,
-                                    ..PictureLook::default()
-                                },
-                            },
-                            FlowRunStyle::default(),
-                        ),
-                        FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default()),
-                    ],
-                    ..FlowParagraph::default()
-                };
-                grad_p.resolve(styles);
-                blocks.push(Block::Paragraph(grad_p));
-            }
             CoverAccentStyle::MinimalRule => {
                 let mut rule_p = FlowParagraph {
                     id: fresh_id(),
@@ -1441,9 +1460,11 @@ fn build_cover_blocks(
                 rule_p.resolve(styles);
                 blocks.push(Block::Paragraph(rule_p));
             }
-            CoverAccentStyle::TopSolidBar
+            CoverAccentStyle::BottomGradientDither
+            | CoverAccentStyle::TopSolidBar
             | CoverAccentStyle::LeftAccentStripe
             | CoverAccentStyle::None => {
+                use_gradient = rs.profile.cover_accent == CoverAccentStyle::BottomGradientDither;
                 let mut pb = FlowParagraph {
                     id: fresh_id(),
                     style: default_style.clone(),
@@ -1479,6 +1500,11 @@ fn build_cover_blocks(
             blocks.insert(0, Block::Paragraph(anchor));
         }
         None => {}
+    }
+    // A page-relative, behind-text drawing reaches the paper edge without consuming body space.
+    if use_gradient && let Some(Block::Paragraph(first_p)) = blocks.first_mut() {
+        first_p.runs.insert(0, cover_gradient(doc.page.size, doc.new_shape_id(), has_handling_card, rs.primary, media, next_media_id));
+        first_p.resolve(styles);
     }
     if let Some(Block::Paragraph(last_p)) = blocks.last_mut() {
         last_p.bookmarks.push(COVER_END_BOOKMARK.to_string());
@@ -1542,7 +1568,11 @@ fn build_cover_badge_table(
                 before: Some(0),
                 after: Some(0),
                 align: Some(FlowAlign::Center),
-                line: Some(LineHeight::Auto(264)),
+                line: Some(if rs.profile.cover_accent == CoverAccentStyle::BottomGradientDither {
+                    LineHeight::Exact(20 * EMU_PER_PT)
+                } else {
+                    LineHeight::Auto(264)
+                }),
                 ..ParaFormat::default()
             },
             runs: vec![styled_run(text, 1200, true, *fg, rs, true)],
@@ -1794,38 +1824,76 @@ fn build_running_footer(
     p
 }
 
-/// Generate a vertical white-to-`target` gradient PNG with subtle deterministic grain.
-fn generate_cover_gradient_png(width: u32, height: u32, target: Rgb) -> Vec<u8> {
-    let mut img = image::RgbaImage::new(width, height);
-    let target_r = f32::from(target.r());
-    let target_g = f32::from(target.g());
-    let target_b = f32::from(target.b());
-
-    for y in 0..height {
-        let t = (y as f32) / (height.saturating_sub(1).max(1) as f32);
-        let base_alpha = t * t;
-        for x in 0..width {
-            let mut h = x
-                .wrapping_mul(374_761_393)
-                .wrapping_add(y.wrapping_mul(668_265_263));
-            h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
-            let noise = ((h ^ (h >> 16)) & 0xFF) as f32 / 255.0 - 0.5;
-            let grain_env = 4.0 * base_alpha * (1.0 - base_alpha);
-            let blend = (base_alpha + noise * 0.14 * grain_env).clamp(0.0, 1.0);
-
-            let r = (255.0 * (1.0 - blend) + target_r * blend).round() as u8;
-            let g = (255.0 * (1.0 - blend) + target_g * blend).round() as u8;
-            let b = (255.0 * (1.0 - blend) + target_b * blend).round() as u8;
-            img.put_pixel(x, y, image::Rgba([r, g, b, 255]));
+/// Page-aligned, 300 ppi artwork. Private handling notices get more white space.
+fn cover_gradient(
+    page: EmuSize,
+    shape_id: u64,
+    has_handling_card: bool,
+    color: Rgb,
+    media: &mut Vec<Media>,
+    next_media_id: &mut u64,
+) -> FlowRun {
+    let height = if has_handling_card { page.height / 3 } else { page.height / 2 };
+    let pixels = |emu: Emu| ((emu * 300 + 457_200) / 914_400).clamp(1, 3508) as u32;
+    let (width_px, height_px) = (pixels(page.width), pixels(height));
+    // Source editing reparses the template. Keep a single encoded gradient and reuse
+    // its media entry so each keystroke does not add another image to the document.
+    type Gradient = ((u32, u32, Rgb), Arc<[u8]>);
+    static LAST_GRADIENT: Mutex<Option<Gradient>> = Mutex::new(None);
+    let key = (width_px, height_px, color);
+    let data = {
+        let mut cache = LAST_GRADIENT.lock().unwrap_or_else(|err| err.into_inner());
+        if cache.as_ref().is_none_or(|(cached, _)| *cached != key) {
+            *cache = Some((key, generate_cover_gradient_png(width_px, height_px, color).into()));
         }
-    }
+        cache.as_ref().expect("cached gradient").1.clone()
+    };
+    let media_id = if let Some(existing) = media.iter().find(|m| m.format == MediaFormat::Png && (Arc::ptr_eq(&m.data, &data) || m.data == data)) {
+        existing.id
+    } else {
+        let id = MediaId(*next_media_id);
+        *next_media_id += 1;
+        media.push(Media { id, format: MediaFormat::Png, data });
+        id
+    };
 
+    let mut picture = Picture::new(media_id);
+    picture.name = "Cover gradient".into();
+    picture.decorative = true;
+    let mut shape = Shape::new(ShapeId(shape_id), EmuRect::new(0, 0, page.width, height), ShapeKind::Picture(picture));
+    shape.floating = Some(FloatingAnchor {
+        offset_y: page.height - height,
+        relative_h: "page".into(),
+        relative_v: "page".into(),
+        wrap: "none".into(),
+        behind_doc: true,
+        locked: true,
+        layout_in_cell: false,
+        dist_l: 0,
+        dist_r: 0,
+        wrap_text: None,
+        ..FloatingAnchor::default()
+    });
+    FlowRun::new(FlowRunKind::Shape(Box::new(shape)), FlowRunStyle::default())
+}
+
+fn generate_cover_gradient_png(width: u32, height: u32, target: Rgb) -> Vec<u8> {
+    let blue = image::Rgb([target.r(), target.g(), target.b()]);
+    let white = image::Rgb([255, 255, 255]);
+    let image = image::RgbImage::from_fn(width, height, |x, y| {
+        let progress = y as f32 / height.saturating_sub(1).max(1) as f32;
+        let density = (progress / 0.94).min(1.0).powf(2.25);
+        let hash = x.wrapping_mul(374_761_393).wrapping_add(y.wrapping_mul(668_265_263));
+        let hash = (hash ^ (hash >> 13)).wrapping_mul(1_274_126_177);
+        let threshold = ((hash ^ (hash >> 16)) & 0xFFFF) as f32 / 65_536.0;
+        if threshold < density { blue } else { white }
+    });
     let mut buf = Cursor::new(Vec::new());
-    let _ = image::DynamicImage::ImageRgba8(img).write_to(&mut buf, image::ImageFormat::Png);
+    image::DynamicImage::ImageRgb8(image).write_to(&mut buf, image::ImageFormat::Png)
+        .expect("encode a cover gradient into memory");
     buf.into_inner()
 }
 
-/// Load a PNG/JPEG image asset from disk and inspect its pixel dimensions.
 pub(super) fn load_image_asset(path: &std::path::Path) -> Option<(MediaFormat, Vec<u8>, u32, u32)> {
     let bytes = std::fs::read(path).ok()?;
     let format = match path

@@ -39,13 +39,13 @@ try {
 
   await page.mouse.move(157, 50);
   await page.mouse.click(157, 50, { delay: 80 }); // File
-  await page.mouse.move(230, 323); // Export submenu
+  await page.mouse.move(230, 295); // Export submenu
   await page.waitForTimeout(700);
   if (process.env.IBIS_HTML_ARTIFACTS) {
     await page.screenshot({ path: `${process.env.IBIS_HTML_ARTIFACTS}/docx-export-menu.png` });
   }
   const downloadPromise = page.waitForEvent('download', { timeout: 15_000 });
-  await page.mouse.click(520, 523); // Web page (.html)
+  await page.mouse.click(520, 495); // Web page (.html)
   const download = await downloadPromise;
   assert.equal(download.suggestedFilename(), 'sorane-welcome.html');
   assert.equal(await download.failure(), null);
