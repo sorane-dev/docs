@@ -265,7 +265,9 @@ fn summarize_jwk(value: &Value) -> Option<JwkSummary> {
     let is_pqc = kty == "AKP"
         || alg_lower.contains("ml-dsa")
         || alg_lower.contains("ml-kem")
-        || alg_lower.contains("slh-dsa");
+        || alg_lower.contains("slh-dsa")
+        || alg_lower.contains("fn-dsa")
+        || alg_lower.contains("falcon");
     let is_weak = rsa_bits.is_some_and(|b| b < 2048)
         || alg_lower == "rs1"
         || alg_lower == "rsa1_5"
