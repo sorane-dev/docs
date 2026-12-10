@@ -31,7 +31,7 @@ export const OPEN_EXTENSIONS = [
   'sigstore', 'intoto', 'jwk', 'jwks', 'pub', 'asc', 'pgp', 'gpg', 'sig',
   'json', 'xml', 'bpmn', 'xbrl', 'mspdi', 'sd-jwt', 'mdoc', 'ofd', 'xps', 'oxps', 'xdw', 'xbd',
   'dxf', 'sfc', 'p21', 'p2z', 'sfz', 'jww', 'ifc', 'gml', 'citygml',
-  'geojson', 'las', 'laz', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'gpkg', 'zip', 'lzh', '7z',
+  'geojson', 'las', 'laz', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'gpkg', 'sim', 'fgb', 'pmtiles', 'pb', 'zip', 'lzh', '7z',
   'h5', 'hdf5', 'he5',
   'mdb', 'accdb', 'mde', 'accde', 'mdbx', 'sqlite', 'sqlite3', 'db',
   'wav', 'mp3', 'm4a', 'aac', 'ogg', 'flac',
