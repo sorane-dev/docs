@@ -698,12 +698,36 @@ impl Es256KeyPair {
 
     /// Signs a JWS compact serialization `<b64url(header)>.<b64url(payload)>.<b64url(sig)>`.
     pub fn sign_jws(&self, header_json: &str, payload_json: &str) -> String {
+        JwsSigner::sign_jws_compact(self, header_json, payload_json)
+    }
+}
+
+/// Algorithm-agile JWS signing interface for SD-JWT and `kb+jwt` issuance.
+pub trait JwsSigner {
+    /// JWS `alg` header parameter (e.g. `"ES256"`, `"ML-DSA-65"`).
+    fn alg(&self) -> &str;
+
+    /// Signs the ASCII `<b64url(header)>.<b64url(payload)>` input.
+    fn sign_jws_input(&self, signing_input: &[u8]) -> Vec<u8>;
+
+    /// Signs a JWS compact serialization `<b64url(header)>.<b64url(payload)>.<b64url(sig)>`.
+    fn sign_jws_compact(&self, header_json: &str, payload_json: &str) -> String {
         let h_b64 = base64url_encode(header_json.as_bytes());
         let p_b64 = base64url_encode(payload_json.as_bytes());
         let signing_input = format!("{h_b64}.{p_b64}");
-        let sig = self.sign_es256(signing_input.as_bytes());
+        let sig = self.sign_jws_input(signing_input.as_bytes());
         let sig_b64 = base64url_encode(&sig);
         format!("{signing_input}.{sig_b64}")
+    }
+}
+
+impl JwsSigner for Es256KeyPair {
+    fn alg(&self) -> &str {
+        "ES256"
+    }
+
+    fn sign_jws_input(&self, signing_input: &[u8]) -> Vec<u8> {
+        self.sign_es256(signing_input).to_vec()
     }
 }
 
@@ -949,6 +973,15 @@ pub fn issue_sd_jwt(
     options: &SdJwtOptions,
     issuer_key: &Es256KeyPair,
 ) -> SdJwtOutput {
+    issue_sd_jwt_with_signer(bindings, options, issuer_key)
+}
+
+/// Algorithm-agile RFC 9901 SD-JWT issuance using any [`JwsSigner`].
+pub fn issue_sd_jwt_with_signer(
+    bindings: &SheetClaimBindings,
+    options: &SdJwtOptions,
+    issuer_key: &(impl JwsSigner + ?Sized),
+) -> SdJwtOutput {
     let mut payload_map: BTreeMap<String, ClaimValue> = BTreeMap::new();
     let mut disclosures: Vec<SdJwtDisclosure> = Vec::new();
 
@@ -1012,7 +1045,7 @@ pub fn issue_sd_jwt(
     let payload_json = payload.to_json_pretty();
 
     let mut header_map = BTreeMap::new();
-    header_map.insert("alg".into(), ClaimValue::String("ES256".into()));
+    header_map.insert("alg".into(), ClaimValue::String(issuer_key.alg().to_string()));
     header_map.insert(
         "typ".into(),
         ClaimValue::String(if options.typ.trim().is_empty() {
@@ -1023,7 +1056,7 @@ pub fn issue_sd_jwt(
     );
     let header_json = ClaimValue::Object(header_map).to_json();
 
-    let issuer_jwt = issuer_key.sign_jws(&header_json, &payload_compact);
+    let issuer_jwt = issuer_key.sign_jws_compact(&header_json, &payload_compact);
 
     let mut sd_jwt_all = format!("{issuer_jwt}~");
     let mut sd_jwt_presentation = format!("{issuer_jwt}~");
@@ -1174,13 +1207,23 @@ impl SdJwtOutput {
 }
 
 /// Builds the RFC 9901 §4.3 `sd_hash` and JWS signing input (`<b64url(header)>.<b64url(payload)>`)
-/// for a Key Binding JWT (`kb+jwt`). Designed so external/non-extractable signers (e.g. browser
-/// WebCrypto `SubtleCrypto.sign`) can sign `kb+jwt` without exposing private key material.
+/// for a Key Binding JWT (`kb+jwt`) with `"alg": "ES256"`.
 pub fn build_kb_jwt_signing_input(
     sd_jwt_presentation: &str,
     aud: &str,
     nonce: &str,
     iat: i64,
+) -> (String, String, String) {
+    build_kb_jwt_signing_input_with_alg(sd_jwt_presentation, aud, nonce, iat, "ES256")
+}
+
+/// Algorithm-agile variant of [`build_kb_jwt_signing_input`] for an explicit JWS `alg`.
+pub fn build_kb_jwt_signing_input_with_alg(
+    sd_jwt_presentation: &str,
+    aud: &str,
+    nonce: &str,
+    iat: i64,
+    alg: &str,
 ) -> (String, String, String) {
     let normalized = if sd_jwt_presentation.ends_with('~') {
         sd_jwt_presentation.to_string()
@@ -1190,7 +1233,7 @@ pub fn build_kb_jwt_signing_input(
     let sd_hash = base64url_encode(&sha256(normalized.as_bytes()));
 
     let mut header_map = BTreeMap::new();
-    header_map.insert("alg".into(), ClaimValue::String("ES256".into()));
+    header_map.insert("alg".into(), ClaimValue::String(alg.to_string()));
     header_map.insert("typ".into(), ClaimValue::String("kb+jwt".into()));
     let header_json = ClaimValue::Object(header_map).to_json();
 
@@ -1217,12 +1260,22 @@ pub fn assemble_kb_jwt_from_raw_sig(
     signing_input: &str,
     sig_r_s: &[u8; 64],
 ) -> KeyBindingJwtOutput {
+    assemble_kb_jwt_from_sig_bytes(normalized_sd_jwt, sd_hash, signing_input, sig_r_s)
+}
+
+/// Algorithm-agile variant of [`assemble_kb_jwt_from_raw_sig`] accepting variable-length signature bytes.
+pub fn assemble_kb_jwt_from_sig_bytes(
+    normalized_sd_jwt: &str,
+    sd_hash: String,
+    signing_input: &str,
+    sig_bytes: &[u8],
+) -> KeyBindingJwtOutput {
     let normalized = if normalized_sd_jwt.ends_with('~') {
         normalized_sd_jwt.to_string()
     } else {
         format!("{normalized_sd_jwt}~")
     };
-    let kb_jwt = format!("{signing_input}.{}", base64url_encode(sig_r_s));
+    let kb_jwt = format!("{signing_input}.{}", base64url_encode(sig_bytes));
     let vp_token = format!("{normalized}{kb_jwt}");
     KeyBindingJwtOutput {
         sd_hash,
@@ -1240,10 +1293,26 @@ pub fn issue_kb_jwt(
     iat: i64,
     holder_key: &Es256KeyPair,
 ) -> KeyBindingJwtOutput {
-    let (normalized, sd_hash, signing_input) =
-        build_kb_jwt_signing_input(sd_jwt_presentation, aud, nonce, iat);
-    let sig = holder_key.sign_es256(signing_input.as_bytes());
-    assemble_kb_jwt_from_raw_sig(&normalized, sd_hash, &signing_input, &sig)
+    issue_kb_jwt_with_signer(sd_jwt_presentation, aud, nonce, iat, holder_key)
+}
+
+/// Algorithm-agile variant of [`issue_kb_jwt`] using any [`JwsSigner`].
+pub fn issue_kb_jwt_with_signer(
+    sd_jwt_presentation: &str,
+    aud: &str,
+    nonce: &str,
+    iat: i64,
+    holder_key: &(impl JwsSigner + ?Sized),
+) -> KeyBindingJwtOutput {
+    let (normalized, sd_hash, signing_input) = build_kb_jwt_signing_input_with_alg(
+        sd_jwt_presentation,
+        aud,
+        nonce,
+        iat,
+        holder_key.alg(),
+    );
+    let sig = holder_key.sign_jws_input(signing_input.as_bytes());
+    assemble_kb_jwt_from_sig_bytes(&normalized, sd_hash, &signing_input, &sig)
 }
 
 struct ResolvedDisclosure {

@@ -81,10 +81,14 @@ test("cross-device ECDH P-256 + AES-256-GCM envelope encrypts and decrypts VC pa
 
   const sdJwtSample = "eyJhbGciOiJFUzI1NiJ9.eyJfc2QiOlsiYWJjIl19.sig~WyJzYWx0IiwibmFtZSIsIlx1NTMzYSJd~";
   const envelope = await encryptCrossDevicePayload(session.publicJwk, sdJwtSample);
+  assert.equal(envelope.v, 2);
   assert.equal(envelope.alg, "ECDH-ES+A256GCM");
 
   const decrypted = await decryptCrossDevicePayload(session.privateKey, envelope);
   assert.equal(decrypted, sdJwtSample);
+
+  // Downgrading v: 2 envelope to v: 1 (raw ECDH key) must fail decryption due to HKDF domain separation
+  await assert.rejects(() => decryptCrossDevicePayload(session.privateKey, { ...envelope, v: 1 }));
 
   // Tampering with ciphertext must fail AES-GCM authentication tag
   const tampered = { ...envelope, ct: envelope.ct.slice(0, -2) + "AA" };

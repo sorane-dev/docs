@@ -37,7 +37,21 @@ const ECDSA_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.100
 const ECDSA_SHA384: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.3");
 const P256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
 const P384: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.34");
+const ML_DSA_44: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.17");
+const ML_DSA_65: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.18");
 const ML_DSA_87: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.19");
+const SLH_DSA_SHA2_128S: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.20");
+const SLH_DSA_SHA2_128F: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.21");
+const SLH_DSA_SHA2_192S: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.22");
+const SLH_DSA_SHA2_192F: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.23");
+const SLH_DSA_SHA2_256S: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.24");
+const SLH_DSA_SHA2_256F: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.25");
+const SLH_DSA_SHAKE_128S: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.26");
+const SLH_DSA_SHAKE_128F: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.27");
+const SLH_DSA_SHAKE_192S: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.28");
+const SLH_DSA_SHAKE_192F: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.29");
+const SLH_DSA_SHAKE_256S: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.30");
+const SLH_DSA_SHAKE_256F: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.31");
 
 /// Create detached CMS for a SHA-256 PDF digest using a provider that accepts
 /// a SHA-256 digest of the DER signed attributes and returns an RSA signature.
@@ -227,7 +241,21 @@ pub(crate) fn inspect(
                     signature_name: match signer.signature_algorithm.oid {
                         RSA | RSA_SHA256 | RSA_SHA384 | RSA_SHA512 => Some("RSA PKCS #1 v1.5"),
                         ECDSA_SHA256 | ECDSA_SHA384 => Some("ECDSA"),
+                        ML_DSA_44 => Some("ML-DSA-44"),
+                        ML_DSA_65 => Some("ML-DSA-65"),
                         ML_DSA_87 => Some("ML-DSA-87"),
+                        SLH_DSA_SHA2_128S => Some("SLH-DSA-SHA2-128s"),
+                        SLH_DSA_SHA2_128F => Some("SLH-DSA-SHA2-128f"),
+                        SLH_DSA_SHA2_192S => Some("SLH-DSA-SHA2-192s"),
+                        SLH_DSA_SHA2_192F => Some("SLH-DSA-SHA2-192f"),
+                        SLH_DSA_SHA2_256S => Some("SLH-DSA-SHA2-256s"),
+                        SLH_DSA_SHA2_256F => Some("SLH-DSA-SHA2-256f"),
+                        SLH_DSA_SHAKE_128S => Some("SLH-DSA-SHAKE-128s"),
+                        SLH_DSA_SHAKE_128F => Some("SLH-DSA-SHAKE-128f"),
+                        SLH_DSA_SHAKE_192S => Some("SLH-DSA-SHAKE-192s"),
+                        SLH_DSA_SHAKE_192F => Some("SLH-DSA-SHAKE-192f"),
+                        SLH_DSA_SHAKE_256S => Some("SLH-DSA-SHAKE-256s"),
+                        SLH_DSA_SHAKE_256F => Some("SLH-DSA-SHAKE-256f"),
                         _ => None,
                     },
                     digest_name: match signer.digest_alg.oid {
@@ -394,7 +422,7 @@ pub(crate) fn inspect_signer<'a>(
         &attrs_der,
         signer.signature.as_bytes(),
     )?;
-    if signer.signature_algorithm.oid == ML_DSA_87 && signer.digest_alg.parameters.is_some() {
+    if is_pure_pqc_oid(signer.signature_algorithm.oid) && signer.digest_alg.parameters.is_some() {
         return Err(Malformed);
     }
     if status != MatchesEmbeddedKey {
@@ -403,11 +431,93 @@ pub(crate) fn inspect_signer<'a>(
     Ok(cert)
 }
 
+fn is_pure_pqc_oid(oid: ObjectIdentifier) -> bool {
+    matches!(
+        oid,
+        ML_DSA_44
+            | ML_DSA_65
+            | ML_DSA_87
+            | SLH_DSA_SHA2_128S
+            | SLH_DSA_SHA2_128F
+            | SLH_DSA_SHA2_192S
+            | SLH_DSA_SHA2_192F
+            | SLH_DSA_SHA2_256S
+            | SLH_DSA_SHA2_256F
+            | SLH_DSA_SHAKE_128S
+            | SLH_DSA_SHAKE_128F
+            | SLH_DSA_SHAKE_192S
+            | SLH_DSA_SHAKE_192F
+            | SLH_DSA_SHAKE_256S
+            | SLH_DSA_SHAKE_256F
+    )
+}
+
+fn verify_mldsa_cms<P: ml_dsa::MlDsaParams>(
+    alg: &AlgorithmIdentifierOwned,
+    digest: ObjectIdentifier,
+    key: &SubjectPublicKeyInfoOwned,
+    key_bytes: &[u8],
+    message: &[u8],
+    signature: &[u8],
+    expected_oid: ObjectIdentifier,
+) -> Result<bool, CmsSignerStatus> {
+    use CmsSignerStatus::*;
+    if alg.parameters.is_some()
+        || key.algorithm.oid != expected_oid
+        || key.algorithm.parameters.is_some()
+    {
+        return Err(Malformed);
+    }
+    if digest != SHA512 {
+        return Err(Unsupported);
+    }
+    let encoded = key_bytes.try_into().map_err(|_| Malformed)?;
+    let vk = ml_dsa::VerifyingKey::<P>::decode(&encoded);
+    let sig = ml_dsa::Signature::<P>::try_from(signature).map_err(|_| Malformed)?;
+    Ok(vk.verify_with_context(message, b"", &sig))
+}
+
+fn verify_slhdsa_cms<P: slh_dsa::ParameterSet>(
+    alg: &AlgorithmIdentifierOwned,
+    digest: ObjectIdentifier,
+    key: &SubjectPublicKeyInfoOwned,
+    key_bytes: &[u8],
+    message: &[u8],
+    signature: &[u8],
+    expected_oid: ObjectIdentifier,
+) -> Result<bool, CmsSignerStatus> {
+    use CmsSignerStatus::*;
+    if alg.parameters.is_some()
+        || key.algorithm.oid != expected_oid
+        || key.algorithm.parameters.is_some()
+    {
+        return Err(Malformed);
+    }
+    if !matches!(digest, SHA256 | SHA384 | SHA512) {
+        return Err(Unsupported);
+    }
+    let vk = slh_dsa::VerifyingKey::<P>::try_from(key_bytes).map_err(|_| Malformed)?;
+    let sig = slh_dsa::Signature::<P>::try_from(signature).map_err(|_| Malformed)?;
+    Ok(vk.try_verify_with_context(message, b"", &sig).is_ok())
+}
+
 pub(crate) fn signature_digest(algorithm: ObjectIdentifier) -> Option<ObjectIdentifier> {
     Some(match algorithm {
-        RSA_SHA256 | ECDSA_SHA256 => SHA256,
+        RSA_SHA256 | ECDSA_SHA256 | SLH_DSA_SHA2_128S | SLH_DSA_SHA2_128F
+        | SLH_DSA_SHAKE_128S | SLH_DSA_SHAKE_128F => SHA256,
         RSA_SHA384 | ECDSA_SHA384 => SHA384,
-        RSA_SHA512 | ML_DSA_87 => SHA512,
+        RSA_SHA512
+        | ML_DSA_44
+        | ML_DSA_65
+        | ML_DSA_87
+        | SLH_DSA_SHA2_192S
+        | SLH_DSA_SHA2_192F
+        | SLH_DSA_SHA2_256S
+        | SLH_DSA_SHA2_256F
+        | SLH_DSA_SHAKE_192S
+        | SLH_DSA_SHAKE_192F
+        | SLH_DSA_SHAKE_256S
+        | SLH_DSA_SHAKE_256F => SHA512,
         _ => return None,
     })
 }
@@ -481,22 +591,51 @@ pub(crate) fn verify(
                 _ => return Err(Unsupported),
             }
         }
-        ML_DSA_87 => {
-            if alg.parameters.is_some()
-                || key.algorithm.oid != ML_DSA_87
-                || key.algorithm.parameters.is_some()
-            {
-                return Err(Malformed);
-            }
-            if digest != SHA512 {
-                return Err(Unsupported);
-            }
-            let encoded = key_bytes.try_into().map_err(|_| Malformed)?;
-            let key = ml_dsa::VerifyingKey::<ml_dsa::MlDsa87>::decode(&encoded);
-            let sig =
-                ml_dsa::Signature::<ml_dsa::MlDsa87>::try_from(signature).map_err(|_| Malformed)?;
-            key.verify_with_context(message, b"", &sig)
-        }
+        ML_DSA_44 => verify_mldsa_cms::<ml_dsa::MlDsa44>(
+            alg, digest, key, key_bytes, message, signature, ML_DSA_44,
+        )?,
+        ML_DSA_65 => verify_mldsa_cms::<ml_dsa::MlDsa65>(
+            alg, digest, key, key_bytes, message, signature, ML_DSA_65,
+        )?,
+        ML_DSA_87 => verify_mldsa_cms::<ml_dsa::MlDsa87>(
+            alg, digest, key, key_bytes, message, signature, ML_DSA_87,
+        )?,
+        SLH_DSA_SHA2_128S => verify_slhdsa_cms::<slh_dsa::Sha2_128s>(
+            alg, digest, key, key_bytes, message, signature, SLH_DSA_SHA2_128S,
+        )?,
+        SLH_DSA_SHA2_128F => verify_slhdsa_cms::<slh_dsa::Sha2_128f>(
+            alg, digest, key, key_bytes, message, signature, SLH_DSA_SHA2_128F,
+        )?,
+        SLH_DSA_SHA2_192S => verify_slhdsa_cms::<slh_dsa::Sha2_192s>(
+            alg, digest, key, key_bytes, message, signature, SLH_DSA_SHA2_192S,
+        )?,
+        SLH_DSA_SHA2_192F => verify_slhdsa_cms::<slh_dsa::Sha2_192f>(
+            alg, digest, key, key_bytes, message, signature, SLH_DSA_SHA2_192F,
+        )?,
+        SLH_DSA_SHA2_256S => verify_slhdsa_cms::<slh_dsa::Sha2_256s>(
+            alg, digest, key, key_bytes, message, signature, SLH_DSA_SHA2_256S,
+        )?,
+        SLH_DSA_SHA2_256F => verify_slhdsa_cms::<slh_dsa::Sha2_256f>(
+            alg, digest, key, key_bytes, message, signature, SLH_DSA_SHA2_256F,
+        )?,
+        SLH_DSA_SHAKE_128S => verify_slhdsa_cms::<slh_dsa::Shake128s>(
+            alg, digest, key, key_bytes, message, signature, SLH_DSA_SHAKE_128S,
+        )?,
+        SLH_DSA_SHAKE_128F => verify_slhdsa_cms::<slh_dsa::Shake128f>(
+            alg, digest, key, key_bytes, message, signature, SLH_DSA_SHAKE_128F,
+        )?,
+        SLH_DSA_SHAKE_192S => verify_slhdsa_cms::<slh_dsa::Shake192s>(
+            alg, digest, key, key_bytes, message, signature, SLH_DSA_SHAKE_192S,
+        )?,
+        SLH_DSA_SHAKE_192F => verify_slhdsa_cms::<slh_dsa::Shake192f>(
+            alg, digest, key, key_bytes, message, signature, SLH_DSA_SHAKE_192F,
+        )?,
+        SLH_DSA_SHAKE_256S => verify_slhdsa_cms::<slh_dsa::Shake256s>(
+            alg, digest, key, key_bytes, message, signature, SLH_DSA_SHAKE_256S,
+        )?,
+        SLH_DSA_SHAKE_256F => verify_slhdsa_cms::<slh_dsa::Shake256f>(
+            alg, digest, key, key_bytes, message, signature, SLH_DSA_SHAKE_256F,
+        )?,
         _ => return Err(Unsupported),
     };
     Ok(if verified {

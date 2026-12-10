@@ -473,6 +473,44 @@ export async function createCrossDeviceVcSession(): Promise<CrossDeviceVcSession
   };
 }
 
+const CROSS_DEVICE_HKDF_INFO_V2 = new TextEncoder().encode("sorane.vc.cross_device.hkdf.v2");
+
+async function deriveCrossDeviceAesKey(
+  cryptoObj: Crypto,
+  sharedBits: ArrayBuffer,
+  version: number | undefined,
+  usage: "encrypt" | "decrypt"
+): Promise<CryptoKey> {
+  if (version !== undefined && version >= 2) {
+    const hkdfKey = await cryptoObj.subtle.importKey(
+      "raw",
+      sharedBits,
+      "HKDF",
+      false,
+      ["deriveKey"]
+    );
+    return cryptoObj.subtle.deriveKey(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: new Uint8Array(32),
+        info: CROSS_DEVICE_HKDF_INFO_V2,
+      },
+      hkdfKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      [usage]
+    );
+  }
+  return cryptoObj.subtle.importKey(
+    "raw",
+    sharedBits,
+    { name: "AES-GCM" },
+    false,
+    [usage]
+  );
+}
+
 export async function encryptCrossDevicePayload(
   recipientPublicJwk: EcPublicJwk,
   plaintext: string | Uint8Array
@@ -496,13 +534,7 @@ export async function encryptCrossDevicePayload(
     ephemeral.privateKey,
     256
   );
-  const aesKey = await cryptoObj.subtle.importKey(
-    "raw",
-    sharedBits,
-    { name: "AES-GCM" },
-    false,
-    ["encrypt"]
-  );
+  const aesKey = await deriveCrossDeviceAesKey(cryptoObj, sharedBits, 2, "encrypt");
   const iv = new Uint8Array(12);
   cryptoObj.getRandomValues(iv);
   const ptBytes =
@@ -513,7 +545,7 @@ export async function encryptCrossDevicePayload(
     ptBytes as BufferSource
   );
   return {
-    v: 1,
+    v: 2,
     alg: "ECDH-ES+A256GCM",
     epk: { kty: "EC", crv: "P-256", x: epkJwk.x, y: epkJwk.y },
     iv: bytesToBase64Url(iv),
@@ -541,13 +573,7 @@ export async function decryptCrossDevicePayload(
     recipientPrivateKey,
     256
   );
-  const aesKey = await cryptoObj.subtle.importKey(
-    "raw",
-    sharedBits,
-    { name: "AES-GCM" },
-    false,
-    ["decrypt"]
-  );
+  const aesKey = await deriveCrossDeviceAesKey(cryptoObj, sharedBits, envelope.v, "decrypt");
   const ptBuf = await cryptoObj.subtle.decrypt(
     { name: "AES-GCM", iv: base64UrlToBytes(envelope.iv) },
     aesKey,

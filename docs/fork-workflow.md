@@ -167,8 +167,31 @@ Release には各パッケージ、対応する SBOM／CBOM、ビルド情報、
 Flatpak はパッケージと BOM を同じタグのビルドで生成する。タグが指すコミットが
 公開時にも `sorane` の履歴にあることを確認し、既存 Release は上書きしない。
 タグを付け替えて再利用せず、修正には新しいタグを使う。Release は自動公開される。
-macOS は公証されず Windows は未署名であり、自動更新フィードではない。
+macOS arm64 の `Docs-<version>-macOS-arm64.zip` には、Developer ID で署名し、
+Apple の公証チケットを付けた `soraneDocs.app` が入る。Windows は未署名。
 公開前には対象コミットの CI と配布内容を確認する。
+
+### macOS 直接配布
+
+公開 Release 用の macOS ビルドは、次の Actions secrets で署名と公証を行う。
+
+| Secret | 内容 |
+| --- | --- |
+| `MACOS_DEVELOPER_ID_CERT_P12_BASE64` | チーム `B9XQU4JP48` の Developer ID Application 証明書と秘密鍵の PKCS#12 を Base64 化したもの |
+| `MACOS_DEVELOPER_ID_CERT_PASSWORD` | PKCS#12 のパスワード |
+| `MACOS_DEVELOPER_ID_PROFILE_BASE64` | その証明書と `dev.sorane.docs` を指定し、Associated Domains を許可した Developer ID プロビジョニングプロファイルを Base64 化したもの |
+| `ASC_API_KEY_P8_BASE64`、`ASC_API_KEY_ID`、`ASC_API_ISSUER_ID` | 公証に使用する App Store Connect チーム API キー。既存のキーを使用する |
+
+直接配布用アプリは App Sandbox を付けず、Passkey PRF のために
+`webcredentials:docs.sorane.dev` を付ける。署名と公証を終えたアプリを ZIP 化し、
+展開し直して署名、公証チケット、Gatekeeper、entitlements を検証する。
+BOM と SHA-256 は検証済みの ZIP を対象とする。署名、公証、ZIP の検証のいずれかでエラーが出た場合は Release を公開しない。
+
+公開前の実機確認には、`sorane` の Desktop build CI を `notarize_macos=true`、
+`publish_release=false` で手動実行し、`desktop-ci-macos-arm64` の ZIP を使う。
+Finder からの初回起動、アプリに登録した絶対パスからの `claude-agent-acp` 起動と認証、
+作業フォルダーでの CLI による DOCX 書き出しと MCP 保存を確認する。
+App Store 版から切り替える場合は、設定の引き継ぎと既存の Passkey 保護ファイルの復号も確認する。
 
 ## Desktop branding and updates
 

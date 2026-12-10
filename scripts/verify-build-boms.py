@@ -38,7 +38,7 @@ PACKAGES = {
 }
 FLATPAK_ARCH = {"flatpak-x64": "x86_64", "flatpak-arm64": "aarch64"}
 REQUIRED_PAYLOAD = {
-    "macos-arm64": {"Docs.app/Contents/MacOS/ibisOffice", "Docs.app/Contents/MacOS/ibisOfficeUpdater"},
+    "macos-arm64": {"soraneDocs.app/Contents/MacOS/ibisOffice", "soraneDocs.app/Contents/MacOS/ibisOfficeUpdater"},
     "windows-x64": {"ibisOffice/ibisOffice.exe", "ibisOffice/ibisOfficeUpdater.exe"},
     "android-arm64": {"AndroidManifest.xml", "classes.dex", "lib/arm64-v8a/libibis_office_app.so"},
     "ios-arm64": {"IbisOffice.app/Info.plist", "IbisOffice.app/IbisOffice"},

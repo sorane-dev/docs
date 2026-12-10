@@ -385,6 +385,38 @@ fn approval_signing_keeps_the_original_and_covers_the_new_revision() {
 }
 
 #[test]
+fn approval_signing_with_ranges_delegates_digest_computation() {
+    use ibis_pdf::signing::{create_rsa_sha256, sign_detached_with_ranges};
+    use rsa::pkcs1v15::Pkcs1v15Sign;
+    use rsa::pkcs8::DecodePrivateKey;
+
+    let original = build_synthetic_pdf(1, "q Q");
+    let key = rsa::RsaPrivateKey::from_pkcs8_der(include_bytes!(
+        "fixtures/signatures/synthetic-signing-key.der"
+    ))
+    .unwrap();
+    let cert = include_bytes!("fixtures/signatures/synthetic-signing-cert.der");
+    let signed = sign_detached_with_ranges(original, "Range Signer", "D:20261204070000Z", |ranges| {
+        let mut hasher = Sha256::new();
+        for part in ranges {
+            hasher.update(part);
+        }
+        let digest: [u8; 32] = hasher.finalize().into();
+        create_rsa_sha256(digest, cert, None, |d| {
+            Ok(key.sign(Pkcs1v15Sign::new::<Sha256>(), &d).unwrap())
+        })
+    })
+    .unwrap();
+
+    let mut document = PdfContainer::from_bytes(signed).unwrap();
+    let signatures = inspect_signatures(&mut document).unwrap();
+    assert_eq!(signatures.len(), 1);
+    assert_eq!(signatures[0].status, ByteRangeStatus::CoversWholeFile);
+    assert!(matches!(&signatures[0].cms, CmsInspection::Signers(signers)
+        if signers.len() == 1 && signers[0].status == CmsSignerStatus::MatchesEmbeddedKey));
+}
+
+#[test]
 fn signature_material_preserves_dss_vri_and_attachment_origins() {
     use ibis_pdf::cos::CosString;
     use ibis_pdf::signature_artifacts::{read_dss_documents, read_trust_list_attachments};

@@ -136,7 +136,7 @@ jobs:
         run: |
           set -euo pipefail
           scripts/bundle-macos.sh --release --mas
-          app="target/release/Docs.app"
+          app="target/release/soraneDocs.app"
           test ! -e "$app/Contents/MacOS/ibisOfficeUpdater"
           plutil -lint "$app/Contents/Info.plist"
           codesign --verify --deep --strict --verbose=2 "$app"
@@ -148,7 +148,7 @@ jobs:
       - name: Read packaged TestFlight version
         id: version
         run: |
-          plist="target/release/Docs.app/Contents/Info.plist"
+          plist="target/release/soraneDocs.app/Contents/Info.plist"
           {
             echo "marketing_version=$(plutil -extract CFBundleShortVersionString raw "$plist")"
             echo "build_number=$(plutil -extract CFBundleVersion raw "$plist")"
@@ -159,7 +159,7 @@ jobs:
         with:
           name: sorane-docs-mas-arm64
           path: |
-            target/release/Docs.app
+            target/release/soraneDocs.app
             target/release/Docs-mas.pkg
           if-no-files-found: warn
 
