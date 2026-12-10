@@ -64,6 +64,30 @@ impl BaseEditor {
                 })
     }
 
+    pub(crate) fn ooxml_signing_extension(&self) -> Option<&'static str> {
+        if !self.has_document || self.loading || self.host.read_only.is_some()
+            || self.protection_password.is_some() || self.structured_preview
+        {
+            return None;
+        }
+        let source = self.source.as_ref()?;
+        let name = self.current_file_name_str()?;
+        let extension = match source.kind() {
+            ibis_formats::Kind::Document => "docx",
+            ibis_formats::Kind::Workbook => "xlsx",
+            ibis_formats::Kind::Presentation => "pptx",
+            _ => return None,
+        };
+        std::path::Path::new(&name).extension()?.to_str()?
+            .eq_ignore_ascii_case(extension)
+            .then_some(extension)
+            .filter(|extension| crate::host::export_allowed(extension))
+    }
+
+    pub(crate) fn can_sign_ooxml(&self) -> bool {
+        self.ooxml_signing_extension().is_some()
+    }
+
     pub fn has_digital_signature(&self) -> bool {
         self.signature.present
     }

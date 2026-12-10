@@ -63,6 +63,44 @@ fn signed_files_are_consistent_in_all_three_formats() {
 }
 
 #[test]
+fn approval_signing_binds_word_excel_and_powerpoint_parts() {
+    use ibis_ooxml::signing::{prepare_package_signature, verify_package_signature_copy};
+    use rsa::{RsaPrivateKey, pkcs1v15::Pkcs1v15Sign, pkcs8::DecodePrivateKey};
+    use sha2::Sha256;
+    const DATE: &str = "2026-12-11T00:00:00Z";
+    let key = RsaPrivateKey::from_pkcs8_der(include_bytes!(
+        "../../ibis-pdf/tests/fixtures/signatures/synthetic-signing-key.der"
+    )).unwrap();
+    let cert = include_bytes!("../../ibis-pdf/tests/fixtures/signatures/synthetic-signing-cert.der");
+    for (filename, part) in [
+        ("fixtures/docx-form/elementary-school-template.docx", "word/document.xml"),
+        ("web/fixtures/html-export.xlsx", "xl/workbook.xml"),
+        ("web/fixtures/html-export.pptx", "ppt/presentation.xml"),
+    ] {
+        let original = open(filename);
+        let prepared = prepare_package_signature(original.clone(), DATE).unwrap();
+        let digest = prepared.digest();
+        let signature = key.sign(Pkcs1v15Sign::new::<Sha256>(), &digest).unwrap();
+        let mut signed = Package::open(prepared.finish(cert, &signature).unwrap()).unwrap();
+        verify_package_signature_copy(original.clone(), signed.clone()).unwrap();
+        let report = only_report(&signed);
+        assert_eq!(report.status, Status::Consistent, "{filename}: {report:?}");
+        assert!(report.references.iter().any(|r| r.in_manifest
+            && r.uri.starts_with(&format!("/{part}?ContentType="))));
+        assert_eq!(signed.read(part).unwrap(), original.read(part).unwrap());
+
+        assert!(prepare_package_signature(signed.clone(), DATE).is_err());
+        let mut relationships = signed.read("_rels/.rels").unwrap();
+        relationships.extend_from_slice(b"\n");
+        signed.set_bytes("_rels/.rels", relationships);
+        assert_eq!(only_report(&signed).status, Status::Mismatch);
+        assert!(verify_package_signature_copy(original, signed).is_err());
+    }
+    let invalid = prepare_package_signature(open("fixtures/docx-form/elementary-school-template.docx"), DATE).unwrap();
+    assert!(invalid.finish(cert, &[0; 256]).is_err());
+}
+
+#[test]
 fn a_changed_part_is_a_mismatch_of_that_part_only() {
     for (name, part) in SIGNED {
         let mut package = open(name);

@@ -2872,14 +2872,11 @@ shell.anonymize.saved	匿名化コピーを保存しました: {name}（{rows_ou
 shell.anonymize.wasm-note	エクスポート時には毎回ブラウザ内 CSPRNG による使い捨てソルトで再計算されます。
 shell.anonymize.preview-error	プレビュー計算エラー: {error}
 file.pdf-sign	PDFに電子署名…
-pdf-sign.review	開いているPDFの内容を確認し、マイナンバーカードの署名用電子証明書を読み取ります。
 pdf-sign.read	署名用証明書を読み取る
 pdf-sign.signer	署名者　{name}
 pdf-sign.disclosure	氏名・住所・生年月日・性別を含む署名用電子証明書がPDFに埋め込まれます。
 pdf-sign.pin	署名用暗証番号（英大文字・数字で6〜16文字）
 pdf-sign.invalid-pin	署名用暗証番号を英大文字・数字で6〜16文字入力してください。
-pdf-sign.sign	PDFに署名
-pdf-sign.signed	PDFと署名が一致しました。署名済みのコピーを保存してください。
 pdf-sign.save	署名済みコピーを保存…
 pdf-sign.save-first	PDFの変更を保存してから署名してください。
 pdf-sign.too-large	64 MiB 以下のPDFに署名できます。
@@ -2889,11 +2886,25 @@ pdf-sign.card-busy	他のカード操作が終わってから、もう一度お�
 pdf-sign.no-card	接続したカードリーダーにマイナンバーカードを置いてください。
 pdf-sign.multiple-cards	署名に使うマイナンバーカードだけをリーダーに置いてください。
 pdf-sign.cancelled	署名をキャンセルしました。
-pdf-sign.extension	署名済みコピーは拡張子 .pdf で保存してください。
 pdf-sign.destination	選択した場所に署名済みコピーを書き込めませんでした。
-pdf-sign.saved	署名済みPDF {name} を保存しました。
-pdf-sign.handoff-help	元のPDFを保存し、マイナンバーカードで署名できる端末のsoraneDocsで開いてください。署名後にこの画面で署名済みのコピーを選びます。
-pdf-sign.handoff-download	元のPDFを保存…
 pdf-sign.handoff-pick	署名済みのコピーを選ぶ…
-pdf-sign.handoff-verified	元のPDFと署名が一致しました。署名済みのコピーを保存できます。
-pdf-sign.handoff-mismatch	元のPDFに対するsoraneDocsの承認署名を確認できませんでした。
+file.ooxml-sign	Officeファイルに電子署名…
+file.zip-sign	ZIPに電子署名…
+pdf-sign.review-document	文書の内容を確認し、マイナンバーカードの署名用電子証明書を読み取ります。
+pdf-sign.sign-document	署名する
+pdf-sign.document-signed	文書と署名が一致しました。署名済みのコピーを保存してください。
+pdf-sign.zip-signed	ZIPと署名が一致しました。元のZIPと署名ファイル（.p7s）を一緒に保管してください。
+pdf-sign.office-save-first	Officeファイルの変更を保存してから署名してください。
+pdf-sign.office-already-signed	このOfficeファイルにはすでに電子署名が付いています。
+pdf-sign.zip-input	署名する .zip ファイルを選んでください。
+pdf-sign.zip-too-large	64 MiB 以下のZIPに署名できます。
+pdf-sign.zip-entries	ZIP内のファイル（全{count}件、先頭10件を表示）
+pdf-sign.output-extension	拡張子 .{extension} で保存してください。
+pdf-sign.copy-saved	{name} を保存しました。
+pdf-sign.zip-save	署名ファイルを保存…
+pdf-sign.handoff-document-help	元のファイルを保存し、マイナンバーカードで署名できる端末のsoraneDocsで開いてください。署名後にこの画面で署名済みのコピーを選びます。
+pdf-sign.handoff-original	元のファイルを保存…
+pdf-sign.handoff-document-verified	元のファイルと署名が一致しました。署名済みのコピーを保存できます。
+pdf-sign.handoff-document-mismatch	元のファイルに対する電子署名を確認できませんでした。
+pdf-sign.handoff-zip-help	ZIPを保存し、カードで署名できる端末のsoraneDocsで「ZIPに電子署名」を選びます。署名後にこの画面で .p7s ファイルを選びます。
+pdf-sign.handoff-zip-pick	署名ファイルを選ぶ…

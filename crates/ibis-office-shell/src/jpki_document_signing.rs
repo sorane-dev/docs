@@ -104,10 +104,14 @@ impl JpkiDocumentSigner {
         })
     }
 
-    pub(crate) fn sign_cms(
+    pub(crate) fn certificate(&self) -> &[u8] {
+        &self.certificate
+    }
+
+    pub(crate) fn sign_digest(
         &self,
         card: &mut dyn CardTransport,
-        document_digest: [u8; 32],
+        digest: [u8; 32],
         pin: &str,
     ) -> ibis_pdf::Result<Vec<u8>> {
         if !valid_signature_pin(pin) {
@@ -121,23 +125,30 @@ impl JpkiDocumentSigner {
                 "The card certificate changed before signing",
             ));
         }
+        let mut digest_info = Vec::with_capacity(SHA256_DIGEST_INFO.len() + digest.len());
+        digest_info.extend_from_slice(SHA256_DIGEST_INFO);
+        digest_info.extend_from_slice(&digest);
+        let (signature, actual_cert, _) =
+            sign_with_jpki_sign_key(card, pin, &digest_info).map_err(ibis_pdf::Error::new)?;
+        if actual_cert != self.certificate {
+            return Err(ibis_pdf::Error::new(
+                "The card certificate changed during signing",
+            ));
+        }
+        Ok(signature)
+    }
+
+    pub(crate) fn sign_cms(
+        &self,
+        card: &mut dyn CardTransport,
+        document_digest: [u8; 32],
+        pin: &str,
+    ) -> ibis_pdf::Result<Vec<u8>> {
         ibis_pdf::signing::create_rsa_sha256(
             document_digest,
             &self.certificate,
             self.issuer.as_deref(),
-            |digest| {
-                let mut digest_info = Vec::with_capacity(SHA256_DIGEST_INFO.len() + digest.len());
-                digest_info.extend_from_slice(SHA256_DIGEST_INFO);
-                digest_info.extend_from_slice(&digest);
-                let (signature, actual_cert, _) = sign_with_jpki_sign_key(card, pin, &digest_info)
-                    .map_err(ibis_pdf::Error::new)?;
-                if actual_cert != self.certificate {
-                    return Err(ibis_pdf::Error::new(
-                        "The card certificate changed during signing",
-                    ));
-                }
-                Ok(signature)
-            },
+            |digest| self.sign_digest(card, digest, pin),
         )
     }
 

@@ -315,30 +315,34 @@ for later edits, and evidence renewal are outside the current checks.
 [RFC 6960](https://www.rfc-editor.org/rfc/rfc6960.html) ·
 [ETSI EN 319 142-1](https://www.etsi.org/deliver/etsi_en/319100_319199/31914201/01.03.01_60/en_31914201v010301p.pdf)
 
-## Sign a PDF with a My Number Card
+## Sign a file with a My Number Card
 
-1. Open and review the PDF. Choose **File → Digitally Sign PDF…** on desktop
-   or **Digitally Sign PDF…** in the mobile viewer menu.
+1. Open and review the document. Choose **Digitally Sign PDF…** or
+   **Digitally Sign Office File…** in the File or mobile viewer menu. For an
+   archive, choose **Digitally Sign ZIP…** and select the original file.
 2. Read the signing certificate. Use a connected PC/SC reader on desktop or
    hold the card near the iOS or Android device.
-3. Check the signer name and the certificate information that will be included
-   in the PDF. Enter the signature PIN and choose **Sign PDF**. On mobile,
-   hold the same card near the device again.
-4. Choose **Save Signed Copy…**. The original PDF is kept. On iOS, find the
-   signed copy in the app's Documents folder in Files.
+3. Review the signer name and the certificate information that will be disclosed.
+   Enter the signature PIN and choose **Create Signature**. On mobile, hold the
+   same card near the device again.
+4. Save the signed copy or the separate signature file. On iOS, find it in the
+   app's Documents folder in Files.
 
-The current signing workflow supports unsigned, unencrypted PDFs without
-forms or document permissions, up to 64 MiB. Docs checks the new signature
-against the saved PDF's byte ranges. Use the recipient's procedure to
-establish certificate trust, revocation status and acceptance.
+PDF signing adds one approval signature to an unsigned, unencrypted PDF
+without forms or document permissions, up to 64 MiB. Office signing embeds
+an OPC signature in a saved, unsigned DOCX, XLSX or PPTX. ZIP signing produces
+a detached CMS signature (`.zip.p7s`) for the exact archive bytes, up to 64 MiB.
+Keep the ZIP and its signature file together. Docs checks the new signature
+against the selected file. Use the recipient's procedure to establish
+certificate trust, revocation status and acceptance.
 
 ### From the browser
 
-Open the original PDF and choose **Digitally Sign PDF…**. Save the original
-and open it in soraneDocs on a card-capable device. Return to the browser and
-choose **Select Signed Copy…** after signing. The browser checks that the copy
-contains only the approval signature update for the exact original, then offers
-the signed PDF for download. Both PDF files are processed locally.
+Choose the matching signing command and save the original. Open the document
+or select the ZIP in soraneDocs on a card-capable device and sign it. Return to
+the original browser dialog and select the signed copy or `.p7s` file. The
+browser checks the returned signature against the original and offers the
+verified result for download. The browser processes the files locally.
 
 ## JPKI PDF approval signature pilot
 

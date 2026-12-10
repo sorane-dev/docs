@@ -309,6 +309,15 @@ impl BaseEditor {
                                     })),
                             )
                         })
+                        .when(self.can_sign_ooxml(), |menu| {
+                            menu.child(
+                                row("mobile-menu-office-sign", "draw", crate::i18n::text("file.ooxml-sign"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.mobile_viewer_menu_open = false;
+                                        this.open_ooxml_signing(window, cx);
+                                    })),
+                            )
+                        })
                         .when(can_export_pdf, |menu| {
                             menu.child(
                                 row("mobile-menu-export-pdf", "download", crate::i18n::text("file.export.pdf"))

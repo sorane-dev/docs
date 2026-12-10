@@ -4,6 +4,8 @@
 
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
+use sha2::{Digest, Sha256};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
@@ -24,7 +26,7 @@ pub(crate) const DIALOG_KEY: &str = "pdf_signing_dialog";
 static CARD_OPERATION: Mutex<()> = Mutex::new(());
 
 pub(crate) struct PdfSigningDialog {
-    source: Arc<[u8]>,
+    target: Arc<SigningTarget>,
     name: String,
     pin: Entity<InputState>,
     signer: Option<JpkiDocumentSigner>,
@@ -90,6 +92,147 @@ fn use_card<T>(
     }
 }
 
+enum SigningTarget {
+    Pdf(Arc<[u8]>),
+    Office {
+        package: Box<ibis_ooxml::Package>,
+        extension: &'static str,
+    },
+    Zip {
+        bytes: Arc<[u8]>,
+        count: usize,
+        entries: Vec<String>,
+    },
+}
+
+impl SigningTarget {
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Pdf(_) => "file.pdf-sign",
+            Self::Office { .. } => "file.ooxml-sign",
+            Self::Zip { .. } => "file.zip-sign",
+        }
+    }
+
+    fn extension(&self) -> &'static str {
+        match self {
+            Self::Pdf(_) => "pdf",
+            Self::Office { extension, .. } => extension,
+            Self::Zip { .. } => "p7s",
+        }
+    }
+
+    fn suggested_base(&self, name: &str) -> String {
+        match self {
+            Self::Zip { .. } => name.to_string(),
+            _ => {
+                let stem = Path::new(name)
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or("document");
+                format!("{stem}-signed")
+            }
+        }
+    }
+
+    fn sign(
+        &self,
+        signer: &JpkiDocumentSigner,
+        card: &mut dyn CardTransport,
+        pin: Zeroizing<String>,
+        check_active: impl Fn() -> Result<(), String>,
+    ) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Pdf(source) => signer.sign_pdf(source.to_vec(), card, || {
+                check_active()?;
+                Ok(pin)
+            }),
+            Self::Office { package, .. } => {
+                let now = time::OffsetDateTime::now_utc();
+                let timestamp = format!(
+                    "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+                    now.year(),
+                    u8::from(now.month()),
+                    now.day(),
+                    now.hour(),
+                    now.minute(),
+                    now.second(),
+                );
+                let prepared =
+                    ibis_ooxml::signing::prepare_package_signature((**package).clone(), &timestamp)
+                        .map_err(|error| error.to_string())?;
+                check_active()?;
+                let signature = signer
+                    .sign_digest(card, prepared.digest(), &pin)
+                    .map_err(|error| error.to_string())?;
+                prepared
+                    .finish(signer.certificate(), &signature)
+                    .map_err(|error| error.to_string())
+            }
+            Self::Zip { bytes, .. } => {
+                let digest = Sha256::digest(bytes).into();
+                check_active()?;
+                let cms = signer
+                    .sign_cms(card, digest, &pin)
+                    .map_err(|error| error.to_string())?;
+                ibis_pdf::signing::check_detached_cms(&cms, [bytes.as_ref(), &[]])
+                    .map_err(|error| error.to_string())?;
+                Ok(cms)
+            }
+        }
+    }
+}
+
+fn load_zip_for_signing(path: &Path) -> Result<(SigningTarget, String), String> {
+    if !path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        return Err(text("pdf-sign.zip-input").to_string());
+    }
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SIGNING_PDF_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > MAX_SIGNING_PDF_BYTES {
+        return Err(text("pdf-sign.zip-too-large").to_string());
+    }
+    let bytes: Arc<[u8]> = bytes.into();
+    let archive =
+        ibis_ooxml::zip::Archive::new(bytes.clone()).map_err(|error| error.to_string())?;
+    let files = archive
+        .entries()
+        .iter()
+        .filter(|entry| !entry.name.ends_with('/'));
+    let count = files.clone().count();
+    let entries = files
+        .take(10)
+        .map(|entry| {
+            entry
+                .name
+                .chars()
+                .take(200)
+                .map(|ch| if ch.is_control() { '�' } else { ch })
+                .collect()
+        })
+        .collect();
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("archive.zip")
+        .to_string();
+    Ok((
+        SigningTarget::Zip {
+            bytes,
+            count,
+            entries,
+        },
+        name,
+    ))
+}
+
 enum CardResult {
     Signer(JpkiDocumentSigner),
     Signed(Vec<u8>),
@@ -111,14 +254,92 @@ impl BaseEditor {
             self.show_alert(text("file.pdf-sign"), text("pdf-sign.too-large"), cx);
             return;
         }
-        if self.dialog.active {
-            self.close_dialog(window, cx);
-        }
         let name = self
             .current_file_name_str()
             .unwrap_or_else(|| "document.pdf".into());
+        self.open_signing_target(SigningTarget::Pdf(source), name, window, cx);
+    }
+
+    pub(crate) fn open_ooxml_signing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(extension) = self.ooxml_signing_extension() else {
+            return;
+        };
+        if self.is_dirty() {
+            self.show_alert(
+                text("file.ooxml-sign"),
+                text("pdf-sign.office-save-first"),
+                cx,
+            );
+            return;
+        }
+        let Some(source) = &self.source else {
+            return;
+        };
+        if source.has_signature() {
+            self.show_alert(
+                text("file.ooxml-sign"),
+                text("pdf-sign.office-already-signed"),
+                cx,
+            );
+            return;
+        }
+        let package = Box::new(source.signature_package());
+        let name = self
+            .current_file_name_str()
+            .unwrap_or_else(|| format!("document.{extension}"));
+        self.open_signing_target(
+            SigningTarget::Office { package, extension },
+            name,
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn pick_zip_for_signing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pdf_signing.is_some() || crate::host::is_connected() {
+            return;
+        }
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            extensions: vec!["zip".into()],
+            multiple: false,
+            prompt: Some(text("file.zip-sign").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let result = cx
+                .background_executor()
+                .spawn(async move { load_zip_for_signing(&path) })
+                .await;
+            let _ = this.update_in(cx, |editor, window, cx| match result {
+                Ok((target, name)) => editor.open_signing_target(target, name, window, cx),
+                Err(error) => editor.show_alert(text("file.zip-sign"), error.into(), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn open_signing_target(
+        &mut self,
+        target: SigningTarget,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pdf_signing.is_some() {
+            return;
+        }
+        if self.dialog.active {
+            self.close_dialog(window, cx);
+        }
         self.pdf_signing = Some(PdfSigningDialog {
-            source,
+            target: Arc::new(target),
             name,
             pin: cx.new(|cx| InputState::new(window, cx).masked(true)),
             signer: None,
@@ -134,10 +355,32 @@ impl BaseEditor {
     pub(crate) fn pdf_signing_panel(&self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
         let state = self.pdf_signing.as_ref()?;
         let mut body = chrome::panel_form().child(div().text_sm().child(state.name.clone()));
+        if let SigningTarget::Zip { count, entries, .. } = state.target.as_ref() {
+            body = body
+                .child(chrome::panel_note(format(
+                    "pdf-sign.zip-entries",
+                    &[("count", count)],
+                )))
+                .children(
+                    entries
+                        .iter()
+                        .map(|entry| div().text_sm().child(entry.clone())),
+                );
+        }
         let (label, handler): (&'static str, fn(&mut Self, &mut Window, &mut Context<Self>)) =
             if state.signed.is_some() {
-                body = body.child(chrome::panel_note(text("pdf-sign.signed")));
-                ("pdf-sign.save", Self::save_signed_pdf)
+                let notice = if matches!(state.target.as_ref(), SigningTarget::Zip { .. }) {
+                    "pdf-sign.zip-signed"
+                } else {
+                    "pdf-sign.document-signed"
+                };
+                body = body.child(chrome::panel_note(text(notice)));
+                let action = if matches!(state.target.as_ref(), SigningTarget::Zip { .. }) {
+                    "pdf-sign.zip-save"
+                } else {
+                    "pdf-sign.save"
+                };
+                (action, Self::save_signed_document)
             } else if let Some(signer) = &state.signer {
                 body = body
                     .child(
@@ -152,10 +395,10 @@ impl BaseEditor {
                             .full_width()
                             .disabled(state.busy),
                     );
-                ("pdf-sign.sign", Self::run_pdf_signing)
+                ("pdf-sign.sign-document", Self::run_document_signing)
             } else {
-                body = body.child(chrome::panel_note(text("pdf-sign.review")));
-                ("pdf-sign.read", Self::run_pdf_signing)
+                body = body.child(chrome::panel_note(text("pdf-sign.review-document")));
+                ("pdf-sign.read", Self::run_document_signing)
             };
         #[cfg(any(target_os = "ios", target_os = "android"))]
         if state.busy && state.signed.is_none() {
@@ -174,7 +417,7 @@ impl BaseEditor {
         .disabled(state.busy)
         .on_click(cx.listener(move |editor, _, window, cx| handler(editor, window, cx)));
         Some(SidebarPanel::with_footer(
-            text("file.pdf-sign"),
+            text(state.target.title()),
             body.into_any_element(),
             chrome::action_bar()
                 .action(primary)
@@ -182,7 +425,7 @@ impl BaseEditor {
         ))
     }
 
-    fn run_pdf_signing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_document_signing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.pdf_signing.as_mut().filter(|state| !state.busy) else {
             return;
         };
@@ -199,7 +442,7 @@ impl BaseEditor {
             None
         };
         let signer = state.signer.clone();
-        let source = state.source.clone();
+        let target = state.target.clone();
         let active = state.active.clone();
         state.busy = true;
         state.error = None;
@@ -210,8 +453,10 @@ impl BaseEditor {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    if signer.is_none() {
-                        ibis_pdf::signing::check_signing_input(&source)
+                    if signer.is_none()
+                        && let SigningTarget::Pdf(source) = target.as_ref()
+                    {
+                        ibis_pdf::signing::check_signing_input(source)
                             .map_err(|error| error.to_string())?;
                     }
                     let check_active = || {
@@ -224,11 +469,8 @@ impl BaseEditor {
                     use_card(|card| {
                         check_active()?;
                         match (signer, pin) {
-                            (Some(signer), Some(pin)) => signer
-                                .sign_pdf(source.to_vec(), card, || {
-                                    check_active()?;
-                                    Ok(pin)
-                                })
+                            (Some(signer), Some(pin)) => target
+                                .sign(&signer, card, pin, check_active)
                                 .map(CardResult::Signed),
                             _ => JpkiDocumentSigner::read(card).map(CardResult::Signer),
                         }
@@ -254,7 +496,7 @@ impl BaseEditor {
         .detach();
     }
 
-    fn save_signed_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_signed_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.pdf_signing.as_mut().filter(|state| !state.busy) else {
             return;
         };
@@ -262,15 +504,13 @@ impl BaseEditor {
             return;
         };
         let active = state.active.clone();
-        let stem = Path::new(&state.name)
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .unwrap_or("document");
+        let extension = state.target.extension();
+        let base = state.target.suggested_base(&state.name);
         #[cfg(not(target_os = "ios"))]
-        let suggested = format!("{stem}-signed.pdf");
+        let suggested = format!("{base}.{extension}");
         #[cfg(target_os = "ios")]
         let suggested = format!(
-            "{stem}-signed-{}.pdf",
+            "{base}-{}.{extension}",
             time::OffsetDateTime::now_utc().unix_timestamp()
         );
         let directory = self
@@ -292,9 +532,12 @@ impl BaseEditor {
                             if !path
                                 .extension()
                                 .and_then(|ext| ext.to_str())
-                                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
                             {
-                                return Err(text("pdf-sign.extension").to_string());
+                                return Err(format(
+                                    "pdf-sign.output-extension",
+                                    &[("extension", &extension)],
+                                ));
                             }
                             crate::save::write_new(&path, &bytes)?;
                             #[cfg(target_os = "android")]
@@ -323,7 +566,7 @@ impl BaseEditor {
                         #[cfg(target_os = "android")]
                         let name = name.split_once('_').map_or(name.as_ref(), |(_, name)| name);
                         editor.close_dialog(window, cx);
-                        editor.set_status(format("pdf-sign.saved", &[("name", &name)]), cx);
+                        editor.set_status(format("pdf-sign.copy-saved", &[("name", &name)]), cx);
                     }
                     Err(error) => state.error = Some(error),
                     Ok(None) => {}

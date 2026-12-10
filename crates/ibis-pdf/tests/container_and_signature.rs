@@ -573,3 +573,24 @@ fn signature_material_preserves_dss_vri_and_attachment_origins() {
     assert_eq!(attachments.documents[0].extension, "xml");
     assert_eq!(attachments.documents[0].bytes, trust_xml);
 }
+
+
+#[test]
+fn detached_signature_can_be_verified_against_the_exact_zip_bytes() {
+    use ibis_pdf::signing::{check_detached_cms, create_rsa_sha256};
+    use rsa::{RsaPrivateKey, pkcs1v15::Pkcs1v15Sign, pkcs8::DecodePrivateKey};
+
+    let key = RsaPrivateKey::from_pkcs8_der(include_bytes!(
+        "fixtures/signatures/synthetic-signing-key.der"
+    )).unwrap();
+    let certificate = include_bytes!("fixtures/signatures/synthetic-signing-cert.der");
+    // Empty ZIP with no entries and no archive comment.
+    let mut zip = [0; 22];
+    zip[..4].copy_from_slice(b"PK\x05\x06");
+    let cms = create_rsa_sha256(Sha256::digest(zip).into(), certificate, None, |digest| {
+        Ok(key.sign(Pkcs1v15Sign::new::<Sha256>(), &digest).unwrap())
+    }).unwrap();
+    check_detached_cms(&cms, [&zip, &[]]).unwrap();
+    zip[0] ^= 1;
+    assert!(check_detached_cms(&cms, [&zip, &[]]).is_err());
+}

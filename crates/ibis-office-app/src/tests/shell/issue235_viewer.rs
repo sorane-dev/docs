@@ -111,6 +111,7 @@ fn pdf_signing_menu() {
         && editor.dialog.key == Some("pdf_signing_dialog")));
     s.update(|editor, window, cx| editor.close_dialog(window, cx));
     assert!(!s.with(|editor, _| editor.dialog_is_modal()));
+    drop(s);
 
     let mut xps = Scenario::open(&write("signing-menu.xps", &xps_bytes()));
     assert!(!xps.menu_state("file.pdf-sign").unwrap().0);

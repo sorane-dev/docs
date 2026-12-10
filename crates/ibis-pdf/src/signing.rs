@@ -123,19 +123,7 @@ impl PreparedApprovalSignature {
                 "CMS signature exceeds the reserved PDF Contents space",
             ));
         }
-        let dss = crate::signature_evidence::Dss::default();
-        let policy = crate::signature_evidence::ValidationPolicy {
-            roots: &[],
-            reference: None,
-            dss: &dss,
-        };
-        if !matches!(signature_cms::inspect(cms, self.signed_ranges(), &policy, None, false),
-            CmsInspection::Signers(signers) if signers.len() == 1 && signers[0].status == CmsSignerStatus::MatchesEmbeddedKey)
-        {
-            return Err(Error::new(
-                "CMS signature does not match the PDF byte ranges and embedded key",
-            ));
-        }
+        check_detached_cms(cms, self.signed_ranges())?;
         let mut encoded = String::with_capacity(cms.len() * 2);
         for byte in cms {
             write!(encoded, "{byte:02X}").expect("writing to a String is infallible");
@@ -242,6 +230,24 @@ pub fn prepare_approval_signature(
     bytes[range_pos..range_pos + range.len()].copy_from_slice(range.as_bytes());
 
     Ok(PreparedApprovalSignature { bytes, contents })
+}
+
+/// Check a detached CMS against the supplied content and embedded signer key.
+pub fn check_detached_cms(cms: &[u8], content: [&[u8]; 2]) -> Result<()> {
+    let dss = crate::signature_evidence::Dss::default();
+    let policy = crate::signature_evidence::ValidationPolicy {
+        roots: &[],
+        reference: None,
+        dss: &dss,
+    };
+    if !matches!(signature_cms::inspect(cms, content, &policy, None, false),
+        CmsInspection::Signers(signers) if signers.len() == 1 && signers[0].status == CmsSignerStatus::MatchesEmbeddedKey)
+    {
+        return Err(Error::new(
+            "CMS signature does not match the content and embedded key",
+        ));
+    }
+    Ok(())
 }
 
 /// Verify a signed copy produced by the approval-signing workflow against its
