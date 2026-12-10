@@ -99,6 +99,56 @@ fn build_columnar_preview(
         rows: meta_rows,
     });
 
+    if let Some(geo_json) = &data.geo_metadata
+        && let Ok(geo_val) = serde_json::from_str::<serde_json::Value>(geo_json)
+    {
+        let mut geo_rows = Vec::new();
+        if let Some(ver) = geo_val.get("version").and_then(|v| v.as_str()) {
+            push_field(&mut fields, "geo_version", "/geo/version", ver);
+            geo_rows.push(vec![
+                cell("GeoParquet Version", ValueKind::Attribute),
+                cell(ver, ValueKind::String),
+            ]);
+        }
+        if let Some(prim) = geo_val.get("primary_column").and_then(|v| v.as_str()) {
+            push_field(&mut fields, "primary_column", "/geo/primary_column", prim);
+            geo_rows.push(vec![
+                cell("Primary Geometry Column", ValueKind::Attribute),
+                cell(prim, ValueKind::String),
+            ]);
+            if let Some(col_obj) = geo_val.get("columns").and_then(|c| c.get(prim)) {
+                if let Some(enc) = col_obj.get("encoding").and_then(|v| v.as_str()) {
+                    geo_rows.push(vec![
+                        cell("Encoding", ValueKind::Attribute),
+                        cell(enc, ValueKind::String),
+                    ]);
+                }
+                if let Some(gtypes) = col_obj.get("geometry_types").and_then(|v| v.as_array()) {
+                    let s: Vec<&str> = gtypes.iter().filter_map(|t| t.as_str()).collect();
+                    geo_rows.push(vec![
+                        cell("Geometry Types", ValueKind::Attribute),
+                        cell(s.join(", "), ValueKind::String),
+                    ]);
+                }
+                if let Some(bbox) = col_obj.get("bbox").and_then(|v| v.as_array()) {
+                    let s: Vec<String> = bbox.iter().map(|n| n.to_string()).collect();
+                    geo_rows.push(vec![
+                        cell("Bounding Box", ValueKind::Attribute),
+                        cell(format!("[{}]", s.join(", ")), ValueKind::String),
+                    ]);
+                }
+            }
+        }
+        if !geo_rows.is_empty() {
+            blocks.push(PreviewBlock::Table {
+                title: Some("GeoParquet Spatial Metadata".into()),
+                depth: 0,
+                headers: vec!["Property".into(), "Value".into()],
+                rows: geo_rows,
+            });
+        }
+    }
+
     if !data.schema.is_empty() {
         let schema_rows = data
             .schema
