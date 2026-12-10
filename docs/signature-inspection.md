@@ -344,9 +344,9 @@ the original browser dialog and select the signed copy or `.p7s` file. The
 browser checks the returned signature against the original and offers the
 verified result for download. The browser processes the files locally.
 
-## JPKI PDF approval signature pilot
+## Developer tool for PDF approval signatures
 
-Use the desktop `sorane-card` command with a compatible PC/SC reader and
+Build the `sorane-card` command from source and use it with a compatible PC/SC reader and
 the signer's physical My Number card. Review the exact PDF before running
 the command.
 
