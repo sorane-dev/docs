@@ -33,22 +33,9 @@ pub fn is_tokutei_kenshin_xml(data: &[u8]) -> bool {
 
 /// Detect MHLW Specific Health Checkup submission ZIP (`ix08_*.xml` / `DATA/*.xml`).
 pub fn is_tokutei_kenshin_zip(data: &[u8]) -> bool {
-    if !data.starts_with(b"PK\x03\x04") || data.len() > MAX_ARCHIVE_BYTES {
-        return false;
-    }
-    let Ok(archive) = Archive::new(data) else {
-        return false;
-    };
-    for name in archive.names().into_iter().take(256) {
-        let lower = name.to_ascii_lowercase();
-        if lower.ends_with(".xml")
-            && let Ok(Some(bytes)) = archive.read(&name)
-            && is_tokutei_kenshin_xml(&bytes)
-        {
-            return true;
-        }
-    }
-    false
+    crate::format_util::zip_any_xml_entry(data, MAX_ARCHIVE_BYTES, 256, |bytes| {
+        is_tokutei_kenshin_xml(bytes)
+    })
 }
 
 /// Detect MynaPortal / Health Insurance Medical Expense Notification XML (医療費通知情報).

@@ -254,3 +254,44 @@ pub(crate) fn parse_xml_bounded<'a>(
     .map_err(|e| Error::new(format!("Invalid {label}: {e}")))
 }
 
+/// Collect and whitespace-normalize all descendant text nodes of an XML element.
+pub(crate) fn collect_xml_text(node: roxmltree::Node<'_, '_>) -> String {
+    let mut out = String::new();
+    for desc in node.descendants().filter(|n| n.is_text()) {
+        if let Some(t) = desc.text() {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() {
+                if !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(trimmed);
+            }
+        }
+    }
+    out
+}
+
+/// Return `true` if `data` is a ZIP archive containing at least one `.xml` entry matching `pred`.
+pub(crate) fn zip_any_xml_entry(
+    data: &[u8],
+    max_archive_bytes: usize,
+    max_entries: usize,
+    pred: impl Fn(&[u8]) -> bool,
+) -> bool {
+    if !data.starts_with(b"PK\x03\x04") || data.len() > max_archive_bytes {
+        return false;
+    }
+    let Ok(archive) = crate::zip::Archive::new(data) else {
+        return false;
+    };
+    for name in archive.names().into_iter().take(max_entries) {
+        if name.to_ascii_lowercase().ends_with(".xml")
+            && let Ok(Some(bytes)) = archive.read(&name)
+            && pred(&bytes)
+        {
+            return true;
+        }
+    }
+    false
+}
+
