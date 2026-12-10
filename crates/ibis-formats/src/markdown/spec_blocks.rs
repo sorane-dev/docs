@@ -56,6 +56,9 @@ pub(super) fn is_docx_spec_table_block(lang: &str) -> bool {
             | "graphql"
             | "asyncapi"
             | "test-vectors"
+            | "fw-rule"
+            | "network-matrix"
+            | "iam-matrix"
     )
 }
 
@@ -78,6 +81,8 @@ pub(super) fn render_docx_spec_table(lang: &str, content: &str) -> Option<SpecTa
         "graphql" => render_graphql_table(content),
         "asyncapi" => render_asyncapi_table(content),
         "test-vectors" => render_test_vectors_table(content),
+        "fw-rule" | "network-matrix" => render_fw_rule_table(content),
+        "iam-matrix" => render_iam_matrix_table(content),
         _ => None,
     }
 }
@@ -678,6 +683,17 @@ fn render_arch_docx(content: &str) -> Option<SpecTable> {
     let mut rows = Vec::new();
     for z in zones {
         let zlabel = z.get("label").and_then(|v| v.as_str()).unwrap_or("Zone");
+        let mut zmeta = Vec::new();
+        for key in ["boundary", "provider", "region", "cidr", "account"] {
+            if let Some(s) = z.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                zmeta.push(s);
+            }
+        }
+        let zdisplay = if zmeta.is_empty() {
+            zlabel.to_owned()
+        } else {
+            format!("{zlabel} ({})", zmeta.join(" / "))
+        };
         if let Some(nodes) = z.get("nodes").and_then(|v| v.as_array()) {
             for n in nodes {
                 let id = n.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -685,7 +701,7 @@ fn render_arch_docx(content: &str) -> Option<SpecTable> {
                 let sub = n.get("sub").and_then(|v| v.as_str()).unwrap_or("—");
                 let icon = n.get("icon").and_then(|v| v.as_str()).unwrap_or("service");
                 rows.push(vec![
-                    zlabel.to_owned(),
+                    zdisplay.clone(),
                     format!("`{id}` **{label}**"),
                     format!("`{icon}`"),
                     sub.to_owned(),
@@ -1446,5 +1462,210 @@ fn render_test_vectors_table(content: &str) -> Option<SpecTable> {
         rows,
     })
 }
+
+// ---------------------------------------------------------------------------
+// 12. Cloud Network / Firewall Matrix (```fw-rule / ```network-matrix)
+//     & IAM / RBAC Matrix (```iam-matrix)
+// ---------------------------------------------------------------------------
+
+fn value_str<'a>(obj: &'a serde_json::Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|k| obj.get(*k).and_then(|v| v.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn value_scalar(obj: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    for k in keys {
+        if let Some(v) = obj.get(*k) {
+            match v {
+                serde_json::Value::String(s) if !s.trim().is_empty() => {
+                    return Some(s.trim().to_owned());
+                }
+                serde_json::Value::Number(n) => return Some(n.to_string()),
+                serde_json::Value::Bool(b) => return Some(b.to_string()),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn render_fw_rule_table(content: &str) -> Option<SpecTable> {
+    let val: serde_json::Value = serde_saphyr::from_str(content).ok()?;
+    let rules = val
+        .get("rules")
+        .or_else(|| val.get("entries"))
+        .and_then(|v| v.as_array())?;
+    if rules.is_empty() {
+        return None;
+    }
+    let mut rows = Vec::new();
+    for (idx, r) in rules.iter().enumerate() {
+        let id = value_str(r, &["id"]).map(str::to_owned).unwrap_or_else(|| format!("FW-{:03}", idx + 1));
+        let src = value_str(r, &["src", "source", "from"]).unwrap_or("—");
+        let dst = value_str(r, &["dst", "dest", "destination", "to"]).unwrap_or("—");
+        let proto = value_str(r, &["protocol", "proto"]).unwrap_or("TCP");
+        let port = value_scalar(r, &["port", "ports"]).unwrap_or_else(|| "—".to_owned());
+        let dir = value_str(r, &["direction", "dir"]).unwrap_or("inbound");
+        let net = value_str(r, &["network", "boundary", "zone"]).unwrap_or("—");
+        let enc = value_str(r, &["encryption", "tls"]).unwrap_or("—");
+        let action = value_str(r, &["action"]).unwrap_or("ALLOW");
+        let purpose = value_str(r, &["purpose", "description", "note"]).unwrap_or("—");
+        rows.push(vec![
+            format!("`{id}`"),
+            format!("`{src}` → `{dst}`"),
+            format!("`{proto}/{port}` ({dir})"),
+            format!("{action} / {net} / {enc}"),
+            purpose.to_owned(),
+        ]);
+    }
+    Some(SpecTable {
+        headers: vec![
+            "Rule ID".to_owned(),
+            "送信元 → 宛先".to_owned(),
+            "プロトコル / ポート".to_owned(),
+            "制御 / 境界 / 暗号化".to_owned(),
+            "用途・根拠".to_owned(),
+        ],
+        alignments: vec![
+            Some(FlowAlign::Center),
+            Some(FlowAlign::Left),
+            Some(FlowAlign::Left),
+            Some(FlowAlign::Left),
+            Some(FlowAlign::Left),
+        ],
+        rows,
+    })
+}
+
+fn render_iam_matrix_table(content: &str) -> Option<SpecTable> {
+    let val: serde_json::Value = serde_saphyr::from_str(content).ok()?;
+    let entries = val
+        .get("roles")
+        .or_else(|| val.get("entries"))
+        .or_else(|| val.get("rules"))
+        .and_then(|v| v.as_array())?;
+    if entries.is_empty() {
+        return None;
+    }
+    let mut rows = Vec::new();
+    for item in entries {
+        let role = value_str(item, &["role", "name", "id"]).unwrap_or("—");
+        let csp = value_str(item, &["provider", "csp"]).unwrap_or("—");
+        let principal = value_str(item, &["principal", "subject", "assignee"]).unwrap_or("—");
+        let resource = value_str(item, &["resource", "scope", "target"]).unwrap_or("*");
+        let actions = if let Some(arr) = item.get("actions").and_then(|v| v.as_array()) {
+            let list: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
+            if list.is_empty() { "—".to_owned() } else { list.join(", ") }
+        } else {
+            value_str(item, &["actions", "action", "permissions"])
+                .unwrap_or("—")
+                .to_owned()
+        };
+        let cond = value_str(item, &["condition", "mfa", "boundary"]).unwrap_or("—");
+        let rationale = value_str(item, &["rationale", "purpose", "description"]).unwrap_or("—");
+        let cond_suffix = if cond == "—" {
+            String::new()
+        } else {
+            format!(" [条件: {cond}]")
+        };
+        rows.push(vec![
+            format!("**{role}** (`{csp}`)"),
+            principal.to_owned(),
+            format!("`{resource}`"),
+            format!("`{actions}`"),
+            format!("{rationale}{cond_suffix}"),
+        ]);
+    }
+    Some(SpecTable {
+        headers: vec![
+            "ロール / CSP".to_owned(),
+            "プリンシパル".to_owned(),
+            "対象リソース".to_owned(),
+            "許可アクション".to_owned(),
+            "最小権限根拠 / 条件".to_owned(),
+        ],
+        alignments: vec![
+            Some(FlowAlign::Left),
+            Some(FlowAlign::Left),
+            Some(FlowAlign::Left),
+            Some(FlowAlign::Left),
+            Some(FlowAlign::Left),
+        ],
+        rows,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_fw_rule_and_iam_matrix_and_arch_zone_metadata() {
+        assert!(is_docx_spec_table_block("fw-rule"));
+        assert!(is_docx_spec_table_block("network-matrix"));
+        assert!(is_docx_spec_table_block("iam-matrix"));
+
+        let fw_yaml = r#"
+rules:
+  - id: FW-001
+    src: lgwan-gw
+    dst: aws-tgw
+    port: 4500
+    protocol: UDP
+    direction: bidirectional
+    network: closed
+    encryption: IPsec
+    purpose: 閉域接続
+"#;
+        let fw = render_docx_spec_table("fw-rule", fw_yaml).expect("fw-rule table");
+        assert_eq!(fw.rows.len(), 1);
+        assert!(fw.rows[0][0].contains("FW-001"));
+        assert!(fw.rows[0][1].contains("lgwan-gw"));
+        assert!(fw.rows[0][2].contains("UDP/4500"));
+
+        let iam_yaml = r#"
+roles:
+  - role: ecs-task
+    provider: aws
+    principal: ECS Fargate
+    resource: arn:aws:s3:::gov/*
+    actions: ["s3:GetObject", "s3:PutObject"]
+    condition: vpc-endpoint
+    rationale: 最小権限
+"#;
+        let iam = render_docx_spec_table("iam-matrix", iam_yaml).expect("iam-matrix table");
+        assert_eq!(iam.rows.len(), 1);
+        assert!(iam.rows[0][0].contains("ecs-task"));
+        assert!(iam.rows[0][3].contains("s3:GetObject, s3:PutObject"));
+
+        let arch_yaml = r#"
+zones:
+  - id: oci-db
+    label: OCI 基幹DB
+    boundary: closed
+    provider: oci
+    region: ap-tokyo-1
+    cidr: 10.30.0.0/16
+    nodes:
+      - { id: atp, label: Autonomous DB, icon: oci:autonomous-database }
+  - id: sakura-dr
+    label: さくら公開基盤
+    boundary: internet
+    provider: sakura
+    region: is1a
+    nodes:
+      - { id: app, label: 住民ポータル, icon: sakura:cloud-server }
+"#;
+        let arch = render_docx_spec_table("arch", arch_yaml).expect("arch table");
+        assert_eq!(arch.rows.len(), 2);
+        assert!(arch.rows[0][0].contains("closed"));
+        assert!(arch.rows[0][0].contains("ap-tokyo-1"));
+        assert!(arch.rows[0][2].contains("oci:autonomous-database"));
+        assert!(arch.rows[1][2].contains("sakura:cloud-server"));
+    }
+}
+
 
 

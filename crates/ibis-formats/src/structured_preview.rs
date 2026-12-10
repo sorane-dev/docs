@@ -9,6 +9,7 @@ use sorane_vc::sd_jwt_import::{
 use serde_json::Value;
 
 pub mod ai_datasets;
+pub mod cloud_iac;
 pub mod code_tree;
 pub mod columnar_sql;
 pub mod notebook_schema;
@@ -51,6 +52,7 @@ pub fn supports_extension(extension: &str) -> bool {
     [
         "json", "jsonld", "jsonl", "ndjson", "yaml", "yml", "toml", "ipynb", "xml", "rdf", "owl",
         "ttl", "nt", "nq", "trig", "parquet", "arrow", "ipc", "feather", "sql", "sd-jwt", "mdoc",
+        "sarif", "tf", "tfvars",
     ]
     .iter()
     .any(|candidate| extension.eq_ignore_ascii_case(candidate))
@@ -76,12 +78,36 @@ pub fn read(extension: &str, bytes: &[u8]) -> Result<Preview, String> {
                 raw_len,
                 &fields,
             )
+            .or_else(|| cloud_iac::try_build_sarif_blocks(&data, raw_len, &fields))
+            .or_else(|| cloud_iac::try_build_tfplan_blocks(&data, raw_len, &fields))
             .or_else(|| ontology::try_build_jsonld_blocks(&data, raw_len, &fields))
             .or_else(|| ai_datasets::try_build_ai_blocks_from_value(&data, raw_len, &fields));
             if ai_override.is_none() {
                 visual::build_json_blocks(&data, "", "", 0, &mut blocks)?;
             }
             "JSON"
+        }
+        "sarif" => {
+            let (s_fields, summary, s_blocks) = cloud_iac::read_sarif(bytes, raw_len)?;
+            return Ok(Preview {
+                format: "SARIF",
+                fields: s_fields,
+                credential: None,
+                summary,
+                blocks: s_blocks,
+            });
+        }
+        "tf" | "tfvars" => {
+            let src = text()?;
+            let is_tfvars = extension.eq_ignore_ascii_case("tfvars");
+            let (h_fields, summary, h_blocks) = cloud_iac::read_hcl(src, raw_len, is_tfvars)?;
+            return Ok(Preview {
+                format: if is_tfvars { "Terraform Vars" } else { "Terraform HCL" },
+                fields: h_fields,
+                credential: None,
+                summary,
+                blocks: h_blocks,
+            });
         }
         "jsonld" => {
             let (ld_fields, summary, ld_blocks) = ontology::read_jsonld(bytes, raw_len)?;
