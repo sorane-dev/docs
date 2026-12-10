@@ -513,10 +513,13 @@ fn preprocess_extended_markdown(
         }
     }
 
-    // Pass A2: Security engineering blocks (:::finding, :::finding-summary, :::ioc, :::timeline)
+    // Pass A2: Security engineering blocks (:::finding, :::finding-summary, :::ioc, :::timeline, :::internal-only, :::redacted)
     {
         let cur = owned.as_deref().unwrap_or(raw_text);
-        if let Some(sec_md) = security_blocks::preprocess_security_markdown(cur) {
+        let audience = extract_simple_frontmatter_str(cur, "audience");
+        if let Some(sec_md) =
+            security_blocks::preprocess_security_markdown_with_audience(cur, audience.as_deref())
+        {
             owned = Some(sec_md);
         }
     }

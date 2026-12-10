@@ -557,22 +557,71 @@ fn render_timeline_markdown(body: &str) -> String {
     out
 }
 
-/// Preprocess security Markdown containers (`:::finding`, `:::finding-summary`, `:::ioc`, `:::timeline`).
+fn is_external_audience(audience: Option<&str>) -> bool {
+    audience.is_some_and(|a| {
+        matches!(
+            a.trim().to_ascii_lowercase().as_str(),
+            "external" | "public" | "client" | "customer" | "社外" | "公開"
+        )
+    })
+}
+
+fn apply_inline_redactions(line: &str, external: bool) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(start) = rest.find("[redacted:") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + "[redacted:".len()..];
+        if let Some(end) = after.find(']') {
+            if external {
+                out.push_str("[REDACTED]");
+            } else {
+                out.push_str(after[..end].trim());
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push_str("[redacted:");
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Preprocess security Markdown containers (`:::finding`, `:::finding-summary`, `:::ioc`, `:::timeline`, `:::internal-only`, `:::redacted`).
 pub fn preprocess_security_markdown(markdown: &str) -> Option<String> {
+    preprocess_security_markdown_with_audience(markdown, None)
+}
+
+/// Preprocess security Markdown containers with an optional `audience` (`internal` | `external`).
+pub fn preprocess_security_markdown_with_audience(
+    markdown: &str,
+    audience: Option<&str>,
+) -> Option<String> {
     let has_any = markdown.contains(":::finding")
         || markdown.contains("```finding-summary")
         || markdown.contains(":::ioc")
-        || markdown.contains(":::timeline");
+        || markdown.contains(":::timeline")
+        || markdown.contains(":::internal-only")
+        || markdown.contains(":::redacted")
+        || markdown.contains("[redacted:");
     if !has_any {
         return None;
     }
 
-    // Pass 1: Normalize `:::finding` ... `:::` containers into ```finding fences
+    let external = is_external_audience(audience);
+
+    // Pass 1: Normalize containers (`:::finding`, `:::ioc`, `:::timeline`, `:::internal-only`, `:::redacted`)
     let mut pass1 = String::with_capacity(markdown.len());
     let mut active_container: Option<&'static str> = None;
     let mut container_buf = String::new();
 
-    for line in markdown.lines() {
+    for raw_line in markdown.lines() {
+        let line = if raw_line.contains("[redacted:") {
+            std::borrow::Cow::Owned(apply_inline_redactions(raw_line, external))
+        } else {
+            std::borrow::Cow::Borrowed(raw_line)
+        };
         let trimmed = line.trim();
         if active_container.is_none() {
             if trimmed == ":::finding" || trimmed == ":::vuln" {
@@ -586,8 +635,14 @@ pub fn preprocess_security_markdown(markdown: &str) -> Option<String> {
             } else if trimmed == ":::timeline" || trimmed.starts_with(":::timeline ") {
                 active_container = Some("timeline");
                 container_buf.clear();
+            } else if trimmed == ":::internal-only" {
+                active_container = Some("internal-only");
+                container_buf.clear();
+            } else if trimmed == ":::redacted" {
+                active_container = Some("redacted");
+                container_buf.clear();
             } else {
-                pass1.push_str(line);
+                pass1.push_str(&line);
                 pass1.push('\n');
             }
         } else if trimmed == ":::" {
@@ -606,11 +661,26 @@ pub fn preprocess_security_markdown(markdown: &str) -> Option<String> {
                 Some("timeline") => {
                     pass1.push_str(&render_timeline_markdown(&container_buf));
                 }
+                Some("internal-only") => {
+                    if !external {
+                        pass1.push_str("> [!NOTE] Internal Only\n");
+                        for l in container_buf.lines() {
+                            pass1.push_str(&format!("> {l}\n"));
+                        }
+                    }
+                }
+                Some("redacted") => {
+                    if external {
+                        pass1.push_str("[REDACTED]\n");
+                    } else {
+                        pass1.push_str(&container_buf);
+                    }
+                }
                 _ => {}
             }
             container_buf.clear();
         } else {
-            container_buf.push_str(line);
+            container_buf.push_str(&line);
             container_buf.push('\n');
         }
     }
@@ -702,5 +772,31 @@ status: open
         let det_pos = processed.find("2026-12-01T10:00:00Z").unwrap();
         let iso_pos = processed.find("2026-12-01T14:30:00Z").unwrap();
         assert!(det_pos < iso_pos, "timeline should be sorted chronologically");
+    }
+
+    #[test]
+    fn audience_redaction_controls_internal_only_and_redacted_blocks() {
+        let md = "\
+Host: [redacted: 10.24.1.55]
+
+:::internal-only
+Debug trace token=secret
+:::
+
+:::redacted
+Internal customer ID: CUST-999
+:::
+";
+        let internal = preprocess_security_markdown_with_audience(md, Some("internal")).unwrap();
+        assert!(internal.contains("10.24.1.55"));
+        assert!(internal.contains("Internal Only"));
+        assert!(internal.contains("CUST-999"));
+
+        let external = preprocess_security_markdown_with_audience(md, Some("external")).unwrap();
+        assert!(external.contains("Host: [REDACTED]"));
+        assert!(!external.contains("10.24.1.55"));
+        assert!(!external.contains("Debug trace"));
+        assert!(!external.contains("CUST-999"));
+        assert!(external.contains("[REDACTED]"));
     }
 }

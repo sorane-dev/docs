@@ -25,8 +25,8 @@ pub use build_search::{
 };
 pub use ledger::{can_refresh, open_action_queue, refresh_xlsx};
 pub use sarif_vex::{
-    export_openvex_from_workbook, extract_spdx_inventory, refresh_sarif_review_xlsx,
-    sarif_review_xlsx,
+    csaf_review_xlsx, export_openvex_from_workbook, extract_spdx_inventory, parse_csaf_to_markdown,
+    refresh_sarif_review_xlsx, sarif_review_xlsx,
 };
 
 type Package = (String, String);

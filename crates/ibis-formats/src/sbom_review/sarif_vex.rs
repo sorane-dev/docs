@@ -455,16 +455,70 @@ pub fn export_openvex_from_workbook(
     serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())
 }
 
-/// Normalize an SPDX 2.3 JSON document into the shared `sbom_review` Inventory map.
+/// Normalize an SPDX 2.3 or SPDX 3.0 JSON/JSON-LD document into the shared `sbom_review` Inventory map.
 pub fn extract_spdx_inventory(doc: &Value) -> Result<Inventory, String> {
+    let mut inv: Inventory = BTreeMap::new();
+
+    // SPDX 3.0 JSON-LD (`@graph` or `element`)
+    if let Some(elements) = doc["@graph"]
+        .as_array()
+        .or_else(|| doc["element"].as_array())
+    {
+        let mut found_spdx3 = false;
+        for el in elements {
+            let ty = el["type"]
+                .as_str()
+                .or_else(|| el["@type"].as_str())
+                .unwrap_or("");
+            if matches!(ty, "software_Package" | "Package" | "software:Package") {
+                found_spdx3 = true;
+                let mut matched_purl = false;
+                if let Some(ext_ids) = el["externalIdentifier"].as_array() {
+                    for ext in ext_ids {
+                        if ext["externalIdentifierType"].as_str() == Some("purl")
+                            && let Some(purl) = ext["identifier"].as_str()
+                            && let Some((key, purl_ver)) = component_identity(purl)
+                        {
+                            let ver = el["software_packageVersion"]
+                                .as_str()
+                                .or_else(|| el["packageVersion"].as_str())
+                                .or(purl_ver.as_deref());
+                            let entry = inv.entry(key).or_default();
+                            if let Some(v) = ver.filter(|s| !s.is_empty()) {
+                                entry.insert(v.to_string());
+                            }
+                            matched_purl = true;
+                        }
+                    }
+                }
+                if !matched_purl
+                    && let Some(name) = el["name"].as_str().filter(|s| !s.is_empty())
+                {
+                    let key: Package = package("SPDX-3.0".to_string(), name.to_string());
+                    let entry = inv.entry(key).or_default();
+                    if let Some(v) = el["software_packageVersion"]
+                        .as_str()
+                        .or_else(|| el["packageVersion"].as_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        entry.insert(v.to_string());
+                    }
+                }
+            }
+        }
+        if found_spdx3 {
+            return Ok(inv);
+        }
+    }
+
+    // SPDX 2.x JSON
     let spdx_ver = doc["spdxVersion"].as_str().unwrap_or("");
     if !spdx_ver.starts_with("SPDX-2.") {
-        return Err(format!("expected SPDX-2.x document, got {spdx_ver:?}"));
+        return Err(format!("expected SPDX-2.x or SPDX 3.0 document, got {spdx_ver:?}"));
     }
     let packages = doc["packages"]
         .as_array()
         .ok_or("expected SPDX packages array")?;
-    let mut inv: Inventory = BTreeMap::new();
     for pkg in packages {
         let mut matched_purl = false;
         if let Some(refs) = pkg["externalRefs"].as_array() {
@@ -493,6 +547,126 @@ pub fn extract_spdx_inventory(doc: &Value) -> Result<Inventory, String> {
         }
     }
     Ok(inv)
+}
+
+/// Render an OASIS CSAF 2.0 advisory JSON document as Markdown.
+pub fn parse_csaf_to_markdown(doc: &Value) -> Result<String, String> {
+    let csaf_ver = doc["document"]["csaf_version"].as_str().unwrap_or("");
+    if csaf_ver != "2.0" {
+        return Err(format!("expected CSAF 2.0 document, got {csaf_ver:?}"));
+    }
+    let title = doc["document"]["title"].as_str().unwrap_or("CSAF Advisory");
+    let tracking_id = doc["document"]["tracking"]["id"].as_str().unwrap_or("—");
+    let publisher = doc["document"]["publisher"]["name"]
+        .as_str()
+        .unwrap_or("—");
+    let tlp = doc["document"]["distribution"]["tlp"]["label"]
+        .as_str()
+        .unwrap_or("—");
+
+    let mut out = format!("# {title}\n\n");
+    out.push_str(&format!(
+        "- **Tracking ID**: `{tracking_id}`\n- **Publisher**: {publisher}\n- **TLP**: {tlp}\n\n"
+    ));
+
+    let vulns = doc["vulnerabilities"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if !vulns.is_empty() {
+        out.push_str("| CVE | CWE | Base Score | Severity | Summary |\n");
+        out.push_str("| --- | --- | ---: | --- | --- |\n");
+        for v in vulns {
+            let cve = v["cve"].as_str().unwrap_or("—");
+            let cwe = v["cwe"]["id"].as_str().unwrap_or("—");
+            let cvss = v["scores"]
+                .as_array()
+                .and_then(|s| s.first())
+                .map(|s| &s["cvss_v3"]);
+            let score = cvss
+                .and_then(|c| c["baseScore"].as_f64())
+                .map(|n| format!("{n:.1}"))
+                .unwrap_or_else(|| "—".to_string());
+            let sev = cvss
+                .and_then(|c| c["baseSeverity"].as_str())
+                .unwrap_or("—");
+            let summary = v["title"]
+                .as_str()
+                .or_else(|| {
+                    v["notes"]
+                        .as_array()
+                        .and_then(|n| n.first())
+                        .and_then(|n| n["text"].as_str())
+                })
+                .unwrap_or("—")
+                .replace('|', "\\|");
+            out.push_str(&format!("| {cve} | {cwe} | {score} | {sev} | {summary} |\n"));
+        }
+    }
+    Ok(out)
+}
+
+/// Export an OASIS CSAF 2.0 advisory JSON document as an XLSX review workbook.
+pub fn csaf_review_xlsx(input: (&str, &[u8])) -> Result<Vec<u8>, String> {
+    let doc: Value =
+        serde_json::from_slice(input.1).map_err(|e| format!("{}: {e}", input.0))?;
+    let csaf_ver = doc["document"]["csaf_version"].as_str().unwrap_or("");
+    if csaf_ver != "2.0" {
+        return Err(format!("expected CSAF 2.0 document, got {csaf_ver:?}"));
+    }
+    let tracking_id = doc["document"]["tracking"]["id"].as_str().unwrap_or("—");
+    let vulns = doc["vulnerabilities"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
+    let mut rows = Vec::with_capacity(vulns.len());
+    for v in vulns {
+        let cve = v["cve"].as_str().unwrap_or("—").to_string();
+        let cwe = v["cwe"]["id"].as_str().unwrap_or("—").to_string();
+        let cvss = v["scores"]
+            .as_array()
+            .and_then(|s| s.first())
+            .map(|s| &s["cvss_v3"]);
+        let score = cvss
+            .and_then(|c| c["baseScore"].as_f64())
+            .map(|n| format!("{n:.1}"))
+            .unwrap_or_else(|| "—".to_string());
+        let sev = cvss
+            .and_then(|c| c["baseSeverity"].as_str())
+            .unwrap_or("—")
+            .to_string();
+        let rem = v["remediations"]
+            .as_array()
+            .and_then(|r| r.first())
+            .and_then(|r| r["details"].as_str())
+            .unwrap_or("—")
+            .to_string();
+        rows.push(vec![
+            tracking_id.to_string(),
+            cve,
+            cwe,
+            score,
+            sev,
+            rem,
+            String::new(),
+            String::new(),
+            String::new(),
+        ]);
+    }
+
+    let headers: &[&str] = &[
+        "Advisory ID",
+        "CVE",
+        "CWE",
+        "Base Score",
+        "Severity",
+        "Remediation",
+        "Owner",
+        "Decision",
+        "Notes",
+    ];
+    write_workbook([("CSAF Vulnerabilities", headers, rows)])
 }
 
 #[cfg(test)]
@@ -656,5 +830,51 @@ mod tests {
         });
         let inv = extract_spdx_inventory(&spdx).unwrap();
         assert!(inv.contains_key(&("crates.io".to_string(), "serde".to_string())));
+    }
+
+    #[test]
+    fn spdx3_and_csaf2_are_parsed_and_exported() {
+        let spdx3 = json!({
+            "@context": "https://spdx.org/rdf/3.0.1/spdx-context.jsonld",
+            "@graph": [{
+                "type": "software_Package",
+                "name": "tokio",
+                "software_packageVersion": "1.42.0",
+                "externalIdentifier": [{
+                    "externalIdentifierType": "purl",
+                    "identifier": "pkg:cargo/tokio@1.42.0"
+                }]
+            }]
+        });
+        let inv3 = extract_spdx_inventory(&spdx3).unwrap();
+        assert!(inv3.contains_key(&("crates.io".to_string(), "tokio".to_string())));
+
+        let csaf = json!({
+            "document": {
+                "csaf_version": "2.0",
+                "title": "Sample Security Advisory",
+                "tracking": { "id": "SORANE-SA-2026-001" },
+                "publisher": { "name": "Sorane PSIRT" },
+                "distribution": { "tlp": { "label": "GREEN" } }
+            },
+            "vulnerabilities": [{
+                "cve": "CVE-2026-1234",
+                "cwe": { "id": "CWE-79" },
+                "title": "Reflected XSS",
+                "scores": [{ "cvss_v3": { "baseScore": 6.1, "baseSeverity": "MEDIUM" } }],
+                "remediations": [{ "details": "Upgrade to 2.0.1" }]
+            }]
+        });
+        let md = parse_csaf_to_markdown(&csaf).unwrap();
+        assert!(md.contains("SORANE-SA-2026-001"));
+        assert!(md.contains("CVE-2026-1234"));
+        assert!(md.contains("6.1"));
+
+        let xlsx = csaf_review_xlsx(("advisory.csaf.json", csaf.to_string().as_bytes())).unwrap();
+        let opened = crate::open(xlsx).unwrap();
+        assert_eq!(
+            opened.presentation.workbook.as_ref().unwrap().sheets[0].name,
+            "CSAF Vulnerabilities"
+        );
     }
 }
