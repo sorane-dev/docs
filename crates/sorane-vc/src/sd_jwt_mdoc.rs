@@ -618,6 +618,28 @@ pub fn present_holder_bound_mdoc(
     )
 }
 
+/// Algorithm-agile COSE_Sign1 verifier for ISO 18013-5 mDOC `deviceSignature`.
+pub trait CoseDeviceVerifier {
+    /// Expected COSE algorithm identifier (e.g. `-7` for ES256, `-49` for ML-DSA-65).
+    fn cose_alg(&self) -> i128;
+
+    /// Verifies `signature` over the CBOR-encoded `Sig_structure`.
+    fn verify_cose_sig_structure(&self, sig_structure: &[u8], signature: &[u8]) -> bool;
+}
+
+impl CoseDeviceVerifier for P256PublicKey {
+    fn cose_alg(&self) -> i128 {
+        -7
+    }
+
+    fn verify_cose_sig_structure(&self, sig_structure: &[u8], signature: &[u8]) -> bool {
+        let Ok(sig): Result<[u8; 64], _> = signature.try_into() else {
+            return false;
+        };
+        verify_es256(&self.x, &self.y, sig_structure, &sig)
+    }
+}
+
 /// Verifies `deviceSigned.deviceAuth.deviceSignature` inside a single-document `DeviceResponse`
 /// against the holder `deviceKey` embedded in `MSO.deviceKeyInfo` and the OpenID4VP 1.0 handover.
 /// Returns the verified holder [`P256PublicKey`] on success.
@@ -627,6 +649,24 @@ pub fn verify_mdoc_device_signature(
     nonce: &str,
     response_uri: &str,
 ) -> Result<P256PublicKey, String> {
+    verify_mdoc_device_signature_with_verifier(
+        device_response_bytes,
+        client_id,
+        nonce,
+        response_uri,
+        P256PublicKey::from_cose_key,
+    )
+}
+
+/// Algorithm-agile variant of [`verify_mdoc_device_signature`] using a caller-supplied COSE key parser
+/// and [`CoseDeviceVerifier`].
+pub fn verify_mdoc_device_signature_with_verifier<V: CoseDeviceVerifier>(
+    device_response_bytes: &[u8],
+    client_id: &str,
+    nonce: &str,
+    response_uri: &str,
+    parse_device_key: impl FnOnce(&CborValue) -> Result<V, String>,
+) -> Result<V, String> {
     let root = decode_cbor(device_response_bytes)?;
     let docs = root
         .map_get("documents")
@@ -648,7 +688,7 @@ pub fn verify_mdoc_device_signature(
     if mso.map_get("docType").and_then(CborValue::as_text) != Some(doc_type) {
         return Err("MSO docType does not match document docType".into());
     }
-    let device_key = P256PublicKey::from_cose_key(
+    let device_key = parse_device_key(
         mso.map_get("deviceKeyInfo")
             .and_then(|info| info.map_get("deviceKey"))
             .ok_or("Missing deviceKey in MSO")?,
@@ -674,18 +714,18 @@ pub fn verify_mdoc_device_signature(
         CborValue::Negative(n) => Some(*n),
         _ => None,
     });
-    if alg != Some(-7) {
-        return Err("Unsupported deviceSignature algorithm (expected ES256 = -7)".into());
+    if alg != Some(device_key.cose_alg()) {
+        return Err(format!(
+            "Unsupported deviceSignature algorithm (expected COSE alg = {})",
+            device_key.cose_alg()
+        ));
     }
     if cose_sig[2] != CborValue::Null {
         return Err("deviceSignature must use a detached (null) payload".into());
     }
     let sig_bytes = cose_sig[3]
         .as_bytes()
-        .filter(|b| b.len() == 64)
-        .ok_or("deviceSignature must be a 64-byte ES256 signature")?;
-    let mut sig = [0u8; 64];
-    sig.copy_from_slice(sig_bytes);
+        .ok_or("deviceSignature signature must be bytes")?;
 
     let transcript = openid4vp_handover_transcript(client_id, nonce, response_uri);
     let authentication = tagged_bytes(&CborValue::Array(vec![
@@ -700,12 +740,7 @@ pub fn verify_mdoc_device_signature(
         CborValue::Bytes(Vec::new()),
         CborValue::Bytes(encode_cbor(&authentication)),
     ]);
-    if !verify_es256(
-        &device_key.x,
-        &device_key.y,
-        &encode_cbor(&sig_structure),
-        &sig,
-    ) {
+    if !device_key.verify_cose_sig_structure(&encode_cbor(&sig_structure), sig_bytes) {
         return Err("mDOC deviceSignature verification failed".into());
     }
     Ok(device_key)
