@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use super::plantuml::{
     PlantUmlNativeRender, PlantUmlUnsupported, excerpt, is_timing_statement,
-    multi_line_unsupported_block, render_plantuml_sequence_native, sanitize_label,
+    multi_line_unsupported_block, render_plantuml_sequence_in_viewport, sanitize_label,
     split_as_outside_quotes, split_colon_outside_quotes, split_trailing_color,
     strip_block_comments, strip_prefix_ci, strip_quotes,
 };
@@ -43,9 +43,13 @@ pub(super) enum PlantUmlKind {
 /// nwdiag, or Chronology) into SVG using the shared internal renderers, preserving the
 /// original source verbatim and reporting unsupported constructs with 1-based line numbers.
 pub fn render_plantuml(source: &str) -> PlantUmlNativeRender {
+    render_plantuml_in_viewport(source, None)
+}
+
+pub(crate) fn render_plantuml_in_viewport(source: &str, viewport: Option<(u32, u32)>) -> PlantUmlNativeRender {
     let rendered = match detect_plantuml_kind(source) {
         PlantUmlKind::Sequence | PlantUmlKind::UnsupportedEnvelope => {
-            render_plantuml_sequence_native(source)
+            render_plantuml_sequence_in_viewport(source, viewport)
         }
         PlantUmlKind::Timing => super::plantuml_timing::render_plantuml_timing_native(source),
         PlantUmlKind::Class => render_lowered(source, convert_plantuml_class(source)),

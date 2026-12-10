@@ -133,6 +133,7 @@ pub fn apply_theme(window: Option<&mut Window>, cx: &mut App) {
     theme.sidebar = rgb(crate::chrome::APP_BG).into();
     // The selected text of a TextField: the theme's own dark blue (0x1d4ed8 at 30%) is nearly the surface; the light one is kept.
     if is_dark() { theme.selection = gpui::rgb(DARK_SELECTION_BG).into(); }
+    theme.highlight_theme = crate::markdown_theme::active_highlight_theme(is_dark());
     crate::chrome::apply_primary_button_colors(theme);
 }
 

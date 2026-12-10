@@ -599,6 +599,30 @@ impl BaseEditor {
         let touch_setting = ibis_office_base::touch_mode::setting();
         let touch_choices = [ibis_office_base::touch_mode::Setting::Auto, ibis_office_base::touch_mode::Setting::Touch, ibis_office_base::touch_mode::Setting::Mouse].into_iter().map(|choice| (choice, touch_mode_label(choice, touch_now))).collect();
         let touch_mode = settings_choice("settings-touch-mode", text("settings.touch-mode"), touch_mode_label(touch_setting, touch_now), touch_choices, Binding::saved_by(|_| ibis_office_base::touch_mode::setting(), choose_touch_mode), editor, cx);
+        let markdown_scheme_label = |id: &str| -> SharedString {
+            crate::markdown_theme::presets()
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.i18n_key.map(text).unwrap_or_else(|| SharedString::from(p.label)))
+                .unwrap_or_else(|| text("settings.markdown-color-scheme.default"))
+        };
+        let markdown_scheme_now = crate::markdown_theme::current_scheme_id();
+        let markdown_scheme_choices: Vec<(String, SharedString)> = crate::markdown_theme::presets()
+            .iter()
+            .map(|p| (p.id.to_string(), p.i18n_key.map(text).unwrap_or_else(|| SharedString::from(p.label))))
+            .collect();
+        let markdown_scheme = settings_choice(
+            "settings-markdown-color-scheme",
+            text("settings.markdown-color-scheme"),
+            markdown_scheme_label(&markdown_scheme_now),
+            markdown_scheme_choices,
+            Binding::saved_by(
+                |_| crate::markdown_theme::current_scheme_id(),
+                |id, cx| crate::markdown_theme::set_scheme_id(&id, cx),
+            ),
+            editor,
+            cx,
+        );
         let body = v_flex()
             .gap_2()
             .child(language)
@@ -610,7 +634,9 @@ impl BaseEditor {
             .child(settings_checkbox("settings-scrollbars-always", text("settings.view.scrollbars-always"), Binding::saved_by(|_| scrollbars_always(), |on, cx| {
                 crate::settings::set(SCROLLBARS_ALWAYS_KEY, if on { "1" } else { "0" });
                 apply_scrollbar_mode(cx);
-            }), cx));
+            }), cx))
+            .child(markdown_scheme)
+            .child(panel_note(text("settings.markdown-color-scheme.note")));
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         let body = body
             .child(section_heading(text("settings.xml-views")))

@@ -13,10 +13,64 @@ const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 const MAX_LIFETIME: u64 = 31 * 24 * 60 * 60;
 const MAX_ARTIFACT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManifestSignatureAlg {
+    Ed25519,
+    MlDsa65,
+    Ed25519MlDsa65,
+    SlhDsaSha2_128f,
+    SlhDsaSha2_256f,
+    FnDsa512,
+    Ed25519SlhDsaSha2_128f,
+    Ed25519FnDsa512,
+}
+
+impl ManifestSignatureAlg {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ed25519 => "ed25519",
+            Self::MlDsa65 => "ml-dsa-65",
+            Self::Ed25519MlDsa65 => "ed25519+ml-dsa-65",
+            Self::SlhDsaSha2_128f => "slh-dsa-sha2-128f",
+            Self::SlhDsaSha2_256f => "slh-dsa-sha2-256f",
+            Self::FnDsa512 => "fn-dsa-512",
+            Self::Ed25519SlhDsaSha2_128f => "ed25519+slh-dsa-sha2-128f",
+            Self::Ed25519FnDsa512 => "ed25519+fn-dsa-512",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "ed25519" => Some(Self::Ed25519),
+            "ml-dsa-65" => Some(Self::MlDsa65),
+            "ed25519+ml-dsa-65" => Some(Self::Ed25519MlDsa65),
+            "slh-dsa-sha2-128f" => Some(Self::SlhDsaSha2_128f),
+            "slh-dsa-sha2-256f" => Some(Self::SlhDsaSha2_256f),
+            "fn-dsa-512" => Some(Self::FnDsa512),
+            "ed25519+slh-dsa-sha2-128f" => Some(Self::Ed25519SlhDsaSha2_128f),
+            "ed25519+fn-dsa-512" => Some(Self::Ed25519FnDsa512),
+            _ => None,
+        }
+    }
+}
+
+const ED25519_PUBKEY_LEN: usize = 32;
+const ED25519_SIG_LEN: usize = 64;
+const MLDSA65_PUBKEY_LEN: usize = 1952;
+const MLDSA65_SIG_LEN: usize = 3309;
+const SLHDSA128F_PUBKEY_LEN: usize = 32;
+const SLHDSA128F_SIG_LEN: usize = 17088;
+const SLHDSA256F_PUBKEY_LEN: usize = 64;
+const SLHDSA256F_SIG_LEN: usize = 49856;
+const FNDSA512_PUBKEY_LEN: usize = fn_dsa::vrfy_key_size(fn_dsa::FN_DSA_LOGN_512);
+const FNDSA512_MAX_SIG_LEN: usize = fn_dsa::signature_size(fn_dsa::FN_DSA_LOGN_512);
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub schema: u32,
+    #[serde(default)]
+    pub alg: Option<String>,
     pub product: String,
     pub channel: String,
     pub version: String,
@@ -44,6 +98,66 @@ pub(crate) fn safe_filename(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+fn verify_ed25519(bytes: &[u8], sig: &[u8], public_key: &[u8]) -> Result<(), &'static str> {
+    if sig.len() != ED25519_SIG_LEN || public_key.len() != ED25519_PUBKEY_LEN {
+        return Err("invalid metadata size");
+    }
+    signature::UnparsedPublicKey::new(&signature::ED25519, public_key)
+        .verify(bytes, sig)
+        .map_err(|_| "invalid manifest signature")
+}
+
+fn verify_mldsa65(bytes: &[u8], sig: &[u8], public_key: &[u8]) -> Result<(), &'static str> {
+    if sig.len() != MLDSA65_SIG_LEN || public_key.len() != MLDSA65_PUBKEY_LEN {
+        return Err("invalid metadata size");
+    }
+    let encoded = public_key
+        .try_into()
+        .map_err(|_| "invalid metadata size")?;
+    let key = ml_dsa::VerifyingKey::<ml_dsa::MlDsa65>::decode(&encoded);
+    let parsed_sig =
+        ml_dsa::Signature::<ml_dsa::MlDsa65>::try_from(sig).map_err(|_| "invalid metadata size")?;
+    if key.verify_with_context(bytes, b"", &parsed_sig) {
+        Ok(())
+    } else {
+        Err("invalid manifest signature")
+    }
+}
+
+fn verify_slhdsa<P: slh_dsa::ParameterSet>(
+    bytes: &[u8],
+    sig: &[u8],
+    public_key: &[u8],
+    expected_pk_len: usize,
+    expected_sig_len: usize,
+) -> Result<(), &'static str> {
+    if sig.len() != expected_sig_len || public_key.len() != expected_pk_len {
+        return Err("invalid metadata size");
+    }
+    let key =
+        slh_dsa::VerifyingKey::<P>::try_from(public_key).map_err(|_| "invalid metadata size")?;
+    let parsed_sig =
+        slh_dsa::Signature::<P>::try_from(sig).map_err(|_| "invalid metadata size")?;
+    key.try_verify_with_context(bytes, b"", &parsed_sig)
+        .map_err(|_| "invalid manifest signature")
+}
+
+fn verify_fndsa512(bytes: &[u8], sig: &[u8], public_key: &[u8]) -> Result<(), &'static str> {
+    use fn_dsa::{DOMAIN_NONE, HASH_ID_RAW, VerifyingKey, VerifyingKeyStandard};
+    if public_key.len() != FNDSA512_PUBKEY_LEN || sig.is_empty() || sig.len() > FNDSA512_MAX_SIG_LEN
+    {
+        return Err("invalid metadata size");
+    }
+    let Some(vk) = VerifyingKeyStandard::decode(public_key) else {
+        return Err("invalid metadata size");
+    };
+    if vk.verify(sig, &DOMAIN_NONE, &HASH_ID_RAW, bytes) {
+        Ok(())
+    } else {
+        Err("invalid manifest signature")
+    }
+}
+
 /// Verify signature and policy before exposing any release information.
 /// `now` is Unix time in seconds; an incorrect system clock fails closed.
 pub fn verify_manifest(
@@ -52,13 +166,100 @@ pub fn verify_manifest(
     public_key: &[u8],
     now: u64,
 ) -> Result<Manifest, &'static str> {
-    if bytes.len() > MAX_MANIFEST_BYTES || sig.len() != 64 || public_key.len() != 32 {
+    verify_manifest_with_alg(bytes, sig, public_key, ManifestSignatureAlg::Ed25519, now)
+}
+
+/// Verify signature with an explicit signature algorithm (classical, PQC, or hybrid)
+/// and policy before exposing any release information.
+/// `now` is Unix time in seconds; an incorrect system clock fails closed.
+pub fn verify_manifest_with_alg(
+    bytes: &[u8],
+    sig: &[u8],
+    public_key: &[u8],
+    alg: ManifestSignatureAlg,
+    now: u64,
+) -> Result<Manifest, &'static str> {
+    if bytes.len() > MAX_MANIFEST_BYTES {
         return Err("invalid metadata size");
     }
-    signature::UnparsedPublicKey::new(&signature::ED25519, public_key)
-        .verify(bytes, sig)
-        .map_err(|_| "invalid manifest signature")?;
+    match alg {
+        ManifestSignatureAlg::Ed25519 => verify_ed25519(bytes, sig, public_key)?,
+        ManifestSignatureAlg::MlDsa65 => verify_mldsa65(bytes, sig, public_key)?,
+        ManifestSignatureAlg::Ed25519MlDsa65 => {
+            if sig.len() != ED25519_SIG_LEN + MLDSA65_SIG_LEN
+                || public_key.len() != ED25519_PUBKEY_LEN + MLDSA65_PUBKEY_LEN
+            {
+                return Err("invalid metadata size");
+            }
+            verify_ed25519(
+                bytes,
+                &sig[..ED25519_SIG_LEN],
+                &public_key[..ED25519_PUBKEY_LEN],
+            )?;
+            verify_mldsa65(
+                bytes,
+                &sig[ED25519_SIG_LEN..],
+                &public_key[ED25519_PUBKEY_LEN..],
+            )?;
+        }
+        ManifestSignatureAlg::SlhDsaSha2_128f => verify_slhdsa::<slh_dsa::Sha2_128f>(
+            bytes,
+            sig,
+            public_key,
+            SLHDSA128F_PUBKEY_LEN,
+            SLHDSA128F_SIG_LEN,
+        )?,
+        ManifestSignatureAlg::SlhDsaSha2_256f => verify_slhdsa::<slh_dsa::Sha2_256f>(
+            bytes,
+            sig,
+            public_key,
+            SLHDSA256F_PUBKEY_LEN,
+            SLHDSA256F_SIG_LEN,
+        )?,
+        ManifestSignatureAlg::FnDsa512 => verify_fndsa512(bytes, sig, public_key)?,
+        ManifestSignatureAlg::Ed25519SlhDsaSha2_128f => {
+            if sig.len() != ED25519_SIG_LEN + SLHDSA128F_SIG_LEN
+                || public_key.len() != ED25519_PUBKEY_LEN + SLHDSA128F_PUBKEY_LEN
+            {
+                return Err("invalid metadata size");
+            }
+            verify_ed25519(
+                bytes,
+                &sig[..ED25519_SIG_LEN],
+                &public_key[..ED25519_PUBKEY_LEN],
+            )?;
+            verify_slhdsa::<slh_dsa::Sha2_128f>(
+                bytes,
+                &sig[ED25519_SIG_LEN..],
+                &public_key[ED25519_PUBKEY_LEN..],
+                SLHDSA128F_PUBKEY_LEN,
+                SLHDSA128F_SIG_LEN,
+            )?;
+        }
+        ManifestSignatureAlg::Ed25519FnDsa512 => {
+            if sig.len() <= ED25519_SIG_LEN
+                || public_key.len() != ED25519_PUBKEY_LEN + FNDSA512_PUBKEY_LEN
+            {
+                return Err("invalid metadata size");
+            }
+            verify_ed25519(
+                bytes,
+                &sig[..ED25519_SIG_LEN],
+                &public_key[..ED25519_PUBKEY_LEN],
+            )?;
+            verify_fndsa512(
+                bytes,
+                &sig[ED25519_SIG_LEN..],
+                &public_key[ED25519_PUBKEY_LEN..],
+            )?;
+        }
+    }
     let m: Manifest = serde_json::from_slice(bytes).map_err(|_| "invalid manifest")?;
+    if let Some(declared_alg) = m.alg.as_deref() {
+        if declared_alg != alg.as_str() {
+            return Err("manifest algorithm mismatch");
+        }
+    }
     if m.schema != 1
         || m.product != "Sorane Docs"
         || m.channel != "stable"
@@ -337,5 +538,249 @@ mod tests {
             .is_err()
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn verifies_mldsa65_and_hybrid_ed25519_mldsa65_and_rejects_downgrade() {
+        use ml_dsa::signature::Signer as _;
+        use ml_dsa::{Keypair, MlDsa65, Seed, SigningKey};
+
+        let ed = key();
+        let seed = Seed::from([9u8; 32]);
+        let sk = SigningKey::<MlDsa65>::from_seed(&seed);
+        let pq_pub = sk.verifying_key().encode();
+        assert_eq!(pq_pub.len(), MLDSA65_PUBKEY_LEN);
+
+        let raw_manifest = manifest();
+        let pq_sig = sk.sign(raw_manifest.as_bytes()).encode();
+        assert_eq!(pq_sig.len(), MLDSA65_SIG_LEN);
+
+        // Pure ML-DSA-65
+        let m = verify_manifest_with_alg(
+            raw_manifest.as_bytes(),
+            &pq_sig,
+            &pq_pub,
+            ManifestSignatureAlg::MlDsa65,
+            1500,
+        )
+        .unwrap();
+        assert_eq!(m.version, "1.2.3");
+
+        // Tampered ML-DSA-65 fails
+        let mut bad_pq_sig = pq_sig.clone();
+        bad_pq_sig[0] ^= 0x01;
+        assert!(
+            verify_manifest_with_alg(
+                raw_manifest.as_bytes(),
+                &bad_pq_sig,
+                &pq_pub,
+                ManifestSignatureAlg::MlDsa65,
+                1500,
+            )
+            .is_err()
+        );
+
+        // Hybrid Ed25519+ML-DSA-65 with explicit alg in manifest
+        let hybrid_manifest = raw_manifest.replacen(
+            r#""schema":1,"#,
+            r#""schema":1,"alg":"ed25519+ml-dsa-65","#,
+            1,
+        );
+        let ed_sig = ed.sign(hybrid_manifest.as_bytes());
+        let pq_hybrid_sig = sk.sign(hybrid_manifest.as_bytes()).encode();
+
+        let mut hybrid_pub = Vec::with_capacity(ED25519_PUBKEY_LEN + MLDSA65_PUBKEY_LEN);
+        hybrid_pub.extend_from_slice(ed.public_key().as_ref());
+        hybrid_pub.extend_from_slice(&pq_pub);
+
+        let mut hybrid_sig = Vec::with_capacity(ED25519_SIG_LEN + MLDSA65_SIG_LEN);
+        hybrid_sig.extend_from_slice(ed_sig.as_ref());
+        hybrid_sig.extend_from_slice(&pq_hybrid_sig);
+
+        let verified = verify_manifest_with_alg(
+            hybrid_manifest.as_bytes(),
+            &hybrid_sig,
+            &hybrid_pub,
+            ManifestSignatureAlg::Ed25519MlDsa65,
+            1500,
+        )
+        .unwrap();
+        assert_eq!(verified.alg.as_deref(), Some("ed25519+ml-dsa-65"));
+
+        // Corrupting either half of hybrid signature fails
+        let mut bad_ed_half = hybrid_sig.clone();
+        bad_ed_half[0] ^= 0x01;
+        assert!(
+            verify_manifest_with_alg(
+                hybrid_manifest.as_bytes(),
+                &bad_ed_half,
+                &hybrid_pub,
+                ManifestSignatureAlg::Ed25519MlDsa65,
+                1500,
+            )
+            .is_err()
+        );
+
+        let mut bad_pq_half = hybrid_sig.clone();
+        bad_pq_half[ED25519_SIG_LEN] ^= 0x01;
+        assert!(
+            verify_manifest_with_alg(
+                hybrid_manifest.as_bytes(),
+                &bad_pq_half,
+                &hybrid_pub,
+                ManifestSignatureAlg::Ed25519MlDsa65,
+                1500,
+            )
+            .is_err()
+        );
+
+        // Downgrade / alg mismatch: Ed25519 signature over a manifest declaring ed25519+ml-dsa-65 fails
+        assert_eq!(
+            verify_manifest(
+                hybrid_manifest.as_bytes(),
+                ed_sig.as_ref(),
+                ed.public_key().as_ref(),
+                1500,
+            )
+            .unwrap_err(),
+            "manifest algorithm mismatch"
+        );
+    }
+
+    #[test]
+    fn verifies_slhdsa_and_fndsa_and_hybrids() {
+        use fn_dsa::{
+            DOMAIN_NONE, FN_DSA_LOGN_512, HASH_ID_RAW, KeyPairGenerator, KeyPairGeneratorStandard,
+            SigningKey as _, SigningKeyStandard, VerifyingKey as _, sign_key_size, signature_size,
+            vrfy_key_size,
+        };
+        use rand_chacha::ChaCha20Rng;
+        use rand_chacha::rand_core::SeedableRng;
+        use slh_dsa::signature::{Keypair as _, Signer as _};
+
+        let ed = key();
+        let raw_manifest = manifest();
+
+        // 1. SLH-DSA-SHA2-128f (pure + Ed25519 hybrid)
+        let slh_sk =
+            slh_dsa::SigningKey::<slh_dsa::Sha2_128f>::slh_keygen_internal(&[1u8; 16], &[2u8; 16], &[3u8; 16]);
+        let slh_pub = slh_sk.verifying_key().to_bytes();
+        let slh_sig = slh_sk.sign(raw_manifest.as_bytes()).to_bytes();
+
+        let m_slh = verify_manifest_with_alg(
+            raw_manifest.as_bytes(),
+            &slh_sig,
+            &slh_pub,
+            ManifestSignatureAlg::SlhDsaSha2_128f,
+            1500,
+        )
+        .unwrap();
+        assert_eq!(m_slh.version, "1.2.3");
+
+        let slh_hybrid_manifest = raw_manifest.replacen(
+            r#""schema":1,"#,
+            r#""schema":1,"alg":"ed25519+slh-dsa-sha2-128f","#,
+            1,
+        );
+        let ed_sig_slh = ed.sign(slh_hybrid_manifest.as_bytes());
+        let slh_hybrid_sig = slh_sk.sign(slh_hybrid_manifest.as_bytes()).to_bytes();
+
+        let mut hybrid_slh_pub = Vec::with_capacity(ED25519_PUBKEY_LEN + SLHDSA128F_PUBKEY_LEN);
+        hybrid_slh_pub.extend_from_slice(ed.public_key().as_ref());
+        hybrid_slh_pub.extend_from_slice(&slh_pub);
+
+        let mut hybrid_slh_sig = Vec::with_capacity(ED25519_SIG_LEN + SLHDSA128F_SIG_LEN);
+        hybrid_slh_sig.extend_from_slice(ed_sig_slh.as_ref());
+        hybrid_slh_sig.extend_from_slice(&slh_hybrid_sig);
+
+        let verified_slh = verify_manifest_with_alg(
+            slh_hybrid_manifest.as_bytes(),
+            &hybrid_slh_sig,
+            &hybrid_slh_pub,
+            ManifestSignatureAlg::Ed25519SlhDsaSha2_128f,
+            1500,
+        )
+        .unwrap();
+        assert_eq!(verified_slh.alg.as_deref(), Some("ed25519+slh-dsa-sha2-128f"));
+
+        let mut bad_slh_half = hybrid_slh_sig.clone();
+        bad_slh_half[ED25519_SIG_LEN] ^= 0x01;
+        assert!(
+            verify_manifest_with_alg(
+                slh_hybrid_manifest.as_bytes(),
+                &bad_slh_half,
+                &hybrid_slh_pub,
+                ManifestSignatureAlg::Ed25519SlhDsaSha2_128f,
+                1500,
+            )
+            .is_err()
+        );
+
+        // 2. FN-DSA-512 (pure + Ed25519 hybrid)
+        let mut rng = ChaCha20Rng::from_seed([11u8; 32]);
+        let mut kgen = KeyPairGeneratorStandard::default();
+        let mut fn_sk_buf = vec![0u8; sign_key_size(FN_DSA_LOGN_512)];
+        let mut fn_pk_buf = vec![0u8; vrfy_key_size(FN_DSA_LOGN_512)];
+        kgen.keygen(FN_DSA_LOGN_512, &mut rng, &mut fn_sk_buf, &mut fn_pk_buf);
+        let mut fn_sk = SigningKeyStandard::decode(&fn_sk_buf).unwrap();
+
+        let mut fn_sig = vec![0u8; signature_size(FN_DSA_LOGN_512)];
+        fn_sk.sign(&mut rng, &DOMAIN_NONE, &HASH_ID_RAW, raw_manifest.as_bytes(), &mut fn_sig);
+
+        let m_fn = verify_manifest_with_alg(
+            raw_manifest.as_bytes(),
+            &fn_sig,
+            &fn_pk_buf,
+            ManifestSignatureAlg::FnDsa512,
+            1500,
+        )
+        .unwrap();
+        assert_eq!(m_fn.version, "1.2.3");
+
+        let fn_hybrid_manifest = raw_manifest.replacen(
+            r#""schema":1,"#,
+            r#""schema":1,"alg":"ed25519+fn-dsa-512","#,
+            1,
+        );
+        let ed_sig_fn = ed.sign(fn_hybrid_manifest.as_bytes());
+        let mut fn_hybrid_sig = vec![0u8; signature_size(FN_DSA_LOGN_512)];
+        fn_sk.sign(
+            &mut rng,
+            &DOMAIN_NONE,
+            &HASH_ID_RAW,
+            fn_hybrid_manifest.as_bytes(),
+            &mut fn_hybrid_sig,
+        );
+
+        let mut hybrid_fn_pub = Vec::with_capacity(ED25519_PUBKEY_LEN + FNDSA512_PUBKEY_LEN);
+        hybrid_fn_pub.extend_from_slice(ed.public_key().as_ref());
+        hybrid_fn_pub.extend_from_slice(&fn_pk_buf);
+
+        let mut hybrid_fn_sig = Vec::with_capacity(ED25519_SIG_LEN + fn_hybrid_sig.len());
+        hybrid_fn_sig.extend_from_slice(ed_sig_fn.as_ref());
+        hybrid_fn_sig.extend_from_slice(&fn_hybrid_sig);
+
+        let verified_fn = verify_manifest_with_alg(
+            fn_hybrid_manifest.as_bytes(),
+            &hybrid_fn_sig,
+            &hybrid_fn_pub,
+            ManifestSignatureAlg::Ed25519FnDsa512,
+            1500,
+        )
+        .unwrap();
+        assert_eq!(verified_fn.alg.as_deref(), Some("ed25519+fn-dsa-512"));
+
+        let mut bad_fn_half = hybrid_fn_sig.clone();
+        bad_fn_half[ED25519_SIG_LEN] ^= 0x01;
+        assert!(
+            verify_manifest_with_alg(
+                fn_hybrid_manifest.as_bytes(),
+                &bad_fn_half,
+                &hybrid_fn_pub,
+                ManifestSignatureAlg::Ed25519FnDsa512,
+                1500,
+            )
+            .is_err()
+        );
     }
 }

@@ -877,6 +877,9 @@ editor.csv.loading	Loading CSV... ({rows} rows loaded)
 shell.embed.download	Download
 shell.embed.close	Close
 settings.view.scrollbars-always	Always show scroll bars
+settings.markdown-color-scheme	Markdown editor color scheme
+settings.markdown-color-scheme.note	Zed-compatible color scheme for the Markdown source editor (editor background, gutter, and syntax).
+settings.markdown-color-scheme.default	Default
 file.save-format.docx	Word Document (.docx)
 file.save-format.dotx	Word Template (.dotx)
 file.save-format.odt	OpenDocument Text (.odt)
@@ -2341,7 +2344,6 @@ submission-copy.suffix	submission
 submission-copy.review	Review the prepared submission copy
 submission-copy.save	Choose save location…
 submission-copy.saved	Saved submission copy: {file}
-file.open-public-pki	Open public PKI material
 settings.ai	AI
 settings.associations	File associations
 settings.assoc.note	The files of the checked extensions are listed under "Open with ibisOffice", and Explorer shows their thumbnails (large icons) and previews drawn by ibisOffice. Unchecking one takes all of it away and gives back what another program (Office) had.

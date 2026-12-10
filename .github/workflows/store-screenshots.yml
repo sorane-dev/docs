@@ -76,7 +76,7 @@ jobs:
         run: |
           scripts/bundle-macos.sh
           python scripts/store-screenshots/capture.py macos \
-            target/debug/Docs.app/Contents/MacOS/ibisOffice "$RUNNER_TEMP/ja-JP-macos"
+            target/debug/soraneDocs.app/Contents/MacOS/ibisOffice "$RUNNER_TEMP/ja-JP-macos"
 
       - name: Build simulator app
         id: ios-build

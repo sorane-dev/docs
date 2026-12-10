@@ -692,6 +692,8 @@ pub fn parse_markdown_fragment_blocks(
     let mut ctx = ParseContext {
         target: MarkdownTarget::Document,
         section_default_direction: doc.page.direction,
+        page: doc.page,
+        pending_plantuml: HashMap::new(),
         next_id: doc.new_id().max(10),
         next_shape_id: doc.new_shape_id().max(10),
         next_media_id: media.iter().map(|m| m.id.0).max().unwrap_or(0) + 1,
@@ -1769,6 +1771,8 @@ enum MarkdownTarget {
 struct ParseContext<'a> {
     target: MarkdownTarget,
     section_default_direction: CellDirection,
+    page: PageSetup,
+    pending_plantuml: HashMap<u32, PendingPlantUml>,
     next_id: u32,
     next_shape_id: u64,
     next_media_id: u64,
@@ -2020,6 +2024,8 @@ fn parse_markdown_into(
     let mut ctx = ParseContext {
         target,
         section_default_direction: doc.page.direction,
+        page: doc.page,
+        pending_plantuml: HashMap::new(),
         next_id: doc.new_id().max(10),
         next_shape_id: doc.new_shape_id().max(10),
         next_media_id: media.iter().map(|m| m.id.0).max().unwrap_or(0) + 1,
@@ -2086,6 +2092,7 @@ fn parse_markdown_into(
     }
 
     ctx.section_default_direction = doc.page.direction;
+    ctx.page = doc.page;
 
     while let Some((xml, rest)) = bibliography_fence(body_text) {
         doc.bibliography_sources.push(xml.to_owned());
@@ -2140,6 +2147,8 @@ fn parse_markdown_into(
     {
         return Err(Error::new("最後のセクション設定は本文の末尾に置いてください"));
     }
+
+    ctx.page = doc.page;
 
     let first_existing_para_id = doc.body.iter().find_map(|b| match b {
         Block::Paragraph(p) => Some(p.id),
@@ -2380,6 +2389,20 @@ fn resolve_all_blocks(blocks: &mut [Block], styles: &FlowStyles) {
             }
         }
     }
+}
+
+/// Entries of the generated guideline TOC, whose page fields can be refreshed
+/// independently of its template-specific layout once pagination is available.
+pub fn guideline_toc_entries(doc: &FlowDocument) -> Option<std::ops::RangeInclusive<usize>> {
+    let start = doc.body.iter().position(|block| matches!(block, Block::Paragraph(p)
+        if p.bookmarks.iter().any(|name| name == document_template::TOC_HEADING_BOOKMARK)))? + 1;
+    let Block::Paragraph(first) = doc.body.get(start)? else { return None };
+    if !first.field_start.as_deref().is_some_and(|code| code.trim_start().starts_with("TOC")) {
+        return None;
+    }
+    let end = start + doc.body[start..].iter().position(|block| matches!(block, Block::Paragraph(p) if p.field_end))?;
+    doc.body[start..=end].iter().any(|block| matches!(block, Block::Paragraph(p)
+        if p.runs.iter().any(|run| matches!(run.kind, FlowRunKind::PageRef { .. })))).then_some(start..=end)
 }
 
 fn populate_toc_blocks(doc: &mut FlowDocument) {
@@ -3814,7 +3837,11 @@ fn parse_blocks_with_lines(
     footnote_defs: &mut HashMap<String, String>,
     block_lines: Option<&mut Vec<std::ops::Range<usize>>>,
 ) -> Result<Vec<Block>, Error> {
-    parse_blocks_at_quote_depth(body_text, ctx, footnote_defs, 0, block_lines)
+    let mut blocks = parse_blocks_at_quote_depth(body_text, ctx, footnote_defs, 0, block_lines)?;
+    if !ctx.pending_plantuml.is_empty() {
+        render_plantuml_in_sections(&mut blocks, ctx);
+    }
+    Ok(blocks)
 }
 
 fn parse_blocks_at_quote_depth(
@@ -6073,17 +6100,20 @@ fn is_fenced_line<'a>(line: &'a str, fence: &mut Option<&'a str>) -> bool {
 }
 
 const BPMN_YAML_DIAGNOSTIC_PREFIX: &str = "BPMN YAML: ";
+const PLANTUML_DIAGNOSTIC_PREFIX: &str = "PlantUML: ";
 
 /// Recover the editable fence, omitting the derived diagnostic shown in Office.
 fn literal_diagram_fence(text: &str) -> Option<&str> {
-    let (text, diagnostic) = if text.starts_with(BPMN_YAML_DIAGNOSTIC_PREFIX) {
-        (text.split_once('\n')?.1, true)
+    let (text, languages): (_, &[&str]) = if text.starts_with(BPMN_YAML_DIAGNOSTIC_PREFIX) {
+        (text.split_once('\n')?.1, &["bpmn-yaml"])
+    } else if text.starts_with(PLANTUML_DIAGNOSTIC_PREFIX) {
+        (text.split_once('\n')?.1, &["plantuml", "puml"])
     } else {
-        (text, false)
+        (text, &["bpmn-yaml", "mermaid"])
     };
     let (first, remaining) = text.split_once('\n')?;
     let (marker, info) = opening_fence(first)?;
-    if info != "bpmn-yaml" && (diagnostic || info != "mermaid") {
+    if !languages.contains(&info) {
         return None;
     }
     let mut lines = remaining.lines();
@@ -6096,35 +6126,81 @@ fn is_literal_diagram_fence(text: &str) -> bool {
     literal_diagram_fence(text).is_some()
 }
 
+struct PendingPlantUml {
+    fence_lang: String,
+    fence_info: String,
+    content: String,
+}
+
+const DIAGRAM_EMU_PER_PX: i64 = 9_525;
+const DIAGRAM_SPACING: i64 = 6 * EMU_PER_PT;
+
+fn plantuml_body_area(page: &PageSetup) -> EmuSize {
+    let width = page.size.width - page.left - page.right - if page.gutter_at_top { 0 } else { page.gutter };
+    let width = page.columns.layout(width).into_iter().map(|(_, width)| width).min().unwrap_or(width);
+    let height = page.size.height - page.top - page.bottom - if page.gutter_at_top { page.gutter } else { 0 };
+    EmuSize::new(width.max(1), (height - 2 * DIAGRAM_SPACING).max(1))
+}
+
 fn build_plantuml_block(
     fence_lang: &str,
     fence_info: &str,
     content: &str,
     ctx: &mut ParseContext<'_>,
 ) -> Block {
-    let rendered = crate::mermaid::render_plantuml(content);
-    let has_blocking = rendered
-        .unsupported
-        .iter()
-        .any(|u| matches!(u.kind, "macro" | "timing" | "diagram-type"));
-    if !has_blocking
-        && let Some(crate::mermaid::MermaidOutput::Svg {
-            bytes,
-            width_px,
-            height_px,
-        }) = rendered.output
-    {
-        let marker = format!("__plantuml__:{fence_lang}");
-        return build_diagram_svg_paragraph(bytes, width_px, height_px, &marker, content, ctx);
+    if ctx.target == MarkdownTarget::Document {
+        let id = ctx.fresh_id();
+        ctx.pending_plantuml.insert(id, PendingPlantUml {
+            fence_lang: fence_lang.to_owned(), fence_info: fence_info.to_owned(), content: content.to_owned(),
+        });
+        return Block::Paragraph(FlowParagraph { id, ..FlowParagraph::default() });
     }
-    let mut block = build_code_block(content, ctx);
-    if let Block::Paragraph(paragraph) = &mut block
-        && let Some(style) = ctx.code_language_style(fence_info)
-    {
-        paragraph.style = Some(style);
-        paragraph.resolve(&ctx.styles);
+    render_plantuml_block(fence_lang, fence_info, content, None, ctx)
+}
+
+fn render_plantuml_in_sections(blocks: &mut [Block], ctx: &mut ParseContext<'_>) {
+    let mut area = plantuml_body_area(&ctx.page);
+    // Section properties belong to the preceding content and may sit on the diagram itself.
+    for block in blocks.iter_mut().rev() {
+        let Block::Paragraph(paragraph) = block else { continue };
+        if let Some(section) = &paragraph.section {
+            area = plantuml_body_area(&section.page);
+        }
+        let Some(pending) = ctx.pending_plantuml.remove(&paragraph.id) else { continue };
+        let Block::Paragraph(mut rendered) = render_plantuml_block(
+            &pending.fence_lang, &pending.fence_info, &pending.content, Some(area), ctx,
+        ) else { unreachable!("PlantUML produces a picture or code paragraph") };
+        rendered.id = paragraph.id;
+        rendered.section = paragraph.section.take();
+        rendered.section_break = paragraph.section_break;
+        *paragraph = rendered;
     }
-    block
+}
+
+fn render_plantuml_block(
+    fence_lang: &str,
+    fence_info: &str,
+    content: &str,
+    area: Option<EmuSize>,
+    ctx: &mut ParseContext<'_>,
+) -> Block {
+    let to_px = |emu: i64| (emu / DIAGRAM_EMU_PER_PX).clamp(1, u32::MAX as i64) as u32;
+    let viewport = area.map(|area| (to_px(area.width), to_px(area.height)));
+    let rendered = crate::mermaid::render_plantuml_in_viewport(content, viewport);
+    let has_blocking = rendered.unsupported.iter().any(|u| matches!(u.kind, "macro" | "timing" | "diagram-type"));
+    if !has_blocking {
+        if let Some(issue) = rendered.unsupported.iter().find(|u| u.kind == "fit") {
+            let mut text = format!("{PLANTUML_DIAGNOSTIC_PREFIX}{}\n", issue.reason);
+            write_named_fence(fence_lang, content, &mut text);
+            return build_code_block(text.trim_end_matches('\n'), ctx);
+        }
+        if let Some(crate::mermaid::MermaidOutput::Svg { bytes, width_px, height_px }) = rendered.output {
+            let marker = format!("__plantuml__:{fence_lang}");
+            let size = diagram_picture_size(width_px, height_px, area);
+            return build_sized_picture_paragraph(MediaFormat::Svg, bytes, size, &marker, content, ctx);
+        }
+    }
+    build_styled_code_block(content, fence_info, ctx)
 }
 
 fn build_mermaid_svg_paragraph(
@@ -6157,16 +6233,33 @@ fn build_picture_paragraph(
     content: &str,
     ctx: &mut ParseContext<'_>,
 ) -> Block {
-    const EMU_PER_PX: i64 = 9_525;
-    let raw_w = (width_px.max(1) as i64) * EMU_PER_PX;
-    let raw_h = (height_px.max(1) as i64) * EMU_PER_PX;
+    let size = diagram_picture_size(width_px, height_px, None);
+    build_sized_picture_paragraph(format, bytes, size, marker_title, content, ctx)
+}
+
+fn diagram_picture_size(width_px: u32, height_px: u32, area: Option<EmuSize>) -> EmuSize {
+    let raw_w = width_px.max(1) as i64 * DIAGRAM_EMU_PER_PX;
+    let raw_h = height_px.max(1) as i64 * DIAGRAM_EMU_PER_PX;
+    if let Some(area) = area {
+        let scale = (area.width as f64 / raw_w as f64).min(area.height as f64 / raw_h as f64).min(1.0);
+        return EmuSize::new(((raw_w as f64 * scale).floor() as i64).max(1), ((raw_h as f64 * scale).floor() as i64).max(1));
+    }
     let max_w = 6 * EMU_PER_INCH;
-    let (width, height) = if raw_w > max_w {
-        let scaled_h = (raw_h * max_w / raw_w).max(EMU_PER_PT * 10);
-        (max_w, scaled_h)
+    if raw_w > max_w {
+        EmuSize::new(max_w, (raw_h * max_w / raw_w).max(EMU_PER_PT * 10))
     } else {
-        (raw_w, raw_h)
-    };
+        EmuSize::new(raw_w, raw_h)
+    }
+}
+
+fn build_sized_picture_paragraph(
+    format: MediaFormat,
+    bytes: Vec<u8>,
+    size: EmuSize,
+    marker_title: &str,
+    content: &str,
+    ctx: &mut ParseContext<'_>,
+) -> Block {
     let media_id = ctx.fresh_media_id();
     ctx.media.push(Media {
         id: media_id,
@@ -6181,14 +6274,14 @@ fn build_picture_paragraph(
         style: ctx.styles.default_paragraph.clone(),
         direct: ParaFormat {
             align: Some(FlowAlign::Center),
-            before: Some(6 * EMU_PER_PT),
-            after: Some(6 * EMU_PER_PT),
+            before: Some(DIAGRAM_SPACING),
+            after: Some(DIAGRAM_SPACING),
             ..ParaFormat::default()
         },
         runs: vec![FlowRun::new(
             FlowRunKind::Picture {
                 media: media_id,
-                size: EmuSize::new(width, height),
+                size,
                 look,
             },
             FlowRunStyle::default(),
@@ -14508,6 +14601,62 @@ xychart horizontal
         }).collect();
         let expected: Vec<_> = markdown.lines().filter(|line| !line.is_empty()).collect();
         assert_eq!(actual, expected, "{exported}");
+    }
+
+    #[test]
+    fn plantuml_sequence_uses_dads_width_and_preserves_the_source_on_export() {
+        let source = r#"@startuml
+participant "ポリシー担当" as A
+participant "ルート認証局" as B
+participant "下位認証局" as C
+participant "検証サービス" as D
+participant "利用者端末" as E
+A -> B : 証明書ポリシーを改定し利用できるアルゴリズムを追加
+B -> C : 新しい下位認証局証明書を発行
+C -> E : 端末に新しい証明書を発行
+D -> E : 検証に利用できる信頼アンカーの更新状況を確認
+E -> E : 右端にある端末からローカル検証ログを送る
+note right of E : 端末の更新手順は本文を参照
+@enduml"#;
+        let md = format!("---\ndesign_system: dads\ndoc_template: ds-guideline\n---\n\n```plantuml\n{source}\n```\n");
+        let opened = open_markdown(md.into_bytes()).unwrap();
+        let pres = &opened.presentation;
+        let flow = pres.flow.as_ref().unwrap();
+        let (size, media) = flow.body.iter().filter_map(|block| match block {
+            Block::Paragraph(p) => p.runs.iter().find_map(|run| match &run.kind {
+                FlowRunKind::Picture { look, size, media } if look.alt_text.title == "__plantuml__:plantuml" => {
+                    assert_eq!(look.alt_text.description.trim_end(), source);
+                    Some((size, media))
+                }
+                _ => None,
+            }),
+            _ => None,
+        }).next().expect("readable PlantUML picture");
+        let area = plantuml_body_area(&flow.page);
+        assert!(size.width <= area.width && size.height <= area.height);
+        let svg = &pres.media.iter().find(|part| part.id == *media).unwrap().data;
+        let svg = std::str::from_utf8(svg).unwrap();
+        let (width_px, height_px) = parse_svg_dimensions(svg);
+        let scale = (size.width as f64 / (width_px as i64 * DIAGRAM_EMU_PER_PX) as f64)
+            .min(size.height as f64 / (height_px as i64 * DIAGRAM_EMU_PER_PX) as f64);
+        assert!(11.5 * 0.75 * scale >= 7.5, "{svg}");
+
+        let docx = opened.source.save(pres, Default::default()).unwrap();
+        assert!(export_docx_to_markdown(&docx).unwrap().contains(source));
+    }
+
+    #[test]
+    fn plantuml_sequence_reports_an_unreadable_section_and_roundtrips_the_fence() {
+        let source = "@startuml\nA -> B : 確認\n@enduml";
+        let md = format!("```puml\n{source}\n```\n\n::: section {{\"break\":\"end\",\"columns\":12,\"column_gap\":0}}\n");
+        let docx = import_markdown_to_docx_bytes(md.as_bytes()).unwrap();
+        let opened = crate::read(&docx).unwrap();
+        let flow = opened.flow.as_ref().unwrap();
+        assert!(flow.body.iter().any(|block| matches!(block, Block::Paragraph(p)
+            if p.runs.iter().any(|run| matches!(&run.kind, FlowRunKind::Text(text) if text.starts_with(PLANTUML_DIAGNOSTIC_PREFIX))))));
+        let exported = export_docx_to_markdown(&docx).unwrap();
+        assert!(exported.contains(&format!("```puml\n{source}\n```")), "{exported}");
+        assert!(!exported.contains(PLANTUML_DIAGNOSTIC_PREFIX), "{exported}");
     }
 
     #[test]

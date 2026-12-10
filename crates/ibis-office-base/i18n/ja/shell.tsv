@@ -875,6 +875,9 @@ editor.csv.loading	CSV を読み込み中... ({rows} 行読み込み済み)
 shell.embed.download	ダウンロード
 shell.embed.close	閉じる
 settings.view.scrollbars-always	スクロール バーを常に表示する
+settings.markdown-color-scheme	Markdown エディターのカラースキーム
+settings.markdown-color-scheme.note	Markdown ソースエディター用の Zed 互換カラースキーム（エディター背景・ガター・構文色）です。
+settings.markdown-color-scheme.default	既定
 file.save-format.docx	Word 文書 (.docx)
 file.save-format.dotx	Word テンプレート (.dotx)
 file.save-format.odt	OpenDocument テキスト (.odt)
@@ -2339,7 +2342,6 @@ submission-copy.suffix	提出用
 submission-copy.review	提出用コピーの内容を確認してください
 submission-copy.save	保存先を選ぶ…
 submission-copy.saved	提出用コピー「{file}」を保存しました
-file.open-public-pki	公開 PKI 資料から開く
 settings.ai	AI
 settings.associations	拡張子の関連付け
 settings.assoc.note	チェックした拡張子のファイルを、「ibisOffice で開く」の一覧に入れ、エクスプローラーでサムネイル（大きいアイコン）とプレビューを ibisOffice の描画で出します。チェックを外すと、すべて取り除き、ほかのアプリ（Office など）の設定が元に戻ります。

@@ -124,6 +124,7 @@ pub mod open_guard;
 pub mod chrome;
 pub mod links;
 pub mod markdown_split;
+pub mod markdown_theme;
 pub mod markdown_view;
 mod assistant_document_links;
 pub mod busy_mark;

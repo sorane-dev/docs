@@ -44,10 +44,12 @@ pub fn statement_markdown(
     };
     let selector =
         serde_json::to_string(chart_concept).map_err(|error| Error::new(error.to_string()))?;
+    let facts_json = encode_facts(&source)?;
+    let facts_sha256 = facts_digest(&facts_json);
     let markdown = format!(
-        "---\nx-ibis-format: edinet-statement\nchart_concept: {selector}\n---\n\n# EDINET 財務レポート\n"
+        "---\nx-ibis-format: edinet-statement\nchart_concept: {selector}\nfacts_sha256: \"{facts_sha256}\"\n---\n\n# EDINET 財務レポート\n"
     );
-    render(&source, &markdown)
+    render(&source, &markdown, facts_json)
 }
 
 /// Rebuild all views from the authoring Markdown and its portable facts file.
@@ -55,7 +57,21 @@ pub fn render_statement_markdown(
     source_markdown: &str,
     facts_json: &[u8],
 ) -> Result<MarkdownReport, Error> {
-    render(&read_facts(facts_json)?, source_markdown)
+    let source = read_facts(facts_json)?;
+    let facts_json = encode_facts(&source)?;
+    render(&source, source_markdown, facts_json)
+}
+
+// Hash the same normalized v1 representation that we write to facts.json,
+// so reformatting or reordering JSON keys does not change the pairing.
+fn encode_facts(source: &Source) -> Result<String, Error> {
+    serde_json::to_string_pretty(source)
+        .map(|text| text + "\n")
+        .map_err(|error| Error::new(error.to_string()))
+}
+
+fn facts_digest(facts_json: &str) -> String {
+    format!("{:x}", Sha256::digest(facts_json.as_bytes()))
 }
 
 fn read_facts(facts_json: &[u8]) -> Result<Source, Error> {
@@ -106,13 +122,27 @@ fn chart_values(row: &StatementRow) -> Option<[f64; 2]> {
 #[derive(Deserialize)]
 struct Settings {
     chart_concept: String,
+    // Reports generated before pairing was introduced have no digest.
+    facts_sha256: Option<String>,
 }
 
-fn render(source: &Source, source_markdown: &str) -> Result<MarkdownReport, Error> {
+fn render(
+    source: &Source,
+    source_markdown: &str,
+    facts_json: String,
+) -> Result<MarkdownReport, Error> {
     let (frontmatter, authored) = crate::markdown::roundtrip::frontmatter(source_markdown)
         .ok_or_else(|| Error::new("Expected YAML front matter in the EDINET Markdown source"))?;
     let settings: Settings = serde_saphyr::from_str(frontmatter)
         .map_err(|error| Error::new(format!("Invalid EDINET Markdown settings: {error}")))?;
+    if settings
+        .facts_sha256
+        .is_some_and(|expected| expected != facts_digest(&facts_json))
+    {
+        return Err(Error::new(
+            "EDINET facts.json does not match its Markdown source; restore the original pair",
+        ));
+    }
     let (heading, intro) = authored
         .trim()
         .split_once('\n')
@@ -232,8 +262,6 @@ fn render(source: &Source, source_markdown: &str) -> Result<MarkdownReport, Erro
          ```chart\ntype: column\ntitle: 前期と当期のXBRL記録値\ncategories: [前期, 当期]\nseries:\n- 記録値: [{prior:.15e}, {current:.15e}]\n```\n\n---\n\n\
          # 出典\n\n{provenance}"
     );
-    let facts_json =
-        serde_json::to_string_pretty(source).map_err(|error| Error::new(error.to_string()))? + "\n";
     Ok(MarkdownReport {
         source_markdown: source_markdown.to_owned(),
         facts_json,

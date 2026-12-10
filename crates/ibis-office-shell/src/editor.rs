@@ -6142,7 +6142,6 @@ impl Render for BaseEditor {
             .on_action(cx.listener(|this, _: &crate::actions::StartNewVisioDraft, window, cx| {
                 this.new_visio_draft(window, cx);
             }))
-            .on_action(cx.listener(|this, action: &crate::actions::OpenPublicPki, _, cx| this.open_public_pki(&action.id, cx)))
             .on_action(cx.listener(|this, _: &crate::actions::StartNewDrawing, window, cx| this.new_file(ibis_formats::Kind::Diagram, window, cx)))
             .on_action(cx.listener(|this, _: &crate::actions::AndroidBack, window, cx| {
                 if this.handle_back(window, cx) == crate::back_button::BackOutcome::LeaveApp {

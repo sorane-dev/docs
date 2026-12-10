@@ -312,8 +312,9 @@ PEM はブロックごとに表示します。ETSI Trusted List／LOTL と Adobe
 
 ### 公開 PKI 資料の取得と信頼リストの関係図
 
-**ファイル → 公開 PKI 資料から開く** で公式配布元を選びます。EU LOTL、オーストリア
-の信頼リスト、Adobe AATL、日本の GPKI、米国の FPKI、ISRG Root X1 CRL を登録しています。
+開始画面の **サンプル → サンプル集 → 公開 PKI 資料** で公式配布元の資料を選びます。
+EU LOTL、オーストリアの信頼リスト、Adobe AATL、日本の GPKI、米国の FPKI、
+ISRG Root X1 CRL を閲覧できます。Web では [サンプルギャラリー](https://docs.sorane.dev/gallery/#public-pki) からも開けます。
 デスクトップでは配布元から取得して、資料に取得日時と SHA-256 を表示します。読み取れた
 ファイルをアプリデータの `ibisOffice/public-pki` に保存し、更新に失敗したときは前回の
 取得分をその日時とともに開きます。Web は登録済みの資料を同一オリジン経由で開きます。
@@ -399,6 +400,10 @@ cargo run --locked -p ibis-formats --bin ibis-edinet-report -- \
 表と本文は元の桁を保持し、グラフは描画用の浮動小数点数で表します。
 
 元のZIPを持ち運ばなくても、同じフォルダーにある `source.md` と `facts.json` から再出力できます。
+新しく生成した原稿には対応するファクトを照合する `facts_sha256` が入り、別の開示の
+`facts.json` が入っている場合は再出力を止めます。原稿を編集するときもこの値は変更せず、
+同時に生成した `facts.json` と組にして管理してください。照合値がない旧原稿は従来どおり
+読み込めますが、取り違えは検出しません。
 たとえば原稿の `chart_concept` を `OperatingProfitLossIFRS` に変えて次を実行すると、
 比較対象が営業利益に切り替わります。原稿の最初の見出しをレポートとスライドの題名に、
 続く本文をレポートの導入に使います。出力先は新規フォルダーです。

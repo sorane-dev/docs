@@ -50,6 +50,8 @@ fn classify_algorithm_text(text: &str) -> RiskLevel {
     }
     if lower.contains("ml-dsa")
         || lower.contains("slh-dsa")
+        || lower.contains("fn-dsa")
+        || lower.contains("falcon")
         || lower.contains("hss-lms")
         || lower.contains("xmss")
         || lower.contains("2.16.840.1.101.3.4.3.17")

@@ -669,7 +669,11 @@ mod tests {
         assert!(report.slides_markdown.contains("営業収益"));
         use crate::xbrl::edinet::{is_statement_markdown, statement_chart_concepts};
         assert!(is_statement_markdown(&report.source_markdown, false));
-        let legacy = report.source_markdown.replace("x-ibis-format: edinet-statement\n", "");
+        assert!(report.source_markdown.contains("facts_sha256: "));
+        let legacy = report.source_markdown.lines()
+            .filter(|line| !line.starts_with("facts_sha256: ") && !line.starts_with("x-ibis-format: "))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(is_statement_markdown(&legacy, true));
         assert!(!is_statement_markdown(&legacy, false));
         let selector = "http://disclosure.edinet-fsa.go.jp/taxonomy/jppfs/2023-12-01/jppfs_cor#Revenue";
@@ -695,6 +699,22 @@ mod tests {
         assert_eq!(regenerated.slides_markdown, report.slides_markdown);
         assert_eq!(regenerated.report_html, report.report_html);
         assert_eq!(regenerated.facts_json, report.facts_json);
+        let different_instance = instance.replace(">12</s:Revenue>", ">9876</s:Revenue>");
+        let different = crate::xbrl::edinet::statement_markdown(
+            &filing(&different_instance), &taxonomy, "urn:statement", "Revenue",
+        ).unwrap();
+        let different_facts = different.facts_json.as_bytes();
+        assert!(different.report_markdown.contains("**9876**"));
+        let mismatch = crate::xbrl::edinet::render_statement_markdown(&saved, different_facts)
+            .err().expect("the other filing must not render under this source");
+        assert!(mismatch.to_string().contains("does not match its Markdown source"));
+        let legacy_report = crate::xbrl::edinet::render_statement_markdown(
+            &legacy, report.facts_json.as_bytes(),
+        ).unwrap();
+        assert_eq!(legacy_report.chart_summary, report.chart_summary);
+        let compact = serde_json::from_str::<serde_json::Value>(&report.facts_json)
+            .unwrap().to_string();
+        assert!(crate::xbrl::edinet::render_statement_markdown(&saved, compact.as_bytes()).is_ok());
         let deck = crate::markdown::open_markdown_presentation(report.slides_markdown.into_bytes()).unwrap();
         assert_eq!(deck.presentation.slides.len(), 4);
         assert!(deck.presentation.slides[2].shapes.iter().any(|shape| {
