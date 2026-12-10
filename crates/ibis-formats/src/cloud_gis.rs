@@ -300,7 +300,11 @@ fn render_pmtiles(data: &[u8]) -> Result<(String, Option<String>), Error> {
             let cursor = raw_meta;
             // Skip minimal 10-byte gzip header if standard, fallback to inflate
             if cursor.len() > 18 {
-                miniz_oxide::inflate::decompress_to_vec(&cursor[10..cursor.len() - 8]).ok()
+                miniz_oxide::inflate::decompress_to_vec_with_limit(
+                    &cursor[10..cursor.len() - 8],
+                    4 * 1024 * 1024,
+                )
+                .ok()
             } else {
                 None
             }
@@ -449,5 +453,16 @@ mod tests {
         fgb[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(is_flatgeobuf(&fgb));
         assert!(to_markdown(&fgb).is_err());
+    }
+
+    #[test]
+    fn handles_corrupt_gzip_pmtiles_metadata_without_panic() {
+        let mut pmt = vec![0u8; 160];
+        pmt[0..8].copy_from_slice(PMTILES_MAGIC);
+        pmt[24..32].copy_from_slice(&127u64.to_le_bytes()); // meta_off = 127
+        pmt[32..40].copy_from_slice(&20u64.to_le_bytes()); // meta_len = 20
+        pmt[97] = 2; // internal_comp = gzip
+        pmt[127..129].copy_from_slice(b"\x1f\x8b");
+        assert!(to_markdown(&pmt).is_ok());
     }
 }
