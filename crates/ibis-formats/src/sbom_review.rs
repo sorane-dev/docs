@@ -18,11 +18,16 @@ pub use crypto::refresh_migration_ledger_xlsx as refresh_cbom_migration_xlsx;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod build_search;
 mod ledger;
+mod sarif_vex;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub use build_search::{
     search_crypto_xlsx as search_cbom_builds_xlsx, search_xlsx as search_sbom_builds_xlsx,
 };
 pub use ledger::{can_refresh, open_action_queue, refresh_xlsx};
+pub use sarif_vex::{
+    export_openvex_from_workbook, extract_spdx_inventory, refresh_sarif_review_xlsx,
+    sarif_review_xlsx,
+};
 
 type Package = (String, String);
 type Inventory = BTreeMap<Package, BTreeSet<String>>;
