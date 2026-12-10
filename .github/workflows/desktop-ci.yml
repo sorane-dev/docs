@@ -106,6 +106,8 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || !inputs.appimage_only
     name: ${{ matrix.name }}
     needs: validate-source
+    outputs:
+      macos_artifact_id: ${{ matrix.platform == 'macos-arm64' && steps.upload_desktop.outputs.artifact-id || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -403,6 +405,7 @@ jobs:
         shell: bash
         run: ${{ matrix.python }} scripts/desktop-ci-info.py artifacts ci-artifact
       - uses: actions/upload-artifact@v4
+        id: upload_desktop
         with:
           name: desktop-ci-${{ matrix.platform }}
           path: ci-artifact/
@@ -610,7 +613,10 @@ jobs:
 
   verify-macos-preview:
     name: Verify macOS preview BOMs
-    if: "!cancelled() && needs.validate-source.outputs.publish_macos_preview == 'true'"
+    if: >-
+      !cancelled() &&
+      needs.validate-source.outputs.publish_macos_preview == 'true' &&
+      needs.desktop.outputs.macos_artifact_id != ''
     needs: [validate-source, desktop]
     uses: ./.github/workflows/verify-build-boms.yml
     with:
