@@ -311,9 +311,13 @@ pub fn is_tdnet_zip(data: &[u8]) -> bool {
 }
 
 fn parse_inline_xbrl_facts(data: &[u8], out: &mut Vec<(String, String, String, String)>) -> Result<(), Error> {
-    let text = crate::format_util::decode_text_auto(data);
-    let doc = roxmltree::Document::parse(text.trim_start_matches('\u{FEFF}'))
-        .map_err(|e| Error::new(format!("Invalid Inline XBRL: {e}")))?;
+    let text = crate::format_util::decode_xml_bytes(data);
+    let doc = crate::format_util::parse_xml_bounded(
+        &text,
+        "Inline XBRL",
+        crate::format_util::DEFAULT_MAX_XML_BYTES,
+        crate::format_util::DEFAULT_MAX_XML_NODES,
+    )?;
     for node in doc.descendants().filter(|n| n.is_element()) {
         let local = node.tag_name().name();
         let ns = node.tag_name().namespace().unwrap_or("");

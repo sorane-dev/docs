@@ -20,6 +20,10 @@ pub use crypto::{
     audit_signed_documents_xlsx, cbom_from_tls_scan, crypto_agility_xlsx,
     pqc_milestone_progress_markdown,
 };
+pub use crypto::{
+    ObservedTlsHost, enrich_hosts_from_csv, normalize_kex_group, parse_tls_scan_bytes,
+    tls_hosts_to_cbom_json, tls_posture_summary_xlsx,
+};
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod build_search;
 mod ledger;

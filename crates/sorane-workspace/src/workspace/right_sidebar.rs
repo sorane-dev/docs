@@ -10,7 +10,12 @@ impl SoraneWorkspace {
             return None;
         }
         let theme = cx.theme().clone();
-        let width = clamp_right_sidebar_width(self.right_sidebar_width);
+        let base_width = clamp_right_sidebar_width(self.right_sidebar_width);
+        let width = if self.right_panel == RightPanelKind::Graph && self.graph_expanded {
+            (base_width * 1.75).max(520.0)
+        } else {
+            base_width
+        };
         let active_rel = self.active_vault_relative(cx);
         let active_editor = self.active_editor(cx);
         let ai_active = active_editor
@@ -2077,15 +2082,107 @@ impl SoraneWorkspace {
             }
             RightPanelKind::Graph => match (&self.vault, active_rel.as_deref()) {
                 (Some(vault), Some(rel)) => {
-                    let incoming: Vec<String> = vault
+                    let is_md = |p: &str| {
+                        let l = p.to_ascii_lowercase();
+                        l.ends_with(".md") || l.ends_with(".markdown")
+                    };
+                    let mut incoming: Vec<String> = vault
                         .backlinks_for(rel)
                         .into_iter()
                         .map(|b| b.path)
                         .collect();
-                    let outgoing = vault.outgoing_links_for(rel);
+                    let mut outgoing = vault.outgoing_links_for(rel);
+                    if self.graph_filter_markdown_only {
+                        incoming.retain(|p| is_md(p));
+                        outgoing.retain(|p| is_md(p));
+                    }
+                    let mut hop2_links: Vec<(String, String, LinkDirection)> = Vec::new();
+                    if self.graph_hops >= 2 {
+                        let mut hop1_nodes: Vec<String> = incoming.clone();
+                        for out_p in &outgoing {
+                            if !hop1_nodes.contains(out_p) {
+                                hop1_nodes.push(out_p.clone());
+                            }
+                        }
+                        for n in hop1_nodes.into_iter().take(16) {
+                            for b in vault.backlinks_for(&n) {
+                                if !self.graph_filter_markdown_only || is_md(&b.path) {
+                                    hop2_links.push((n.clone(), b.path, LinkDirection::Incoming));
+                                }
+                            }
+                            for o in vault.outgoing_links_for(&n) {
+                                if !self.graph_filter_markdown_only || is_md(&o) {
+                                    hop2_links.push((n.clone(), o, LinkDirection::Outgoing));
+                                }
+                            }
+                        }
+                    }
+
+                    content = content.child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .pb_1()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("graph-hops-btn")
+                                            .ghost()
+                                            .xsmall()
+                                            .label(if self.graph_hops >= 2 {
+                                                "2-hop"
+                                            } else {
+                                                "1-hop"
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.graph_hops =
+                                                    if this.graph_hops >= 2 { 1 } else { 2 };
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("graph-filter-btn")
+                                            .ghost()
+                                            .xsmall()
+                                            .label(if self.graph_filter_markdown_only {
+                                                "MDのみ"
+                                            } else {
+                                                "全形式"
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.graph_filter_markdown_only =
+                                                    !this.graph_filter_markdown_only;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                Button::new("graph-expand-btn")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(if self.graph_expanded { "縮小" } else { "拡大" })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.graph_expanded = !this.graph_expanded;
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+
                     let graph_w = (width - 16.0).max(180.0);
-                    let graph_h = 280.0_f32;
-                    let layout = compute_local_graph_layout(rel, &incoming, &outgoing, graph_w, graph_h);
+                    let graph_h = if self.graph_expanded { 420.0_f32 } else { 280.0_f32 };
+                    let layout = crate::local_graph::compute_multi_hop_graph_layout(
+                        rel,
+                        &incoming,
+                        &outgoing,
+                        &hop2_links,
+                        graph_w,
+                        graph_h,
+                        self.graph_hops,
+                    );
 
                     let edges = layout.edges.clone();
                     let out_color = theme.accent.opacity(0.65);
