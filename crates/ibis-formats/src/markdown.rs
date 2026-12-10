@@ -105,6 +105,41 @@ pub fn normalised_html(text: &str) -> String {
     normalised.replace("> ", ">").replace(" <", "<")
 }
 
+/// Same as [`normalised_html`] with GFM extensions (tables, strikethrough, tasklists) enabled.
+#[doc(hidden)]
+pub fn normalised_gfm_html(text: &str) -> String {
+    use pulldown_cmark::{Options, Parser, html};
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let mut out = String::new();
+    html::push_html(&mut out, Parser::new_ext(text, opts));
+    let mut normalised = String::new();
+    let mut rest = out.as_str();
+    while !rest.is_empty() {
+        let (flow, pre, after) = match rest.find("<pre") {
+            Some(start) => match rest[start..].find("</pre>") {
+                Some(end) => (&rest[..start], &rest[start..start + end + 6], &rest[start + end + 6..]),
+                None => (&rest[..start], &rest[start..], ""),
+            },
+            None => (rest, "", ""),
+        };
+        let mut previous_space = false;
+        for c in flow.chars() {
+            if c.is_whitespace() {
+                if !previous_space {
+                    normalised.push(' ');
+                }
+                previous_space = true;
+            } else {
+                normalised.push(c);
+                previous_space = false;
+            }
+        }
+        normalised.push_str(pre);
+        rest = after;
+    }
+    normalised.replace("> ", ">").replace(" <", "<")
+}
+
 /// The typeface used when typing an inline code span.
 pub const CODE_FONT: &str = "Courier New";
 

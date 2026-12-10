@@ -7,6 +7,7 @@ on:
       - 'crates/ibis-doc-model/**'
       - 'Cargo.lock'
       - 'scripts/test-data/fetch-commonmark-spec.sh'
+      - 'scripts/test-data/fetch-gfm-spec.sh'
       - '.github/workflows/commonmark-compat.yml'
   pull_request:
     paths:
@@ -14,6 +15,7 @@ on:
       - 'crates/ibis-doc-model/**'
       - 'Cargo.lock'
       - 'scripts/test-data/fetch-commonmark-spec.sh'
+      - 'scripts/test-data/fetch-gfm-spec.sh'
       - '.github/workflows/commonmark-compat.yml'
   workflow_dispatch:
 permissions:
@@ -39,10 +41,16 @@ jobs:
         run: bash scripts/test-data/fetch-commonmark-spec.sh
       - name: Run CommonMark 0.31.2 roundtrip suite (652 examples)
         run: cargo test --locked -p ibis-formats --test commonmark_roundtrip -- --ignored --nocapture
+      - name: Fetch cmark-gfm extensions spec
+        run: bash scripts/test-data/fetch-gfm-spec.sh
+      - name: Run GFM extensions roundtrip baseline
+        run: cargo test --locked -p ibis-formats --test gfm_roundtrip -- --ignored --nocapture
       - name: Upload failures report on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: commonmark-failures
-          path: target/commonmark/failures.tsv
+          name: markdown-compat-failures
+          path: |
+            target/commonmark/failures.tsv
+            target/gfm/failures.tsv
           if-no-files-found: ignore
