@@ -202,6 +202,57 @@ pub fn open(data: &[u8]) -> Result<Opened, Error> {
     crate::save::open_format_preview(md, svg)
 }
 
+fn txt_cell(s: &str) -> ibis_doc_model::CellValue {
+    ibis_doc_model::CellValue::Text(s.to_string().into())
+}
+
+/// Open a SIMA surveying file (`.sim`) as a two-sheet (`測量座標`, `画地`) workbook.
+pub fn open_workbook(data: &[u8]) -> Result<Opened, Error> {
+    use ibis_doc_model::CellValue;
+
+    let (_, points, parcels) = parse_sima(data)?;
+    let mut pt_rows = vec![vec![
+        txt_cell("点番"),
+        txt_cell("点名"),
+        txt_cell("X (北)"),
+        txt_cell("Y (東)"),
+        txt_cell("Z (標高)"),
+    ]];
+    for pt in &points {
+        pt_rows.push(vec![
+            txt_cell(&pt.no),
+            txt_cell(&pt.name),
+            CellValue::Number(pt.x),
+            CellValue::Number(pt.y),
+            pt.z.map(CellValue::Number).unwrap_or(CellValue::Empty),
+        ]);
+    }
+    let mut parcel_rows = vec![vec![
+        txt_cell("区画番号"),
+        txt_cell("名称"),
+        txt_cell("構成点番"),
+    ]];
+    for p in &parcels {
+        parcel_rows.push(vec![
+            txt_cell(&p.no),
+            txt_cell(&p.name),
+            txt_cell(&p.point_nos.join(",")),
+        ]);
+    }
+    crate::workbook_assembly::assemble(|tpl| {
+        Ok(vec![
+            (
+                "測量座標".to_string(),
+                crate::workbook_assembly::table_sheet(tpl, pt_rows)?,
+            ),
+            (
+                "画地".to_string(),
+                crate::workbook_assembly::table_sheet(tpl, parcel_rows)?,
+            ),
+        ])
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
