@@ -63,7 +63,6 @@ impl BaseEditor {
         file.push(item("file.open", "folder_open").shortcut("⌘O").on(|this, window, cx| this.open_file(&crate::actions::Open, window, cx)).into());
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         file.push(item("file.open-folder", "folder_open").on(|this, window, cx| this.pick_folder(window, cx)).into());
-        file.push(crate::chrome_defaults::sub(crate::public_pki::COMMAND, "download", crate::public_pki::entries()));
         file.push(crate::chrome_defaults::sub("file.recent", "schedule", recent_entries(self)));
         file.push(SEP);
         // iOS and Android (K0076): closing the window ends the app, so neither this line nor 終了 is shown.

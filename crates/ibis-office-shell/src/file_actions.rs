@@ -15,6 +15,27 @@ use crate::editor::BaseEditor;
 
 const MAX_BOM_INPUT_BYTES: usize = 32 * 1024 * 1024;
 
+pub(crate) fn resolve_builtin_help_link(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let inner = trimmed
+        .strip_prefix("[[")
+        .and_then(|s| s.strip_suffix("]]"))
+        .unwrap_or(trimmed);
+    let target = inner.split('|').next().unwrap_or(inner).trim();
+    let without_fragment = target.split('#').next().unwrap_or(target).trim();
+    let normalized = without_fragment.trim_start_matches("./");
+    if !normalized.starts_with("help/") {
+        return None;
+    }
+    if crate::public_pki::sample_source(normalized).is_some()
+        || sorane_github::help_file(sorane_github::HelpLocale::Ja, normalized).is_some()
+    {
+        return Some(normalized.to_string());
+    }
+    let with_md = format!("{normalized}.md");
+    sorane_github::help_file(sorane_github::HelpLocale::Ja, &with_md).map(|_| with_md)
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn read_bounded_file(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
     use std::io::Read;
@@ -302,9 +323,23 @@ impl BaseEditor {
         self.show_new(opened, name, window, cx);
     }
 
-    /// Open a built-in localized help page or sample file (`help/index.md`, `help/samples/mynumber-act-ch1.xml`, etc.).
+    /// Open a built-in help link on platforms without a desktop folder to resolve it against.
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    pub fn follow_builtin_help_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(path) = resolve_builtin_help_link(url) else {
+            return false;
+        };
+        self.open_builtin_help(&path, window, cx);
+        true
+    }
+
+    /// Open a built-in help page, bundled sample, or registered public PKI sample.
     pub fn open_builtin_help(&mut self, help_path: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_edit(window, cx);
+        if let Some(source) = crate::public_pki::sample_source(help_path) {
+            self.open_public_pki(source, cx);
+            return;
+        }
         let locale = match crate::i18n::language() {
             crate::i18n::Language::Japanese => sorane_github::HelpLocale::Ja,
             _ => sorane_github::HelpLocale::En,
