@@ -2204,9 +2204,30 @@ mod biff5_tests {
         assert!(crate::read(&xls).is_ok());
     }
 
+    /// An unknown CODEPAGE reads as Windows-1252 (as `xls::biff5` does), and a cell whose font names a character set still uses that one.
     #[test]
-    fn rejects_an_unknown_biff5_code_page() {
-        assert!(to_xlsx(&workbook(u16::MAX)).is_err());
+    fn unknown_biff5_code_page_reads_as_windows_1252() {
+        let xlsx = to_xlsx(&workbook(u16::MAX)).unwrap();
+        let zip = crate::zip::Archive::new(&xlsx).unwrap();
+        let sheet = String::from_utf8(zip.read("xl/worksheets/sheet1.xml").unwrap().unwrap()).unwrap();
+        assert!(sheet.contains("<t xml:space=\"preserve\">\u{2022}\\</t>"), "{sheet}");
+        assert!(sheet.contains("Яф"), "{sheet}");
+    }
+
+    /// An Excel 95 RSTRING (a text cell with formatting runs) keeps its text, in its font's character set.
+    #[test]
+    fn biff5_rich_text_cell_keeps_its_text() {
+        let mut stream = crate::cfb::stream(&workbook(932), "Book").unwrap().to_vec();
+        // C1 (XF 1: the Cyrillic font) as an RSTRING: its text, then one run (BIFF5: an 8-bit count, then character index and font).
+        let label = [0x04, 0x02, 10, 0, 0, 0, 2, 0, 1, 0, 2, 0, 0xdf, 0xf4];
+        let at = stream.windows(label.len()).position(|w| w == label).unwrap();
+        let rstring = [0xD6, 0x00, 13, 0, 0, 0, 2, 0, 1, 0, 2, 0, 0xdf, 0xf4, 1, 0, 1];
+        stream.splice(at..at + label.len(), rstring);
+        let xls = ibis_ooxml::cfb::write(&[ibis_ooxml::cfb::Item::stream("Book", stream)]);
+        let xlsx = to_xlsx(&xls).unwrap();
+        let zip = crate::zip::Archive::new(&xlsx).unwrap();
+        let sheet = String::from_utf8(zip.read("xl/worksheets/sheet1.xml").unwrap().unwrap()).unwrap();
+        assert!(sheet.contains("Яф"), "{sheet}");
     }
 }
 

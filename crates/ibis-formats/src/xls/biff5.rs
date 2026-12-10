@@ -16,6 +16,8 @@ pub(super) fn is_biff5(recs: &[Record<'_>]) -> bool {
 
 fn encoding_of(code_page: u16) -> &'static encoding_rs::Encoding {
     match code_page {
+        866 => encoding_rs::IBM866,
+        874 => encoding_rs::WINDOWS_874,
         932 => encoding_rs::SHIFT_JIS,
         936 => encoding_rs::GBK,
         949 => encoding_rs::EUC_KR,
@@ -28,9 +30,31 @@ fn encoding_of(code_page: u16) -> &'static encoding_rs::Encoding {
         1256 => encoding_rs::WINDOWS_1256,
         1257 => encoding_rs::WINDOWS_1257,
         1258 => encoding_rs::WINDOWS_1258,
-        10000 => encoding_rs::MACINTOSH,
+        10000 | 32768 => encoding_rs::MACINTOSH,
         _ => encoding_rs::WINDOWS_1252,
     }
+}
+
+/// The code page a FONT's character set (its byte 12) stands for: in BIFF5 a cell's font overrides the workbook's CODEPAGE for its byte string
+/// (OpenOffice's Excel File Format, §5.45). `None`: the font names no particular one (ANSI, default, symbol, ...), so the workbook's is used.
+fn charset_code_page(charset: u8) -> Option<u16> {
+    Some(match charset {
+        77 => 10000,
+        128 => 932,
+        129 => 949,
+        134 => 936,
+        136 => 950,
+        161 => 1253,
+        162 => 1254,
+        163 => 1258,
+        177 => 1255,
+        178 => 1256,
+        186 => 1257,
+        204 => 1251,
+        222 => 874,
+        238 => 1250,
+        _ => return None,
+    })
 }
 
 /// A text as the `unicode string` of BIFF8 holds it: the character count (16 bits when `wide_count`, else 8), then 1 for 16-bit characters.
@@ -69,6 +93,15 @@ pub(super) fn upgrade(stream: &[u8], recs: &[Record<'_>]) -> Result<Vec<u8>, Err
     let code_page = recs.iter().find(|r| r.id == 0x0042).and_then(|r| u16_at(r.data, 0)).unwrap_or(1252);
     let enc = encoding_of(code_page);
     let text = |bytes: &[u8]| enc.decode_without_bom_handling(bytes).0.into_owned();
+    // Each FONT's code page (when its character set names one) and each XF's font, for the cells' byte strings.
+    let mut font_code_pages: Vec<Option<u16>> = Vec::new();
+    let mut xf_fonts: Vec<u16> = Vec::new();
+    let cell_text = |font_code_pages: &[Option<u16>], xf_fonts: &[u16], xf: u16, bytes: &[u8]| {
+        // Excel skips FONT index 4.
+        let font = xf_fonts.get(xf as usize).map(|&font| if font >= 5 { font as usize - 1 } else { font as usize });
+        let enc = font.and_then(|font| font_code_pages.get(font).copied().flatten()).map_or(enc, encoding_of);
+        enc.decode_without_bom_handling(bytes).0.into_owned()
+    };
     // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
     let mut offsets = Vec::with_capacity(recs.len());
     let mut at = 0usize;
@@ -106,6 +139,7 @@ pub(super) fn upgrade(stream: &[u8], recs: &[Record<'_>]) -> Result<Vec<u8>, Err
             }
             0x000A | 0x0022 | 0x0092 => out.record(r.id, d),
             0x0031 if in_globals => {
+                font_code_pages.push(d.get(12).copied().and_then(charset_code_page));
                 let cch = d.get(14).copied().unwrap_or(0) as usize;
                 let name = text(d.get(15..15 + cch).unwrap_or(&[]));
                 let mut b = d.get(..14.min(d.len())).unwrap_or(&[]).to_vec();
@@ -135,6 +169,7 @@ pub(super) fn upgrade(stream: &[u8], recs: &[Record<'_>]) -> Result<Vec<u8>, Err
                 };
                 let (top, left, right, bottom) = (lines & 7, (lines >> 3) & 7, (lines >> 6) & 7, (area >> 22) & 7);
                 let (top_c, left_c, right_c, bottom_c) = ((lines >> 9) & 0x7F, (lines >> 16) & 0x7F, (lines >> 23) & 0x7F, (area >> 25) & 0x7F);
+                xf_fonts.push(u16_at(d, 0).unwrap_or(0));
                 // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
                 let mut b = Vec::with_capacity(20);
                 b.extend_from_slice(&u16_at(d, 0).unwrap_or(0).to_le_bytes());
@@ -164,9 +199,10 @@ pub(super) fn upgrade(stream: &[u8], recs: &[Record<'_>]) -> Result<Vec<u8>, Err
                 out.record(0x0085, &b);
             }
             _ if in_globals => {}
-            0x0204 => {
-                if let (Some(n), Some(head)) = (u16_at(d, 6), d.get(..6)) {
-                    let s = text(d.get(8..8 + n as usize).unwrap_or(&[]));
+            // LABEL, and RSTRING (a LABEL with formatting runs after its text: read as its text).
+            0x0204 | 0x00D6 => {
+                if let (Some(n), Some(xf), Some(head)) = (u16_at(d, 6), u16_at(d, 4), d.get(..6)) {
+                    let s = cell_text(&font_code_pages, &xf_fonts, xf, d.get(8..8 + n as usize).unwrap_or(&[]));
                     let mut b = head.to_vec();
                     b.extend_from_slice(&unicode_text(&s, true));
                     out.record(0x0204, &b);
@@ -196,7 +232,7 @@ pub(super) fn upgrade(stream: &[u8], recs: &[Record<'_>]) -> Result<Vec<u8>, Err
             0x0207 => {
                 if let Some((row, col, xf)) = pending_string.take() {
                     let n = u16_at(d, 0).unwrap_or(0) as usize;
-                    let s = text(d.get(2..2 + n).unwrap_or(&[]));
+                    let s = cell_text(&font_code_pages, &xf_fonts, xf, d.get(2..2 + n).unwrap_or(&[]));
                     let mut b = Vec::new();
                     b.extend_from_slice(&row.to_le_bytes());
                     b.extend_from_slice(&col.to_le_bytes());
