@@ -1,0 +1,23 @@
+schema: sorane.cbom.compliance.v1
+require_cyclonedx_version: "1.6"
+require_algorithm_parameters: true
+required_asset_types:
+  - algorithm
+  - protocol
+  - certificate
+required_properties:
+  - namespace: "ca-inv:storage_location"
+    description: "CA-INV-02(3) 鍵・証明書の保管場所"
+  - namespace: "ca-inv:retention_period"
+    description: "CA-INV-02(4) 扱うデータの秘匿期間"
+  - namespace: "ca-inv:modifiability"
+    description: "CA-INV-02(5) 変更可能性（外部規定による固定を含む）"
+  - namespace: "ca-inv:implementation_status"
+    description: "CA-INV-02(6) 実装ごとの対応状況"
+flag_algorithms:
+  - match_any: ["SHA-1", "MD5", "3DES", "RC4"]
+    severity: error
+    message: "CRYPTREC 運用監視/廃止対象アルゴリズム（即時対応が必要）"
+  - match_any: ["RSA", "ECDSA", "ECDH", "DH"]
+    severity: warning
+    message: "量子脆弱アルゴリズム（移行計画への記載が必要）"
