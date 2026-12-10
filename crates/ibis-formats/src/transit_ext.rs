@@ -5,9 +5,11 @@
 
 use std::fmt::Write;
 
-use roxmltree::Document;
 
-use crate::format_util::{decode_text_auto, escape_md_cell};
+use crate::format_util::{
+    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, decode_xml_bytes, escape_md_cell,
+    parse_xml_bounded,
+};
 use crate::{Error, Opened};
 
 const NETEX_NS: &str = "http://www.netex.org.uk/netex";
@@ -186,9 +188,13 @@ pub fn is_transit_ext(data: &[u8]) -> bool {
 }
 
 fn render_netex(data: &[u8]) -> Result<String, Error> {
-    let text = decode_text_auto(data);
-    let doc = Document::parse(text.trim_start_matches('\u{FEFF}'))
-        .map_err(|e| Error::new(format!("Invalid NeTEx XML: {e}")))?;
+    let text = decode_xml_bytes(data);
+    let doc = parse_xml_bounded(
+        &text,
+        "NeTEx XML",
+        DEFAULT_MAX_XML_BYTES,
+        DEFAULT_MAX_XML_NODES,
+    )?;
     let root = doc.root_element();
     let ts = root
         .descendants()

@@ -5,9 +5,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
-use crate::format_util::{decode_text_auto, escape_md_cell};
+use crate::format_util::{
+    DEFAULT_MAX_XML_NODES, decode_xml_bytes, escape_md_cell, looks_like_xml, parse_xml_bounded,
+    xml_sniff_head,
+};
 use crate::gis::{GisDataset, GisFeature, GisGeometry, dataset_to_svg};
 use crate::zip::Archive;
 use crate::{Error, Opened};
@@ -15,20 +18,12 @@ use crate::{Error, Opened};
 const MAX_XML_BYTES: usize = 96 * 1024 * 1024;
 const MAX_PARCELS: usize = 5_000;
 
-fn looks_like_xml(data: &[u8]) -> bool {
-    let head = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
-    head.iter()
-        .copied()
-        .find(|b| !b.is_ascii_whitespace())
-        .is_some_and(|b| b == b'<')
-}
-
 /// Returns `true` if `data` is a Ministry of Justice Registry Map XML (`地図XML`).
 pub fn is_moj_map_xml(data: &[u8]) -> bool {
     if data.is_empty() || data.len() > MAX_XML_BYTES || !looks_like_xml(data) {
         return false;
     }
-    let text = decode_text_auto(&data[..data.len().min(8192)]);
+    let text = xml_sniff_head(data, 8192);
     text.contains("www.moj.go.jp/MINJI/tizuxml")
         || (text.contains("<地図") && (text.contains("<座標系>") || text.contains("<空間属性>")))
 }
@@ -73,9 +68,13 @@ fn desc_text<'a>(node: Node<'a, 'a>, local: &str) -> Option<&'a str> {
 }
 
 fn parse_moj_xml(data: &[u8]) -> Result<(String, String, GisDataset), Error> {
-    let text = decode_text_auto(data);
-    let doc = Document::parse(text.trim_start_matches('\u{FEFF}'))
-        .map_err(|e| Error::new(format!("Invalid 法務省 地図XML: {e}")))?;
+    let text = decode_xml_bytes(data);
+    let doc = parse_xml_bounded(
+        &text,
+        "法務省 地図XML",
+        MAX_XML_BYTES,
+        DEFAULT_MAX_XML_NODES,
+    )?;
     let root = doc.root_element();
 
     let map_name = child_text(root, "地図名").unwrap_or("登記所備付地図");

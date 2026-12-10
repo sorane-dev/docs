@@ -188,6 +188,9 @@ pub fn append_signature_markdown_with_checks(
         return;
     }
     md.push_str("\n## 電子署名情報 (XMLDSig / XAdES)\n\n");
+    if !checks.is_empty() {
+        md.push_str("> 注: 暗号検証はファイル内の埋め込み証明書・鍵との整合性のみを確認します（信頼ストア・失効確認 CRL/OCSP は対象外）。\n\n");
+    }
     for (idx, sig) in sigs.iter().enumerate() {
         let label = sig
             .id
@@ -287,7 +290,7 @@ fn format_asn1_time(tag: u8, s: &str) -> Option<String> {
     }
 }
 
-fn parse_x509_summary(b64: &str) -> Option<(Option<String>, Option<String>, Option<String>)> {
+pub(crate) fn parse_x509_summary(b64: &str) -> Option<(Option<String>, Option<String>, Option<String>)> {
     let clean: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     let der = base64::engine::general_purpose::STANDARD
         .decode(clean.as_bytes())
@@ -415,5 +418,25 @@ mod tests {
         let tampered_checks = verify_xml_signatures(tampered.as_bytes());
         assert_eq!(tampered_checks.len(), 1);
         assert_eq!(tampered_checks[0].signature_check, XmlSigCheck::Mismatch);
+
+        // XML Signature Wrapping guard: duplicate Id attributes must be rejected
+        let wrapped = r##"<?xml version="1.0" encoding="UTF-8"?>
+            <Signature xmlns="http://www.w3.org/2000/09/xmldsig#">
+                <SignedInfo>
+                    <CanonicalizationMethod Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"/>
+                    <SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>
+                    <Reference URI="#test">
+                        <DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>
+                        <DigestValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</DigestValue>
+                    </Reference>
+                </SignedInfo>
+                <SignatureValue>AAAA</SignatureValue>
+                <Object Id="test">a</Object>
+                <Object Id="test">b</Object>
+            </Signature>"##;
+        let wrapped_checks = verify_xml_signatures(wrapped.as_bytes());
+        assert_eq!(wrapped_checks.len(), 1);
+        assert_eq!(wrapped_checks[0].reference_checks.len(), 1);
+        assert_eq!(wrapped_checks[0].reference_checks[0].1, XmlSigCheck::Mismatch);
     }
 }

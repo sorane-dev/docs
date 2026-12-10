@@ -363,10 +363,13 @@ fn ubl_desc_text<'a>(node: roxmltree::Node<'a, 'a>, local: &str) -> Option<&'a s
 
 /// Parse a JP PINT / Peppol BIS / UBL 2.1 Invoice or CreditNote XML into Markdown.
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
-    let text = crate::format_util::decode_text_auto(data);
-    let text = text.trim_start_matches('\u{FEFF}');
-    let doc = roxmltree::Document::parse(text)
-        .map_err(|e| Error::new(format!("Invalid UBL / JP PINT XML: {e}")))?;
+    let text = crate::format_util::decode_xml_bytes(data);
+    let doc = crate::format_util::parse_xml_bounded(
+        &text,
+        "UBL / JP PINT XML",
+        crate::format_util::DEFAULT_MAX_XML_BYTES,
+        crate::format_util::DEFAULT_MAX_XML_NODES,
+    )?;
     let root = doc.root_element();
     let root_name = root.tag_name().name();
     let is_credit_note = root_name == "CreditNote";
@@ -531,9 +534,13 @@ fn num_cell(s: &str) -> CellValue {
 
 /// Open a JP PINT / Peppol BIS / UBL 2.1 Invoice XML as a two-sheet (`Invoice`, `Lines`) workbook.
 pub fn invoice_to_workbook(data: &[u8]) -> Result<crate::Opened, Error> {
-    let text = crate::format_util::decode_text_auto(data);
-    let doc = roxmltree::Document::parse(text.trim_start_matches('\u{FEFF}'))
-        .map_err(|e| Error::new(format!("Invalid UBL / JP PINT XML: {e}")))?;
+    let text = crate::format_util::decode_xml_bytes(data);
+    let doc = crate::format_util::parse_xml_bounded(
+        &text,
+        "UBL / JP PINT XML",
+        crate::format_util::DEFAULT_MAX_XML_BYTES,
+        crate::format_util::DEFAULT_MAX_XML_NODES,
+    )?;
     let root = doc.root_element();
     let root_name = root.tag_name().name();
     let is_credit_note = root_name == "CreditNote";

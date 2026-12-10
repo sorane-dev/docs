@@ -759,14 +759,33 @@ pub struct StandaloneXmlSigCheck {
     pub reference_checks: Vec<(String, Check)>,
 }
 
-fn find_element_by_id(doc: &Document, id_val: &str) -> Option<NodeId> {
-    let root = doc.root_element()?;
-    doc.descendants(root).into_iter().find(|&node| {
-        doc.is_element(node)
+enum IdLookup {
+    Found(NodeId),
+    Missing,
+    Duplicate,
+}
+
+fn find_element_by_id(doc: &Document, id_val: &str) -> IdLookup {
+    let Some(root) = doc.root_element() else {
+        return IdLookup::Missing;
+    };
+    let mut found = None;
+    for node in doc.descendants(root) {
+        if doc.is_element(node)
             && (doc.attr(node, "Id") == Some(id_val)
                 || doc.attr(node, "ID") == Some(id_val)
                 || doc.attr(node, "id") == Some(id_val))
-    })
+        {
+            if found.is_some() {
+                return IdLookup::Duplicate;
+            }
+            found = Some(node);
+        }
+    }
+    match found {
+        Some(n) => IdLookup::Found(n),
+        None => IdLookup::Missing,
+    }
 }
 
 /// Verify all `<ds:Signature>` elements in a standalone XML document (e-Gov, e-Tax, MynaPortal, etc.).
@@ -826,24 +845,26 @@ pub fn verify_standalone_xml_signatures(xml_bytes: &[u8]) -> Vec<StandaloneXmlSi
                 (_, None) => Check::Uninspectable(Reason::NotXml),
                 (Some(hash), Some(expected)) => {
                     if let Some(target_id) = uri.strip_prefix('#') {
-                        if let Some(target) = find_element_by_id(&doc, target_id) {
-                            let exclusive = doc
-                                .child(r, "Transforms")
-                                .map(|ts| {
-                                    doc.children_named(ts, "Transform").any(|t| {
-                                        doc.attr(t, "Algorithm")
-                                            .is_some_and(|a| a.contains("xml-exc-c14n"))
+                        match find_element_by_id(&doc, target_id) {
+                            IdLookup::Found(target) => {
+                                let exclusive = doc
+                                    .child(r, "Transforms")
+                                    .map(|ts| {
+                                        doc.children_named(ts, "Transform").any(|t| {
+                                            doc.attr(t, "Algorithm")
+                                                .is_some_and(|a| a.contains("xml-exc-c14n"))
+                                        })
                                     })
-                                })
-                                .unwrap_or(false);
-                            let canonical = c14n::canonicalize_subtree(&doc, target, exclusive);
-                            if hash.digest(&canonical) == expected {
-                                Check::Match
-                            } else {
-                                Check::Mismatch
+                                    .unwrap_or(false);
+                                let canonical = c14n::canonicalize_subtree(&doc, target, exclusive);
+                                if hash.digest(&canonical) == expected {
+                                    Check::Match
+                                } else {
+                                    Check::Mismatch
+                                }
                             }
-                        } else {
-                            Check::Uninspectable(Reason::TargetMissing)
+                            IdLookup::Duplicate => Check::Mismatch,
+                            IdLookup::Missing => Check::Uninspectable(Reason::TargetMissing),
                         }
                     } else if uri.is_empty() {
                         Check::Unsupported("enveloped-empty-uri".to_string())

@@ -7,26 +7,21 @@ use std::fmt::Write;
 
 use roxmltree::{Document, Node};
 
-use crate::format_util::{decode_text_auto, escape_md_cell};
+use crate::format_util::{
+    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, decode_xml_bytes, escape_md_cell, looks_like_xml,
+    parse_xml_bounded, xml_sniff_head,
+};
 use crate::{Error, Opened};
 
 const JMA_NS_PREFIX: &str = "http://xml.kishou.go.jp/jmaxml1/";
 const EDXL_NS: &str = "urn:oasis:names:tc:emergency:EDXL:DE:1.0";
 const COMMONS_NS_PREFIX: &str = "http://xml.public-commons.jp/";
 
-fn looks_like_xml(data: &[u8]) -> bool {
-    let head = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
-    head.iter()
-        .copied()
-        .find(|b| !b.is_ascii_whitespace())
-        .is_some_and(|b| b == b'<')
-}
-
 pub fn is_jma_xml(data: &[u8]) -> bool {
     if data.is_empty() || data.len() > 16 * 1024 * 1024 || !looks_like_xml(data) {
         return false;
     }
-    let text = decode_text_auto(&data[..data.len().min(4096)]);
+    let text = xml_sniff_head(data, 4096);
     text.contains(JMA_NS_PREFIX)
 }
 
@@ -34,7 +29,7 @@ pub fn is_public_commons_xml(data: &[u8]) -> bool {
     if data.is_empty() || data.len() > 16 * 1024 * 1024 || !looks_like_xml(data) {
         return false;
     }
-    let text = decode_text_auto(&data[..data.len().min(4096)]);
+    let text = xml_sniff_head(data, 4096);
     text.contains(EDXL_NS) || text.contains(COMMONS_NS_PREFIX)
 }
 
@@ -170,9 +165,13 @@ fn render_commons(doc: &Document<'_>) -> Result<String, Error> {
 }
 
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
-    let text = decode_text_auto(data);
-    let doc = Document::parse(text.trim_start_matches('\u{FEFF}'))
-        .map_err(|e| Error::new(format!("Invalid JMA / Public Commons XML: {e}")))?;
+    let text = decode_xml_bytes(data);
+    let doc = parse_xml_bounded(
+        &text,
+        "JMA / Public Commons XML",
+        DEFAULT_MAX_XML_BYTES,
+        DEFAULT_MAX_XML_NODES,
+    )?;
     if is_jma_xml(data) {
         render_jma(&doc)
     } else if is_public_commons_xml(data) {

@@ -5,9 +5,12 @@
 
 use std::fmt::Write;
 
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
-use crate::format_util::{decode_text_auto, escape_md_cell};
+use crate::format_util::{
+    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, decode_xml_bytes, escape_md_cell, looks_like_xml,
+    parse_xml_bounded, xml_sniff_head,
+};
 use crate::xmldsig::{append_signature_markdown, inspect_signatures};
 use crate::zip::Archive;
 use crate::{Error, Opened};
@@ -15,37 +18,12 @@ use crate::{Error, Opened};
 const MAX_XML_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
 
-fn decode_xml(data: &[u8]) -> String {
-    let head: String = data
-        .iter()
-        .take(512)
-        .map(|&b| if b.is_ascii() { b as char } else { ' ' })
-        .collect();
-    let lower = head.to_ascii_lowercase();
-    if lower.contains("encoding=\"shift_jis\"") || lower.contains("encoding=\"windows-31j\"") {
-        let (cow, _, _) = encoding_rs::SHIFT_JIS.decode(data);
-        return cow.into_owned();
-    }
-    decode_text_auto(data)
-        .trim_start_matches('\u{FEFF}')
-        .to_string()
-}
-
-fn looks_like_xml(data: &[u8]) -> bool {
-    let head = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
-    head.iter()
-        .copied()
-        .find(|b| !b.is_ascii_whitespace())
-        .is_some_and(|b| b == b'<')
-}
-
 /// Detect MHLW Specific Health Checkup (特定健診) CDA XML.
 pub fn is_tokutei_kenshin_xml(data: &[u8]) -> bool {
     if data.is_empty() || data.len() > MAX_XML_BYTES || !looks_like_xml(data) {
         return false;
     }
-    let text = decode_xml(data);
-    let head: String = text.chars().take(6144).collect();
+    let head = xml_sniff_head(data, 6144);
     (head.contains("ClinicalDocument") || head.contains("urn:hl7-org:v3"))
         && (head.contains("1.2.392.200119.6.1")
             || head.contains("特定健康診査")
@@ -78,8 +56,7 @@ pub fn is_medical_expense_xml(data: &[u8]) -> bool {
     if data.is_empty() || data.len() > MAX_XML_BYTES || !looks_like_xml(data) {
         return false;
     }
-    let text = decode_xml(data);
-    let head: String = text.chars().take(6144).collect();
+    let head = xml_sniff_head(data, 6144);
     head.contains("医療費通知")
         || head.contains("iryouhi")
         || (head.contains("受診年月")
@@ -106,9 +83,13 @@ fn first_text(node: Node<'_, '_>, tag: &str) -> Option<String> {
 }
 
 fn format_tokutei_kenshin_md(data: &[u8]) -> Result<String, Error> {
-    let text = decode_xml(data);
-    let doc = Document::parse(&text)
-        .map_err(|e| Error::new(format!("Invalid 特定健診 CDA XML: {e}")))?;
+    let text = decode_xml_bytes(data);
+    let doc = parse_xml_bounded(
+        &text,
+        "特定健診 CDA XML",
+        DEFAULT_MAX_XML_BYTES,
+        DEFAULT_MAX_XML_NODES,
+    )?;
     let root = doc.root_element();
 
     let title = first_text(root, "title").unwrap_or_else(|| "特定健康診査結果".to_string());
@@ -209,9 +190,13 @@ fn format_tokutei_kenshin_md(data: &[u8]) -> Result<String, Error> {
 }
 
 fn format_medical_expense_md(data: &[u8]) -> Result<String, Error> {
-    let text = decode_xml(data);
-    let doc = Document::parse(&text)
-        .map_err(|e| Error::new(format!("Invalid 医療費通知 XML: {e}")))?;
+    let text = decode_xml_bytes(data);
+    let doc = parse_xml_bounded(
+        &text,
+        "医療費通知 XML",
+        DEFAULT_MAX_XML_BYTES,
+        DEFAULT_MAX_XML_NODES,
+    )?;
     let root = doc.root_element();
 
     let mut rows: Vec<(String, String, String, String, String)> = Vec::new();
@@ -318,9 +303,13 @@ fn text_cell(s: &str) -> ibis_doc_model::CellValue {
 }
 
 fn extract_kenshin_rows(data: &[u8], out: &mut Vec<Vec<ibis_doc_model::CellValue>>) -> Result<(), Error> {
-    let text = decode_xml(data);
-    let doc = Document::parse(&text)
-        .map_err(|e| Error::new(format!("Invalid 特定健診 CDA XML: {e}")))?;
+    let text = decode_xml_bytes(data);
+    let doc = parse_xml_bounded(
+        &text,
+        "特定健診 CDA XML",
+        DEFAULT_MAX_XML_BYTES,
+        DEFAULT_MAX_XML_NODES,
+    )?;
     let root = doc.root_element();
     let effective_time = root
         .children()
@@ -430,9 +419,13 @@ pub fn open_workbook(data: &[u8]) -> Result<Opened, Error> {
     }
 
     if is_medical_expense_xml(data) {
-        let text = decode_xml(data);
-        let doc = Document::parse(&text)
-            .map_err(|e| Error::new(format!("Invalid 医療費通知 XML: {e}")))?;
+        let text = decode_xml_bytes(data);
+        let doc = parse_xml_bounded(
+            &text,
+            "医療費通知 XML",
+            DEFAULT_MAX_XML_BYTES,
+            DEFAULT_MAX_XML_NODES,
+        )?;
         let mut rows = vec![vec![
             text_cell("受診年月"),
             text_cell("受診者"),
