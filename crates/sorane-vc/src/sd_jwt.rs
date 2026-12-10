@@ -731,6 +731,69 @@ impl JwsSigner for Es256KeyPair {
     }
 }
 
+/// Algorithm-agile JWS verification interface for SD-JWT and `kb+jwt`.
+pub trait JwsVerifier {
+    /// Expected JWS `alg` header parameter (e.g. `"ES256"`, `"ML-DSA-65"`).
+    fn alg(&self) -> &str;
+
+    /// Verifies `signature` over the ASCII `<b64url(header)>.<b64url(payload)>` input.
+    fn verify_jws_input(&self, signing_input: &[u8], signature: &[u8]) -> bool;
+}
+
+/// ES256 (ECDSA P-256 / SHA-256) public key for [`JwsVerifier`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Es256VerifyingKey {
+    pub x: [u8; 32],
+    pub y: [u8; 32],
+}
+
+impl Es256VerifyingKey {
+    pub fn from_keypair(kp: &Es256KeyPair) -> Self {
+        Self { x: kp.x, y: kp.y }
+    }
+}
+
+impl JwsVerifier for Es256VerifyingKey {
+    fn alg(&self) -> &str {
+        "ES256"
+    }
+
+    fn verify_jws_input(&self, signing_input: &[u8], signature: &[u8]) -> bool {
+        let Ok(sig): Result<[u8; 64], _> = signature.try_into() else {
+            return false;
+        };
+        verify_es256(&self.x, &self.y, signing_input, &sig)
+    }
+}
+
+/// Verifies a compact JWS (`<b64url(header)>.<b64url(payload)>.<b64url(sig)>`) using [`JwsVerifier`],
+/// rejecting any header whose `"alg"` does not match `verifier.alg()`.
+pub fn verify_jws_with_verifier(jws: &str, verifier: &(impl JwsVerifier + ?Sized)) -> bool {
+    let mut parts = jws.split('.');
+    let (Some(h_b64), Some(p_b64), Some(sig_b64), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let Some(header_bytes) = base64url_decode(h_b64) else {
+        return false;
+    };
+    let Ok(header_str) = std::str::from_utf8(&header_bytes) else {
+        return false;
+    };
+    let Some(alg) = extract_json_string_field(header_str, "alg") else {
+        return false;
+    };
+    if alg != verifier.alg() {
+        return false;
+    }
+    let Some(sig_bytes) = base64url_decode(sig_b64) else {
+        return false;
+    };
+    let signing_input = format!("{h_b64}.{p_b64}");
+    verifier.verify_jws_input(signing_input.as_bytes(), &sig_bytes)
+}
+
 /// Verifies a 64-byte ES256 signature `r || s` over `message` against public key `(pub_x, pub_y)`.
 pub fn verify_es256(pub_x: &[u8; 32], pub_y: &[u8; 32], message: &[u8], sig: &[u8; 64]) -> bool {
     let qx = U256::from_be_bytes(pub_x);

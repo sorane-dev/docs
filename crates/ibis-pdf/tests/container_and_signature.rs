@@ -417,6 +417,98 @@ fn approval_signing_with_ranges_delegates_digest_computation() {
 }
 
 #[test]
+fn ml_dsa_87_pdf_signing_and_inspection_roundtrips() {
+    use der::asn1::{BitString, GeneralizedTime, Uint};
+    use der::{Decode, Encode};
+    use ibis_pdf::signing::{create_mldsa87_cms, sign_detached_with_ranges};
+    use ml_dsa::signature::Signer as _;
+    use ml_dsa::{Keypair, MlDsa87, Seed, SigningKey};
+    use sha2::Sha512;
+    use x509_cert::Certificate;
+    use x509_cert::name::Name;
+    use x509_cert::serial_number::SerialNumber;
+    use x509_cert::spki::{AlgorithmIdentifierOwned, ObjectIdentifier, SubjectPublicKeyInfoOwned};
+    use x509_cert::time::{Time, Validity};
+
+    let seed = Seed::from([42u8; 32]);
+    let sk = SigningKey::<MlDsa87>::from_seed(&seed);
+    let pk_bytes = sk.verifying_key().encode();
+
+    let ml_dsa_87_oid = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.19");
+    let alg = AlgorithmIdentifierOwned {
+        oid: ml_dsa_87_oid,
+        parameters: None,
+    };
+    let dn = Name::from_der(
+        &x509_cert::Certificate::from_der(include_bytes!(
+            "fixtures/signatures/synthetic-signing-cert.der"
+        ))
+        .unwrap()
+        .tbs_certificate
+        .subject
+        .to_der()
+        .unwrap(),
+    )
+    .unwrap();
+    let tbs = x509_cert::certificate::TbsCertificate {
+        version: x509_cert::certificate::Version::V3,
+        serial_number: SerialNumber::new(&[1]).unwrap(),
+        signature: alg.clone(),
+        issuer: dn.clone(),
+        validity: Validity {
+            not_before: Time::GeneralTime(GeneralizedTime::from_date_time(
+                der::DateTime::new(2026, 1, 1, 0, 0, 0).unwrap(),
+            )),
+            not_after: Time::GeneralTime(GeneralizedTime::from_date_time(
+                der::DateTime::new(2030, 1, 1, 0, 0, 0).unwrap(),
+            )),
+        },
+        subject: dn,
+        subject_public_key_info: SubjectPublicKeyInfoOwned {
+            algorithm: alg.clone(),
+            subject_public_key: BitString::from_bytes(&pk_bytes).unwrap(),
+        },
+        issuer_unique_id: None,
+        subject_unique_id: None,
+        extensions: None,
+    };
+    let tbs_der = tbs.to_der().unwrap();
+    let cert_sig = sk.sign(&tbs_der).encode();
+    let cert = Certificate {
+        tbs_certificate: tbs,
+        signature_algorithm: alg,
+        signature: BitString::from_bytes(&cert_sig).unwrap(),
+    };
+    let cert_der = cert.to_der().unwrap();
+
+    let original = build_synthetic_pdf(1, "q Q");
+    let signed =
+        sign_detached_with_ranges(original, "ML-DSA-87 Test Signer", "D:20261204070000Z", |ranges| {
+            let mut hasher = Sha512::new();
+            for part in ranges {
+                hasher.update(part);
+            }
+            let digest: [u8; 64] = hasher.finalize().into();
+            create_mldsa87_cms(digest, &cert_der, None, |attrs_der| {
+                Ok(sk.sign(attrs_der).encode().to_vec())
+            })
+        })
+        .unwrap();
+
+    let mut document = PdfContainer::from_bytes(signed).unwrap();
+    let signatures = inspect_signatures(&mut document).unwrap();
+    assert_eq!(signatures.len(), 1);
+    let record = &signatures[0];
+    assert_eq!(record.status, ByteRangeStatus::CoversWholeFile);
+    assert!(matches!(&record.cms, CmsInspection::Signers(signers)
+        if signers.len() == 1
+            && signers[0].status == CmsSignerStatus::MatchesEmbeddedKey
+            && signers[0].signature_name == Some("ML-DSA-87")
+            && signers[0].digest_name == Some("SHA-512")));
+    let _ = Uint::new(&[1]);
+}
+
+#[test]
 fn signature_material_preserves_dss_vri_and_attachment_origins() {
     use ibis_pdf::cos::CosString;
     use ibis_pdf::signature_artifacts::{read_dss_documents, read_trust_list_attachments};

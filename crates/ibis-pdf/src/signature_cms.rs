@@ -114,6 +114,105 @@ pub fn create_rsa_sha256(
     }.to_der().map_err(malformed)
 }
 
+/// Create detached CMS `SignedData` for pure PQC algorithms (e.g. ML-DSA, SLH-DSA)
+/// where `parameters` are absent on `digest_alg` and `signature_algorithm`, and the
+/// signing callback receives the DER-encoded `SignedAttributes` directly (RFC 9882 / RFC 9814).
+pub fn create_pqc_detached_cms(
+    signature_oid: ObjectIdentifier,
+    digest_oid: ObjectIdentifier,
+    document_digest: &[u8],
+    certificate_der: &[u8],
+    issuer_der: Option<&[u8]>,
+    sign: impl FnOnce(&[u8]) -> crate::Result<Vec<u8>>,
+) -> crate::Result<Vec<u8>> {
+    use cms::cert::IssuerAndSerialNumber;
+    use cms::signed_data::{CertificateSet, EncapsulatedContentInfo};
+    use x509_cert::attr::Attribute;
+    use x509_cert::der::asn1::SetOfVec;
+    use x509_cert::Certificate;
+
+    let malformed =
+        |error: der::Error| crate::Error::new(format!("Invalid CMS or certificate DER: {error}"));
+    let certificate = Certificate::from_der(certificate_der).map_err(malformed)?;
+    let issuer = issuer_der
+        .map(Certificate::from_der)
+        .transpose()
+        .map_err(malformed)?;
+    let digest_algorithm = AlgorithmIdentifierOwned {
+        oid: digest_oid,
+        parameters: None,
+    };
+    let signature_algorithm = AlgorithmIdentifierOwned {
+        oid: signature_oid,
+        parameters: None,
+    };
+    let content_type = Attribute {
+        oid: CONTENT_TYPE,
+        values: SetOfVec::try_from(vec![Any::encode_from(&DATA).map_err(malformed)?])
+            .map_err(malformed)?,
+    };
+    let digest_value = OctetString::new(document_digest.to_vec()).map_err(malformed)?;
+    let message_digest = Attribute {
+        oid: MESSAGE_DIGEST,
+        values: SetOfVec::try_from(vec![Any::encode_from(&digest_value).map_err(malformed)?])
+            .map_err(malformed)?,
+    };
+    let signed_attrs =
+        SetOfVec::try_from(vec![content_type, message_digest]).map_err(malformed)?;
+    let attrs_der = signed_attrs.to_der().map_err(malformed)?;
+    let signature = OctetString::new(sign(&attrs_der)?).map_err(malformed)?;
+    let signer = SignerInfo {
+        version: CmsVersion::V1,
+        sid: SignerIdentifier::IssuerAndSerialNumber(IssuerAndSerialNumber {
+            issuer: certificate.tbs_certificate.issuer.clone(),
+            serial_number: certificate.tbs_certificate.serial_number.clone(),
+        }),
+        digest_alg: digest_algorithm.clone(),
+        signed_attrs: Some(signed_attrs),
+        signature_algorithm,
+        signature,
+        unsigned_attrs: None,
+    };
+    let certificates: Vec<_> = std::iter::once(certificate)
+        .chain(issuer)
+        .map(CertificateChoices::Certificate)
+        .collect();
+    let data = SignedData {
+        version: CmsVersion::V1,
+        digest_algorithms: SetOfVec::try_from(vec![digest_algorithm]).map_err(malformed)?,
+        encap_content_info: EncapsulatedContentInfo {
+            econtent_type: DATA,
+            econtent: None,
+        },
+        certificates: Some(CertificateSet::try_from(certificates).map_err(malformed)?),
+        crls: None,
+        signer_infos: vec![signer].try_into().map_err(malformed)?,
+    };
+    ContentInfo {
+        content_type: SIGNED_DATA,
+        content: Any::encode_from(&data).map_err(malformed)?,
+    }
+    .to_der()
+    .map_err(malformed)
+}
+
+/// Convenience helper for RFC 9882 / CNSA 2.0 pure `ML-DSA-87` detached CMS with SHA-512.
+pub fn create_mldsa87_cms(
+    document_sha512: [u8; 64],
+    certificate_der: &[u8],
+    issuer_der: Option<&[u8]>,
+    sign_attrs_der: impl FnOnce(&[u8]) -> crate::Result<Vec<u8>>,
+) -> crate::Result<Vec<u8>> {
+    create_pqc_detached_cms(
+        ML_DSA_87,
+        SHA512,
+        &document_sha512,
+        certificate_der,
+        issuer_der,
+        sign_attrs_der,
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CmsInspection {
     Unsupported,

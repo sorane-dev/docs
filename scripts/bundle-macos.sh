@@ -65,7 +65,7 @@ fi
 # version, per line).
 VERSION=$(awk -F'\t' '$1 == "macOS" { sub(/\r$/, "", $2); print $2 }' crates/build-version.txt)
 [[ -n $VERSION ]] || { echo "build-version.txt has no macOS line" >&2; exit 1; }
-BUNDLE_VERSION="${MAS_BUNDLE_VERSION:-$VERSION}"
+BUNDLE_VERSION="${MAS_BUNDLE_VERSION:-${MACOS_BUNDLE_VERSION:-$VERSION}}"
 
 APP="target/$PROFILE/soraneDocs.app"
 rm -rf "$APP"
