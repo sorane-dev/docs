@@ -942,8 +942,9 @@ fn style_toc_section(
         if dads_layout {
             let title_column = content_width * 18 / 100;
             let numeral_column = if is_chapter { 0 } else { content_width * 3 / 10 + left - 12 * EMU_PER_PT };
-            let text_column = if is_chapter { title_column } else { content_width * 38 / 100 };
+            let text_column = if is_chapter { title_column } else { content_width * 40 / 100 };
             let title_size = if is_chapter { 1300 } else { 900 };
+            let mut chapter_number = false;
             if let Some(run) = p.runs.first().cloned()
                 && let FlowRunKind::Text(text) = &run.kind
             {
@@ -951,6 +952,7 @@ fn style_toc_section(
                 let link = run.link.clone();
                 let mut entry = Vec::new();
                 if let Some((number, title)) = split_numbered_heading(text) {
+                    chapter_number = is_chapter;
                     p.direct.left = Some(text_column);
                     p.direct.first_line = Some(numeral_column - text_column);
                     p.direct.tabs.push(toc_tab(text_column, TabAlign::Left, TabLeader::None));
@@ -963,6 +965,12 @@ fn style_toc_section(
                     entry.push(title_run);
                 } else {
                     p.direct.left = Some(text_column);
+                    if is_chapter {
+                        // Hang the first line at the margin, so its rule spans the page.
+                        p.direct.first_line = Some(-text_column);
+                        p.direct.tabs.push(toc_tab(text_column, TabAlign::Left, TabLeader::None));
+                        entry.push(FlowRun::new(FlowRunKind::Tab, FlowRunStyle::default()));
+                    }
                     entry.push(styled_run(text, title_size, is_chapter, color, rs, true));
                 }
                 for run in &mut entry {
@@ -971,7 +979,7 @@ fn style_toc_section(
                 if let Some(ibis_doc_model::Link::Anchor(bookmark)) = link {
                     p.direct.tabs.push(toc_tab(content_width, TabAlign::Right, TabLeader::Dot));
                     let mut leader = styled_run("", 900, false, rs.primary, rs, false);
-                    if is_chapter && entry.len() > 1 {
+                    if chapter_number {
                         leader.format.raise = Some(40);
                     }
                     let mut page = leader.clone();
@@ -984,7 +992,8 @@ fn style_toc_section(
                 p.runs = entry;
             }
             p.direct.keep_lines = Some(true);
-            p.direct.line = Some(LineHeight::Exact(if is_chapter { 48 } else { 15 } * EMU_PER_PT));
+            let line_pt = if chapter_number { 48 } else if is_chapter { 22 } else { 15 };
+            p.direct.line = Some(LineHeight::Exact(line_pt * EMU_PER_PT));
         } else {
             for run in &mut p.runs {
                 run.format.bold = is_chapter.then_some(true);
