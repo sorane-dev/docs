@@ -364,6 +364,10 @@ pub struct State {
     pub(crate) validation_circles: bool,
     /// 表記揺れを考慮して照合の非破壊セルハイライト (緑/黄/赤).
     pub(crate) variant_review_highlights: Option<variant_review::VariantReviewHighlights>,
+    /// 遅延判定による名寄せ推奨バナーの状態.
+    pub(crate) variant_review_notice: Option<variant_review::VariantReviewNotice>,
+    /// 初回描画後の名寄せ項目遅延判定を起動済みか.
+    pub(crate) variant_review_probe_started: bool,
     /// 範囲の編集の許可でセッション中にロック解除された保護範囲の名前.
     pub(crate) unlocked_ranges: HashSet<String>,
     /// トレース矢印 (参照元・参照先のトレース).
@@ -612,6 +616,8 @@ impl crate::shell::format::GestureView for State {
             show_formula_bar: _,
             validation_circles: _,
             variant_review_highlights: _,
+            variant_review_notice: _,
+            variant_review_probe_started: _,
             unlocked_ranges: _,
             trace_arrows: _,
             calc_warmup_started: _,
@@ -1784,7 +1790,7 @@ impl FormatEditor for Workbook {
             _ => None,
         });
         conditional::apply_ahead(sheets.collect());
-        Box::new(State { range_pick: None, range_pick_click_release: false, cells: HashMap::new(), cell_ends: HashMap::new(), cell_drag: false, drag_scroll: None, deselect_drag: None, split_drag: None, jump: sheet_ui::CellJump::new(window, cx), cell_edit: None, bar_bounds: Default::default(), bar_marked_rect: Default::default(), bar_expanded: false, bar_visual_lines: Vec::new(), bar_caret_row:None, bar_shapes:Vec::new(), bar_scroll: ScrollHandle::new(), clip: None, copy_outline: false, header_geometry: Default::default(), grid_plus_focus: [cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)], header_drag: None, timeline_drag: None, control_drag: None, ruler_margin_drag: None, header_select: None, header_hover: None, header_popup: None, fill_source: None, cell_move: None, table_resize: None, fill_copy: false, move_overwrite: None, tab_start: None, painter: None, names: None, validation: None, validation_warning: None, list_popup: None, validation_choices: None, validation_rejected: None, validation_message_bounds: None, filter_panel: None, comment_hover: None, note_card: Default::default(), comment_scroll: ScrollHandle::new(), comment_popup: Default::default(), table_dialog: None, chart_edit: None, last_fill: None, last_paste: None, find: None, spelling: None, link: None, page_setup: false, print_panel: false, header_footer_edit: None, custom_format: None, format_tab: 0, conditional_edit: None, sort_edit: None, panels: Default::default(), links_notice: crate::shell::settings_dialog::links_warning_enabled() && presentation.workbook.as_ref().is_some_and(|w| w.external_books.iter().any(|b| !b.broken && !b.name.is_empty())), border_line: ibis_doc_model::BorderLine::Thin, border_color: ibis_doc_model::Rgb::BLACK, tab_drag: None, tab_scroll: ScrollHandle::new(), tab_reveal: None, tab_last_click: None, tab_plus_fixed: Default::default(), group: Vec::new(), right_key: None, dialog_pane_open: false, pivot_pane: Default::default(), show_formula_bar: true, validation_circles: false, variant_review_highlights: None, unlocked_ranges: HashSet::new(), trace_arrows: Vec::new(), calc_warmup_started: false, print_what: PrintWhat::ActiveSheet, always_create_backup: None, show_all_notes: false, design_mode: false, status_summary_mask: STATUS_SUMMARY_DEFAULT, sheet_scrolls: HashMap::new(), pending_view_scroll: None, markdown_source: None, auto_split_initialized: false })
+        Box::new(State { range_pick: None, range_pick_click_release: false, cells: HashMap::new(), cell_ends: HashMap::new(), cell_drag: false, drag_scroll: None, deselect_drag: None, split_drag: None, jump: sheet_ui::CellJump::new(window, cx), cell_edit: None, bar_bounds: Default::default(), bar_marked_rect: Default::default(), bar_expanded: false, bar_visual_lines: Vec::new(), bar_caret_row:None, bar_shapes:Vec::new(), bar_scroll: ScrollHandle::new(), clip: None, copy_outline: false, header_geometry: Default::default(), grid_plus_focus: [cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)], header_drag: None, timeline_drag: None, control_drag: None, ruler_margin_drag: None, header_select: None, header_hover: None, header_popup: None, fill_source: None, cell_move: None, table_resize: None, fill_copy: false, move_overwrite: None, tab_start: None, painter: None, names: None, validation: None, validation_warning: None, list_popup: None, validation_choices: None, validation_rejected: None, validation_message_bounds: None, filter_panel: None, comment_hover: None, note_card: Default::default(), comment_scroll: ScrollHandle::new(), comment_popup: Default::default(), table_dialog: None, chart_edit: None, last_fill: None, last_paste: None, find: None, spelling: None, link: None, page_setup: false, print_panel: false, header_footer_edit: None, custom_format: None, format_tab: 0, conditional_edit: None, sort_edit: None, panels: Default::default(), links_notice: crate::shell::settings_dialog::links_warning_enabled() && presentation.workbook.as_ref().is_some_and(|w| w.external_books.iter().any(|b| !b.broken && !b.name.is_empty())), border_line: ibis_doc_model::BorderLine::Thin, border_color: ibis_doc_model::Rgb::BLACK, tab_drag: None, tab_scroll: ScrollHandle::new(), tab_reveal: None, tab_last_click: None, tab_plus_fixed: Default::default(), group: Vec::new(), right_key: None, dialog_pane_open: false, pivot_pane: Default::default(), show_formula_bar: true, validation_circles: false, variant_review_highlights: None, variant_review_notice: None, variant_review_probe_started: false, unlocked_ranges: HashSet::new(), trace_arrows: Vec::new(), calc_warmup_started: false, print_what: PrintWhat::ActiveSheet, always_create_backup: None, show_all_notes: false, design_mode: false, status_summary_mask: STATUS_SUMMARY_DEFAULT, sheet_scrolls: HashMap::new(), pending_view_scroll: None, markdown_source: None, auto_split_initialized: false })
     }
 
     /// A worksheet at its own zoom, as Excel shows it.
@@ -2192,12 +2198,22 @@ impl FormatEditor for Workbook {
             );
         }
         editor.poll_xlsx_markdown_bidirectional_sync(window, cx);
+        let warmup_presentation = editor
+            .sheet_state()
+            .is_some_and(|s| !s.calc_warmup_started)
+            .then(|| editor.presentation().clone());
         if let Some(state) = editor.sheet_state_mut() {
-            if !state.calc_warmup_started {
+            if let Some(presentation) = warmup_presentation {
                 state.calc_warmup_started = true;
-                let presentation = editor.presentation().clone();
                 window.on_next_frame(move |_, _| {
                     ibis_doc_model::warmup_calc_index_ahead(presentation);
+                });
+            }
+            if !state.variant_review_probe_started {
+                state.variant_review_probe_started = true;
+                let weak = cx.entity().downgrade();
+                window.on_next_frame(move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| this.probe_variant_review_notice(cx));
                 });
             }
         }
@@ -2260,6 +2276,9 @@ impl FormatEditor for Workbook {
             body = body.child(editor.render_repair_banner(window, cx));
         }
         if let Some(banner) = editor.render_links_banner(cx) {
+            body = body.child(banner);
+        }
+        if let Some(banner) = editor.render_variant_review_banner(cx) {
             body = body.child(banner);
         }
         // The data grid embedded in a chart's pane (its data lives on one sheet) shows no sheet tabs; a workbook

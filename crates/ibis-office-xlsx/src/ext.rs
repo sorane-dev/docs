@@ -243,6 +243,7 @@ pub(crate) use super::xml_maps::XmlMapsCrate as _;
 
 pub use super::date_review::DateReview as _;
 pub use super::variant_review::VariantReview as _;
+pub(crate) use super::variant_review::VariantReviewCrate as _;
 pub use super::reconcile_datasets::ReconcileDatasets as _;
 pub(crate) use super::reconcile_datasets::ReconcileDatasetsCrate as _;
 pub use super::data_cleanse_panel::DataCleanse as _;

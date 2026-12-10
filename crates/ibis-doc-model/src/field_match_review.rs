@@ -53,6 +53,24 @@ impl InferredFieldMode {
             Self::PassportJp => "passport-jp",
         }
     }
+
+    pub const fn label_ja(self) -> &'static str {
+        match self {
+            Self::Name => "氏名",
+            Self::Kana => "振り仮名",
+            Self::Date => "生年月日・日付",
+            Self::Address => "住所",
+            Self::Phone => "電話番号",
+            Self::Postal => "郵便番号",
+            Self::Email => "メール",
+            Self::CorporateNumber => "法人番号",
+            Self::CorporateName => "法人名",
+            Self::Gender => "性別",
+            Self::MyNumber => "個人番号",
+            Self::DriversLicense => "免許証番号",
+            Self::PassportJp => "旅券番号",
+        }
+    }
 }
 
 /// Visual match grade matching `SORANE.FIELDMATCH` (`2` / `1` / `0`).
@@ -85,11 +103,8 @@ enum HeaderHint {
     Ignore,
 }
 
-fn parse_explicit_header_hint(header: &str) -> Option<HeaderHint> {
-    let start = header.rfind('[')?;
-    let rest = &header[start + 1..];
-    let end = rest.find(']')?;
-    let tag = rest[..end].trim().to_ascii_lowercase();
+fn parse_mode_token(raw: &str) -> Option<HeaderHint> {
+    let tag = raw.trim().to_ascii_lowercase();
     let tag = tag.strip_prefix("match:").unwrap_or(&tag);
     match tag {
         "name" => Some(HeaderHint::Mode(InferredFieldMode::Name)),
@@ -105,9 +120,71 @@ fn parse_explicit_header_hint(header: &str) -> Option<HeaderHint> {
         "mynumber" => Some(HeaderHint::Mode(InferredFieldMode::MyNumber)),
         "drivers-license" => Some(HeaderHint::Mode(InferredFieldMode::DriversLicense)),
         "passport-jp" | "passport" => Some(HeaderHint::Mode(InferredFieldMode::PassportJp)),
-        "id" | "ignore" | "key" | "none" => Some(HeaderHint::Ignore),
+        "id" | "ignore" | "key" | "none" | "-" => Some(HeaderHint::Ignore),
         _ => None,
     }
+}
+
+fn parse_explicit_header_hint(header: &str) -> Option<HeaderHint> {
+    let start = header.rfind('[')?;
+    let rest = &header[start + 1..];
+    let end = rest.find(']')?;
+    parse_mode_token(&rest[..end])
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CommentDirective {
+    /// `# sorane:field-match` / `# field-match` — infer columns from the next row.
+    Auto,
+    /// `# sorane:match=ignore,name,kana,date,address` — positional modes per column.
+    Positional(Vec<Option<HeaderHint>>),
+}
+
+fn parse_comment_directive(sheet: &Sheet, row: u32, first_col: u32, last_col: u32) -> Option<CommentDirective> {
+    let first_text = cell_text_for_header(sheet, row, first_col);
+    let trimmed = first_text.trim();
+    if !trimmed.starts_with('#') {
+        return None;
+    }
+    // Rejoin comma-split cells if the CSV had an unquoted `# sorane:match=a,b,c` line.
+    let mut joined = String::new();
+    for col in first_col..=last_col {
+        let cell = cell_text_for_header(sheet, row, col);
+        let t = cell.trim();
+        if col == first_col {
+            joined.push_str(t);
+        } else if !t.is_empty() {
+            joined.push(',');
+            joined.push_str(t);
+        }
+    }
+    let body = joined.trim_start_matches('#').trim();
+    let lower = body.to_ascii_lowercase();
+    let spec = lower
+        .strip_prefix("sorane:match=")
+        .or_else(|| lower.strip_prefix("sorane:match:"))
+        .or_else(|| lower.strip_prefix("sorane:field-match="))
+        .or_else(|| lower.strip_prefix("sorane:field-match:"))
+        .or_else(|| lower.strip_prefix("field-match="))
+        .or_else(|| lower.strip_prefix("field-match:"));
+    if let Some(spec) = spec {
+        let spec = spec.trim();
+        if spec == "auto" {
+            return Some(CommentDirective::Auto);
+        }
+        let hints: Vec<Option<HeaderHint>> = spec
+            .split(|c: char| c == ',' || c.is_ascii_whitespace())
+            .filter(|s| !s.is_empty())
+            .map(parse_mode_token)
+            .collect();
+        if hints.iter().any(Option::is_some) {
+            return Some(CommentDirective::Positional(hints));
+        }
+    }
+    if lower == "sorane:field-match" || lower == "field-match" || lower == "sorane:match" {
+        return Some(CommentDirective::Auto);
+    }
+    None
 }
 
 fn normalize_header_text(header: &str) -> String {
@@ -387,25 +464,42 @@ fn cell_text_for_header(sheet: &Sheet, row: u32, col: u32) -> String {
     }
 }
 
-/// Evaluate all inferred columns in `range` against a reference row using `SORANE.FIELDMATCH`.
-pub fn evaluate_sheet_field_match(
+fn resolve_table_columns(
     sheet: &Sheet,
-    book: &dyn Book,
-    date1904: bool,
     range: CellRange,
-    active_row: Option<u32>,
-) -> Option<FieldMatchReviewResult> {
-    if range.last_row <= range.first_row {
+    sample_limit: u32,
+) -> Option<(u32, u32, u32, Vec<(u32, InferredFieldMode)>, bool)> {
+    let directive = parse_comment_directive(sheet, range.first_row, range.first_column, range.last_column);
+    let header_row = if directive.is_some() {
+        range.first_row + 1
+    } else {
+        range.first_row
+    };
+    if range.last_row <= header_row {
         return None;
     }
-    let header_row = range.first_row;
     let data_start = header_row + 1;
     let data_end = range.last_row.min(header_row.saturating_add(MAX_REVIEW_ROWS));
+    let sample_end = data_end.min(data_start.saturating_add(sample_limit.saturating_sub(1)));
 
+    let mut has_explicit_hint = directive.is_some();
     let mut columns = Vec::new();
-    for col in range.first_column..=range.last_column {
+    for (idx, col) in (range.first_column..=range.last_column).enumerate() {
+        if let Some(CommentDirective::Positional(hints)) = &directive {
+            if let Some(Some(hint)) = hints.get(idx) {
+                match hint {
+                    HeaderHint::Mode(mode) => {
+                        columns.push((col, *mode));
+                        continue;
+                    }
+                    HeaderHint::Ignore => continue,
+                }
+            }
+        }
         let header = cell_text_for_header(sheet, header_row, col);
-        let sample_end = data_end.min(data_start.saturating_add(MAX_SAMPLE_ROWS - 1));
+        if parse_explicit_header_hint(&header).is_some() {
+            has_explicit_hint = true;
+        }
         let samples: Vec<&CellValue> = (data_start..=sample_end)
             .filter_map(|r| sheet.cell(r, col).map(|c| &c.value))
             .collect();
@@ -416,6 +510,62 @@ pub fn evaluate_sheet_field_match(
     if columns.is_empty() {
         return None;
     }
+    Some((header_row, data_start, data_end, columns, has_explicit_hint))
+}
+
+/// Fast, bounded post-open probe (inspects only top rows/columns) to recommend
+/// variant reconciliation without slowing down file open.
+pub fn probe_sheet_field_match_columns(sheet: &Sheet) -> Option<Vec<(u32, InferredFieldMode)>> {
+    let mut min_r = u32::MAX;
+    let mut min_c = u32::MAX;
+    let mut max_r = 0u32;
+    let mut max_c = 0u32;
+    for cell in &sheet.cells {
+        if cell.row > 16 || cell.column > 48 {
+            continue;
+        }
+        let non_empty = match &cell.value {
+            CellValue::Empty => false,
+            CellValue::Text(s) => !s.trim().is_empty(),
+            _ => true,
+        };
+        if non_empty {
+            min_r = min_r.min(cell.row);
+            min_c = min_c.min(cell.column);
+            max_r = max_r.max(cell.row);
+            max_c = max_c.max(cell.column);
+        }
+    }
+    if min_r > max_r || min_c > max_c {
+        return None;
+    }
+    let range = CellRange {
+        first_row: min_r,
+        last_row: max_r,
+        first_column: min_c,
+        last_column: max_c,
+    };
+    let (_, data_start, data_end, columns, has_explicit_hint) =
+        resolve_table_columns(sheet, range, 8)?;
+    if data_end <= data_start {
+        return None;
+    }
+    if !has_explicit_hint && columns.len() < 2 {
+        return None;
+    }
+    Some(columns)
+}
+
+/// Evaluate all inferred columns in `range` against a reference row using `SORANE.FIELDMATCH`.
+pub fn evaluate_sheet_field_match(
+    sheet: &Sheet,
+    book: &dyn Book,
+    date1904: bool,
+    range: CellRange,
+    active_row: Option<u32>,
+) -> Option<FieldMatchReviewResult> {
+    let (header_row, data_start, data_end, columns, _) =
+        resolve_table_columns(sheet, range, MAX_SAMPLE_ROWS)?;
 
     let row_has_inferred_data = |r: u32| -> bool {
         columns.iter().any(|&(col, _)| cell_is_non_empty(sheet, r, col))
@@ -624,5 +774,34 @@ mod tests {
         assert_eq!(grade(9, 1), Some(MatchGrade::Review));
         // Row 12 (●が関2-1-3 -> Mismatch)
         assert_eq!(grade(12, 4), Some(MatchGrade::Mismatch));
+    }
+
+    #[test]
+    fn comment_directive_and_probe_work() {
+        let mut sheet = Sheet::default();
+        // Simulate an unquoted CSV comment line `# sorane:match=ignore,name,date` split across columns
+        let rows = [
+            ["# sorane:match=ignore", "name", "date"],
+            ["キー", "項目A", "項目B"],
+            ["1", "髙橋花子", "1985-04-15"],
+            ["2", "高橋花子", "昭和60年4月15日"],
+        ];
+        for (r, row) in rows.iter().enumerate() {
+            for (c, val) in row.iter().enumerate() {
+                sheet.cells.push(text_cell(r as u32, c as u32, val));
+            }
+        }
+        let probed = probe_sheet_field_match_columns(&sheet).expect("probed columns");
+        assert_eq!(
+            probed,
+            vec![(1, InferredFieldMode::Name), (2, InferredFieldMode::Date)]
+        );
+        let range = detect_table_range(&sheet, 0, 0).expect("table range");
+        let result = evaluate_sheet_field_match(&sheet, &TestBook, false, range, None)
+            .expect("field match result");
+        assert_eq!(result.header_row, 1);
+        assert_eq!(result.reference_row, 2);
+        assert_eq!(result.review_count, 1); // 高橋 vs 髙橋
+        assert_eq!(result.match_count, 3); // ref name + ref date + cand date
     }
 }

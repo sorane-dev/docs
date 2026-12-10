@@ -3045,6 +3045,8 @@ xlsx.variant-review.title	Reconcile with Variants
 xlsx.variant-review.status	Variant reconciliation (ref row {row}): {matched} match, {review} review, {mismatch} mismatch
 xlsx.variant-review.cleared	Variant reconciliation highlights cleared
 xlsx.variant-review.no-columns	No matchable columns (name, kana, date, address, etc.) detected
+xlsx.variant-review.banner-text	Matchable columns detected ({columns}) — reconcile with variant matching?
+xlsx.variant-review.banner-enable	Enable Reconciliation
 xlsx.variant-review.explanation	Compares text in the selection using variant clusters. Matches do not establish identity or a safe replacement. Cell values are not changed.
 xlsx.variant-review.empty	No different spellings matched.
 xlsx.variant-review.group	Possible match

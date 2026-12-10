@@ -4,11 +4,18 @@
 //! (`SORANE.FIELDMATCH`) rendered directly as green/yellow/red cell highlights.
 
 use crate::ext::*;
-use crate::shell::{editor::BaseEditor, i18n::{format as tr_format, text}};
+use crate::shell::{
+    editor::BaseEditor,
+    i18n::{format as tr_format, text},
+    icons::Material,
+};
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::*;
 use ibis_doc_model::SlideId;
 use ibis_doc_model::field_match_review::{
-    FieldMatchReviewResult, MatchGrade, detect_table_range, evaluate_sheet_field_match,
+    FieldMatchReviewResult, InferredFieldMode, MatchGrade, detect_table_range,
+    evaluate_sheet_field_match, probe_sheet_field_match_columns,
 };
 
 const MATCH_FILL: u32 = 0x22C55E38;
@@ -21,6 +28,11 @@ pub(crate) struct VariantReviewHighlights {
     pub(crate) result: FieldMatchReviewResult,
 }
 
+pub(crate) struct VariantReviewNotice {
+    pub(crate) slide: SlideId,
+    pub(crate) columns: Vec<(u32, InferredFieldMode)>,
+}
+
 #[ibis_office_macros::editor_ext(VariantReview)]
 impl BaseEditor {
     pub fn variant_review_active(&self) -> bool {
@@ -29,6 +41,110 @@ impl BaseEditor {
                 .as_ref()
                 .is_some_and(|h| h.slide == self.current_slide)
         })
+    }
+
+    /// Run a lightweight, bounded probe after initial render to detect matchable columns
+    /// and surface a non-intrusive recommendation banner.
+    pub fn probe_variant_review_notice(&mut self, cx: &mut Context<Self>) {
+        if self.variant_review_active() {
+            return;
+        }
+        let Some((_, sheet)) = self.current_sheet() else {
+            return;
+        };
+        let Some(columns) = probe_sheet_field_match_columns(sheet) else {
+            return;
+        };
+        let slide = self.current_slide;
+        if let Some(s) = self.sheet_state_mut() {
+            s.variant_review_notice = Some(VariantReviewNotice { slide, columns });
+        }
+        cx.notify();
+    }
+
+    pub fn dismiss_variant_review_banner(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = self.sheet_state_mut() {
+            s.variant_review_notice = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn render_variant_review_banner(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.variant_review_active() {
+            return None;
+        }
+        let notice = self
+            .sheet_state()?
+            .variant_review_notice
+            .as_ref()
+            .filter(|n| n.slide == self.current_slide)?;
+        let is_ja = text("xlsx.variant-review.banner-enable") == "表記揺れ照合を有効にする";
+        let cols_summary: String = notice
+            .columns
+            .iter()
+            .take(5)
+            .map(|(_, mode)| {
+                if is_ja {
+                    mode.label_ja()
+                } else {
+                    mode.as_str()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(if is_ja { "・" } else { ", " });
+        let text_color = rgb(0x1e4620);
+        Some(
+            h_flex()
+                .id("variant-review-banner")
+                .w_full()
+                .py_1()
+                .px_3()
+                .bg(rgb(0xedf7ed))
+                .border_b_1()
+                .border_color(rgb(0xb7dfb9))
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(Icon::new(Material("rule")).size(px(16.)).text_color(text_color))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(text_color)
+                                .child(tr_format(
+                                    "xlsx.variant-review.banner-text",
+                                    &[("columns", &cols_summary)],
+                                )),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            crate::shell::chrome::action_button("variant-review-banner-enable")
+                                .small()
+                                .ghost()
+                                .label(text("xlsx.variant-review.banner-enable"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_sheet_variant_review(window, cx);
+                                })),
+                        )
+                        .child(
+                            crate::shell::chrome::action_button("variant-review-banner-close")
+                                .small()
+                                .label(text("xlsx.links-banner.close"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dismiss_variant_review_banner(cx);
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     pub fn open_sheet_variant_review(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -77,6 +193,7 @@ impl BaseEditor {
         let slide = self.current_slide;
         if let Some(s) = self.sheet_state_mut() {
             s.variant_review_highlights = Some(VariantReviewHighlights { slide, result });
+            s.variant_review_notice = None;
         }
         self.status = Some(
             tr_format(
