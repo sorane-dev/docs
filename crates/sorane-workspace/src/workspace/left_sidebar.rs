@@ -629,6 +629,15 @@ impl SoraneWorkspace {
                                     this.pick_vault_folder(window, cx);
                                 })),
                         )
+                        .child(
+                            Button::new("vault-empty-sample")
+                                .small()
+                                .outline()
+                                .label("サンプル Vault を試す")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_sample_vault_demo(window, cx);
+                                })),
+                        )
                         .children(self.render_recent_vaults_section(cx))
                         .child(self.render_github_panel(false, cx)),
                 );
