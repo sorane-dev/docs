@@ -62,6 +62,8 @@ pub struct WorkspaceSession {
     pub selected_profile_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_base_view: Option<String>,
+    #[serde(default)]
+    pub bookmarks: Vec<String>,
 }
 
 fn default_left_width() -> f32 {
@@ -1127,6 +1129,7 @@ mod tests {
             ],
             selected_profile_path: None,
             selected_base_view: None,
+            bookmarks: Vec::new(),
         };
 
         save_session_to(&store_file, &session);
@@ -1373,6 +1376,7 @@ mod tests {
                 panes: Vec::new(),
                 selected_profile_path: None,
                 selected_base_view: None,
+                bookmarks: Vec::new(),
             },
         );
         save_session_to(
@@ -1392,6 +1396,7 @@ mod tests {
                 panes: Vec::new(),
                 selected_profile_path: None,
                 selected_base_view: None,
+                bookmarks: Vec::new(),
             },
         );
         let roots = recent_vault_roots_from(&store_file);
