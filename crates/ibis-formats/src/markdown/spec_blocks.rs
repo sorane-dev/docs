@@ -56,6 +56,8 @@ pub(super) fn is_docx_spec_table_block(lang: &str) -> bool {
             | "graphql"
             | "asyncapi"
             | "test-vectors"
+            | "finding"
+            | "vuln"
     )
 }
 
@@ -78,6 +80,7 @@ pub(super) fn render_docx_spec_table(lang: &str, content: &str) -> Option<SpecTa
         "graphql" => render_graphql_table(content),
         "asyncapi" => render_asyncapi_table(content),
         "test-vectors" => render_test_vectors_table(content),
+        "finding" | "vuln" => super::security_blocks::render_finding_docx(content),
         _ => None,
     }
 }
