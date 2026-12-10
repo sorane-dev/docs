@@ -1264,6 +1264,13 @@ SELECT dept, SUM(amount) AS total FROM monthly GROUP BY dept ORDER BY total DESC
 
 - `app_export_docx_structured_markdown` を使うと、既存の `.docx` から太字番号・条文見出しの `#` 昇格、改版履歴 / `raci` / `slo` / `terms` 表の YAML ブロック化、変更履歴の CriticMarkup（`{~~old~>new~~}` または承認/却下済み反映）、埋め込み画像の `assets/` 抽出を自動で行い、移行直後の診断件数レポート付きで Git 管理用 Markdown を生成します。
 
+### 6. セキュリティ技術者向け記法（TLP / CVSS / Finding / IOC / Timeline / 出し分け）
+
+- **TLP 2.0 Frontmatter**: `tlp: AMBER+STRICT`（`RED` / `AMBER+STRICT` / `AMBER` / `GREEN` / `CLEAR`）を記述すると、`TLP:*` 分類プロファイルが適用され、DOCX/PPTX ヘッダーやメタデータへ自動反映されます。
+- **脆弱性・診断 Finding（`:::finding` / ```` ```finding ````）＋ CVSS v3.1/v4.0 自動計算**: `cvss: CVSS:3.1/...` または `CVSS:4.0/...` を書くとオフラインでスコア・深刻度を算出し、ネイティブ表へ展開します。`:::finding-summary` で文書内の全 Finding の深刻度別件数と一覧表を自動生成できます。
+- **IOC / DFIR タイムライン**: `:::ioc` は Defanged 表記（`hxxps://...`, `192.0.2[.]1`）のリンク化を防いで一覧表化し、`:::timeline` は ISO 8601 時刻を時系列ソートして表に展開します。
+- **内部版 / 社外版の出し分け（`audience`）**: Frontmatter の `audience: external` 指定時、`:::internal-only` は除去され、`:::redacted` とインライン `[redacted: ...]` は `[REDACTED]` にマスクされます（`internal` または未指定時は展開）。
+
 ## ステージング文書としての更新
 
 Markdown の機能を追加または変更する PR では、利用者の表示や保存結果が変わる場合、関連する説明と最小の例を同じ PR で更新します。例には入力、期待する結果、確認した経路を添えます。既知の差は本文に残し、対応した時点で書き換えます。
