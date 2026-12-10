@@ -2260,6 +2260,12 @@ impl BaseEditor {
         let last_error = host.last_error.clone();
         let editor_entity = host.editor.clone();
 
+        let editor_bg = theme
+            .highlight_theme
+            .style
+            .editor_background
+            .unwrap_or(theme.background);
+
         let mut pane = div()
             .id(SharedString::from(format!("{id_prefix}-source-workspace")))
             .key_context(MARKDOWN_SOURCE_CONTEXT)
@@ -2279,7 +2285,7 @@ impl BaseEditor {
             .min_w_0()
             .min_h_0()
             .h_full()
-            .bg(theme.background);
+            .bg(editor_bg);
 
         if let Some(err) = last_error {
             pane = pane.child(

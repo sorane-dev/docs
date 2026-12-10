@@ -875,6 +875,9 @@ editor.csv.loading	CSV を読み込み中... ({rows} 行読み込み済み)
 shell.embed.download	ダウンロード
 shell.embed.close	閉じる
 settings.view.scrollbars-always	スクロール バーを常に表示する
+settings.markdown-color-scheme	Markdown エディターのカラースキーム
+settings.markdown-color-scheme.note	Markdown ソースエディター用の Zed 互換カラースキーム（エディター背景・ガター・構文色）です。
+settings.markdown-color-scheme.default	既定
 file.save-format.docx	Word 文書 (.docx)
 file.save-format.dotx	Word テンプレート (.dotx)
 file.save-format.odt	OpenDocument テキスト (.odt)
