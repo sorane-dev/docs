@@ -50,6 +50,12 @@ const RELATIONSHIP_COLUMNS: &[&str] = &[
 mod impact;
 mod migration;
 mod observed;
+mod pqc_insights;
+pub use pqc_insights::{
+    CryptoAgilityPath, CryptoAgilityReport, analyze_crypto_dependency_paths,
+    audit_signed_documents_xlsx, cbom_from_tls_scan, crypto_agility_xlsx,
+    pqc_milestone_progress_markdown,
+};
 pub use migration::{
     can_refresh_migration_ledger, migration_ledger_xlsx, refresh_migration_ledger_xlsx,
 };
