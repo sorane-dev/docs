@@ -76,9 +76,7 @@ impl SoraneWorkspace {
                             self.left_sidebar_open && self.left_panel == LeftPanelKind::Vault,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
-                            if this.vault.is_none() {
-                                this.pick_vault_folder(window, cx);
-                            } else if this.left_sidebar_open && this.left_panel == LeftPanelKind::Vault {
+                            if this.left_sidebar_open && this.left_panel == LeftPanelKind::Vault {
                                 this.left_sidebar_open = false;
                                 cx.notify();
                             } else {

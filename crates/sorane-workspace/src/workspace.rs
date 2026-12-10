@@ -3028,6 +3028,8 @@ impl SoraneWorkspace {
         {
             let folder = Arc::new(Folder::open_bundled_sample_vault());
             self.vault = Some(folder);
+            self.left_sidebar_open = true;
+            self.left_panel = LeftPanelKind::Vault;
             self.base_view.open = true;
             self.base_view.selected_view_path = Some("research.base.md".to_owned());
             self.base_view.status_message =
@@ -3433,7 +3435,7 @@ impl Render for SoraneWorkspace {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .when(!chat_launch_mode, |row| row.child(self.render_activity_ribbon(cx)))
+                    .child(self.render_activity_ribbon(cx))
                     .children(self.render_left_sidebar(cx))
                     .when(self.base_view.open, |row| {
                         row.child(crate::base_view::render_live_base_view(self, cx))
