@@ -405,7 +405,7 @@ impl DocumentTemplateProfile {
                 table_style: TableVisualStyle::TintHeaderAccentBottom,
                 toc_title: "CONTENTS".to_string(),
                 footer_page_prefix: "page ".to_string(),
-                margin_top_emu: mm(22.0),
+                margin_top_emu: mm(18.0),
                 margin_bottom_emu: mm(22.0),
                 margin_left_emu: mm(18.0),
                 margin_right_emu: mm(18.0),

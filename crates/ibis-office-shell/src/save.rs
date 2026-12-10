@@ -585,6 +585,12 @@ impl BaseEditor {
             };
         }
         let mut formats: Vec<SaveFormat> = self.format_info().save_formats.iter().map(|(label, extension)| SaveFormat { label: text(label), extensions: vec![extension.to_string()] }).collect();
+        if self.kind() == ibis_formats::Kind::Document && self.is_markdown_path()
+            && let Some(index) = formats.iter().position(|format| format.extensions.iter().any(|extension| extension == "md"))
+        {
+            let markdown = formats.remove(index);
+            formats.insert(0, markdown);
+        }
         if self.has_law_source() {
             formats.push(SaveFormat { label: text("file.save-format.lawtext"), extensions: vec!["lawtext".to_string()] });
             formats.push(SaveFormat { label: text("file.save-format.lawxml"), extensions: vec!["xml".to_string()] });

@@ -1521,7 +1521,24 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                         path.parent(),
                         system_design_systems_dir.as_deref(),
                     )
-                    .and_then(|opened| opened.source.save(&opened.presentation, Default::default()))
+                    .and_then(|mut opened| {
+                        #[cfg(headless_export)]
+                        if opened.presentation.flow.as_deref()
+                            .and_then(ibis_formats::markdown::guideline_toc_entries).is_some()
+                        {
+                            let (_platform, mut cx) = export::headless_app();
+                            cx.allow_parking();
+                            let resources = cx.update(|app| {
+                                let resources = crate::render::shape_view::Resources::new(&opened.presentation, app);
+                                resources.preload.wait_all();
+                                resources
+                            });
+                            if let Some(doc) = &mut opened.presentation.flow {
+                                crate::docx::flow_layout::update_guideline_toc_pages(doc, &resources);
+                            }
+                        }
+                        opened.source.save(&opened.presentation, Default::default())
+                    })
                     .map_err(|e| e.to_string())
                 }.map_err(|e| format!("{}: {e}", path.display()))?;
                 let out_path = out_dir.join(format!("{stem}.docx"));

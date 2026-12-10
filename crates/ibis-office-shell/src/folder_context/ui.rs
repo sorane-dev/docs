@@ -15,6 +15,7 @@ use ibis_doc_model::ai_sheet::{parse_cell_range, resolve_sheet_slide};
 
 use super::{ContentSearchHit, Folder, FolderReference, ReferencePosition, extension, read_text};
 use crate::editor::BaseEditor;
+use crate::file_actions::resolve_builtin_help_link;
 use crate::i18n::text;
 use crate::with_format;
 
@@ -1042,26 +1043,4 @@ fn folder_row(
         .on_click(
             cx.listener(move |editor, _, window, cx| editor.open_folder_file(&path, window, cx)),
         )
-}
-
-fn resolve_builtin_help_link(url: &str) -> Option<String> {
-    let trimmed = url.trim();
-    let inner = trimmed
-        .strip_prefix("[[")
-        .and_then(|s| s.strip_suffix("]]"))
-        .unwrap_or(trimmed);
-    let target = inner.split('|').next().unwrap_or(inner).trim();
-    let without_fragment = target.split('#').next().unwrap_or(target).trim();
-    let normalized = without_fragment.trim_start_matches("./");
-    if !normalized.starts_with("help/") {
-        return None;
-    }
-    if sorane_github::help_file(sorane_github::HelpLocale::Ja, normalized).is_some() {
-        return Some(normalized.to_string());
-    }
-    let with_md = format!("{normalized}.md");
-    if sorane_github::help_file(sorane_github::HelpLocale::Ja, &with_md).is_some() {
-        return Some(with_md);
-    }
-    None
 }

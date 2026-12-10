@@ -50,3 +50,17 @@ e-Gov 法令 API から取得した **行政手続における特定の個人を
    * **レンダリングの見どころ**: 観測網・観測点・チャネルの階層を持つ標準 XML が構造化プレビューとして整理表示されます。
 10. **名寄せ候補データ（CSV）**: [[help/samples/field-match-candidates.csv|field-match-candidates.csv]]
     * **レンダリングの見どころ**: 日本語氏名・住所・生年月日を含む CSV が表計算グリッドとして開かれ、ソートや照合・集計をそのまま試せます。
+
+## 公開 PKI 資料
+
+公式配布元の資料で、信頼リストの関係図、証明書の項目、失効リストの明細を確認できます。
+
+- [[help/samples/public-pki/eu-lotl|EU の信頼リスト一覧（LOTL・XML）]]
+- [[help/samples/public-pki/at-trust-list|オーストリアの信頼リスト（XML）]]
+- [[help/samples/public-pki/adobe-aatl|Adobe Approved Trust List（AATL）]]
+- [[help/samples/public-pki/gpki-bridge|日本 GPKI ブリッジ認証局の証明書（DER）]]
+- [[help/samples/public-pki/gpki-official|日本 GPKI 官職認証局の証明書（P7B）]]
+- [[help/samples/public-pki/fpki-fcpca|米国 FPKI Federal Common Policy CA の証明書（P7C）]]
+- [[help/samples/public-pki/isrg-x1-crl|ISRG Root X1 の証明書失効リスト（CRL）]]
+
+Web で Adobe AATL を選ぶと公式配布元に移動します。取得した `.acrobatsecuritysettings` ファイルはアプリの「開く」から閲覧できます。

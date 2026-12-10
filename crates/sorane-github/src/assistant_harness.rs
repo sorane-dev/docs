@@ -366,6 +366,13 @@ pub fn builtin_help_sample_entries(locale: HelpLocale) -> Vec<SampleCatalogEntry
     let ja = locale == HelpLocale::Ja;
     let items: &[(&str, &str, &str, &str, &str)] = &[
         (
+            if ja { "サンプル集" } else { "Sample collection" },
+            "index.md",
+            if ja { "公開 PKI 資料、法令、構造化データのサンプルを開く" } else { "Open public PKI material, statutes, and structured data samples" },
+            if ja { "ガイド" } else { "Guide" },
+            "help/samples/index.md",
+        ),
+        (
             if ja { "番号利用法 第1章（e-Gov 法令標準 XML）" } else { "My Number Act Ch.1 (e-Gov Law XML)" },
             "mynumber-act-ch1.xml",
             if ja { "法令条文の構造化プレビューと双方向 Split 編集" } else { "Structured statute preview and bidirectional Split editing" },

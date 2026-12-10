@@ -107,8 +107,7 @@ wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_c2pa_web.wasm" \
   --out-dir "$PKG/c2pa" --target web
 RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo build --locked -p ibis-asr-web --lib \
   --target wasm32-unknown-unknown ${FLAGS[@]+"${FLAGS[@]}"}
-# The Whisper worker's name section alone is ~13 MB: without it the debug module stays under the 25 MiB per-file limit of
-# Workers Static Assets (scripts/check-web-assets.py), as the main module's is removed by split-web-wasm.py.
+# Strip symbol names so the ASR worker fits the static asset limit in debug builds too.
 wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_asr_web.wasm" \
   --out-dir "$PKG/asr" --target web --remove-name-section
 RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo build --locked -p ibis-spelling-web --lib \

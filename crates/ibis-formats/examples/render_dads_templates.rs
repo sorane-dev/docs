@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) masanork
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
-//! Generate the bundled DS-671.1-inspired DADS Word (`.docx`) templates from
-//! their authoritative Markdown sources in `docs/templates/`.
+//! Generate unpaginated DS-670.1-inspired DADS Word (`.docx`) templates from
+//! their authoritative Markdown sources in `docs/templates/`. Use the app
+//! command in the template README to populate the Word fields with page numbers.
 //!
 //! Usage:
 //!   cargo run -p ibis-formats --example render_dads_templates

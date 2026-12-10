@@ -7,25 +7,15 @@ use ibis_formats::pki::{self, Inspection, PublicSource};
 use crate::editor::BaseEditor;
 use crate::i18n::text;
 
-pub(crate) const COMMAND: &str = "file.open-public-pki";
-
-pub(crate) fn entries() -> Vec<crate::chrome::MenuEntry> {
+pub(crate) fn sample_source(help_path: &str) -> Option<&'static PublicSource> {
+    let id = help_path.strip_prefix("help/samples/public-pki/")?;
     pki::public_sources()
         .iter()
-        .map(|source| {
-            crate::chrome::MenuItem::new(source.id.as_str(), source.label.clone())
-                .icon("download")
-                .on(move |editor, _, cx| editor.open_public_pki(&source.id, cx))
-                .into()
-        })
-        .collect()
+        .find(|source| source.id == id)
 }
 
 impl BaseEditor {
-    pub(crate) fn open_public_pki(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(source) = pki::public_sources().iter().find(|source| source.id == id) else {
-            return;
-        };
+    pub(crate) fn open_public_pki(&mut self, source: &'static PublicSource, cx: &mut Context<Self>) {
         if crate::host::is_connected() {
             crate::external::open_url(&source.url, cx);
             return;
