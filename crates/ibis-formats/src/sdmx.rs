@@ -10,33 +10,19 @@ use std::fmt::Write;
 use roxmltree::{Document, Node};
 use serde_json::Value;
 
-use crate::format_util::{decode_text_auto, escape_md_cell};
+use crate::format_util::{
+    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, decode_xml_bytes, escape_md_cell, looks_like_json,
+    looks_like_xml, parse_xml_bounded, xml_sniff_head,
+};
 use crate::{Error, Opened};
 
 const MAX_OBS_ROWS: usize = 200;
-
-fn looks_like_xml(data: &[u8]) -> bool {
-    let head = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
-    head.iter()
-        .copied()
-        .find(|b| !b.is_ascii_whitespace())
-        .is_some_and(|b| b == b'<')
-}
-
-fn looks_like_json(data: &[u8]) -> bool {
-    let head = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
-    head.iter()
-        .copied()
-        .find(|b| !b.is_ascii_whitespace())
-        .is_some_and(|b| b == b'{')
-}
 
 pub fn is_sdmx_or_estat_xml(data: &[u8]) -> bool {
     if data.is_empty() || !looks_like_xml(data) {
         return false;
     }
-    let text = decode_text_auto(data);
-    let head: String = text.chars().take(4096).collect();
+    let head = xml_sniff_head(data, 4096);
     head.contains("www.sdmx.org/resources/sdmxml")
         || head.contains("<GET_STATS_DATA")
         || (head.contains("<STATISTICAL_DATA") && head.contains("<DATA_INF"))
@@ -329,10 +315,13 @@ fn parse_sdmx_json(val: &Value) -> Result<String, Error> {
 
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     if is_sdmx_or_estat_xml(data) {
-        let text = decode_text_auto(data);
-        let text = text.trim_start_matches('\u{FEFF}');
-        let doc = Document::parse(text)
-            .map_err(|e| Error::new(format!("Invalid SDMX / e-Stat XML: {e}")))?;
+        let text = decode_xml_bytes(data);
+        let doc = parse_xml_bounded(
+            &text,
+            "SDMX / e-Stat XML",
+            DEFAULT_MAX_XML_BYTES,
+            DEFAULT_MAX_XML_NODES,
+        )?;
         let root_name = doc.root_element().tag_name().name();
         if matches!(root_name, "GET_STATS_DATA" | "STATISTICAL_DATA") {
             parse_estat_xml(&doc)
@@ -373,9 +362,13 @@ fn num_or_text(s: &str) -> ibis_doc_model::CellValue {
 /// Open an SDMX-ML, SDMX-JSON, or e-Stat XML/JSON dataset as an editable workbook.
 pub fn open_workbook(data: &[u8]) -> Result<Opened, Error> {
     if is_sdmx_or_estat_xml(data) {
-        let text = decode_text_auto(data);
-        let doc = Document::parse(text.trim_start_matches('\u{FEFF}'))
-            .map_err(|e| Error::new(format!("Invalid SDMX / e-Stat XML: {e}")))?;
+        let text = decode_xml_bytes(data);
+        let doc = parse_xml_bounded(
+            &text,
+            "SDMX / e-Stat XML",
+            DEFAULT_MAX_XML_BYTES,
+            DEFAULT_MAX_XML_NODES,
+        )?;
         let root = doc.root_element();
         if matches!(root.tag_name().name(), "GET_STATS_DATA" | "STATISTICAL_DATA") {
             let mut rows = vec![vec![
