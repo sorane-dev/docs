@@ -110,6 +110,70 @@ const STENCILS: &[StencilItem] = &[
     },
 ];
 
+/// Cloud provider & network boundary stencils for architecture diagrams.
+const CLOUD_STENCILS: &[StencilItem] = &[
+    StencilItem {
+        id: "visio-stencil-cloud-aws",
+        preset: "roundRect",
+        label_key: "vsdx.stencil.cloud-aws",
+        default_text_key: "vsdx.stencil.default.cloud-aws",
+        icon: "cloud",
+        color: 0xea8a00,
+        width: 1_850_000,
+        height: 900_000,
+    },
+    StencilItem {
+        id: "visio-stencil-cloud-azure",
+        preset: "roundRect",
+        label_key: "vsdx.stencil.cloud-azure",
+        default_text_key: "vsdx.stencil.default.cloud-azure",
+        icon: "cloud",
+        color: 0x0078d4,
+        width: 1_850_000,
+        height: 900_000,
+    },
+    StencilItem {
+        id: "visio-stencil-cloud-gcp",
+        preset: "roundRect",
+        label_key: "vsdx.stencil.cloud-gcp",
+        default_text_key: "vsdx.stencil.default.cloud-gcp",
+        icon: "cloud",
+        color: 0x4285f4,
+        width: 1_850_000,
+        height: 900_000,
+    },
+    StencilItem {
+        id: "visio-stencil-cloud-oci",
+        preset: "roundRect",
+        label_key: "vsdx.stencil.cloud-oci",
+        default_text_key: "vsdx.stencil.default.cloud-oci",
+        icon: "storage",
+        color: 0xf80000,
+        width: 1_850_000,
+        height: 900_000,
+    },
+    StencilItem {
+        id: "visio-stencil-cloud-sakura",
+        preset: "roundRect",
+        label_key: "vsdx.stencil.cloud-sakura",
+        default_text_key: "vsdx.stencil.default.cloud-sakura",
+        icon: "dns",
+        color: 0xe6508c,
+        width: 1_850_000,
+        height: 900_000,
+    },
+    StencilItem {
+        id: "visio-stencil-cloud-zone",
+        preset: "roundRect",
+        label_key: "vsdx.stencil.cloud-zone",
+        default_text_key: "vsdx.stencil.default.cloud-zone",
+        icon: "crop_square",
+        color: 0x64748b,
+        width: 3_600_000,
+        height: 2_200_000,
+    },
+];
+
 const QUICK_COLORS: &[(&str, u32)] = &[
     ("visio-color-blue", 0x4472c4),
     ("visio-color-sky", 0x5b9bd5),
@@ -413,15 +477,20 @@ pub(crate) fn place_stencil(
     window: &mut Window,
     cx: &mut Context<BaseEditor>,
 ) {
-    let Some(item) = STENCILS.iter().find(|s| s.id == stencil_id) else {
+    let Some(item) = STENCILS
+        .iter()
+        .chain(CLOUD_STENCILS.iter())
+        .find(|s| s.id == stencil_id)
+    else {
         return;
     };
+    let is_zone = item.id == "visio-stencil-cloud-zone";
     editor.commit_edit(window, cx);
     editor.set_pptx_tool(Tool::Select, window, cx);
 
     let slide_id = editor.current_slide;
     let slide_size = editor.presentation().size_of(editor.slide());
-    let auto_connect = editor.pptx().map(|s| s.visio_auto_connect).unwrap_or(true);
+    let auto_connect = !is_zone && editor.pptx().map(|s| s.visio_auto_connect).unwrap_or(true);
     let custom_fill = editor.pptx().and_then(|s| s.visio_fill_override);
     let fill_hex = custom_fill.unwrap_or(item.color);
 
@@ -430,7 +499,9 @@ pub(crate) fn place_stencil(
     let gap_x = 680_000;
     let gap_y = 600_000;
 
-    let anchor = {
+    let anchor = if is_zone {
+        None
+    } else {
         let selected = editor.selected_shapes();
         if selected.len() == 1 && matches!(selected[0].kind, ShapeKind::Auto(_)) {
             Some(selected[0].clone())
@@ -484,7 +555,7 @@ pub(crate) fn place_stencil(
     next_id += 1;
     let label = text(item.default_text_key);
     let shape = make_diagram_shape(shape_id, item.preset, frame, fill_hex, &label);
-    let base_index = editor.slide().shapes.len();
+    let base_index = if is_zone { 0 } else { editor.slide().shapes.len() };
 
     let mut commands = Vec::new();
     let mut shapes_to_insert = vec![(base_index, shape.clone())];
@@ -509,6 +580,151 @@ pub(crate) fn place_stencil(
     }
 
     editor.run(commands, cx);
+    editor.set_selection(vec![shape_id]);
+    cx.notify();
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone)]
+struct InstalledSvgIcon {
+    provider: String,
+    service: String,
+    path: std::path::PathBuf,
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn scan_installed_svg_icons() -> Vec<InstalledSvgIcon> {
+    let mut dirs = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        dirs.push(cwd.join(".sorane").join("icons"));
+    }
+    if let Some(app_icons) = ibis_office_base::app_data::icons_dir() {
+        dirs.push(app_icons);
+    }
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for root in dirs {
+        let Ok(providers) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for prov_entry in providers.flatten() {
+            let prov_path = prov_entry.path();
+            if !prov_path.is_dir() {
+                continue;
+            }
+            let Some(provider) = prov_path.file_name().and_then(|s| s.to_str()).map(str::to_owned) else {
+                continue;
+            };
+            let Ok(files) = std::fs::read_dir(&prov_path) else {
+                continue;
+            };
+            for file_entry in files.flatten() {
+                let path = file_entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let is_svg = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+                if !is_svg {
+                    continue;
+                }
+                let Some(service) = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else {
+                    continue;
+                };
+                if seen.insert((provider.clone(), service.clone())) {
+                    out.push(InstalledSvgIcon {
+                        provider: provider.clone(),
+                        service,
+                        path,
+                    });
+                }
+                if out.len() >= 40 {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn place_svg_icon_stencil(
+    editor: &mut BaseEditor,
+    provider: &str,
+    service: &str,
+    path: &std::path::Path,
+    window: &mut Window,
+    cx: &mut Context<BaseEditor>,
+) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    if !meta.is_file() || meta.len() == 0 || meta.len() > 512 * 1024 {
+        return;
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    if !bytes.windows(4).any(|w| w.eq_ignore_ascii_case(b"<svg")) {
+        return;
+    }
+
+    editor.commit_edit(window, cx);
+    editor.set_pptx_tool(Tool::Select, window, cx);
+
+    let slide_id = editor.current_slide;
+    let slide_size = editor.presentation().size_of(editor.slide());
+    let side = 540_000i64;
+    let pic_count = editor
+        .slide()
+        .shapes
+        .iter()
+        .filter(|s| matches!(s.kind, ShapeKind::Picture(_)))
+        .count() as i64;
+    let x = (450_000 + (pic_count % 6) * 650_000).min((slide_size.width - side).max(0));
+    let y = (450_000 + (pic_count / 6) * 650_000).min((slide_size.height - side).max(0));
+    let frame = EmuRect::new(x, y, side, side);
+
+    let media = editor.document.ids().add_media(ibis_doc_model::MediaFormat::Svg, bytes.clone());
+    editor.resources.add_picture(media, ibis_doc_model::MediaFormat::Svg, &bytes);
+    let shape_id = ShapeId(next_shape_id(editor));
+    let label = format!("{provider}:{service}");
+    let picture = ibis_doc_model::Picture {
+        media,
+        crop: Default::default(),
+        stroke: None,
+        corner: 0,
+        duotone: None,
+        clear: None,
+        luminance: None,
+        clip: None,
+        alt_text: ibis_doc_model::AltText {
+            title: label.clone(),
+            description: format!("Icon {label}"),
+        },
+        decorative: false,
+        name: label,
+        shadow: None,
+        reflection: None,
+        soft_edge: None,
+        geometry: None,
+        effects: Default::default(),
+        tile: None,
+        fill_rect: None,
+        artistic_effect: None,
+    };
+    let shape = Shape::new(shape_id, frame, ShapeKind::Picture(picture));
+    let index = editor.slide().shapes.len();
+    editor.run(
+        vec![Command::InsertShape {
+            slide: slide_id,
+            shapes: vec![(index, shape)],
+        }],
+        cx,
+    );
     editor.set_selection(vec![shape_id]);
     cx.notify();
 }
@@ -852,7 +1068,137 @@ pub(crate) fn render_stencil_pane(editor: &BaseEditor, cx: &mut Context<BaseEdit
         )
         .child(div().text_xs().text_color(theme.muted_foreground).child(text("vsdx.stencil.subtitle")));
 
-    let body = v_flex()
+    let mut cloud_rows = v_flex().gap_1p5();
+    for pair in CLOUD_STENCILS.chunks(2) {
+        let mut row = h_flex().gap_1p5().w_full();
+        for item in pair {
+            let id = item.id;
+            let swatch = fill_override.unwrap_or(item.color);
+            row = row.child(
+                v_flex()
+                    .id(id)
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .px_1p5()
+                    .py_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.sidebar_border)
+                    .bg(theme.background)
+                    .hover(|s| s.bg(theme.accent).border_color(theme.primary))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        place_stencil(this, id, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(30.))
+                            .h(px(24.))
+                            .rounded_sm()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(rgb(swatch))
+                            .child(Icon::new(Material(item.icon)).size_4().text_color(rgb(0xffffff))),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .truncate()
+                            .child(text(item.label_key)),
+                    ),
+            );
+        }
+        cloud_rows = cloud_rows.child(row);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    let svg_icons_section = {
+        let icons = scan_installed_svg_icons();
+        let mut sec = v_flex().gap_1p5();
+        if icons.is_empty() {
+            sec = sec.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(text("vsdx.stencil.icons.empty")),
+            );
+        } else {
+            let mut grid = h_flex().gap_1().flex_wrap();
+            for (idx, icon) in icons.into_iter().enumerate() {
+                let prov = icon.provider.clone();
+                let svc = icon.service.clone();
+                let path = icon.path.clone();
+                let label = format!("{prov}:{svc}");
+                grid = grid.child(
+                    div()
+                        .id(("visio-svg-icon", idx))
+                        .px_1p5()
+                        .py_1()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(theme.sidebar_border)
+                        .bg(theme.background)
+                        .hover(|s| s.bg(theme.accent).border_color(theme.primary))
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(theme.foreground)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            place_svg_icon_stencil(this, &prov, &svc, &path, window, cx);
+                        }))
+                        .child(label),
+                );
+            }
+            sec = sec.child(grid);
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        {
+            sec = sec.child(
+                h_flex()
+                    .id("visio-install-dads-icons")
+                    .w_full()
+                    .items_center()
+                    .gap_1p5()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.sidebar_border)
+                    .bg(theme.background)
+                    .hover(|s| s.bg(theme.accent).border_color(theme.primary))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|_this, _, _window, cx| {
+                        cx.spawn(async move |this, cx| {
+                            let res = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    let packs = crate::shell::icon_pack_setup::builtin_packs();
+                                    if let Some(dads) = packs.into_iter().find(|p| p.provider == "dads") {
+                                        crate::shell::icon_pack_setup::download_and_install(&dads)
+                                    } else {
+                                        Ok(0)
+                                    }
+                                })
+                                .await;
+                            if let Err(err) = res {
+                                log::warn!("DADS icon pack install failed: {err}");
+                            }
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        })
+                        .detach();
+                    }))
+                    .child(Icon::new(Material("download")).size_3p5().text_color(theme.primary))
+                    .child(div().text_xs().text_color(theme.foreground).truncate().child(text("vsdx.stencil.icons.install-dads"))),
+            );
+        }
+        sec
+    };
+
+    let mut body = v_flex()
         .id("visio-stencil-scroll")
         .flex_1()
         .min_h_0()
@@ -866,6 +1212,12 @@ pub(crate) fn render_stencil_pane(editor: &BaseEditor, cx: &mut Context<BaseEdit
                 .child(section_title("vsdx.stencil.section.shapes"))
                 .child(stencil_rows)
                 .child(auto_connect_row),
+        )
+        .child(
+            v_flex()
+                .gap_1p5()
+                .child(section_title("vsdx.stencil.section.cloud"))
+                .child(cloud_rows),
         )
         .child(
             v_flex()
@@ -885,6 +1237,16 @@ pub(crate) fn render_stencil_pane(editor: &BaseEditor, cx: &mut Context<BaseEdit
                 .child(section_title("vsdx.stencil.section.templates"))
                 .child(templates),
         );
+
+    #[cfg(not(target_family = "wasm"))]
+    {
+        body = body.child(
+            v_flex()
+                .gap_1p5()
+                .child(section_title("vsdx.stencil.section.icons"))
+                .child(svg_icons_section),
+        );
+    }
 
     v_flex()
         .id("visio-stencil-pane")

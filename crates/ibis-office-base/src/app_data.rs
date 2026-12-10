@@ -98,6 +98,12 @@ pub fn design_systems_dir() -> Option<PathBuf> {
     Some(base()?.join("ibisOffice").join("DesignSystems"))
 }
 
+/// Where user-installed CSP/DADS SVG icon packs are kept: `DesignSystems/icons/<provider>/<service>.svg`.
+#[cfg(not(target_family = "wasm"))]
+pub fn icons_dir() -> Option<PathBuf> {
+    Some(design_systems_dir()?.join("icons"))
+}
+
 /// Where optional NDLOCR-Lite ONNX model weights are kept: `ibisOffice/models/ndlocr-lite-v2` under [`base`].
 #[cfg(not(target_family = "wasm"))]
 pub fn ocr_models_dir() -> Option<PathBuf> {
