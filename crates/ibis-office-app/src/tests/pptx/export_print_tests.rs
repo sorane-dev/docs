@@ -1078,4 +1078,8 @@ fn sbom_review_arguments_are_checked_together() {
     assert!(parse(&["--export", "sbom-table", "in.json"]).is_err(), "--out-file <report.xlsx> is required");
     assert!(parse(&["--export", "sbom-table", "in.json", "--out-file", "r.md"]).is_err());
     assert!(parse(&["--export", "sbom-table", "in.json", "--out-file", "r.xlsx"]).is_ok());
+    assert!(parse(&["--export", "sarif-review", "scan.sarif"]).is_err(), "sarif-review requires --out-file <review.xlsx>");
+    assert!(parse(&["--export", "sarif-review", "scan.sarif", "--out-file", "r.xlsx"]).is_ok());
+    assert!(parse(&["--export", "openvex", "reviewed.xlsx"]).is_ok());
+    assert!(parse(&["--export", "static-triage", "doc.docx"]).is_ok());
 }
