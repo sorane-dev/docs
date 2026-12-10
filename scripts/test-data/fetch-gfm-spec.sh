@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+OUT_DIR="${ROOT_DIR}/target/gfm"
+OUT_FILE="${OUT_DIR}/extensions.txt"
+SPEC_URL="https://raw.githubusercontent.com/github/cmark-gfm/master/test/extensions.txt"
+
+mkdir -p "${OUT_DIR}"
+curl -fsSL --retry 3 --retry-delay 2 "${SPEC_URL}" -o "${OUT_FILE}.tmp"
+grep -q '^## Tables' "${OUT_FILE}.tmp"
+mv "${OUT_FILE}.tmp" "${OUT_FILE}"
+echo "Fetched cmark-gfm extensions (${OUT_FILE})"
