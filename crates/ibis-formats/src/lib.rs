@@ -782,3 +782,6 @@ mod jtd_guard_tests {
         }
     }
 }
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub use sorane_pki::openpgp_certificate;

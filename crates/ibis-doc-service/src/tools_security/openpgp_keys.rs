@@ -158,19 +158,35 @@ pub(super) fn verify_registered(
             "the cleartext-signed message must be the document itself",
         ));
     }
-    if report.crypto_valid && report.key_fingerprint.as_deref() != Some(id.as_str()) {
-        return Err(ToolError::invalid(
-            "registered-key verification requires a primary-key signature",
-        ));
+    let mut key_status = "unchecked";
+    if report.crypto_valid
+        && let Some(signer) = report.key_fingerprint.as_deref()
+        && signer != id
+    {
+        match ibis_formats::openpgp_certificate::validate_signing_subkey(
+            &key,
+            &id,
+            signer,
+            report.created_unix,
+        ) {
+            Ok(()) => key_status = "valid_signing_subkey",
+            Err(error) => {
+                key_status = "invalid_signing_subkey";
+                report.verified = false;
+                report.errors.push(error);
+            }
+        }
     }
     report.signer_identity = None;
     report.trusted_signer_matched = None;
     report.warnings.push(
-        "Registered-key verification checks the signature against the selected primary key. Identity, expiration and revocation are unchecked.".into(),
+        "User ID ownership and revocation information outside the registered certificate are unchecked.".into(),
     );
+    let registered_key_matched = report.verified;
     Ok(json!({
         "verification": report,
         "registered_primary_fingerprint": id,
-        "registered_key_matched": report.crypto_valid,
+        "registered_key_matched": registered_key_matched,
+        "registered_key_status": key_status,
     }))
 }

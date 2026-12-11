@@ -103,3 +103,63 @@ fn cli_registration_is_visible_to_mcp_verification() {
     let verification = request("app_get_detached_signature", args);
     assert_eq!(verification["registered_key_matched"], false);
 }
+
+#[test]
+fn registered_key_checks_gnupg_signing_subkey_and_certificate_status() {
+    use ibis_doc_service::{Limits, Service};
+
+    let files = tempfile::tempdir().unwrap();
+    let document = files.path().join("subkey-document.txt");
+    let key_path = files.path().join("subkey-sender.asc");
+    fs::write(&document, b"Example document\n").unwrap();
+    fs::write(
+        document.with_extension("txt.asc"),
+        include_bytes!("fixtures/openpgp/subkey-document.txt.asc"),
+    )
+    .unwrap();
+
+    // GnuPG 2.5.24 exported the same primary key in three certificate states.
+    let fingerprint = "044F45AFB5EEB4879F84A5F5BF03BC6B58FBACA8";
+    let signer = "CE530F3478F0D4FF1A38FD131A3E1E880DE2CCD8";
+    for (certificate, expected_error) in [
+        (include_str!("fixtures/openpgp/subkey-sender.asc"), None),
+        (
+            include_str!("fixtures/openpgp/subkey-expired-sender.asc"),
+            Some("expired"),
+        ),
+        (
+            include_str!("fixtures/openpgp/subkey-revoked-sender.asc"),
+            Some("revoked"),
+        ),
+    ] {
+        let store = tempfile::tempdir().unwrap();
+        let mut service = Service::new(&[files.path().to_owned()], false, Limits::default());
+        service.set_openpgp_key_store(store.path().to_owned());
+        fs::write(&key_path, certificate).unwrap();
+        service
+            .call(
+                "app_add_openpgp_public_key",
+                &json!({"path": key_path, "fingerprint": fingerprint}),
+            )
+            .unwrap();
+        let result = service
+            .call(
+                "app_get_detached_signature",
+                &json!({"path": document, "registered_fingerprint": fingerprint}),
+            )
+            .unwrap();
+        assert_eq!(result["registered_primary_fingerprint"], fingerprint);
+        assert_eq!(result["verification"]["key_fingerprint"], signer);
+        assert_eq!(result["verification"]["crypto_valid"], true);
+        assert_eq!(result["registered_key_matched"], expected_error.is_none());
+        if let Some(error) = expected_error {
+            assert_eq!(result["registered_key_status"], "invalid_signing_subkey");
+            assert!(
+                result["verification"]["errors"].to_string().contains(error),
+                "{result}"
+            );
+        } else {
+            assert_eq!(result["registered_key_status"], "valid_signing_subkey");
+        }
+    }
+}

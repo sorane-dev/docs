@@ -79,7 +79,7 @@ ibisOffice --mcp --allow-dir . --openpgp-key-store "$KEY_STORE" --read-only \
   --call app_list_openpgp_public_keys
 ```
 
-To verify with a registered key, pass the document `path` and `registered_fingerprint` to `app_get_detached_signature`. Supply `signature_path` if the detached signature is stored elsewhere. A true `registered_key_matched` means the signature verifies against the selected primary key. Confirm the signer’s identity, key expiration, and revocation status separately.
+To verify with a registered key, pass the document `path` and `registered_fingerprint` to `app_get_detached_signature`. Supply `signature_path` if the detached signature is stored elsewhere. A true `registered_key_matched` means the signature verifies against the selected primary key or a validated signing subkey. The result includes the registered primary fingerprint and the actual signing key fingerprint. Subkey validation checks the signing binding, expiry and local self-issued revocation information. For signatures made directly with the primary key, its status is reported as unchecked. Confirm the signer’s identity and obtain current revocation information separately.
 
 ## Sharing a workflow across coding agents
 

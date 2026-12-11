@@ -1809,6 +1809,13 @@ pub fn verify_openpgp_detached(
         )
     };
 
+    let sig_result = sig_result.and_then(|signature| {
+        if matches!(signature.sig_type, 0x00 | 0x01) {
+            Ok(signature)
+        } else {
+            Err("OpenPGP signature is not a document signature".to_string())
+        }
+    });
     let sig = match sig_result {
         Ok(s) => s,
         Err(e) => {
