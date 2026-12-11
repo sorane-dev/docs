@@ -269,16 +269,21 @@ pub(super) fn parse_toml_to_value(src: &str) -> Result<Value, String> {
             return Err("Forbidden control character in TOML".into());
         }
     }
+    fn toml_trim(s: &str) -> &str {
+        s.trim_matches(|c| c == ' ' || c == '\t')
+    }
     let mut root = Map::new();
     let mut current_path: Vec<String> = Vec::new();
     let mut current_is_array = false;
     let mut defined_tables: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
     let mut array_tables: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
+    let mut dotted_tables: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
+    let mut sealed_paths: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
     let lines: Vec<&str> = src.lines().collect();
     let mut i = 0;
 
     while i < lines.len() {
-        let stripped = strip_toml_comment(lines[i]).trim();
+        let stripped = toml_trim(strip_toml_comment(lines[i]));
         if stripped.is_empty() {
             i += 1;
             continue;
@@ -290,10 +295,15 @@ pub(super) fn parse_toml_to_value(src: &str) -> Result<Value, String> {
             }
             let inner = &stripped[2..stripped.len() - 2];
             current_path = split_toml_key_path(inner)?;
-            if defined_tables.contains(&current_path) {
+            if defined_tables.contains(&current_path)
+                || dotted_tables.contains(&current_path)
+                || (1..=current_path.len()).any(|k| sealed_paths.contains(&current_path[..k]))
+            {
                 return Err(format!("Cannot redefine table as array of tables at line {}", i + 1));
             }
             defined_tables.retain(|p| !(p.len() > current_path.len() && p.starts_with(&current_path)));
+            dotted_tables.retain(|p| !(p.len() > current_path.len() && p.starts_with(&current_path)));
+            sealed_paths.retain(|p| !(p.len() > current_path.len() && p.starts_with(&current_path)));
             array_tables.insert(current_path.clone());
             current_is_array = true;
             ensure_toml_table_array_item(&mut root, &current_path)?;
@@ -307,8 +317,12 @@ pub(super) fn parse_toml_to_value(src: &str) -> Result<Value, String> {
             }
             let inner = &stripped[1..stripped.len() - 1];
             current_path = split_toml_key_path(inner)?;
-            if !defined_tables.insert(current_path.clone()) || array_tables.contains(&current_path) {
-                return Err(format!("Duplicate TOML table header at line {}", i + 1));
+            if !defined_tables.insert(current_path.clone())
+                || array_tables.contains(&current_path)
+                || dotted_tables.contains(&current_path)
+                || (1..=current_path.len()).any(|k| sealed_paths.contains(&current_path[..k]))
+            {
+                return Err(format!("Duplicate or invalid TOML table header at line {}", i + 1));
             }
             current_is_array = false;
             ensure_toml_table(&mut root, &current_path)?;
@@ -321,22 +335,19 @@ pub(super) fn parse_toml_to_value(src: &str) -> Result<Value, String> {
         };
         let key_parts = split_toml_key_path(raw_k)?;
 
-        let mut val_buf = raw_v.trim().to_string();
+        let mut val_buf = toml_trim(raw_v).to_string();
         let mut need_raw_multiline = toml_has_unclosed_multiline_string(lines[i]);
         while (need_raw_multiline || !toml_brackets_balanced(&val_buf)) && i + 1 < lines.len() {
             i += 1;
             if need_raw_multiline {
                 val_buf.push('\n');
-                // Check if closing delimiter is on this line (preserve raw content before closing)
                 val_buf.push_str(lines[i]);
-                // After closing delimiter, strip trailing comment on the closing line if any
                 need_raw_multiline = toml_has_unclosed_multiline_string(&val_buf);
                 if !need_raw_multiline {
-                    // Strip any `# comment` after the closing `"""` or `'''`
-                    val_buf = strip_toml_comment_multiline(&val_buf).trim_end().to_string();
+                    val_buf = strip_toml_comment_multiline(&val_buf).trim_end_matches(|c| c == ' ' || c == '\t').to_string();
                 }
             } else {
-                let next_line = strip_toml_comment(lines[i]).trim();
+                let next_line = toml_trim(strip_toml_comment(lines[i]));
                 if !next_line.is_empty() {
                     val_buf.push('\n');
                     val_buf.push_str(next_line);
@@ -348,7 +359,22 @@ pub(super) fn parse_toml_to_value(src: &str) -> Result<Value, String> {
             return Err(format!("Unclosed TOML value at line {}", i + 1));
         }
 
-        let val = parse_toml_value(val_buf.trim())?;
+        // Check dotted-key traversal against defined/array/sealed tables
+        for prefix_len in 1..key_parts.len() {
+            let mut full = current_path.clone();
+            full.extend(key_parts[..prefix_len].iter().cloned());
+            if defined_tables.contains(&full) || array_tables.contains(&full) || sealed_paths.contains(&full) {
+                return Err(format!("Cannot extend sealed or predefined table via dotted key at line {}", i + 1));
+            }
+            dotted_tables.insert(full);
+        }
+
+        let val = parse_toml_value(toml_trim(&val_buf))?;
+        if matches!(val, Value::Object(_) | Value::Array(_)) {
+            let mut full = current_path.clone();
+            full.extend(key_parts.iter().cloned());
+            sealed_paths.insert(full);
+        }
         insert_toml_value(&mut root, &current_path, current_is_array, &key_parts, val)?;
         i += 1;
     }
@@ -648,16 +674,46 @@ fn split_toml_key_path(raw: &str) -> Result<Vec<String>, String> {
 }
 
 fn parse_toml_string_literal(s: &str, allow_multiline: bool) -> Result<String, String> {
-    if let Some(inner) = s.strip_prefix("\"\"\"").and_then(|x| x.strip_suffix("\"\"\"")) {
+    if let Some(after_open) = s.strip_prefix("\"\"\"") {
         if !allow_multiline {
             return Err("Multiline string not allowed here".into());
+        }
+        let mut trailing_quotes = after_open.bytes().rev().take_while(|&b| b == b'"').count();
+        if trailing_quotes > 3 {
+            let first_quote_idx = after_open.len() - trailing_quotes;
+            let backslashes = after_open[..first_quote_idx]
+                .bytes()
+                .rev()
+                .take_while(|&b| b == b'\\')
+                .count();
+            if backslashes % 2 == 1 {
+                trailing_quotes -= 1;
+            }
+        }
+        if trailing_quotes < 3 || trailing_quotes > 5 || after_open.len() < trailing_quotes {
+            return Err("Invalid multiline basic string closing quotes".into());
+        }
+        let inner = &after_open[..after_open.len() - 3];
+        // Ensure no unescaped `"""` appears inside inner (except up to 2 trailing quotes)
+        let body_no_trailing = &after_open[..after_open.len() - trailing_quotes];
+        if has_unescaped_triple(body_no_trailing, b'"') {
+            return Err("Unescaped triple quote in multiline basic string".into());
         }
         let inner = inner.strip_prefix("\r\n").or_else(|| inner.strip_prefix('\n')).unwrap_or(inner);
         return unescape_toml_basic(inner, true);
     }
-    if let Some(inner) = s.strip_prefix("'''").and_then(|x| x.strip_suffix("'''")) {
+    if let Some(after_open) = s.strip_prefix("'''") {
         if !allow_multiline {
             return Err("Multiline string not allowed here".into());
+        }
+        let trailing_quotes = after_open.bytes().rev().take_while(|&b| b == b'\'').count();
+        if trailing_quotes < 3 || trailing_quotes > 5 || after_open.len() < trailing_quotes {
+            return Err("Invalid multiline literal string closing quotes".into());
+        }
+        let inner = &after_open[..after_open.len() - 3];
+        let body_no_trailing = &after_open[..after_open.len() - trailing_quotes];
+        if body_no_trailing.contains("'''") {
+            return Err("Unescaped triple apostrophe in multiline literal string".into());
         }
         let inner = inner.strip_prefix("\r\n").or_else(|| inner.strip_prefix('\n')).unwrap_or(inner);
         return Ok(inner.to_string());
@@ -665,6 +721,20 @@ fn parse_toml_string_literal(s: &str, allow_multiline: bool) -> Result<String, S
     if let Some(inner) = s.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
         if inner.contains('\n') || inner.contains('\r') {
             return Err("Newline in single-line basic string".into());
+        }
+        // Reject unescaped '"' inside single-line basic string (e.g. "a" "b")
+        let mut esc = false;
+        for b in inner.bytes() {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                return Err("Unescaped quote in single-line basic string".into());
+            }
+        }
+        if esc {
+            return Err("Trailing backslash in basic string".into());
         }
         return unescape_toml_basic(inner, false);
     }
@@ -675,6 +745,29 @@ fn parse_toml_string_literal(s: &str, allow_multiline: bool) -> Result<String, S
         return Ok(inner.to_string());
     }
     Err("Invalid TOML string literal".into())
+}
+
+fn has_unescaped_triple(s: &str, quote: u8) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut esc = false;
+    while i < bytes.len() {
+        if esc {
+            esc = false;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'\\' {
+            esc = true;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == quote && bytes.get(i + 1) == Some(&quote) && bytes.get(i + 2) == Some(&quote) {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 fn unescape_toml_basic(inner: &str, multiline: bool) -> Result<String, String> {
@@ -892,6 +985,7 @@ fn parse_toml_value(s: &str) -> Result<Value, String> {
             return Ok(Value::Object(map));
         }
         let parts = split_top_level_commas(inner);
+        let mut inline_sealed: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
         for (idx, item) in parts.iter().enumerate() {
             if item.is_empty() {
                 if idx + 1 == parts.len() && idx > 0 {
@@ -904,7 +998,14 @@ fn parse_toml_value(s: &str) -> Result<Value, String> {
                 return Err("Invalid entry in TOML inline table".into());
             };
             let key_parts = split_toml_key_path(k)?;
-            insert_toml_value(&mut map, &[], false, &key_parts, parse_toml_value(v)?)?;
+            if (1..key_parts.len()).any(|p| inline_sealed.contains(&key_parts[..p])) {
+                return Err("Cannot extend inline table or array via dotted key".into());
+            }
+            let parsed_v = parse_toml_value(v)?;
+            if matches!(parsed_v, Value::Object(_) | Value::Array(_)) {
+                inline_sealed.insert(key_parts.clone());
+            }
+            insert_toml_value(&mut map, &[], false, &key_parts, parsed_v)?;
         }
         return Ok(Value::Object(map));
     }
@@ -912,24 +1013,24 @@ fn parse_toml_value(s: &str) -> Result<Value, String> {
         return Ok(Value::String(s.to_string()));
     }
     if let Some(hex) = s.strip_prefix("0x") {
-        if !valid_toml_underscores(s, true) {
-            return Err("Invalid underscore in hex integer".into());
+        if !valid_toml_underscores(s, true) || !hex.as_bytes().first().is_some_and(u8::is_ascii_hexdigit) {
+            return Err("Invalid hex integer".into());
         }
         let n = i64::from_str_radix(&hex.replace('_', ""), 16)
             .map_err(|_| format!("Invalid hex integer: {s}"))?;
         return Ok(Value::Number(n.into()));
     }
     if let Some(oct) = s.strip_prefix("0o") {
-        if !valid_toml_underscores(s, true) {
-            return Err("Invalid underscore in octal integer".into());
+        if !valid_toml_underscores(s, true) || !oct.as_bytes().first().is_some_and(|b| matches!(b, b'0'..=b'7')) {
+            return Err("Invalid octal integer".into());
         }
         let n = i64::from_str_radix(&oct.replace('_', ""), 8)
             .map_err(|_| format!("Invalid octal integer: {s}"))?;
         return Ok(Value::Number(n.into()));
     }
     if let Some(bin) = s.strip_prefix("0b") {
-        if !valid_toml_underscores(s, true) {
-            return Err("Invalid underscore in binary integer".into());
+        if !valid_toml_underscores(s, true) || !bin.as_bytes().first().is_some_and(|b| matches!(b, b'0' | b'1')) {
+            return Err("Invalid binary integer".into());
         }
         let n = i64::from_str_radix(&bin.replace('_', ""), 2)
             .map_err(|_| format!("Invalid binary integer: {s}"))?;
