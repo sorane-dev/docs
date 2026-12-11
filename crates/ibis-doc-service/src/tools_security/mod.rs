@@ -791,7 +791,7 @@ fn preflight_egov_submission(service: &mut Service, args: &Value) -> Result<Valu
 mod distribution;
 mod envelope;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-mod openpgp_keys;
+pub mod openpgp_keys;
 
 use distribution::*;
 use envelope::*;
@@ -1133,6 +1133,17 @@ pub(crate) fn tools() -> Vec<Tool> {
             returns_content: false,
             schema: &|| object(&[], &[]),
             run: openpgp_keys::list_openpgp_public_keys,
+        },
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        Tool {
+            name: "app_remove_openpgp_public_key",
+            description: "Remove a registered OpenPGP public key from the configured store by full fingerprint.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| object(&[
+                ("fingerprint", string("Full fingerprint of the registered primary key to remove.")),
+            ], &["fingerprint"]),
+            run: openpgp_keys::remove_openpgp_public_key,
         },
         Tool {
             name: "app_get_detached_signature",

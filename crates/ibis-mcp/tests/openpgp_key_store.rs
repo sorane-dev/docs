@@ -162,6 +162,31 @@ fn cli_registration_is_visible_to_mcp_verification() {
             .iter()
             .any(|packet| packet.tag == 2 && packet.body.get(1) == Some(&0x20))
     );
+
+    let remove = |fp: &str, read_only: bool| {
+        let mut cmd = command();
+        if read_only {
+            cmd.arg("--read-only");
+        }
+        cmd.arg("--call")
+            .arg("app_remove_openpgp_public_key")
+            .arg("--args")
+            .arg(json!({ "fingerprint": fp }).to_string())
+            .output()
+            .unwrap()
+    };
+    assert!(!remove(fingerprint, true).status.success());
+    let removed = remove(fingerprint, false);
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    let removed_json = serde_json::from_slice::<Value>(&removed.stdout).unwrap();
+    assert_eq!(removed_json["removed"], true);
+    let remaining = request("app_list_openpgp_public_keys", json!({}));
+    assert_eq!(remaining["keys"].as_array().unwrap().len(), 0);
+    assert!(!remove(fingerprint, false).status.success());
 }
 
 #[test]
