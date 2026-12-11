@@ -596,8 +596,12 @@ const ETAX: FormatDesc = FormatDesc {
     web_open: false,
     sniff: Some(crate::etax::is_etax),
     extract: Some(ExtractHow::ExtOrSniff(crate::etax::to_markdown)),
-    svg: None,
-    preview: Some(PreviewHow::MarkdownOnly(crate::etax::is_etax, crate::etax::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::etax::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::etax::is_etax,
+        crate::etax::to_markdown,
+        crate::etax::to_svg,
+    )),
 };
 
 const EGOV_ZIP: FormatDesc = FormatDesc {
@@ -607,8 +611,12 @@ const EGOV_ZIP: FormatDesc = FormatDesc {
     web_open: false,
     sniff: Some(crate::egov::is_egov_zip),
     extract: Some(ExtractHow::SniffOnly(crate::egov::to_markdown)),
-    svg: None,
-    preview: Some(PreviewHow::MarkdownOnly(crate::egov::is_egov_zip, crate::egov::to_markdown)),
+    svg: Some(SvgHow::SniffOnly(crate::egov::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::egov::is_egov_zip,
+        crate::egov::to_markdown,
+        crate::egov::to_svg,
+    )),
 };
 
 const EGOV_XML: FormatDesc = FormatDesc {
@@ -618,8 +626,12 @@ const EGOV_XML: FormatDesc = FormatDesc {
     web_open: false,
     sniff: Some(crate::egov::is_egov_xml),
     extract: Some(ExtractHow::SniffOnly(crate::egov::to_markdown)),
-    svg: None,
-    preview: Some(PreviewHow::MarkdownOnly(crate::egov::is_egov_xml, crate::egov::to_markdown)),
+    svg: Some(SvgHow::SniffOnly(crate::egov::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::egov::is_egov_xml,
+        crate::egov::to_markdown,
+        crate::egov::to_svg,
+    )),
 };
 
 const MYNA_ZIP: FormatDesc = FormatDesc {
@@ -629,8 +641,12 @@ const MYNA_ZIP: FormatDesc = FormatDesc {
     web_open: false,
     sniff: Some(crate::myna_xml::is_myna_zip),
     extract: Some(ExtractHow::SniffOnly(crate::myna_xml::to_markdown)),
-    svg: None,
-    preview: Some(PreviewHow::MarkdownOnly(crate::myna_xml::is_myna_zip, crate::myna_xml::to_markdown)),
+    svg: Some(SvgHow::SniffOnly(crate::myna_xml::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::myna_xml::is_myna_zip,
+        crate::myna_xml::to_markdown,
+        crate::myna_xml::to_svg,
+    )),
 };
 
 const MYNA_XML: FormatDesc = FormatDesc {
@@ -640,8 +656,12 @@ const MYNA_XML: FormatDesc = FormatDesc {
     web_open: false,
     sniff: Some(crate::myna_xml::is_myna_xml),
     extract: Some(ExtractHow::SniffOnly(crate::myna_xml::to_markdown)),
-    svg: None,
-    preview: Some(PreviewHow::MarkdownOnly(crate::myna_xml::is_myna_xml, crate::myna_xml::to_markdown)),
+    svg: Some(SvgHow::SniffOnly(crate::myna_xml::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::myna_xml::is_myna_xml,
+        crate::myna_xml::to_markdown,
+        crate::myna_xml::to_svg,
+    )),
 };
 
 const JPO_XML: FormatDesc = FormatDesc {
@@ -651,8 +671,12 @@ const JPO_XML: FormatDesc = FormatDesc {
     web_open: false,
     sniff: Some(crate::jpo_xml::is_jpo_xml),
     extract: Some(ExtractHow::SniffOnly(crate::jpo_xml::to_markdown)),
-    svg: None,
-    preview: Some(PreviewHow::MarkdownOnly(crate::jpo_xml::is_jpo_xml, crate::jpo_xml::to_markdown)),
+    svg: Some(SvgHow::SniffOnly(crate::jpo_xml::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::jpo_xml::is_jpo_xml,
+        crate::jpo_xml::to_markdown,
+        crate::jpo_xml::to_svg,
+    )),
 };
 
 const MS_PROJECT: FormatDesc = FormatDesc {

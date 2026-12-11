@@ -251,17 +251,21 @@ def add_crypto(platform, components, edges):
                "SM2-with-SM3": {"primitive": "signature", "cryptoFunctions": ["verify"]},
                "SM3": {"primitive": "hash", "cryptoFunctions": ["digest"]},
            })
-    record("sorane-pki", ("aes-gcm", "ed25519-dalek", "hkdf", "hmac", "p256", "p384", "rsa", "sha2"),
+    record("sorane-pki", ("aes-gcm", "ed25519-dalek", "hkdf", "hmac", "ml-dsa", "ml-kem", "p256", "p384", "rsa", "sha2", "sha3", "slh-dsa"),
            "crates/sorane-pki/src/age_crypto.rs",
-           "Detached OpenPGP/SSHSIG verification, age-v1 X25519/ChaCha20-Poly1305, and OpenPGP v6 AES-256-GCM", {
+           "Detached OpenPGP/SSHSIG/PQC (ML-DSA-65, SLH-DSA-SHA2-128f) verification, age-v1 X25519/mlkem768x25519 hybrid, and OpenPGP v6 AES-256-GCM", {
                "AES-256-GCM": {
                    "primitive": "ae", "mode": "gcm",
                    "parameterSetIdentifier": "256", "cryptoFunctions": ["encrypt", "decrypt"],
                },
                "ChaCha20-Poly1305": {"primitive": "ae", "cryptoFunctions": ["encrypt", "decrypt"]},
                "X25519": {"primitive": "key-agree", "cryptoFunctions": ["keyderive"]},
+               "ML-KEM-768": {"primitive": "kem", "parameterSetIdentifier": "768", "cryptoFunctions": ["encapsulate", "decapsulate"]},
                "Ed25519": {"primitive": "signature", "cryptoFunctions": ["sign", "verify"]},
+               "ML-DSA-65": {"primitive": "signature", "parameterSetIdentifier": "65", "cryptoFunctions": ["sign", "verify"]},
+               "SLH-DSA-SHA2-128f": {"primitive": "signature", "parameterSetIdentifier": "128f", "cryptoFunctions": ["sign", "verify"]},
                "HKDF-SHA-256": {"primitive": "kdf", "cryptoFunctions": ["keyderive"]},
+               "SHA3-256": {"primitive": "hash", "cryptoFunctions": ["digest"]},
            })
     record("sorane-vc", ("p256", "sha2"), "crates/sorane-vc/src/sd_jwt.rs",
            "SD-JWT VC, ISO 18013-5 mDoc, and ECDSA-SD-2023 issuance and verification", {
@@ -354,11 +358,11 @@ def add_crypto(platform, components, edges):
         edges[updater].add(curl)
 
 
-CRYPTO_CRATES = {"ml-dsa", "slh-dsa", "fn-dsa", "rsa", "p256", "p384", "ed25519-dalek", "aes", "aes-gcm", "ring"}
+CRYPTO_CRATES = {"ml-kem", "ml-dsa", "slh-dsa", "fn-dsa", "rsa", "p256", "p384", "ed25519-dalek", "aes", "aes-gcm", "ring"}
 COVERED_CRYPTO_MAP = {
     "ibis-ooxml": {"aes", "rsa", "p256", "p384"},
     "ibis-pdf": {"aes", "rsa", "p256", "p384", "ml-dsa", "slh-dsa"},
-    "sorane-pki": {"aes-gcm", "ed25519-dalek", "p256", "p384", "rsa"},
+    "sorane-pki": {"aes-gcm", "ed25519-dalek", "p256", "p384", "rsa", "ml-kem", "ml-dsa", "slh-dsa"},
     "sorane-vc": {"p256"},
     "sorane-identity": {"aes", "p256", "p384", "rsa"},
     "ibis-office-shell": {"aes-gcm"},

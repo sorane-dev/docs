@@ -719,6 +719,75 @@ fn get_dlp_policy(service: &mut Service, args: &Value) -> Result<Value, ToolErro
     }))
 }
 
+fn preflight_egov_submission(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    crate::edit::only_known(args, &["path", "paths"])?;
+    let mut raw_paths: Vec<String> = Vec::new();
+    if let Some(single) = args.opt_str("path")? {
+        raw_paths.push(single.to_string());
+    }
+    if let Some(arr) = args.get("paths") {
+        let items = arr.as_array().ok_or_else(|| {
+            ToolError::new("invalid_params", "'paths' must be an array of file paths")
+        })?;
+        for item in items {
+            let p = item.as_str().ok_or_else(|| {
+                ToolError::new("invalid_params", "each entry in 'paths' must be a string")
+            })?;
+            raw_paths.push(p.to_string());
+        }
+    }
+    if raw_paths.is_empty() {
+        return Err(ToolError::new(
+            "invalid_params",
+            "provide 'path' or 'paths' with at least one file to check",
+        ));
+    }
+    if raw_paths.len() > 256 {
+        return Err(ToolError::new(
+            "invalid_params",
+            "too many files for e-Gov preflight (max 256)",
+        ));
+    }
+
+    const MAX_PREFLIGHT_READ_BYTES: u64 = 128 * 1024 * 1024;
+    let mut loaded: Vec<(String, Vec<u8>)> = Vec::with_capacity(raw_paths.len());
+    for raw in &raw_paths {
+        let resolved = paths::resolve(&service.allow_dirs, raw, &[], true)?;
+        let meta = fs::metadata(&resolved).map_err(|e| {
+            ToolError::new("io", format!("failed to stat {}: {e}", paths::shown(&resolved)))
+        })?;
+        if meta.len() > MAX_PREFLIGHT_READ_BYTES {
+            return Err(ToolError::new(
+                "limit_exceeded",
+                format!(
+                    "{} exceeds 128 MiB preflight read limit",
+                    paths::shown(&resolved)
+                ),
+            ));
+        }
+        let bytes = fs::read(&resolved).map_err(|e| {
+            ToolError::new("io", format!("failed to read {}: {e}", paths::shown(&resolved)))
+        })?;
+        let filename = resolved
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(raw)
+            .to_string();
+        loaded.push((filename, bytes));
+    }
+
+    let inputs: Vec<ibis_formats::egov_preflight::EgovPreflightInput<'_>> = loaded
+        .iter()
+        .map(|(name, bytes)| ibis_formats::egov_preflight::EgovPreflightInput {
+            filename: name.as_str(),
+            bytes: bytes.as_slice(),
+        })
+        .collect();
+    let report = ibis_formats::egov_preflight::preflight_egov_package(&inputs);
+    serde_json::to_value(&report)
+        .map_err(|e| ToolError::new("internal", format!("failed to serialize report: {e}")))
+}
+
 mod distribution;
 mod envelope;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -1141,6 +1210,29 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: export_decrypted_envelope,
+        },
+        Tool {
+            name: "app_preflight_egov_submission",
+            description: "Run local pre-submission preflight checks for Japanese e-Gov electronic filing attachments and packages (file size <= 100 MiB, filename rules, password/encryption detection on PDF/ZIP/Office, magic-byte consistency, digital signature presence/XMLDSig verification, and My Number 12-digit hint).",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Single readable file path to check.")),
+                        (
+                            "paths",
+                            json!({
+                                "type": "array",
+                                "description": "List of readable file paths in the submission package.",
+                                "items": { "type": "string" }
+                            }),
+                        ),
+                    ],
+                    &[],
+                )
+            },
+            run: preflight_egov_submission,
         },
     ]
 }
@@ -2068,5 +2160,45 @@ tags:
         assert!(rendered_raw.contains(email));
         assert!(rendered_raw.contains(mynum));
         assert!(rendered_raw.contains(&api_key));
+    }
+
+    #[test]
+    fn mcp_egov_submission_preflight_checks_files_and_encryption() {
+        let dir = tempfile::tempdir().unwrap();
+        let clean_pdf = dir.path().join("attachment.pdf");
+        fs::write(&clean_pdf, minimal_pdf()).unwrap();
+
+        let enc_pdf = dir.path().join("locked.pdf");
+        fs::write(&enc_pdf, b"%PDF-1.7\n1 0 obj<</Encrypt 2 0 R>>endobj\n%%EOF").unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        let ok_res = svc
+            .call(
+                "app_preflight_egov_submission",
+                &json!({ "path": clean_pdf.to_string_lossy() }),
+            )
+            .unwrap();
+        assert_eq!(ok_res["ready_for_submission"], true);
+        assert_eq!(ok_res["error_count"], 0);
+
+        let ng_res = svc
+            .call(
+                "app_preflight_egov_submission",
+                &json!({
+                    "paths": [
+                        clean_pdf.to_string_lossy(),
+                        enc_pdf.to_string_lossy()
+                    ]
+                }),
+            )
+            .unwrap();
+        assert_eq!(ng_res["ready_for_submission"], false);
+        assert_eq!(ng_res["error_count"], 1);
+        assert!(
+            ng_res["markdown_summary"]
+                .as_str()
+                .unwrap()
+                .contains("要修正")
+        );
     }
 }

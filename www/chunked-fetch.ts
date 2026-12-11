@@ -186,9 +186,13 @@ export async function loadChunkedWasm(env: ChunkedEnv, read?: { manifest: Manife
       throw new ChunkError(chunk.name, String(error));
     });
     if (hashParts && env.subtle) {
-      const digest = hex(await env.subtle.digest('SHA-256', bytes));
-      if (digest !== chunk.sha256.toLowerCase()) {
-        throw new ChunkError(chunk.name, 'its SHA-256 differs from the manifest (a damaged part, or a part of another build)');
+      const colon = chunk.sha256.indexOf(':');
+      const algRaw = colon > 0 ? chunk.sha256.slice(0, colon).toLowerCase() : 'sha256';
+      const expectedHex = (colon > 0 ? chunk.sha256.slice(colon + 1) : chunk.sha256).toLowerCase();
+      const webCryptoAlg = algRaw === 'sha384' ? 'SHA-384' : algRaw === 'sha512' ? 'SHA-512' : 'SHA-256';
+      const digest = hex(await env.subtle.digest(webCryptoAlg, bytes));
+      if (digest !== expectedHex) {
+        throw new ChunkError(chunk.name, `its ${webCryptoAlg} differs from the manifest (a damaged part, or a part of another build)`);
       }
     }
     return bytes;

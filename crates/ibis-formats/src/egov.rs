@@ -9,10 +9,10 @@ use std::fmt::Write;
 use roxmltree::Node;
 
 use crate::format_util::{
-    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, decode_xml_bytes, escape_md_cell, looks_like_xml,
-    parse_xml_bounded, xml_sniff_head,
+    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, SvgCanvas, decode_xml_bytes, escape_md_cell,
+    escape_xml, looks_like_xml, parse_xml_bounded, xml_sniff_head,
 };
-use crate::xmldsig::inspect_signatures;
+use crate::xmldsig::{XmlSigCheck, inspect_signatures, verify_xml_signatures};
 use crate::zip::Archive;
 use crate::{Error, Opened};
 
@@ -285,6 +285,246 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     }
 }
 
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut iter = s.chars();
+    let collected: String = iter.by_ref().take(max_chars).collect();
+    if iter.next().is_some() {
+        format!("{collected}…")
+    } else {
+        collected
+    }
+}
+
+fn render_xml_form_svg(
+    source_name: Option<&str>,
+    data: &[u8],
+    zip_stats: Option<(usize, usize)>,
+) -> Result<String, Error> {
+    let text = decode_xml_bytes(data);
+    let stylesheet_href = extract_stylesheet_href(&text);
+    let doc = parse_xml_bounded(
+        &text,
+        "e-Gov XML",
+        DEFAULT_MAX_XML_BYTES,
+        DEFAULT_MAX_XML_NODES,
+    )?;
+    let root = doc.root_element();
+    let mut fields = Vec::new();
+    for child in root.children().filter(|n| n.is_element()) {
+        collect_fields(child, "", &mut fields);
+    }
+    let sigs = inspect_signatures(&doc);
+    let sig_checks = verify_xml_signatures(text.as_bytes());
+
+    let find_meta = |names: &[&str]| -> Option<String> {
+        for wanted in names {
+            for (path, val) in &fields {
+                let leaf = path.rsplit('/').next().unwrap_or(path);
+                if leaf == *wanted {
+                    return Some(val.clone());
+                }
+            }
+        }
+        None
+    };
+
+    let form_title = find_meta(&["通知書名称", "手続名称", "申請書様式名称", "件名"])
+        .unwrap_or_else(|| root.tag_name().name().to_string());
+    let agency = find_meta(&["発行機関", "提出先行政機関"]);
+    let arrival_no = find_meta(&["到達番号", "受付番号"]);
+    let arrival_dt = find_meta(&["到達日時", "作成日"]);
+    let recipient = find_meta(&["宛名", "事業所名称"]);
+
+    let (badge_bg, badge_fg, badge_text) = if sigs.is_empty() {
+        ("#475569", "#f8fafc", "XML署名なし".to_string())
+    } else if sig_checks
+        .iter()
+        .any(|c| matches!(c.signature_check, XmlSigCheck::Mismatch))
+    {
+        ("#dc2626", "#ffffff", "XML署名: 不一致".to_string())
+    } else if sig_checks
+        .iter()
+        .any(|c| matches!(c.signature_check, XmlSigCheck::Match))
+    {
+        let ca_hint = sigs
+            .iter()
+            .find_map(|s| s.cert_ca_classification.as_deref())
+            .map(|ca| {
+                if ca.starts_with("GPKI") {
+                    "GPKI"
+                } else if ca.starts_with("JPKI") {
+                    "JPKI"
+                } else if ca.starts_with("LGPKI") {
+                    "LGPKI"
+                } else {
+                    "PKI"
+                }
+            });
+        let label = match ca_hint {
+            Some(ca) => format!("XML署名: 一致 ({ca})"),
+            None => format!("XML署名: 一致 ({}件)", sigs.len()),
+        };
+        ("#15803d", "#ffffff", label)
+    } else {
+        (
+            "#b45309",
+            "#ffffff",
+            format!("XML署名あり ({}件・要確認)", sigs.len()),
+        )
+    };
+
+    let visible_fields: Vec<&(String, String)> = fields.iter().take(16).collect();
+    let rows = visible_fields.len().max(1);
+    let width = 800.0;
+    let table_top = 188.0;
+    let row_h = 28.0;
+    let footer_h = 44.0;
+    let height = (table_top + rows as f64 * row_h + footer_h).max(320.0);
+
+    let header_title = source_name
+        .map(|n| format!("e-Gov 電子公文書 / 申請書 ({n})"))
+        .unwrap_or_else(|| "e-Gov 電子公文書 / 申請書".to_string());
+    let mut canvas = SvgCanvas::new(width, height, "#f8fafc")
+        .with_header(&truncate_chars(&header_title, 56), 40.0, "#0f172a");
+
+    let body = canvas.body_mut();
+    // Signature status badge in header
+    let _ = writeln!(
+        body,
+        "<rect x=\"596\" y=\"8\" width=\"188\" height=\"24\" rx=\"12\" fill=\"{badge_bg}\"/>\n\
+         <text x=\"690\" y=\"24\" text-anchor=\"middle\" fill=\"{badge_fg}\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\">{}</text>",
+        escape_xml(&badge_text)
+    );
+
+    // Form summary card
+    let _ = writeln!(
+        body,
+        "<rect x=\"20\" y=\"54\" width=\"760\" height=\"116\" rx=\"6\" fill=\"#ffffff\" stroke=\"#cbd5e1\" stroke-width=\"1\"/>"
+    );
+    let _ = writeln!(
+        body,
+        "<text x=\"36\" y=\"80\" fill=\"#0f172a\" font-family=\"sans-serif\" font-size=\"16\" font-weight=\"bold\">{}</text>",
+        escape_xml(&truncate_chars(&form_title, 44))
+    );
+
+    let meta_left_1 = format!(
+        "機関: {}",
+        agency.as_deref().unwrap_or("-")
+    );
+    let meta_left_2 = format!(
+        "宛名・事業所: {}",
+        recipient.as_deref().unwrap_or("-")
+    );
+    let meta_right_1 = format!(
+        "到達/受付番号: {}",
+        arrival_no.as_deref().unwrap_or("-")
+    );
+    let meta_right_2 = format!(
+        "日時/作成日: {}",
+        arrival_dt.as_deref().unwrap_or("-")
+    );
+    let _ = writeln!(
+        body,
+        "<text x=\"36\" y=\"106\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>",
+        escape_xml(&truncate_chars(&meta_left_1, 34))
+    );
+    let _ = writeln!(
+        body,
+        "<text x=\"36\" y=\"128\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>",
+        escape_xml(&truncate_chars(&meta_left_2, 34))
+    );
+    let _ = writeln!(
+        body,
+        "<text x=\"420\" y=\"106\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>",
+        escape_xml(&truncate_chars(&meta_right_1, 32))
+    );
+    let _ = writeln!(
+        body,
+        "<text x=\"420\" y=\"128\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>",
+        escape_xml(&truncate_chars(&meta_right_2, 32))
+    );
+
+    let sub_info = match (zip_stats, stylesheet_href.as_deref()) {
+        (Some((files, xsls)), Some(xsl)) => {
+            format!("ZIP同梱: {files}件 (XSL {xsls}件) / 参照XSL: {xsl}")
+        }
+        (Some((files, xsls)), None) => format!("ZIP同梱: {files}件 (XSL {xsls}件)"),
+        (None, Some(xsl)) => format!("参照XSL: {xsl} / 抽出項目: {}件", fields.len()),
+        (None, None) => format!("ルート: <{}> / 抽出項目: {}件", root.tag_name().name(), fields.len()),
+    };
+    let _ = writeln!(
+        body,
+        "<text x=\"36\" y=\"154\" fill=\"#64748b\" font-family=\"sans-serif\" font-size=\"11\">{}</text>",
+        escape_xml(&truncate_chars(&sub_info, 72))
+    );
+
+    // Table header
+    let _ = writeln!(
+        body,
+        "<rect x=\"20\" y=\"{table_top:.0}\" width=\"760\" height=\"26\" fill=\"#e2e8f0\"/>\n\
+         <text x=\"32\" y=\"{:.0}\" fill=\"#1e293b\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\">項目パス</text>\n\
+         <text x=\"320\" y=\"{:.0}\" fill=\"#1e293b\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\">記載値</text>",
+        table_top + 17.0,
+        table_top + 17.0
+    );
+
+    if visible_fields.is_empty() {
+        let y = table_top + 26.0;
+        let _ = writeln!(
+            body,
+            "<rect x=\"20\" y=\"{y:.0}\" width=\"760\" height=\"{row_h:.0}\" fill=\"#ffffff\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>\n\
+             <text x=\"32\" y=\"{:.0}\" fill=\"#64748b\" font-family=\"sans-serif\" font-size=\"11\">(表示可能な記載項目がありません)</text>",
+            y + 18.0
+        );
+    } else {
+        for (idx, (path, val)) in visible_fields.iter().enumerate() {
+            let y = table_top + 26.0 + idx as f64 * row_h;
+            let fill = if idx % 2 == 0 { "#ffffff" } else { "#f8fafc" };
+            let _ = writeln!(
+                body,
+                "<rect x=\"20\" y=\"{y:.0}\" width=\"760\" height=\"{row_h:.0}\" fill=\"{fill}\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>\n\
+                 <text x=\"32\" y=\"{:.0}\" fill=\"#475569\" font-family=\"monospace\" font-size=\"11\">{}</text>\n\
+                 <text x=\"320\" y=\"{:.0}\" fill=\"#0f172a\" font-family=\"sans-serif\" font-size=\"11\">{}</text>",
+                y + 18.0,
+                escape_xml(&truncate_chars(path, 34)),
+                y + 18.0,
+                escape_xml(&truncate_chars(val, 42))
+            );
+        }
+    }
+
+    Ok(canvas.finish())
+}
+
+/// Render an e-Gov XML or official document ZIP (`XML + XSL`) as a form-layout SVG preview.
+pub fn to_svg(data: &[u8]) -> Result<String, Error> {
+    if data.starts_with(b"PK\x03\x04") {
+        let archive = Archive::new(data)?;
+        let mut names = archive.names();
+        names.sort();
+        let total_files = names.len();
+        let xsl_count = names
+            .iter()
+            .filter(|n| {
+                let lower = n.to_ascii_lowercase();
+                lower.ends_with(".xsl") || lower.ends_with(".xslt")
+            })
+            .count();
+        for name in names.into_iter().take(256) {
+            if name.to_ascii_lowercase().ends_with(".xml")
+                && let Ok(Some(bytes)) = archive.read(&name)
+                && bytes.len() <= MAX_XML_BYTES
+                && let Ok(svg) = render_xml_form_svg(Some(&name), &bytes, Some((total_files, xsl_count)))
+            {
+                return Ok(svg);
+            }
+        }
+        Err(Error::new("e-Gov ZIP archive contains no readable XML documents"))
+    } else {
+        render_xml_form_svg(None, data, None)
+    }
+}
+
 pub fn open(data: &[u8]) -> Result<Opened, Error> {
     let md = to_markdown(data)?;
     crate::markdown::open_markdown(md.into_bytes())
@@ -339,5 +579,28 @@ mod tests {
         assert!(md.contains("koubunsho.xsl"));
         assert!(md.contains("雇用保険被保険者資格取得届"));
         assert!(md.contains("テンプレート数"));
+
+        let svg = to_svg(&zip).unwrap();
+        assert!(svg.starts_with("<svg "));
+        assert!(svg.contains("雇用保険被保険者資格取得届"));
+        assert!(svg.contains("XML署名なし"));
+        assert!(svg.contains("ZIP同梱: 2件 (XSL 1件)"));
+    }
+
+    #[test]
+    fn renders_egov_xml_svg_with_agency_and_fields() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<公文書>
+  <通知書名称>決定通知書</通知書名称>
+  <発行機関>日本年金機構</発行機関>
+  <到達番号>2026120100009999</到達番号>
+  <事業所名称>そらね株式会社</事業所名称>
+</公文書>"#
+            .as_bytes();
+        let svg = to_svg(xml).unwrap();
+        assert!(svg.contains("決定通知書"));
+        assert!(svg.contains("日本年金機構"));
+        assert!(svg.contains("2026120100009999"));
+        assert!(svg.contains("そらね株式会社"));
     }
 }

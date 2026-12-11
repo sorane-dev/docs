@@ -49,6 +49,10 @@ pub enum DistributionSignatureFormat {
     Sshsig,
     /// OpenPGP RFC 9580 Ed25519 armored detached signature (`<file>.asc`).
     OpenPgpDetached,
+    /// Post-quantum FIPS 204 `ML-DSA-65` armored detached signature (`<file>.mldsa.sig`).
+    MlDsa65Detached,
+    /// Post-quantum FIPS 205 `SLH-DSA-SHA2-128f` armored detached signature (`<file>.slhdsa.sig`).
+    SlhDsaSha2_128fDetached,
 }
 
 /// Signing configuration for [`DistributionOptions::signing`].
@@ -431,6 +435,18 @@ pub fn prepare_distribution_packages(
                         cfg.created_unix,
                     )?
                 }
+                DistributionSignatureFormat::MlDsa65Detached => {
+                    crate::detached_sig::export_mldsa65_public_key(
+                        &cfg.seed,
+                        &cfg.signer_label,
+                    )?
+                }
+                DistributionSignatureFormat::SlhDsaSha2_128fDetached => {
+                    crate::detached_sig::export_slhdsa_sha2_128f_public_key(
+                        &cfg.seed,
+                        &cfg.signer_label,
+                    )?
+                }
             };
             (Some(pk), Some(fp))
         } else {
@@ -587,11 +603,19 @@ pub fn prepare_distribution_packages(
                     .collect::<Result<Vec<_>, _>>()?;
                 let sealed =
                     crate::age_crypto::encrypt_age(&working, &parsed_keys, false, random)?;
+                let has_pq = parsed_keys.iter().any(|k| {
+                    matches!(k, crate::age_crypto::AgeRecipient::MlKem768X25519 { .. })
+                });
+                let enc_label = if has_pq {
+                    "age-v1-mlkem768x25519"
+                } else {
+                    "age-v1-public-key"
+                };
                 (
                     format!("{base_filename}.age"),
                     sealed,
                     None,
-                    Some("age-v1-public-key".to_string()),
+                    Some(enc_label.to_string()),
                 )
             } else {
                 let pw = generate_password(opts.password_preset, random);
@@ -662,6 +686,33 @@ pub fn prepare_distribution_packages(
                             Some(sig_text.into_bytes()),
                             Some(format!("{filename}.asc")),
                             Some("openpgp_detached".to_string()),
+                            Some(fp),
+                        )
+                    }
+                    DistributionSignatureFormat::MlDsa65Detached => {
+                        let (sig_text, fp) = crate::detached_sig::sign_mldsa65_detached(
+                            &final_bytes,
+                            &cfg.seed,
+                            &cfg.namespace,
+                        )?;
+                        (
+                            Some(sig_text.into_bytes()),
+                            Some(format!("{filename}.mldsa.sig")),
+                            Some("mldsa65_detached".to_string()),
+                            Some(fp),
+                        )
+                    }
+                    DistributionSignatureFormat::SlhDsaSha2_128fDetached => {
+                        let (sig_text, fp) =
+                            crate::detached_sig::sign_slhdsa_sha2_128f_detached(
+                                &final_bytes,
+                                &cfg.seed,
+                                &cfg.namespace,
+                            )?;
+                        (
+                            Some(sig_text.into_bytes()),
+                            Some(format!("{filename}.slhdsa.sig")),
+                            Some("slhdsa_sha2_128f_detached".to_string()),
                             Some(fp),
                         )
                     }
@@ -1092,5 +1143,82 @@ mod tests {
             verification.verified && verification.crypto_valid,
             "SSHSIG sidecar must verify against encrypted artifact: {verification:?}"
         );
+    }
+
+    #[test]
+    fn pqc_age_hybrid_and_detached_mldsa_slhdsa_distribution_roundtrips() {
+        let mut rng = lcg_random(0x2026_D157);
+        let pq_id = crate::age_crypto::generate_age_pq_identity(&mut rng);
+        let recipients = vec![RecipientSpec {
+            id: "pq-partner".to_string(),
+            display_name: "PQ Partner".to_string(),
+            recipient_did: None,
+            alias: None,
+            public_keys: vec![pq_id.public_key.clone()],
+            distribution_scope: None,
+        }];
+
+        for (fmt, expected_fmt_str, expected_suffix) in [
+            (
+                DistributionSignatureFormat::MlDsa65Detached,
+                "mldsa65_detached",
+                ".age.mldsa.sig",
+            ),
+            (
+                DistributionSignatureFormat::SlhDsaSha2_128fDetached,
+                "slhdsa_sha2_128f_detached",
+                ".age.slhdsa.sig",
+            ),
+        ] {
+            let opts = DistributionOptions {
+                sanitize: false,
+                watermark: false,
+                encrypt: true,
+                signing: Some(DistributionSigningConfig {
+                    format: fmt,
+                    seed: [0x55u8; 32],
+                    signer_label: "Sorane PQC Issuer".to_string(),
+                    namespace: "file".to_string(),
+                    created_unix: 1_700_000_000,
+                    only_when_recommended: false,
+                }),
+                ..Default::default()
+            };
+            let batch = prepare_distribution_packages(
+                b"Confidential PQC distributed markdown",
+                "plan.md",
+                &recipients,
+                &opts,
+                &mut rng,
+            )
+            .unwrap();
+            let art = &batch.artifacts[0];
+            assert_eq!(
+                art.manifest_entry.encryption.as_deref(),
+                Some("age-v1-mlkem768x25519")
+            );
+            assert_eq!(
+                art.manifest_entry.signature_format.as_deref(),
+                Some(expected_fmt_str)
+            );
+            assert!(
+                art.manifest_entry
+                    .signature_filename
+                    .as_deref()
+                    .is_some_and(|f| f.ends_with(expected_suffix))
+            );
+            let decrypted = crate::age_crypto::decrypt_age(&art.bytes, &pq_id.secret_key).unwrap();
+            assert_eq!(decrypted, b"Confidential PQC distributed markdown");
+
+            let pk = batch.manifest.signing_public_key.as_deref().unwrap();
+            let sig = art.signature_bytes.as_deref().unwrap();
+            let ver = crate::detached_sig::verify_detached_signature(
+                &art.bytes,
+                sig,
+                Some(pk.as_bytes()),
+                Some("file"),
+            );
+            assert!(ver.verified && ver.crypto_valid, "failed for {expected_fmt_str}: {ver:?}");
+        }
     }
 }
