@@ -126,3 +126,60 @@ fn gfm_extensions_survive_open_save_and_write_back() {
         examples.len()
     );
 }
+
+#[test]
+#[ignore = "needs target/gfm/regression.txt: run scripts/test-data/fetch-gfm-spec.sh"]
+fn gfm_regression_examples_survive_open_save_and_write_back() {
+    let path = std::env::var_os("IBIS_GFM_REGRESSION")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/gfm/regression.txt")
+        });
+    let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let examples = parse_cmark_gfm_examples(&raw);
+    assert!(!examples.is_empty(), "no GFM regression examples parsed");
+
+    let mut failures = Vec::new();
+    for ex in &examples {
+        let result = std::panic::catch_unwind(|| {
+            let written1 = round_trip(&ex.markdown)?;
+            let written2 = round_trip(&written1)?;
+            Ok::<_, String>((written1, written2))
+        });
+        let ok = match &result {
+            Ok(Ok((written1, written2))) => {
+                let expected = ibis_formats::markdown::normalised_gfm_html(&ex.markdown);
+                ibis_formats::markdown::normalised_gfm_html(written1) == expected
+                    && ibis_formats::markdown::normalised_gfm_html(written2) == expected
+                    && written1 == written2
+            }
+            _ => false,
+        };
+        if !ok {
+            let detail = match result {
+                Ok(Ok((written1, _))) => format!("{written1:?}"),
+                Ok(Err(e)) => format!("error: {e}"),
+                Err(_) => "panic".to_owned(),
+            };
+            failures.push(format!("{}\t{:?}\t{}", ex.number, ex.markdown, detail));
+        }
+    }
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/gfm");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("regression_failures.tsv"), failures.join("\n")).unwrap();
+    let passed = examples.len() - failures.len();
+    eprintln!(
+        "GFM regression round trip: {} / {} examples",
+        passed,
+        examples.len()
+    );
+    assert_eq!(
+        passed,
+        examples.len(),
+        "GFM regression failed {} examples (got {}/{}): see target/gfm/regression_failures.tsv",
+        failures.len(),
+        passed,
+        examples.len()
+    );
+}
