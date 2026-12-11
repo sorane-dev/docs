@@ -2899,7 +2899,9 @@ shell.anonymize.preview-error	Preview calculation error: {error}
 file.pdf-sign	Digitally Sign PDF…
 pdf-sign.read	Read Signing Certificate
 pdf-sign.signer	Signer: {name}
-pdf-sign.disclosure	The PDF will contain your signing certificate, which includes your name, address, date of birth and sex.
+pdf-sign.disclosure-pdf	The signed PDF will contain your signing certificate, which includes your name, address, date of birth and sex. Anyone who receives the signed PDF can read these details.
+pdf-sign.disclosure-office	The signed Office file will contain your signing certificate, which includes your name, address, date of birth and sex. Anyone who receives the signed Office file can read these details.
+pdf-sign.disclosure-zip	The original ZIP is not changed. The separate signature file (.p7s) will contain your signing certificate, which includes your name, address, date of birth and sex. Anyone who receives the signature file can read these details.
 pdf-sign.pin	Signature PIN (6–16 uppercase letters or digits)
 pdf-sign.invalid-pin	Enter your signature PIN using 6–16 uppercase letters or digits.
 pdf-sign.save	Save Signed Copy…
