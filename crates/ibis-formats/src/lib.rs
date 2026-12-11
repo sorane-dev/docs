@@ -117,6 +117,7 @@ pub mod distribution;
 pub mod key_handoff;
 pub mod c2pa_inspect;
 pub use sorane_pki::{age_crypto, detached_sig, openpgp_sym};
+pub use sorane_vc;
 pub mod mail_merge;
 pub mod consolidate;
 pub mod doc_diff;
