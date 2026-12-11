@@ -12,12 +12,17 @@ pub struct InfoPathField {
     pub label: String,
     pub value: String,
     pub xsd_type: Option<String>,
+    pub required: bool,
+    pub max_chars: Option<usize>,
+    pub allowed_values: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InfoPathSummary {
     pub is_template_xsn: bool,
     pub form_name: String,
+    pub root_element: Option<String>,
+    pub root_namespace: Option<String>,
     pub solution_version: Option<String>,
     pub product_version: Option<String>,
     pub href: Option<String>,
@@ -204,7 +209,9 @@ fn extract_cab_files(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Error> {
                     } else {
                         payload
                     };
-                    if let Ok(decompressed) = miniz_oxide::inflate::decompress_to_vec(deflate_slice) {
+                    if let Ok(decompressed) =
+                        miniz_oxide::inflate::decompress_to_vec_with_limit(deflate_slice, 64 * 1024)
+                    {
                         buf.extend_from_slice(&decompressed);
                     } else {
                         ok = false;
@@ -249,10 +256,18 @@ fn parse_pi_attr(pi_data: &str, key: &str) -> Option<String> {
     None
 }
 
+#[derive(Default)]
+struct XsdFieldMeta {
+    xsd_type: Option<String>,
+    required: bool,
+    max_chars: Option<usize>,
+    allowed_values: Vec<String>,
+}
+
 fn collect_xml_fields(
     node: Node<'_, '_>,
     prefix: &str,
-    schema_types: &HashMap<String, String>,
+    schema_types: &HashMap<String, XsdFieldMeta>,
     xsl_labels: &HashMap<String, String>,
     out: &mut Vec<InfoPathField>,
 ) {
@@ -274,11 +289,15 @@ fn collect_xml_fields(
                 .get(name)
                 .cloned()
                 .unwrap_or_else(|| name.to_string());
+            let meta = schema_types.get(name);
             out.push(InfoPathField {
                 path,
                 label,
                 value: val,
-                xsd_type: schema_types.get(name).cloned(),
+                xsd_type: meta.and_then(|m| m.xsd_type.clone()),
+                required: meta.is_some_and(|m| m.required),
+                max_chars: meta.and_then(|m| m.max_chars),
+                allowed_values: meta.map(|m| m.allowed_values.clone()).unwrap_or_default(),
             });
         }
         return;
@@ -289,7 +308,7 @@ fn collect_xml_fields(
     }
 }
 
-fn parse_xsd_types(xsd_bytes: &[u8]) -> HashMap<String, String> {
+fn parse_xsd_types(xsd_bytes: &[u8]) -> HashMap<String, XsdFieldMeta> {
     let mut map = HashMap::new();
     let Ok(text) = std::str::from_utf8(xsd_bytes) else {
         return map;
@@ -303,9 +322,43 @@ fn parse_xsd_types(xsd_bytes: &[u8]) -> HashMap<String, String> {
         return map;
     };
     for node in doc.descendants().filter(|n| n.is_element()) {
-        if node.tag_name().name() == "element" {
-            if let (Some(name), Some(ty)) = (node.attribute("name"), node.attribute("type")) {
-                map.insert(name.to_string(), ty.to_string());
+        if node.tag_name().name() == "element"
+            && let Some(name) = node.attribute("name")
+        {
+            let mut meta = XsdFieldMeta {
+                xsd_type: node.attribute("type").map(str::to_string),
+                required: node.attribute("minOccurs").is_some_and(|v| v != "0"),
+                ..Default::default()
+            };
+            if meta.xsd_type.is_none()
+                && let Some(restr) = node
+                    .descendants()
+                    .find(|n| n.is_element() && n.tag_name().name() == "restriction")
+            {
+                meta.xsd_type = restr.attribute("base").map(str::to_string);
+            }
+            if let Some(max_len) = node
+                .descendants()
+                .find(|n| n.is_element() && n.tag_name().name() == "maxLength")
+                .and_then(|n| n.attribute("value"))
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                meta.max_chars = Some(max_len);
+            }
+            for en in node
+                .descendants()
+                .filter(|n| n.is_element() && n.tag_name().name() == "enumeration")
+            {
+                if let Some(v) = en.attribute("value") {
+                    meta.allowed_values.push(v.to_string());
+                }
+            }
+            if meta.xsd_type.is_some()
+                || meta.required
+                || meta.max_chars.is_some()
+                || !meta.allowed_values.is_empty()
+            {
+                map.insert(name.to_string(), meta);
             }
         }
     }
@@ -439,6 +492,8 @@ pub fn inspect_infopath(data: &[u8]) -> Result<InfoPathSummary, Error> {
         }
 
         let mut fields = Vec::new();
+        let mut root_element = None;
+        let mut root_namespace = None;
         if let Some(tmpl_bytes) = find_file("template.xml") {
             if let Ok(tmpl_str) = std::str::from_utf8(tmpl_bytes) {
                 if let Ok(doc) = crate::format_util::parse_xml_bounded(
@@ -447,8 +502,11 @@ pub fn inspect_infopath(data: &[u8]) -> Result<InfoPathSummary, Error> {
                     crate::format_util::DEFAULT_MAX_XML_BYTES,
                     crate::format_util::DEFAULT_MAX_XML_NODES,
                 ) {
+                    let r = doc.root_element();
+                    root_element = Some(r.tag_name().name().to_string());
+                    root_namespace = r.tag_name().namespace().map(str::to_string);
                     collect_xml_fields(
-                        doc.root_element(),
+                        r,
                         "",
                         &schema_types,
                         &xsl_labels,
@@ -461,6 +519,8 @@ pub fn inspect_infopath(data: &[u8]) -> Result<InfoPathSummary, Error> {
         return Ok(InfoPathSummary {
             is_template_xsn: true,
             form_name,
+            root_element,
+            root_namespace,
             solution_version,
             product_version: None,
             href: None,
@@ -482,7 +542,10 @@ pub fn inspect_infopath(data: &[u8]) -> Result<InfoPathSummary, Error> {
     let mut solution_version = None;
     let mut product_version = None;
     let mut href = None;
-    let mut form_name = doc.root_element().tag_name().name().to_string();
+    let root_el = doc.root_element();
+    let root_element = Some(root_el.tag_name().name().to_string());
+    let root_namespace = root_el.tag_name().namespace().map(str::to_string);
+    let mut form_name = root_el.tag_name().name().to_string();
 
     for node in doc.root().children() {
         if let Some(pi) = node.pi() {
@@ -502,7 +565,7 @@ pub fn inspect_infopath(data: &[u8]) -> Result<InfoPathSummary, Error> {
     let xsl_labels = HashMap::new();
     let mut fields = Vec::new();
     collect_xml_fields(
-        doc.root_element(),
+        root_el,
         "",
         &schema_types,
         &xsl_labels,
@@ -512,6 +575,8 @@ pub fn inspect_infopath(data: &[u8]) -> Result<InfoPathSummary, Error> {
     Ok(InfoPathSummary {
         is_template_xsn: false,
         form_name,
+        root_element,
+        root_namespace,
         solution_version,
         product_version,
         href,
@@ -704,9 +769,11 @@ pub fn open_workbook(data: &[u8]) -> Result<crate::Opened, Error> {
 impl InfoPathSummary {
     /// Convert extracted InfoPath form fields and XSD types into a unified `BindingSpec`.
     pub fn to_binding_spec(&self) -> crate::binding_ir::BindingSpec {
+        use std::collections::BTreeMap;
+
         use crate::binding_ir::{
             Anchor, BindingNode, BindingSpec, BoundaryRules, Capability, Codec, Constraints,
-            DocumentFormat, DocumentMatcher, FieldBinding,
+            DocumentFormat, DocumentMatcher, FieldBinding, XmlRootMatcher,
         };
         let nodes = self
             .fields
@@ -734,11 +801,24 @@ impl InfoPathSummary {
                     anchors: vec![Anchor::XmlPath(segs)],
                     codec,
                     owner: None,
-                    constraints: Constraints::default(),
+                    constraints: Constraints {
+                        required: f.required,
+                        max_chars: f.max_chars,
+                        min_int: None,
+                        max_int: None,
+                        allowed_values: f.allowed_values.clone(),
+                    },
                     unsupported_anchors: Vec::new(),
                 })
             })
             .collect();
+
+        let xml_root = self.root_element.as_ref().map(|name| XmlRootMatcher {
+            namespace: self.root_namespace.clone().unwrap_or_default(),
+            name: name.clone(),
+            attributes: BTreeMap::new(),
+            elements: Vec::new(),
+        });
 
         BindingSpec {
             id: format!("infopath:{}", self.form_name),
@@ -749,7 +829,10 @@ impl InfoPathSummary {
             title: self.form_name.clone(),
             format: DocumentFormat::Xml,
             capability: Capability::ReadWrite,
-            matcher: DocumentMatcher::default(),
+            matcher: DocumentMatcher {
+                xml_root,
+                ..Default::default()
+            },
             boundaries: BoundaryRules::default(),
             nodes,
         }
@@ -850,13 +933,24 @@ mod tests {
 <xsf:xDocumentClass xmlns:xsf="http://schemas.microsoft.com/office/infopath/2003/solutionDefinition" name="経費精算テンプレート" solutionVersion="2.0.0.1">
   <xsf:views default="View 1"><xsf:view name="View 1"/></xsf:views>
 </xsf:xDocumentClass>"#;
-        let xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
+        let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">
-  <xsd:element name="expenseDate" type="xsd:date"/>
+  <xsd:element name="expenseDate" type="xsd:date" minOccurs="1"/>
   <xsd:element name="totalYen" type="xsd:integer"/>
-</xsd:schema>"#;
-        let tmpl = br#"<?xml version="1.0" encoding="UTF-8"?>
-<myFields><expenseDate>2026-04-01</expenseDate><totalYen/></myFields>"#;
+  <xsd:element name="category" minOccurs="1">
+    <xsd:simpleType>
+      <xsd:restriction base="xsd:string">
+        <xsd:maxLength value="32"/>
+        <xsd:enumeration value="旅費"/>
+        <xsd:enumeration value="備品"/>
+      </xsd:restriction>
+    </xsd:simpleType>
+  </xsd:element>
+</xsd:schema>"#
+            .as_bytes();
+        let tmpl = r#"<?xml version="1.0" encoding="UTF-8"?>
+<myFields><expenseDate>2026-04-01</expenseDate><totalYen/><category>旅費</category></myFields>"#
+            .as_bytes();
         let view_xsl = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:xd="http://schemas.microsoft.com/office/infopath/2003">
   <table>
@@ -875,10 +969,13 @@ mod tests {
         let summary = inspect_infopath(&cab).expect("inspect xsn");
         assert!(summary.is_template_xsn);
         assert_eq!(summary.views, vec!["View 1"]);
-        assert_eq!(summary.fields.len(), 2);
+        assert_eq!(summary.fields.len(), 3);
         assert_eq!(summary.fields[0].label, "精算日");
+        assert!(summary.fields[0].required);
         assert_eq!(summary.fields[1].label, "合計金額");
         assert_eq!(summary.fields[1].xsd_type.as_deref(), Some("xsd:integer"));
+        assert_eq!(summary.fields[2].max_chars, Some(32));
+        assert_eq!(summary.fields[2].allowed_values, vec!["旅費", "備品"]);
 
         let svg = to_svg(&cab).expect("xsn svg");
         assert!(svg.contains("[InfoPath XSN]"));
@@ -895,10 +992,21 @@ mod tests {
         assert_eq!(names, vec!["概要", "フィールド", "CAB構成"]);
 
         let spec = inspect_to_binding_spec(&cab).expect("binding spec");
-        assert_eq!(spec.nodes.len(), 2);
+        assert_eq!(spec.nodes.len(), 3);
+        assert_eq!(
+            spec.matcher.xml_root.as_ref().map(|r| r.name.as_str()),
+            Some("myFields")
+        );
         assert!(matches!(
             &spec.nodes[1],
             crate::binding_ir::BindingNode::Field(f) if matches!(f.codec, crate::binding_ir::Codec::Integer)
         ));
+        if let crate::binding_ir::BindingNode::Field(cat) = &spec.nodes[2] {
+            assert!(cat.constraints.required);
+            assert_eq!(cat.constraints.max_chars, Some(32));
+            assert_eq!(cat.constraints.allowed_values, vec!["旅費", "備品"]);
+        } else {
+            panic!("expected Field");
+        }
     }
 }

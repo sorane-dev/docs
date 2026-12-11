@@ -895,8 +895,12 @@ const XVCD: FormatDesc = FormatDesc {
     web_open: false,
     sniff: Some(crate::xvcd::is_xvcd),
     extract: Some(ExtractHow::ExtOrSniff(crate::xvcd::to_markdown)),
-    svg: None,
-    preview: Some(PreviewHow::MarkdownOnly(crate::xvcd::is_xvcd, crate::xvcd::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::xvcd::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::xvcd::is_xvcd,
+        crate::xvcd::to_markdown,
+        crate::xvcd::to_svg,
+    )),
 };
 
 const OPEN_DATA: FormatDesc = FormatDesc {
