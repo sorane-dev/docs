@@ -134,6 +134,31 @@ def add_payload(appdir, components, edges, namespace):
 
 
 def add_crypto(platform, components, edges):
+    def record_algorithm(consumer, source, usage, name, properties, oid=None):
+        ref = f"ibisoffice:crypto:algorithm:{name}"
+        algorithm = dict(properties)
+        functions = algorithm.pop("cryptoFunctions")
+        crypto_properties = {"assetType": "algorithm", "algorithmProperties": algorithm}
+        if oid:
+            crypto_properties["oid"] = oid
+        asset = components.setdefault(ref, {
+            "type": "cryptographic-asset", "bom-ref": ref, "name": name,
+            "cryptoProperties": {**crypto_properties, "algorithmProperties": {**algorithm, "cryptoFunctions": []}},
+            "properties": [],
+        })
+        existing = asset["cryptoProperties"]
+        existing_algorithm = dict(existing["algorithmProperties"])
+        existing_functions = existing_algorithm.pop("cryptoFunctions")
+        if {**existing, "algorithmProperties": existing_algorithm} != crypto_properties:
+            raise ValueError(f"conflicting algorithm properties for {name}")
+        # One algorithm can serve several consumers with different operations.
+        existing["algorithmProperties"]["cryptoFunctions"] = list(dict.fromkeys(existing_functions + functions))
+        asset["properties"].extend([
+            {"name": "ibisOffice:evidence:source", "value": source},
+            {"name": "ibisOffice:evidence:usage", "value": usage},
+        ])
+        edges[consumer].add(ref)
+
     # Capabilities reviewed in source for the selected build.
     # Required direct dependencies detect manifest changes that need review.
     def record(package, required, source, usage, assets, *, oids=None):
@@ -149,21 +174,7 @@ def add_crypto(platform, components, edges):
         if not Path(source).is_file():
             raise ValueError(f"missing crypto evidence source: {source}")
         for name, properties in assets.items():
-            ref = f"ibisoffice:crypto:algorithm:{name}"
-            crypto_properties = {"assetType": "algorithm", "algorithmProperties": properties}
-            if oids and name in oids:
-                crypto_properties["oid"] = oids[name]
-            asset = components.setdefault(ref, {
-                "type": "cryptographic-asset", "bom-ref": ref, "name": name,
-                "cryptoProperties": crypto_properties, "properties": [],
-            })
-            if asset["cryptoProperties"] != crypto_properties:
-                raise ValueError(f"conflicting algorithm properties for {name}")
-            asset["properties"].extend([
-                {"name": "ibisOffice:evidence:source", "value": source},
-                {"name": "ibisOffice:evidence:usage", "value": usage},
-            ])
-            edges[consumer].add(ref)
+            record_algorithm(consumer, source, usage, name, properties, (oids or {}).get(name))
         return consumer
 
     aes = {
@@ -302,19 +313,7 @@ def add_crypto(platform, components, edges):
             if not Path(source).is_file():
                 raise ValueError(f"missing web crypto evidence source: {source}")
             for name, properties in assets.items():
-                ref = f"ibisoffice:crypto:algorithm:{name}"
-                crypto_properties = {"assetType": "algorithm", "algorithmProperties": properties}
-                asset = components.setdefault(ref, {
-                    "type": "cryptographic-asset", "bom-ref": ref, "name": name,
-                    "cryptoProperties": crypto_properties, "properties": [],
-                })
-                if asset["cryptoProperties"] != crypto_properties:
-                    raise ValueError(f"conflicting algorithm properties for {name}")
-                asset["properties"].extend([
-                    {"name": "ibisOffice:evidence:source", "value": source},
-                    {"name": "ibisOffice:evidence:usage", "value": usage},
-                ])
-                edges[app_ref].add(ref)
+                record_algorithm(app_ref, source, usage, name, properties)
         return
     if platform in ("android-arm64", "ios-arm64"):
         return
