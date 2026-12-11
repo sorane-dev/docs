@@ -263,6 +263,7 @@ pub mod scholarly_xml;
 pub mod xbrl;
 pub mod xbrl_oim;
 pub mod iso20022;
+pub mod xvcd;
 pub mod techdoc;
 mod format_util;
 pub mod repair;

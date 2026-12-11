@@ -38,8 +38,24 @@ pub(super) fn canonical_callout_kind(kind: &str) -> Option<&'static str> {
     }
 }
 
+fn split_wikilink_contents(rest: &str) -> Option<&str> {
+    let bytes = rest.as_bytes();
+    let limit = bytes.len().min(4096);
+    let mut i = 0;
+    while i < limit {
+        match bytes[i] {
+            b'\n' | b'\r' | b'[' => return None,
+            b']' => {
+                return (bytes.get(i + 1) == Some(&b']')).then(|| &rest[..i]);
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
 pub(super) fn local_link(input: &str) -> Option<(usize, &str, &str)> {
-    let (contents, _) = input.strip_prefix("[[#")?.split_once("]]")?;
+    let contents = split_wikilink_contents(input.strip_prefix("[[#")?)?;
     let (anchor, alias) = contents.split_once('|').unwrap_or((contents, contents));
     let anchor = anchor.trim();
     if anchor.is_empty()
@@ -55,7 +71,7 @@ pub(super) fn local_link(input: &str) -> Option<(usize, &str, &str)> {
 
 /// File references remain workspace-relative until a folder resolves them.
 pub(super) fn file_link(input: &str) -> Option<(usize, &str, &str)> {
-    let (contents, _) = input.strip_prefix("[[")?.split_once("]]")?;
+    let contents = split_wikilink_contents(input.strip_prefix("[[")?)?;
     let (target, alias) = contents.split_once('|').unwrap_or((contents, contents));
     let path = target.split('#').next()?;
     if path.trim().is_empty()
@@ -91,7 +107,7 @@ pub(super) fn image_embed(input: &str) -> Option<(usize, &str, Option<i64>, Opti
         let px: u32 = value.parse().ok()?;
         (px > 0).then(|| i64::from(px) * 9_525)
     }
-    let (contents, _) = input.strip_prefix("![[")?.split_once("]]")?;
+    let contents = split_wikilink_contents(input.strip_prefix("![[")?)?;
     let (path, width, height) = match contents.split_once('|') {
         Some((path, size)) => {
             let (width, height) = if let Some((w, h)) = size.split_once('x') {
