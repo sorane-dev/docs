@@ -110,7 +110,7 @@ impl BaseEditor {
             self.show_alert(text("file.pdf-sign"), text("pdf-sign.too-large"), cx);
             return;
         }
-        if let Err(error) = ibis_pdf::signing::check_signing_input(&source) {
+        if let Err(error) = ibis_pdf::signing::check_cosigning_input(&source) {
             self.show_alert(text("file.pdf-sign"), error.to_string().into(), cx);
             return;
         }

@@ -168,7 +168,7 @@ impl JpkiDocumentSigner {
             now.minute(),
             now.second(),
         );
-        ibis_pdf::signing::sign_detached(pdf, &self.name, &pdf_date, |document_digest| {
+        ibis_pdf::signing::cosign_detached(pdf, &self.name, &pdf_date, |document_digest| {
             let pin = confirm().map_err(ibis_pdf::Error::new)?;
             self.sign_cms(card, document_digest, &pin)
         })
