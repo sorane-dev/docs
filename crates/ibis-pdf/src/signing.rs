@@ -284,3 +284,341 @@ pub fn verify_approval_copy(original: &[u8], candidate: &[u8]) -> Result<()> {
     }
     Ok(())
 }
+
+fn verify_cosign_acroform(document: &mut PdfContainer, root: &CosDict) -> Result<()> {
+    if document.is_encrypted() || root.get(b"Perms").is_some() {
+        return Err(Error::new(
+            "co-signing requires an unencrypted PDF without document permissions",
+        ));
+    }
+    if let Some(acro_obj) = root.get(b"AcroForm") {
+        let CosObj::Dict(acro) = document.deref(acro_obj)? else {
+            return Err(Error::new("PDF AcroForm is not a dictionary"));
+        };
+        if let Some(fields_obj) = acro.get(b"Fields") {
+            let CosObj::Array(fields) = document.deref(fields_obj)? else {
+                return Err(Error::new("PDF AcroForm Fields is not an array"));
+            };
+            for field_ref in fields {
+                let CosObj::Dict(field) = document.deref(&field_ref)? else {
+                    return Err(Error::new("PDF AcroForm field is not a dictionary"));
+                };
+                if field.get_name(b"FT") != Some(b"Sig") {
+                    return Err(Error::new(
+                        "co-signing requires existing AcroForm fields to be signature fields",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn prepare_incremental_sig_dict(
+    document: &mut PdfContainer,
+    root_id: ObjectId,
+    mut root: CosDict,
+    mut signature: CosDict,
+    field_prefix: &str,
+) -> Result<PreparedApprovalSignature> {
+    let (page_id, mut page) = first_page(document, &root)?;
+    let mut annotations = match page.get(b"Annots") {
+        None => Vec::new(),
+        Some(annotations) => match document.deref(annotations)? {
+            CosObj::Array(items) => items,
+            _ => return Err(Error::new("PDF page annotations are not an array")),
+        },
+    };
+
+    signature.set(
+        b"ByteRange",
+        CosObj::Array(
+            [0, 9_999_999_999, 9_999_999_999, 9_999_999_999]
+                .map(CosObj::Int)
+                .to_vec(),
+        ),
+    );
+    signature.set(
+        b"Contents",
+        CosObj::Str(CosString::Hex(vec![0; RESERVED_CMS_BYTES])),
+    );
+    let signature_id = document.alloc_object(CosObj::Dict(signature));
+
+    let (existing_acro_id, mut form) = match root.get(b"AcroForm").cloned() {
+        Some(CosObj::Ref(id)) => {
+            let CosObj::Dict(d) = document.resolve(id)? else {
+                return Err(Error::new("PDF AcroForm is not a dictionary"));
+            };
+            (Some(id), d)
+        }
+        Some(CosObj::Dict(d)) => (None, d),
+        Some(_) => return Err(Error::new("PDF AcroForm is not a dictionary")),
+        None => (None, CosDict::new()),
+    };
+
+    let mut fields = match form.get(b"Fields").cloned() {
+        Some(fields_obj) => match document.deref(&fields_obj)? {
+            CosObj::Array(items) => items,
+            _ => return Err(Error::new("PDF AcroForm Fields is not an array")),
+        },
+        None => Vec::new(),
+    };
+    let field_name = if fields.is_empty() {
+        field_prefix.to_string()
+    } else {
+        format!("{field_prefix}{}", fields.len() + 1)
+    };
+
+    let mut widget = CosDict::new();
+    widget.set(b"Type", name(b"Annot"));
+    widget.set(b"Subtype", name(b"Widget"));
+    widget.set(b"FT", name(b"Sig"));
+    widget.set(b"T", text(&field_name));
+    widget.set(b"Rect", CosObj::Array(vec![CosObj::Int(0); 4]));
+    widget.set(b"F", CosObj::Int(2));
+    widget.set(b"P", CosObj::Ref(page_id));
+    widget.set(b"V", CosObj::Ref(signature_id));
+    let widget_id = document.alloc_object(CosObj::Dict(widget));
+
+    fields.push(CosObj::Ref(widget_id));
+    form.set(b"Fields", CosObj::Array(fields));
+    form.set(b"SigFlags", CosObj::Int(3));
+
+    if let Some(acro_id) = existing_acro_id {
+        document.set_object(acro_id, CosObj::Dict(form));
+    } else {
+        root.set(
+            b"AcroForm",
+            CosObj::Ref(document.alloc_object(CosObj::Dict(form))),
+        );
+        document.set_object(root_id, CosObj::Dict(root));
+    }
+    annotations.push(CosObj::Ref(widget_id));
+    page.set(b"Annots", CosObj::Array(annotations));
+    document.set_object(page_id, CosObj::Dict(page));
+
+    let mut bytes = document.save(SaveMode::Incremental)?;
+    let serialized = PdfContainer::from_bytes(bytes.as_slice())?;
+    let Some(XrefEntry::InUse { offset, .. }) = serialized
+        .revisions()
+        .last()
+        .and_then(|revision| revision.entries.get(&signature_id.num))
+    else {
+        return Err(Error::new("new signature does not have an xref offset"));
+    };
+    let (_, _, contents) = parse_signature_object(&bytes, *offset)?;
+    let contents =
+        contents.ok_or_else(|| Error::new("new signature does not have a Contents span"))?;
+    if contents.len() != RESERVED_CMS_BYTES * 2 + 2 {
+        return Err(Error::new("unexpected PDF Contents placeholder size"));
+    }
+    let range_pos = bytes[*offset..contents.start]
+        .windows(RANGE_PLACEHOLDER.len())
+        .position(|part| part == RANGE_PLACEHOLDER)
+        .map(|pos| pos + *offset)
+        .ok_or_else(|| Error::new("missing PDF ByteRange placeholder"))?;
+    let range = format!(
+        "[0 {:010} {:010} {:010}]",
+        contents.start,
+        contents.end,
+        bytes.len() - contents.end
+    );
+    if range.len() != RANGE_PLACEHOLDER.len() {
+        return Err(Error::new("PDF is too large for the signature byte range"));
+    }
+    bytes[range_pos..range_pos + range.len()].copy_from_slice(range.as_bytes());
+
+    Ok(PreparedApprovalSignature { bytes, contents })
+}
+
+/// Check that the document can be prepared for an incremental co-signature
+/// (unsigned PDFs or PDFs whose existing AcroForm fields are all signature fields).
+pub fn check_cosigning_input(input: &[u8]) -> Result<()> {
+    let mut document = PdfContainer::from_bytes(input)?;
+    let (_, root) = document.catalog()?;
+    verify_cosign_acroform(&mut document, &root)?;
+    first_page(&mut document, &root).map(|_| ())
+}
+
+/// Prepare an incremental approval co-signature on an unsigned or already-signed PDF.
+pub fn prepare_cosign_approval_signature(
+    input: Vec<u8>,
+    signer_name: &str,
+    pdf_date: &str,
+) -> Result<PreparedApprovalSignature> {
+    let mut document = PdfContainer::from_bytes(input)?;
+    let (root_id, root) = document.catalog()?;
+    verify_cosign_acroform(&mut document, &root)?;
+
+    let mut signature = CosDict::new();
+    signature.set(b"Type", name(b"Sig"));
+    signature.set(b"Filter", name(b"Adobe.PPKLite"));
+    signature.set(b"SubFilter", name(b"adbe.pkcs7.detached"));
+    signature.set(b"Name", text(signer_name));
+    signature.set(
+        b"M",
+        CosObj::Str(CosString::Literal(pdf_date.as_bytes().to_vec())),
+    );
+    prepare_incremental_sig_dict(&mut document, root_id, root, signature, "Signature")
+}
+
+/// Add an incremental approval co-signature using a detached CMS returned by `sign`.
+pub fn cosign_detached(
+    input: Vec<u8>,
+    signer_name: &str,
+    pdf_date: &str,
+    sign: impl FnOnce([u8; 32]) -> Result<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    cosign_detached_with_ranges(input, signer_name, pdf_date, |ranges| {
+        let mut digest = Sha256::new();
+        for part in ranges {
+            digest.update(part);
+        }
+        sign(digest.finalize().into())
+    })
+}
+
+/// Add an incremental approval co-signature using a detached CMS returned by `sign`.
+pub fn cosign_detached_with_ranges(
+    input: Vec<u8>,
+    signer_name: &str,
+    pdf_date: &str,
+    sign: impl FnOnce([&[u8]; 2]) -> Result<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    let prepared = prepare_cosign_approval_signature(input, signer_name, pdf_date)?;
+    let cms = sign(prepared.signed_ranges())?;
+    prepared.finish(&cms)
+}
+
+/// Append a PDF `/DSS` (Document Security Store) dictionary with validation
+/// artifacts (`Certs`, `CRLs`, `OCSPs`) as an incremental update for PAdES-LTV.
+pub fn append_dss_incremental(
+    input: Vec<u8>,
+    certs: &[&[u8]],
+    crls: &[&[u8]],
+    ocsps: &[&[u8]],
+) -> Result<Vec<u8>> {
+    let mut document = PdfContainer::from_bytes(input)?;
+    if document.is_encrypted() {
+        return Err(Error::new("cannot append DSS to an encrypted PDF"));
+    }
+    let (root_id, mut root) = document.catalog()?;
+
+    let (existing_dss_id, mut dss_dict) = match root.get(b"DSS").cloned() {
+        Some(CosObj::Ref(id)) => {
+            let CosObj::Dict(d) = document.resolve(id)? else {
+                return Err(Error::new("PDF DSS is not a dictionary"));
+            };
+            (Some(id), d)
+        }
+        Some(CosObj::Dict(d)) => (None, d),
+        Some(_) => return Err(Error::new("PDF DSS is not a dictionary")),
+        None => (None, CosDict::new()),
+    };
+
+    let mut append_streams = |key: &[u8], items: &[&[u8]]| -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let mut arr = match dss_dict.get(key).cloned() {
+            Some(obj) => match document.deref(&obj)? {
+                CosObj::Array(existing) => existing,
+                _ => return Err(Error::new("PDF DSS entry is not an array")),
+            },
+            None => Vec::new(),
+        };
+        for bytes in items {
+            let mut sdict = CosDict::new();
+            sdict.set(b"Length", CosObj::Int(bytes.len() as i64));
+            let sid = document.alloc_object(CosObj::Stream {
+                dict: sdict,
+                data: crate::StreamData::Owned {
+                    bytes: bytes.to_vec(),
+                    encoded: false,
+                },
+            });
+            arr.push(CosObj::Ref(sid));
+        }
+        dss_dict.set(key, CosObj::Array(arr));
+        Ok(())
+    };
+
+    append_streams(b"Certs", certs)?;
+    append_streams(b"CRLs", crls)?;
+    append_streams(b"OCSPs", ocsps)?;
+
+    if let Some(dss_id) = existing_dss_id {
+        document.set_object(dss_id, CosObj::Dict(dss_dict));
+    } else {
+        root.set(
+            b"DSS",
+            CosObj::Ref(document.alloc_object(CosObj::Dict(dss_dict))),
+        );
+        document.set_object(root_id, CosObj::Dict(root));
+    }
+    document.save(SaveMode::Incremental)
+}
+
+/// A PDF revision prepared for an incremental `DocTimeStamp` (`ETSI.RFC3161`).
+pub struct PreparedDocumentTimestamp {
+    bytes: Vec<u8>,
+    contents: Range<usize>,
+}
+
+impl PreparedDocumentTimestamp {
+    pub fn signed_ranges(&self) -> [&[u8]; 2] {
+        [
+            &self.bytes[..self.contents.start],
+            &self.bytes[self.contents.end..],
+        ]
+    }
+
+    /// Embed a DER-encoded RFC 3161 `TimeStampToken` into the reserved `Contents` slot.
+    pub fn finish(mut self, tst_der: &[u8]) -> Result<Vec<u8>> {
+        if tst_der.is_empty() {
+            return Err(Error::new("timestamp token must not be empty"));
+        }
+        if tst_der.len() > RESERVED_CMS_BYTES {
+            return Err(Error::new(
+                "timestamp token exceeds the reserved PDF Contents space",
+            ));
+        }
+        let mut encoded = String::with_capacity(tst_der.len() * 2);
+        for byte in tst_der {
+            write!(encoded, "{byte:02X}").expect("writing to a String is infallible");
+        }
+        let start = self.contents.start + 1;
+        self.bytes[start..start + encoded.len()].copy_from_slice(encoded.as_bytes());
+        Ok(self.bytes)
+    }
+}
+
+/// Prepare an incremental `DocTimeStamp` (`ETSI.RFC3161`) revision for PAdES-LTA.
+pub fn prepare_document_timestamp(
+    input: Vec<u8>,
+    pdf_date: &str,
+) -> Result<PreparedDocumentTimestamp> {
+    let mut document = PdfContainer::from_bytes(input)?;
+    let (root_id, root) = document.catalog()?;
+    verify_cosign_acroform(&mut document, &root)?;
+
+    let mut signature = CosDict::new();
+    signature.set(b"Type", name(b"DocTimeStamp"));
+    signature.set(b"Filter", name(b"Adobe.PPKLite"));
+    signature.set(b"SubFilter", name(b"ETSI.RFC3161"));
+    signature.set(
+        b"M",
+        CosObj::Str(CosString::Literal(pdf_date.as_bytes().to_vec())),
+    );
+    let prepared = prepare_incremental_sig_dict(
+        &mut document,
+        root_id,
+        root,
+        signature,
+        "DocTimeStamp",
+    )?;
+    Ok(PreparedDocumentTimestamp {
+        bytes: prepared.bytes,
+        contents: prepared.contents,
+    })
+}

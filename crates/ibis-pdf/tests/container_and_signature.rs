@@ -594,3 +594,83 @@ fn detached_signature_can_be_verified_against_the_exact_zip_bytes() {
     zip[0] ^= 1;
     assert!(check_detached_cms(&cms, [&zip, &[]]).is_err());
 }
+
+#[test]
+fn cosigning_dss_and_document_timestamp_preserve_prior_signatures() {
+    use ibis_pdf::signing::{
+        append_dss_incremental, check_cosigning_input, cosign_detached, create_rsa_sha256,
+        prepare_document_timestamp, sign_detached,
+    };
+    use rsa::pkcs1v15::Pkcs1v15Sign;
+    use rsa::pkcs8::DecodePrivateKey;
+
+    let original = build_synthetic_pdf(1, "q Q");
+    let key = rsa::RsaPrivateKey::from_pkcs8_der(include_bytes!(
+        "fixtures/signatures/synthetic-signing-key.der"
+    ))
+    .unwrap();
+    let cert = include_bytes!("fixtures/signatures/synthetic-signing-cert.der");
+    let sign = |digest| {
+        create_rsa_sha256(digest, cert, None, |digest| {
+            Ok(key.sign(Pkcs1v15Sign::new::<Sha256>(), &digest).unwrap())
+        })
+    };
+
+    // 1. First signature
+    let signed_once = sign_detached(original, "First Signer", "D:20261211010000Z", sign).unwrap();
+    check_cosigning_input(&signed_once).unwrap();
+
+    // 2. Co-signature (second incremental approval signature)
+    let signed_twice = cosign_detached(
+        signed_once.clone(),
+        "Second Co-Signer",
+        "D:20261211020000Z",
+        sign,
+    )
+    .unwrap();
+    assert!(signed_twice.starts_with(&signed_once));
+
+    let mut doc2 = PdfContainer::from_bytes(signed_twice.clone()).unwrap();
+    let sigs2 = inspect_signatures(&mut doc2).unwrap();
+    assert_eq!(sigs2.len(), 2);
+    assert_eq!(sigs2[0].signer_name.as_deref(), Some("First Signer"));
+    assert_eq!(sigs2[1].signer_name.as_deref(), Some("Second Co-Signer"));
+    assert_eq!(sigs2[1].status, ByteRangeStatus::CoversWholeFile);
+    for rec in &sigs2 {
+        assert!(matches!(
+            &rec.cms,
+            CmsInspection::Signers(signers)
+                if signers.len() == 1 && signers[0].status == CmsSignerStatus::MatchesEmbeddedKey
+        ));
+    }
+
+    // 3. Append /DSS (PAdES-LTV validation artifacts)
+    let with_dss = append_dss_incremental(
+        signed_twice.clone(),
+        &[cert.as_slice()],
+        &[b"synthetic-crl"],
+        &[],
+    )
+    .unwrap();
+    assert!(with_dss.starts_with(&signed_twice));
+    let mut doc3 = PdfContainer::from_bytes(with_dss.clone()).unwrap();
+    let sigs3 = inspect_signatures(&mut doc3).unwrap();
+    assert_eq!(sigs3.len(), 2);
+    let dss3 = ibis_pdf::signature_artifacts::read_dss_documents(&mut doc3);
+    assert!(!dss3.incomplete);
+    assert_eq!(dss3.documents.len(), 2);
+
+    // 4. Prepare and embed DocTimeStamp (PAdES-LTA)
+    let prep_ts = prepare_document_timestamp(with_dss.clone(), "D:20261211030000Z").unwrap();
+    let ts_ranges = prep_ts.signed_ranges();
+    assert!(!ts_ranges[0].is_empty());
+    assert!(!ts_ranges[1].is_empty());
+    let with_ts = prep_ts.finish(b"\x30\x03\x02\x01\x01").unwrap();
+    assert!(with_ts.starts_with(&with_dss));
+
+    let mut doc4 = PdfContainer::from_bytes(with_ts).unwrap();
+    let sigs4 = inspect_signatures(&mut doc4).unwrap();
+    assert_eq!(sigs4.len(), 3);
+    assert_eq!(sigs4[2].sub_filter, Some(SubFilter::EtsiRfc3161));
+    assert_eq!(sigs4[2].status, ByteRangeStatus::CoversWholeFile);
+}

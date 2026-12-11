@@ -170,6 +170,134 @@ pub fn open(data: &[u8]) -> Result<Opened, Error> {
     crate::markdown::open_markdown(md.into_bytes())
 }
 
+fn jpo_truncate(s: &str, max_chars: usize) -> String {
+    let mut iter = s.chars();
+    let collected: String = iter.by_ref().take(max_chars).collect();
+    if iter.next().is_some() {
+        format!("{collected}…")
+    } else {
+        collected
+    }
+}
+
+/// Render a JPO / WIPO ST.96 or ST.36 patent XML document as a gazette-style SVG preview.
+pub fn to_svg(data: &[u8]) -> Result<String, Error> {
+    let text = decode_xml_bytes(data);
+    let clean = strip_external_doctype(&text);
+    let doc = parse_xml_bounded(
+        &clean,
+        "JPO / WIPO XML",
+        DEFAULT_MAX_XML_BYTES,
+        DEFAULT_MAX_XML_NODES,
+    )?;
+    let root = doc.root_element();
+    let is_st96 = root.namespaces().any(|ns| ns.uri().contains("ST96"));
+    let std_label = if is_st96 { "WIPO ST.96" } else { "WIPO ST.36" };
+
+    let title = first_desc_text(root, &["InventionTitle", "invention-title"])
+        .unwrap_or_else(|| "特許・実用新案 XML 文書".to_string());
+    let doc_number = first_desc_text(root, &["DocumentNumber", "doc-number", "PublicationNumber"])
+        .unwrap_or_else(|| "-".to_string());
+    let app_number = first_desc_text(root, &["ApplicationNumberText", "ApplicationNumber"])
+        .unwrap_or_else(|| "-".to_string());
+    let filing_date = first_desc_text(root, &["FilingDate", "date"]).unwrap_or_else(|| "-".to_string());
+    let applicant = first_desc_text(
+        root,
+        &["OrganizationStandardName", "PersonFullName", "name", "last-name"],
+    )
+    .unwrap_or_else(|| "-".to_string());
+
+    let mut claims = Vec::new();
+    for claim in root.descendants().filter(|n| {
+        n.is_element() && matches!(n.tag_name().name(), "Claim" | "claim")
+    }) {
+        let num = claim
+            .attribute("num")
+            .map(str::to_string)
+            .or_else(|| first_desc_text(claim, &["ClaimNumber"]))
+            .unwrap_or_else(|| (claims.len() + 1).to_string());
+        let body = first_desc_text(claim, &["ClaimText", "claim-text"])
+            .unwrap_or_else(|| collect_text(claim));
+        if !body.is_empty() {
+            claims.push((num, body));
+        }
+        if claims.len() >= 12 {
+            break;
+        }
+    }
+
+    let rows = claims.len().max(1);
+    let width = 800.0;
+    let table_top = 188.0;
+    let row_h = 30.0;
+    let height = (table_top + rows as f64 * row_h + 44.0).max(320.0);
+
+    let mut canvas = crate::format_util::SvgCanvas::new(width, height, "#f8fafc")
+        .with_header(&format!("特許庁公報・出願 XML ({std_label})"), 40.0, "#0f172a");
+    let body = canvas.body_mut();
+
+    let _ = writeln!(
+        body,
+        "<rect x=\"604\" y=\"8\" width=\"180\" height=\"24\" rx=\"12\" fill=\"#1d4ed8\"/>\n\
+         <text x=\"694\" y=\"24\" text-anchor=\"middle\" fill=\"#ffffff\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\">{}</text>",
+        crate::format_util::escape_xml(&jpo_truncate(&doc_number, 22))
+    );
+    let _ = writeln!(
+        body,
+        "<rect x=\"20\" y=\"54\" width=\"760\" height=\"116\" rx=\"6\" fill=\"#ffffff\" stroke=\"#cbd5e1\" stroke-width=\"1\"/>\n\
+         <text x=\"36\" y=\"80\" fill=\"#0f172a\" font-family=\"sans-serif\" font-size=\"16\" font-weight=\"bold\">{}</text>\n\
+         <text x=\"36\" y=\"106\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>\n\
+         <text x=\"36\" y=\"128\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>\n\
+         <text x=\"420\" y=\"106\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>\n\
+         <text x=\"420\" y=\"128\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>\n\
+         <text x=\"36\" y=\"154\" fill=\"#64748b\" font-family=\"sans-serif\" font-size=\"11\">{}</text>",
+        crate::format_util::escape_xml(&jpo_truncate(&title, 44)),
+        crate::format_util::escape_xml(&jpo_truncate(&format!("出願人: {applicant}"), 34)),
+        crate::format_util::escape_xml(&jpo_truncate(&format!("出願番号: {app_number}"), 34)),
+        crate::format_util::escape_xml(&jpo_truncate(&format!("文献番号: {doc_number}"), 32)),
+        crate::format_util::escape_xml(&jpo_truncate(&format!("出願日: {filing_date}"), 32)),
+        crate::format_util::escape_xml(&jpo_truncate(
+            &format!("ルート要素: <{}> / 請求項: {}件", root.tag_name().name(), claims.len()),
+            72
+        ))
+    );
+    let _ = writeln!(
+        body,
+        "<rect x=\"20\" y=\"{table_top:.0}\" width=\"760\" height=\"26\" fill=\"#e2e8f0\"/>\n\
+         <text x=\"32\" y=\"{:.0}\" fill=\"#1e293b\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\">請求項</text>\n\
+         <text x=\"120\" y=\"{:.0}\" fill=\"#1e293b\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\">請求内容（抜粋）</text>",
+        table_top + 17.0,
+        table_top + 17.0
+    );
+
+    if claims.is_empty() {
+        let y = table_top + 26.0;
+        let _ = writeln!(
+            body,
+            "<rect x=\"20\" y=\"{y:.0}\" width=\"760\" height=\"{row_h:.0}\" fill=\"#ffffff\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>\n\
+             <text x=\"32\" y=\"{:.0}\" fill=\"#64748b\" font-family=\"sans-serif\" font-size=\"11\">(請求項が見つかりませんでした)</text>",
+            y + 19.0
+        );
+    } else {
+        for (idx, (num, cbody)) in claims.iter().enumerate() {
+            let y = table_top + 26.0 + idx as f64 * row_h;
+            let fill = if idx % 2 == 0 { "#ffffff" } else { "#f8fafc" };
+            let _ = writeln!(
+                body,
+                "<rect x=\"20\" y=\"{y:.0}\" width=\"760\" height=\"{row_h:.0}\" fill=\"{fill}\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>\n\
+                 <text x=\"32\" y=\"{:.0}\" fill=\"#475569\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\">{}</text>\n\
+                 <text x=\"120\" y=\"{:.0}\" fill=\"#0f172a\" font-family=\"sans-serif\" font-size=\"11\">{}</text>",
+                y + 19.0,
+                crate::format_util::escape_xml(&format!("請求項 {num}")),
+                y + 19.0,
+                crate::format_util::escape_xml(&jpo_truncate(cbody, 62))
+            );
+        }
+    }
+
+    Ok(canvas.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,5 +330,10 @@ mod tests {
         assert!(md.contains("JP-7654321-B2"));
         assert!(md.contains("ソラネ株式会社"));
         assert!(md.contains("請求項 1"));
+
+        let svg = to_svg(xml).unwrap();
+        assert!(svg.starts_with("<svg "));
+        assert!(svg.contains("文書構造解析装置およびプログラム"));
+        assert!(svg.contains("JP-7654321-B2"));
     }
 }
