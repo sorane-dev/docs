@@ -105,14 +105,26 @@ pub fn normalised_html(text: &str) -> String {
     normalised.replace("> ", ">").replace(" <", "<")
 }
 
-/// Same as [`normalised_html`] with GFM extensions (tables, strikethrough, tasklists) enabled.
+/// Same as [`normalised_html`] with GFM extensions (tables, strikethrough, tasklists, footnotes) enabled.
 #[doc(hidden)]
 pub fn normalised_gfm_html(text: &str) -> String {
+    normalised_pulldown_html(text, false, false)
+}
+
+/// Same as [`normalised_gfm_html`] with optional `ENABLE_MATH` and `ENABLE_HEADING_ATTRIBUTES`.
+#[doc(hidden)]
+pub fn normalised_pulldown_html(text: &str, enable_math: bool, enable_heading_attrs: bool) -> String {
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
-    let opts = Options::ENABLE_TABLES
+    let mut opts = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES;
+    if enable_math {
+        opts |= Options::ENABLE_MATH;
+    }
+    if enable_heading_attrs {
+        opts |= Options::ENABLE_HEADING_ATTRIBUTES;
+    }
     let mut body_events = Vec::new();
     let mut def_events: HashMap<String, Vec<Event<'_>>> = HashMap::new();
     let mut ref_order: Vec<String> = Vec::new();

@@ -43,6 +43,8 @@ jobs:
         run: |
           cargo test --locked -p ibis-formats --lib markdown::tests
           cargo test --locked -p ibis-formats --test markdown_regression
+          cargo test --locked -p ibis-formats --test markdown_live_editing
+          cargo test --locked -p ibis-formats --test non_markdown_pathological
       - name: Fetch CommonMark 0.31.2 spec
         run: bash scripts/test-data/fetch-commonmark-spec.sh
       - name: Run CommonMark 0.31.2 roundtrip suite (652 examples)
@@ -57,9 +59,11 @@ jobs:
         run: bash scripts/test-data/fetch-pulldown-specs.sh
       - name: Run pulldown-cmark extension specs baseline
         run: cargo test --locked -p ibis-formats --test pulldown_specs_roundtrip -- --ignored --nocapture
-      - name: Run docs Markdown corpus smoke test (nightly / manual)
+      - name: Run docs Markdown corpus & Office reverse roundtrip (nightly / manual)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: cargo test --locked -p ibis-formats --test markdown_corpus -- --ignored --nocapture
+        run: |
+          cargo test --locked -p ibis-formats --test markdown_corpus -- --ignored --nocapture
+          cargo test --locked -p ibis-formats --test office_to_markdown_roundtrip -- --nocapture
       - name: Upload failures report on failure
         if: failure()
         uses: actions/upload-artifact@v4
