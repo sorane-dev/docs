@@ -44,8 +44,44 @@ pub fn is_ndl_xml(data: &[u8]) -> bool {
         || head.contains("searchRetrieveResponse")
 }
 
+pub fn is_dita_xml(data: &[u8]) -> bool {
+    if data.is_empty() || !looks_like_xml(data) {
+        return false;
+    }
+    let head = xml_sniff_head(data, 4096);
+    head.contains("ditaarch")
+        || head.contains("DITAArchVersion")
+        || ((head.contains("<topic")
+            || head.contains("<concept")
+            || head.contains("<task")
+            || head.contains("<reference")
+            || head.contains("<map"))
+            && (head.contains("<conbody")
+                || head.contains("<taskbody")
+                || head.contains("<refbody")
+                || head.contains("<shortdesc")
+                || head.contains("<topicref")))
+}
+
+pub fn is_docbook_xml(data: &[u8]) -> bool {
+    if data.is_empty() || !looks_like_xml(data) {
+        return false;
+    }
+    let head = xml_sniff_head(data, 4096);
+    head.contains("http://docbook.org/ns/docbook")
+        || ((head.contains("<book") || head.contains("<article"))
+            && (head.contains("<chapter")
+                || head.contains("<sect1")
+                || head.contains("<section")
+                || head.contains("<para>")))
+}
+
 pub fn is_scholarly_xml(data: &[u8]) -> bool {
-    is_jats_xml(data) || is_tei_xml(data) || is_ndl_xml(data)
+    is_jats_xml(data)
+        || is_tei_xml(data)
+        || is_ndl_xml(data)
+        || is_dita_xml(data)
+        || is_docbook_xml(data)
 }
 
 fn first_desc_text(node: Node<'_, '_>, name: &str) -> Option<String> {
@@ -186,6 +222,85 @@ fn render_ndl(doc: &Document<'_>) -> Result<String, Error> {
     Ok(md)
 }
 
+fn render_dita(doc: &Document<'_>) -> Result<String, Error> {
+    let root = doc.root_element();
+    let title = first_desc_text(root, "title").unwrap_or_else(|| "DITA 文書".to_string());
+    let shortdesc = first_desc_text(root, "shortdesc");
+    let mut md = format!("# {title}\n\n");
+    if let Some(sd) = shortdesc {
+        let _ = writeln!(md, "> {sd}\n");
+    }
+    for el in root.descendants().filter(|n| n.is_element()) {
+        match el.tag_name().name() {
+            "section" => {
+                if let Some(st) = el
+                    .children()
+                    .find(|n| n.is_element() && n.tag_name().name() == "title")
+                    .map(collect_text)
+                    .filter(|s| !s.is_empty())
+                {
+                    let _ = writeln!(md, "## {st}\n");
+                }
+            }
+            "p" => {
+                let t = collect_text(el);
+                if !t.is_empty() {
+                    let _ = writeln!(md, "{t}\n");
+                }
+            }
+            "codeblock" => {
+                let t = collect_text(el);
+                if !t.is_empty() {
+                    let _ = writeln!(md, "```\n{t}\n```\n");
+                }
+            }
+            "topicref" => {
+                if let Some(href) = el.attribute("href") {
+                    let nav = el.attribute("navtitle").unwrap_or(href);
+                    let _ = writeln!(md, "- [{nav}]({href})");
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(md)
+}
+
+fn render_docbook(doc: &Document<'_>) -> Result<String, Error> {
+    let root = doc.root_element();
+    let title = first_desc_text(root, "title").unwrap_or_else(|| "DocBook 文書".to_string());
+    let mut md = format!("# {title}\n\n");
+    for el in root.descendants().filter(|n| n.is_element()) {
+        match el.tag_name().name() {
+            "chapter" | "section" | "sect1" | "sect2" => {
+                if let Some(st) = el
+                    .children()
+                    .find(|n| n.is_element() && n.tag_name().name() == "title")
+                    .map(collect_text)
+                    .filter(|s| !s.is_empty())
+                {
+                    let hashes = if el.tag_name().name() == "sect2" { "###" } else { "##" };
+                    let _ = writeln!(md, "{hashes} {st}\n");
+                }
+            }
+            "para" => {
+                let t = collect_text(el);
+                if !t.is_empty() {
+                    let _ = writeln!(md, "{t}\n");
+                }
+            }
+            "programlisting" => {
+                let t = collect_text(el);
+                if !t.is_empty() {
+                    let _ = writeln!(md, "```\n{t}\n```\n");
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(md)
+}
+
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     let text = decode_xml_bytes(data);
     let clean = strip_external_doctype(&text);
@@ -201,8 +316,12 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
         render_tei(&doc)
     } else if is_ndl_xml(data) {
         render_ndl(&doc)
+    } else if is_dita_xml(data) {
+        render_dita(&doc)
+    } else if is_docbook_xml(data) {
+        render_docbook(&doc)
     } else {
-        Err(Error::new("Not a recognized JATS, TEI, or NDL Search XML"))
+        Err(Error::new("Not a recognized JATS, TEI, NDL, DITA, or DocBook XML"))
     }
 }
 
@@ -244,5 +363,28 @@ mod tests {
         .as_bytes();
         assert!(is_tei_xml(tei));
         assert!(to_markdown(tei).unwrap().contains("古典籍デジタル翻刻"));
+
+        let dita = r#"<?xml version="1.0" encoding="UTF-8"?>
+<concept id="c1">
+  <title>DITA アーキテクチャ概要</title>
+  <shortdesc>再利用可能なトピック指向文書。</shortdesc>
+  <conbody><section><title>利点</title><p>構造化と変換が容易。</p></section></conbody>
+</concept>"#
+        .as_bytes();
+        assert!(is_dita_xml(dita));
+        let dmd = to_markdown(dita).unwrap();
+        assert!(dmd.contains("DITA アーキテクチャ概要"));
+        assert!(dmd.contains("## 利点"));
+
+        let docbook = r#"<?xml version="1.0" encoding="UTF-8"?>
+<article xmlns="http://docbook.org/ns/docbook" version="5.0">
+  <title>DocBook 技術マニュアル</title>
+  <section><title>導入</title><para>手順を説明する。</para></section>
+</article>"#
+        .as_bytes();
+        assert!(is_docbook_xml(docbook));
+        let dbmd = to_markdown(docbook).unwrap();
+        assert!(dbmd.contains("DocBook 技術マニュアル"));
+        assert!(dbmd.contains("## 導入"));
     }
 }
