@@ -607,8 +607,12 @@ const EGOV_ZIP: FormatDesc = FormatDesc {
     web_open: false,
     sniff: Some(crate::egov::is_egov_zip),
     extract: Some(ExtractHow::SniffOnly(crate::egov::to_markdown)),
-    svg: None,
-    preview: Some(PreviewHow::MarkdownOnly(crate::egov::is_egov_zip, crate::egov::to_markdown)),
+    svg: Some(SvgHow::SniffOnly(crate::egov::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::egov::is_egov_zip,
+        crate::egov::to_markdown,
+        crate::egov::to_svg,
+    )),
 };
 
 const EGOV_XML: FormatDesc = FormatDesc {
@@ -618,8 +622,12 @@ const EGOV_XML: FormatDesc = FormatDesc {
     web_open: false,
     sniff: Some(crate::egov::is_egov_xml),
     extract: Some(ExtractHow::SniffOnly(crate::egov::to_markdown)),
-    svg: None,
-    preview: Some(PreviewHow::MarkdownOnly(crate::egov::is_egov_xml, crate::egov::to_markdown)),
+    svg: Some(SvgHow::SniffOnly(crate::egov::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::egov::is_egov_xml,
+        crate::egov::to_markdown,
+        crate::egov::to_svg,
+    )),
 };
 
 const MYNA_ZIP: FormatDesc = FormatDesc {
