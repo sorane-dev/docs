@@ -235,6 +235,37 @@ pub fn open_workbook_with_password(data: &[u8], password: Option<&str>) -> Resul
                             "VBAモジュール".to_string(),
                             crate::workbook_assembly::table_sheet(tpl, v_rows)?,
                         ));
+                        if let Ok(vba_detail) =
+                            ibis_doc_model::query::jet_inspect_vba_from_bytes_with_password(
+                                data.to_vec(),
+                                None,
+                                password,
+                            )
+                            && let Some(mods) = vba_detail.get("modules").and_then(|v| v.as_array())
+                            && !mods.is_empty()
+                        {
+                            let mut src_rows = vec![vec![
+                                text_cell("モジュール名"),
+                                text_cell("種別"),
+                                text_cell("行数"),
+                                text_cell("ソースコード"),
+                            ]];
+                            for m in mods {
+                                let src = m.get("source").and_then(|v| v.as_str()).unwrap_or("");
+                                let line_count = src.lines().count();
+                                let bounded: String = src.chars().take(32_000).collect();
+                                src_rows.push(vec![
+                                    text_cell(m.get("name").and_then(|v| v.as_str()).unwrap_or("-")),
+                                    text_cell(m.get("module_type").and_then(|v| v.as_str()).unwrap_or("Module")),
+                                    ibis_doc_model::CellValue::Number(line_count as f64),
+                                    text_cell(&bounded),
+                                ]);
+                            }
+                            sheets.push((
+                                "VBAソース".to_string(),
+                                crate::workbook_assembly::table_sheet(tpl, src_rows)?,
+                            ));
+                        }
                     }
                 }
                 Err(err)
@@ -323,5 +354,23 @@ mod tests {
 
         let wb = open_workbook(&accdb).unwrap();
         assert!(!wb.presentation.slides.is_empty());
+    }
+
+    #[test]
+    fn opens_sample_password_accdb_and_propagates_errors() {
+        let Some(path) = ibis_doc_model::test_fixture::path("access320/ace-password.accdb") else {
+            return;
+        };
+        let bytes = std::fs::read(&path).unwrap();
+        let err_none = open_workbook_with_password(&bytes, None)
+            .err()
+            .expect("expected password_required error");
+        assert!(err_none.to_string().contains("password_required"), "{err_none}");
+        let err_wrong = open_workbook_with_password(&bytes, Some("not-it"))
+            .err()
+            .expect("expected invalid_password error");
+        assert!(err_wrong.to_string().contains("invalid_password"), "{err_wrong}");
+        let wb = open_workbook_with_password(&bytes, Some("ibis-test")).unwrap();
+        assert!(wb.presentation.slides.len() >= 3);
     }
 }

@@ -976,7 +976,24 @@ fn blob_value_to_json(val: &BlobValue) -> serde_json::Value {
 /// Extract VBA module source code from an Access database.
 pub fn jet_inspect_vba(path: &Path, module: Option<&str>) -> Result<serde_json::Value, String> {
     let mut reader = open_jet(path)?;
-    let project = match read_vba_project(&mut reader) {
+    jet_inspect_vba_from_reader(&mut reader, module)
+}
+
+/// Extract VBA module source code from an in-memory password-protected Access database.
+pub fn jet_inspect_vba_from_bytes_with_password(
+    bytes: Vec<u8>,
+    module: Option<&str>,
+    password: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let mut reader = open_jet_bytes_with_password(bytes, password)?;
+    jet_inspect_vba_from_reader(&mut reader, module)
+}
+
+fn jet_inspect_vba_from_reader(
+    reader: &mut PageReader,
+    module: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let project = match read_vba_project(reader) {
         Ok(proj) => proj,
         Err(jetdb::FileError::ModuleNotFound { .. }) => {
             return Ok(json!({ "modules": [] }));
