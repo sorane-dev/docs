@@ -113,8 +113,6 @@ pub(crate) fn open_document_bytes_with_password(
     data: &[u8],
     password: Option<&str>,
 ) -> Result<Option<CommonOpen>, String> {
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    let _ = password;
     use ibis_formats::docx_convert::DocxConvertFormat;
     if let Some(opened) = ibis_formats::xmlss::try_open(data).map_err(|e| e.to_string())? {
         return Ok(Some(CommonOpen::Standard {
@@ -264,6 +262,33 @@ pub(crate) fn open_document_bytes_with_password(
     if let Some(ext) = extension.filter(|ext| ibis_doc_model::query::is_db_workbook_extension(ext)) {
         let opened = open_db_workbook_bytes(name, ext, base_dir, data, password)?;
         return Ok(Some(CommonOpen::Standard { opened, editable_import: None, bom_format: None, is_law: false }));
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    if ibis_formats::access::is_access(data)
+        || extension.is_some_and(|ext| {
+            ["mdb", "accdb", "mde", "accde"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+    {
+        let opened = ibis_formats::access::open_workbook_with_password(data, password).map_err(
+            |err| {
+                let msg = err.to_string();
+                if msg.contains("password_required") {
+                    NEEDS_PASSWORD.to_string()
+                } else if msg.contains("invalid_password") {
+                    WRONG_PASSWORD.to_string()
+                } else {
+                    msg
+                }
+            },
+        )?;
+        return Ok(Some(CommonOpen::Standard {
+            opened,
+            editable_import: None,
+            bom_format: None,
+            is_law: false,
+        }));
     }
     if let Some(format) = editable_import {
         let opened = format.open(data, base_dir).map_err(|e| e.to_string())?;
