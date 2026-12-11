@@ -13,6 +13,7 @@ chrono = "0.4"
 cms = { version = "0.2.3", features = ["std"] }
 der = { version = "0.7", features = ["derive", "oid"] }
 ed25519-dalek = { version = "2.2", default-features = false }
+fn-dsa = "0.4"
 hkdf = { version = "0.12", default-features = false }
 hmac = "0.12"
 ibis-pdf.workspace = true

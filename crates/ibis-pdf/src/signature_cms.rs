@@ -52,6 +52,10 @@ const SLH_DSA_SHAKE_192S: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.
 const SLH_DSA_SHAKE_192F: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.29");
 const SLH_DSA_SHAKE_256S: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.30");
 const SLH_DSA_SHAKE_256F: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.31");
+const FN_DSA_512: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.32");
+const FN_DSA_1024: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.33");
+const FN_DSA_512_OQS: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.9999.3.1");
+const FN_DSA_1024_OQS: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.9999.3.4");
 
 /// Create detached CMS for a SHA-256 PDF digest using a provider that accepts
 /// a SHA-256 digest of the DER signed attributes and returns an RSA signature.
@@ -355,6 +359,8 @@ pub(crate) fn inspect(
                         SLH_DSA_SHAKE_192F => Some("SLH-DSA-SHAKE-192f"),
                         SLH_DSA_SHAKE_256S => Some("SLH-DSA-SHAKE-256s"),
                         SLH_DSA_SHAKE_256F => Some("SLH-DSA-SHAKE-256f"),
+                        FN_DSA_512 | FN_DSA_512_OQS => Some("FN-DSA-512"),
+                        FN_DSA_1024 | FN_DSA_1024_OQS => Some("FN-DSA-1024"),
                         _ => None,
                     },
                     digest_name: match signer.digest_alg.oid {
@@ -600,10 +606,41 @@ fn verify_slhdsa_cms<P: slh_dsa::ParameterSet>(
     Ok(vk.try_verify_with_context(message, b"", &sig).is_ok())
 }
 
+fn verify_fndsa_cms(
+    alg: &AlgorithmIdentifierOwned,
+    digest: ObjectIdentifier,
+    key: &SubjectPublicKeyInfoOwned,
+    key_bytes: &[u8],
+    message: &[u8],
+    signature: &[u8],
+    expected_oid: ObjectIdentifier,
+    logn: u32,
+) -> Result<bool, CmsSignerStatus> {
+    use CmsSignerStatus::*;
+    use fn_dsa::{DOMAIN_NONE, HASH_ID_RAW, VerifyingKey, VerifyingKeyStandard, signature_size, vrfy_key_size};
+    if alg.parameters.is_some()
+        || key.algorithm.oid != expected_oid
+        || key.algorithm.parameters.is_some()
+    {
+        return Err(Malformed);
+    }
+    if !matches!(digest, SHA256 | SHA384 | SHA512) {
+        return Err(Unsupported);
+    }
+    if key_bytes.len() != vrfy_key_size(logn)
+        || signature.is_empty()
+        || signature.len() > signature_size(logn)
+    {
+        return Err(Malformed);
+    }
+    let vk = VerifyingKeyStandard::decode(key_bytes).ok_or(Malformed)?;
+    Ok(vk.verify(signature, &DOMAIN_NONE, &HASH_ID_RAW, message))
+}
+
 pub(crate) fn signature_digest(algorithm: ObjectIdentifier) -> Option<ObjectIdentifier> {
     Some(match algorithm {
         RSA_SHA256 | ECDSA_SHA256 | SLH_DSA_SHA2_128S | SLH_DSA_SHA2_128F
-        | SLH_DSA_SHAKE_128S | SLH_DSA_SHAKE_128F => SHA256,
+        | SLH_DSA_SHAKE_128S | SLH_DSA_SHAKE_128F | FN_DSA_512 | FN_DSA_512_OQS => SHA256,
         RSA_SHA384 | ECDSA_SHA384 => SHA384,
         RSA_SHA512
         | ML_DSA_44
@@ -616,7 +653,9 @@ pub(crate) fn signature_digest(algorithm: ObjectIdentifier) -> Option<ObjectIden
         | SLH_DSA_SHAKE_192S
         | SLH_DSA_SHAKE_192F
         | SLH_DSA_SHAKE_256S
-        | SLH_DSA_SHAKE_256F => SHA512,
+        | SLH_DSA_SHAKE_256F
+        | FN_DSA_1024
+        | FN_DSA_1024_OQS => SHA512,
         _ => return None,
     })
 }
@@ -734,6 +773,18 @@ pub(crate) fn verify(
         )?,
         SLH_DSA_SHAKE_256F => verify_slhdsa_cms::<slh_dsa::Shake256f>(
             alg, digest, key, key_bytes, message, signature, SLH_DSA_SHAKE_256F,
+        )?,
+        FN_DSA_512 => verify_fndsa_cms(
+            alg, digest, key, key_bytes, message, signature, FN_DSA_512, fn_dsa::FN_DSA_LOGN_512,
+        )?,
+        FN_DSA_512_OQS => verify_fndsa_cms(
+            alg, digest, key, key_bytes, message, signature, FN_DSA_512_OQS, fn_dsa::FN_DSA_LOGN_512,
+        )?,
+        FN_DSA_1024 => verify_fndsa_cms(
+            alg, digest, key, key_bytes, message, signature, FN_DSA_1024, fn_dsa::FN_DSA_LOGN_1024,
+        )?,
+        FN_DSA_1024_OQS => verify_fndsa_cms(
+            alg, digest, key, key_bytes, message, signature, FN_DSA_1024_OQS, fn_dsa::FN_DSA_LOGN_1024,
         )?,
         _ => return Err(Unsupported),
     };

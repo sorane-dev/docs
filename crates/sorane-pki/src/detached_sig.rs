@@ -1683,6 +1683,7 @@ pub enum DetachedSignatureFormat {
     SshSig,
     MlDsa65,
     SlhDsaSha2_128f,
+    FnDsa512,
 }
 
 /// Unified verification result for OpenPGP and `SSHSIG` signatures.
@@ -2188,6 +2189,140 @@ pub fn verify_slhdsa_128f_raw(pk_bytes: &[u8], message: &[u8], sig_raw: &[u8]) -
     vk.verify(message, &sig).is_ok()
 }
 
+struct SeedSha256Rng {
+    seed: [u8; 32],
+    counter: u64,
+}
+
+impl SeedSha256Rng {
+    fn new(seed: &[u8; 32], domain: &[u8]) -> Self {
+        let mut h = Sha256::new();
+        h.update(domain);
+        h.update(seed);
+        Self {
+            seed: h.finalize().into(),
+            counter: 0,
+        }
+    }
+}
+
+impl fn_dsa::RngCore for SeedSha256Rng {
+    fn next_u32(&mut self) -> u32 {
+        let mut buf = [0u8; 4];
+        self.fill_bytes(&mut buf);
+        u32::from_le_bytes(buf)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut buf = [0u8; 8];
+        self.fill_bytes(&mut buf);
+        u64::from_le_bytes(buf)
+    }
+
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        for chunk in dest.chunks_mut(32) {
+            let mut h = Sha256::new();
+            h.update(&self.seed);
+            h.update(&self.counter.to_le_bytes());
+            self.counter = self.counter.wrapping_add(1);
+            let block: [u8; 32] = h.finalize().into();
+            chunk.copy_from_slice(&block[..chunk.len()]);
+        }
+    }
+
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), fn_dsa::RngError> {
+        self.fill_bytes(dest);
+        Ok(())
+    }
+}
+
+impl fn_dsa::CryptoRng for SeedSha256Rng {}
+
+fn derive_fndsa512_keypair(seed: &[u8; 32]) -> (Vec<u8>, Vec<u8>) {
+    use fn_dsa::{
+        FN_DSA_LOGN_512, KeyPairGenerator, KeyPairGeneratorStandard, sign_key_size, vrfy_key_size,
+    };
+    let mut rng = SeedSha256Rng::new(seed, b"sorane-fndsa-512-keygen-v1\0");
+    let mut kgen = KeyPairGeneratorStandard::default();
+    let mut sk_buf = vec![0u8; sign_key_size(FN_DSA_LOGN_512)];
+    let mut pk_buf = vec![0u8; vrfy_key_size(FN_DSA_LOGN_512)];
+    kgen.keygen(FN_DSA_LOGN_512, &mut rng, &mut sk_buf, &mut pk_buf);
+    (sk_buf, pk_buf)
+}
+
+/// Derive raw encoded `FN-DSA-512` public key bytes from a 32-byte seed.
+pub fn fndsa512_public_key_bytes(seed: &[u8; 32]) -> Vec<u8> {
+    derive_fndsa512_keypair(seed).1
+}
+
+/// Sign raw `message` bytes with `FN-DSA-512` from a 32-byte seed.
+pub fn sign_fndsa512_raw(seed: &[u8; 32], message: &[u8]) -> Vec<u8> {
+    use fn_dsa::{
+        DOMAIN_NONE, FN_DSA_LOGN_512, HASH_ID_RAW, SigningKey, SigningKeyStandard, signature_size,
+    };
+    let (sk_buf, _) = derive_fndsa512_keypair(seed);
+    let mut sk = SigningKeyStandard::decode(&sk_buf).expect("valid FN-DSA-512 signing key");
+    let mut rng = SeedSha256Rng::new(seed, b"sorane-fndsa-512-sign-v1\0");
+    let mut sig = vec![0u8; signature_size(FN_DSA_LOGN_512)];
+    sk.sign(&mut rng, &DOMAIN_NONE, &HASH_ID_RAW, message, &mut sig);
+    sig
+}
+
+/// Verify a raw `FN-DSA-512` signature over `message` with raw encoded public key bytes.
+pub fn verify_fndsa512_raw(pk_bytes: &[u8], message: &[u8], sig_raw: &[u8]) -> bool {
+    use fn_dsa::{
+        DOMAIN_NONE, FN_DSA_LOGN_512, HASH_ID_RAW, VerifyingKey, VerifyingKeyStandard,
+        signature_size, vrfy_key_size,
+    };
+    if pk_bytes.len() != vrfy_key_size(FN_DSA_LOGN_512)
+        || sig_raw.is_empty()
+        || sig_raw.len() > signature_size(FN_DSA_LOGN_512)
+    {
+        return false;
+    }
+    let Some(vk) = VerifyingKeyStandard::decode(pk_bytes) else {
+        return false;
+    };
+    vk.verify(sig_raw, &DOMAIN_NONE, &HASH_ID_RAW, message)
+}
+
+/// Export an `FN-DSA-512` public key envelope from a 32-byte seed. Returns `(armored_pem, sha256_fingerprint)`.
+pub fn export_fndsa512_public_key(seed: &[u8; 32], label: &str) -> Result<(String, String), String> {
+    let pk_bytes = fndsa512_public_key_bytes(seed);
+    let fp = hex_upper(&Sha256::digest(&pk_bytes));
+    let env = PqcPublicKeyEnvelope {
+        v: 1,
+        alg: "FN-DSA-512".to_string(),
+        label: label.to_string(),
+        fingerprint: fp.clone(),
+        pk_b64: STANDARD.encode(&pk_bytes),
+    };
+    let json = serde_json::to_vec(&env).map_err(|e| e.to_string())?;
+    Ok((encode_ascii_armor(PQC_PUB_ARMOR, &json), fp))
+}
+
+/// Sign `message` with `FN-DSA-512` using a 32-byte seed and namespace. Returns `(armored_sig, sha256_fingerprint)`.
+pub fn sign_fndsa512_detached(
+    message: &[u8],
+    seed: &[u8; 32],
+    namespace: &str,
+) -> Result<(String, String), String> {
+    let pk_bytes = fndsa512_public_key_bytes(seed);
+    let fp = hex_upper(&Sha256::digest(&pk_bytes));
+    let (input, digest) = pqc_signing_input("FN-DSA-512", namespace, message);
+    let sig_bytes = sign_fndsa512_raw(seed, &input);
+    let env = PqcSignatureEnvelope {
+        v: 1,
+        alg: "FN-DSA-512".to_string(),
+        namespace: namespace.to_string(),
+        fingerprint: fp.clone(),
+        msg_sha256_b64: STANDARD.encode(digest),
+        sig_b64: STANDARD.encode(&sig_bytes),
+    };
+    let json = serde_json::to_vec(&env).map_err(|e| e.to_string())?;
+    Ok((encode_ascii_armor(PQC_SIG_ARMOR, &json), fp))
+}
+
 /// Sign `message` with `SLH-DSA-SHA2-128f` (FIPS 205) using a 32-byte seed and namespace. Returns `(armored_sig, sha256_fingerprint)`.
 pub fn sign_slhdsa_sha2_128f_detached(
     message: &[u8],
@@ -2267,6 +2402,7 @@ pub fn verify_pqc_detached(
     let format = match sig_env.alg.as_str() {
         "ML-DSA-65" => DetachedSignatureFormat::MlDsa65,
         "SLH-DSA-SHA2-128f" => DetachedSignatureFormat::SlhDsaSha2_128f,
+        "FN-DSA-512" => DetachedSignatureFormat::FnDsa512,
         other => {
             return DetachedSignatureVerification {
                 format: DetachedSignatureFormat::MlDsa65,
@@ -2325,38 +2461,21 @@ pub fn verify_pqc_detached(
                     if fp != sig_env.fingerprint {
                         errors.push("public key fingerprint does not match signature".to_string());
                     } else if sig_env.alg == "ML-DSA-65" {
-                        use ml_dsa::{MlDsa65, Signature, VerifyingKey, signature::Verifier as _};
-                        if let (Ok(enc_vk), Ok(sig)) = (
-                            ml_dsa::EncodedVerifyingKey::<MlDsa65>::try_from(pk_bytes.as_slice()),
-                            Signature::<MlDsa65>::try_from(sig_raw.as_slice()),
-                        ) {
-                            let vk = VerifyingKey::<MlDsa65>::decode(&enc_vk);
-                            if vk.verify(&input, &sig).is_ok() {
-                                crypto_valid = true;
-                            } else {
-                                errors.push("ML-DSA-65 signature verification failed".to_string());
-                            }
+                        if verify_mldsa65_raw(&pk_bytes, &input, &sig_raw) {
+                            crypto_valid = true;
                         } else {
-                            errors.push("malformed ML-DSA-65 key or signature length".to_string());
+                            errors.push("ML-DSA-65 signature verification failed".to_string());
                         }
+                    } else if sig_env.alg == "FN-DSA-512" {
+                        if verify_fndsa512_raw(&pk_bytes, &input, &sig_raw) {
+                            crypto_valid = true;
+                        } else {
+                            errors.push("FN-DSA-512 signature verification failed".to_string());
+                        }
+                    } else if verify_slhdsa_128f_raw(&pk_bytes, &input, &sig_raw) {
+                        crypto_valid = true;
                     } else {
-                        use slh_dsa::signature::Verifier as _;
-                        if let (Ok(vk), Ok(sig)) = (
-                            slh_dsa::VerifyingKey::<slh_dsa::Sha2_128f>::try_from(pk_bytes.as_slice()),
-                            slh_dsa::Signature::<slh_dsa::Sha2_128f>::try_from(sig_raw.as_slice()),
-                        ) {
-                            if vk.verify(&input, &sig).is_ok() {
-                                crypto_valid = true;
-                            } else {
-                                errors.push(
-                                    "SLH-DSA-SHA2-128f signature verification failed".to_string(),
-                                );
-                            }
-                        } else {
-                            errors.push(
-                                "malformed SLH-DSA-SHA2-128f key or signature length".to_string(),
-                            );
-                        }
+                        errors.push("SLH-DSA-SHA2-128f signature verification failed".to_string());
                     }
                 } else {
                     errors.push("invalid base64 in PQC public key or signature".to_string());

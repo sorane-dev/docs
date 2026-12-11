@@ -279,7 +279,8 @@ pub(super) fn export_distribution_package(service: &mut Service, args: &Value) -
             DistributionSignatureFormat::Sshsig => "distribution-signing-key.pub",
             DistributionSignatureFormat::OpenPgpDetached => "distribution-signing-key.asc",
             DistributionSignatureFormat::MlDsa65Detached
-            | DistributionSignatureFormat::SlhDsaSha2_128fDetached => "distribution-signing-key.pub",
+            | DistributionSignatureFormat::SlhDsaSha2_128fDetached
+            | DistributionSignatureFormat::FnDsa512Detached => "distribution-signing-key.pub",
         };
         let p = out_dir.join(pk_filename);
         write_new_copy(&p, pk.as_bytes())?;

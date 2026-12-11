@@ -207,7 +207,7 @@ def add_crypto(platform, components, edges):
         ("SLH-DSA-SHAKE-256s", "2.16.840.1.101.3.4.3.30", "256s"),
         ("SLH-DSA-SHAKE-256f", "2.16.840.1.101.3.4.3.31", "256f"),
     ]
-    record("ibis-pdf", ("cms", "der", "rsa", "p256", "p384", "ml-dsa", "slh-dsa", "sha2", "x509-cert"),
+    record("ibis-pdf", ("cms", "der", "fn-dsa", "rsa", "p256", "p384", "ml-dsa", "slh-dsa", "sha2", "x509-cert"),
            "crates/ibis-pdf/src/signature_cms.rs", "PDF detached CMS signature verification", {
                **{f"RSA-PKCS1-v1_5-{digest}": {"primitive": "signature", "cryptoFunctions": ["verify"]}
                   for digest in ("SHA-256", "SHA-384", "SHA-512")},
@@ -220,11 +220,16 @@ def add_crypto(platform, components, edges):
                **{name: {
                    "primitive": "signature", "parameterSetIdentifier": param, "cryptoFunctions": ["verify"],
                } for name, _, param in slh_dsa_variants},
+               **{f"FN-DSA-{lvl}": {
+                   "primitive": "signature", "parameterSetIdentifier": lvl, "cryptoFunctions": ["verify"],
+               } for lvl in ("512", "1024")},
            }, oids={
                "ML-DSA-44": "2.16.840.1.101.3.4.3.17",
                "ML-DSA-65": "2.16.840.1.101.3.4.3.18",
                "ML-DSA-87": "2.16.840.1.101.3.4.3.19",
                **{name: oid for name, oid, _ in slh_dsa_variants},
+               "FN-DSA-512": "2.16.840.1.101.3.4.3.32",
+               "FN-DSA-1024": "2.16.840.1.101.3.4.3.33",
            })
     record("ibis-pdf", ("sha1", "x509-cert", "x509-ocsp", "rustls-webpki"),
            "crates/ibis-pdf/src/signature_evidence.rs",
@@ -251,9 +256,9 @@ def add_crypto(platform, components, edges):
                "SM2-with-SM3": {"primitive": "signature", "cryptoFunctions": ["verify"]},
                "SM3": {"primitive": "hash", "cryptoFunctions": ["digest"]},
            })
-    record("sorane-pki", ("aes-gcm", "ed25519-dalek", "hkdf", "hmac", "ml-dsa", "ml-kem", "p256", "p384", "rsa", "sha2", "sha3", "slh-dsa"),
+    record("sorane-pki", ("aes-gcm", "ed25519-dalek", "fn-dsa", "hkdf", "hmac", "ml-dsa", "ml-kem", "p256", "p384", "rsa", "sha2", "sha3", "slh-dsa"),
            "crates/sorane-pki/src/age_crypto.rs",
-           "Detached OpenPGP/SSHSIG/PQC (ML-DSA-65, SLH-DSA-SHA2-128f) verification, age-v1 X25519/mlkem768x25519 hybrid, and OpenPGP v6 AES-256-GCM", {
+           "Detached OpenPGP/SSHSIG/PQC (ML-DSA-65, SLH-DSA-SHA2-128f, FN-DSA-512) verification, age-v1 X25519/mlkem768x25519 hybrid, and OpenPGP v6 AES-256-GCM", {
                "AES-256-GCM": {
                    "primitive": "ae", "mode": "gcm",
                    "parameterSetIdentifier": "256", "cryptoFunctions": ["encrypt", "decrypt"],
@@ -264,6 +269,7 @@ def add_crypto(platform, components, edges):
                "Ed25519": {"primitive": "signature", "cryptoFunctions": ["sign", "verify"]},
                "ML-DSA-65": {"primitive": "signature", "parameterSetIdentifier": "65", "cryptoFunctions": ["sign", "verify"]},
                "SLH-DSA-SHA2-128f": {"primitive": "signature", "parameterSetIdentifier": "128f", "cryptoFunctions": ["sign", "verify"]},
+               "FN-DSA-512": {"primitive": "signature", "parameterSetIdentifier": "512", "cryptoFunctions": ["sign", "verify"]},
                "HKDF-SHA-256": {"primitive": "kdf", "cryptoFunctions": ["keyderive"]},
                "SHA3-256": {"primitive": "hash", "cryptoFunctions": ["digest"]},
            })
@@ -293,7 +299,7 @@ def add_crypto(platform, components, edges):
     if platform == "wasm":
         app_ref = f"ibisoffice:{platform}"
         web_sources = [
-            ("www/sorane-webcrypto-vc.ts", "WebCrypto VC keystore (P-256), cross-device ECDH-ES+HKDF-SHA256+AES-256-GCM",
+            ("www/sorane-webcrypto-vc.ts", "WebCrypto VC keystore (P-256), cross-device ECDH-ES+HKDF-SHA256+AES-256-GCM, and WASM PQC AKP verifier bridge",
              {"ECDSA-P-256-SHA-256": {"primitive": "signature", "curve": "P-256", "cryptoFunctions": ["verify"]},
               "HKDF-SHA-256": {"primitive": "kdf", "cryptoFunctions": ["keyderive"]},
               "AES-256-GCM": {"primitive": "ae", "mode": "gcm", "parameterSetIdentifier": "256", "cryptoFunctions": ["encrypt", "decrypt"]}}),
@@ -301,9 +307,30 @@ def add_crypto(platform, components, edges):
              {"HKDF-SHA-256": {"primitive": "kdf", "cryptoFunctions": ["keyderive"]},
               "AES-256-GCM": {"primitive": "ae", "mode": "gcm", "parameterSetIdentifier": "256", "cryptoFunctions": ["encrypt", "decrypt"]},
               "SHA-256": {"primitive": "hash", "cryptoFunctions": ["digest"]}}),
-            ("worker/oidc-provider.ts", "OIDC ID token JWKS verification (RS256, ES256)",
+            ("worker/oidc-provider.ts", "OIDC ID token JWKS verification registry (RS256, PS256, ES256, ES384, EdDSA, custom PQC)",
              {"RSA-PKCS1-v1_5-SHA-256": {"primitive": "signature", "cryptoFunctions": ["verify"]},
-              "ECDSA-P-256-SHA-256": {"primitive": "signature", "curve": "P-256", "cryptoFunctions": ["verify"]}}),
+              "RSA-PSS-SHA-256": {"primitive": "signature", "cryptoFunctions": ["verify"]},
+              "ECDSA-P-256-SHA-256": {"primitive": "signature", "curve": "P-256", "cryptoFunctions": ["verify"]},
+              "ECDSA-P-384-SHA-384": {"primitive": "signature", "curve": "P-384", "cryptoFunctions": ["verify"]},
+              "Ed25519": {"primitive": "signature", "cryptoFunctions": ["verify"]}}),
+            ("worker/github-vault.ts", "GitHub Vault webhook/session SHA-256 digest",
+             {"SHA-256": {"primitive": "hash", "cryptoFunctions": ["digest"]}}),
+            ("www/wasm-loader.ts", "WASM binary SHA-256 integrity verification",
+             {"SHA-256": {"primitive": "hash", "cryptoFunctions": ["digest"]}}),
+            ("www/model-store.ts", "Model store SHA-256/SHA-384/SHA-512 integrity verification",
+             {"SHA-256": {"primitive": "hash", "cryptoFunctions": ["digest"]},
+              "SHA-384": {"primitive": "hash", "cryptoFunctions": ["digest"]},
+              "SHA-512": {"primitive": "hash", "cryptoFunctions": ["digest"]}}),
+            ("www/corporate-registration.ts", "Corporate dataset SHA-256/SHA-384/SHA-512 verification",
+             {"SHA-256": {"primitive": "hash", "cryptoFunctions": ["digest"]},
+              "SHA-384": {"primitive": "hash", "cryptoFunctions": ["digest"]},
+              "SHA-512": {"primitive": "hash", "cryptoFunctions": ["digest"]}}),
+            ("www/chunked-fetch.ts", "Chunked WASM fetch SHA-256/SHA-384/SHA-512 verification",
+             {"SHA-256": {"primitive": "hash", "cryptoFunctions": ["digest"]},
+              "SHA-384": {"primitive": "hash", "cryptoFunctions": ["digest"]},
+              "SHA-512": {"primitive": "hash", "cryptoFunctions": ["digest"]}}),
+            ("www/subset-fetch.ts", "Font subset SHA-256 integrity verification",
+             {"SHA-256": {"primitive": "hash", "cryptoFunctions": ["digest"]}}),
         ]
         for source, usage, assets in web_sources:
             if not Path(source).is_file():
@@ -361,16 +388,28 @@ def add_crypto(platform, components, edges):
 CRYPTO_CRATES = {"ml-kem", "ml-dsa", "slh-dsa", "fn-dsa", "rsa", "p256", "p384", "ed25519-dalek", "aes", "aes-gcm", "ring"}
 COVERED_CRYPTO_MAP = {
     "ibis-ooxml": {"aes", "rsa", "p256", "p384"},
-    "ibis-pdf": {"aes", "rsa", "p256", "p384", "ml-dsa", "slh-dsa"},
-    "sorane-pki": {"aes-gcm", "ed25519-dalek", "p256", "p384", "rsa", "ml-kem", "ml-dsa", "slh-dsa"},
+    "ibis-pdf": {"aes", "rsa", "p256", "p384", "ml-dsa", "slh-dsa", "fn-dsa"},
+    "sorane-pki": {"aes-gcm", "ed25519-dalek", "p256", "p384", "rsa", "ml-kem", "ml-dsa", "slh-dsa", "fn-dsa"},
     "sorane-vc": {"p256"},
     "sorane-identity": {"aes", "p256", "p384", "rsa"},
     "ibis-office-shell": {"aes-gcm"},
     "ibis-office-updater": {"ring", "ml-dsa", "slh-dsa", "fn-dsa"},
 }
+COVERED_WEB_CRYPTO_FILES = {
+    "www/sorane-webcrypto-vc.ts",
+    "worker/oauth-client.ts",
+    "worker/oidc-provider.ts",
+    "worker/github-vault.ts",
+    "www/wasm-loader.ts",
+    "www/model-store.ts",
+    "www/corporate-registration.ts",
+    "www/chunked-fetch.ts",
+    "www/subset-fetch.ts",
+}
 
 
 def check_crypto_coverage():
+    import re
     import tomllib
 
     for cargo_toml in sorted(Path("crates").glob("*/Cargo.toml")):
@@ -385,7 +424,15 @@ def check_crypto_coverage():
         missing = used_crypto - COVERED_CRYPTO_MAP[pkg]
         if missing:
             raise ValueError(f"CBOM coverage drift: crate {pkg} added crypto deps {sorted(missing)} not reflected in build-bom.py")
-    print(f"CBOM crypto coverage OK across {len(COVERED_CRYPTO_MAP)} crates.")
+
+    subtle_re = re.compile(r"\bsubtle\.")
+    for directory in ("worker", "www"):
+        for ts_file in sorted(Path(directory).glob("*.ts")):
+            rel = ts_file.as_posix()
+            if subtle_re.search(ts_file.read_text(encoding="utf-8")) and rel not in COVERED_WEB_CRYPTO_FILES:
+                raise ValueError(f"CBOM web coverage drift: {rel} uses WebCrypto subtle.* but is not in COVERED_WEB_CRYPTO_FILES")
+
+    print(f"CBOM crypto coverage OK across {len(COVERED_CRYPTO_MAP)} crates and {len(COVERED_WEB_CRYPTO_FILES)} web/worker sources.")
 
 
 def verify_workbook(app, bom, crypto):

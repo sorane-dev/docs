@@ -3213,6 +3213,36 @@ mod web {
         with_app(|cx| crate::shell::host_editor::with_editor(cx, |editor, _, _| editor.file_name.as_ref().map(|n| n.to_string()).unwrap_or_default())).flatten().unwrap_or_default()
     }
 
+    /// Verifies a post-quantum JWS (`ML-DSA-65`, `SLH-DSA-SHA2-128f`, `FN-DSA-512`) from browser JS/TS
+    /// where WebCrypto does not yet natively support NIST PQC algorithms.
+    #[wasm_bindgen]
+    pub fn sorane_verify_pqc_jws(alg: &str, pk_b64u: &str, signing_input: &str, sig_b64u: &str) -> bool {
+        let Some(pk_bytes) = ibis_formats::sorane_vc::base64url_decode(pk_b64u) else {
+            return false;
+        };
+        let Some(sig_bytes) = ibis_formats::sorane_vc::base64url_decode(sig_b64u) else {
+            return false;
+        };
+        match alg {
+            "ML-DSA-65" => ibis_formats::detached_sig::verify_mldsa65_raw(
+                &pk_bytes,
+                signing_input.as_bytes(),
+                &sig_bytes,
+            ),
+            "SLH-DSA-SHA2-128f" => ibis_formats::detached_sig::verify_slhdsa_128f_raw(
+                &pk_bytes,
+                signing_input.as_bytes(),
+                &sig_bytes,
+            ),
+            "FN-DSA-512" => ibis_formats::detached_sig::verify_fndsa512_raw(
+                &pk_bytes,
+                signing_input.as_bytes(),
+                &sig_bytes,
+            ),
+            _ => false,
+        }
+    }
+
     /// Start the editor in the page. Icons are fetched from
     /// `<asset_base>/assets/icons/*.svg`. Pass an absolute URL such as
     /// `location.origin`: the icon loader fetches with reqwest, which rejects
