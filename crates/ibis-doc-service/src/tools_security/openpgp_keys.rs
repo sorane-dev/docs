@@ -214,6 +214,36 @@ fn load(service: &Service, id: &str) -> Result<(Vec<u8>, OpenPgpPublicKeyInfo), 
     Ok((bytes, key))
 }
 
+pub(super) fn load_encryption_recipients(
+    service: &Service,
+    args: &Value,
+) -> Result<Vec<(String, Vec<u8>)>, ToolError> {
+    let ids = args
+        .get("registered_recipients")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            ToolError::invalid("registered_recipients must be an array of fingerprints")
+        })?;
+    if ids.is_empty() || ids.len() > 32 {
+        return Err(ToolError::invalid(
+            "OpenPGP encryption requires between 1 and 32 recipients",
+        ));
+    }
+    let mut recipients = Vec::new();
+    for value in ids {
+        let id = fingerprint(
+            value
+                .as_str()
+                .ok_or_else(|| ToolError::invalid("expected a fingerprint string"))?,
+        )?;
+        if !recipients.iter().any(|(known, _)| known == &id) {
+            let (key, _) = load(service, &id)?;
+            recipients.push((id, key));
+        }
+    }
+    Ok(recipients)
+}
+
 pub(super) fn verify_registered(
     service: &Service,
     id: &str,

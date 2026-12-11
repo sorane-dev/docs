@@ -1027,7 +1027,7 @@ fn read_file_data(
     mut data: Vec<u8>,
     read_t0: crate::clock::Instant,
 ) -> Result<Loaded, String> {
-    // In-memory decryption for format-agnostic `.age` and OpenPGP v6 AES-256-GCM envelopes
+    // In-memory decryption for format-agnostic age and OpenPGP password envelopes
     // (no plaintext written to disk; marks Loaded.password so the AI DLP guard stays active).
     if ibis_formats::age_crypto::is_age_encrypted(&data) {
         let Some(secret) = password else {
@@ -1041,15 +1041,12 @@ fn read_file_data(
         loaded.opened_from_encrypted_envelope = true;
         return Ok(loaded);
     }
-    if ibis_formats::openpgp_sym::is_openpgp_encrypted(&data)
-        && ibis_formats::detached_sig::inspect_openpgp_message(&data)
-            .is_ok_and(|m| m.has_skesk_password && m.seipd_version == Some(2))
-    {
+    if ibis_formats::openpgp_sym::password_envelope_version(&data).is_some() {
         let Some(pw) = password else {
             return Err(NEEDS_PASSWORD.to_string());
         };
-        let (plaintext, embedded_name) =
-            ibis_formats::openpgp_sym::decrypt_openpgp_v6_password(&data, pw)
+        let (plaintext, embedded_name, _) =
+            ibis_formats::openpgp_sym::decrypt_password_envelope(&data, pw)
                 .map_err(|_| WRONG_PASSWORD.to_string())?;
         let inner_path = strip_envelope_extension(path, embedded_name.as_deref());
         let mut loaded = read_file_data(&inner_path, None, csv_encoding, plaintext, read_t0)?;
@@ -1381,5 +1378,27 @@ mod log_text_tests {
         let shown = log_text(big.as_bytes());
         assert!(shown.len() <= 2 * 1024 * 1024 && shown.len() > 2 * 1024 * 1024 - line.len() * 2 && shown.starts_with("2026-11-30"));
         assert_eq!(log_text("x".repeat(5 * 1024 * 1024).as_bytes()).len(), 2 * 1024 * 1024);
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+mod openpgp_password_tests {
+    #[test]
+    fn opens_gnupg_password_document_through_the_file_reader() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("envelope.asc");
+        std::fs::write(
+            &path,
+            include_bytes!("../../../test/fixtures/openpgp/gnupg-password.asc"),
+        ).unwrap();
+        assert_eq!(super::read_file(&path).err().as_deref(), Some(super::NEEDS_PASSWORD));
+        assert_eq!(
+            super::read_file_with(&path, Some("wrong")).err().as_deref(),
+            Some(super::WRONG_PASSWORD),
+        );
+        let loaded = super::read_file_with(&path, Some("test-password")).unwrap();
+        assert!(loaded.opened_from_encrypted_envelope);
+        let flow = loaded.presentation.flow.as_ref().unwrap();
+        assert!(matches!(&flow.body[0], ibis_doc_model::Block::Paragraph(p) if p.text() == "GnuPG password fixture"));
     }
 }

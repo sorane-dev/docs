@@ -18108,6 +18108,7 @@ dependencies = [
  "p256 0.14.0",
  "p384 0.14.0",
  "pgp",
+ "rand 0.8.8",
  "roxmltree 0.21.1",
  "rsa",
  "serde",

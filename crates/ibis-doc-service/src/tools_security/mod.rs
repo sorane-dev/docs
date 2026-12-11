@@ -1269,7 +1269,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_export_encrypted_envelope",
-            description: "Encrypt any supported file (.md, .txt, .csv, .json, .xml, .pdf, .docx, .xlsx, .pptx) into a standard age-encryption.org/v1 envelope (using age1... or ssh-ed25519 public keys, or auto-generated age identity) or an RFC 9580 OpenPGP v6 AES-256-GCM password envelope. The destination must not exist.",
+            description: "Encrypt any supported file (.md, .txt, .csv, .json, .xml, .pdf, .docx, .xlsx, .pptx) into a standard age-encryption.org/v1 envelope (using age1... or ssh-ed25519 public keys, or auto-generated age identity) or into an OpenPGP password or registered-recipient envelope. The destination must not exist.",
             access: Access::File,
             returns_content: false,
             schema: &|| {
@@ -1277,12 +1277,20 @@ pub(crate) fn tools() -> Vec<Tool> {
                     &[
                         ("path", string("Source document path to encrypt.")),
                         ("output_path", string("New encrypted destination path (.age, .gpg, .pgp, or .asc).")),
-                        ("format", string("age (public-key, default for .age or when recipients is set) or openpgp_v6 (AES-256-GCM password).")),
+                        ("format", string("age, openpgp_v6 (AES-256-GCM password), or openpgp_recipients (desktop MCP/CLI; inferred when registered_recipients is set).")),
                         (
                             "recipients",
                             json!({
                                 "type": "array",
                                 "description": "Optional list of age1... or ssh-ed25519 AAAA... recipient public keys (in age mode, auto-generates an identity pair if omitted).",
+                                "items": { "type": "string" }
+                            }),
+                        ),
+                        (
+                            "registered_recipients",
+                            json!({
+                                "type": "array",
+                                "description": "Full fingerprints from the configured OpenPGP public-key store. Selects OpenPGP recipient encryption.",
                                 "items": { "type": "string" }
                             }),
                         ),
@@ -1310,7 +1318,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_export_decrypted_envelope",
-            description: "Decrypt an age-encryption.org/v1 (.age) or RFC 9580 OpenPGP v6 AES-256-GCM (.gpg/.asc) envelope to a new destination path. The destination must not exist.",
+            description: "Decrypt an age-encryption.org/v1 (.age) or an integrity-protected OpenPGP password envelope (.gpg/.pgp/.asc) to a new destination path. The destination must not exist.",
             access: Access::File,
             returns_content: false,
             schema: &|| {
@@ -1319,7 +1327,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                         ("path", string("Encrypted .age, .gpg, .pgp, or .asc path.")),
                         ("output_path", string("New plaintext destination path (.md, .txt, .csv, .json, .pdf, .docx, .xlsx, .pptx, .xml).")),
                         ("age_secret_key", string("AGE-SECRET-KEY-1... secret key or 64-hex-char Ed25519 seed for age envelopes.")),
-                        ("password", string("Password for OpenPGP v6 envelopes (also accepted as fallback for age_secret_key).")),
+                        ("password", string("Password for OpenPGP envelopes (also accepted as fallback for age_secret_key).")),
                     ],
                     &["path", "output_path"],
                 )

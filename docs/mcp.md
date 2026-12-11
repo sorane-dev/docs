@@ -83,6 +83,12 @@ To verify with a registered key, pass the document `path` and `registered_finger
 
 Use `app_update_openpgp_public_key` with the same arguments as registration to merge a new export for the same fingerprint. The store retains earlier signatures, including revocations. Use `app_export_openpgp_public_key` with the full `fingerprint` to retrieve the stored ASCII-armored public key.
 
+## OpenPGP encrypted envelopes
+
+Desktop Docs and `app_export_decrypted_envelope` can open integrity-protected GnuPG password envelopes (SEIPD v1) in addition to the RFC 9580 v6 password profile. Supply the password to the existing open dialog or decryption tool.
+
+For GnuPG-compatible recipient encryption, register each recipient's v4 public certificate in the configured store. Supply their full primary fingerprints as `registered_recipients` to `app_export_encrypted_envelope`, and choose a new `.gpg`, `.pgp`, or `.asc` output path. The tool selects eligible RSA or ECDH encryption keys and returns both the primary fingerprints and the encryption key fingerprints. Recipients can decrypt the result with their private keys in GnuPG.
+
 ## Sharing a workflow across coding agents
 
 The repository's [ibis-office skill](../.agents/skills/ibis-office/SKILL.md) covers both files on disk and the Assistant in an open GUI window. Copy the whole `.agents/skills/ibis-office/` directory to a client skill location to keep its references and sample input together. [Connection examples for Codex, OpenCode and Claude Code](../.agents/skills/ibis-office/references/mcp-setup.md)
