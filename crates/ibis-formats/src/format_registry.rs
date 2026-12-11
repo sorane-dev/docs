@@ -866,6 +866,28 @@ const SDMX: FormatDesc = FormatDesc {
     preview: Some(PreviewHow::MarkdownOnly(crate::sdmx::is_sdmx_or_estat, crate::sdmx::to_markdown)),
 };
 
+const ISO20022: FormatDesc = FormatDesc {
+    id: "iso20022",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::iso20022::is_iso20022_xml),
+    extract: Some(ExtractHow::SniffOnly(crate::iso20022::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::iso20022::is_iso20022_xml, crate::iso20022::to_markdown)),
+};
+
+const XBRL_OIM: FormatDesc = FormatDesc {
+    id: "xbrl-oim",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::xbrl_oim::is_xbrl_oim),
+    extract: Some(ExtractHow::SniffOnly(crate::xbrl_oim::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::xbrl_oim::is_xbrl_oim, crate::xbrl_oim::to_markdown)),
+};
+
 const OPEN_DATA: FormatDesc = FormatDesc {
     id: "open-data",
     extensions: &[],
@@ -1048,8 +1070,8 @@ const PKI: FormatDesc = FormatDesc {
 
 /// Extract walk order: the historical `extract_to_markdown` chain after the JTD guard.
 pub static EXTRACT_ORDER: &[&FormatDesc] = &[
-    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EGOV_ZIP, &MYNA_ZIP, &TDNET_ZIP, &MOJ_MAP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
-    &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &IDML, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
+    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EGOV_ZIP, &MYNA_ZIP, &TDNET_ZIP, &XBRL_OIM, &MOJ_MAP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
+    &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &IDML, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &ISO20022, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
     &IWORK, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &CALS_XML, &GTFS, &JUST_LEGACY, &ACCESS, &OASYS, &DICOM, &ARCHIVE, &EMAIL,
 ];
 
@@ -1063,15 +1085,15 @@ pub static SVG_ORDER: &[&FormatDesc] = &[
 /// dedicated `open()` arms (EPUB, UOT, iWork, Publisher, MS Project, Visio, …)
 /// are left in place so this does not rewrite that chain.
 pub static PREVIEW_ORDER: &[&FormatDesc] = &[
-    &EMAIL, &ETAX, &EGOV_ZIP, &EGOV_XML, &MYNA_ZIP, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &TDNET_ZIP, &MOJ_MAP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &ONENOTE,
+    &EMAIL, &ETAX, &EGOV_ZIP, &EGOV_XML, &MYNA_ZIP, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &ISO20022, &SDMX, &XBRL_OIM, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &TDNET_ZIP, &MOJ_MAP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &ONENOTE,
     &MODEL3D, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &PIM, &PUBLISHER, &CALS_XML, &GEOPACKAGE, &HDF5, &CAD, &SHP_ZIP, &KSJ_GEOJSON_ZIP, &GIS,
     &GTFS, &ACCESS, &ARCHIVE,
 ];
 
 /// All descriptors, including picker-only entries such as OASYS.
 pub static FORMATS: &[&FormatDesc] = &[
-    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EGOV_ZIP, &MYNA_ZIP, &TDNET_ZIP, &MOJ_MAP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
-    &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &IDML, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
+    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EGOV_ZIP, &MYNA_ZIP, &TDNET_ZIP, &XBRL_OIM, &MOJ_MAP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
+    &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &IDML, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &ISO20022, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
     &IWORK, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL, &CALS_XML, &GTFS, &JUST_LEGACY,
     &ACCESS, &OASYS, &DICOM, &PKI,
 ];
@@ -1124,6 +1146,7 @@ pub fn is_extractable_zip(data: &[u8]) -> bool {
             || crate::egov::is_egov_zip(data)
             || crate::myna_xml::is_myna_zip(data)
             || crate::xbrl::is_tdnet_zip(data)
+            || crate::xbrl_oim::is_xbrl_oim_zip(data)
             || crate::moj_map::is_moj_map_zip(data))
 }
 
@@ -1153,7 +1176,7 @@ pub fn export_svg(ext: Option<&str>, data: &[u8]) -> Result<Option<String>, Erro
 /// XML profiles offered by the shared document opener. Prefer schema-specific
 /// reports and drawings before falling back to the generic XML tree.
 pub(crate) fn preview_xml(data: &[u8]) -> Result<Option<(String, Option<String>)>, Error> {
-    for format in [&LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &MOJ_MAP, &JMA_COMMONS, &TRANSIT_EXT, &MS_PROJECT, &INFOPATH, &XBRL, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &CALS_XML, &GIS, &BPMN, &DIAGRAM] {
+    for format in [&LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &MOJ_MAP, &JMA_COMMONS, &TRANSIT_EXT, &MS_PROJECT, &INFOPATH, &XBRL, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &ISO20022, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &CALS_XML, &GIS, &BPMN, &DIAGRAM] {
         if let Some(preview) = format.try_preview(data)? {
             return Ok(Some(preview));
         }

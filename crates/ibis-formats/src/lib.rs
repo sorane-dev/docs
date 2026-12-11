@@ -261,6 +261,8 @@ pub mod sdmx;
 pub mod open_data;
 pub mod scholarly_xml;
 pub mod xbrl;
+pub mod xbrl_oim;
+pub mod iso20022;
 pub mod techdoc;
 mod format_util;
 pub mod repair;
