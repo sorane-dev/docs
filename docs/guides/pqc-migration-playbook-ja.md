@@ -20,32 +20,41 @@
 `sslyze` JSON・`testssl.sh` JSON・`sslscan` XML を CycloneDX 1.6 CBOM および TLS ポスチャ集計 XLSX へ変換します（`0x11EC` `X25519MLKEM768` 等のハイブリッド鍵交換も自動識別）。
 
 ```sh
-# 観測 CBOM JSON を生成
-ibisOffice --export tls-cbom sslyze-result.json --out-file observed-tls.cdx.json
+# ホスト台帳 CSV（host,system_name,owner,group）を結合して観測 CBOM JSON を生成
+ibisOffice --export tls-cbom sslyze-result.json --hosts-csv tls-hosts-template.csv --out-file observed-tls.cdx.json
 
 # TLS 1.1 以前・TLS 1.3 非対応・ハイブリッド PQC 対応の集計 XLSX を生成
-ibisOffice --export tls-cbom sslyze-result.json --out-file tls-posture.xlsx
+ibisOffice --export tls-cbom sslyze-result.json --hosts-csv tls-hosts-template.csv --out-file tls-posture.xlsx
 ```
 
-ホスト台帳 CSV（`host,system_name,owner,group`）を結合する場合は MCP ツール `app_export_tls_cbom`（`hosts_csv_path` 指定）または `enrich_hosts_from_csv` を利用します。観測 CBOM と宣言 CBOM の乖離確認には `--export cbom-reconcile` を使用します。
+観測 CBOM と宣言 CBOM の乖離確認には `--export cbom-reconcile` を使用します。
 
 ### Step 2: 暗号移行計画（初版）の作成と版間引き継ぎ
 CBOM と外部 Ledger Profile YAML から移行計画 XLSX を作成します。担当者・目標期限・外部規定固定・例外候補などをブック上で編集し、次版 CBOM 更新時は `BOM reference` をキーに引き継ぎます。
 
 ```sh
-ibisOffice --export cbom-plan app.cbom.cdx.json --out-file pqc-migration-plan.xlsx
+ibisOffice --export cbom-plan app.cbom.cdx.json --profile docs/templates/pqc-ledger-ds5x1-example.yaml --out-file pqc-migration-plan.xlsx
 ```
 
-カスタム YAML（`pqc-ledger-ds5x1-example.yaml` 等）を指定する場合は MCP ツール `app_export_pqc_plan`（`profile_path` 指定）を利用できます。
+既存ブックの版間更新は MCP ツール `app_refresh_pqc_plan` を利用できます。
 
 ### Step 3: CBOM 受入れ・納品前自己検査（CI ゲート）
-Compliance Profile YAML に対して CycloneDX 1.6・パラメーター有無・必須プロパティ・禁止/要注意アルゴリズムを検査します。不合格時は終了コード非ゼロを返すため、ベンダー CI の自己検査にそのまま組み込めます。
+Compliance Profile YAML に対して CycloneDX 1.6・パラメーター有無・必須プロパティ・禁止/要注意アルゴリズムを検査します（`--old-sbom` で前回納品 CBOM を渡すと `CBOM Diff` シートも同時出力）。不合格時は終了コード非ゼロを返すため、ベンダー CI の自己検査にそのまま組み込めます。
 
 ```sh
-ibisOffice --export cbom-check delivered.cbom.cdx.json --out-file acceptance-report.xlsx
+ibisOffice --export cbom-check delivered.cbom.cdx.json --profile docs/templates/pqc-compliance-ds5x1-example.yaml --old-sbom prev.cbom.cdx.json --out-file acceptance-report.xlsx
 ```
 
-カスタムプロファイル（`pqc-compliance-ds5x1-example.yaml` 等）の指定は MCP ツール `app_export_cbom_check` を利用できます。
+### Step 4: 複数システムの横断集計・サプライチェーン監査
+システムごとの計画ブック（`.xlsx`）をフォルダ単位で一括集計し、量子脆弱残数・HNDL High・期限超過・例外候補数を XLSX / CSV で出力します。
 
-### Step 4: 複数システムの横断集計（四半期報告）
-システムごとの計画ブック（`.xlsx`）をまとめて読み込み、量子脆弱残数・HNDL High・期限超過・例外候補数と前回スナップショット差分を XLSX と CSV で出力します。MCP ツール `app_export_pqc_rollup`（`workbook_paths`, `out_xlsx_path`, `out_csv_path`）を利用します。
+```sh
+# フォルダ内台帳の一括集計（XLSX / CSV）
+ibisOffice --export cbom-rollup ./ledgers --out-file pqc-rollup.xlsx
+
+# 補助：CBOM×SBOM 依存パス・GHA ワークフロー監査・ロックファイル差分・SLSA 来歴監査
+ibisOffice --export cbom-agility --old-sbom sbom.cdx.json cbom.cdx.json --out-file agility.xlsx
+ibisOffice --export gha-audit .github/workflows/ci.yml --out-file gha.sarif
+ibisOffice --export lock-diff --old-sbom old/Cargo.lock Cargo.lock --out-file lock-diff.md
+ibisOffice --export slsa-audit provenance.intoto.jsonl --out-file slsa-audit.xlsx
+```
