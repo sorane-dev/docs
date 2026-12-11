@@ -12,10 +12,11 @@ use std::fs;
 
 use ibis_formats::sbom_review::{
     ComplianceProfile, LedgerProfile, aggregate_migration_ledgers, audit_signed_documents_xlsx,
-    cbom_compliance_with_diff_xlsx, check_cbom_compliance, enrich_hosts_from_csv,
-    export_exception_requests_markdown, export_openvex_from_workbook,
+    cbom_compliance_with_diff_xlsx, certificate_expiry_alerts_xlsx, check_cbom_compliance,
+    enrich_hosts_from_csv, export_exception_requests_markdown, export_openvex_from_workbook,
     generate_oss_intake_review_xlsx, generate_profile_ledger_xlsx,
-    generate_third_party_notices_markdown, parse_tls_scan_bytes, pqc_milestone_progress_markdown,
+    generate_third_party_notices_markdown, parse_crypto_config_to_cbom, parse_tls_scan_bytes,
+    pqc_milestone_progress_markdown, pre_share_sanitization_checklist_markdown,
     refresh_profile_ledger_xlsx, refresh_sarif_review_xlsx, rollup_snapshot_csv,
     rollup_snapshot_xlsx, sarif_review_xlsx, sign_cbom_sshsig, tls_hosts_to_cbom_json,
     tls_posture_summary_xlsx, triage_license_and_export_xlsx, verify_cbom_sshsig,
@@ -512,6 +513,34 @@ fn get_cbom_sshsig_verify(service: &mut Service, args: &Value) -> Result<Value, 
     Ok(json!({ "verified": verified }))
 }
 
+fn export_config_cbom(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let cfg_path = paths::resolve(&service.allow_dirs, args.str_arg("config_path")?, &["conf", "cnf", "txt", "cfg"], true)?;
+    let out_path = paths::resolve(&service.allow_dirs, args.str_arg("out_path")?, &["json"], false)?;
+    let text = fs::read_to_string(&cfg_path).map_err(|e| ToolError::invalid(format!("{}: {e}", cfg_path.display())))?;
+    let name = cfg_path.file_name().and_then(|n| n.to_str()).unwrap_or("crypto.conf");
+    let cbom = parse_crypto_config_to_cbom(name, &text).map_err(ToolError::invalid)?;
+    fs::write(&out_path, &cbom).map_err(|e| ToolError::invalid(format!("{}: {e}", out_path.display())))?;
+    Ok(json!({ "out_path": out_path.to_string_lossy(), "bytes": cbom.len() }))
+}
+
+fn export_cert_expiry(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let cbom_path = paths::resolve(&service.allow_dirs, args.str_arg("cbom_path")?, &["json"], true)?;
+    let out_path = paths::resolve(&service.allow_dirs, args.str_arg("out_path")?, &["xlsx"], false)?;
+    let as_of = args.get("as_of_date").and_then(|v| v.as_str()).unwrap_or("2026-12-10");
+    let cbom_bytes = fs::read(&cbom_path).map_err(|e| ToolError::invalid(format!("{}: {e}", cbom_path.display())))?;
+    let xlsx = certificate_expiry_alerts_xlsx(&cbom_bytes, as_of).map_err(ToolError::invalid)?;
+    fs::write(&out_path, &xlsx).map_err(|e| ToolError::invalid(format!("{}: {e}", out_path.display())))?;
+    Ok(json!({ "out_path": out_path.to_string_lossy(), "bytes": xlsx.len() }))
+}
+
+fn get_preshare_sanitize(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, &["json", "xlsx"], true)?;
+    let bytes = fs::read(&path).map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("artifact");
+    let md = pre_share_sanitization_checklist_markdown(name, &bytes).map_err(ToolError::invalid)?;
+    Ok(json!({ "markdown": md }))
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -818,6 +847,52 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: get_cbom_sshsig_verify,
+        },
+        Tool {
+            name: "app_export_config_cbom",
+            description: "Parse sshd_config, nginx.conf, or openssl.cnf into a CycloneDX 1.6 CBOM JSON.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("config_path", string("Path to sshd_config, nginx.conf, or openssl.cnf.")),
+                        ("out_path", string("Destination CycloneDX 1.6 CBOM .json file path.")),
+                    ],
+                    &["config_path", "out_path"],
+                )
+            },
+            run: export_config_cbom,
+        },
+        Tool {
+            name: "app_export_cert_expiry",
+            description: "Generate a Certificate Expiry & PQC Renewal Timeline XLSX workbook from a CycloneDX CBOM JSON.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("cbom_path", string("Path to CycloneDX CBOM .json.")),
+                        ("out_path", string("Destination .xlsx file path.")),
+                        ("as_of_date", string("Optional YYYY-MM-DD cutoff date.")),
+                    ],
+                    &["cbom_path", "out_path"],
+                )
+            },
+            run: export_cert_expiry,
+        },
+        Tool {
+            name: "app_get_preshare_sanitize",
+            description: "Run a pre-share sanitization checklist on a CBOM JSON or PQC migration plan XLSX before external distribution.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &|| {
+                object(
+                    &[("path", string("Path to CBOM .json or migration plan .xlsx."))],
+                    &["path"],
+                )
+            },
+            run: get_preshare_sanitize,
         },
     ]
 }

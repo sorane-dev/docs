@@ -991,6 +991,17 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
     if args.export.as_deref() == Some("cbom-verify") && (input_count != 1 || args.profile.is_none()) {
         return Err("--export cbom-verify requires one CBOM JSON input and --profile <cbom.sig>".into());
     }
+    if args.export.as_deref() == Some("config-cbom") && input_count != 1 {
+        return Err("--export config-cbom requires one crypto config input (sshd_config / nginx.conf / openssl.cnf)".into());
+    }
+    if args.export.as_deref() == Some("cert-expiry")
+        && (input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path))
+    {
+        return Err("--export cert-expiry requires one CBOM JSON input and --out-file <expiry.xlsx>".into());
+    }
+    if args.export.as_deref() == Some("preshare-sanitize") && input_count != 1 {
+        return Err("--export preshare-sanitize requires one CBOM JSON or migration plan .xlsx input".into());
+    }
     let has_area_options = args.gis_area_layer.is_some() || args.gis_area_key.is_some()
         || args.gis_area_where.is_some() || args.gis_value.is_some() || args.gis_keep_unmatched;
     if matches!(args.export.as_deref(), Some("gis-xlsx" | "gis-html")) {
@@ -1567,6 +1578,26 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         }
         println!("CBOM SSHSIG signature verified (namespace = cbom).");
         return Ok(());
+    }
+    if format == "config-cbom" {
+        let path = args.path.as_deref().ok_or("Config CBOM requires one crypto config input")?;
+        let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("crypto.conf");
+        let cbom = ibis_formats::sbom_review::parse_crypto_config_to_cbom(name, &text)?;
+        return write_export_bytes(args.out_file.as_deref(), &cbom);
+    }
+    if format == "cert-expiry" {
+        let path = args.path.as_deref().ok_or("Cert expiry requires one CBOM JSON")?;
+        let (_, bytes) = read_sbom_input(path)?;
+        let xlsx = ibis_formats::sbom_review::certificate_expiry_alerts_xlsx(&bytes, "2026-12-10")?;
+        return write_export_bytes(args.out_file.as_deref(), &xlsx);
+    }
+    if format == "preshare-sanitize" {
+        let path = args.path.as_deref().ok_or("Pre-share sanitize requires one CBOM JSON or .xlsx")?;
+        let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("artifact");
+        let md = ibis_formats::sbom_review::pre_share_sanitization_checklist_markdown(name, &bytes)?;
+        return write_export_bytes(args.out_file.as_deref(), md.as_bytes());
     }
     if format == "sbom-review" {
         let inputs = args.sbom_review_inputs.iter().flatten()

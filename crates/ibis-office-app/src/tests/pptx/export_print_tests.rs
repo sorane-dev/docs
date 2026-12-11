@@ -1102,4 +1102,7 @@ fn sbom_review_arguments_are_checked_together() {
     assert!(parse(&["--export", "pqc-milestone", "cbom.cdx.json"]).is_ok());
     assert!(parse(&["--export", "cbom-sign", "cbom.cdx.json", "--profile", "ed25519.seed"]).is_ok());
     assert!(parse(&["--export", "cbom-verify", "cbom.cdx.json", "--profile", "cbom.sig", "--old-sbom", "allowed_signers"]).is_ok());
+    assert!(parse(&["--export", "config-cbom", "sshd_config"]).is_ok());
+    assert!(parse(&["--export", "cert-expiry", "cbom.cdx.json", "--out-file", "expiry.xlsx"]).is_ok());
+    assert!(parse(&["--export", "preshare-sanitize", "plan.xlsx"]).is_ok());
 }
