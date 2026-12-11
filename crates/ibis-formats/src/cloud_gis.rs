@@ -93,7 +93,9 @@ fn fb_string(buf: &[u8], table: usize, field_idx: usize) -> Option<String> {
     let rel = read_u32_le(buf, foff)? as usize;
     let s_off = foff.checked_add(rel)?;
     let len = read_u32_le(buf, s_off)? as usize;
-    let bytes = buf.get(s_off + 4..s_off + 4 + len)?;
+    let start = s_off.checked_add(4)?;
+    let end = start.checked_add(len)?;
+    let bytes = buf.get(start..end)?;
     Some(String::from_utf8_lossy(bytes).to_string())
 }
 
@@ -148,8 +150,11 @@ fn parse_fgb_header(data: &[u8]) -> Result<FgbSummary, Error> {
     }
     let header_len = read_u32_le(data, 8)
         .ok_or_else(|| Error::new("Truncated FlatGeobuf header size"))? as usize;
+    let hdr_end = 12usize
+        .checked_add(header_len)
+        .ok_or_else(|| Error::new("FlatGeobuf header size overflow"))?;
     let hdr = data
-        .get(12..12 + header_len)
+        .get(12..hdr_end)
         .ok_or_else(|| Error::new("Truncated FlatGeobuf header"))?;
     let root = read_u32_le(hdr, 0)
         .ok_or_else(|| Error::new("Invalid FlatGeobuf root offset"))? as usize;
@@ -162,10 +167,10 @@ fn parse_fgb_header(data: &[u8]) -> Result<FgbSummary, Error> {
         let len = read_u32_le(hdr, vec_off)? as usize;
         if len >= 4 {
             Some([
-                read_f64_le(hdr, vec_off + 4)?,
-                read_f64_le(hdr, vec_off + 12)?,
-                read_f64_le(hdr, vec_off + 20)?,
-                read_f64_le(hdr, vec_off + 28)?,
+                read_f64_le(hdr, vec_off.checked_add(4)?)?,
+                read_f64_le(hdr, vec_off.checked_add(12)?)?,
+                read_f64_le(hdr, vec_off.checked_add(20)?)?,
+                read_f64_le(hdr, vec_off.checked_add(28)?)?,
             ])
         } else {
             None
@@ -184,10 +189,12 @@ fn parse_fgb_header(data: &[u8]) -> Result<FgbSummary, Error> {
         && let Some(rel) = read_u32_le(hdr, foff).map(|r| r as usize)
         && let Some(vec_off) = foff.checked_add(rel)
         && let Some(len) = read_u32_le(hdr, vec_off).map(|l| l as usize)
+        && let Some(base) = vec_off.checked_add(4)
     {
         for i in 0..len.min(100) {
-            let elem_off = vec_off + 4 + i * 4;
-            if let Some(elem_rel) = read_u32_le(hdr, elem_off).map(|r| r as usize)
+            if let Some(step) = i.checked_mul(4)
+                && let Some(elem_off) = base.checked_add(step)
+                && let Some(elem_rel) = read_u32_le(hdr, elem_off).map(|r| r as usize)
                 && let Some(col_tbl) = elem_off.checked_add(elem_rel)
             {
                 let cname = fb_string(hdr, col_tbl, 0).unwrap_or_else(|| format!("col_{i}"));
@@ -284,13 +291,20 @@ fn render_pmtiles(data: &[u8]) -> Result<(String, Option<String>), Error> {
         "| 範囲 (Lon, Lat) | `[{min_lon:.4}, {min_lat:.4}]` 〜 `[{max_lon:.4}, {max_lat:.4}]` |"
     );
 
-    if meta_len > 0 && meta_off + meta_len <= data.len() && meta_len <= 1024 * 1024 {
-        let raw_meta = &data[meta_off..meta_off + meta_len];
+    if meta_len > 0
+        && meta_len <= 1024 * 1024
+        && let Some(meta_end) = meta_off.checked_add(meta_len)
+        && let Some(raw_meta) = data.get(meta_off..meta_end)
+    {
         let decoded = if internal_comp == 2 && raw_meta.starts_with(b"\x1f\x8b") {
             let cursor = raw_meta;
             // Skip minimal 10-byte gzip header if standard, fallback to inflate
             if cursor.len() > 18 {
-                miniz_oxide::inflate::decompress_to_vec(&cursor[10..cursor.len() - 8]).ok()
+                miniz_oxide::inflate::decompress_to_vec_with_limit(
+                    &cursor[10..cursor.len() - 8],
+                    4 * 1024 * 1024,
+                )
+                .ok()
             } else {
                 None
             }
@@ -430,5 +444,25 @@ mod tests {
         let tileset = r#"{"asset":{"version":"1.1"},"geometricError":500,"root":{"boundingVolume":{"region":[2.4,0.6,2.41,0.61,0,100]},"geometricError":100,"children":[]}}"#.as_bytes();
         assert!(is_3d_tileset(tileset));
         assert!(to_markdown(tileset).unwrap().contains("OGC 3D Tiles"));
+    }
+
+    #[test]
+    fn rejects_overflowing_fgb_header_length_without_panic() {
+        let mut fgb = vec![0u8; 16];
+        fgb[0..8].copy_from_slice(FGB_MAGIC);
+        fgb[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(is_flatgeobuf(&fgb));
+        assert!(to_markdown(&fgb).is_err());
+    }
+
+    #[test]
+    fn handles_corrupt_gzip_pmtiles_metadata_without_panic() {
+        let mut pmt = vec![0u8; 160];
+        pmt[0..8].copy_from_slice(PMTILES_MAGIC);
+        pmt[24..32].copy_from_slice(&127u64.to_le_bytes()); // meta_off = 127
+        pmt[32..40].copy_from_slice(&20u64.to_le_bytes()); // meta_len = 20
+        pmt[97] = 2; // internal_comp = gzip
+        pmt[127..129].copy_from_slice(b"\x1f\x8b");
+        assert!(to_markdown(&pmt).is_ok());
     }
 }

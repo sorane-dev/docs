@@ -5,9 +5,11 @@
 
 use std::fmt::Write;
 
-use roxmltree::Document;
 
-use crate::format_util::{decode_text_auto, escape_md_cell};
+use crate::format_util::{
+    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, decode_xml_bytes, escape_md_cell,
+    parse_xml_bounded,
+};
 use crate::{Error, Opened};
 
 const NETEX_NS: &str = "http://www.netex.org.uk/netex";
@@ -35,6 +37,14 @@ fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
     None
 }
 
+fn read_len_delimited<'a>(buf: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
+    let len = usize::try_from(read_varint(buf, pos)?).ok()?;
+    let end = pos.checked_add(len)?;
+    let slice = buf.get(*pos..end)?;
+    *pos = end;
+    Some(slice)
+}
+
 fn skip_field(buf: &[u8], pos: &mut usize, wire_type: u64) -> Option<()> {
     match wire_type {
         0 => {
@@ -47,11 +57,7 @@ fn skip_field(buf: &[u8], pos: &mut usize, wire_type: u64) -> Option<()> {
             }
         }
         2 => {
-            let len = usize::try_from(read_varint(buf, pos)?).ok()?;
-            *pos = pos.checked_add(len)?;
-            if *pos > buf.len() {
-                return None;
-            }
+            read_len_delimited(buf, pos)?;
         }
         5 => {
             *pos = pos.checked_add(4)?;
@@ -84,10 +90,9 @@ fn parse_gtfs_rt_header(buf: &[u8]) -> Option<GtfsRtHeader> {
         let wire = tag & 0x07;
         match (field, wire) {
             (1, 2) => {
-                let len = usize::try_from(read_varint(buf, &mut pos)?).ok()?;
-                let s = std::str::from_utf8(buf.get(pos..pos + len)?).ok()?;
+                let bytes = read_len_delimited(buf, &mut pos)?;
+                let s = std::str::from_utf8(bytes).ok()?;
                 version = Some(s.to_string());
-                pos += len;
             }
             (3, 0) => {
                 timestamp = read_varint(buf, &mut pos);
@@ -111,10 +116,9 @@ fn parse_gtfs_rt_entity(buf: &[u8]) -> Option<GtfsRtEntity> {
         let wire = tag & 0x07;
         match (field, wire) {
             (1, 2) => {
-                let len = usize::try_from(read_varint(buf, &mut pos)?).ok()?;
-                let s = std::str::from_utf8(buf.get(pos..pos + len)?).ok()?;
+                let bytes = read_len_delimited(buf, &mut pos)?;
+                let s = std::str::from_utf8(bytes).ok()?;
                 id = Some(s.to_string());
-                pos += len;
             }
             (3, 2) => {
                 kind = "TripUpdate";
@@ -147,20 +151,16 @@ fn parse_gtfs_rt(buf: &[u8]) -> Option<(GtfsRtHeader, Vec<GtfsRtEntity>)> {
         let wire = tag & 0x07;
         match (field, wire) {
             (1, 2) => {
-                let len = usize::try_from(read_varint(buf, &mut pos)?).ok()?;
-                let sub = buf.get(pos..pos + len)?;
+                let sub = read_len_delimited(buf, &mut pos)?;
                 header = parse_gtfs_rt_header(sub);
-                pos += len;
             }
             (2, 2) => {
-                let len = usize::try_from(read_varint(buf, &mut pos)?).ok()?;
-                let sub = buf.get(pos..pos + len)?;
+                let sub = read_len_delimited(buf, &mut pos)?;
                 if let Some(ent) = parse_gtfs_rt_entity(sub)
                     && entities.len() < 1_000
                 {
                     entities.push(ent);
                 }
-                pos += len;
             }
             _ => skip_field(buf, &mut pos, wire)?,
         }
@@ -186,9 +186,13 @@ pub fn is_transit_ext(data: &[u8]) -> bool {
 }
 
 fn render_netex(data: &[u8]) -> Result<String, Error> {
-    let text = decode_text_auto(data);
-    let doc = Document::parse(text.trim_start_matches('\u{FEFF}'))
-        .map_err(|e| Error::new(format!("Invalid NeTEx XML: {e}")))?;
+    let text = decode_xml_bytes(data);
+    let doc = parse_xml_bounded(
+        &text,
+        "NeTEx XML",
+        DEFAULT_MAX_XML_BYTES,
+        DEFAULT_MAX_XML_NODES,
+    )?;
     let root = doc.root_element();
     let ts = root
         .descendants()
@@ -291,5 +295,15 @@ mod tests {
         .as_bytes();
         assert!(is_netex_xml(netex));
         assert!(to_markdown(netex).unwrap().contains("JP-BUS-01"));
+    }
+
+    #[test]
+    fn rejects_overflowing_protobuf_varint_length_without_panic() {
+        // Field 1 (wire type 2 = length-delimited) with varint length = u64::MAX
+        let crafted = [
+            0x0a, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0x41,
+        ];
+        assert!(!is_gtfs_rt(&crafted));
+        assert!(to_markdown(&crafted).is_err());
     }
 }

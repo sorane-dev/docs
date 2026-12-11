@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
 import xml.etree.ElementTree as ET
@@ -266,8 +267,56 @@ def add_crypto(platform, components, edges):
                "AES-128-CBC": aes["AES-128-CBC"],
                "AES-256-CBC": aes["AES-256-CBC"],
            })
+    record("ibis-office-shell", ("aes-gcm",),
+           "crates/ibis-office-shell/src/ai/key_seal.rs",
+           "AI API key sealing in local shell config", {
+               "AES-256-GCM": {
+                   "primitive": "ae", "mode": "gcm",
+                   "parameterSetIdentifier": "256", "cryptoFunctions": ["encrypt", "decrypt"],
+               },
+           })
 
-    if platform in ("android-arm64", "ios-arm64", "wasm"):
+    if platform == "wasm":
+        app_ref = f"ibisoffice:{platform}"
+        web_sources = [
+            ("www/sorane-webcrypto-vc.ts", "WebCrypto VC keystore (P-256), cross-device ECDH-ES+HKDF-SHA256+AES-256-GCM",
+             {"ECDSA-P-256-SHA-256": {"primitive": "signature", "curve": "P-256", "cryptoFunctions": ["verify"]},
+              "HKDF-SHA-256": {"primitive": "kdf", "cryptoFunctions": ["keyderive"]},
+              "AES-256-GCM": {"primitive": "ae", "mode": "gcm", "parameterSetIdentifier": "256", "cryptoFunctions": ["encrypt", "decrypt"]}}),
+            ("www/spot/cose-envelope.ts", "Spot COSE_Encrypt0 (ECDH-ES P-256 + HKDF-SHA256 + AES-256-GCM)",
+             {"HKDF-SHA-256": {"primitive": "kdf", "cryptoFunctions": ["keyderive"]},
+              "AES-256-GCM": {"primitive": "ae", "mode": "gcm", "parameterSetIdentifier": "256", "cryptoFunctions": ["encrypt", "decrypt"]}}),
+            ("www/spot/relay-auth.ts", "Spot relay request authentication (Ed25519 / ES256 + SHA-256)",
+             {"Ed25519": {"primitive": "signature", "cryptoFunctions": ["verify"]},
+              "ECDSA-P-256-SHA-256": {"primitive": "signature", "curve": "P-256", "cryptoFunctions": ["verify"]},
+              "SHA-256": {"primitive": "hash", "cryptoFunctions": ["digest"]}}),
+            ("worker/oauth-client.ts", "OAuth/OIDC PKCE S256 and HKDF-SHA256 + AES-256-GCM cookie sealing",
+             {"HKDF-SHA-256": {"primitive": "kdf", "cryptoFunctions": ["keyderive"]},
+              "AES-256-GCM": {"primitive": "ae", "mode": "gcm", "parameterSetIdentifier": "256", "cryptoFunctions": ["encrypt", "decrypt"]},
+              "SHA-256": {"primitive": "hash", "cryptoFunctions": ["digest"]}}),
+            ("worker/oidc-provider.ts", "OIDC ID token JWKS verification (RS256, ES256)",
+             {"RSA-PKCS1-v1_5-SHA-256": {"primitive": "signature", "cryptoFunctions": ["verify"]},
+              "ECDSA-P-256-SHA-256": {"primitive": "signature", "curve": "P-256", "cryptoFunctions": ["verify"]}}),
+        ]
+        for source, usage, assets in web_sources:
+            if not Path(source).is_file():
+                raise ValueError(f"missing web crypto evidence source: {source}")
+            for name, properties in assets.items():
+                ref = f"ibisoffice:crypto:algorithm:{name}"
+                crypto_properties = {"assetType": "algorithm", "algorithmProperties": properties}
+                asset = components.setdefault(ref, {
+                    "type": "cryptographic-asset", "bom-ref": ref, "name": name,
+                    "cryptoProperties": crypto_properties, "properties": [],
+                })
+                if asset["cryptoProperties"] != crypto_properties:
+                    raise ValueError(f"conflicting algorithm properties for {name}")
+                asset["properties"].extend([
+                    {"name": "ibisOffice:evidence:source", "value": source},
+                    {"name": "ibisOffice:evidence:usage", "value": usage},
+                ])
+                edges[app_ref].add(ref)
+        return
+    if platform in ("android-arm64", "ios-arm64"):
         return
     updater = record(
         "ibis-office-updater", ("ring", "ml-dsa", "slh-dsa", "fn-dsa"),
@@ -314,6 +363,36 @@ def add_crypto(platform, components, edges):
         edges[updater].add(curl)
 
 
+CRYPTO_CRATES = {"ml-dsa", "slh-dsa", "fn-dsa", "rsa", "p256", "p384", "ed25519-dalek", "aes", "aes-gcm", "ring"}
+COVERED_CRYPTO_MAP = {
+    "ibis-ooxml": {"aes", "rsa", "p256", "p384"},
+    "ibis-pdf": {"aes", "rsa", "p256", "p384", "ml-dsa", "slh-dsa"},
+    "sorane-pki": {"aes-gcm", "ed25519-dalek", "p256", "p384", "rsa"},
+    "sorane-vc": {"p256"},
+    "sorane-identity": {"aes", "p256", "p384", "rsa"},
+    "ibis-office-shell": {"aes-gcm"},
+    "ibis-office-updater": {"ring", "ml-dsa", "slh-dsa", "fn-dsa"},
+}
+
+
+def check_crypto_coverage():
+    import tomllib
+
+    for cargo_toml in sorted(Path("crates").glob("*/Cargo.toml")):
+        data = tomllib.loads(cargo_toml.read_text(encoding="utf-8"))
+        pkg = data.get("package", {}).get("name")
+        deps = set(data.get("dependencies", {}).keys())
+        used_crypto = deps & CRYPTO_CRATES
+        if not used_crypto:
+            continue
+        if pkg not in COVERED_CRYPTO_MAP:
+            raise ValueError(f"CBOM coverage drift: crate {pkg} uses crypto {sorted(used_crypto)} but is not in COVERED_CRYPTO_MAP")
+        missing = used_crypto - COVERED_CRYPTO_MAP[pkg]
+        if missing:
+            raise ValueError(f"CBOM coverage drift: crate {pkg} added crypto deps {sorted(missing)} not reflected in build-bom.py")
+    print(f"CBOM crypto coverage OK across {len(COVERED_CRYPTO_MAP)} crates.")
+
+
 def verify_workbook(app, bom, crypto):
     with TemporaryDirectory() as directory:
         workbook = Path(directory) / "inventory.xlsx"
@@ -330,6 +409,9 @@ def verify_workbook(app, bom, crypto):
 
 
 def main():
+    if "--check-crypto-coverage" in sys.argv[1:]:
+        check_crypto_coverage()
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("platform", choices=PLATFORMS)
     parser.add_argument("image", type=Path)

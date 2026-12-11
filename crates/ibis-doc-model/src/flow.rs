@@ -1892,6 +1892,8 @@ pub struct Note {
     /// The reference to it has a mark of its own (`w:customMarkFollows`: the text after the reference is the mark, `*`, `†`): it takes no automatic number, nor does it count
     /// in the numbering of the others (Word: 1, *, 2).
     pub custom_mark: bool,
+    /// Original Markdown footnote label (when imported from Markdown with a non-numeric or custom label).
+    pub label: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

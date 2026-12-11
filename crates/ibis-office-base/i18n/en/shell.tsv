@@ -2096,6 +2096,22 @@ vsdx.stencil.tool.select	Select Tool
 vsdx.stencil.tool.arrow	Arrow Connector
 vsdx.stencil.tool.double-arrow	Double-Arrow Connector
 vsdx.stencil.tool.line	Line Connector
+vsdx.stencil.section.cloud	Cloud & Zone Cards
+vsdx.stencil.section.icons	SVG Icon Packs
+vsdx.stencil.cloud-aws	AWS
+vsdx.stencil.cloud-azure	Azure
+vsdx.stencil.cloud-gcp	Google Cloud
+vsdx.stencil.cloud-oci	OCI
+vsdx.stencil.cloud-sakura	Sakura
+vsdx.stencil.cloud-zone	Network Zone
+vsdx.stencil.default.cloud-aws	AWS Service
+vsdx.stencil.default.cloud-azure	Azure Service
+vsdx.stencil.default.cloud-gcp	GCP Service
+vsdx.stencil.default.cloud-oci	OCI Service
+vsdx.stencil.default.cloud-sakura	Sakura Cloud
+vsdx.stencil.default.cloud-zone	VPC / Closed Zone
+vsdx.stencil.icons.empty	Place SVGs in .sorane/icons/ or app DesignSystems/icons/
+vsdx.stencil.icons.install-dads	Install DADS / K8s Assets
 vsdx.template.basic-flow	Basic Flow (4 steps)
 vsdx.template.decision-flow	Decision Flow
 vsdx.template.step1	Step 1

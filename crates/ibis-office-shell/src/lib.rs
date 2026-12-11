@@ -194,6 +194,7 @@ pub mod font_list;
 pub mod font_setup;
 pub mod ocr_setup;
 pub mod asr_setup;
+pub mod icon_pack_setup;
 pub mod resource_list;
 pub mod font_setup_dialog;
 pub mod classification_dialog;

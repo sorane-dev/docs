@@ -2094,6 +2094,22 @@ vsdx.stencil.tool.select	選択ツール
 vsdx.stencil.tool.arrow	矢印コネクタ
 vsdx.stencil.tool.double-arrow	双方向コネクタ
 vsdx.stencil.tool.line	直線コネクタ
+vsdx.stencil.section.cloud	クラウド / 構成カード
+vsdx.stencil.section.icons	SVG アイコンパック
+vsdx.stencil.cloud-aws	AWS
+vsdx.stencil.cloud-azure	Azure
+vsdx.stencil.cloud-gcp	Google Cloud
+vsdx.stencil.cloud-oci	OCI
+vsdx.stencil.cloud-sakura	さくら
+vsdx.stencil.cloud-zone	ネットワーク境界
+vsdx.stencil.default.cloud-aws	AWS サービス
+vsdx.stencil.default.cloud-azure	Azure サービス
+vsdx.stencil.default.cloud-gcp	GCP サービス
+vsdx.stencil.default.cloud-oci	OCI サービス
+vsdx.stencil.default.cloud-sakura	さくらのクラウド
+vsdx.stencil.default.cloud-zone	VPC / 閉域網
+vsdx.stencil.icons.empty	.sorane/icons/ または設定フォルダに SVG を配置すると表示されます
+vsdx.stencil.icons.install-dads	デジタル庁 / K8s アセットを取得
 vsdx.template.basic-flow	基本フロー（4ステップ）
 vsdx.template.decision-flow	分岐フロー
 vsdx.template.step1	処理 1

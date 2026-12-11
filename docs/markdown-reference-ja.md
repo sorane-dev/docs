@@ -756,6 +756,10 @@ requirements:
 
 デスクトップで原稿のフォルダーを開くと、参照ファイルと ID・タグの有無を確認します。テスト参照のない要件も一覧で確認できます。Web では登録した参照を表示し、ローカルファイルの確認状態を「未確認」と表示します。
 
+### クラウド通信要件と IAM マトリクス
+
+`fw-rule`（別名 `network-matrix`）は送信元・宛先・プロトコル・ポート・境界・暗号化方式を表にし、`iam-matrix` はロール・プリンシパル・対象リソース・許可アクション・最小権限根拠を DOCX 表として出力します。`arch` / `c4` の `zones` には `boundary`、`provider`、`region`、`cidr`、`account` を併記でき、5CSP（`aws:` / `azure:` / `gcp:` / `oci:` / `sakura:`）のアイコン接頭辞と合わせてマルチクラウド構成を記述できます。詳細は [CSP 公式 SVG アイコンパックの使い方](csp-icon-packs-ja.md) と [5CSP サンプル](samples/govcloud-5csp-architecture-ja.md) を参照してください。
+
 ## データモデルと構成図
 
 `dbml` はカラム、型、属性、インデックス、リレーションを表にします。`table=` で対象のテーブルに絞れます。スキーマ名があるときは `table=public.submissions` のように指定できます。[DBML の構文](https://dbml.dbdiagram.io/docs/)

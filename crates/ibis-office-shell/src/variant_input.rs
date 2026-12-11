@@ -520,6 +520,49 @@ fn insert_text(
     editor.focus_handle.focus(window, cx);
 }
 
+/// Insert `value` at the active editor caret, optionally replacing `replace_before_chars`
+/// UTF-16 code units immediately before the caret (e.g. `2` for `[[`).
+pub fn insert_text_at_caret(
+    editor: &mut BaseEditor,
+    value: &str,
+    replace_before_chars: usize,
+    window: &mut Window,
+    cx: &mut Context<BaseEditor>,
+) -> bool {
+    if editor.is_read_only()
+        || with_format!(editor, marked_text_range(editor, window, cx)).is_some()
+    {
+        return false;
+    }
+    let Some(selection) = with_format!(editor, selected_text_range(editor, true, window, cx))
+    else {
+        return false;
+    };
+    let caret = if selection.reversed {
+        selection.range.start
+    } else {
+        selection.range.end
+    };
+    let start = caret.saturating_sub(replace_before_chars);
+    let range = start..caret;
+    let had_text = editor.edited_text().is_some_and(|text| !text.is_empty());
+    if let Some(edit) = editor.text_editing_mut() {
+        edit.typing = false;
+        if had_text {
+            edit.is_new = false;
+        }
+    }
+    with_format!(
+        editor,
+        replace_text_in_range(editor, Some(range), value, window, cx)
+    );
+    if let Some(edit) = editor.text_editing_mut() {
+        edit.typing = false;
+    }
+    editor.focus_handle.focus(window, cx);
+    true
+}
+
 pub fn open_text_variant_input(
     editor: &mut BaseEditor,
     _: &'static str,
