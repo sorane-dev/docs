@@ -712,9 +712,17 @@ fn mermaid_ident(name: &str) -> String {
 
 /// Generate a Markdown migration specification with a Mermaid `erDiagram` for an Access database.
 pub fn jet_migration_markdown(path: &Path) -> Result<String, String> {
+    jet_migration_markdown_with_password(path, None)
+}
+
+/// Generate a Markdown migration specification with a Mermaid `erDiagram` for a password-protected Access database.
+pub fn jet_migration_markdown_with_password(
+    path: &Path,
+    password: Option<&str>,
+) -> Result<String, String> {
     use std::fmt::Write as _;
 
-    let schema = jet_inspect_schema(path)?;
+    let schema = jet_inspect_schema_with_password(path, password)?;
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())

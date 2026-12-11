@@ -64,12 +64,10 @@ pub fn to_markdown_with_password(data: &[u8], password: Option<&str>) -> Result<
         if let Ok(mut tmp) = tempfile::Builder::new().suffix(suffix).tempfile() {
             use std::io::Write as _;
             if tmp.write_all(data).is_ok() && tmp.flush().is_ok() {
-                let res = if password.is_none() {
-                    ibis_doc_model::query::jet_migration_markdown(tmp.path())
-                } else {
-                    ibis_doc_model::query::jet_inspect_schema_with_password(tmp.path(), password)
-                        .map(|v| serde_json::to_string_pretty(&v).unwrap_or_default())
-                };
+                let res = ibis_doc_model::query::jet_migration_markdown_with_password(
+                    tmp.path(),
+                    password,
+                );
                 match res {
                     Ok(extra) if !extra.trim().is_empty() => {
                         md.push_str("\n---\n\n");
@@ -140,6 +138,7 @@ pub fn open_workbook_with_password(data: &[u8], password: Option<&str>) -> Resul
                             ("Table", "tables"),
                             ("Query", "queries"),
                             ("Form/Report", "forms"),
+                            ("Macro", "macros"),
                             ("VBA Module", "vba_modules"),
                         ] {
                             if let Some(arr) = schema.get(key).and_then(|v| v.as_array()) {
@@ -157,6 +156,27 @@ pub fn open_workbook_with_password(data: &[u8], password: Option<&str>) -> Resul
                             sheets.push((
                                 "カタログ".to_string(),
                                 crate::workbook_assembly::table_sheet(tpl, cat_rows)?,
+                            ));
+                        }
+
+                        if let Some(rels) = schema.get("relationships").and_then(|v| v.as_array())
+                            && !rels.is_empty()
+                        {
+                            let mut rel_rows = vec![vec![
+                                text_cell("リレーション名"),
+                                text_cell("参照元テーブル"),
+                                text_cell("参照先テーブル"),
+                            ]];
+                            for rel in rels {
+                                rel_rows.push(vec![
+                                    text_cell(rel.get("name").and_then(|v| v.as_str()).unwrap_or("-")),
+                                    text_cell(rel.get("from_table").and_then(|v| v.as_str()).unwrap_or("-")),
+                                    text_cell(rel.get("to_table").and_then(|v| v.as_str()).unwrap_or("-")),
+                                ]);
+                            }
+                            sheets.push((
+                                "リレーションシップ".to_string(),
+                                crate::workbook_assembly::table_sheet(tpl, rel_rows)?,
                             ));
                         }
                     }
