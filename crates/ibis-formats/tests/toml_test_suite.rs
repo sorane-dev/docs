@@ -84,12 +84,12 @@ fn toml_test_suite_structured_preview_baseline() {
 
     assert!(panics.is_empty(), "toml-test panics: {panics:?}");
     assert!(
-        valid_passed >= 257,
+        valid_passed >= 264,
         "toml-test valid regression: {valid_passed}/{}",
         valid_files.len()
     );
     assert!(
-        invalid_rejected >= 60,
+        invalid_rejected >= 399,
         "toml-test invalid rejection regression: {invalid_rejected}/{}",
         invalid_files.len()
     );
