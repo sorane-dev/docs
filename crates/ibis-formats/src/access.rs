@@ -48,7 +48,8 @@ pub fn inspect(data: &[u8]) -> Result<AccessInfo, Error> {
     })
 }
 
-pub fn to_markdown_with_password(data: &[u8], password: Option<&str>) -> Result<String, Error> {
+/// Inspect the header and include migration details when the Jet reader is available.
+pub fn to_markdown_with_password(data: &[u8], _password: Option<&str>) -> Result<String, Error> {
     let info = inspect(data)?;
     let mut md = String::from("# Microsoft Access Database\n\n");
     md.push_str(&format!("- **Format:** {}\n", info.format));
@@ -57,13 +58,19 @@ pub fn to_markdown_with_password(data: &[u8], password: Option<&str>) -> Result<
     md.push_str(&format!("- **Pages:** {}\n", info.page_count));
     md.push_str(&format!("- **File size:** {} bytes\n", data.len()));
 
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux",
+        target_family = "wasm"
+    ))]
     if data.len() <= 256 * 1024 * 1024 {
         let is_ace = data.get(4..).is_some_and(|s| s.starts_with(ACE_MAGIC));
         let default_name = if is_ace { "database.accdb" } else { "database.mdb" };
         let res = ibis_doc_model::query::jet_migration_markdown_from_bytes_with_password(
             data.to_vec(),
             Some(default_name),
-            password,
+            _password,
         );
         match res {
             Ok(extra) if !extra.trim().is_empty() => {
@@ -88,8 +95,8 @@ fn text_cell(s: &str) -> ibis_doc_model::CellValue {
     ibis_doc_model::CellValue::Text(s.to_string().into())
 }
 
-/// Open a Microsoft Access (`.mdb` / `.accdb` / `.mde` / `.accde`) file as a multi-sheet XLSX workbook.
-pub fn open_workbook_with_password(data: &[u8], password: Option<&str>) -> Result<Opened, Error> {
+/// Open an Access file as an XLSX workbook with an overview and any readable tables.
+pub fn open_workbook_with_password(data: &[u8], _password: Option<&str>) -> Result<Opened, Error> {
     let info = inspect(data)?;
     crate::workbook_assembly::assemble(|tpl| {
         let mut sheets = Vec::new();
@@ -118,13 +125,19 @@ pub fn open_workbook_with_password(data: &[u8], password: Option<&str>) -> Resul
             crate::workbook_assembly::table_sheet(tpl, info_rows)?,
         ));
 
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux",
+            target_family = "wasm"
+        ))]
         if data.len() <= 256 * 1024 * 1024 {
             match ibis_doc_model::query::jet_read_workbook_snapshot_from_bytes_with_password(
                 data.to_vec(),
                 32,
                 50_000,
                 8 * 1024 * 1024,
-                password,
+                _password,
             ) {
                 Ok(snapshot) => {
                     let schema = &snapshot.schema;
@@ -325,10 +338,16 @@ mod tests {
         assert!(md.contains("Access 2010 (ACE14)"));
 
         let wb = open_workbook(&accdb).unwrap();
-        assert!(!wb.presentation.slides.is_empty());
+        assert_eq!(wb.presentation.slides.len(), 1);
     }
 
     #[test]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux",
+        target_family = "wasm"
+    ))]
     fn opens_sample_password_accdb_and_propagates_errors() {
         let Some(path) = ibis_doc_model::test_fixture::path("access320/ace-password.accdb") else {
             return;
