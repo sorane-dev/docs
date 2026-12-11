@@ -594,7 +594,7 @@ export function buildCrossDeviceQrUri(
 ): string {
   const base = origin.replace(/\/+$/g, "");
   const epkParam = encodeURIComponent(JSON.stringify(session.publicJwk));
-  let uri = `${base}/spot/?vc_session=${encodeURIComponent(session.sessionId)}&nonce=${encodeURIComponent(session.nonce)}&epk=${epkParam}`;
+  let uri = `${base}/?vc_session=${encodeURIComponent(session.sessionId)}&nonce=${encodeURIComponent(session.nonce)}&epk=${epkParam}`;
   if (relayInfo && relayInfo.tenantId) {
     uri += `&tenant_id=${encodeURIComponent(relayInfo.tenantId)}`;
   }
@@ -605,69 +605,12 @@ export function buildCrossDeviceQrUri(
 }
 
 /**
- * Polls `/api/relay/v1/inbox` once using Spot signature auth and attempts to
- * decrypt any incoming `ECDH-ES+A256GCM` envelope for `session`.
- */
-export async function pollCrossDeviceRelayOnce({
-  relayBase,
-  tenantId,
-  signingKey,
-  session,
-  since = 0,
-  fetchImpl = globalThis.fetch,
-}: {
-  relayBase: string;
-  tenantId: string;
-  signingKey: Parameters<typeof import("./spot/relay-auth.js").signSpotRequest>[0];
-  session: CrossDeviceVcSession;
-  since?: number;
-  fetchImpl?: typeof fetch;
-}): Promise<{ found: true; credentialText: string; nextSince: number } | { found: false; nextSince: number }> {
-  if (typeof fetchImpl !== "function") {
-    throw new Error("fetch is not available.");
-  }
-  const { signSpotRequest } = await import("./spot/relay-auth.js");
-  const base = relayBase.replace(/\/+$/g, "");
-  const pathAndQuery = `/api/relay/v1/inbox?tenant_id=${encodeURIComponent(tenantId)}&since=${encodeURIComponent(String(since))}`;
-  const headers = await signSpotRequest(signingKey, "GET", pathAndQuery, null);
-  const res = await fetchImpl(`${base}${pathAndQuery}`, { method: "GET", headers });
-  if (!res.ok) {
-    throw new Error(`Spot relay inbox returned HTTP ${res.status}`);
-  }
-  const data = (await res.json()) as { items?: Array<{ received_at?: unknown; envelope?: unknown }> };
-  const items = Array.isArray(data?.items) ? data.items : [];
-  let nextSince = since;
-  for (const item of items) {
-    if (typeof item?.received_at === "number" && item.received_at >= nextSince) {
-      nextSince = item.received_at + 1;
-    }
-    const rawEnv = typeof item?.envelope === "string" ? item.envelope.trim() : "";
-    if (!rawEnv) continue;
-    const jsonText = rawEnv.startsWith("spot1:") ? rawEnv.slice("spot1:".length).trim() : rawEnv;
-    if (!jsonText.startsWith("{")) continue;
-    try {
-      const parsed = JSON.parse(jsonText) as { payload?: CrossDeviceEnvelope } & Partial<CrossDeviceEnvelope>;
-      const envelope = (parsed?.payload && parsed.payload.alg === "ECDH-ES+A256GCM" ? parsed.payload : parsed) as CrossDeviceEnvelope;
-      if (envelope?.alg === "ECDH-ES+A256GCM") {
-        const credentialText = await decryptCrossDevicePayload(session.privateKey, envelope);
-        return { found: true, credentialText, nextSince };
-      }
-    } catch {
-      // Ignore envelopes not encrypted for this ephemeral session key.
-    }
-  }
-  return { found: false, nextSince };
-}
-
-/**
  * Opens a lightweight browser modal for importing a VC (`.sd-jwt` / `.mdoc`)
- * from a smartphone Wallet/PWA (via QR code + `spot-relay` polling, ECDH+AES-GCM
+ * from a smartphone Wallet/PWA (via QR code, ECDH+AES-GCM
  * encrypted envelope, or Digital Credentials API) and hydrating it into the Web Vault.
  */
 export async function openCrossDeviceVcModal({
   onImportCredential,
-  relayBase,
-  pollIntervalMs = 2000,
 }: {
   onImportCredential?: (relPath: string, credentialText: string) => Promise<void> | void;
   relayBase?: string;
@@ -682,23 +625,9 @@ export async function openCrossDeviceVcModal({
   const session = await createCrossDeviceVcSession();
   const origin =
     typeof window !== "undefined" && window.location ? window.location.origin : "https://docs.sorane.dev";
-  const effectiveRelayBase = (relayBase || origin).replace(/\/+$/g, "");
+  const tenantId = "";
 
-  let signingKey: Parameters<typeof import("./spot/relay-auth.js").signSpotRequest>[0] | null = null;
-  let tenantId = "";
-  try {
-    const { generateSpotSigningKey, spotTenantIdForKey } = await import("./spot/relay-auth.js");
-    signingKey = await generateSpotSigningKey("ES256");
-    tenantId = await spotTenantIdForKey(signingKey);
-  } catch {
-    // Fallback to manual paste / DC API if relay-auth cannot initialize.
-  }
-
-  const qrUri = buildCrossDeviceQrUri(
-    session,
-    origin,
-    tenantId ? { tenantId, relayBase: effectiveRelayBase } : null
-  );
+  const qrUri = buildCrossDeviceQrUri(session, origin, null);
 
   const overlay = document.createElement("div");
   overlay.id = "sorane-vc-import-modal";
@@ -715,7 +644,7 @@ export async function openCrossDeviceVcModal({
       <button type="button" data-close style="border:0;background:transparent;font-size:16px;cursor:pointer;">✕</button>
     </div>
     <div style="font-size:12px;color:#475569;">
-      1) QR コードをスマホで読み取る（<code>spot-relay</code> 自動ポーリング）、2) W3C Digital Credentials API、3) 暗号化封筒の手動貼り付けに対応しています。
+      1) QR コードをスマホで読み取る、2) W3C Digital Credentials API、3) 暗号化封筒の手動貼り付けに対応しています。
     </div>
     <div data-qr-box style="display:flex;justify-content:center;padding:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;min-height:140px;align-items:center;color:#64748b;font-size:12px;">
       QR コードを生成中…
@@ -726,9 +655,6 @@ export async function openCrossDeviceVcModal({
       </button>
       <button type="button" data-copy-uri style="padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;cursor:pointer;">
         セッション URI をコピー
-      </button>
-      <button type="button" data-toggle-poll style="padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;cursor:pointer;">
-        ポーリング停止
       </button>
     </div>
     <input type="text" readonly value="${qrUri.replace(/"/g, "&quot;")}" style="width:100%;padding:6px;border:1px solid #cbd5e1;border-radius:6px;font:11px monospace;color:#334155;" />
@@ -752,9 +678,8 @@ export async function openCrossDeviceVcModal({
   const statusEl = card.querySelector<HTMLDivElement>("[data-status]")!;
   const payloadEl = card.querySelector<HTMLTextAreaElement>("[data-payload]")!;
   const bindAliasEl = card.querySelector<HTMLInputElement>("[data-bind-alias]");
-  const togglePollBtn = card.querySelector<HTMLButtonElement>("[data-toggle-poll]")!;
 
-  import("./spot/qr.js")
+  import("./sorane-qr.js")
     .then(({ renderQrSvg }) => {
       const svg = renderQrSvg(qrUri, 2);
       qrBoxEl.innerHTML = svg;
@@ -768,25 +693,7 @@ export async function openCrossDeviceVcModal({
       qrBoxEl.textContent = "QR コード描画モジュールを読み込めませんでした。下のセッション URI をご使用ください。";
     });
 
-  let closed = false;
-  let polling = Boolean(signingKey && tenantId);
-  let pollTimer: ReturnType<typeof setTimeout> | null = null;
-  let since = 0;
-
-  const stopPolling = () => {
-    polling = false;
-    if (pollTimer) {
-      clearTimeout(pollTimer);
-      pollTimer = null;
-    }
-    if (togglePollBtn) {
-      togglePollBtn.textContent = "ポーリング再開";
-    }
-  };
-
   const closeAll = () => {
-    closed = true;
-    stopPolling();
     overlay.remove();
   };
   card.querySelectorAll("[data-close]").forEach((btn) => btn.addEventListener("click", closeAll));
@@ -822,55 +729,6 @@ export async function openCrossDeviceVcModal({
       }
     }, 700);
   };
-
-  const runPoll = async () => {
-    if (closed || !polling || !signingKey || !tenantId) return;
-    try {
-      const outcome = await pollCrossDeviceRelayOnce({
-        relayBase: effectiveRelayBase,
-        tenantId,
-        signingKey,
-        session,
-        since,
-      });
-      if (closed || !polling) return;
-      since = outcome.nextSince;
-      if (outcome.found) {
-        stopPolling();
-        payloadEl.value = outcome.credentialText;
-        statusEl.style.color = "#0f766e";
-        statusEl.textContent = "スマホからの暗号化 VC を受信・復号しました。";
-        await importCredentialText(outcome.credentialText);
-        return;
-      }
-      statusEl.style.color = "#475569";
-      statusEl.textContent = `spot-relay 待機中 (${tenantId.slice(0, 14)}…)`;
-    } catch {
-      // Keep polling on transient network errors.
-    }
-    if (!closed && polling) {
-      pollTimer = setTimeout(runPoll, pollIntervalMs);
-    }
-  };
-
-  if (polling) {
-    pollTimer = setTimeout(runPoll, 500);
-  } else {
-    togglePollBtn.disabled = true;
-    togglePollBtn.textContent = "ポーリング不可";
-  }
-
-  togglePollBtn.addEventListener("click", () => {
-    if (polling) {
-      stopPolling();
-      statusEl.style.color = "#475569";
-      statusEl.textContent = "ポーリングを停止しました。";
-    } else if (signingKey && tenantId) {
-      polling = true;
-      togglePollBtn.textContent = "ポーリング停止";
-      void runPoll();
-    }
-  });
 
   const dcBtn = card.querySelector<HTMLButtonElement>("[data-dcapi]")!;
   if (!isDigitalCredentialsSupported()) {
