@@ -16,7 +16,7 @@ macOS 15 以降と PRF 対応の Passkey プロバイダーが必要です。配
 
 ## 開発用カード診断ツール
 
-文書への電子署名には [Docs の署名画面](signature-inspection.md#sign-a-file-with-a-my-number-card)を利用できます。本人確認のためのカード登録と必要な項目の提示には [soraneSend のモバイル Wallet](https://github.com/sorane-dev/send)も利用できます。
+文書への電子署名（初回署名・連署および `/DSS` 埋め込みを含む）には [Docs の署名画面・`sorane-card`](signature-inspection.md#sign-a-file-with-a-my-number-card)を利用できます。本人確認のためのカード登録と必要な項目の提示には [soraneSend のモバイル Wallet](https://github.com/sorane-dev/send)も利用できます。
 
 カードリーダーや資格情報発行を試験する場合は、ソースから開発用の `sorane-card` をビルドします。
 

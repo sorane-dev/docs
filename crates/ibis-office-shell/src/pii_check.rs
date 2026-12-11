@@ -37,6 +37,23 @@ impl BaseEditor {
                 byte_size,
                 10 * 1024 * 1024,
             );
+            const MAX_PREFLIGHT_BYTES: usize = 64 * 1024 * 1024;
+            if byte_size > 0
+                && byte_size <= MAX_PREFLIGHT_BYTES
+                && let Ok(bytes) = std::fs::read(&path)
+            {
+                let pre = ibis_formats::egov_preflight::preflight_egov_file(&file_name, &bytes);
+                for finding in pre.findings {
+                    if matches!(
+                        finding.severity,
+                        ibis_formats::egov_preflight::PreflightSeverity::Error
+                            | ibis_formats::egov_preflight::PreflightSeverity::Warning
+                    ) && !egov_issues.contains(&finding.message)
+                    {
+                        egov_issues.push(finding.message);
+                    }
+                }
+            }
         }
 
         let total_issues = report.findings.len() + egov_issues.len();
