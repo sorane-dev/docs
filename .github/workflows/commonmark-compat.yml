@@ -11,6 +11,8 @@ on:
       - 'scripts/test-data/fetch-pulldown-specs.sh'
       - 'scripts/test-data/fetch-dialect-corpus.sh'
       - 'scripts/test-data/fetch-markdown-it-fixtures.sh'
+      - 'scripts/test-data/fetch-yaml-test-suite.sh'
+      - 'scripts/test-data/fetch-toml-test-suite.sh'
       - '.github/workflows/commonmark-compat.yml'
   pull_request:
     paths:
@@ -22,6 +24,8 @@ on:
       - 'scripts/test-data/fetch-pulldown-specs.sh'
       - 'scripts/test-data/fetch-dialect-corpus.sh'
       - 'scripts/test-data/fetch-markdown-it-fixtures.sh'
+      - 'scripts/test-data/fetch-yaml-test-suite.sh'
+      - 'scripts/test-data/fetch-toml-test-suite.sh'
       - '.github/workflows/commonmark-compat.yml'
   workflow_dispatch:
   schedule:
@@ -71,6 +75,14 @@ jobs:
         run: |
           cargo test --locked -p ibis-formats --test dialect_corpus_roundtrip -- --ignored --nocapture
           cargo test --locked -p ibis-formats --test markdown_it_fixtures_roundtrip -- --ignored --nocapture
+      - name: Fetch YAML & TOML conformance suites
+        run: |
+          bash scripts/test-data/fetch-yaml-test-suite.sh
+          bash scripts/test-data/fetch-toml-test-suite.sh
+      - name: Run YAML & TOML conformance suites
+        run: |
+          cargo test --locked -p ibis-formats --test yaml_test_suite -- --ignored --nocapture
+          cargo test --locked -p ibis-formats --test toml_test_suite -- --ignored --nocapture
       - name: Run docs Markdown corpus & Office reverse roundtrip (nightly / manual)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
@@ -87,4 +99,7 @@ jobs:
             target/gfm/regression_failures.tsv
             target/pulldown-specs/failures.tsv
             target/markdown-it/failures.tsv
+            target/yaml-test-suite/valid_failures.tsv
+            target/toml-test/valid_failures.tsv
+            target/toml-test/invalid_accepted.tsv
           if-no-files-found: ignore
