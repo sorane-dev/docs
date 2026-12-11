@@ -348,7 +348,8 @@ jobs:
           import plistlib
           import sys
 
-          entitlements = plistlib.load(sys.stdin.buffer)
+          # codesign writes to a pipe, which plistlib.load cannot seek.
+          entitlements = plistlib.loads(sys.stdin.buffer.read())
           if entitlements.get("com.apple.security.app-sandbox"):
               sys.exit("The direct distribution must run without App Sandbox.")
           if entitlements.get("com.apple.developer.associated-domains") != ["webcredentials:docs.sorane.dev"]:
