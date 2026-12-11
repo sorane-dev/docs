@@ -389,7 +389,7 @@ export async function dispatchGoogleVault(
   if (url.pathname.startsWith(MOBILE_PREFIX) && !mobileApi) {
     return json({ error: 'not_found' }, 404);
   }
-  const bearer = request.headers.get('Authorization')?.match(/^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i)?.[1];
+  const bearer = request.headers.get('Authorization')?.match(/^Bearer ((?:v2\.)?[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i)?.[1];
   const bearerSessionAuth = mobileApi || (Boolean(bearer) && (url.pathname.startsWith('/api/google/drive/') || url.pathname === '/api/google/gemini/live'));
   const session = secret
     ? bearerSessionAuth

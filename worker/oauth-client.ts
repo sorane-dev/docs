@@ -62,10 +62,35 @@ export async function pkceChallengeS256(verifier: string): Promise<string> {
   return base64UrlEncodeBytes(new Uint8Array(digest));
 }
 
+const COOKIE_HKDF_SALT = new Uint8Array(32);
+
 export async function deriveCookieKey(kdfDomain: string, secret: string): Promise<CryptoKey> {
   const raw = new TextEncoder().encode(`${kdfDomain}${secret}`);
   const digest = await crypto.subtle.digest('SHA-256', raw);
   return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+export async function deriveCookieKeyHkdf(kdfDomain: string, secret: string): Promise<CryptoKey> {
+  const enc = new TextEncoder();
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(secret),
+    'HKDF',
+    false,
+    ['deriveKey'],
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: COOKIE_HKDF_SALT,
+      info: enc.encode(`sorane.oauth.cookie.hkdf.v2\0${kdfDomain}`),
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -80,7 +105,7 @@ export async function sealCookiePayload(
   payload: unknown,
   format: CookieSealFormat = 'dot',
 ): Promise<string> {
-  const key = await deriveCookieKey(kdfDomain, secret);
+  const key = await deriveCookieKeyHkdf(kdfDomain, secret);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const pt = new TextEncoder().encode(JSON.stringify(payload));
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, pt));
@@ -88,9 +113,9 @@ export async function sealCookiePayload(
     const combined = new Uint8Array(iv.length + ct.length);
     combined.set(iv, 0);
     combined.set(ct, iv.length);
-    return base64UrlEncodeBytes(combined);
+    return `v2.${base64UrlEncodeBytes(combined)}`;
   }
-  return `${base64UrlEncodeBytes(iv)}.${base64UrlEncodeBytes(ct)}`;
+  return `v2.${base64UrlEncodeBytes(iv)}.${base64UrlEncodeBytes(ct)}`;
 }
 
 export async function unsealCookiePayload<T>(
@@ -101,21 +126,25 @@ export async function unsealCookiePayload<T>(
 ): Promise<T | null> {
   if (!token || !secret) return null;
   try {
+    const isV2 = token.startsWith('v2.');
+    const body = isV2 ? token.slice(3) : token;
     let iv: Uint8Array;
     let ct: Uint8Array;
-    const dot = token.indexOf('.');
+    const dot = body.indexOf('.');
     if (format === 'dot' || dot > 0) {
       if (dot <= 0) return null;
-      iv = base64UrlDecodeBytes(token.slice(0, dot));
+      iv = base64UrlDecodeBytes(body.slice(0, dot));
       if (iv.length !== 12) return null;
-      ct = base64UrlDecodeBytes(token.slice(dot + 1));
+      ct = base64UrlDecodeBytes(body.slice(dot + 1));
     } else {
-      const raw = base64UrlDecodeBytes(token);
+      const raw = base64UrlDecodeBytes(body);
       if (raw.length < 13) return null;
       iv = raw.slice(0, 12);
       ct = raw.slice(12);
     }
-    const key = await deriveCookieKey(kdfDomain, secret);
+    const key = isV2
+      ? await deriveCookieKeyHkdf(kdfDomain, secret)
+      : await deriveCookieKey(kdfDomain, secret);
     const pt = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: toArrayBuffer(iv) },
       key,

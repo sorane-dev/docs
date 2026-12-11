@@ -1132,6 +1132,9 @@ pub(crate) fn write_changes(package: &mut Package, map: &SourceMap, baseline: &P
                 writer.doc.detach(e);
             }
         }
+        if new.iter().any(|n| n.label.is_some()) {
+            writer.doc.set_attr(root, "xmlns:ibis", "urn:sorane:ibis");
+        }
         for note in new {
             let was = old.iter().find(|n| n.id == note.id);
             if was == Some(note) {
@@ -1145,6 +1148,9 @@ pub(crate) fn write_changes(package: &mut Package, map: &SourceMap, baseline: &P
                     e
                 }
             };
+            if let Some(label) = &note.label {
+                writer.doc.set_attr(e, "ibis:label", label);
+            }
             writer.empty_parent = Some(e);
             writer.list(was.map_or(&[][..], |w| w.blocks.as_slice()), &note.blocks)?;
         }

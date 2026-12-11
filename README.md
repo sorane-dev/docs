@@ -98,6 +98,29 @@ Both the desktop and Web apps edit OOXML documents, spreadsheets and presentatio
 - **PWA, Auth Hub & HTML Export** — Installable Web app with per-document `FileSystemFileHandle` save binding, byte-preserving CSV saves, multi-window file launch, deferred reload on dirty tabs, unified Account Auth Hub (OAuth/OIDC, persistent Google `refresh_token`, GitHub App Vault, Google Drive saving), macOS Passkey Associated Domains, and structured HTML export ([docs/browser-html-export.md](docs/browser-html-export.md)).
 - **Modular Fork Crates, Performance & Provenance** — Standalone `crates/sorane-pki`, `crates/sorane-vc`, `crates/sorane-identity`, `crates/sorane-format-kit`, `crates/sorane-workspace`, `crates/ibis-ocr`, `crates/ibis-asr`, and `crates/ibis-wgpu-viewport` crates with optional feature gates (`data-sources`, `c2pa-provenance`) to minimize upstream merge friction; hot-path caching; CycloneDX 1.6 SBOM/CBOM generation and GitHub Artifact Attestations for Linux AppImage builds.
 
+## Supported File Formats & Maturity
+
+`soraneDocs` classifies format support into three maturity tiers based on editing, visual fidelity, and regression coverage:
+
+- **Production**: Full editing, native save or OOXML/XLSX/DOCX export, and comprehensive regression tests.
+- **Mature Preview**: Structured Markdown/SVG/3D extraction, workbook export, or signature verification with public-sample or synthetic regression tests (read-only or export-only).
+- **Basic / Experimental**: Metadata, text, or summary extraction; targeted for deeper layout, geometry, or round-trip improvements in the [Format Maturity & New Format Roadmap](docs/design/format-maturity-roadmap.md).
+
+| Category | Formats & Extensions | Capabilities | Maturity |
+| --- | --- | --- | --- |
+| **Core Office & Markdown** | `.docx`, `.xlsx`, `.pptx`, `.md`, `.markdown` (CommonMark 0.31.2, Marp, Mermaid, PlantUML) | Full edit, save, PDF/HTML/Markdown export | Production |
+| **OpenDocument & Korean/WP** | `.odt`, `.ods`, `.odp`, `.hwp`, `.hwpx` | Edit & save (`.odt` native; others to OOXML/Markdown) | Production / Mature Preview |
+| **Fixed Layout & E-Books** | `.pdf`, `.xps`, `.oxps`, `.ofd`, `.epub`, `.idml` | Page/text/image viewing, FOI PDF redaction, Markdown export | Mature Preview (`.pdf`) / Basic (`.idml`, `.ofd`) |
+| **Japanese Legacy Word Processors** | `.jtd`, `.jtt`, `.jttc` (Ichitaro), `.oas`, `.oa2` (OASYS), `.xdw`, `.xbd` (DocuWorks) | Read-only preview, HTML/DOCX conversion (`.jtd`), binder inspection | Mature Preview (`.jtd`) / Basic (`.oas`, `.xdw`) |
+| **Other Legacy Office** | `.wpd`, `.wp6` (WordPerfect), `.uot` (UOF), `.one` (OneNote), `.pages`, `.numbers`, `.key` (iWork), `.pub` (Publisher), `.xsn` (InfoPath), `.vsd` (Legacy Visio), `.vsdx` (Visio) | `.vsdx` edit/save; `.wpd`/`.uot` DOCX export; others summary/text preview | Production (`.vsdx`) / Basic (`.wpd`, `.uot`, `.one`, iWork, `.pub`, `.xsn`, `.vsd`) |
+| **Japanese e-Filing & Civic XML** | e-Tax/eLTAX (`.xtx`, `.xml`), e-Gov XML/ZIP (`XML+XSL+XMLDSig`), MynaPortal 特定健診 CDA / 医療費通知 (`.xml`, `.zip`), JPO ST.96/ST.36 (`.xml`), Lawtext, ICBA 建築確認 XML | Structured Markdown, XLSX export (特定健診/医療費), XMLDSig/XAdES crypto verification | Mature Preview (Lawtext: Production) |
+| **Financial, Commerce & Standards XML** | XBRL / EDINET, Inline XBRL (`.xhtml`/`.htm`), TDnet ZIP, JP PINT / UBL 2.1 Invoice/CreditNote, SDMX-ML/JSON, e-Stat XML/JSON, CALS/EC, MSPDI (`.xml`) | Bidirectional JP PINT ↔ XLSX; EDINET/SDMX → XLSX + SVG KPI charts; Markdown | Production (JP PINT, EDINET) / Mature Preview (iXBRL, SDMX) / Basic (CALS/EC, MSPDI) |
+| **Open Data & Scholarly XML** | CKAN, DCAT-AP (JSON-LD / RDF/XML), Frictionless Data Package, OCDS, JATS (J-STAGE / PMC), TEI P5, NDL Search (OAI-PMH / SRU / DC-NDL), DITA / DocBook | Dataset/article/catalog Markdown summary & metadata extraction | Mature Preview (DCAT/CKAN/OCDS/JATS/TEI/NDL) / Basic (DITA/DocBook) |
+| **Disaster & Transit** | JMA 防災情報 XML, L-Alert / 公共情報コモンズ (`EDXLDistribution`), GTFS (`.zip`), GTFS-RT (`.pb`), NeTEx XML | Alert/feed Markdown summary, route/stop tables | Mature Preview |
+| **Geospatial & Cloud-Native GIS** | MOJ 登記所備付地図 XML/ZIP, SIMA (`.sim`), FlatGeobuf (`.fgb`), GeoParquet (`.parquet`), PMTiles (`.pmtiles`), 3D Tiles (`tileset.json`/`.b3dm`), CityGML/PLATEAU, FGD GML, J-LandXML, GeoJSON, Shapefile, KML/KMZ, GPX, GeoTIFF, GeoPackage (`.gpkg`), LAS/LAZ | 2D SVG map preview, 3D WebGPU viewport (PLATEAU/IFC/B3DM), GeoPackage/GeoParquet table & metadata inspection | Mature Preview (2D GIS/MOJ/SIMA/FGB/PMTiles) / Basic (`.gpkg` Web parity, LAS/LAZ, full 3D Tiles) |
+| **CAD & BIM** | `.dxf`, `.sfc`, `.p21`, `.sfz`, `.p2z` (SXF), `.jww` (JW_CAD), `.ifc`, `.glb`, `.obj`, `.stl` | 2D SVG projection, 3D viewport (IFC/GLB/OBJ/STL), component inspection | Mature Preview (DXF/SXF/IFC) / Basic (`.jww`) |
+| **Tabular, DB, Analytics & Security** | `.csv`, `.tsv`, `.parquet`, `.arrow`, `.avro`, `.sqlite`, `.mdb`/`.accdb`, `.edb`/`.sdb`, `.ost`/`.pst`, `.dbf`, `.h5`/`.hdf5`, `.npy`/`.npz`/`.safetensors`, CycloneDX SBOM/CBOM, SARIF, VEX, OSV, PKI/C2PA/VC | Cross-format SQL (Turso), XLSX export, PQC migration ledgers, signature/C2PA inspection | Production (CSV/Parquet/SQLite/SBOM) / Mature Preview (Access/PKI/VC) / Basic (`.edb`, `.ost`/`.pst`, `.h5`) |
+
 ## Upstream vs. Fork Summary
 
 For a commit-level and module-level breakdown of what is shared with upstream `main` versus what remains fork-specific, see [docs/fork-feature-differences.md](docs/fork-feature-differences.md). For crate architecture and wiring checklists, see [docs/developer-guide.md](docs/developer-guide.md).

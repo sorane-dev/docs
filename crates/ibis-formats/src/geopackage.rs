@@ -162,6 +162,86 @@ pub fn open_wasm_snapshot(json: &str) -> Result<Opened, String> {
     crate::save::open_format_preview(markdown, svg).map_err(|e| e.to_string())
 }
 
+fn text_cell(s: &str) -> ibis_doc_model::CellValue {
+    ibis_doc_model::CellValue::Text(s.to_string().into())
+}
+
+/// Export a GeoPackage snapshot (layer inventory, CRS, bounds, and geometry counts) as an XLSX workbook.
+pub fn open_workbook_from_snapshot(snapshot: &GeoPackageSnapshotPayload) -> Result<Opened, Error> {
+    crate::workbook_assembly::assemble(|tpl| {
+        let mut contents_rows = vec![vec![
+            text_cell("テーブル"),
+            text_cell("識別名"),
+            text_cell("種別"),
+            text_cell("CRS"),
+            text_cell("min X"),
+            text_cell("min Y"),
+            text_cell("max X"),
+            text_cell("max Y"),
+        ]];
+        for entry in snapshot.contents.iter().take(MAX_LAYERS) {
+            let crs = format_crs(entry.srs_id, entry.authority.as_deref(), entry.code);
+            let num_or_dash = |v: Option<f64>| match v {
+                Some(x) if x.is_finite() => ibis_doc_model::CellValue::Number(x),
+                _ => text_cell("-"),
+            };
+            contents_rows.push(vec![
+                text_cell(&entry.name),
+                text_cell(entry.identifier.as_deref().unwrap_or("")),
+                text_cell(&entry.kind),
+                text_cell(&crs),
+                num_or_dash(entry.bounds[0]),
+                num_or_dash(entry.bounds[1]),
+                num_or_dash(entry.bounds[2]),
+                num_or_dash(entry.bounds[3]),
+            ]);
+        }
+
+        let mut layer_rows = vec![vec![
+            text_cell("レイヤー"),
+            text_cell("ジオメトリ型"),
+            text_cell("SRS ID"),
+            text_cell("サンプル行数"),
+            text_cell("状態"),
+        ]];
+        for layer in &snapshot.layers {
+            layer_rows.push(vec![
+                text_cell(&layer.name),
+                text_cell(layer.geometry_type.as_deref().unwrap_or("-")),
+                match layer.srs_id {
+                    Some(id) => ibis_doc_model::CellValue::Number(id as f64),
+                    None => text_cell("-"),
+                },
+                ibis_doc_model::CellValue::Number(layer.blobs.len() as f64),
+                text_cell(if layer.error {
+                    "読み取りエラー"
+                } else if layer.truncated {
+                    "上限切り詰め"
+                } else {
+                    "OK"
+                }),
+            ]);
+        }
+
+        Ok(vec![
+            (
+                "レイヤー一覧".to_string(),
+                crate::workbook_assembly::table_sheet(tpl, contents_rows)?,
+            ),
+            (
+                "ジオメトリ概要".to_string(),
+                crate::workbook_assembly::table_sheet(tpl, layer_rows)?,
+            ),
+        ])
+    })
+}
+
+pub fn open_wasm_workbook(json: &str) -> Result<Opened, String> {
+    let snapshot: GeoPackageSnapshotPayload =
+        serde_json::from_str(json).map_err(|e| format!("GeoPackage: {e}"))?;
+    open_workbook_from_snapshot(&snapshot).map_err(|e| e.to_string())
+}
+
 pub(crate) fn format_crs(id: Option<i64>, authority: Option<&str>, code: Option<i64>) -> String {
     match (id, authority, code) {
         (Some(-1 | 0), _, _) => "未定義".to_owned(),
@@ -396,5 +476,13 @@ mod tests {
         assert!(svg.unwrap().contains("139.000000,-35.000000 140.000000,-36.000000"));
         let opened = open_wasm_snapshot(&json).unwrap();
         assert_eq!(crate::Kind::of(&opened.presentation), crate::Kind::Document);
+        let wb = open_wasm_workbook(&json).unwrap();
+        let names: Vec<_> = wb
+            .presentation
+            .slides
+            .iter()
+            .filter_map(|s| s.name.as_deref())
+            .collect();
+        assert_eq!(names, vec!["レイヤー一覧", "ジオメトリ概要"]);
     }
 }

@@ -353,7 +353,7 @@ fn compare_notes(
         let o_note = original.iter().find(|n| n.id == r_note.id).or_else(|| original.get(idx));
         if let Some(o_note) = o_note {
             let blocks = compare_in(&o_note.blocks, &r_note.blocks, author, date, opts, next_id, combine);
-            out.push(Note { id: r_note.id, blocks, custom_mark: r_note.custom_mark });
+            out.push(Note { id: r_note.id, blocks, custom_mark: r_note.custom_mark, label: r_note.label.clone() });
         } else {
             out.push(r_note.clone());
         }
