@@ -36,7 +36,7 @@ Wide diagrams (`flowchart LR`, `sequenceDiagram`, PlantUML, Graphviz DOT, D2) au
 - ```` ```animated-chart ```` / ```` ```waterfall ```` — native bar / waterfall chart with per-bar staggered `Wipe(Bottom)` choreography, dashed `target` SLA reference line (`Wipe(Left)`), and `Zoom`-in peak callout badge
 - ```` ```sankey ```` — multi-stage **animated flow / Sankey diagram** (`stages`, `flows`) cascading left-to-right via `Wipe(Left)` with automatic conversion `%` badges
 - ```` ```quiz ```` — interactive **click-triggered live quiz** (`question`, `options`, `explanation`) wired with native OOXML `AnimationTrigger::OnShapeClick` reveal badges, correct pulse, wrong-option dim, and explanation banner
-- ```` ```roadmap ```` / ```` ```gantt ```` — YAML-declarative **quarterly / milestone roadmap** (`periods: [Q1, Q2, Q3, Q4]`, `lanes: [{ name, items: [{ title, start, end, status, owner }] }]`, optional `milestones`) rendered as native swimlanes, horizontal phase bars, and diamond markers
+- ```` ```roadmap ```` / ```` ```gantt ```` — native **roadmap with swimlanes and milestones**. Set `periods` to the column labels and give each lane and item a `label`. Use a 1-based column number for `start`, a column count for `span`, and `milestone: true` to mark an item with ◆. [Example](#roadmap-example)
 - ```` ```bitfield ```` / ```` ```packet ```` — YAML-declarative **binary protocol / packet header** diagram (`bits: 32`, `fields: [{ name, bits, color, note }]`) rendered as proportional native shapes with bit ruler
 - ```` ```api ```` / ```` ```http ```` — YAML-declarative **API endpoint contract** card (`method`, `path`, `status`, `summary`, `request`, `response`) with color-coded method badge and side-by-side JSON panels
 - ```` ```adr ```` — YAML-declarative **Architecture Decision Record** card (`id`, `title`, `status: ACCEPTED|PROPOSED|DEPRECATED`, `context`, `decision`, `options: [{ name, chosen, pros, cons }]`, `consequences`)
@@ -57,6 +57,17 @@ Regular Markdown tables automatically right-align numeric columns and highlight 
 - `:::handout` / `:::doc-only` / `:::details` ... `:::` — omitted from PPTX slides to keep decks scannable, while unwrapped and rendered into DOCX/PDF handouts from the exact same Markdown source (with `vars:` expanded).
 - `design_system: ./brand.yaml` — point directly to a single-file brand YAML (either full `DesignTokens` YAML or flat shorthand like `primary`, `accent`, `font_heading`, `font_body`, `dark`) in frontmatter; works on both native filesystem and WASM in-memory loaders.
 
+### Roadmap example
+
+```roadmap
+periods: [Q1, Q2, Q3, Q4]
+lanes:
+  - label: Delivery
+    items:
+      - { label: Pilot, start: 1, span: 2 }
+      - { label: Launch, start: 3, milestone: true }
+```
+
 ### Native LaTeX Math (OMML)
 Both inline (`$E = mc^2$`) and display (`$$ ... $$`) equations compile into native PowerPoint OMML formulas—editable inside PowerPoint without rasterization.
 
@@ -73,7 +84,7 @@ Add motion with single-line directives:
 - `<!-- _animate: bullets -->` — reveal bullet paragraphs one click at a time (native `Fade` entrance)
 - `<!-- _animate: cards -->` — reveal each card/step one click at a time
 - `<!-- _animate: fade -->` — reveal each content shape on click
-- `<!-- _transition: morph 650ms -->` — automatically assigns matching `!!ibis-*` Morph names across consecutive slides so titles, cards, and visuals morph smoothly
+- `<!-- _transition: morph 650ms -->` — put this on the first slide of the pair to animate the move to the second. soraneDocs assigns matching `!!ibis-*` Morph names and writes the effect on the second slide in PPTX.
 
 ### Japanese Vertical Writing (`vertical`)
 Add `<!-- _layout: vertical -->` on a slide to render native East Asian vertical text (`TextBody.vertical = true`), ideal for Japanese quotes, statutory excerpts, or editorial openings.
