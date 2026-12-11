@@ -96,6 +96,29 @@ ibisOffice 本来のベンチマークと商用ライセンスについては [u
 - **PWA・認証ハブ・HTML 出力** — インストール可能な Web 版で文書ごとの `FileSystemFileHandle` 上書き保存、文字コード保持 CSV 保存、複数ウィンドウ起動、未保存タブ時の更新遅延、統一 Account Auth Hub（OAuth/OIDC、Google `refresh_token` 永続化、GitHub App Vault、Google Drive 保存）、macOS Passkey Associated Domains、構造化 HTML 出力に対応（[browser-html-export.md](browser-html-export.md)）。
 - **独立クレート構成・高速化・ビルド来歴** — upstream 統合時のコンフリクトを最小化するため `crates/sorane-pki`・`crates/sorane-vc`・`crates/sorane-identity`・`crates/sorane-format-kit`・`crates/sorane-workspace`・`crates/ibis-ocr`・`crates/ibis-asr`・`crates/ibis-wgpu-viewport` へ責務分離し、オプション feature（`data-sources` / `c2pa-provenance`）を整備。ホットパスキャッシュ最適化、CycloneDX 1.6 SBOM/CBOM 生成、Linux AppImage の GitHub Artifact Attestations に対応。
 
+## 対応ファイル形式と成熟度
+
+`soraneDocs` では、編集・保存・描画忠実度・回帰テスト網羅性に応じて対応形式を 3 段階の成熟度に分類しています。
+
+- **Production（実用・編集保存）**: 編集・ネイティブ保存または OOXML/XLSX/DOCX エクスポートと回帰テスト完備
+- **Mature Preview（構造化プレビュー）**: 公開サンプルまたは合成フィクスチャによる回帰テスト付きの構造化抽出・SVG/3D 可視化・XLSX 出力・署名検証（閲覧/変換中心）
+- **Basic / Experimental（基本プレビュー）**: メタデータ・テキスト・サマリ抽出中心（今後の改善計画は [format-maturity-roadmap.md](design/format-maturity-roadmap.md) を参照）
+
+| カテゴリ | 対応形式・拡張子 | 主な機能 | 成熟度 |
+| --- | --- | --- | --- |
+| **基本 Office & Markdown** | `.docx`, `.xlsx`, `.pptx`, `.md`, `.markdown` (CommonMark 0.31.2, Marp, Mermaid, PlantUML) | フル編集・保存・PDF/HTML/Markdown 書き出し | Production |
+| **OpenDocument & ハングル** | `.odt`, `.ods`, `.odp`, `.hwp`, `.hwpx` | 編集・保存（`.odt` ネイティブ保存、その他は OOXML/Markdown 変換） | Production / Mature Preview |
+| **固定レイアウト・電子書籍** | `.pdf`, `.xps`, `.oxps`, `.ofd`, `.epub`, `.idml` | ページ/テキスト/画像閲覧、FOI PDF 墨消し、Markdown 出力 | Mature Preview (`.pdf`) / Basic (`.idml`, `.ofd`) |
+| **日本語レガシーワープロ等** | `.jtd`, `.jtt`, `.jttc` (一太郎), `.oas`, `.oa2` (OASYS), `.xdw`, `.xbd` (DocuWorks), `.jsd`, `.jst`, `.jhd`, `.jhb` (旧ジャストシステム) | 読み取り専用プレビュー、HTML/DOCX 変換（一太郎）、バインダー・旧表計算検査 | Mature Preview (`.jtd`) / Basic (`.oas`, `.xdw`, `.jsd`/`.jhd`) |
+| **その他レガシー Office** | `.wpd`, `.wp6` (WordPerfect), `.uot` (UOF), `.one` (OneNote), `.pages`, `.numbers`, `.key` (iWork), `.pub` (Publisher), `.xsn` (InfoPath), `.vsd` (旧 Visio), `.vsdx` (Visio) | `.vsdx` 編集保存、`.wpd`/`.uot` DOCX 出力、`.xsn` SVG＋XLSX 出力、その他概要プレビュー | Production (`.vsdx`) / Mature Preview (`.xsn`) / Basic (`.wpd`, `.uot`, `.one`, iWork, `.pub`, `.vsd`) |
+| **電子申請・医療・行政 XML** | e-Tax/eLTAX (`.xtx`, `.xml`), e-Gov XML/ZIP (`XML+XSL+XMLDSig`), マイナポータル特定健診 CDA / 医療費通知 (`.xml`, `.zip`), JPO ST.96/ST.36 (`.xml`), Lawtext, ICBA 建築確認 XML, HL7 FHIR Bundle / CDA / v2, DICOM (`.dcm`), UKE, DPC | 構造化 Markdown、XLSX 出力（特定健診/医療費）、XMLDSig/XAdES 暗号署名検証、非診断用画像埋め込み | Mature Preview (Lawtext: Production) |
+| **財務・商取引・標準 XML/JSON** | XBRL / EDINET, Inline XBRL (`.xhtml`/`.htm`), TDnet ZIP, XBRL-JSON / XBRL-CSV (OIM), ISO 20022 (`pain.001`/`camt.053`/`pacs.008`), JP PINT / UBL 2.1, SDMX-ML/JSON, e-Stat XML/JSON, CALS/EC, MSPDI (`.xml`) | JP PINT ↔ XLSX 双方向、EDINET/OIM/ISO 20022/SDMX/CALS/EC → XLSX、SVG KPI/ガント図、Markdown | Production (JP PINT, EDINET) / Mature Preview (iXBRL, OIM, ISO 20022, SDMX, CALS/EC) / Basic (MSPDI) |
+| **オープンデータ・学術・技術文書** | CKAN, DCAT-AP (JSON-LD / RDF/XML), Data Package, OCDS, JATS (J-STAGE / PMC), TEI P5, NDL サーチ (OAI-PMH / SRU / DC-NDL), DITA / DocBook, LaTeX (`.tex`), AsciiDoc (`.adoc`), reStructuredText (`.rst`), SFNT フォント (`.ttf`, `.otf`), BPMN / Draw.io (`.bpmn`, `.drawio`, `.dio`) | データセット/論文/図面 Markdown サマリ、フォント見本 SVG・図表プレビュー | Mature Preview (DCAT/CKAN/OCDS/JATS/TEI/NDL/BPMN/Draw.io/フォント) / Basic (DITA/DocBook) |
+| **防災・公共交通** | 気象庁防災情報 XML, L-Alert / 公共情報コモンズ (`EDXLDistribution`), GTFS (`.zip`), GTFS-RT (`.pb`), NeTEx XML | 警報・フィード Markdown サマリ、路線・停留所テーブル | Mature Preview |
+| **地理空間・クラウドネイティブ GIS** | 法務省 登記所備付地図 XML/ZIP, SIMA (`.sim`), FlatGeobuf (`.fgb`), GeoParquet (`.parquet`), PMTiles (`.pmtiles`), 3D Tiles (`tileset.json`/`.b3dm`), CityGML/PLATEAU, 基盤地図情報 GML/DEM, 国土数値情報 (GeoJSON ZIP / JPGIS), J-LandXML, GeoJSON, Shapefile, KML/KMZ, GPX, GeoTIFF, GeoPackage (`.gpkg`), LAS/LAZ | 2D SVG 地図・範囲プレビュー、3D WebGPU ビューポート（PLATEAU/IFC/B3DM）、GeoPackage XLSX＋Web/Desktop パリティ、GeoParquet メタデータ | Mature Preview (2D GIS/地図XML/SIMA/FGB/PMTiles/GeoPackage/3D Tiles 範囲) / Basic (LAS/LAZ) |
+| **CAD・BIM** | `.dxf`, `.sfc`, `.p21`, `.sfz`, `.p2z` (SXF), `.jww` (Jw_cad), `.ifc`, `.glb`, `.obj`, `.stl` | 2D SVG 投影（JWW 点・寸法線対応）、3D ビューポート（IFC/GLB/OBJ/STL）、部材検査 | Mature Preview (DXF/SXF/IFC/JWW) |
+| **表計算・DB・PIM・書庫・セキュリティ** | `.csv`, `.tsv`, `.parquet`, `.arrow`, `.avro`, `.sqlite`, `.mdb`/`.accdb`, `.edb`/`.sdb`, `.ost`/`.pst`, `.dbf`, `.h5`/`.hdf5`, `.npy`/`.npz`/`.safetensors`, `.eml`/`.msg`/`.mbox`, `.ics`/`.vcf`, `.zip`/`.7z`/`.lzh`, CycloneDX SBOM/CBOM, SPDX 2.3/3.0, CSAF 2.0, OpenVEX, SARIF, OSV, PKI/C2PA/VC | 横断 SQL（Turso）、XLSX エクスポート、PQC 移行台帳、電子署名/C2PA 検証、メール/書庫一覧 | Production (CSV/Parquet/SQLite/SBOM/SPDX) / Mature Preview (Access/PKI/VC/PIM/Email/Archive) / Basic (`.edb`, `.ost`/`.pst`, `.h5`) |
+
 ## 現時点での upstream との差異・運用方針
 
 upstream `main` とのコミット・機能単位の対比は [docs/fork-feature-differences.md](fork-feature-differences.md) に、クレート構成や配線チェックリストは [docs/developer-guide-ja.md](developer-guide-ja.md) にまとめています。
