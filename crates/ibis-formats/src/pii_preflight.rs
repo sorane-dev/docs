@@ -370,6 +370,80 @@ pub fn inspect_egov_submission_package(
     issues
 }
 
+/// One item in the unified pre-submission administrative/cloud preflight checklist.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubmissionChecklistItem {
+    pub category: &'static str,
+    pub passed: bool,
+    pub detail: String,
+}
+
+/// Run a unified pre-submission check covering PII/hidden data, cloud
+/// identifiers, e-Gov filename/size limits, embedded fonts, and signature/VC state.
+pub fn build_submission_preflight_checklist(
+    presentation: &Presentation,
+    file_name: &str,
+    byte_size: usize,
+    max_bytes: usize,
+    has_signature_or_vc: bool,
+) -> Vec<SubmissionChecklistItem> {
+    let report = inspect_presentation_pii(presentation);
+    let pii_issue_count = report.hidden_slides
+        + report.notes_count
+        + report.comments_count
+        + report.hidden_sheets
+        + report.sensitive_pattern_hits;
+    let egov_issues = inspect_egov_submission_package(file_name, byte_size, max_bytes);
+
+    vec![
+        SubmissionChecklistItem {
+            category: "PII / 隠しデータ",
+            passed: pii_issue_count == 0,
+            detail: if pii_issue_count == 0 {
+                "非表示スライド・ノート・コメント・個人情報パターンは検出されませんでした。".to_string()
+            } else {
+                format!("{pii_issue_count} 件の個人情報・非表示データを検出しました。")
+            },
+        },
+        SubmissionChecklistItem {
+            category: "クラウド識別子",
+            passed: report.cloud_identifier_hits == 0,
+            detail: if report.cloud_identifier_hits == 0 {
+                "ARN / OCID / Access Key / Subscription ID は検出されませんでした。".to_string()
+            } else {
+                format!("{} 件のクラウド識別子を検出しました。", report.cloud_identifier_hits)
+            },
+        },
+        SubmissionChecklistItem {
+            category: "e-Gov / 電子申請制約",
+            passed: egov_issues.is_empty(),
+            detail: if egov_issues.is_empty() {
+                format!("ファイル名・サイズ（{byte_size} bytes）は制約内です。")
+            } else {
+                egov_issues.join(" / ")
+            },
+        },
+        SubmissionChecklistItem {
+            category: "フォント埋め込み",
+            passed: !presentation.fonts.is_empty(),
+            detail: if presentation.fonts.is_empty() {
+                "埋め込みフォントはありません（PDF出力時は環境依存文字・外字に注意してください）。".to_string()
+            } else {
+                format!("{} 種類のフォントが埋め込まれています。", presentation.fonts.len())
+            },
+        },
+        SubmissionChecklistItem {
+            category: "電子署名 / VC",
+            passed: has_signature_or_vc,
+            detail: if has_signature_or_vc {
+                "署名または検証可能資格情報（VC）が付与されています。".to_string()
+            } else {
+                "未署名（提出要件に応じて JPKI / PAdES / VC 付与を検討してください）。".to_string()
+            },
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,5 +514,26 @@ mod tests {
         let long_name = format!("{}.pdf", "a".repeat(120));
         let long_issues = inspect_egov_submission_package(&long_name, 100, 1000);
         assert_eq!(long_issues.len(), 1);
+    }
+
+    #[test]
+    fn builds_unified_submission_preflight_checklist() {
+        let blank = crate::blank::blank_file(crate::Kind::Presentation).unwrap();
+        let mut opened = crate::save::open(blank).unwrap();
+        opened.presentation.slides[0].notes = "arn:aws:s3:::gov-bucket".to_string();
+
+        let items = build_submission_preflight_checklist(
+            &opened.presentation,
+            "submission_2026.pdf",
+            2048,
+            10 * 1024 * 1024,
+            false,
+        );
+        assert_eq!(items.len(), 5);
+        assert!(!items[0].passed); // PII / hidden data (speaker notes)
+        assert!(items[1].passed);  // Cloud identifiers (notes are not scanned as body)
+        assert!(items[2].passed);  // e-Gov package constraints
+        assert!(!items[3].passed); // Embedded fonts (none)
+        assert!(!items[4].passed); // Signature / VC (false)
     }
 }

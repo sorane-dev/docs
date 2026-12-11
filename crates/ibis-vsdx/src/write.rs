@@ -59,6 +59,7 @@ struct Shape {
     frame: PdfRect,
     fill: [u8; 3],
     label: String,
+    image: Option<(String, Vec<u8>)>,
 }
 
 #[derive(Clone, Copy)]
@@ -103,6 +104,36 @@ impl Drawing {
         label: impl Into<String>,
         fill: [u8; 3],
     ) -> Result<ShapeId> {
+        self.add_shape_internal(kind, frame, label, fill, None)
+    }
+
+    /// Add a shape with an embedded image media payload (`png`, `jpeg`, or `svg`).
+    pub fn add_image_shape(
+        &mut self,
+        kind: ShapeKind,
+        frame: PdfRect,
+        label: impl Into<String>,
+        fill: [u8; 3],
+        ext: impl Into<String>,
+        data: Vec<u8>,
+    ) -> Result<ShapeId> {
+        let ext = ext.into().trim().to_ascii_lowercase();
+        let image = if !data.is_empty() && matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "svg") {
+            Some((ext, data))
+        } else {
+            None
+        };
+        self.add_shape_internal(kind, frame, label, fill, image)
+    }
+
+    fn add_shape_internal(
+        &mut self,
+        kind: ShapeKind,
+        frame: PdfRect,
+        label: impl Into<String>,
+        fill: [u8; 3],
+        image: Option<(String, Vec<u8>)>,
+    ) -> Result<ShapeId> {
         self.check_item_limit()?;
         self.check_frame(frame)?;
         let label = label.into();
@@ -117,6 +148,7 @@ impl Drawing {
             frame,
             fill,
             label,
+            image,
         });
         Ok(ShapeId(self.shapes.len()))
     }
@@ -168,40 +200,66 @@ impl Drawing {
 
     pub fn to_vsdx(&self) -> Result<Vec<u8>> {
         let mut zip = Writer::new();
-        let mut add = |name, xml: &str| {
-            zip.add(name, EntryMeta::new(), xml.as_bytes())
+        let mut add = |name: &str, bytes: &[u8]| {
+            zip.add(name, EntryMeta::new(), bytes)
                 .map_err(|e| Error::new(e.to_string()))
         };
-        add("[Content_Types].xml", CONTENT_TYPES)?;
+        add("[Content_Types].xml", CONTENT_TYPES.as_bytes())?;
         add(
             "_rels/.rels",
-            &relationship("document", "visio/document.xml"),
+            relationship("document", "visio/document.xml").as_bytes(),
         )?;
         add(
             "visio/document.xml",
-            &format!(r#"<VisioDocument xmlns="{VISIO}"/>"#),
+            format!(r#"<VisioDocument xmlns="{VISIO}"/>"#).as_bytes(),
         )?;
         add(
             "visio/_rels/document.xml.rels",
-            &relationship("pages", "pages/pages.xml"),
+            relationship("pages", "pages/pages.xml").as_bytes(),
         )?;
         add(
             "visio/pages/pages.xml",
-            &format!(
+            format!(
                 r#"<Pages xmlns="{VISIO}" xmlns:r="{REL}"><Page ID="0" Name="Page-1" NameU="Page-1"><PageSheet><Cell N="PageWidth" V="{}"/><Cell N="PageHeight" V="{}"/></PageSheet><Rel r:id="rId1"/></Page></Pages>"#,
                 self.width / 72.0,
                 self.height / 72.0,
-            ),
+            )
+            .as_bytes(),
         )?;
         add(
             "visio/pages/_rels/pages.xml.rels",
-            &relationship("page", "page1.xml"),
+            relationship("page", "page1.xml").as_bytes(),
         )?;
-        let page = self.page_xml();
+
+        let mut image_rels: Vec<Option<String>> = vec![None; self.shapes.len()];
+        let mut rels_xml = String::new();
+        let mut media_index = 0usize;
+        for (i, shape) in self.shapes.iter().enumerate() {
+            if let Some((ext, data)) = &shape.image {
+                media_index += 1;
+                let rid = format!("rId{media_index}");
+                let file = format!("image{media_index}.{ext}");
+                add(&format!("visio/media/{file}"), data)?;
+                write!(
+                    rels_xml,
+                    r#"<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/{file}"/>"#,
+                )
+                .unwrap();
+                image_rels[i] = Some(rid);
+            }
+        }
+        if !rels_xml.is_empty() {
+            let page_rels = format!(
+                r#"<Relationships xmlns="{PACKAGE_REL}">{rels_xml}</Relationships>"#
+            );
+            add("visio/pages/_rels/page1.xml.rels", page_rels.as_bytes())?;
+        }
+
+        let page = self.page_xml(&image_rels);
         if page.len() > MAX_PART {
             return Err(Error::new("Drawing page is too large"));
         }
-        add("visio/pages/page1.xml", &page)?;
+        add("visio/pages/page1.xml", page.as_bytes())?;
         zip.finish().map_err(|e| Error::new(e.to_string()))
     }
 
@@ -224,14 +282,15 @@ impl Drawing {
         }
     }
 
-    fn page_xml(&self) -> String {
-        let mut out = format!(r#"<PageContents xmlns="{VISIO}"><Shapes>"#);
+    fn page_xml(&self, image_rels: &[Option<String>]) -> String {
+        let mut out = format!(r#"<PageContents xmlns="{VISIO}" xmlns:r="{REL}"><Shapes>"#);
         // Lay connectors under the shapes. IDs are independent of paint order.
         for (i, connector) in self.connectors.iter().enumerate() {
             self.write_connector(&mut out, self.shapes.len() + 1 + i, connector);
         }
         for (i, shape) in self.shapes.iter().enumerate() {
-            self.write_shape(&mut out, i + 1, shape);
+            let rid = image_rels.get(i).and_then(|v| v.as_deref());
+            self.write_shape(&mut out, i + 1, shape, rid);
         }
         out.push_str("</Shapes>");
         if !self.connectors.is_empty() {
@@ -252,14 +311,15 @@ impl Drawing {
         out
     }
 
-    fn write_shape(&self, out: &mut String, id: usize, shape: &Shape) {
+    fn write_shape(&self, out: &mut String, id: usize, shape: &Shape, image_rid: Option<&str>) {
         let PdfRect { x0, y0, x1, y1 } = shape.frame;
         let (w, h) = (
             (f64::from(x1) - f64::from(x0)) / 72.0,
             (f64::from(y1) - f64::from(y0)) / 72.0,
         );
         let top = self.height - f64::from(y0);
-        write!(out, r#"<Shape ID="{id}" Type="Shape">"#).unwrap();
+        let shape_type = if image_rid.is_some() { "Foreign" } else { "Shape" };
+        write!(out, r#"<Shape ID="{id}" Type="{shape_type}">"#).unwrap();
         for (key, value) in [
             ("PinX", f64::from(x0) / 72.0 + w / 2.0),
             ("PinY", top / 72.0 - h / 2.0),
@@ -316,6 +376,13 @@ impl Drawing {
             write!(out, r#"<Row IX="{}"><Cell N="X" V="{}" F="Width*{x}"/><Cell N="Y" V="{}" F="Height*{y}"/><Cell N="Type" V="0"/></Row>"#, side.index(), w * x, h * y).unwrap();
         }
         out.push_str("</Section>");
+        if let Some(rid) = image_rid {
+            write!(
+                out,
+                r#"<ForeignData ForeignType="Bitmap"><Rel r:id="{rid}"/></ForeignData>"#
+            )
+            .unwrap();
+        }
         if !shape.label.is_empty() {
             out.push_str(r##"<Section N="Character"><Row IX="0"><Cell N="Font" V="Arial"/><Cell N="AsianFont" V="Yu Gothic"/><Cell N="Size" V="0.1666666666666667"/></Row></Section>"##);
             write!(
@@ -402,6 +469,10 @@ fn relationship(kind: &str, target: &str) -> String {
 
 const CONTENT_TYPES: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="png" ContentType="image/png"/>
+<Default Extension="jpg" ContentType="image/jpeg"/>
+<Default Extension="jpeg" ContentType="image/jpeg"/>
+<Default Extension="svg" ContentType="image/svg+xml"/>
 <Override PartName="/visio/document.xml" ContentType="application/vnd.ms-visio.drawing.main+xml"/>
 <Override PartName="/visio/pages/pages.xml" ContentType="application/vnd.ms-visio.pages+xml"/>
 <Override PartName="/visio/pages/page1.xml" ContentType="application/vnd.ms-visio.page+xml"/>
@@ -428,6 +499,11 @@ impl Drawing {
             number(size, "PageWidth")? * 72.0,
             number(size, "PageHeight")? * 72.0,
         )?;
+        let page_rels = if zip.contains("visio/pages/_rels/page1.xml.rels") {
+            super::relationships(&zip, "visio/pages/page1.xml")?
+        } else {
+            Vec::new()
+        };
         let content = part(&zip, "visio/pages/page1.xml")?;
         let page = xml(&content)?;
         let root = page.root_element();
@@ -503,12 +579,22 @@ impl Drawing {
                 .filter(|n| n.is_text())
                 .filter_map(|n| n.text())
                 .collect();
-            drawing.add_shape(
-                kind,
-                frame,
-                label,
-                [(color >> 16) as u8, (color >> 8) as u8, color as u8],
-            )?;
+            let rgb = [(color >> 16) as u8, (color >> 8) as u8, color as u8];
+            if let Some(foreign) = child(node, "ForeignData")
+                && let Some(rid) = super::rel_id(foreign)
+                && let Some(target) = page_rels
+                    .iter()
+                    .find(|rel| rel.id == rid)
+                    .and_then(|rel| rel.target_part("visio/pages/page1.xml"))
+                && let Some(data) = zip
+                    .read_bounded(&target, MAX_PART)
+                    .map_err(|e| Error::new(e.to_string()))?
+            {
+                let ext = target.rsplit('.').next().unwrap_or("png");
+                drawing.add_image_shape(kind, frame, label, rgb, ext, data)?;
+            } else {
+                drawing.add_shape(kind, frame, label, rgb)?;
+            }
         }
 
         let mut links = std::collections::HashMap::new();
@@ -656,5 +742,52 @@ mod tests {
 
         let container = crate::VsdxContainer::from_bytes(bytes.into()).unwrap();
         container.interpret_page_scene(0).unwrap();
+    }
+
+    #[test]
+    fn round_trips_image_shape_and_renders_bitmap_in_scene() {
+        // Minimal 1x1 RGBA PNG
+        const PNG_1X1: &[u8] = &[
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        let mut drawing = Drawing::new(400.0, 300.0).unwrap();
+        let s1 = drawing
+            .add_image_shape(
+                ShapeKind::RoundedRectangle,
+                PdfRect { x0: 40.0, y0: 40.0, x1: 140.0, y1: 140.0 },
+                "Cloud Gateway",
+                [226, 232, 240],
+                "png",
+                PNG_1X1.to_vec(),
+            )
+            .unwrap();
+        let s2 = drawing
+            .add_shape(
+                ShapeKind::Rectangle,
+                PdfRect { x0: 220.0, y0: 40.0, x1: 340.0, y1: 140.0 },
+                "Target",
+                [240, 244, 248],
+            )
+            .unwrap();
+        drawing.connect((s1, Side::Right), (s2, Side::Left)).unwrap();
+
+        let bytes = drawing.to_vsdx().unwrap();
+        let parsed = Drawing::from_vsdx(&bytes).unwrap();
+        assert_eq!(parsed.shapes().count(), 2);
+        assert_eq!(parsed.connectors().count(), 1);
+
+        let container = crate::VsdxContainer::from_bytes(bytes.into()).unwrap();
+        let scene = container.interpret_page_scene(0).unwrap();
+        assert!(
+            scene
+                .display_list
+                .iter()
+                .any(|cmd| matches!(cmd, ibis_pdf::DisplayCmd::DrawImage { .. })),
+            "expected DrawImage command from ForeignData bitmap"
+        );
     }
 }

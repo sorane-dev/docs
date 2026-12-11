@@ -35,7 +35,13 @@ pub(crate) fn from_presentation(presentation: &Presentation) -> Result<Vec<u8>, 
         if matches!(shape.kind, ShapeKind::Line(_)) {
             continue;
         }
-        let (kind, sites, fill_rgb, label): (_, &[Option<Side>], [u8; 3], String) = match &shape.kind {
+        let (kind, sites, fill_rgb, label, image_payload): (
+            _,
+            &[Option<Side>],
+            [u8; 3],
+            String,
+            Option<(&'static str, Vec<u8>)>,
+        ) = match &shape.kind {
             ShapeKind::Auto(auto) => {
                 if shape.rotation != 0 || shape.flip_h || shape.flip_v {
                     return Err(unsupported());
@@ -63,7 +69,7 @@ pub(crate) fn from_presentation(presentation: &Presentation) -> Result<Vec<u8>, 
                     .as_ref()
                     .map(|body| body.text())
                     .unwrap_or_default();
-                (kind, sites, [fill.rgb.r(), fill.rgb.g(), fill.rgb.b()], label)
+                (kind, sites, [fill.rgb.r(), fill.rgb.g(), fill.rgb.b()], label, None)
             }
             ShapeKind::Picture(pic) => {
                 if shape.rotation != 0 || shape.flip_h || shape.flip_v {
@@ -76,7 +82,20 @@ pub(crate) fn from_presentation(presentation: &Presentation) -> Result<Vec<u8>, 
                 } else {
                     pic.alt_text.description.clone()
                 };
-                (DiagramShape::RoundedRectangle, &CARDINAL, [226, 232, 240], label)
+                let media_payload = presentation
+                    .media
+                    .iter()
+                    .find(|m| m.id == pic.media)
+                    .and_then(|m| {
+                        let ext = match m.format {
+                            ibis_doc_model::MediaFormat::Png => "png",
+                            ibis_doc_model::MediaFormat::Jpeg => "jpeg",
+                            ibis_doc_model::MediaFormat::Svg => "svg",
+                            _ => return None,
+                        };
+                        Some((ext, m.data.to_vec()))
+                    });
+                (DiagramShape::RoundedRectangle, &CARDINAL, [226, 232, 240], label, media_payload)
             }
             _ => return Err(unsupported()),
         };
@@ -87,9 +106,15 @@ pub(crate) fn from_presentation(presentation: &Presentation) -> Result<Vec<u8>, 
             x1: (points(frame.x) + points(frame.width)) as f32,
             y1: (points(frame.y) + points(frame.height)) as f32,
         };
-        let id = drawing
-            .add_shape(kind, rect, label, fill_rgb)
-            .map_err(|e| e.to_string())?;
+        let id = if let Some((ext, data)) = image_payload {
+            drawing
+                .add_image_shape(kind, rect, label, fill_rgb, ext, data)
+                .map_err(|e| e.to_string())?
+        } else {
+            drawing
+                .add_shape(kind, rect, label, fill_rgb)
+                .map_err(|e| e.to_string())?
+        };
         ids.insert(shape.id.0, (id, sites));
     }
     for shape in &slide.shapes {

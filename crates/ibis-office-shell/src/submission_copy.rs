@@ -41,6 +41,7 @@ struct PreparedCopy {
     bytes: Arc<[u8]>,
     changes: Changes,
     pii: PiiPreflightReport,
+    embedded_fonts: usize,
 }
 
 fn prepare_copy_bytes(bytes: &[u8], kind: Kind) -> Result<PreparedCopy, String> {
@@ -76,10 +77,12 @@ fn prepare_copy_bytes(bytes: &[u8], kind: Kind) -> Result<PreparedCopy, String> 
     let bytes = Arc::<[u8]>::from(output);
     let reopened = ibis_formats::open(bytes.clone()).map_err(|error| error.to_string())?;
     let pii = inspect_presentation_pii(&reopened.presentation);
+    let embedded_fonts = reopened.presentation.fonts.len();
     Ok(PreparedCopy {
         bytes,
         changes,
         pii,
+        embedded_fonts,
     })
 }
 
@@ -322,6 +325,17 @@ impl BaseEditor {
         }
         for issue in egov_issues {
             extra_warnings.push(format!("• e-Gov / 電子申請チェック: {issue}"));
+        }
+        if copy.embedded_fonts == 0 {
+            extra_warnings.push(
+                "• 埋め込みフォント: なし（PDF 提出時は環境依存文字・外字のフォント埋め込みを確認してください）"
+                    .to_string(),
+            );
+        } else {
+            extra_warnings.push(format!(
+                "• 埋め込みフォント: {} 種類（確認済み）",
+                copy.embedded_fonts
+            ));
         }
         let extra_block = if extra_warnings.is_empty() {
             String::new()
