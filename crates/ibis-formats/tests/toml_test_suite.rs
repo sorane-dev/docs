@@ -89,7 +89,7 @@ fn toml_test_suite_structured_preview_baseline() {
         valid_files.len()
     );
     assert!(
-        invalid_rejected >= 476,
+        invalid_rejected >= 509,
         "toml-test invalid rejection regression: {invalid_rejected}/{}",
         invalid_files.len()
     );
