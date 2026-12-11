@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
 use crate::Error;
 
@@ -294,7 +294,12 @@ fn parse_xsd_types(xsd_bytes: &[u8]) -> HashMap<String, String> {
     let Ok(text) = std::str::from_utf8(xsd_bytes) else {
         return map;
     };
-    let Ok(doc) = Document::parse(text.trim_start_matches('\u{FEFF}')) else {
+    let Ok(doc) = crate::format_util::parse_xml_bounded(
+        text.trim_start_matches('\u{FEFF}'),
+        "InfoPath XSD",
+        crate::format_util::DEFAULT_MAX_XML_BYTES,
+        crate::format_util::DEFAULT_MAX_XML_NODES,
+    ) else {
         return map;
     };
     for node in doc.descendants().filter(|n| n.is_element()) {
@@ -329,7 +334,12 @@ fn parse_view_xsl_labels(xsl_bytes: &[u8], out: &mut HashMap<String, String>) {
     let Ok(text) = std::str::from_utf8(xsl_bytes) else {
         return;
     };
-    let Ok(doc) = Document::parse(text.trim_start_matches('\u{FEFF}')) else {
+    let Ok(doc) = crate::format_util::parse_xml_bounded(
+        text.trim_start_matches('\u{FEFF}'),
+        "InfoPath XSL",
+        crate::format_util::DEFAULT_MAX_XML_BYTES,
+        crate::format_util::DEFAULT_MAX_XML_NODES,
+    ) else {
         return;
     };
     for tr in doc
@@ -394,7 +404,12 @@ pub fn inspect_infopath(data: &[u8]) -> Result<InfoPathSummary, Error> {
 
         if let Some(xsf_bytes) = find_file("manifest.xsf") {
             if let Ok(xsf_str) = std::str::from_utf8(xsf_bytes) {
-                if let Ok(doc) = Document::parse(xsf_str.trim_start_matches('\u{FEFF}')) {
+                if let Ok(doc) = crate::format_util::parse_xml_bounded(
+                    xsf_str.trim_start_matches('\u{FEFF}'),
+                    "InfoPath manifest.xsf",
+                    crate::format_util::DEFAULT_MAX_XML_BYTES,
+                    crate::format_util::DEFAULT_MAX_XML_NODES,
+                ) {
                     let root = doc.root_element();
                     if let Some(name) = root.attribute("name").filter(|s| !s.is_empty()) {
                         form_name = name.to_string();
@@ -426,7 +441,12 @@ pub fn inspect_infopath(data: &[u8]) -> Result<InfoPathSummary, Error> {
         let mut fields = Vec::new();
         if let Some(tmpl_bytes) = find_file("template.xml") {
             if let Ok(tmpl_str) = std::str::from_utf8(tmpl_bytes) {
-                if let Ok(doc) = Document::parse(tmpl_str.trim_start_matches('\u{FEFF}')) {
+                if let Ok(doc) = crate::format_util::parse_xml_bounded(
+                    tmpl_str.trim_start_matches('\u{FEFF}'),
+                    "InfoPath template.xml",
+                    crate::format_util::DEFAULT_MAX_XML_BYTES,
+                    crate::format_util::DEFAULT_MAX_XML_NODES,
+                ) {
                     collect_xml_fields(
                         doc.root_element(),
                         "",
@@ -450,10 +470,14 @@ pub fn inspect_infopath(data: &[u8]) -> Result<InfoPathSummary, Error> {
         });
     }
 
-    let text = std::str::from_utf8(data)
-        .map_err(|_| Error::new("InfoPath XML is not valid UTF-8"))?
-        .trim_start_matches('\u{FEFF}');
-    let doc = Document::parse(text).map_err(|e| Error::xml("InfoPath XML", e))?;
+    let text = crate::format_util::decode_xml_bytes(data);
+    let clean = crate::format_util::strip_external_doctype(&text);
+    let doc = crate::format_util::parse_xml_bounded(
+        &clean,
+        "InfoPath XML",
+        crate::format_util::DEFAULT_MAX_XML_BYTES,
+        crate::format_util::DEFAULT_MAX_XML_NODES,
+    )?;
 
     let mut solution_version = None;
     let mut product_version = None;
@@ -608,6 +632,75 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     Ok(out)
 }
 
+fn text_cell(s: &str) -> ibis_doc_model::CellValue {
+    ibis_doc_model::CellValue::Text(s.to_string().into())
+}
+
+/// Open an InfoPath form XML or `.xsn` template as a multi-sheet XLSX workbook.
+pub fn open_workbook(data: &[u8]) -> Result<crate::Opened, Error> {
+    let s = inspect_infopath(data)?;
+    crate::workbook_assembly::assemble(|tpl| {
+        let mut sheets = Vec::new();
+        let mut info_rows = vec![vec![text_cell("項目"), text_cell("値")]];
+        info_rows.push(vec![text_cell("フォーム名"), text_cell(&s.form_name)]);
+        info_rows.push(vec![
+            text_cell("種別"),
+            text_cell(if s.is_template_xsn {
+                "InfoPath テンプレート (.xsn CAB)"
+            } else {
+                "InfoPath フォーム XML"
+            }),
+        ]);
+        if let Some(sv) = &s.solution_version {
+            info_rows.push(vec![text_cell("solutionVersion"), text_cell(sv)]);
+        }
+        if let Some(pv) = &s.product_version {
+            info_rows.push(vec![text_cell("productVersion"), text_cell(pv)]);
+        }
+        if !s.views.is_empty() {
+            info_rows.push(vec![text_cell("定義ビュー"), text_cell(&s.views.join(", "))]);
+        }
+        sheets.push((
+            "概要".to_string(),
+            crate::workbook_assembly::table_sheet(tpl, info_rows)?,
+        ));
+
+        let mut field_rows = vec![vec![
+            text_cell("パス"),
+            text_cell("ラベル"),
+            text_cell("値"),
+            text_cell("XSD型"),
+        ]];
+        for f in &s.fields {
+            field_rows.push(vec![
+                text_cell(&f.path),
+                text_cell(&f.label),
+                text_cell(&f.value),
+                text_cell(f.xsd_type.as_deref().unwrap_or("")),
+            ]);
+        }
+        sheets.push((
+            "フィールド".to_string(),
+            crate::workbook_assembly::table_sheet(tpl, field_rows)?,
+        ));
+
+        if !s.cab_files.is_empty() {
+            let mut cab_rows = vec![vec![text_cell("ファイル名"), text_cell("サイズ (bytes)")]];
+            for (name, sz) in &s.cab_files {
+                cab_rows.push(vec![
+                    text_cell(name),
+                    ibis_doc_model::CellValue::Number(*sz as f64),
+                ]);
+            }
+            sheets.push((
+                "CAB構成".to_string(),
+                crate::workbook_assembly::table_sheet(tpl, cab_rows)?,
+            ));
+        }
+        Ok(sheets)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -731,5 +824,14 @@ mod tests {
         assert!(svg.contains("[InfoPath XSN]"));
         assert!(svg.contains("合計金額"));
         assert!(svg.contains("(xsd:integer)"));
+
+        let wb = open_workbook(&cab).expect("xsn workbook");
+        let names: Vec<_> = wb
+            .presentation
+            .slides
+            .iter()
+            .filter_map(|s| s.name.as_deref())
+            .collect();
+        assert_eq!(names, vec!["概要", "フィールド", "CAB構成"]);
     }
 }
