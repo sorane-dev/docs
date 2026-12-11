@@ -58,6 +58,7 @@ sorane-format-kit.workspace = true
 sorane-pki.workspace = true
 j2k-rs = { workspace = true, features = ["color-managed-preview"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga", "tiff"] }
+png = "0.18"
 tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
 turbo-dom-layout = { version = "=0.8.9", default-features = false }
 turbo-dom-raster = "=0.8.9"
