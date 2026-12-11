@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use ibis_doc_model::{EMU_PER_POINT, Fill, LineEnd, Presentation, ShapeKind};
 use ibis_pdf::PdfRect;
 use ibis_vsdx::write::{Drawing, ShapeKind as DiagramShape, Side};
+pub use ibis_vsdx::stencil::{VssxMaster, parse_vssx_masters};
 
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn is_visio_path(path: &std::path::Path) -> bool {

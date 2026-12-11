@@ -21,6 +21,7 @@ mod geometry;
 mod gradient;
 mod theme;
 pub mod diagram;
+pub mod stencil;
 pub mod write;
 
 use geometry::{dashed_line, elliptical_arc, rounded_polygon, straight_vertices, triangle_arrow};

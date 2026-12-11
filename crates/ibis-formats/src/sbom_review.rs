@@ -51,7 +51,8 @@ pub use sarif_vex::{
 pub use supply_chain_audit::{
     SlsaAuditReport, SlsaCheck, WorkflowFinding, audit_github_workflow,
     audit_github_workflow_sarif, audit_slsa_provenance, diff_lockfiles, diff_lockfiles_markdown,
-    slsa_audit_xlsx, triage_license_and_export_xlsx,
+    export_exception_requests_markdown, generate_oss_intake_review_xlsx,
+    generate_third_party_notices_markdown, slsa_audit_xlsx, triage_license_and_export_xlsx,
 };
 
 type Package = (String, String);

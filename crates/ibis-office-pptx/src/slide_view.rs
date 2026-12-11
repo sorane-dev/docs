@@ -144,6 +144,10 @@ impl BaseEditor {
                 this.drop_picture_files(paths.paths(), window.mouse_position(), window, cx);
                 cx.stop_propagation();
             }))
+            .on_drop(cx.listener(|this, dragged: &crate::visio_stencil::DraggedStencil, window, cx| {
+                crate::visio_stencil::drop_dragged_stencil(this, dragged, window.mouse_position(), window, cx);
+                cx.stop_propagation();
+            }))
             .on_action(cx.listener(|this, _: &IncreaseFontSize, window, cx| {
                 cx.stop_propagation();
                 this.step_font_size_of_text(true, window, cx);

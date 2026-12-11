@@ -2096,8 +2096,15 @@ vsdx.stencil.tool.select	Select Tool
 vsdx.stencil.tool.arrow	Arrow Connector
 vsdx.stencil.tool.double-arrow	Double-Arrow Connector
 vsdx.stencil.tool.line	Line Connector
+vsdx.stencil.tool.elbow-arrow	Elbow Arrow Connector
+vsdx.stencil.tool.elbow-double-arrow	Elbow Double-Arrow
 vsdx.stencil.section.cloud	Cloud & Zone Cards
 vsdx.stencil.section.icons	SVG Icon Packs
+vsdx.stencil.icons.search	Click & type to filter icons…
+vsdx.stencil.export-arch	Copy Selection as arch YAML
+vsdx.stencil.select-zone	Select Shapes in Zone
+vsdx.stencil.import-vssx	Import .vssx Stencil
+vsdx.stencil.section.vssx	Imported .vssx
 vsdx.stencil.cloud-aws	AWS
 vsdx.stencil.cloud-azure	Azure
 vsdx.stencil.cloud-gcp	Google Cloud
