@@ -1242,6 +1242,9 @@ pub fn open_tabular_workbook(data: &[u8]) -> Result<Option<crate::Opened>, Error
     if crate::ms_project::is_ms_project(data) {
         return crate::ms_project::open_workbook(data).map(Some);
     }
+    if crate::access::is_access(data) {
+        return crate::access::open_workbook(data).map(Some);
+    }
     if crate::xbrl::is_xbrl(data) {
         return crate::xbrl::open_workbook(data).map(Some);
     }
