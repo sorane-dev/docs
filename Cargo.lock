@@ -9824,6 +9824,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "ovba",
  "percent-encoding",
+ "png 0.18.1",
  "pulldown-cmark",
  "pure_jpegls",
  "quick-xml 0.42.0",
