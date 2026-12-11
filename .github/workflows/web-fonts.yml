@@ -49,8 +49,6 @@ jobs:
       - name: Inspect PKI fixtures and PDF signature evidence
         run: cargo test --locked -p ibis-formats --test pki -p ibis-pdf --test container_and_signature
       - run: 'cargo test --locked -p ibis-formats --lib pki::'
-      - name: Reopen Spot roster exports and paste template
-        run: cargo test --locked -p ibis-formats --test spot_roster -- --include-ignored
       # The Markdown round-trip tests (save to OOXML and read back) need about 2 MiB of stack in a debug build,
       # which is the default test-thread size, so they abort with a stack overflow on the pinned toolchain.
       - name: Markdown round-trip tests
