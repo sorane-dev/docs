@@ -477,7 +477,7 @@ pub fn download_and_install(entry: &IconPackEntry) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use ibis_ooxml::zip::{EntryMeta, Writer};
 
     #[test]
     fn parses_list_and_extracts_safe_svgs_from_zip() {
@@ -490,26 +490,21 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].provider, "dads");
 
-        let mut buf = Vec::new();
-        {
-            let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
-            let opts = zip::write::SimpleFileOptions::default();
-            zw.start_file("repo-main/assets/My Icon.svg", opts).unwrap();
-            zw.write_all(b"<svg xmlns='http://www.w3.org/2000/svg'><rect width='10' height='10'/></svg>").unwrap();
-            zw.start_file("repo-main/LICENSE", opts).unwrap();
-            zw.write_all(b"MIT License").unwrap();
-            zw.start_file("repo-main/invalid.svg", opts).unwrap();
-            zw.write_all(b"not an svg").unwrap();
-            zw.finish().unwrap();
-        }
+        let mut zip = Writer::new();
+        zip.add(
+            "repo-main/assets/My Icon.svg",
+            EntryMeta::new(),
+            b"<svg xmlns='http://www.w3.org/2000/svg'><rect width='10' height='10'/></svg>",
+        ).unwrap();
+        zip.add("repo-main/LICENSE", EntryMeta::new(), b"MIT License").unwrap();
+        zip.add("repo-main/invalid.svg", EntryMeta::new(), b"not an svg").unwrap();
+        let bytes = zip.finish().unwrap();
 
-        let tmp = std::env::temp_dir().join(format!("sorane-icon-pack-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        let count = install_icon_pack_zip_bytes(&tmp, &buf, None, None).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let count = install_icon_pack_zip_bytes(tmp.path(), &bytes, None, None).unwrap();
         assert_eq!(count, 1);
-        assert!(tmp.join("my-icon.svg").is_file());
-        assert!(tmp.join("LICENSE.txt").is_file());
-        assert!(!tmp.join("invalid.svg").exists());
-        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(tmp.path().join("my-icon.svg").is_file());
+        assert!(tmp.path().join("LICENSE.txt").is_file());
+        assert!(!tmp.path().join("invalid.svg").exists());
     }
 }
