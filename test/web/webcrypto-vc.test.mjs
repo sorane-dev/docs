@@ -14,9 +14,11 @@ import {
   getKeyInfo,
   getOrCreateKeyInfo,
   isDigitalCredentialsSupported,
+  registerPqcJwsVerifier,
   signEs256,
   submitOid4vpDirectPost,
   verifyEs256,
+  verifyJwsWithPublicJwk,
 } from "../../www/sorane-webcrypto-vc.js";
 
 test("WebCrypto ES256 keypair is non-extractable and yields deterministic RFC 7638 thumbprint", async () => {
@@ -176,6 +178,30 @@ test("buildHolderPasskeyBindingPayload produces canonical JSON and 51-byte SHA-2
   assert.equal(diBytes[0], 0x30);
   assert.equal(diBytes[1], 0x31);
   assert.equal(diBytes[18], 0x20);
+});
+
+test("verifyJwsWithPublicJwk dispatches EC P-256 to WebCrypto and AKP PQC to registered WASM verifier", async () => {
+  await clearKey("agile-ec-test");
+  const created = await generateNonExtractableEs256Key("agile-ec-test");
+  const input = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiIxIn0";
+  const sig = await signEs256("agile-ec-test", input);
+  assert.equal(await verifyJwsWithPublicJwk(created.publicJwk, input, sig), true);
+
+  registerPqcJwsVerifier((alg, pkB64u, _input, sigB64u) => {
+    return alg === "FN-DSA-512" && pkB64u === "AAAA" && sigB64u.length > 0;
+  });
+  try {
+    assert.equal(
+      await verifyJwsWithPublicJwk(
+        { kty: "AKP", alg: "FN-DSA-512", pub: "AAAA" },
+        "eyJhbGciOiJGTi1EU0EtNTEyIn0.e30",
+        new Uint8Array([1, 2, 3])
+      ),
+      true
+    );
+  } finally {
+    registerPqcJwsVerifier(null);
+  }
 });
 
 

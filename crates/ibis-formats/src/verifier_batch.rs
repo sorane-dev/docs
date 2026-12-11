@@ -163,6 +163,11 @@ impl JwsVerifier for PqcJwsVerifier {
                 signing_input,
                 signature,
             ),
+            "FN-DSA-512" => sorane_pki::detached_sig::verify_fndsa512_raw(
+                &self.pk_bytes,
+                signing_input,
+                signature,
+            ),
             _ => false,
         }
     }
@@ -173,6 +178,7 @@ impl CoseDeviceVerifier for PqcJwsVerifier {
         match self.alg_name {
             "ML-DSA-65" => -49,
             "SLH-DSA-SHA2-128f" => -51,
+            "FN-DSA-512" => -52,
             _ => 0,
         }
     }
@@ -189,6 +195,7 @@ fn pqc_verifier_from_jwk(jwk: &Value) -> Option<PqcJwsVerifier> {
     let alg_name = match jwk["alg"].as_str() {
         Some("ML-DSA-65") => "ML-DSA-65",
         Some("SLH-DSA-SHA2-128f") => "SLH-DSA-SHA2-128f",
+        Some("FN-DSA-512") => "FN-DSA-512",
         _ => return None,
     };
     let pk_bytes = jwk["pub"].as_str().and_then(base64url_decode)?;

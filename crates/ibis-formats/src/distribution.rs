@@ -53,6 +53,8 @@ pub enum DistributionSignatureFormat {
     MlDsa65Detached,
     /// Post-quantum FIPS 205 `SLH-DSA-SHA2-128f` armored detached signature (`<file>.slhdsa.sig`).
     SlhDsaSha2_128fDetached,
+    /// Post-quantum FIPS 206 `FN-DSA-512` armored detached signature (`<file>.fndsa.sig`).
+    FnDsa512Detached,
 }
 
 /// Signing configuration for [`DistributionOptions::signing`].
@@ -447,6 +449,12 @@ pub fn prepare_distribution_packages(
                         &cfg.signer_label,
                     )?
                 }
+                DistributionSignatureFormat::FnDsa512Detached => {
+                    crate::detached_sig::export_fndsa512_public_key(
+                        &cfg.seed,
+                        &cfg.signer_label,
+                    )?
+                }
             };
             (Some(pk), Some(fp))
         } else {
@@ -713,6 +721,20 @@ pub fn prepare_distribution_packages(
                             Some(sig_text.into_bytes()),
                             Some(format!("{filename}.slhdsa.sig")),
                             Some("slhdsa_sha2_128f_detached".to_string()),
+                            Some(fp),
+                        )
+                    }
+                    DistributionSignatureFormat::FnDsa512Detached => {
+                        let (sig_text, fp) =
+                            crate::detached_sig::sign_fndsa512_detached(
+                                &final_bytes,
+                                &cfg.seed,
+                                &cfg.namespace,
+                            )?;
+                        (
+                            Some(sig_text.into_bytes()),
+                            Some(format!("{filename}.fndsa.sig")),
+                            Some("fndsa512_detached".to_string()),
                             Some(fp),
                         )
                     }
@@ -1168,6 +1190,11 @@ mod tests {
                 DistributionSignatureFormat::SlhDsaSha2_128fDetached,
                 "slhdsa_sha2_128f_detached",
                 ".age.slhdsa.sig",
+            ),
+            (
+                DistributionSignatureFormat::FnDsa512Detached,
+                "fndsa512_detached",
+                ".age.fndsa.sig",
             ),
         ] {
             let opts = DistributionOptions {

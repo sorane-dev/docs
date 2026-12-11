@@ -337,6 +337,63 @@ export async function verifyEs256(
   );
 }
 
+export type PqcJwsVerifierFn = (
+  alg: string,
+  pkB64u: string,
+  signingInput: string,
+  sigB64u: string
+) => Promise<boolean> | boolean;
+
+let registeredPqcVerifier: PqcJwsVerifierFn | null = null;
+
+/**
+ * Registers a Rust-WASM (e.g. `sorane_verify_pqc_jws`) or custom PQC JWS verifier
+ * for `kty: "AKP"` (`ML-DSA-65`, `SLH-DSA-SHA2-128f`, `FN-DSA-512`) keys.
+ */
+export function registerPqcJwsVerifier(verifier: PqcJwsVerifierFn | null): void {
+  registeredPqcVerifier = verifier;
+}
+
+export interface AkpPublicJwk {
+  kty: "AKP";
+  alg: string;
+  pub: string;
+  kid?: string;
+}
+
+/**
+ * Algorithm-agile JWS signature verification supporting WebCrypto `EC` (`P-256` / `ES256`)
+ * and `AKP` PQC keys delegated to the registered Rust-WASM verifier.
+ */
+export async function verifyJwsWithPublicJwk(
+  publicJwk: EcPublicJwk | AkpPublicJwk | Record<string, unknown>,
+  signingInput: string,
+  sigBytes: Uint8Array
+): Promise<boolean> {
+  if (publicJwk && publicJwk.kty === "EC" && publicJwk.crv === "P-256") {
+    return verifyEs256(publicJwk as EcPublicJwk, signingInput, sigBytes);
+  }
+  const akp = publicJwk as Partial<AkpPublicJwk>;
+  if (
+    akp &&
+    akp.kty === "AKP" &&
+    typeof akp.alg === "string" &&
+    typeof akp.pub === "string"
+  ) {
+    const wasmFallback =
+      registeredPqcVerifier ??
+      (typeof globalThis !== "undefined"
+        ? (globalThis as unknown as { ibisOffice?: { sorane_verify_pqc_jws?: PqcJwsVerifierFn } }).ibisOffice
+            ?.sorane_verify_pqc_jws ?? null
+        : null);
+    if (!wasmFallback) {
+      throw new Error(`No PQC WASM verifier registered for AKP algorithm ${akp.alg}`);
+    }
+    return Boolean(await wasmFallback(akp.alg, akp.pub, signingInput, bytesToBase64Url(sigBytes)));
+  }
+  throw new Error(`Unsupported JWK kty/crv: ${String((publicJwk as { kty?: unknown })?.kty)}`);
+}
+
 export function generateRandomNonceBase64Url(byteLength = 12): string {
   const cryptoObj = getCrypto();
   const bytes = new Uint8Array(byteLength);
