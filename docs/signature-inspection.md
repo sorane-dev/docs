@@ -328,10 +328,11 @@ for later edits, and evidence renewal are outside the current checks.
 4. Save the signed copy or the separate signature file. On iOS, find it in the
    app's Documents folder in Files.
 
-PDF signing adds one approval signature to an unsigned, unencrypted PDF
-without forms or document permissions, up to 64 MiB. Office signing embeds
-an OPC signature in a saved, unsigned DOCX, XLSX or PPTX. Office core properties
-remain package metadata. ZIP signing produces
+PDF signing adds an incremental `adbe.pkcs7.detached` approval signature to an
+unencrypted PDF without non-signature forms or document permissions, up to 64 MiB
+(both unsigned PDFs and PDFs that already contain signature fields can be co-signed).
+Office signing embeds an OPC signature in a saved, unsigned DOCX, XLSX or PPTX.
+Office core properties remain package metadata. ZIP signing produces
 a detached CMS signature (`.zip.p7s`) for the exact archive bytes, up to 64 MiB.
 Keep the ZIP and its signature file together. Docs checks the new signature
 against the selected file. Use the recipient's procedure to establish
@@ -355,17 +356,22 @@ the command.
 cargo run --locked -p ibis-office-shell --bin sorane-card -- readers
 cargo run --locked -p ibis-office-shell --bin sorane-card -- \
   sign-pdf mandate.pdf mandate-signed.pdf
+cargo run --locked -p ibis-office-shell --bin sorane-card -- \
+  append-dss mandate-signed.pdf mandate-ltv.pdf cert.der --crl ca.crl
 ```
 
-Specify a reader name as the final argument when needed. The app displays the
+Specify a reader name as the final argument of `sign-pdf` when needed. The app displays the
 source PDF path, its SHA-256 and the certificate name before requesting explicit
 confirmation and then the signature PIN in the terminal. The PIN is used for
 one card signing operation. The app writes a separate PDF and refuses to
 overwrite an existing file. The original bytes remain in the signed output as
 the preceding PDF revision.
 
-This pilot adds one invisible `adbe.pkcs7.detached` approval signature to an
-unencrypted PDF without an existing form or document permissions. It checks
+`sign-pdf` adds an incremental `adbe.pkcs7.detached` approval signature to an
+unencrypted PDF without non-signature forms or document permissions (supporting both
+initial signing and co-signing over prior signature revisions). `append-dss` appends
+X.509 certificates, CRLs, and OCSP responses into the PDF `/DSS` dictionary as an
+incremental update for PAdES-LTV verification. It checks
 the CMS signature against the embedded key, and checks the certificate's
 validity dates before signing. The pilot needs separate qualification for
 certificate trust, revocation, representative authority, and acceptance by the
