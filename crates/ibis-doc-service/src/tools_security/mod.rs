@@ -1104,6 +1104,29 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         Tool {
+            name: "app_update_openpgp_public_key",
+            description: "Merge another export of a registered OpenPGP public key, retaining previous signatures including revocations.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| object(&[
+                ("path", string("Updated public key file within an allowed directory.")),
+                ("fingerprint", string("Full fingerprint of the registered primary key.")),
+            ], &["path", "fingerprint"]),
+            run: openpgp_keys::update_openpgp_public_key,
+        },
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        Tool {
+            name: "app_export_openpgp_public_key",
+            description: "Export a registered OpenPGP public key as ASCII armor.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| object(&[
+                ("fingerprint", string("Full fingerprint of the registered primary key.")),
+            ], &["fingerprint"]),
+            run: openpgp_keys::export_openpgp_public_key,
+        },
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        Tool {
             name: "app_list_openpgp_public_keys",
             description: "List registered public keys and their unverified User IDs and subkey metadata.",
             access: Access::Read,

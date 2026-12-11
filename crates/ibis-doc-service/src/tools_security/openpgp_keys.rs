@@ -4,7 +4,8 @@
 
 use super::*;
 use ibis_formats::detached_sig::{
-    OpenPgpPublicKeyInfo, decode_ascii_armor, parse_openpgp_packets, parse_openpgp_public_key,
+    OpenPgpPublicKeyInfo, decode_ascii_armor, encode_ascii_armor, merge_openpgp_public_keys,
+    parse_openpgp_packets, parse_openpgp_public_key,
 };
 use std::io::Read as _;
 
@@ -67,11 +68,10 @@ fn inspect(bytes: &[u8]) -> Result<OpenPgpPublicKeyInfo, ToolError> {
     parse_openpgp_public_key(raw).map_err(ToolError::invalid)
 }
 
-pub(super) fn add_openpgp_public_key(
-    service: &mut Service,
+fn import_key(
+    service: &Service,
     args: &Value,
-) -> Result<Value, ToolError> {
-    let directory = store(service)?;
+) -> Result<(Vec<u8>, OpenPgpPublicKeyInfo), ToolError> {
     let expected = fingerprint(args.str_arg("fingerprint")?)?;
     let path = paths::resolve(
         &service.allow_dirs,
@@ -86,6 +86,16 @@ pub(super) fn add_openpgp_public_key(
             "OpenPGP public key fingerprint does not match",
         ));
     }
+    Ok((bytes, key))
+}
+
+pub(super) fn add_openpgp_public_key(
+    service: &mut Service,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let directory = store(service)?;
+    let (bytes, key) = import_key(service, args)?;
+    let expected = &key.primary.fingerprint;
     let destination = directory.join(format!("{expected}.pgp"));
     let mut staged = tempfile::NamedTempFile::new_in(directory)
         .map_err(|error| ToolError::invalid(error.to_string()))?;
@@ -97,13 +107,74 @@ pub(super) fn add_openpgp_public_key(
         Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
             if read_key(&destination)? != bytes {
                 return Err(ToolError::invalid(
-                    "a different export of this key is already registered",
+                    "a different export is already registered; use app_update_openpgp_public_key",
                 ));
             }
             Ok(json!({"added": false, "key": key}))
         }
         Err(error) => Err(ToolError::invalid(error.to_string())),
     }
+}
+
+pub(super) fn update_openpgp_public_key(
+    service: &mut Service,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let directory = store(service)?;
+    let (update, key) = import_key(service, args)?;
+    let id = &key.primary.fingerprint;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join(format!("{id}.lock")))
+        .map_err(|error| ToolError::invalid(error.to_string()))?;
+    lock.lock()
+        .map_err(|error| ToolError::invalid(error.to_string()))?;
+
+    let (existing, _) = load(service, id)?;
+    let canonical_existing =
+        merge_openpgp_public_keys(&existing, &existing).map_err(ToolError::invalid)?;
+    let merged =
+        merge_openpgp_public_keys(&canonical_existing, &update).map_err(ToolError::invalid)?;
+    if merged.len() as u64 > MAX_KEY_BYTES {
+        return Err(ToolError::invalid(
+            "merged OpenPGP public key exceeds 1 MiB",
+        ));
+    }
+    let key = inspect(&merged)?;
+    if canonical_existing == merged {
+        return Ok(json!({"updated": false, "key": key}));
+    }
+
+    let mut staged = tempfile::NamedTempFile::new_in(directory)
+        .map_err(|error| ToolError::invalid(error.to_string()))?;
+    staged
+        .write_all(&merged)
+        .and_then(|()| staged.as_file().sync_all())
+        .map_err(|error| ToolError::invalid(error.to_string()))?;
+    staged
+        .persist(directory.join(format!("{id}.pgp")))
+        .map_err(|error| ToolError::invalid(error.to_string()))?;
+    Ok(json!({"updated": true, "key": key}))
+}
+
+pub(super) fn export_openpgp_public_key(
+    service: &mut Service,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let id = fingerprint(args.str_arg("fingerprint")?)?;
+    let (bytes, _) = load(service, &id)?;
+    let raw = if bytes.starts_with(b"-----BEGIN") {
+        decode_ascii_armor(&bytes).map_err(ToolError::invalid)?.body
+    } else {
+        bytes
+    };
+    Ok(json!({
+        "fingerprint": id,
+        "public_key": encode_ascii_armor("PGP PUBLIC KEY BLOCK", &raw),
+    }))
 }
 
 pub(super) fn list_openpgp_public_keys(
@@ -161,17 +232,21 @@ pub(super) fn verify_registered(
     let mut key_status = "unchecked";
     if report.crypto_valid
         && let Some(signer) = report.key_fingerprint.as_deref()
-        && signer != id
     {
-        match ibis_formats::openpgp_certificate::validate_signing_subkey(
+        match ibis_formats::openpgp_certificate::validate_signing_key(
             &key,
             &id,
             signer,
             report.created_unix,
         ) {
+            Ok(()) if signer == id => key_status = "valid_primary_key",
             Ok(()) => key_status = "valid_signing_subkey",
             Err(error) => {
-                key_status = "invalid_signing_subkey";
+                key_status = if signer == id {
+                    "invalid_primary_key"
+                } else {
+                    "invalid_signing_subkey"
+                };
                 report.verified = false;
                 report.errors.push(error);
             }

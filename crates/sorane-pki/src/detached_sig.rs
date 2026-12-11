@@ -1197,6 +1197,71 @@ fn write_openpgp_packet(out: &mut Vec<u8>, tag: u8, body: &[u8]) {
     out.extend_from_slice(body);
 }
 
+/// Merge packet groups of the same public certificate. Retaining the original
+/// signatures preserves revocation evidence and historical validity periods.
+pub fn merge_openpgp_public_keys(existing: &[u8], update: &[u8]) -> Result<Vec<u8>, String> {
+    use std::collections::HashSet;
+
+    fn groups(input: &[u8]) -> Result<Vec<Vec<OpenPgpPacket>>, String> {
+        let armor = input
+            .starts_with(b"-----BEGIN")
+            .then(|| decode_ascii_armor(input))
+            .transpose()?;
+        let raw = match &armor {
+            Some(armor) if armor.label == "PGP PUBLIC KEY BLOCK" => armor.body.as_slice(),
+            Some(_) => return Err("expected an OpenPGP public key block".into()),
+            None => input,
+        };
+        let mut packets = parse_openpgp_packets(raw)?.into_iter();
+        let primary = packets
+            .next()
+            .filter(|packet| packet.tag == 6)
+            .ok_or("expected an OpenPGP primary public key")?;
+        let mut groups = vec![vec![primary]];
+        for packet in packets {
+            match packet.tag {
+                2 => groups.last_mut().unwrap().push(packet),
+                13 | 14 | 17 => groups.push(vec![packet]),
+                _ => return Err("unexpected packet in OpenPGP public key".into()),
+            }
+        }
+        Ok(groups)
+    }
+
+    let existing = groups(existing)?;
+    let update = groups(update)?;
+    if existing[0][0].body != update[0][0].body {
+        return Err("OpenPGP primary key material does not match".into());
+    }
+
+    // Keep component order stable while collecting signatures from both exports.
+    let mut index = std::collections::HashMap::new();
+    let mut merged = Vec::<Vec<&OpenPgpPacket>>::new();
+    let mut seen = HashSet::new();
+    for group in existing.iter().chain(&update) {
+        let anchor = &group[0];
+        let position = *index
+            .entry((anchor.tag, anchor.body.as_slice()))
+            .or_insert_with(|| {
+                merged.push(vec![anchor]);
+                merged.len() - 1
+            });
+        for signature in &group[1..] {
+            if seen.insert((position, signature.body.as_slice())) {
+                merged[position].push(signature);
+            }
+        }
+    }
+
+    let mut output = Vec::new();
+    for group in merged {
+        for packet in group {
+            write_openpgp_packet(&mut output, packet.tag, &packet.body);
+        }
+    }
+    Ok(output)
+}
+
 fn write_mpi(out: &mut Vec<u8>, bytes: &[u8]) {
     let trimmed = bytes
         .iter()

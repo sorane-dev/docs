@@ -17,7 +17,7 @@ fn cli_registration_is_visible_to_mcp_verification() {
     let key_path = files.path().join("key.asc");
     let message = b"Example document\n";
     // GnuPG 2.5.24 generated the Ed25519 key and signature in an isolated keyring.
-    let fingerprint = "A53A6B5DFC5D09E9FF1A02F45F82127F49E8EA87";
+    let fingerprint = "E3770CDA59BC8397382461D9CEEA46AE76E24B12";
     fs::write(&document, message).unwrap();
     fs::write(
         document.with_extension("txt.asc"),
@@ -35,16 +35,19 @@ fn cli_registration_is_visible_to_mcp_verification() {
             .arg(store.path());
         command
     };
-    let register = |fingerprint: &str, read_only: bool| {
+    let write_key = |tool, fingerprint: &str, read_only: bool| {
         let mut command = command();
         if read_only {
             command.arg("--read-only");
         }
         command
-            .args(["--call", "app_add_openpgp_public_key", "--args"])
+            .args(["--call", tool, "--args"])
             .arg(json!({"path": key_path, "fingerprint": fingerprint}).to_string())
             .output()
             .unwrap()
+    };
+    let register = |fingerprint: &str, read_only: bool| {
+        write_key("app_add_openpgp_public_key", fingerprint, read_only)
     };
     assert!(!register(&"0".repeat(40), false).status.success());
     assert!(!register(fingerprint, true).status.success());
@@ -98,10 +101,67 @@ fn cli_registration_is_visible_to_mcp_verification() {
     let verification = request("app_get_detached_signature", args.clone());
     assert_eq!(verification["registered_key_matched"], true);
     assert_eq!(verification["verification"]["crypto_valid"], true);
+    assert_eq!(verification["registered_key_status"], "valid_primary_key");
     assert!(verification["verification"]["trusted_signer_matched"].is_null());
     fs::write(&document, b"changed").unwrap();
-    let verification = request("app_get_detached_signature", args);
+    let verification = request("app_get_detached_signature", args.clone());
     assert_eq!(verification["registered_key_matched"], false);
+    fs::write(&document, message).unwrap();
+
+    let update = |read_only| write_key("app_update_openpgp_public_key", fingerprint, read_only);
+    fs::write(
+        &key_path,
+        include_bytes!("fixtures/openpgp/revoked-sender.asc"),
+    )
+    .unwrap();
+    assert!(!update(true).status.success());
+    assert!(
+        !write_key("app_update_openpgp_public_key", &"0".repeat(40), false)
+            .status
+            .success()
+    );
+    let result = update(false);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()["updated"],
+        true
+    );
+    let revoked = request("app_get_detached_signature", args.clone());
+    assert_eq!(revoked["registered_key_status"], "invalid_primary_key");
+    assert_eq!(revoked["verification"]["crypto_valid"], true);
+    assert_eq!(revoked["registered_key_matched"], false);
+    assert!(
+        revoked["verification"]["errors"]
+            .to_string()
+            .contains("revoked"),
+        "{revoked}"
+    );
+
+    fs::write(&key_path, include_bytes!("fixtures/openpgp/sender.asc")).unwrap();
+    let result = update(false);
+    assert!(result.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()["updated"],
+        false
+    );
+    assert_eq!(request("app_get_detached_signature", args), revoked);
+
+    let exported = request(
+        "app_export_openpgp_public_key",
+        json!({"fingerprint": fingerprint}),
+    );
+    let exported = exported["public_key"].as_str().unwrap();
+    let raw = ibis_formats::detached_sig::decode_ascii_armor(exported.as_bytes()).unwrap();
+    let packets = ibis_formats::detached_sig::parse_openpgp_packets(&raw.body).unwrap();
+    assert!(
+        packets
+            .iter()
+            .any(|packet| packet.tag == 2 && packet.body.get(1) == Some(&0x20))
+    );
 }
 
 #[test]
@@ -135,13 +195,25 @@ fn registered_key_checks_gnupg_signing_subkey_and_certificate_status() {
         let store = tempfile::tempdir().unwrap();
         let mut service = Service::new(&[files.path().to_owned()], false, Limits::default());
         service.set_openpgp_key_store(store.path().to_owned());
-        fs::write(&key_path, certificate).unwrap();
+        fs::write(
+            &key_path,
+            include_bytes!("fixtures/openpgp/subkey-primary-only.asc"),
+        )
+        .unwrap();
+        let key_args = json!({"path": key_path, "fingerprint": fingerprint});
         service
-            .call(
-                "app_add_openpgp_public_key",
-                &json!({"path": key_path, "fingerprint": fingerprint}),
-            )
+            .call("app_add_openpgp_public_key", &key_args)
             .unwrap();
+        let document_args = json!({"path": document, "registered_fingerprint": fingerprint});
+        let before_update = service
+            .call("app_get_detached_signature", &document_args)
+            .unwrap();
+        assert_eq!(before_update["registered_key_matched"], false);
+        fs::write(&key_path, certificate).unwrap();
+        let update = service
+            .call("app_update_openpgp_public_key", &key_args)
+            .unwrap();
+        assert_eq!(update["updated"], true);
         let result = service
             .call(
                 "app_get_detached_signature",

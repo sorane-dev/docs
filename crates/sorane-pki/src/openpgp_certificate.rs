@@ -2,7 +2,7 @@
 // Copyright (c) masanork
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-//! Policy checks for document signatures made with a registered OpenPGP subkey.
+//! Policy checks for document signatures made with a registered OpenPGP key.
 
 use pgp::{
     composed::{Deserializable, SignedPublicKey},
@@ -23,9 +23,9 @@ fn expired(start: u64, lifetime: Option<Duration>, at: u64) -> bool {
     })
 }
 
-/// Check the selected signing subkey at the document signature time and at the
+/// Check the selected signing key at the document signature time and at the
 /// current time. Revocation checks use the locally supplied certificate.
-pub fn validate_signing_subkey(
+pub fn validate_signing_key(
     certificate: &[u8],
     primary_fingerprint: &str,
     signer_fingerprint: &str,
@@ -53,22 +53,10 @@ pub fn validate_signing_subkey(
     if format!("{:X}", primary.fingerprint()) != primary_fingerprint {
         return Err("OpenPGP certificate fingerprint does not match the registered key".into());
     }
-    let subkey = cert
-        .public_subkeys
-        .iter()
-        .find(|subkey| format!("{:X}", subkey.fingerprint()) == signer_fingerprint)
-        .ok_or("signing subkey is absent from the registered certificate")?;
-
     if cert.details.revocation_signatures.iter().any(|sig| {
         sig.typ() == Some(SignatureType::KeyRevocation) && sig.verify_key(primary).is_ok()
     }) {
         return Err("registered OpenPGP primary key is revoked".into());
-    }
-    if subkey.signatures.iter().any(|sig| {
-        sig.typ() == Some(SignatureType::SubkeyRevocation)
-            && sig.verify_subkey_binding(primary, &subkey.key).is_ok()
-    }) {
-        return Err("OpenPGP signing subkey is revoked".into());
     }
 
     let direct = cert
@@ -85,25 +73,16 @@ pub fn validate_signing_subkey(
         })
     });
     let primary_signatures: Vec<_> = direct.chain(user_certifications).collect();
-    let bindings: Vec<_> = subkey
-        .signatures
-        .iter()
-        .filter(|sig| {
-            sig.typ() == Some(SignatureType::SubkeyBinding)
-                && sig.verify_subkey_binding(primary, &subkey.key).is_ok()
-        })
-        .collect();
-
+    let latest = |signatures: &[&Signature], at| {
+        signatures
+            .iter()
+            .filter_map(|sig| created(sig))
+            .filter(|time| *time <= at)
+            .max()
+    };
     for at in [signed_at, now] {
-        let latest = |signatures: &[&Signature]| {
-            signatures
-                .iter()
-                .filter_map(|sig| created(sig))
-                .filter(|time| *time <= at)
-                .max()
-        };
         let primary_created = u64::from(primary.created_at().as_secs());
-        let primary_time = latest(&primary_signatures)
+        let primary_time = latest(&primary_signatures, at)
             .ok_or("missing valid OpenPGP primary key self-signature")?;
         if at < primary_created
             || primary_signatures
@@ -118,9 +97,34 @@ pub fn validate_signing_subkey(
                 "OpenPGP primary key or its self-signature has expired or is not yet valid".into(),
             );
         }
+    }
+    if signer_fingerprint == primary_fingerprint {
+        return Ok(());
+    }
 
+    let subkey = cert
+        .public_subkeys
+        .iter()
+        .find(|subkey| format!("{:X}", subkey.fingerprint()) == signer_fingerprint)
+        .ok_or("signing subkey is absent from the registered certificate")?;
+    if subkey.signatures.iter().any(|sig| {
+        sig.typ() == Some(SignatureType::SubkeyRevocation)
+            && sig.verify_subkey_binding(primary, &subkey.key).is_ok()
+    }) {
+        return Err("OpenPGP signing subkey is revoked".into());
+    }
+    let bindings: Vec<_> = subkey
+        .signatures
+        .iter()
+        .filter(|sig| {
+            sig.typ() == Some(SignatureType::SubkeyBinding)
+                && sig.verify_subkey_binding(primary, &subkey.key).is_ok()
+        })
+        .collect();
+
+    for at in [signed_at, now] {
         let subkey_created = u64::from(subkey.created_at().as_secs());
-        let binding_time = latest(&bindings).ok_or("missing valid OpenPGP subkey binding")?;
+        let binding_time = latest(&bindings, at).ok_or("missing valid OpenPGP subkey binding")?;
         if at < subkey_created
             || bindings
                 .iter()
