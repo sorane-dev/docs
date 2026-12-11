@@ -40,7 +40,9 @@ fn commonmark_0_31_2_examples_survive_open_save_and_write_back() {
         });
         let ok = match &result {
             Ok(Ok((written1, written2))) => {
-                render(written1) == render(markdown) && render(written2) == render(markdown)
+                render(written1) == render(markdown)
+                    && render(written2) == render(markdown)
+                    && written1 == written2
             }
             _ => false,
         };
