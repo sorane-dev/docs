@@ -1093,4 +1093,6 @@ fn sbom_review_arguments_are_checked_together() {
     assert!(parse(&["--export", "gha-audit", ".github/workflows/ci.yml"]).is_ok());
     assert!(parse(&["--export", "lock-diff", "--old-sbom", "old.lock", "new.lock"]).is_ok());
     assert!(parse(&["--export", "slsa-audit", "prov.intoto.jsonl"]).is_ok());
+    assert!(parse(&["--export", "third-party-notices", "sbom.cdx.json"]).is_ok());
+    assert!(parse(&["--export", "pqc-exceptions", "plan.xlsx"]).is_ok());
 }
