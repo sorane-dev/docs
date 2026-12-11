@@ -15,6 +15,7 @@ ibis-ocr = { path = "crates/ibis-ocr", default-features = false }
 sorane-format-kit = { path = "crates/sorane-format-kit" }
 sorane-http = { path = "crates/sorane-http" }
 sorane-egov-law = { path = "crates/sorane-egov-law" }
+sorane-egov-filing = { path = "crates/sorane-egov-filing" }
 sorane-pki = { path = "crates/sorane-pki" }
 sorane-vc = { path = "crates/sorane-vc" }
 sorane-identity = { path = "crates/sorane-identity" }
