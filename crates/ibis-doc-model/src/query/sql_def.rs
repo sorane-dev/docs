@@ -59,7 +59,7 @@ impl SqlInputKind {
             Self::ArrowIpc => &["arrow", "ipc", "feather"],
             Self::JsonLines => &["jsonl", "ndjson"],
             Self::Avro => &["avro"],
-            Self::Access => &["mdb", "accdb"],
+            Self::Access => &["mdb", "accdb", "mde", "accde"],
         }
     }
 
