@@ -5,6 +5,7 @@ on:
     paths:
       - 'crates/ibis-formats/**'
       - 'crates/ibis-doc-model/**'
+      - 'crates/sorane-pki/**'
       - 'Cargo.lock'
       - 'scripts/test-data/fetch-commonmark-spec.sh'
       - 'scripts/test-data/fetch-gfm-spec.sh'
@@ -16,11 +17,13 @@ on:
       - 'scripts/test-data/fetch-json-test-suite.sh'
       - 'scripts/test-data/fetch-csvw-tests.sh'
       - 'scripts/test-data/fetch-rdf-tests.sh'
+      - 'scripts/test-data/fetch-age-cctv.sh'
       - '.github/workflows/commonmark-compat.yml'
   pull_request:
     paths:
       - 'crates/ibis-formats/**'
       - 'crates/ibis-doc-model/**'
+      - 'crates/sorane-pki/**'
       - 'Cargo.lock'
       - 'scripts/test-data/fetch-commonmark-spec.sh'
       - 'scripts/test-data/fetch-gfm-spec.sh'
@@ -32,6 +35,7 @@ on:
       - 'scripts/test-data/fetch-json-test-suite.sh'
       - 'scripts/test-data/fetch-csvw-tests.sh'
       - 'scripts/test-data/fetch-rdf-tests.sh'
+      - 'scripts/test-data/fetch-age-cctv.sh'
       - '.github/workflows/commonmark-compat.yml'
   workflow_dispatch:
   schedule:
@@ -101,6 +105,11 @@ jobs:
         run: |
           bash scripts/test-data/fetch-rdf-tests.sh
           cargo test --locked -p ibis-formats --test rdf_test_suite -- --ignored --nocapture
+      - name: Fetch & run C2SP/CCTV age conformance suite
+        run: |
+          bash scripts/test-data/fetch-age-cctv.sh
+          cargo test --locked -p sorane-pki --lib age_crypto
+          cargo test --locked -p sorane-pki --test age_cctv -- --ignored --nocapture
       - name: Run docs Markdown corpus & Office reverse roundtrip (nightly / manual)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
