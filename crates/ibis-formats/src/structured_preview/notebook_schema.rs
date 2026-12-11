@@ -262,6 +262,13 @@ fn join_nb_lines(v: Option<&Value>) -> String {
 // ============================================================================
 
 pub(super) fn parse_toml_to_value(src: &str) -> Result<Value, String> {
+    let bytes = src.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        let allowed = b == b'\t' || b == b'\n' || (b == b'\r' && bytes.get(idx + 1) == Some(&b'\n'));
+        if !allowed && (b < 0x20 || b == 0x7F) {
+            return Err("Forbidden control character in TOML".into());
+        }
+    }
     let mut root = Map::new();
     let mut current_path: Vec<String> = Vec::new();
     let mut current_is_array = false;
@@ -749,30 +756,101 @@ fn valid_toml_underscores(s: &str, radix_prefix: bool) -> bool {
 
 fn is_toml_datetime_like(s: &str) -> bool {
     let bytes = s.as_bytes();
-    let is_date = |b: &[u8]| {
-        b.len() >= 10
-            && b[0..4].iter().all(u8::is_ascii_digit)
-            && b[4] == b'-'
-            && b[5..7].iter().all(u8::is_ascii_digit)
-            && b[7] == b'-'
-            && b[8..10].iter().all(u8::is_ascii_digit)
+    let parse_u8 = |b: &[u8]| -> Option<u8> {
+        if b.len() == 2 && b[0].is_ascii_digit() && b[1].is_ascii_digit() {
+            Some((b[0] - b'0') * 10 + (b[1] - b'0'))
+        } else {
+            None
+        }
     };
-    let is_time = |b: &[u8]| {
-        b.len() >= 5
-            && b[0..2].iter().all(u8::is_ascii_digit)
-            && b[2] == b':'
-            && b[3..5].iter().all(u8::is_ascii_digit)
-            && (b.len() < 8
-                || (b[5] == b':'
-                    && b[6..8].iter().all(u8::is_ascii_digit)))
+    let parse_date = |b: &[u8]| -> Option<usize> {
+        if b.len() < 10
+            || !b[0..4].iter().all(u8::is_ascii_digit)
+            || b[4] != b'-'
+            || b[7] != b'-'
+        {
+            return None;
+        }
+        let year = std::str::from_utf8(&b[0..4]).ok()?.parse::<u32>().ok()?;
+        let month = parse_u8(&b[5..7])?;
+        let day = parse_u8(&b[8..10])?;
+        let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+        let max_day = match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 if leap => 29,
+            2 => 28,
+            _ => return None,
+        };
+        if (1..=max_day).contains(&day) {
+            Some(10)
+        } else {
+            None
+        }
     };
-    if is_date(bytes) {
-        if bytes.len() == 10 {
+    let parse_time = |b: &[u8]| -> Option<usize> {
+        if b.len() < 5 || b[2] != b':' {
+            return None;
+        }
+        let hour = parse_u8(&b[0..2])?;
+        let min = parse_u8(&b[3..5])?;
+        if hour > 23 || min > 59 {
+            return None;
+        }
+        let mut pos = 5;
+        if b.get(pos) == Some(&b':') {
+            if b.len() < pos + 3 {
+                return None;
+            }
+            let sec = parse_u8(&b[pos + 1..pos + 3])?;
+            if sec > 60 {
+                return None;
+            }
+            pos += 3;
+            if b.get(pos) == Some(&b'.') {
+                pos += 1;
+                let frac_start = pos;
+                while pos < b.len() && b[pos].is_ascii_digit() {
+                    pos += 1;
+                }
+                if pos == frac_start {
+                    return None;
+                }
+            }
+        }
+        Some(pos)
+    };
+    let parse_offset = |b: &[u8]| -> Option<usize> {
+        if matches!(b.first(), Some(b'Z' | b'z')) {
+            return Some(1);
+        }
+        if matches!(b.first(), Some(b'+' | b'-')) && b.len() >= 6 && b[3] == b':' {
+            let hh = parse_u8(&b[1..3])?;
+            let mm = parse_u8(&b[4..6])?;
+            if hh <= 23 && mm <= 59 {
+                return Some(6);
+            }
+        }
+        None
+    };
+
+    if let Some(d_len) = parse_date(bytes) {
+        if d_len == bytes.len() {
             return true;
         }
-        return matches!(bytes[10], b'T' | b't' | b' ') && is_time(&bytes[11..]);
+        if !matches!(bytes[d_len], b'T' | b't' | b' ') {
+            return false;
+        }
+        let rest = &bytes[d_len + 1..];
+        let Some(t_len) = parse_time(rest) else {
+            return false;
+        };
+        if t_len == rest.len() {
+            return true;
+        }
+        return parse_offset(&rest[t_len..]) == Some(rest.len() - t_len);
     }
-    is_time(bytes)
+    parse_time(bytes) == Some(bytes.len())
 }
 
 fn parse_toml_value(s: &str) -> Result<Value, String> {
