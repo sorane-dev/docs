@@ -109,7 +109,10 @@ pub fn normalised_html(text: &str) -> String {
 #[doc(hidden)]
 pub fn normalised_gfm_html(text: &str) -> String {
     use pulldown_cmark::{Options, Parser, html};
-    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let opts = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES;
     let mut out = String::new();
     html::push_html(&mut out, Parser::new_ext(text, opts));
     let mut normalised = String::new();
@@ -754,6 +757,7 @@ pub fn parse_markdown_fragment_blocks(
         footnote_ids: HashMap::new(),
         footnote_order: Vec::new(),
         next_footnote_id: 1,
+        defined_footnote_labels: None,
         comments: Vec::new(),
         media,
         source: None,
@@ -1833,6 +1837,7 @@ struct ParseContext<'a> {
     footnote_ids: HashMap<String, u32>,
     footnote_order: Vec<(String, u32)>,
     next_footnote_id: u32,
+    defined_footnote_labels: Option<std::collections::HashSet<String>>,
     comments: Vec<Comment>,
     media: &'a mut Vec<Media>,
     source: Option<&'a crate::Source>,
@@ -2086,6 +2091,7 @@ fn parse_markdown_into(
         footnote_ids: HashMap::new(),
         footnote_order: Vec::new(),
         next_footnote_id: 1,
+        defined_footnote_labels: None,
         comments: Vec::new(),
         media,
         source,
@@ -2157,6 +2163,18 @@ fn parse_markdown_into(
     let mut footnote_defs: HashMap<String, String> = HashMap::new();
     let body_text_cow = collect_markdown_links(body_text, &mut ctx);
     let body_borrowed = matches!(body_text_cow, std::borrow::Cow::Borrowed(_));
+    let mut defined_labels = std::collections::HashSet::new();
+    for line in body_text_cow.lines() {
+        let trimmed = line.trim();
+        if let Some(after_bracket) = trimmed.strip_prefix("[^")
+            && let Some((label, _rest)) = after_bracket.split_once("]:")
+            && !label.is_empty()
+            && !label.contains(' ')
+        {
+            defined_labels.insert(label.to_string());
+        }
+    }
+    ctx.defined_footnote_labels = Some(defined_labels);
     let mut raw_block_lines: Vec<std::ops::Range<usize>> = Vec::new();
     let mut blocks = parse_blocks_with_lines(&body_text_cow, &mut ctx, &mut footnote_defs, Some(&mut raw_block_lines))?;
     if let Some(Block::Paragraph(paragraph)) = blocks.last()
@@ -2232,12 +2250,11 @@ fn parse_markdown_into(
         }
     }
 
-    // Build notes in order of reference or definition.
-    for (label, _def_text) in &footnote_defs {
-        let _ = ctx.footnote_id_for(label);
-    }
-    let order = ctx.footnote_order.clone();
-    for (label, note_id) in order {
+    // Build notes in order of reference (including transitive references inside note bodies).
+    let mut note_idx = 0;
+    while note_idx < ctx.footnote_order.len() {
+        let (label, note_id) = ctx.footnote_order[note_idx].clone();
+        note_idx += 1;
         let endnote = markdown_endnote_id(&label).is_some();
         let content = footnote_defs
             .get(&label)
@@ -2302,6 +2319,7 @@ fn parse_markdown_into(
         notes.push(Note {
             id: note_id,
             blocks,
+            label: (!endnote && label != note_id.to_string()).then_some(label),
             ..Default::default()
         });
     }
@@ -4193,7 +4211,6 @@ fn parse_blocks_at_quote_depth(
                         }
                     }
                     footnote_defs.insert(label.to_string(), def);
-                    let _ = ctx.footnote_id_for(label);
                     continue;
                 }
             }
@@ -7998,7 +8015,14 @@ fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &RunFormat) -
         if let Some(after) = rest.strip_prefix("[^") {
             if let Some(close) = after.find(']') {
                 let label = &after[..close];
-                if !label.is_empty() && !label.contains(' ') && !after[close + 1..].starts_with(':') {
+                if !label.is_empty()
+                    && !label.contains(' ')
+                    && !after[close + 1..].starts_with(':')
+                    && ctx
+                        .defined_footnote_labels
+                        .as_ref()
+                        .is_none_or(|defs| defs.contains(label))
+                {
                     flush_plain(&mut plain, &mut out, base_fmt);
                     let id = ctx.footnote_id_for(label);
                     let mut fmt = base_fmt.clone();
@@ -8866,7 +8890,10 @@ fn export_markdown_with_positions<'a>(
     for (notes, endnote) in [(&doc.footnotes, false), (&doc.endnotes, true)] {
         for note in notes {
             let start = out.len();
-            let label = markdown_note_label(note.id, endnote);
+            let label = note
+                .label
+                .clone()
+                .unwrap_or_else(|| markdown_note_label(note.id, endnote));
             let mut blocks = note.blocks.clone();
             if let Some(Block::Paragraph(paragraph)) = blocks.first_mut() {
                 let marker_runs = paragraph.runs.iter().take_while(|run| {
@@ -8881,9 +8908,20 @@ fn export_markdown_with_positions<'a>(
 
             if let [Block::Paragraph(paragraph)] = blocks.as_slice()
                 && paragraph.list.is_none()
+                && !(paragraph.direct.shading.is_some_and(|s| s.is_some())
+                    && paragraph.direct.borders[0].is_some_and(|b| b.is_some())
+                    && paragraph.direct.borders[2].is_some_and(|b| b.is_some()))
+                && !(paragraph.direct.borders[3].is_some_and(|b| b.is_some())
+                    && paragraph.direct.borders[0].is_none())
+                && !paragraph.style.as_deref().is_some_and(|s| {
+                    s.starts_with(MARKDOWN_CODE_STYLE_PREFIX)
+                        || markdown_quote_style(Some(s)).is_some()
+                        || s.starts_with("Heading")
+                        || s.starts_with("heading ")
+                })
                 && !paragraph.runs.iter().any(|run| matches!(run.kind, FlowRunKind::LineBreak | FlowRunKind::Math { display: true, .. }))
             {
-                let text = serialize_runs(&paragraph.runs, media, &comments_by_id);
+                let text = serialize_runs_with_notes(&paragraph.runs, media, &comments_by_id, Some(doc));
                 if !text.contains('\n') {
                     out.push_str(&format!("[^{label}]: {}\n", text.trim()));
                     record(MarkdownSource::Note { note, endnote }, start, out.len());
@@ -10405,7 +10443,7 @@ fn serialize_paragraph(
                 .skip_while(|r| matches!(r.kind, FlowRunKind::LineBreak))
                 .cloned()
                 .collect();
-            let body = serialize_runs(&rest_runs, media, comments);
+            let body = serialize_runs_with_notes(&rest_runs, media, comments, Some(doc));
             for line in body.lines() {
                 out.push_str("> ");
                 out.push_str(line);
@@ -10414,7 +10452,7 @@ fn serialize_paragraph(
             out.push('\n');
             return;
         }
-        let body = serialize_runs(&p.runs, media, comments);
+        let body = serialize_runs_with_notes(&p.runs, media, comments, Some(doc));
         for line in body.lines() {
             out.push_str("> ");
             out.push_str(line);
@@ -10429,7 +10467,7 @@ fn serialize_paragraph(
         if form_layout {
             serialize_form_runs(p, media, comments, true)
         } else {
-            serialize_runs(&p.runs, media, comments)
+            serialize_runs_with_notes(&p.runs, media, comments, Some(doc))
         }
     };
 
@@ -10482,7 +10520,7 @@ fn serialize_paragraph(
                 .map_or(level * 2, |(indent, _, _)| indent),
         );
         let rest_runs: Vec<FlowRun> = p.runs[1..].to_vec();
-        let text = serialize_runs(&rest_runs, media, comments);
+        let text = serialize_runs_with_notes(&rest_runs, media, comments, Some(doc));
         let text = text.strip_prefix(' ').unwrap_or(&text);
         let mark = if *checked { "[x]" } else { "[ ]" };
         out.push_str(&format!("{indent}- {mark} {text}{attr_suffix}\n"));
@@ -11099,6 +11137,15 @@ fn serialize_runs(
     media: &[Media],
     comments: &HashMap<u32, &Comment>,
 ) -> String {
+    serialize_runs_with_notes(runs, media, comments, None)
+}
+
+fn serialize_runs_with_notes(
+    runs: &[FlowRun],
+    media: &[Media],
+    comments: &HashMap<u32, &Comment>,
+    doc: Option<&FlowDocument>,
+) -> String {
     // Drop the escape-only style before joining text with the same formatting.
     let mut escaped_paragraph;
     let runs = if runs.iter().any(markdown_run_has_escape) {
@@ -11144,13 +11191,13 @@ fn serialize_runs(
             let common = runs[index..end].iter().fold(3, |flags, run| flags & markdown_emphasis_flags(run));
             flags = markdown_link_start(run.char_style.as_deref()).unwrap_or(0) & common;
             let label = write_markdown_emphasis(runs[index..end].iter().map(|run| {
-                (markdown_emphasis_flags(run) & !flags, serialize_run_piece(run, media, comments))
+                (markdown_emphasis_flags(run) & !flags, serialize_run_piece(run, media, comments, doc))
             }).collect());
             if !label.is_empty() || is_markdown_empty_link(run) {
                 pieces.push((flags, format_markdown_link(&label, link)));
             }
         } else {
-            let mut piece = serialize_run_piece(run, media, comments);
+            let mut piece = serialize_run_piece(run, media, comments, doc);
             if let Some(link) = &run.link && !piece.is_empty() {
                 piece = format_markdown_link(&piece, link);
             }
@@ -11227,6 +11274,7 @@ fn serialize_run_piece(
     run: &FlowRun,
     media: &[Media],
     comments: &HashMap<u32, &Comment>,
+    doc: Option<&FlowDocument>,
 ) -> String {
     if is_markdown_empty_link(run) {
         return String::new();
@@ -11278,7 +11326,16 @@ fn serialize_run_piece(
             }
         }
         FlowRunKind::Ruby { base, text, .. } => format!("{{{base}|{text}}}"),
-        FlowRunKind::NoteRef { id, endnote } => format!("[^{}]", markdown_note_label(*id, *endnote)),
+        FlowRunKind::NoteRef { id, endnote } => {
+            let label = doc
+                .and_then(|d| {
+                    let notes = if *endnote { &d.endnotes } else { &d.footnotes };
+                    notes.iter().find(|n| n.id == *id).and_then(|n| n.label.as_deref())
+                })
+                .map(str::to_string)
+                .unwrap_or_else(|| markdown_note_label(*id, *endnote));
+            format!("[^{label}]")
+        }
         FlowRunKind::CommentRef(cid) => {
             if let Some(c) = comments.get(cid) {
                 let body: String = c

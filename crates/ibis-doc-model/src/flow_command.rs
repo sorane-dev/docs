@@ -3679,7 +3679,7 @@ pub fn convert_notes(doc: &FlowDocument, to_endnotes: bool) -> Option<FlowComman
     let mut ids = std::collections::HashMap::new();
     for note in from {
         ids.insert(note.id, next);
-        moved.push(crate::flow::Note { id: next, blocks: note.blocks.clone(), custom_mark: note.custom_mark });
+        moved.push(crate::flow::Note { id: next, blocks: note.blocks.clone(), custom_mark: note.custom_mark, label: note.label.clone() });
         next += 1;
     }
     let (footnotes, endnotes) = if to_endnotes { (Vec::new(), moved) } else { (moved, Vec::new()) };
