@@ -182,3 +182,32 @@ pub(crate) fn valid_signature_pin(pin: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::signer_name;
+
+    #[test]
+    fn signing_uses_the_jpki_alternative_name_before_the_subject_identifier() {
+        use x509_cert::der::Decode;
+        use x509_cert::ext::AsExtension;
+        use x509_cert::ext::pkix::{SubjectAltName, name::GeneralName};
+        use x509_cert::name::Name;
+
+        let mut cert = x509_cert::Certificate::from_der(include_bytes!(
+            "../../ibis-pdf/tests/fixtures/signatures/synthetic-signing-cert.der"
+        ))
+        .unwrap();
+        assert_eq!(signer_name(&cert).unwrap(), "Synthetic Test Signer");
+        let alternate: Name = "CN=試験署名者".parse().unwrap();
+        let san = SubjectAltName(vec![GeneralName::DirectoryName(alternate)]);
+        let extension = san
+            .to_extension(&cert.tbs_certificate.subject, &[])
+            .unwrap();
+        cert.tbs_certificate
+            .extensions
+            .get_or_insert_with(Vec::new)
+            .push(extension);
+        assert_eq!(signer_name(&cert).unwrap(), "試験署名者");
+    }
+}

@@ -300,24 +300,6 @@ impl BaseEditor {
                             #[cfg(not(any(target_os = "android", target_os = "ios")))]
                             { menu }
                         })
-                        .when(self.can_sign_pdf(), |menu| {
-                            menu.child(
-                                row("mobile-menu-pdf-sign", "draw", crate::i18n::text("file.pdf-sign"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.mobile_viewer_menu_open = false;
-                                        this.open_pdf_signing(window, cx);
-                                    })),
-                            )
-                        })
-                        .when(self.can_sign_ooxml(), |menu| {
-                            menu.child(
-                                row("mobile-menu-office-sign", "draw", crate::i18n::text("file.ooxml-sign"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.mobile_viewer_menu_open = false;
-                                        this.open_ooxml_signing(window, cx);
-                                    })),
-                            )
-                        })
                         .when(can_export_pdf, |menu| {
                             menu.child(
                                 row("mobile-menu-export-pdf", "download", crate::i18n::text("file.export.pdf"))
@@ -372,6 +354,24 @@ impl BaseEditor {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.mobile_viewer_menu_open = false;
                                         this.set_phone_editing(true, window, cx);
+                                    })),
+                            )
+                        })
+                        .when(self.can_sign_pdf(), |menu| {
+                            menu.child(
+                                row("mobile-menu-pdf-sign", "draw", crate::i18n::text("file.pdf-sign"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.mobile_viewer_menu_open = false;
+                                        this.open_pdf_signing(window, cx);
+                                    })),
+                            )
+                        })
+                        .when(self.can_sign_ooxml(), |menu| {
+                            menu.child(
+                                row("mobile-menu-office-sign", "draw", crate::i18n::text("file.ooxml-sign"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.mobile_viewer_menu_open = false;
+                                        this.open_ooxml_signing(window, cx);
                                     })),
                             )
                         }),
