@@ -813,6 +813,9 @@ pub fn diagnose_markdown_specification(
     let mut referenced_reqs = BTreeSet::new();
     let mut browser_ids = BTreeSet::new();
     let mut ui_ids = BTreeSet::new();
+    let mut closed_arch_nodes = BTreeSet::new();
+    let mut arch_edges: Vec<(String, String, bool)> = Vec::new();
+    let mut fw_pairs: BTreeSet<(String, String)> = BTreeSet::new();
 
     let mut in_fence = false;
     let mut cur_fence_info = String::new();
@@ -866,6 +869,19 @@ pub fn diagnose_markdown_specification(
                     }
                 } else if first == "state-table" {
                     check_state_table_diagnostics(&cur_fence_body, &mut diagnostics);
+                } else if matches!(first, "arch" | "c4") {
+                    collect_arch_topology(
+                        &cur_fence_body,
+                        &mut closed_arch_nodes,
+                        &mut arch_edges,
+                    );
+                } else if matches!(first, "fw-rule" | "network-matrix") {
+                    collect_fw_rules(
+                        &cur_fence_body,
+                        &closed_arch_nodes,
+                        &mut fw_pairs,
+                        &mut diagnostics,
+                    );
                 }
                 in_fence = false;
                 cur_fence_info.clear();
@@ -931,6 +947,22 @@ pub fn diagnose_markdown_specification(
                 message: format!("未定義の要件 ID `{req}` が参照されています。"),
                 suggestion: Some(format!("要件一覧表または見出しに `{req}` の定義を追加してください。")),
             });
+        }
+    }
+
+    // 3. Cross-check arch edges <-> fw-rule matrix when both exist
+    if !arch_edges.is_empty() && !fw_pairs.is_empty() {
+        for (from, to, bidir) in &arch_edges {
+            let direct = fw_pairs.contains(&(from.clone(), to.clone()));
+            let reverse = *bidir && fw_pairs.contains(&(to.clone(), from.clone()));
+            if !direct && !reverse {
+                diagnostics.push(SpecDiagnostic {
+                    severity: "warning",
+                    kind: "cloud_arch_edge_missing_fw_rule",
+                    message: format!("構成図 `arch` の通信 `{from} -> {to}` に対応するルールが `fw-rule` に見つかりません。"),
+                    suggestion: Some(format!("`fw-rule` の `rules:` に `src: {from}`, `dst: {to}` を追加してください。")),
+                });
+            }
         }
     }
 
@@ -1667,6 +1699,149 @@ zones:
         assert!(arch.rows[0][0].contains("ap-tokyo-1"));
         assert!(arch.rows[0][2].contains("oci:autonomous-database"));
         assert!(arch.rows[1][2].contains("sakura:cloud-server"));
+    }
+
+    #[test]
+    fn diagnoses_arch_fw_rule_mismatch_and_open_cidr_to_closed_zone() {
+        let md = r#"
+```arch
+zones:
+  - id: core
+    label: Closed Core
+    boundary: closed
+    nodes:
+      - { id: ecs, label: API }
+      - { id: db, label: DB }
+edges:
+  - ecs -> db: TLS
+```
+
+```fw-rule
+rules:
+  - id: FW-001
+    src: 0.0.0.0/0
+    dst: db
+    port: 1522
+    network: closed
+```
+"#;
+        let report = diagnose_markdown_specification(md, None, None);
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.kind == "cloud_open_cidr_to_closed_zone")
+        );
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.kind == "cloud_arch_edge_missing_fw_rule")
+        );
+    }
+}
+
+fn collect_arch_topology(
+    content: &str,
+    closed_nodes: &mut BTreeSet<String>,
+    edges_out: &mut Vec<(String, String, bool)>,
+) {
+    let Ok(val) = serde_saphyr::from_str::<serde_json::Value>(content) else {
+        return;
+    };
+    if let Some(zones) = val.get("zones").and_then(|v| v.as_array()) {
+        for z in zones {
+            let boundary = z
+                .get("boundary")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let is_closed = matches!(boundary.as_str(), "closed" | "lgwan");
+            if is_closed
+                && let Some(nodes) = z.get("nodes").and_then(|v| v.as_array())
+            {
+                for n in nodes {
+                    if let Some(id) = n.get("id").and_then(|v| v.as_str()) {
+                        closed_nodes.insert(id.trim().to_owned());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(edges) = val.get("edges").and_then(|v| v.as_array()) {
+        for e in edges {
+            match e {
+                serde_json::Value::Object(map) => {
+                    if let (Some(f), Some(t)) = (
+                        map.get("from").and_then(|v| v.as_str()),
+                        map.get("to").and_then(|v| v.as_str()),
+                    ) {
+                        let bidir = map.get("bidirectional").and_then(|v| v.as_bool()).unwrap_or(false);
+                        edges_out.push((f.trim().to_owned(), t.trim().to_owned(), bidir));
+                    } else if let Some((k, _)) = map.iter().next() {
+                        parse_arch_edge_str(k, edges_out);
+                    }
+                }
+                serde_json::Value::String(s) => {
+                    let chain = s.split(':').next().unwrap_or(s);
+                    parse_arch_edge_str(chain, edges_out);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn parse_arch_edge_str(expr: &str, out: &mut Vec<(String, String, bool)>) {
+    for op in ["<-->", "<->", "-->", "->"] {
+        if let Some((lhs, rhs)) = expr.split_once(op) {
+            let from = lhs.trim();
+            let to = rhs.trim();
+            if !from.is_empty() && !to.is_empty() {
+                out.push((from.to_owned(), to.to_owned(), op.starts_with('<')));
+            }
+            return;
+        }
+    }
+}
+
+fn collect_fw_rules(
+    content: &str,
+    closed_nodes: &BTreeSet<String>,
+    fw_pairs: &mut BTreeSet<(String, String)>,
+    diagnostics: &mut Vec<SpecDiagnostic>,
+) {
+    let Ok(val) = serde_saphyr::from_str::<serde_json::Value>(content) else {
+        return;
+    };
+    let Some(rules) = val
+        .get("rules")
+        .or_else(|| val.get("entries"))
+        .and_then(|v| v.as_array())
+    else {
+        return;
+    };
+    for r in rules {
+        let src = value_str(r, &["src", "source", "from"]).unwrap_or("");
+        let dst = value_str(r, &["dst", "dest", "destination", "to"]).unwrap_or("");
+        let net = value_str(r, &["network", "boundary", "zone"])
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let action = value_str(r, &["action"]).unwrap_or("ALLOW").to_ascii_uppercase();
+        if !src.is_empty() && !dst.is_empty() {
+            fw_pairs.insert((src.to_owned(), dst.to_owned()));
+            let open_src = src == "0.0.0.0/0" || src.eq_ignore_ascii_case("internet");
+            let closed_dst = closed_nodes.contains(dst) || matches!(net.as_str(), "closed" | "lgwan");
+            if open_src && closed_dst && action != "DENY" {
+                diagnostics.push(SpecDiagnostic {
+                    severity: "warning",
+                    kind: "cloud_open_cidr_to_closed_zone",
+                    message: format!("閉域対象 `{dst}` に対して `{src}` からの許可ルールが設定されています。"),
+                    suggestion: Some("送信元 CIDR を限定するか、境界ゲートウェイ経由の通信に変更してください。".to_owned()),
+                });
+            }
+        }
     }
 }
 

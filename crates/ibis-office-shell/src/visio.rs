@@ -35,30 +35,49 @@ pub(crate) fn from_presentation(presentation: &Presentation) -> Result<Vec<u8>, 
         if matches!(shape.kind, ShapeKind::Line(_)) {
             continue;
         }
-        let ShapeKind::Auto(auto) = &shape.kind else {
-            return Err(unsupported());
-        };
-        if shape.rotation != 0 || shape.flip_h || shape.flip_v {
-            return Err(unsupported());
-        }
-        let (kind, sites): (_, &[Option<Side>]) = match auto.geometry.preset_name() {
-            Some("rect" | "flowChartProcess") => (DiagramShape::Rectangle, &CARDINAL),
-            Some("roundRect" | "flowChartAlternateProcess" | "flowChartTerminator") => {
-                (DiagramShape::RoundedRectangle, &CARDINAL)
+        let (kind, sites, fill_rgb, label): (_, &[Option<Side>], [u8; 3], String) = match &shape.kind {
+            ShapeKind::Auto(auto) => {
+                if shape.rotation != 0 || shape.flip_h || shape.flip_v {
+                    return Err(unsupported());
+                }
+                let (kind, sites): (_, &[Option<Side>]) = match auto.geometry.preset_name() {
+                    Some("rect" | "flowChartProcess") => (DiagramShape::Rectangle, &CARDINAL),
+                    Some("roundRect" | "flowChartAlternateProcess" | "flowChartTerminator") => {
+                        (DiagramShape::RoundedRectangle, &CARDINAL)
+                    }
+                    Some("diamond" | "flowChartDecision") => (DiagramShape::Diamond, &CARDINAL),
+                    Some("parallelogram" | "flowChartInputOutput") => {
+                        (DiagramShape::Parallelogram, &CARDINAL)
+                    }
+                    Some("ellipse") => (DiagramShape::Ellipse, &ELLIPSE),
+                    _ => return Err(unsupported()),
+                };
+                let Fill::Solid(fill) = auto.fill else {
+                    return Err(unsupported());
+                };
+                if fill.alpha != 255 {
+                    return Err(unsupported());
+                }
+                let label = auto
+                    .text
+                    .as_ref()
+                    .map(|body| body.text())
+                    .unwrap_or_default();
+                (kind, sites, [fill.rgb.r(), fill.rgb.g(), fill.rgb.b()], label)
             }
-            Some("diamond" | "flowChartDecision") => (DiagramShape::Diamond, &CARDINAL),
-            Some("parallelogram" | "flowChartInputOutput") => {
-                (DiagramShape::Parallelogram, &CARDINAL)
+            ShapeKind::Picture(pic) => {
+                if shape.rotation != 0 || shape.flip_h || shape.flip_v {
+                    return Err(unsupported());
+                }
+                let label = if !pic.name.trim().is_empty() {
+                    pic.name.clone()
+                } else {
+                    pic.alt_text.title.clone()
+                };
+                (DiagramShape::RoundedRectangle, &CARDINAL, [226, 232, 240], label)
             }
-            Some("ellipse") => (DiagramShape::Ellipse, &ELLIPSE),
             _ => return Err(unsupported()),
         };
-        let Fill::Solid(fill) = auto.fill else {
-            return Err(unsupported());
-        };
-        if fill.alpha != 255 {
-            return Err(unsupported());
-        }
         let frame = shape.frame;
         let rect = PdfRect {
             x0: points(frame.x) as f32,
@@ -66,18 +85,8 @@ pub(crate) fn from_presentation(presentation: &Presentation) -> Result<Vec<u8>, 
             x1: (points(frame.x) + points(frame.width)) as f32,
             y1: (points(frame.y) + points(frame.height)) as f32,
         };
-        let label = auto
-            .text
-            .as_ref()
-            .map(|body| body.text())
-            .unwrap_or_default();
         let id = drawing
-            .add_shape(
-                kind,
-                rect,
-                label,
-                [fill.rgb.r(), fill.rgb.g(), fill.rgb.b()],
-            )
+            .add_shape(kind, rect, label, fill_rgb)
             .map_err(|e| e.to_string())?;
         ids.insert(shape.id.0, (id, sites));
     }
@@ -220,4 +229,76 @@ pub(crate) fn editable_presentation(drawing: &Drawing) -> Result<ibis_formats::O
         );
     }
     Ok(opened)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exports_picture_shape_with_glued_connector_to_vsdx() {
+        use ibis_doc_model::{
+            EmuPoint, EmuRect, Glue, MediaId, Picture, Shape, ShapeId, ShapeKind,
+        };
+
+        let blank = ibis_formats::blank_file(ibis_formats::Kind::Presentation).unwrap();
+        let mut opened = ibis_formats::open(blank).unwrap();
+        let slide = &mut opened.presentation.slides[0];
+        slide.shapes.clear();
+        slide.shape_glues.clear();
+
+        let pic = Shape::new(
+            ShapeId(1),
+            EmuRect {
+                x: 914_400,
+                y: 914_400,
+                width: 914_400,
+                height: 914_400,
+            },
+            ShapeKind::Picture(Picture::new(MediaId(1))),
+        );
+        let target = crate::shape_items::new_shape(
+            ShapeId(2),
+            "roundRect",
+            EmuRect {
+                x: 2_743_200,
+                y: 914_400,
+                width: 1_371_600,
+                height: 914_400,
+            },
+        );
+        let line_id = ShapeId(3);
+        let line = crate::shape_items::new_line(
+            line_id,
+            EmuRect::from_corners(
+                EmuPoint {
+                    x: 1_828_800,
+                    y: 1_371_600,
+                },
+                EmuPoint {
+                    x: 2_743_200,
+                    y: 1_371_600,
+                },
+            ),
+            false,
+            false,
+            false,
+        );
+        slide.shapes.push(pic);
+        slide.shapes.push(target);
+        slide.shapes.push(line);
+        slide.shape_glues.insert(
+            line_id,
+            Glue {
+                start: Some((1, 3)),
+                end: Some((2, 1)),
+            },
+        );
+
+        let vsdx = from_presentation(&opened.presentation).expect("Picture should export");
+        assert!(!vsdx.is_empty());
+        let drawing = Drawing::from_vsdx(&vsdx).expect("VSDX round-trip should parse");
+        assert_eq!(drawing.shapes().count(), 2);
+        assert_eq!(drawing.connectors().count(), 1);
+    }
 }

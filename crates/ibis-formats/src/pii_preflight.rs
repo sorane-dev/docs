@@ -16,6 +16,8 @@ pub enum PiiFindingKind {
     SlideComment,
     HiddenWorksheet,
     SensitiveNumericPattern,
+    /// Cloud / infrastructure identifier (AWS ARN, OCI OCID, Access Key ID, Azure Subscription).
+    CloudIdentifierPattern,
     /// The comments of a document (a flowing one).
     DocumentComment,
 }
@@ -37,6 +39,7 @@ pub struct PiiPreflightReport {
     pub comments_count: usize,
     pub hidden_sheets: usize,
     pub sensitive_pattern_hits: usize,
+    pub cloud_identifier_hits: usize,
 }
 
 impl PiiPreflightReport {
@@ -99,6 +102,14 @@ pub fn inspect_presentation_pii(presentation: &Presentation) -> PiiPreflightRepo
                                 detail: reason,
                             });
                         }
+                        if let Some(reason) = detect_cloud_identifier(&cell.text) {
+                            report.cloud_identifier_hits += 1;
+                            report.findings.push(PiiFinding {
+                                kind: PiiFindingKind::CloudIdentifierPattern,
+                                location: crate::words::format("medical.pii.location.sheet-cell", &[("no", &slide_no), ("row", &(cell.row + 1)), ("column", &(cell.column + 1))]),
+                                detail: reason,
+                            });
+                        }
                     }
                 }
                 ShapeKind::TextBox(tb) => {
@@ -108,6 +119,14 @@ pub fn inspect_presentation_pii(presentation: &Presentation) -> PiiPreflightRepo
                             report.sensitive_pattern_hits += 1;
                             report.findings.push(PiiFinding {
                                 kind: PiiFindingKind::SensitiveNumericPattern,
+                                location: crate::words::format("medical.pii.location.text", &[("no", &slide_no)]),
+                                detail: reason,
+                            });
+                        }
+                        if let Some(reason) = detect_cloud_identifier(&txt) {
+                            report.cloud_identifier_hits += 1;
+                            report.findings.push(PiiFinding {
+                                kind: PiiFindingKind::CloudIdentifierPattern,
                                 location: crate::words::format("medical.pii.location.text", &[("no", &slide_no)]),
                                 detail: reason,
                             });
@@ -137,6 +156,14 @@ pub fn inspect_presentation_pii(presentation: &Presentation) -> PiiPreflightRepo
                 report.sensitive_pattern_hits += 1;
                 report.findings.push(PiiFinding {
                     kind: PiiFindingKind::SensitiveNumericPattern,
+                    location: crate::words::format("medical.pii.location.paragraph", &[("no", &number)]),
+                    detail: reason,
+                });
+            }
+            if let Some(reason) = detect_cloud_identifier(&text) {
+                report.cloud_identifier_hits += 1;
+                report.findings.push(PiiFinding {
+                    kind: PiiFindingKind::CloudIdentifierPattern,
                     location: crate::words::format("medical.pii.location.paragraph", &[("no", &number)]),
                     detail: reason,
                 });
@@ -277,6 +304,72 @@ fn detect_sensitive_text(text: &str) -> Option<String> {
     None
 }
 
+fn detect_cloud_identifier(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains("arn:aws:") {
+        return Some("AWS ARN identifier detected".to_string());
+    }
+    if trimmed.contains("ocid1.") {
+        return Some("OCI OCID identifier detected".to_string());
+    }
+    if let Some(pos) = trimmed.find("AKIA") {
+        let rest = &trimmed[pos + 4..];
+        if rest.len() >= 16 && rest[..16].chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Some("AWS Access Key ID pattern detected".to_string());
+        }
+    }
+    if let Some(pos) = trimmed.find("subscriptions/") {
+        let rest = &trimmed[pos + "subscriptions/".len()..];
+        let seg: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_hexdigit() || *c == '-')
+            .collect();
+        if seg.len() >= 32 && seg.contains('-') {
+            return Some("Azure subscription ID pattern detected".to_string());
+        }
+    }
+    None
+}
+
+/// Validate a submission file name and byte size against common e-Gov / municipal
+/// electronic filing constraints.
+pub fn inspect_egov_submission_package(
+    file_name: &str,
+    byte_size: usize,
+    max_bytes: usize,
+) -> Vec<String> {
+    let mut issues = Vec::new();
+    let trimmed = file_name.trim();
+    if trimmed.is_empty() {
+        issues.push("Submission file name must not be empty.".to_string());
+    } else if trimmed.chars().count() > 120 {
+        issues.push(format!(
+            "Submission file name exceeds 120 characters ({} chars).",
+            trimmed.chars().count()
+        ));
+    }
+    const FORBIDDEN: &[char] = &['\\', '/', ':', '*', '?', '"', '<', '>', '|', '#', '%'];
+    let found_forbidden: Vec<char> = trimmed
+        .chars()
+        .filter(|c| FORBIDDEN.contains(c))
+        .collect();
+    if !found_forbidden.is_empty() {
+        issues.push(format!(
+            "Submission file name contains forbidden characters: {}",
+            found_forbidden.iter().collect::<String>()
+        ));
+    }
+    if byte_size > max_bytes {
+        issues.push(format!(
+            "Submission size ({byte_size} bytes) exceeds limit ({max_bytes} bytes)."
+        ));
+    }
+    issues
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,5 +396,49 @@ mod tests {
 
         let after = inspect_presentation_pii(&opened.presentation);
         assert!(after.is_clean());
+    }
+
+    #[test]
+    fn detects_cloud_identifiers_in_presentation_text() {
+        let blank = crate::blank::blank_file(crate::Kind::Presentation).unwrap();
+        let mut opened = crate::save::open(blank).unwrap();
+        let slide = &mut opened.presentation.slides[0];
+        let tb = ibis_doc_model::TextBody::plain(
+            "arn:aws:iam::123456789012:role/Admin ocid1.vcn.oc1.ap-tokyo-1.aaaa AKIAIOSFODNN7EXAMPLE subscriptions/00000000-0000-0000-0000-000000000001",
+            ibis_doc_model::TextStyle::default(),
+        );
+        slide.shapes.push(ibis_doc_model::Shape::new(
+            ibis_doc_model::ShapeId(99),
+            ibis_doc_model::EmuRect {
+                x: 0,
+                y: 0,
+                width: 1000,
+                height: 1000,
+            },
+            ibis_doc_model::ShapeKind::TextBox(tb),
+        ));
+
+        let report = inspect_presentation_pii(&opened.presentation);
+        assert!(!report.is_clean());
+        assert_eq!(report.cloud_identifier_hits, 1);
+        assert!(report
+            .findings
+            .iter()
+            .any(|f| f.kind == PiiFindingKind::CloudIdentifierPattern));
+    }
+
+    #[test]
+    fn validates_egov_submission_package_constraints() {
+        assert!(inspect_egov_submission_package("application_2026.pdf", 1024, 10_000).is_empty());
+
+        let empty_issues = inspect_egov_submission_package("   ", 100, 1000);
+        assert_eq!(empty_issues.len(), 1);
+
+        let bad_issues = inspect_egov_submission_package("bad:name%file?.pdf", 20_000, 10_000);
+        assert_eq!(bad_issues.len(), 2);
+
+        let long_name = format!("{}.pdf", "a".repeat(120));
+        let long_issues = inspect_egov_submission_package(&long_name, 100, 1000);
+        assert_eq!(long_issues.len(), 1);
     }
 }
