@@ -54,9 +54,11 @@ pub mod read_file;
 pub mod structured_preview;
 mod public_pki;
 pub mod jtd_preview;
+pub mod foreign;
 #[cfg(not(target_family = "wasm"))]
 pub mod timing;
 pub mod frame_bench;
+pub mod frame_stats;
 pub mod linux_desktop;
 pub mod dib_picture;
 pub mod native_shape_clipboard;
@@ -79,6 +81,8 @@ pub mod folder_context;
 mod structured_view;
 pub(crate) mod structured_code_view;
 pub mod selection_handles;
+pub mod shape_click;
+pub mod group_box;
 pub mod border_drag;
 pub mod autocorrect;
 pub mod autorecover;
@@ -119,6 +123,7 @@ pub mod cmyk_profile;
 pub mod print_common;
 pub mod access_key;
 pub mod comments;
+pub mod front;
 #[cfg(not(target_family = "wasm"))]
 pub mod open_guard;
 pub mod chrome;
@@ -130,6 +135,7 @@ mod assistant_document_links;
 pub mod busy_mark;
 pub mod scroll_glide;
 pub mod dialog;
+pub mod count_question;
 pub mod color_palette;
 mod design_tokens;
 pub mod color_editor;
@@ -147,8 +153,11 @@ pub mod shape_nudge;
 pub mod shape_items;
 pub mod text_edit;
 pub mod text_keys;
+pub mod emacs_keys;
 pub mod shape_state;
 pub mod insert_band;
+pub mod cursor_place;
+pub mod drag_cursor;
 pub mod smartart;
 pub mod interaction;
 pub mod shape_gesture;
@@ -242,6 +251,9 @@ pub mod menu_bar;
 pub mod menu_context;
 // The table of the open windows' documents: the desktop's Window menu reads it; the AIアシスタント's tools reach a window's document through it (the browser's too, K0110).
 pub mod open_documents;
+// The Dock icon's menu lists the open windows (K0210).
+#[cfg(not(target_family = "wasm"))]
+pub mod dock_menu;
 pub mod live_access;
 pub mod assistant_access;
 #[cfg(not(target_family = "wasm"))]
@@ -263,6 +275,8 @@ pub mod mobile_os;
 pub mod mobile_menu_sheet;
 pub mod mobile_viewer;
 pub mod speech;
+#[cfg(not(target_family = "wasm"))]
+pub mod pick_image;
 pub mod safe_area;
 pub mod text_field_registry;
 pub mod keyboard_kind;
@@ -278,6 +292,7 @@ pub use ibis_office_base::plain_path;
 /// The touch size of a control (`touch_mode::control_size`), for the formats that draw their own handles (the vsdx crate may name the shell only: tasks/doc/crate-split-plan.md, 5.1).
 pub use ibis_office_base::touch_mode;
 pub mod recent_files;
+pub mod working_copy;
 pub(crate) mod status_bar;
 #[cfg(not(target_family = "wasm"))]
 mod image_sequence;
@@ -310,9 +325,23 @@ pub mod scenario_examples;
 #[cfg(all(any(target_os = "macos", target_os = "linux", windows), feature = "scenarios"))]
 #[path = "tests/scenario_menus.rs"]
 pub mod scenario_menus;
+#[cfg(all(any(target_os = "macos", target_os = "linux", windows), feature = "scenarios"))]
+#[path = "tests/theme_shapes_probe.rs"]
+pub mod theme_shapes_probe;
 #[cfg(test)]
 #[path = "tests/k0111_default_app.rs"]
 mod k0111_default_app_tests;
+#[cfg(test)]
+pub(crate) mod test_env;
+#[cfg(test)]
+#[path = "tests/k0195_web_request.rs"]
+mod k0195_web_request_tests;
+#[cfg(test)]
+#[path = "tests/k0206_send_limit_words.rs"]
+mod k0206_send_limit_words_tests;
+#[cfg(test)]
+#[path = "tests/k0207_ai_panel_words.rs"]
+mod k0207_ai_panel_words_tests;
 pub mod sidebars;
 pub mod a11y_canvas;
 pub mod draw_menu;

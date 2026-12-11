@@ -125,11 +125,11 @@ impl BaseEditor {
         cx.notify();
     }
 
-    pub(crate) fn close_xlsx_repair_panel(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_xlsx_repair_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(wb) = self.sheet_state_mut() {
             wb.panels.repair = None;
         }
-        cx.notify();
+        self.close_dialog(window, cx);
     }
 
     pub(crate) fn set_xlsx_repair_mode(&mut self, mode: RepairMode, cx: &mut Context<Self>) {
@@ -357,26 +357,27 @@ impl BaseEditor {
                     .child(text("xlsx.repair.desc")),
             )
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_sm().child(text("xlsx.repair.file-label")))
-                    .child(
-                        crate::shell::chrome::text_field(&file_input)
-                            .full_width()
-                            .path_picker("repair-browse-btn", crate::shell::chrome::PathMode::File, &["xlsx", "xlsm", "xltx", "xltm"], cx, |this, path, _, _| {
-                                if let Some(panel) = this.wb_mut().panels.repair.as_mut() {
-                                    panel.file_path = Some(path);
-                                    panel.file_bytes = None;
-                                }
-                            })
-                            .web_bytes_picker(|this, name, bytes, window, cx| {
-                                if let Some(panel) = this.wb_mut().panels.repair.as_mut() {
-                                    panel.file_path_input.update(cx, |input, cx| input.set_value(name.clone(), window, cx));
-                                    panel.file_path = None;
-                                    panel.file_bytes = Some((name, bytes));
-                                }
-                            }),
-                    ),
+                crate::shell::chrome::text_field_row(
+                    text("xlsx.repair.file-label"),
+                    crate::shell::chrome::text_field(&file_input)
+                        .full_width()
+                        .path_picker("repair-browse-btn", crate::shell::chrome::PathMode::File, &["xlsx", "xlsm", "xltx", "xltm"], cx, |this, path, window, cx| {
+                            if let Some(panel) = this.wb_mut().panels.repair.as_mut() {
+                                let s = path.to_string_lossy().to_string();
+                                panel.file_path_input.update(cx, |input, cx| input.set_value(s, window, cx));
+                                panel.file_path = Some(path);
+                                panel.file_bytes = None;
+                            }
+                            cx.notify();
+                        })
+                        .web_bytes_picker(|this, name, bytes, window, cx| {
+                            if let Some(panel) = this.wb_mut().panels.repair.as_mut() {
+                                panel.file_path_input.update(cx, |input, cx| input.set_value(name.clone(), window, cx));
+                                panel.file_path = None;
+                                panel.file_bytes = Some((name, bytes));
+                            }
+                        }),
+                ),
             )
             .child(
                 v_flex()

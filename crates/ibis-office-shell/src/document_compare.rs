@@ -23,6 +23,17 @@ fn law_from_file(path: &std::path::Path) -> Result<LawDoc, String> {
     parse_law_input(&source).map_err(|e| e.to_string())
 }
 
+/// The statute held by the window's current content (via Markdown). Placed here, not in the fork's `ai_assistant.rs`, which is not part of this tree.
+fn presentation_law(presentation: &ibis_doc_model::Presentation) -> Result<LawDoc, String> {
+    // save-bytes-ok: the text of the documents compared (no file is written).
+    let markdown = ibis_formats::markdown::export_presentation_to_markdown(presentation).map_err(|e| e.to_string())?;
+    let law = ibis_formats::lawtext::parse_markdown_law(&markdown).map_err(|e| e.to_string())?;
+    if law.main_provision.is_empty() && law.suppl_provisions.is_empty() && law.appdx_tables.is_empty() {
+        return Err(text("compare.no-law-body").to_string());
+    }
+    Ok(law)
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn label(name: &str, law: &LawDoc) -> String {
     [name, law.law_title.as_str(), law.law_num.as_str()]

@@ -44,6 +44,7 @@ mkdir -p \
   "$STAGE/lib" \
   "$STAGE/share/applications" \
   "$STAGE/share/metainfo" \
+  "$STAGE/share/mime/packages" \
   "$STAGE/share/ibisOffice/artborders" \
   "$STAGE/share/doc/ibisOffice"
 

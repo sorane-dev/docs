@@ -19,6 +19,8 @@ pub mod pdfua;
 pub mod page_ops;
 pub mod redaction;
 #[cfg(feature = "interpret")]
+pub mod ucs2_base;
+#[cfg(feature = "interpret")]
 pub mod gradient;
 #[cfg(feature = "interpret")]
 pub mod softmask;

@@ -18,6 +18,7 @@ pub(crate) use ibis_office_render::media_player;
 pub(crate) use ibis_office_shell as shell;
 
 pub(crate) mod sidebar_settings;
+pub(crate) mod marp_theme;
 pub mod chrome;
 pub(crate) mod ibis_text;
 pub mod editing;
@@ -92,6 +93,7 @@ pub(crate) mod turn3d_tiles;
 pub(crate) mod turn3d_tracks;
 pub(crate) mod grid_view;
 pub(crate) mod thumbnails;
+pub(crate) mod thumbnail_face;
 pub(crate) mod slide_zoom;
 pub(crate) mod zoom_cards;
 pub(crate) mod export_html;
@@ -136,6 +138,8 @@ pub struct State {
     pub notes_marks_panel: Option<notes_marks_panel::NotesMarksPanel>,
     pub(crate) print_settings: print_panel::PrintSettings,
     pub(crate) folded_sections: std::collections::HashSet<String>,
+    /// The faces of the slide list's thumbnails (`thumbnail_face.rs`), kept between draws.
+    pub(crate) thumb_faces: std::cell::RefCell<thumbnail_face::Faces>,
     pub(crate) section_selection: Option<(String,ibis_doc_model::SlideId)>,
     pub(crate) timing_panel: Option<timing_panel::TimingPanel>,
     pub(crate) show_panel: Option<show_panel::ShowPanel>,
@@ -188,6 +192,16 @@ pub struct State {
     pub(crate) notes_touched: notes::NotesTouched,
     /// The width of the slide list (None: the view's own) and the height of the notes pane, as dragged by the dividers (#39); `pane_drag` while one is held.
     pub(crate) pane_width: Option<f32>,
+    /// The slide list (the thumbnails or the outline) hidden by the user (its button, the menus, #356; PowerPoint's `vertBarState="minimized"`): it stays hidden
+    /// whatever the window's width until the user shows it.
+    pub(crate) list_hidden: bool,
+    /// The slide list shown by the user in a window too narrow for it (`narrow_layout::slide_list_fits`, #356): it stays, as narrow as the window lets it be,
+    /// until the user hides it or the window is wide enough for it to be shown by the rule.
+    pub(crate) list_shown_narrow: bool,
+    /// The slide list was hidden, shown or widened by the user since the file was opened (written to `normalViewPr` by the saving).
+    pub(crate) list_touched: bool,
+    /// The width the file gives the slide list (`restoredLeft@sz`, 1/1000 % of the window), until the first frame has the window's width to make it of.
+    pub(crate) list_open_share: Option<u32>,
     pub(crate) notes_height: f32,
     /// The share of the slide and notes panes the notes pane opens with (the file's `normalViewPr`), until the first frame has the room to size it.
     pub(crate) notes_open_percent: Option<f32>,
@@ -250,11 +264,13 @@ pub struct State {
     pub(crate) markdown_source: Option<crate::shell::markdown_split::MarkdownSplitHost>,
     /// True once initial workspace auto-Split initialization has been evaluated.
     pub(crate) auto_split_initialized: bool,
+    /// A Marp deck's theme pane (GitHub #404), while open.
+    pub(crate) marp_theme_pane: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { mermaid_edit: None, slideshow: None, master_view: None, notes_format: None, animation_copy: None, photo_album: None, section_panel: None, layout_panel: None, print_panel: None, #[cfg(feature = "export")] edit_points: None, path_draw: None, notes_marks_panel: None, print_settings: Default::default(), folded_sections: Default::default(), section_selection: None, cell_size_panel: None, grid_guides_panel: None, comments: None, animation_pane: false, animation_expanded: Default::default(), animation_drag_folded: Vec::new(), animation_table: Default::default(), animation_dnd: Default::default(), sidebar_settings: None, smartart_text_pane: false, smartart_reorder: Default::default(), animation_options_panel: None, reading_order_pane: None, link_panel: None, clips: Vec::new(), transition_sound: None, clip_hover: None, table_border_hover: None, clip_seek: None, clip_volume: Default::default(), timing_panel: None, show_panel: None, notes_field: None, notes_hidden: false, notes_touched: Default::default(), pane_width: None, notes_height: notes::PANE_HEIGHT, notes_open_percent: None, pane_drag: None, grid_view: false, outline_view: false, outline_edit: None, ink: None, math_panel: None, notes_page_view: false, slide_selection: Vec::new(), properties_panel: None, inspect_panel: None, accessibility_panel: None, compatibility_panel: None, slide_zoom_dialog: None, section_zoom_dialog: None, summary_zoom_dialog: None, compare_panel: None, audio_record: None, threed_panel: None, record_preview: None, screen_reader: None, trust_center: None, visio_auto_connect: true, visio_fill_override: None, visio_hover_site: None, visio_icon_search: String::new(), visio_icon_provider: None, visio_vssx_masters: Vec::new(), visio_shape_data: Default::default(), markdown_source: None, auto_split_initialized: false }
+        Self { mermaid_edit: None, slideshow: None, master_view: None, notes_format: None, animation_copy: None, photo_album: None, section_panel: None, layout_panel: None, print_panel: None, #[cfg(feature = "export")] edit_points: None, path_draw: None, notes_marks_panel: None, print_settings: Default::default(), folded_sections: Default::default(), thumb_faces: Default::default(), section_selection: None, cell_size_panel: None, grid_guides_panel: None, comments: None, animation_pane: false, animation_expanded: Default::default(), animation_drag_folded: Vec::new(), animation_table: Default::default(), animation_dnd: Default::default(), sidebar_settings: None, smartart_text_pane: false, smartart_reorder: Default::default(), animation_options_panel: None, reading_order_pane: None, link_panel: None, clips: Vec::new(), transition_sound: None, clip_hover: None, table_border_hover: None, clip_seek: None, clip_volume: Default::default(), timing_panel: None, show_panel: None, notes_field: None, notes_hidden: false, notes_touched: Default::default(), pane_width: None, list_hidden: false, list_shown_narrow: false, list_touched: false, list_open_share: None, notes_height: notes::PANE_HEIGHT, notes_open_percent: None, pane_drag: None, grid_view: false, outline_view: false, outline_edit: None, ink: None, math_panel: None, notes_page_view: false, slide_selection: Vec::new(), properties_panel: None, inspect_panel: None, accessibility_panel: None, compatibility_panel: None, slide_zoom_dialog: None, section_zoom_dialog: None, summary_zoom_dialog: None, compare_panel: None, audio_record: None, threed_panel: None, record_preview: None, screen_reader: None, trust_center: None, visio_auto_connect: true, visio_fill_override: None, visio_hover_site: None, visio_icon_search: String::new(), visio_icon_provider: None, visio_vssx_masters: Vec::new(), visio_shape_data: Default::default(), markdown_source: None, auto_split_initialized: false, marp_theme_pane: false }
     }
 }
 
@@ -298,6 +314,7 @@ impl crate::shell::format::GestureView for State {
             notes_marks_panel: _,
             print_settings: _,
             folded_sections: _,
+            thumb_faces: _,
             section_selection,
             timing_panel: _,
             show_panel: _,
@@ -328,6 +345,10 @@ impl crate::shell::format::GestureView for State {
             notes_hidden: _,
             notes_touched: _,
             pane_width: _,
+            list_hidden: _,
+            list_shown_narrow: _,
+            list_touched: _,
+            list_open_share: _,
             notes_height: _,
             notes_open_percent: _,
             pane_drag,
@@ -360,6 +381,7 @@ impl crate::shell::format::GestureView for State {
             visio_shape_data: _,
             markdown_source: _,
             auto_split_initialized: _,
+            marp_theme_pane: _,
         } = self;
         GestureSnapshot {
             slide_selection: slide_selection.clone(),
@@ -548,6 +570,11 @@ impl FormatEditor for Presentation {
         None
     }
 
+    /// A Marp deck's boxes fitted to their text as the slides draw it (GitHub #404, `marp_fit`), once, as it is opened.
+    fn prepare_model(presentation: &mut ibis_doc_model::Presentation, resources: &crate::render::shape_view::Resources, _: &TextSystem, _: Option<&str>, _: bool) {
+        crate::render::marp_fit::fit(presentation, resources);
+    }
+
     fn pdf_job(editor: &BaseEditor, printing: bool) -> Result<crate::shell::format::PdfJob, String> {
         let bytes = editor.current_bytes()?;
         // A presentation's print: the settings' slides, and pictures when the colour, a frame or handouts ask for them.
@@ -564,16 +591,30 @@ impl FormatEditor for Presentation {
         })
     }
 
-    /// The title bar's button of the notes pane (below the slide), filled while the pane is shown.
+    /// The title bar's buttons of the slide list (left of the slide, #356) and of the notes pane (below it), each filled while its pane is on screen. The slide
+    /// list's is grey in the views that have no list (the slide sorter).
     fn title_buttons(editor: &BaseEditor) -> Vec<crate::shell::format::TitleButton> {
+        let available = editor.slide_list_available();
+        let list = available && editor.slide_list_shown();
         let open = editor.notes_shown();
-        vec![crate::shell::format::TitleButton {
-            id: "notes-pane",
-            icon: "dock_to_bottom",
-            on: open,
-            tooltip: if open { "_shell.hide-notes-pane" } else { "_shell.show-notes-pane" },
-            handler: std::rc::Rc::new(|this: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>| this.toggle_notes(window, cx)),
-        }]
+        vec![
+            crate::shell::format::TitleButton {
+                id: "thumbnails-pane",
+                icon: "dock_to_right",
+                on: list,
+                enabled: available,
+                tooltip: if list { "_shell.hide-thumbnails-pane" } else { "_shell.show-thumbnails-pane" },
+                handler: std::rc::Rc::new(|this: &mut BaseEditor, _: &mut Window, cx: &mut Context<BaseEditor>| this.toggle_slide_list(cx)),
+            },
+            crate::shell::format::TitleButton {
+                id: "notes-pane",
+                icon: "dock_to_bottom",
+                on: open,
+                enabled: true,
+                tooltip: if open { "_shell.hide-notes-pane" } else { "_shell.show-notes-pane" },
+                handler: std::rc::Rc::new(|this: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>| this.toggle_notes(window, cx)),
+            },
+        ]
     }
 
     fn title_mode_button(editor: &BaseEditor, weak: &WeakEntity<BaseEditor>, icon_only: bool) -> Option<AnyElement> {
@@ -683,12 +724,20 @@ impl FormatEditor for Presentation {
         // グリッドとガイド: what is on in the window (snap, guides) and the spacing are the file's view settings.
         let grid = editor.view_grid_for_save();
         let save = state.notes_touched.to_save(state.notes_hidden, share).filter(|save| editor.presentation().notes_pane_save != Some(*save));
-        if save.is_none() && grid == editor.presentation().view_grid {
+        // The slide list (#356): hidden or not, and the width the user gave it as its share of the window.
+        let list = state.list_touched.then(|| ibis_doc_model::SlideListView {
+            hidden: state.list_hidden,
+            width_share: state.pane_width.filter(|_| editor.body_width > 0.0).map(|w| ((w / editor.body_width) * 100_000.0).round().clamp(0.0, 100_000.0) as u32),
+        }).filter(|list| editor.presentation().slide_list_save != Some(*list));
+        if save.is_none() && list.is_none() && grid == editor.presentation().view_grid {
             return std::borrow::Cow::Borrowed(editor.presentation());
         }
         let mut copy = editor.presentation().clone();
         if let Some(save) = save {
             copy.notes_pane_save = Some(save);
+        }
+        if let Some(list) = list {
+            copy.slide_list_save = Some(list);
         }
         copy.view_grid = grid;
         std::borrow::Cow::Owned(copy)
@@ -700,7 +749,11 @@ impl FormatEditor for Presentation {
     fn file_opened(editor: &mut BaseEditor) {
         editor.take_view_grid_from_file();
         let opening = editor.presentation().notes_pane;
+        // The slide list as the file left it (#356): hidden, and the width the user gave it.
+        let list = editor.presentation().slide_list;
         if let Some(state) = editor.pptx_mut() {
+            state.list_hidden = list.hidden;
+            state.list_open_share = list.width_share;
             match opening {
                 ibis_doc_model::NotesPaneOpening::Open(percent) => {
                     state.notes_hidden = false;
@@ -780,6 +833,7 @@ impl FormatEditor for Presentation {
             })
             .collect();
         state.ink_selected = editor.ink_is_selected();
+        state.marp_deck = editor.presentation().marp.is_some();
     }
 
     /// Where the user types, for the toolbar over the soft keyboard (K0064): a table's cell, the notes page, or the text of a shape.
@@ -933,14 +987,22 @@ impl FormatEditor for Presentation {
             ]);
         }
         cx.bind_keys([
-            KeyBinding::new(if crate::shell::app::is_mac() { "cmd-shift-h" } else { "ctrl-h" }, slide_view::OpenFind, Some(slide_view::CONTEXT)),
+            KeyBinding::new(crate::shell::find::replace_key(), crate::shell::find::OpenReplace, Some(slide_view::CONTEXT)),
             KeyBinding::new(if crate::shell::app::is_mac() { "cmd-f" } else { "ctrl-f" }, slide_view::OpenFind, Some(slide_view::CONTEXT)),
             // A presentation opens with the keys on the slide list, which is not inside the slide workspace: the find keys work there too (#310).
-            KeyBinding::new(if crate::shell::app::is_mac() { "cmd-shift-h" } else { "ctrl-h" }, slide_view::OpenFind, Some(crate::shell::editor::LIST_CONTEXT)),
+            KeyBinding::new(crate::shell::find::replace_key(), crate::shell::find::OpenReplace, Some(crate::shell::editor::LIST_CONTEXT)),
             KeyBinding::new(if crate::shell::app::is_mac() { "cmd-f" } else { "ctrl-f" }, slide_view::OpenFind, Some(crate::shell::editor::LIST_CONTEXT)),
             // ⌘G / ⇧⌘G: Mac only (PowerPoint for Mac). Windows and Linux have no such key here.
             KeyBinding::new(if crate::shell::app::is_mac() { "cmd-f" } else { "ctrl-f" }, slide_view::OpenFind, Some(find::FIND_PANEL_CONTEXT)),
-            KeyBinding::new(if crate::shell::app::is_mac() { "cmd-shift-h" } else { "ctrl-h" }, slide_view::OpenFind, Some(find::FIND_PANEL_CONTEXT)),
+            KeyBinding::new(crate::shell::find::replace_key(), crate::shell::find::OpenReplace, Some(find::FIND_PANEL_CONTEXT)),
+            #[cfg(target_os = "macos")]
+            KeyBinding::new("cmd-g", slide_view::FindNext, Some(find::FIND_PANEL_CONTEXT)),
+            #[cfg(target_os = "macos")]
+            KeyBinding::new("cmd-shift-g", slide_view::FindPrevious, Some(find::FIND_PANEL_CONTEXT)),
+            #[cfg(target_os = "macos")]
+            KeyBinding::new("cmd-g", slide_view::FindNext, Some(slide_view::CONTEXT)),
+            #[cfg(target_os = "macos")]
+            KeyBinding::new("cmd-shift-g", slide_view::FindPrevious, Some(slide_view::CONTEXT)),
             KeyBinding::new("f3", slide_view::FindNext, Some(find::FIND_PANEL_CONTEXT)),
             KeyBinding::new("shift-f3", slide_view::FindPrevious, Some(find::FIND_PANEL_CONTEXT)),
             KeyBinding::new("f3", slide_view::FindNext, Some(slide_view::CONTEXT)),
@@ -985,20 +1047,17 @@ impl FormatEditor for Presentation {
     fn render_body(editor: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>) -> AnyElement {
         // The slide list is not on screen (a narrow window, K0083): the focus it had goes back to the editor, or the keys (the menu bar's Alt+letter)
         // have nowhere to go.
+        editor.settle_slide_list();
         if !editor.slide_list_shown() && editor.list_focus.is_focused(window) {
             editor.focus_handle.focus(window, cx);
         }
         // The pictures of the master view's list of pages.
         editor.fill_master_thumbs(cx);
-        let popup = editor.shape_edit.popup.as_ref().map(|p| {
-            deferred(anchored().position(p.position).snap_to_window_with_margin(px(8.)).child(p.menu.clone())).with_priority(2)
-        });
         let infobar = editor.render_infobar(cx);
         let content = if editor.is_grid_view() {
             div()
                 .size_full()
                 .child(editor.render_slide_grid_view(window, cx))
-                .children(popup)
                 .into_any_element()
         } else if editor.is_notes_page_view() {
             // The body is built before the thumbnails, so that it asks for its pictures first and what does not fit the memory is the thumbnails' (#323).
@@ -1010,7 +1069,6 @@ impl FormatEditor for Presentation {
                 .min_h_0()
                 .children(editor.slide_list_shown().then(|| editor.render_thumbnails(cx).into_any_element()))
                 .child(workspace)
-                .children(popup)
                 .into_any_element()
         } else {
             let visio_draft = editor.is_visio_draft();
@@ -1159,6 +1217,7 @@ impl FormatEditor for Presentation {
         view_menu::connect(editor, menus);
         chrome::menus(editor, menus);
         threed_and_nav::append_menus(editor, menus);
+        marp_theme::append_menus(editor, menus);
     }
 
     fn menu_items(editor: &BaseEditor, part: crate::shell::chrome::MenuPart) -> Vec<crate::shell::chrome::MenuEntry> {
@@ -1241,7 +1300,7 @@ impl FormatEditor for Presentation {
         if let Some(panel) = editor.pptx_mermaid_dialog(cx) {
             return Some(panel.modal_named("pptx_mermaid_source"));
         }
-        editor.threed_model_panel(cx).or_else(|| editor.record_preview_panel(cx)).or_else(|| editor.pptx_screen_reader_panel(cx)).or_else(|| editor.pptx_trust_center_panel(cx).map(|panel| panel.modal_named("pptx_trust_center_panel"))).or_else(|| editor.audio_record_panel(cx).map(|panel| panel.modal_named("audio_record_panel"))).or_else(|| editor.compare_panel(cx).map(|panel| panel.modal_named("compare_panel"))).or_else(|| editor.smartart_text_pane(cx)).or_else(|| editor.photo_album_panel(cx).map(|panel| panel.modal_named("photo_album_panel"))).or_else(|| editor.pptx_ink_panel(cx)).or_else(|| editor.pptx_autocorrect_panel(cx).map(|panel| panel.modal_named(crate::shell::autocorrect::dialog_key(editor.shape_edit.autocorrect.as_ref().is_some_and(|p| p.entry_open), "pptx_autocorrect_panel")))).or_else(|| editor.pptx_math_panel(cx).map(|panel| panel.modal_named("pptx_math_panel"))).or_else(|| editor.master_view_panel(cx)).or_else(|| editor.notes_format_panel(cx)).or_else(|| editor.autorecover_settings_panel(cx).map(|panel| panel.modal_named("autorecover_settings_panel"))).or_else(|| editor.recover_unsaved_panel(cx).map(|panel| panel.modal_named("recover_unsaved_panel"))).or_else(|| editor.animation_options_panel(cx).map(|panel| panel.modal_named("animation_options_panel"))).or_else(|| editor.pptx_compatibility_panel(cx).map(|panel| panel.modal_named("pptx_compatibility_panel"))).or_else(|| editor.pptx_accessibility_panel(cx)).or_else(|| editor.presentation_inspect_panel(cx).map(|panel| panel.modal_named("presentation_inspect_panel"))).or_else(|| editor.presentation_properties_panel(cx).map(|panel| panel.modal_named("presentation_properties_panel"))).or_else(|| editor.symbol_panel(cx).map(|panel| panel.modal_named("symbol_panel"))).or_else(|| editor.notes_marks_panel(cx).map(|panel| panel.modal_named("notes_marks_panel"))).or_else(|| editor.spelling_panel(cx)).or_else(|| editor.pptx_thesaurus_panel(cx)).or_else(|| editor.compress_panel(cx).map(|panel| panel.modal_named("compress_panel"))).or_else(|| editor.print_panel(cx).map(|panel| panel.modal_named("print_panel"))).or_else(|| editor.layout_name_panel(cx).map(|panel| panel.modal_named("layout_name_panel"))).or_else(|| editor.pptx_section_panel(cx).map(|panel| panel.modal_named("pptx_section_panel"))).or_else(|| editor.pptx_gradient_panel(cx).map(|panel| panel.modal_named("pptx_gradient_panel"))).or_else(|| editor.shadow_panel(cx).map(|panel| panel.modal_named("shadow_panel"))).or_else(|| editor.glow_panel(cx).map(|panel| panel.modal_named("glow_panel"))).or_else(|| editor.pptx_paragraph_panel(cx).map(|panel| panel.modal_named("pptx_paragraph_panel"))).or_else(|| editor.timing_panel(cx).map(|panel| panel.modal_named("timing_panel"))).or_else(|| editor.show_panel(cx).map(|panel| panel.modal_named("show_panel"))).or_else(|| editor.crop_panel(cx).map(|panel| panel.modal_named("crop_panel"))).or_else(|| editor.frame_panel(cx).map(|panel| panel.modal_named("frame_panel"))).or_else(|| editor.cell_size_panel(cx).map(|panel| panel.modal_named("cell_size_panel"))).or_else(|| editor.grid_guides_panel(cx).map(|panel| panel.modal_named("grid_guides_panel"))).or_else(|| editor.alt_text_panel(cx).map(|panel| panel.modal_named("alt_text_panel"))).or_else(|| editor.chart_panel(cx).map(|panel| panel.modal_named("chart_panel"))).or_else(|| editor.header_footer_panel(cx).map(|panel| panel.modal_named("header_footer_panel"))).or_else(|| editor.text_insets_panel(cx).map(|panel| panel.modal_named("text_insets_panel"))).or_else(|| editor.slide_link_panel(cx).map(|panel| panel.modal_named("slide_link_panel"))).or_else(|| editor.slide_zoom_panel(cx).map(|panel| panel.modal_named("slide_zoom_dialog"))).or_else(|| editor.section_zoom_panel(cx).map(|panel| panel.modal_named("section_zoom_dialog"))).or_else(|| editor.summary_zoom_panel(cx).map(|panel| panel.modal_named("summary_zoom_dialog"))).or_else(|| editor.theme_panel(cx).map(|panel| panel.modal_named("theme_panel"))).or_else(|| editor.slide_size_panel(cx).map(|panel| panel.modal_named("slide_size_panel"))).or_else(|| editor.animation_pane(cx)).or_else(|| editor.reading_order_pane(cx)).or_else(|| editor.selection_pane(cx)).or_else(|| editor.pptx_find_panel(cx)).or_else(|| editor.slide_comments_panel(cx)).or_else(|| chrome::sidebar(editor, window, cx)).or_else(|| menu_items::size_sidebar(editor))
+        editor.threed_model_panel(cx).or_else(|| editor.record_preview_panel(cx)).or_else(|| editor.pptx_screen_reader_panel(cx)).or_else(|| editor.pptx_trust_center_panel(cx).map(|panel| panel.modal_named("pptx_trust_center_panel"))).or_else(|| editor.audio_record_panel(cx).map(|panel| panel.modal_named("audio_record_panel"))).or_else(|| editor.compare_panel(cx).map(|panel| panel.modal_named("compare_panel"))).or_else(|| editor.smartart_text_pane(cx)).or_else(|| editor.photo_album_panel(cx).map(|panel| panel.modal_named("photo_album_panel"))).or_else(|| editor.pptx_ink_panel(cx)).or_else(|| editor.pptx_autocorrect_panel(cx).map(|panel| panel.modal_named(crate::shell::autocorrect::dialog_key(editor.shape_edit.autocorrect.as_ref().is_some_and(|p| p.entry_open), "pptx_autocorrect_panel")))).or_else(|| editor.pptx_math_panel(cx).map(|panel| panel.modal_named("pptx_math_panel"))).or_else(|| editor.master_view_panel(cx)).or_else(|| editor.notes_format_panel(cx)).or_else(|| editor.autorecover_settings_panel(cx).map(|panel| panel.modal_named("autorecover_settings_panel"))).or_else(|| editor.recover_unsaved_panel(cx).map(|panel| panel.modal_named("recover_unsaved_panel"))).or_else(|| editor.animation_options_panel(cx).map(|panel| panel.modal_named("animation_options_panel"))).or_else(|| editor.pptx_compatibility_panel(cx).map(|panel| panel.modal_named("pptx_compatibility_panel"))).or_else(|| editor.pptx_accessibility_panel(cx)).or_else(|| editor.presentation_inspect_panel(cx).map(|panel| panel.modal_named("presentation_inspect_panel"))).or_else(|| editor.presentation_properties_panel(cx).map(|panel| panel.modal_named("presentation_properties_panel"))).or_else(|| editor.symbol_panel(cx).map(|panel| panel.modal_named("symbol_panel"))).or_else(|| editor.notes_marks_panel(cx).map(|panel| panel.modal_named("notes_marks_panel"))).or_else(|| editor.spelling_panel(cx)).or_else(|| editor.pptx_thesaurus_panel(cx)).or_else(|| editor.compress_panel(cx).map(|panel| panel.modal_named("compress_panel"))).or_else(|| editor.print_panel(cx).map(|panel| panel.modal_named("print_panel"))).or_else(|| editor.layout_name_panel(cx).map(|panel| panel.modal_named("layout_name_panel"))).or_else(|| editor.pptx_section_panel(cx).map(|panel| panel.modal_named("pptx_section_panel"))).or_else(|| editor.pptx_gradient_panel(cx).map(|panel| panel.modal_named("pptx_gradient_panel"))).or_else(|| editor.shadow_panel(cx).map(|panel| panel.modal_named("shadow_panel"))).or_else(|| editor.glow_panel(cx).map(|panel| panel.modal_named("glow_panel"))).or_else(|| editor.pptx_paragraph_panel(cx).map(|panel| panel.modal_named("pptx_paragraph_panel"))).or_else(|| editor.timing_panel(cx).map(|panel| panel.modal_named("timing_panel"))).or_else(|| editor.show_panel(cx).map(|panel| panel.modal_named("show_panel"))).or_else(|| editor.crop_panel(cx).map(|panel| panel.modal_named("crop_panel"))).or_else(|| editor.frame_panel(cx).map(|panel| panel.modal_named("frame_panel"))).or_else(|| editor.cell_size_panel(cx).map(|panel| panel.modal_named("cell_size_panel"))).or_else(|| editor.grid_guides_panel(cx).map(|panel| panel.modal_named("grid_guides_panel"))).or_else(|| editor.alt_text_panel(cx).map(|panel| panel.modal_named("alt_text_panel"))).or_else(|| editor.chart_panel(cx).map(|panel| panel.modal_named("chart_panel"))).or_else(|| editor.header_footer_panel(cx).map(|panel| panel.modal_named("header_footer_panel"))).or_else(|| editor.text_insets_panel(cx).map(|panel| panel.modal_named("text_insets_panel"))).or_else(|| editor.slide_link_panel(cx).map(|panel| panel.modal_named("slide_link_panel"))).or_else(|| editor.slide_zoom_panel(cx).map(|panel| panel.modal_named("slide_zoom_dialog"))).or_else(|| editor.section_zoom_panel(cx).map(|panel| panel.modal_named("section_zoom_dialog"))).or_else(|| editor.summary_zoom_panel(cx).map(|panel| panel.modal_named("summary_zoom_dialog"))).or_else(|| editor.theme_panel(cx).map(|panel| panel.modal_named("theme_panel"))).or_else(|| editor.slide_size_panel(cx).map(|panel| panel.modal_named("slide_size_panel"))).or_else(|| editor.animation_pane(cx)).or_else(|| editor.reading_order_pane(cx)).or_else(|| editor.selection_pane(cx)).or_else(|| editor.pptx_find_panel(cx)).or_else(|| editor.slide_comments_panel(cx)).or_else(|| editor.marp_theme_panel(cx)).or_else(|| chrome::sidebar(editor, window, cx)).or_else(|| menu_items::size_sidebar(editor))
     }
 
     #[cfg(all(any(target_os = "macos", target_os = "linux", windows), feature = "scenarios"))]

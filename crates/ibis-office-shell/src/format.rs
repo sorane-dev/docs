@@ -69,6 +69,8 @@ pub struct TitleButton {
     pub id: &'static str,
     pub icon: &'static str,
     pub on: bool,
+    /// False: grey and not pressable (the view has no such pane, #356).
+    pub enabled: bool,
     pub tooltip: &'static str,
     pub handler: crate::chrome::Handler,
 }
@@ -216,7 +218,7 @@ pub struct FormatInfo {
     /// Pixels per inch at 100%: a slide's, or a worksheet's (the screen's size only: a PDF and a print keep the real size).
     pub px_per_inch_at_100: f32,
     /// The formats the save dialog offers, in its pop-up's order: the string of the label and the extension. Each is one
-    /// `BaseEditor::save_to` writes by its extension (the format's own package, or `FormatEditor::bytes_for_path`).
+    /// `BaseEditor::save_to` writes by its extension (`ibis_formats::save_format::choose`, `ibis_doc_service::save_bytes`).
     #[cfg(not(target_family = "wasm"))]
     pub save_formats: &'static [(&'static str, &'static str)],
 }
@@ -260,7 +262,6 @@ pub struct FileBytes {
     pub protect: bool,
     pub note: Option<Option<SharedString>>,
 }
-
 /// Microsoft's application that opens a format's files.
 pub struct OfficeApp {
     /// Its name in messages ("Word").
@@ -396,6 +397,33 @@ pub trait FormatEditor {
     /// format saves what is per page for `from` (a worksheet: its scroll) and puts back what `to` kept. `from` may be gone.
     fn page_changed(_editor: &mut BaseEditor, _from: SlideId, _to: SlideId) {}
 
+    /// Finish what opening left for later on `page` (`None`: on every page) before it is shown, printed, saved, edited or read
+    /// (`BaseEditor::confirm_rows`, the one caller; a workbook's rows, GitHub issue #418). Returns whether anything changed.
+    fn confirm_rows(_editor: &mut BaseEditor, _page: Option<SlideId>) -> bool {
+        false
+    }
+
+    /// One step of finishing what opening left for later, on the first page not finished (after the first frame): a piece of it, short
+    /// enough for the window to draw and take keys between the steps. Returns whether a page was finished.
+    fn confirm_next_rows(_editor: &mut BaseEditor) -> bool {
+        false
+    }
+
+    /// How many pages opening left something on for `confirm_rows` (it is then called a page at a time after the first frame).
+    fn rows_unconfirmed(_editor: &BaseEditor) -> usize {
+        0
+    }
+
+    /// The `pages` of a workbook opened a sheet at a time were just read into the model (`BaseEditor::confirm_rows`, GitHub issue #418):
+    /// the format prepares them as opening prepares a page (`prepare_model`: the pivot tables built on opening fitted, the rows left to fit).
+    fn sheets_read(_editor: &mut BaseEditor, _text_system: &TextSystem, _pages: &[SlideId]) {}
+
+    /// Whether a press at `position` is on what shows the pages (a workbook's sheet tabs): going to a page reads only it
+    /// (`BaseEditor::read_before_input`).
+    fn shows_pages_at(_editor: &BaseEditor, _position: Point<Pixels>) -> bool {
+        false
+    }
+
     /// Before each render.
     fn before_render(_editor: &mut BaseEditor, _window: &mut Window, _cx: &mut Context<BaseEditor>) {}
 
@@ -412,7 +440,6 @@ pub trait FormatEditor {
     fn mobile_cell_preview(_editor: &BaseEditor) -> Option<(SharedString, SharedString, Option<SharedString>)> {
         None
     }
-
     /// Items the status bar shows after the page number.
     fn status_items(_editor: &BaseEditor) -> Vec<SharedString> {
         Vec::new()
@@ -589,11 +616,6 @@ pub trait FormatEditor {
 
     /// Up and Down in a dialog that chooses among options by keys (a workbook's insert or delete cells): true if used.
     fn dialog_arrow_step(_editor: &mut BaseEditor, _step: i32, _cx: &mut Context<BaseEditor>) -> bool {
-        false
-    }
-
-    /// A field of the dialog keeps Enter for itself (a workbook's import dialog's file path loads the file).
-    fn dialog_field_owns_enter(_editor: &BaseEditor, _window: &Window, _cx: &App) -> bool {
         false
     }
 
@@ -818,6 +840,11 @@ pub trait FormatEditor {
         None
     }
 
+    /// Text is typed into a place of this format that is not a field (a document's body, a cell being edited): the Emacs keys (`emacs_keys.rs`) are the text's there.
+    fn text_keys_here(_editor: &BaseEditor, _window: &Window, _cx: &App) -> bool {
+        false
+    }
+
     /// A key the format takes before the dialog and menu keys (a presentation's master grid, a workbook's lists).
     fn format_key(_editor: &mut BaseEditor, _keystroke: &Keystroke, _window: &mut Window, _cx: &mut Context<BaseEditor>) -> bool {
         false
@@ -882,6 +909,12 @@ pub trait FormatEditor {
     /// that is not in the model, leaves it to the window (a workbook's first sheet, else the first page).
     fn page_when_current_gone(_editor: &BaseEditor) -> Option<SlideId> {
         None
+    }
+
+    /// Whether Undo and Redo do nothing for now: a popup of the format shows changes it has not made final (a workbook's ▼ panel with
+    /// リアルタイム更新, K0187 D7), which its own キャンセル takes back. `false` by default.
+    fn history_held(_editor: &BaseEditor) -> bool {
+        false
     }
 
     /// Undo or redo has changed the document: before the window brings its zoom and selection up to date.
@@ -1102,9 +1135,9 @@ pub trait FormatEditor {
     fn place_pasted_shapes(_editor: &mut BaseEditor, _shapes: &mut [ibis_doc_model::Shape], _stamp: u64) {}
 
     /// Put the shapes of a paste (`BaseEditor::paste_office_shapes`) into the text of a flowing document, at the
-    /// caret; whether they went in. Asked only when the open document has such a text; a screen without one keeps the
-    /// default.
-    fn paste_shapes_in_text(_editor: &mut BaseEditor, _shapes: Vec<ibis_doc_model::Shape>, _cx: &mut Context<BaseEditor>) -> bool {
+    /// caret, `groups` among them staying groups (#367: Word keeps a pasted group a group); whether they went in. Asked only when the open document has such a text; a
+    /// screen without one keeps the default.
+    fn paste_shapes_in_text(_editor: &mut BaseEditor, _shapes: Vec<ibis_doc_model::Shape>, _groups: Vec<ibis_doc_model::ShapeGroup>, _cx: &mut Context<BaseEditor>) -> bool {
         false
     }
 
@@ -1287,14 +1320,6 @@ pub trait FormatEditor {
         Ok(PdfJob { bytes: editor.current_bytes()?, slides: None, format: "pdf", args: None })
     }
 
-    /// What is written to `path` when its extension is not written as the format's own package (a workbook as .csv, a
-    /// presentation as .ppsx, a template): None for the format's own (`Source::save` of `model_for_save`, which the file's
-    /// password encrypts). `copy`: the file is written beside its own (the AutoRecover snapshot, a backup), not saved.
-    #[cfg(not(target_family = "wasm"))]
-    fn bytes_for_path(_editor: &BaseEditor, _path: &std::path::Path, _source: &ibis_formats::Source, _copy: bool) -> Option<Result<FileBytes, String>> {
-        None
-    }
-
     /// What the file written under `path` does not keep of this document, in words (a list), when the format writes less than the document has (a document saved as .odt): asked before the save, once,
     /// with 続ける and キャンセル (Office's compatibility check). `None`: nothing is lost.
     #[cfg(not(target_family = "wasm"))]
@@ -1403,6 +1428,12 @@ pub trait FormatEditor {
     /// `shell/chrome_defaults.rs`); connect them with `menus.connect(id, …)`
     /// or add items with `menus.items_mut(MenuId::…)`.
     fn menus(_editor: &BaseEditor, _menus: &mut Menus) {}
+
+    /// The menus the bar shows for this document (`ScreenMenus::bar` of the format's screen by default). A format that opens another kind of file in
+    /// its screen names that file's own (a Visio drawing in the PDF screen: the drawing's four).
+    fn bar_slots(_editor: &BaseEditor) -> Option<&'static [crate::menu_layout::BarSlot]> {
+        Self::INFO.menus.bar
+    }
 
     /// The common left part's 書式のコピー/貼り付け button: whether it is
     /// on (a format picked up, waiting to be put on), and what a click does.
@@ -1554,6 +1585,11 @@ pub trait FormatDriver: Sync {
     fn apply_ai_replacement(&self, editor: &mut BaseEditor, target: &crate::ai_assistant::AiReplacementTarget, text: &str, cx: &mut Context<BaseEditor>) -> bool;
     fn show_page(&self, _editor: &mut BaseEditor, _slide: SlideId, _window: &mut Window, _cx: &mut Context<BaseEditor>) -> bool;
     fn page_changed(&self, _editor: &mut BaseEditor, _from: SlideId, _to: SlideId);
+    fn confirm_rows(&self, _editor: &mut BaseEditor, _page: Option<SlideId>) -> bool;
+    fn confirm_next_rows(&self, _editor: &mut BaseEditor) -> bool;
+    fn rows_unconfirmed(&self, _editor: &BaseEditor) -> usize;
+    fn sheets_read(&self, _editor: &mut BaseEditor, _text_system: &TextSystem, _pages: &[SlideId]);
+    fn shows_pages_at(&self, _editor: &BaseEditor, _position: Point<Pixels>) -> bool;
     fn before_render(&self, _editor: &mut BaseEditor, _window: &mut Window, _cx: &mut Context<BaseEditor>);
     fn render_body(&self, editor: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>) -> AnyElement;
     fn render_bottom_row(&self, editor: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>) -> Option<AnyElement>;
@@ -1593,7 +1629,6 @@ pub trait FormatDriver: Sync {
     fn autocorrect_dialog_parent_open(&self, _editor: &BaseEditor) -> bool;
     fn autocorrect_panel_mut<'a>(&self, _editor: &'a mut BaseEditor) -> Option<&'a mut crate::autocorrect::AutoCorrectPanel>;
     fn dialog_arrow_step(&self, _editor: &mut BaseEditor, _step: i32, _cx: &mut Context<BaseEditor>) -> bool;
-    fn dialog_field_owns_enter(&self, _editor: &BaseEditor, _window: &Window, _cx: &App) -> bool;
     fn panel_message_shown(&self, _editor: &mut BaseEditor);
     fn panel_message_dismissed(&self, _editor: &mut BaseEditor, _cx: &mut Context<BaseEditor>);
     fn panel_message_origin(&self, _editor: &BaseEditor) -> Option<Point<Pixels>>;
@@ -1640,6 +1675,7 @@ pub trait FormatDriver: Sync {
     fn range_pick_key(&self, _editor: &mut BaseEditor, _keystroke: &Keystroke, _window: &mut Window, _cx: &mut Context<BaseEditor>) -> bool;
     fn range_pick_suspend_drag(&self, _editor: &mut BaseEditor, _window: &mut Window);
     fn root_event_surface(&self, _editor: &BaseEditor, _cx: &Context<BaseEditor>) -> Option<AnyElement>;
+    fn text_keys_here(&self, _editor: &BaseEditor, _window: &Window, _cx: &App) -> bool;
     fn format_key(&self, _editor: &mut BaseEditor, _keystroke: &Keystroke, _window: &mut Window, _cx: &mut Context<BaseEditor>) -> bool;
     fn crop_fields_synced(&self, _editor: &mut BaseEditor, _window: &mut Window, _cx: &mut Context<BaseEditor>);
     fn zoom_set(&self, _editor: &mut BaseEditor, _zoom: Option<f32>);
@@ -1654,6 +1690,7 @@ pub trait FormatDriver: Sync {
     fn used_text(&self, _editor: &BaseEditor) -> Option<String>;
     fn replace_fonts(&self, _editor: &mut BaseEditor, _target: &str, _replacement: &str, _cx: &mut Context<BaseEditor>) -> usize;
     fn page_when_current_gone(&self, _editor: &BaseEditor) -> Option<SlideId>;
+    fn history_held(&self, _editor: &BaseEditor) -> bool;
     fn history_applied_early(&self, _editor: &mut BaseEditor, _window: &mut Window, _cx: &mut Context<BaseEditor>);
     fn history_applied(&self, _editor: &mut BaseEditor, _cx: &mut Context<BaseEditor>);
     fn modifiers_changed(&self, _editor: &mut BaseEditor, _event: &ModifiersChangedEvent, _cx: &mut Context<BaseEditor>);
@@ -1702,7 +1739,7 @@ pub trait FormatDriver: Sync {
     fn open_sidebar(&self, _editor: &mut BaseEditor, _id: &'static str, _window: &mut Window, _cx: &mut Context<BaseEditor>);
     fn draw_command(&self, _editor: &BaseEditor, _command: crate::draw_menu::DrawCommand) -> Option<crate::chrome::Handler>;
     fn place_pasted_shapes(&self, _editor: &mut BaseEditor, _shapes: &mut [ibis_doc_model::Shape], _stamp: u64);
-    fn paste_shapes_in_text(&self, _editor: &mut BaseEditor, _shapes: Vec<ibis_doc_model::Shape>, _cx: &mut Context<BaseEditor>) -> bool;
+    fn paste_shapes_in_text(&self, _editor: &mut BaseEditor, _shapes: Vec<ibis_doc_model::Shape>, _groups: Vec<ibis_doc_model::ShapeGroup>, _cx: &mut Context<BaseEditor>) -> bool;
     fn body_popup_lines(&self, _editor: &BaseEditor) -> Vec<crate::chrome::MenuEntry>;
     fn panel_menu_extras(&self, _editor: &BaseEditor, _panel: crate::shape_state::ShapePanel) -> Vec<crate::chrome::MenuEntry>;
     fn own_edit_open(&self, _editor: &BaseEditor) -> bool;
@@ -1737,8 +1774,6 @@ pub trait FormatDriver: Sync {
     fn prepare_print_or_export(&self, _editor: &mut BaseEditor, _cx: &mut Context<BaseEditor>);
     fn pdf_job(&self, editor: &BaseEditor, _printing: bool) -> Result<PdfJob, String>;
     #[cfg(not(target_family = "wasm"))]
-    fn bytes_for_path(&self, _editor: &BaseEditor, _path: &std::path::Path, _source: &ibis_formats::Source, _copy: bool) -> Option<Result<FileBytes, String>>;
-    #[cfg(not(target_family = "wasm"))]
     fn save_loss(&self, _editor: &BaseEditor, _path: &std::path::Path) -> Option<String>;
     #[cfg(not(target_family = "wasm"))]
     fn new_file_save_folder(&self, _editor: &BaseEditor) -> Option<std::path::PathBuf>;
@@ -1762,6 +1797,7 @@ pub trait FormatDriver: Sync {
     #[cfg(all(any(target_os = "macos", target_os = "linux", windows), feature = "scenarios"))]
     fn ignored_scenarios(&self) -> Vec<(&'static str, fn())>;
     fn menus(&self, _editor: &BaseEditor, _menus: &mut Menus);
+    fn bar_slots(&self, _editor: &BaseEditor) -> Option<&'static [crate::menu_layout::BarSlot]>;
     fn format_paint(&self, _editor: &BaseEditor) -> Option<(bool, crate::chrome::Handler)>;
     fn add_comment(&self, _editor: &BaseEditor) -> Option<crate::chrome::Handler>;
     fn show_comments(&self, _editor: &BaseEditor) -> Option<(bool, crate::chrome::Handler)>;
@@ -1859,6 +1895,21 @@ impl<F: FormatEditor> FormatDriver for Driver<F> {
     }
     fn page_changed(&self, _editor: &mut BaseEditor, _from: SlideId, _to: SlideId) {
         F::page_changed(_editor, _from, _to)
+    }
+    fn confirm_rows(&self, _editor: &mut BaseEditor, _page: Option<SlideId>) -> bool {
+        F::confirm_rows(_editor, _page)
+    }
+    fn confirm_next_rows(&self, _editor: &mut BaseEditor) -> bool {
+        F::confirm_next_rows(_editor)
+    }
+    fn rows_unconfirmed(&self, _editor: &BaseEditor) -> usize {
+        F::rows_unconfirmed(_editor)
+    }
+    fn sheets_read(&self, _editor: &mut BaseEditor, _text_system: &TextSystem, _pages: &[SlideId]) {
+        F::sheets_read(_editor, _text_system, _pages)
+    }
+    fn shows_pages_at(&self, _editor: &BaseEditor, _position: Point<Pixels>) -> bool {
+        F::shows_pages_at(_editor, _position)
     }
     fn before_render(&self, _editor: &mut BaseEditor, _window: &mut Window, _cx: &mut Context<BaseEditor>) {
         F::before_render(_editor, _window, _cx)
@@ -1976,9 +2027,6 @@ impl<F: FormatEditor> FormatDriver for Driver<F> {
     }
     fn dialog_arrow_step(&self, _editor: &mut BaseEditor, _step: i32, _cx: &mut Context<BaseEditor>) -> bool {
         F::dialog_arrow_step(_editor, _step, _cx)
-    }
-    fn dialog_field_owns_enter(&self, _editor: &BaseEditor, _window: &Window, _cx: &App) -> bool {
-        F::dialog_field_owns_enter(_editor, _window, _cx)
     }
     fn panel_message_shown(&self, _editor: &mut BaseEditor) {
         F::panel_message_shown(_editor)
@@ -2116,6 +2164,9 @@ impl<F: FormatEditor> FormatDriver for Driver<F> {
     fn root_event_surface(&self, _editor: &BaseEditor, _cx: &Context<BaseEditor>) -> Option<AnyElement> {
         F::root_event_surface(_editor, _cx)
     }
+    fn text_keys_here(&self, _editor: &BaseEditor, _window: &Window, _cx: &App) -> bool {
+        F::text_keys_here(_editor, _window, _cx)
+    }
     fn format_key(&self, _editor: &mut BaseEditor, _keystroke: &Keystroke, _window: &mut Window, _cx: &mut Context<BaseEditor>) -> bool {
         F::format_key(_editor, _keystroke, _window, _cx)
     }
@@ -2154,6 +2205,9 @@ impl<F: FormatEditor> FormatDriver for Driver<F> {
     }
     fn page_when_current_gone(&self, _editor: &BaseEditor) -> Option<SlideId> {
         F::page_when_current_gone(_editor)
+    }
+    fn history_held(&self, _editor: &BaseEditor) -> bool {
+        F::history_held(_editor)
     }
     fn history_applied_early(&self, _editor: &mut BaseEditor, _window: &mut Window, _cx: &mut Context<BaseEditor>) {
         F::history_applied_early(_editor, _window, _cx)
@@ -2290,8 +2344,8 @@ impl<F: FormatEditor> FormatDriver for Driver<F> {
     fn place_pasted_shapes(&self, _editor: &mut BaseEditor, _shapes: &mut [ibis_doc_model::Shape], _stamp: u64) {
         F::place_pasted_shapes(_editor, _shapes, _stamp)
     }
-    fn paste_shapes_in_text(&self, _editor: &mut BaseEditor, _shapes: Vec<ibis_doc_model::Shape>, _cx: &mut Context<BaseEditor>) -> bool {
-        F::paste_shapes_in_text(_editor, _shapes, _cx)
+    fn paste_shapes_in_text(&self, _editor: &mut BaseEditor, _shapes: Vec<ibis_doc_model::Shape>, _groups: Vec<ibis_doc_model::ShapeGroup>, _cx: &mut Context<BaseEditor>) -> bool {
+        F::paste_shapes_in_text(_editor, _shapes, _groups, _cx)
     }
     fn body_popup_lines(&self, _editor: &BaseEditor) -> Vec<crate::chrome::MenuEntry> {
         F::body_popup_lines(_editor)
@@ -2393,10 +2447,6 @@ impl<F: FormatEditor> FormatDriver for Driver<F> {
         F::pdf_job(editor, _printing)
     }
     #[cfg(not(target_family = "wasm"))]
-    fn bytes_for_path(&self, _editor: &BaseEditor, _path: &std::path::Path, _source: &ibis_formats::Source, _copy: bool) -> Option<Result<FileBytes, String>> {
-        F::bytes_for_path(_editor, _path, _source, _copy)
-    }
-    #[cfg(not(target_family = "wasm"))]
     fn save_loss(&self, _editor: &BaseEditor, _path: &std::path::Path) -> Option<String> {
         F::save_loss(_editor, _path)
     }
@@ -2459,6 +2509,9 @@ impl<F: FormatEditor> FormatDriver for Driver<F> {
     }
     fn menus(&self, _editor: &BaseEditor, _menus: &mut Menus) {
         F::menus(_editor, _menus)
+    }
+    fn bar_slots(&self, _editor: &BaseEditor) -> Option<&'static [crate::menu_layout::BarSlot]> {
+        F::bar_slots(_editor)
     }
     fn format_paint(&self, _editor: &BaseEditor) -> Option<(bool, crate::chrome::Handler)> {
         F::format_paint(_editor)
@@ -2626,4 +2679,10 @@ impl BaseEditor {
     pub fn format_prefs_mut<T: 'static>(&mut self) -> &mut T {
         self.format_prefs.iter_mut().find_map(|prefs| prefs.downcast_mut::<T>()).expect("every format's settings of the window are made with its editor")
     }
+}
+
+/// The ten colours of the file's theme in the pickers' order (lt1, dk1, lt2, dk2, accent 1 to 6), as the screen's palettes show them: what the colour tables, the 図形の書式 pane's
+/// fields and a new shape's colours are made of (GitHub issues #290 and #389).
+pub fn theme_ten(editor: &crate::editor::BaseEditor) -> [ibis_doc_model::Rgb; 10] {
+    with_format!(editor, palette_theme_colors(editor))
 }

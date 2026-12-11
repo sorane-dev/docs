@@ -33,12 +33,17 @@ mod store {
 
     const FILE: &str = "ai-key-seal.bin";
 
-    fn path() -> Option<PathBuf> {
-        ibis_office_base::settings::directory().map(|dir| dir.join(FILE))
+    /// The seal file beside the settings file of `dir` (the settings folder; `None` when none is decided: the browser's memory-only settings).
+    fn path_in(dir: Option<PathBuf>) -> Option<PathBuf> {
+        dir.map(|dir| dir.join(FILE))
     }
 
     pub(super) fn read_master() -> Result<[u8; 32], SealError> {
-        let path = path().ok_or_else(|| SealError::Unavailable("no settings folder".into()))?;
+        read_master_in(ibis_office_base::settings::directory())
+    }
+
+    pub(super) fn read_master_in(dir: Option<std::path::PathBuf>) -> Result<[u8; 32], SealError> {
+        let path = path_in(dir).ok_or_else(|| SealError::Unavailable("no settings folder".into()))?;
         match std::fs::read(&path) {
             Ok(bytes) => <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| SealError::Damaged),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(SealError::NoSeal),
@@ -47,7 +52,11 @@ mod store {
     }
 
     pub(super) fn make_master() -> Result<[u8; 32], SealError> {
-        let path = path().ok_or_else(|| SealError::Unavailable("no settings folder".into()))?;
+        make_master_in(ibis_office_base::settings::directory())
+    }
+
+    pub(super) fn make_master_in(dir: Option<std::path::PathBuf>) -> Result<[u8; 32], SealError> {
+        let path = path_in(dir).ok_or_else(|| SealError::Unavailable("no settings folder".into()))?;
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).map_err(|error| SealError::Unavailable(error.to_string()))?;
         if let Some(dir) = path.parent() {

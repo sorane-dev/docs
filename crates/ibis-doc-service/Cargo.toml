@@ -15,6 +15,7 @@ sorane-vc.workspace = true
 ibis-formats.workspace = true
 ibis-odf.workspace = true
 ibis-jtd.workspace = true
+ibis-vsdx.workspace = true
 ibis-pdf = { workspace = true, features = ["interpret"] }
 ibis-calc.workspace = true
 serde = { version = "1", features = ["derive"] }

@@ -6,7 +6,7 @@
 //! its shading and border; a table's cells) and draws the plan: a heading is a paragraph that is large and bold, a list item has its marker, a quote has the bar, a code block is boxed, a link can be pressed.
 //! The plan is a plain value, so what is drawn is checked without a window (`tests` below).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -38,6 +38,8 @@ pub struct Span {
     pub shade: Option<u32>,
     /// An external or in-app document link.
     pub link: Option<String>,
+    /// The span is a formula, shown as its line of text (UnicodeMath style), in italic (#397: a formula is not drawn with its `$`).
+    pub math: bool,
 }
 
 /// A paragraph to draw.
@@ -151,12 +153,18 @@ fn plan_paragraph(p: &FlowParagraph, numbering: &Numbering, counters: &mut Count
     let mut para = PlanPara { size_pt: BODY_PT, ..Default::default() };
     let mut sized = false;
     for run in &p.runs {
+        let linear;
         let piece = match &run.kind {
             FlowRunKind::Text(t) => t.as_str(),
+            FlowRunKind::Math { math, .. } => {
+                linear = math.linear();
+                linear.as_str()
+            }
             FlowRunKind::LineBreak => "\n",
             FlowRunKind::Tab => "    ",
             _ => continue,
         };
+        let is_math = matches!(run.kind, FlowRunKind::Math { .. });
         let start = para.text.len();
         para.text.push_str(piece);
         let style = &run.style;
@@ -171,12 +179,13 @@ fn plan_paragraph(p: &FlowParagraph, numbering: &Numbering, counters: &mut Count
         let span = Span {
             range: start..para.text.len(),
             bold: style.bold,
-            italic: style.italic,
+            italic: style.italic || is_math,
             underline: style.underline,
             strike: style.strike,
             shade: style.highlight.map(rgb_of),
             code,
             link,
+            math: is_math,
         };
         if span.range.is_empty() {
             continue;
@@ -230,6 +239,22 @@ fn is_external_url(url: &str) -> bool {
     lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")
 }
 
+/// What the panel's selection (K0193) asks of the text of one paragraph as it is drawn.
+pub struct LeafMark {
+    /// The part of the paragraph's text that is selected (drawn with the selection's colour).
+    pub selected: Option<Range<usize>>,
+    /// Set when the paragraph's text has been laid out (its layout can be asked where a character is).
+    pub ready: Rc<Cell<bool>>,
+    /// Set while the pointer is dragging a selection: a link under the pointer is then not followed.
+    pub dragging: Rc<Cell<bool>>,
+}
+
+/// Asked once for each paragraph, in the order they are drawn: the text, whether it is a table cell beside another (not the first of its row), and its layout (shared with the drawn text).
+pub type LeafHook<'a> = Option<&'a dyn Fn(&str, bool, &TextLayout) -> LeafMark>;
+
+/// The colour of the selected text's background (it shows on the panel's light bubbles and in the dark).
+pub const SELECTION_COLOR: u32 = 0xb4d5fe;
+
 /// A reply drawn as Markdown: `base_px` is the size of a body paragraph. Text the reader cannot read is drawn as it is.
 pub fn markdown_view(text: &str, id: &str, base_px: f32, border: Hsla) -> AnyElement {
     markdown_view_with_links(text, id, base_px, border, None)
@@ -241,18 +266,69 @@ pub(crate) fn markdown_view_with_links(
     text: &str, id: &str, base_px: f32, border: Hsla, open_document: Option<&DocumentLinkHandler>,
 ) -> AnyElement {
     match plan_of(text) {
-        Some(plan) => draw_blocks(&plan.blocks, id, base_px, border, open_document),
+        Some(plan) => draw_blocks(&plan.blocks, id, base_px, border, false, None, open_document),
         None => div().child(text.to_string()).into_any_element(),
     }
 }
 
-fn draw_blocks(blocks: &[PlanBlock], id: &str, base_px: f32, border: Hsla, open_document: Option<&DocumentLinkHandler>) -> AnyElement {
+/// [`markdown_view`] whose paragraphs can be selected (`hook`).
+pub fn markdown_view_with(text: &str, id: &str, base_px: f32, border: Hsla, hook: LeafHook) -> AnyElement {
+    match plan_of(text) {
+        Some(plan) => draw_blocks(&plan.blocks, id, base_px, border, false, hook, None),
+        None => plain_view(text, hook),
+    }
+}
+
+/// Words drawn as they are (the user's own, a card's): one selectable text.
+pub fn plain_view(text: &str, hook: LeafHook) -> AnyElement {
+    let styled = StyledText::new(text.to_string());
+    let (highlights, ready, _) = marked(text, styled.layout(), false, Vec::new(), hook);
+    let styled = styled.with_highlights(highlights);
+    leaf_div(div(), styled.into_any_element(), ready).into_any_element()
+}
+
+/// The paragraph's highlights with the selection's part merged in (no two overlap, in order), and the marks the panel reads.
+fn marked(text: &str, layout: &TextLayout, beside: bool, highlights: Vec<(Range<usize>, HighlightStyle)>, hook: LeafHook) -> (Vec<(Range<usize>, HighlightStyle)>, Option<Rc<Cell<bool>>>, Option<Rc<Cell<bool>>>) {
+    let Some(hook) = hook else { return (highlights, None, None) };
+    let mark = hook(text, beside, layout);
+    let Some(selected) = mark.selected else { return (highlights, Some(mark.ready), Some(mark.dragging)) };
+    let mut cuts: Vec<usize> = vec![selected.start, selected.end];
+    for (r, _) in &highlights {
+        cuts.extend([r.start, r.end]);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out = Vec::new();
+    for pair in cuts.windows(2) {
+        let range = pair[0]..pair[1];
+        let mut style = highlights.iter().find(|(r, _)| r.start <= range.start && range.end <= r.end).map(|(_, s)| *s);
+        if selected.start <= range.start && range.end <= selected.end {
+            style.get_or_insert_with(HighlightStyle::default).background_color = Some(rgb(SELECTION_COLOR).into());
+        }
+        if let Some(style) = style {
+            out.push((range, style));
+        }
+    }
+    (out, Some(mark.ready), Some(mark.dragging))
+}
+
+/// The text's holder with the mark that says its layout is done (a canvas over it: it is prepainted after the text).
+fn leaf_div(holder: Div, body: AnyElement, ready: Option<Rc<Cell<bool>>>) -> Div {
+    let holder = holder.relative().child(body);
+    match ready {
+        Some(ready) => holder.child(canvas(move |_, _, _| ready.set(true), |_, _, _, _| {}).absolute().inset_0()),
+        None => holder,
+    }
+}
+
+/// The blocks, top to bottom; the first paragraph is the one beside another when `beside` (a table cell that is not its row's first).
+fn draw_blocks(blocks: &[PlanBlock], id: &str, base_px: f32, border: Hsla, beside: bool, hook: LeafHook, open_document: Option<&DocumentLinkHandler>) -> AnyElement {
     let mut column = v_flex().gap(px(base_px * 0.35)).w_full();
     for (n, block) in blocks.iter().enumerate() {
         let id = format!("{id}-{n}");
         column = column.child(match block {
-            PlanBlock::Para(p) => draw_paragraph(p, &id, base_px, border, open_document),
-            PlanBlock::Table(rows) => draw_table(rows, &id, base_px, border, open_document),
+            PlanBlock::Para(p) => draw_paragraph(p, &id, base_px, border, beside && n == 0, hook, open_document),
+            PlanBlock::Table(rows) => draw_table(rows, &id, base_px, border, hook, open_document),
         });
     }
     column.into_any_element()
@@ -260,7 +336,7 @@ fn draw_blocks(blocks: &[PlanBlock], id: &str, base_px: f32, border: Hsla, open_
 
 /// A table with its rules in `border` (the theme's border colour, which shows in the light and the dark). Every cell of a row is as high as the row (`items_stretch`), so the rule at the left of a cell runs the whole
 /// height of the row even when another cell of the row wraps to more lines.
-fn draw_table(rows: &[Vec<Vec<PlanBlock>>], id: &str, base_px: f32, border: Hsla, open_document: Option<&DocumentLinkHandler>) -> AnyElement {
+fn draw_table(rows: &[Vec<Vec<PlanBlock>>], id: &str, base_px: f32, border: Hsla, hook: LeafHook, open_document: Option<&DocumentLinkHandler>) -> AnyElement {
     let line = border;
     let mut table = v_flex().w_full().border_1().border_color(line);
     for (r, row) in rows.iter().enumerate() {
@@ -269,7 +345,7 @@ fn draw_table(rows: &[Vec<Vec<PlanBlock>>], id: &str, base_px: f32, border: Hsla
             line_row = line_row.border_t_1().border_color(line);
         }
         for (c, cell) in row.iter().enumerate() {
-            let mut holder = div().flex_1().min_w(px(base_px * 3.)).px(px(base_px * 0.4)).py(px(base_px * 0.2)).child(draw_blocks(cell, &format!("{id}-{r}-{c}"), base_px, border, open_document));
+            let mut holder = div().flex_1().min_w(px(base_px * 3.)).px(px(base_px * 0.4)).py(px(base_px * 0.2)).child(draw_blocks(cell, &format!("{id}-{r}-{c}"), base_px, border, c > 0, hook, open_document));
             if c > 0 {
                 holder = holder.border_l_1().border_color(line);
             }
@@ -280,7 +356,7 @@ fn draw_table(rows: &[Vec<Vec<PlanBlock>>], id: &str, base_px: f32, border: Hsla
     table.into_any_element()
 }
 
-fn draw_paragraph(p: &PlanPara, id: &str, base_px: f32, border: Hsla, open_document: Option<&DocumentLinkHandler>) -> AnyElement {
+fn draw_paragraph(p: &PlanPara, id: &str, base_px: f32, border: Hsla, beside: bool, hook: LeafHook, open_document: Option<&DocumentLinkHandler>) -> AnyElement {
     let k = base_px / BODY_PT;
     let size = px(p.size_pt * k);
     let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
@@ -317,36 +393,33 @@ fn draw_paragraph(p: &PlanPara, id: &str, base_px: f32, border: Hsla, open_docum
         }
         highlights.push((span.range.clone(), style));
     }
-    let styled = StyledText::new(p.text.clone()).with_highlights(highlights).with_font_family_overrides(overrides);
+    let styled = StyledText::new(p.text.clone());
+    let (highlights, ready, dragging) = marked(&p.text, styled.layout(), beside, highlights, hook);
+    let styled = styled.with_highlights(highlights).with_font_family_overrides(overrides);
     let body: AnyElement = if links.is_empty() {
         styled.into_any_element()
     } else {
-        let layout = styled.layout().clone();
-        let whole_link = links.len() == 1 && links[0].0 == (0..p.text.len());
+        let ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
+        let urls: Vec<String> = links.into_iter().map(|(_, u)| u).collect();
+        let dragging = dragging.clone();
         let open_document = open_document.cloned();
-        // A touch tap sends the press and release in one frame. The container's
-        // click handler tracks both events, and the text layout locates the link.
-        div().id(SharedString::from(format!("{id}-text")))
-            .when(whole_link, |text| text.cursor_pointer())
-            .child(styled)
-            .on_click(move |event, window, cx| {
-                let down = match event {
-                    ClickEvent::Mouse(mouse) => mouse.down.position,
-                    _ => event.position(),
-                };
-                let (Ok(start), Ok(end)) = (layout.index_for_position(down), layout.index_for_position(event.position())) else { return };
-                let Some((_, url)) = links.iter().find(|(range, _)| range.contains(&start) && range.contains(&end)) else { return };
-                window.prevent_default();
-                cx.stop_propagation();
-                if is_external_url(url) {
-                    crate::links::open_external_url(url, cx);
-                } else if let Some(open) = &open_document {
-                    open(url, window, cx);
+        InteractiveText::new(SharedString::from(format!("{id}-text")), styled)
+            .on_click(ranges, move |at, window, cx| {
+                // A press that went on to drag a selection is not a click on the link (K0193).
+                if dragging.as_ref().is_some_and(|d| d.get()) {
+                    return;
+                }
+                if let Some(url) = urls.get(at) {
+                    if is_external_url(url) {
+                        crate::links::open_external_url(url, cx);
+                    } else if let Some(open) = &open_document {
+                        open(url, window, cx);
+                    }
                 }
             })
             .into_any_element()
     };
-    let mut text = div().flex_1().min_w_0().text_size(size).child(body);
+    let mut text = leaf_div(div().flex_1().min_w_0().text_size(size), body, ready);
     if let Some(font) = &p.mono {
         text = text.font_family(SharedString::from(font.clone()));
     }
@@ -412,6 +485,18 @@ mod tests {
         assert_eq!(p.text, "日本語「太字」テストと申請書（様式第1号）を提出");
         assert!(p.spans.iter().any(|s| s.bold && &p.text[s.range.clone()] == "「太字」"), "spans: {:?}", p.spans);
         assert!(p.spans.iter().any(|s| s.bold && &p.text[s.range.clone()] == "申請書（様式第1号）"), "spans: {:?}", p.spans);
+    }
+
+    /// #397 T18: the Markdown view reads a line of formulas as the document screen does: four formulas, none drawn with its `$`.
+    #[test]
+    fn issue397_markdown_view_reads_the_same() {
+        let plan = make_plan("$\\alpha$, $ \\alpha$, $\\alpha $, $ \\alpha $\n").unwrap();
+        let p = paragraphs(&plan)[0];
+        assert!(!p.text.contains('$'), "no dollar is drawn: {:?}", p.text);
+        let formulas: Vec<&str> = p.spans.iter().filter(|s| s.math).map(|s| &p.text[s.range.clone()]).collect();
+        assert_eq!(formulas.len(), 4, "four formulas: {:?} / {:?}", p.text, p.spans);
+        assert!(formulas.iter().all(|f| f.trim() == "\u{3b1}"), "each is an alpha: {formulas:?}");
+        assert!(p.spans.iter().filter(|s| s.math).all(|s| s.italic), "in italic");
     }
 
     /// M3, M4: bullets, numbers, two levels; a continued line stays in its item; blank lines make paragraphs, a line break inside an item stays.

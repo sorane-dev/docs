@@ -298,6 +298,15 @@ fn section_title(key: &str, above: f32, below: f32) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .child(crate::i18n::text(key))
 }
+/// The scenarios measure a pane of the wide start view (K0190 T1): a place that records its bounds there, nothing elsewhere.
+#[cfg(any(all(feature = "scenarios", any(target_os = "macos", target_os = "linux", windows)), all(feature = "web-test", target_family = "wasm")))]
+fn pane_probe(id: &'static str) -> Option<impl IntoElement> {
+    Some(crate::scenario::button_probe::probe_child(id))
+}
+#[cfg(not(any(all(feature = "scenarios", any(target_os = "macos", target_os = "linux", windows)), all(feature = "web-test", target_family = "wasm"))))]
+fn pane_probe(_id: &'static str) -> Option<Div> {
+    None
+}
 /// A page of 新規作成, in pixels.
 const PAGE_WIDTH: f32 = 52.0;
 const PAGE_HEIGHT: f32 = 66.0;
@@ -305,7 +314,7 @@ const PAGE_HEIGHT: f32 = 66.0;
 const BADGE_OVERHANG: f32 = 6.0;
 /// The column's padding on each side (`px_8`), in pixels: also the space
 /// between the recent files list and the 協力のお願い panel, and right of it.
-const COLUMN_PADDING: f32 = 32.0;
+pub const COLUMN_PADDING: f32 = 32.0;
 /// The 協力のお願い panel right of the column: as wide as the recent files
 /// list, and as narrow as this when the window is (its text wraps), in pixels.
 const REQUEST_WIDTH: f32 = COLUMN_WIDTH - 2.0 * COLUMN_PADDING;
@@ -315,7 +324,9 @@ const COLUMN_MIN_WIDTH: f32 = 320.0;
 /// The size of the panel's letters, in pixels: 1.2 times `text_sm`'s.
 const REQUEST_TEXT_SIZE: f32 = 14.0 * 1.2;
 /// The width a start window opens at: the column, the panel and the space right of it.
-pub(crate) const START_WINDOW_WIDTH: f32 = COLUMN_WIDTH + REQUEST_WIDTH + COLUMN_PADDING;
+pub const START_WINDOW_WIDTH: f32 = COLUMN_WIDTH + REQUEST_WIDTH + COLUMN_PADDING;
+/// The start window's height (K0190 D1: as before; the request is about the width): the first-run height of a window, as far as the work area holds.
+pub const START_WINDOW_HEIGHT: f32 = 800.;
 /// Where 協力のお願い asks for reports.
 const ISSUES_URL: &str = "https://github.com/masanork/ibis-office/issues";
 
@@ -1481,7 +1492,7 @@ impl BaseEditor {
         }
         self.recent_checking.set(true);
         cx.spawn(async move |this, cx| {
-            let found = cx.background_executor().spawn(async move { unknown.into_iter().map(|p| { let e = p.is_file(); (p, e) }).collect::<Vec<_>>() }).await;
+            let found = cx.background_executor().spawn(async move { unknown.into_iter().map(|p| { let e = crate::working_copy::available(&p); (p, e) }).collect::<Vec<_>>() }).await;
             this.update(cx, |this, cx| {
                 this.recent_checking.set(false);
                 this.recent_exists.extend(found);
@@ -1508,7 +1519,8 @@ impl BaseEditor {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.to_string_lossy().into_owned())
                     .into();
-                let dir: SharedString = path.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into();
+                // A phone's working copy lives in a folder of the app's own: no place is shown for it (the name only; `working_copy::is_copy_path`).
+                let dir: SharedString = if crate::working_copy::is_copy_path(path, crate::mobile_os::is_mobile_os()) { SharedString::default() } else { path.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().into() };
                 // Not yet checked: drawn as existing (the check is on a background thread).
                 let exists = self.recent_exists.get(path).copied().unwrap_or(true);
                 let path = path.clone();
@@ -1533,7 +1545,7 @@ impl BaseEditor {
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_path_or_raise(path.clone(), window, cx)))
-                    .child(div().flex_1().min_w_0().child(div().text_sm().truncate().child(name)).child(div().text_xs().text_color(muted).truncate().child(dir)))
+                    .child(div().flex_1().min_w_0().child(div().text_sm().truncate().child(name)).child(div().text_xs().text_color(muted).truncate().child(if !exists && crate::mobile_os::is_mobile_os() { crate::i18n::text("shell.open-original-unreadable") } else { dir })))
                     .child(crate::chrome::hover_row_actions(index,entries,&cx.weak_entity()))
                     .into_any_element()
             })

@@ -262,12 +262,8 @@ impl BaseEditor {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(text("docx.template.path_label")),
-                    )
-                    .child(
+                    .child(crate::shell::chrome::text_field_row(
+                        text("docx.template.path_label"),
                         crate::shell::chrome::text_field(&path_input)
                             .full_width()
                             .path_picker("template-browse", crate::shell::chrome::PathMode::File, &["dotx", "dotm", "docx", "docm"], cx, |this, _, _, _| {
@@ -283,7 +279,7 @@ impl BaseEditor {
                                     p.template_bytes = Some((name, bytes));
                                 }
                             }),
-                    )
+                    ))
                     .child(
                         crate::shell::chrome::action_bar()
                             .action(

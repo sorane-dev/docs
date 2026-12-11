@@ -58,6 +58,8 @@ struct Shape {
     kind: ShapeKind,
     frame: PdfRect,
     fill: [u8; 3],
+    /// The label's Character Color (black when the file has none).
+    text_color: [u8; 3],
     label: String,
     image: Option<(String, Vec<u8>)>,
 }
@@ -147,10 +149,20 @@ impl Drawing {
             kind,
             frame,
             fill,
+            text_color: [0, 0, 0],
             label,
             image,
         });
         Ok(ShapeId(self.shapes.len()))
+    }
+
+    /// The colour the shape's label is drawn in (its Character Color).
+    pub fn set_text_color(&mut self, shape: ShapeId, color: [u8; 3]) -> Result<()> {
+        self.shapes
+            .get_mut(shape.0.wrapping_sub(1))
+            .ok_or_else(|| Error::new("Unknown drawing shape"))?
+            .text_color = color;
+        Ok(())
     }
 
     pub fn move_shape(&mut self, shape: ShapeId, frame: PdfRect) -> Result<()> {
@@ -383,8 +395,16 @@ impl Drawing {
             )
             .unwrap();
         }
+        if !shape.label.is_empty() || shape.text_color != [0, 0, 0] {
+            out.push_str(r##"<Section N="Character"><Row IX="0"><Cell N="Font" V="Arial"/><Cell N="AsianFont" V="Yu Gothic"/><Cell N="Size" V="0.1666666666666667"/>"##);
+            // Black is Visio's default Character Color: written only for another colour, so that a file written before the colour was kept reads and writes back the same.
+            if shape.text_color != [0, 0, 0] {
+                let [r, g, b] = shape.text_color;
+                write!(out, r##"<Cell N="Color" V="#{r:02X}{g:02X}{b:02X}"/>"##).unwrap();
+            }
+            out.push_str("</Row></Section>");
+        }
         if !shape.label.is_empty() {
-            out.push_str(r##"<Section N="Character"><Row IX="0"><Cell N="Font" V="Arial"/><Cell N="AsianFont" V="Yu Gothic"/><Cell N="Size" V="0.1666666666666667"/></Row></Section>"##);
             write!(
                 out,
                 r#"<Text xml:space="preserve"><cp IX="0"/>{}</Text>"#,
@@ -477,6 +497,10 @@ const CONTENT_TYPES: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/p
 <Override PartName="/visio/pages/pages.xml" ContentType="application/vnd.ms-visio.pages+xml"/>
 <Override PartName="/visio/pages/page1.xml" ContentType="application/vnd.ms-visio.page+xml"/>
 </Types>"#;
+
+fn child_section<'a, 'i>(node: roxmltree::Node<'a, 'i>, name: &str) -> Option<roxmltree::Node<'a, 'i>> {
+    node.children().find(|&n| super::named(n, "Section") && n.attribute("N") == Some(name))
+}
 
 impl Drawing {
     /// Read an unchanged drawing from this writer. Reject packages with any
@@ -580,7 +604,17 @@ impl Drawing {
                 .filter_map(|n| n.text())
                 .collect();
             let rgb = [(color >> 16) as u8, (color >> 8) as u8, color as u8];
-            if let Some(foreign) = child(node, "ForeignData")
+            let text_color = child_section(node, "Character")
+                .and_then(|section| section.children().find(|&n| named(n, "Row")))
+                .and_then(|row| super::value(Some(row), "Color"))
+                .map(|v| {
+                    v.strip_prefix('#')
+                        .and_then(|v| u32::from_str_radix(v, 16).ok())
+                        .ok_or_else(super::invalid)
+                })
+                .transpose()?
+                .unwrap_or(0);
+            let id = if let Some(foreign) = child(node, "ForeignData")
                 && let Some(rid) = super::rel_id(foreign)
                 && let Some(target) = page_rels
                     .iter()
@@ -591,10 +625,11 @@ impl Drawing {
                     .map_err(|e| Error::new(e.to_string()))?
             {
                 let ext = target.rsplit('.').next().unwrap_or("png");
-                drawing.add_image_shape(kind, frame, label, rgb, ext, data)?;
+                drawing.add_image_shape(kind, frame, label, rgb, ext, data)?
             } else {
-                drawing.add_shape(kind, frame, label, rgb)?;
-            }
+                drawing.add_shape(kind, frame, label, rgb)?
+            };
+            drawing.set_text_color(id, [(text_color >> 16) as u8, (text_color >> 8) as u8, text_color as u8])?;
         }
 
         let mut links = std::collections::HashMap::new();
@@ -655,10 +690,10 @@ impl Drawing {
         (self.width, self.height)
     }
 
-    pub fn shapes(&self) -> impl Iterator<Item = (ShapeKind, PdfRect, [u8; 3], &str)> {
+    pub fn shapes(&self) -> impl Iterator<Item = (ShapeKind, PdfRect, [u8; 3], [u8; 3], &str)> {
         self.shapes
             .iter()
-            .map(|shape| (shape.kind, shape.frame, shape.fill, shape.label.as_str()))
+            .map(|shape| (shape.kind, shape.frame, shape.fill, shape.text_color, shape.label.as_str()))
     }
 
     /// Return zero-based shape indices, attachment sides, and arrowheads.
@@ -727,7 +762,7 @@ mod tests {
 
         let bytes = drawing.to_vsdx().unwrap();
         let parsed = Drawing::from_vsdx(&bytes).unwrap();
-        let kinds: Vec<ShapeKind> = parsed.shapes().map(|(k, _, _, _)| k).collect();
+        let kinds: Vec<ShapeKind> = parsed.shapes().map(|(k, _, _, _, _)| k).collect();
         assert_eq!(
             kinds,
             vec![

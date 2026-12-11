@@ -51,6 +51,7 @@ fn pdf() -> Option<PathBuf> {
         outline_pages: false,
         notes_source: None,
         embed_source: None,
+        pdfa: None,
         handout_marks: Default::default(),
     };
     let result = export(presentation, &options);

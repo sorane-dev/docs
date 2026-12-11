@@ -7,10 +7,11 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-encoding_rs = "0.8"
 delharc = { version = "0.8", default-features = false }
-ibis-pdf.workspace = true
+ibis-pdf = { path = "../ibis-pdf" }
+ibis-ooxml = { path = "../ibis-ooxml" }
+ibis-pixels = { path = "../ibis-pixels" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "bmp"] }
-ibis-emf.workspace = true
+encoding_rs = "0.8"
 log = "0.4"
 tiny-skia = { version = "0.11", default-features = false, features = ["std"] }

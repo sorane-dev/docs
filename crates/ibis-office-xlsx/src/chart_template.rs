@@ -309,8 +309,7 @@ impl BaseEditor {
 
         self.status = Some(crate::shell::i18n::format("_xlsx.applied-template-name", &[("name", &tmpl_info.name)]).into());
         self.wb_mut().panels.chart_template = None;
-        self.sidebar_open = true;
-        cx.notify();
+        self.close_dialog(window, cx);
     }
 
     /// Deletes the currently selected template file.
@@ -414,8 +413,7 @@ impl BaseEditor {
             ChartTemplateMode::Save => {
                 let name_input = crate::shell::chrome::text_field(&p.template_name).full_width();
                 content = content
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(text("fix.chart-template.template-name")))
-                    .child(mark("chart-template-name-input", name_input.into_any_element()));
+                    .child(crate::shell::chrome::control_row(text("fix.chart-template.template-name"), mark("chart-template-name-input", name_input.into_any_element())));
 
                 let save_btn = crate::shell::chrome::ActionDefinition::new("chart-template-save-btn", "", crate::shell::chrome::ActionButtonKind::Primary)
                     .label(text("_shell.save"))
@@ -425,10 +423,9 @@ impl BaseEditor {
 
                 let cancel_btn = crate::shell::chrome::ActionDefinition::new("chart-template-cancel-btn", "", crate::shell::chrome::ActionButtonKind::Normal)
                     .label(text("_shell.cancel"))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.wb_mut().panels.chart_template = None;
-                        this.sidebar_open = true;
-                        cx.notify();
+                        this.close_dialog(window, cx);
                     }));
 
                 panel_fixed_actions = panel_fixed_actions.actions((crate::shell::chrome::action_bar()
@@ -473,10 +470,9 @@ impl BaseEditor {
 
                 let cancel_btn = crate::shell::chrome::ActionDefinition::new("chart-template-cancel-btn", "", crate::shell::chrome::ActionButtonKind::Normal)
                     .label(text("_shell.cancel"))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.wb_mut().panels.chart_template = None;
-                        this.sidebar_open = true;
-                        cx.notify();
+                        this.close_dialog(window, cx);
                     }));
 
                 panel_fixed_actions = panel_fixed_actions.actions((crate::shell::chrome::action_bar()

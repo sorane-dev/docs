@@ -154,6 +154,7 @@ pub(crate) fn read_recipient_bytes(name: &str, bytes: &[u8]) -> Result<MergeImpo
                 .map(|(i, s)| {
                     (
                         s.name.clone().unwrap_or_else(|| (i + 1).to_string()),
+                        // save-bytes-ok: the data of a mail merge read as text (no file is written).
                         String::from_utf8_lossy(&ibis_formats::csv::sheet_to_tsv(&book, i))
                             .into_owned(),
                     )
@@ -678,7 +679,7 @@ impl BaseEditor {
                 .gap_3()
                 .child(heading("merge.flow.output-title"))
                 .child(note("merge.flow.output-help"))
-                .child(tf("merge.flow.target-count", &[("n", &count.to_string())]))
+                .child(crate::shell::i18n::plural("merge.flow.target-count", Some(count as u64), &[]))
                 .child(chrome::radio_group_row("",
                     [
                         (MergeOutput::Document, "merge.flow.document"),
