@@ -14,9 +14,11 @@ Docs は PC/SC リーダーを使ってマイナンバーカード、IC 運転�
 
 macOS 15 以降と PRF 対応の Passkey プロバイダーが必要です。配布版は `dev.sorane.docs` の Associated Domains 対応プロビジョニングプロファイルで署名し、`docs.sorane.dev` で Apple の関連付けファイルを配信します。Passkey PRF の結果からファイルごとの保護鍵を導出し、その鍵で証跡を暗号化するランダムな鍵を包みます。復号には保存時の Passkey が必要です。[Apple の Passkey 対応](https://developer.apple.com/documentation/authenticationservices/supporting-passkeys)
 
-## コマンドライン版
+## 開発用カード診断ツール
 
-macOS と Linux の Docs 実行ファイルでは `ibisOffice --card` を使用できます。Windows ではコンソール版の `sorane-card.exe` を使用します。ソースからは次のコマンドでビルドできます。
+文書への電子署名には [Docs の署名画面](signature-inspection.md#sign-a-file-with-a-my-number-card)を利用できます。本人確認のためのカード登録と必要な項目の提示には [soraneSend のモバイル Wallet](https://github.com/sorane-dev/send)も利用できます。
+
+カードリーダーや資格情報発行を試験する場合は、ソースから開発用の `sorane-card` をビルドします。
 
 ```sh
 cargo build --locked -p ibis-office-shell --bin sorane-card

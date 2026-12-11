@@ -11,6 +11,8 @@ use ibis_formats::ibis_ooxml::zip::{EntryMeta, Writer};
 pub(crate) fn all() -> Vec<(&'static str, fn())> {
     vec![
         ("shell::issue235_a_signed_pdf_has_the_bar_and_the_report", signed_pdf),
+        #[cfg(not(target_family = "wasm"))]
+        ("shell::pdf_signing_is_available_from_the_pdf_viewer", pdf_signing_menu),
         ("shell::issue235_a_signed_ofd_has_the_bar_and_the_report", signed_ofd),
         ("shell::issue235_a_signed_xps_has_the_bar_and_the_report", signed_xps),
         ("shell::issue235_text_of_an_xps_is_picked_and_copied", xps_text),
@@ -98,6 +100,21 @@ fn report_in_both(file: &str, ja: &[&str], en: &[&str], no_ja_in_en: bool) {
         s.update(|e, _, cx| e.dismiss_alert(cx));
     }
     i18n::show(Language::Japanese);
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn pdf_signing_menu() {
+    let mut s = Scenario::open(&write("signing-menu.pdf", &signed_pdf_bytes()));
+    assert!(s.menu_state("file.pdf-sign").unwrap().0);
+    s.menu("file.pdf-sign");
+    assert!(s.with(|editor, _| editor.dialog_is_modal()
+        && editor.dialog.key == Some("pdf_signing_dialog")));
+    s.update(|editor, window, cx| editor.close_dialog(window, cx));
+    assert!(!s.with(|editor, _| editor.dialog_is_modal()));
+    drop(s);
+
+    let mut xps = Scenario::open(&write("signing-menu.xps", &xps_bytes()));
+    assert!(!xps.menu_state("file.pdf-sign").unwrap().0);
 }
 
 fn signed_pdf() {
