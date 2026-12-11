@@ -11,7 +11,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sorane_vc::sd_jwt::{Es256KeyPair, base64url_decode, verify_es256};
+use sorane_vc::sd_jwt::{
+    Es256KeyPair, Es256VerifyingKey, JwsVerifier, base64url_decode, verify_jws_with_verifier,
+};
 use sorane_vc::sd_jwt_binding::ClaimValue;
 use sorane_vc::sd_jwt_import::{
     ParsedCredentialFormat, parse_sd_jwt, parse_single_mdoc_bytes, parse_single_mdoc_text,
@@ -137,13 +139,57 @@ fn decode_jwt_json(seg: &str) -> Option<Value> {
     serde_json::from_slice(&base64url_decode(seg)?).ok()
 }
 
-fn public_coords_from_value(jwk: &Value) -> Option<([u8; 32], [u8; 32])> {
-    if jwk["kty"] != "EC" || jwk["crv"] != "P-256" {
-        return None;
+struct PqcJwsVerifier {
+    alg_name: &'static str,
+    pk_bytes: Vec<u8>,
+}
+
+impl JwsVerifier for PqcJwsVerifier {
+    fn alg(&self) -> &str {
+        self.alg_name
     }
-    let x = base64url_decode(jwk["x"].as_str()?)?.try_into().ok()?;
-    let y = base64url_decode(jwk["y"].as_str()?)?.try_into().ok()?;
-    Some((x, y))
+
+    fn verify_jws_input(&self, signing_input: &[u8], signature: &[u8]) -> bool {
+        match self.alg_name {
+            "ML-DSA-65" => sorane_pki::detached_sig::verify_mldsa65_raw(
+                &self.pk_bytes,
+                signing_input,
+                signature,
+            ),
+            "SLH-DSA-SHA2-128f" => sorane_pki::detached_sig::verify_slhdsa_128f_raw(
+                &self.pk_bytes,
+                signing_input,
+                signature,
+            ),
+            _ => false,
+        }
+    }
+}
+
+fn verify_jws_with_jwk(jws: &str, jwk: &Value) -> bool {
+    match jwk["kty"].as_str() {
+        Some("EC") if jwk["crv"] == "P-256" => {
+            let Some(x) = jwk["x"].as_str().and_then(base64url_decode).and_then(|v| v.try_into().ok()) else {
+                return false;
+            };
+            let Some(y) = jwk["y"].as_str().and_then(base64url_decode).and_then(|v| v.try_into().ok()) else {
+                return false;
+            };
+            verify_jws_with_verifier(jws, &Es256VerifyingKey { x, y })
+        }
+        Some("AKP") => {
+            let alg_name = match jwk["alg"].as_str() {
+                Some("ML-DSA-65") => "ML-DSA-65",
+                Some("SLH-DSA-SHA2-128f") => "SLH-DSA-SHA2-128f",
+                _ => return false,
+            };
+            let Some(pk_bytes) = jwk["pub"].as_str().and_then(base64url_decode) else {
+                return false;
+            };
+            verify_jws_with_verifier(jws, &PqcJwsVerifier { alg_name, pk_bytes })
+        }
+        _ => false,
+    }
 }
 
 fn inspect_sd_jwt_kb_and_times(
@@ -169,19 +215,16 @@ fn inspect_sd_jwt_kb_and_times(
     }
 
     let kb = (|| {
-        let (input, sig_b64) = last.rsplit_once('.')?;
+        let (input, _) = last.rsplit_once('.')?;
         let (hdr_b64, pay_b64) = input.split_once('.')?;
         let header = decode_jwt_json(hdr_b64)?;
         let payload = decode_jwt_json(pay_b64)?;
         let valid = (|| {
+            if header["typ"] != "kb+jwt" {
+                return Some(false);
+            }
             let jwk = &issuer_payload.as_ref()?["cnf"]["jwk"];
-            let (x, y) = public_coords_from_value(jwk)?;
-            let sig: [u8; 64] = base64url_decode(sig_b64)?.try_into().ok()?;
-            Some(
-                header["alg"] == "ES256"
-                    && header["typ"] == "kb+jwt"
-                    && verify_es256(&x, &y, input.as_bytes(), &sig),
-            )
+            Some(verify_jws_with_jwk(last, jwk))
         })()
         .unwrap_or(false);
         Some((payload, valid))
@@ -194,17 +237,14 @@ fn is_signed_by_demo_issuer_sd_jwt(token: &str) -> bool {
     let Some(issuer_jwt) = token.trim().split('~').next() else {
         return false;
     };
-    let Some((input, sig_b64)) = issuer_jwt.rsplit_once('.') else {
-        return false;
-    };
-    let Some(sig_vec) = base64url_decode(sig_b64) else {
-        return false;
-    };
-    let Ok(sig): Result<[u8; 64], _> = sig_vec.try_into() else {
-        return false;
-    };
     let demo = Es256KeyPair::demo_issuer_key();
-    verify_es256(&demo.x, &demo.y, input.as_bytes(), &sig)
+    verify_jws_with_verifier(
+        issuer_jwt,
+        &Es256VerifyingKey {
+            x: demo.x,
+            y: demo.y,
+        },
+    )
 }
 
 /// Verifies a single `.sd-jwt` or `.mdoc` credential against `policy`.
@@ -850,5 +890,29 @@ mod tests {
         let json_str = render_batch_verify_json(&report);
         let reparsed: BatchVerifyReport = serde_json::from_str(&json_str).unwrap();
         assert_eq!(reparsed.total, 3);
+    }
+
+    #[test]
+    fn verifier_batch_verifies_akp_mldsa65_kb_jwt() {
+        use sorane_vc::sd_jwt::base64url_encode;
+
+        let seed = [0x77u8; 32];
+        let vk_bytes = sorane_pki::detached_sig::mldsa65_public_key_bytes(&seed);
+        let jwk = json!({
+            "kty": "AKP",
+            "alg": "ML-DSA-65",
+            "pub": base64url_encode(&vk_bytes),
+        });
+        let kb_hdr = base64url_encode(br#"{"alg":"ML-DSA-65","typ":"kb+jwt"}"#);
+        let kb_pay = base64url_encode(
+            br#"{"aud":"https://verifier.example","nonce":"n1","iat":1700000000,"sd_hash":"abc"}"#,
+        );
+        let input = format!("{kb_hdr}.{kb_pay}");
+        let sig = sorane_pki::detached_sig::sign_mldsa65_raw(&seed, input.as_bytes());
+        let kb_jwt = format!("{input}.{}", base64url_encode(&sig));
+
+        assert!(verify_jws_with_jwk(&kb_jwt, &jwk));
+        let tampered = format!("{kb_hdr}.{kb_pay}.{}", base64url_encode(b"bad-sig"));
+        assert!(!verify_jws_with_jwk(&tampered, &jwk));
     }
 }
