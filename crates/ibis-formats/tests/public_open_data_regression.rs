@@ -200,3 +200,27 @@ fn tabular_formats_export_to_xlsx_workbooks() {
     let xlsx = wb.source.save(&wb.presentation, Default::default()).unwrap();
     assert!(xlsx.starts_with(b"PK\x03\x04"));
 }
+
+#[test]
+fn iso20022_and_xbrl_oim_end_to_end() {
+    let pain001 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.03">
+  <CstmrCdtTrfInitn>
+    <GrpHdr><MsgId>M1</MsgId><CreDtTm>2026-12-10T09:00:00Z</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>9800</CtrlSum></GrpHdr>
+    <PmtInf><CdtTrfTxInf><PmtId><EndToEndId>E2E-1</EndToEndId></PmtId><Amt><InstdAmt Ccy="JPY">9800</InstdAmt></Amt><Cdtr><Nm>受取人</Nm></Cdtr></CdtTrfTxInf></PmtInf>
+  </CstmrCdtTrfInitn>
+</Document>"#
+        .as_bytes();
+    let res = extract_to_markdown(Some("xml"), pain001).unwrap();
+    assert_eq!(res.format, "iso20022");
+    assert!(res.markdown.contains("E2E-1"));
+    let wb = ibis_formats::iso20022::open_workbook(pain001).unwrap();
+    assert!(wb.source.save(&wb.presentation, Default::default()).unwrap().starts_with(b"PK\x03\x04"));
+
+    let oim = br#"{"documentInfo":{"documentType":"https://xbrl.org/2021/xbrl-json"},"facts":{"f1":{"value":4200,"dimensions":{"concept":"eg:Assets","entity":"eg:Co","period":"2026-12-31","unit":"iso4217:JPY"}}}}"#;
+    let res = extract_to_markdown(Some("json"), oim).unwrap();
+    assert_eq!(res.format, "xbrl-oim");
+    assert!(res.markdown.contains("eg:Assets"));
+    let wb = ibis_formats::xbrl_oim::open_workbook(oim).unwrap();
+    assert!(wb.source.save(&wb.presentation, Default::default()).unwrap().starts_with(b"PK\x03\x04"));
+}

@@ -18,6 +18,8 @@ on:
       - 'scripts/test-data/fetch-gfm-spec.sh'
       - '.github/workflows/commonmark-compat.yml'
   workflow_dispatch:
+  schedule:
+    - cron: '0 3 * * *'
 permissions:
   contents: read
 jobs:
@@ -35,8 +37,10 @@ jobs:
         with:
           toolchain: nightly-2026-10-28
       - uses: Swatinem/rust-cache@v2
-      - name: Run Markdown unit tests
-        run: cargo test --locked -p ibis-formats --lib markdown::tests
+      - name: Run Markdown unit and regression tests
+        run: |
+          cargo test --locked -p ibis-formats --lib markdown::tests
+          cargo test --locked -p ibis-formats --test markdown_regression
       - name: Fetch CommonMark 0.31.2 spec
         run: bash scripts/test-data/fetch-commonmark-spec.sh
       - name: Run CommonMark 0.31.2 roundtrip suite (652 examples)
@@ -45,6 +49,9 @@ jobs:
         run: bash scripts/test-data/fetch-gfm-spec.sh
       - name: Run GFM extensions roundtrip baseline
         run: cargo test --locked -p ibis-formats --test gfm_roundtrip -- --ignored --nocapture
+      - name: Run docs Markdown corpus smoke test (nightly / manual)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: cargo test --locked -p ibis-formats --test markdown_corpus -- --ignored --nocapture
       - name: Upload failures report on failure
         if: failure()
         uses: actions/upload-artifact@v4

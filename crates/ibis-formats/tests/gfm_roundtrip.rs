@@ -77,11 +77,17 @@ fn gfm_extensions_survive_open_save_and_write_back() {
     let mut failures = Vec::new();
     let mut by_section: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
     for ex in &examples {
-        let result = std::panic::catch_unwind(|| round_trip(&ex.markdown));
+        let result = std::panic::catch_unwind(|| {
+            let written1 = round_trip(&ex.markdown)?;
+            let written2 = round_trip(&written1)?;
+            Ok::<_, String>((written1, written2))
+        });
         let ok = match &result {
-            Ok(Ok(written)) => {
-                ibis_formats::markdown::normalised_gfm_html(written)
-                    == ibis_formats::markdown::normalised_gfm_html(&ex.markdown)
+            Ok(Ok((written1, written2))) => {
+                let expected = ibis_formats::markdown::normalised_gfm_html(&ex.markdown);
+                ibis_formats::markdown::normalised_gfm_html(written1) == expected
+                    && ibis_formats::markdown::normalised_gfm_html(written2) == expected
+                    && written1 == written2
             }
             _ => false,
         };
