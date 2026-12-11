@@ -33,9 +33,15 @@ fn commonmark_0_31_2_examples_survive_open_save_and_write_back() {
         let number = example["example"].as_u64().unwrap();
         let markdown = example["markdown"].as_str().unwrap();
         let section = example["section"].as_str().unwrap().to_owned();
-        let result = std::panic::catch_unwind(|| round_trip(markdown));
+        let result = std::panic::catch_unwind(|| {
+            let written1 = round_trip(markdown)?;
+            let written2 = round_trip(&written1)?;
+            Ok::<_, String>((written1, written2))
+        });
         let ok = match &result {
-            Ok(Ok(written)) => render(written) == render(markdown),
+            Ok(Ok((written1, written2))) => {
+                render(written1) == render(markdown) && render(written2) == render(markdown)
+            }
             _ => false,
         };
         // How many of the examples the document keeps as structure (no block of it is held as Markdown source).
