@@ -15620,6 +15620,69 @@ _transition: push 250ms
     }
 
     #[test]
+    fn marp_pptx_writes_powerpoint_compatible_notes_and_morph() {
+        let markdown = br"---
+marp: true
+transition: fade 350ms
+---
+
+# Steps one through three
+
+<!-- _transition: morph 650ms -->
+
+:::notes
+Introduce the six steps.
+:::
+
+---
+
+# Steps four through six
+
+---
+
+# Next topic
+";
+        let bytes = import_markdown_to_pptx_bytes(markdown).unwrap();
+        let package = ibis_ooxml::Package::open(bytes.clone()).unwrap();
+        let theme_of = |master| {
+            package.relationships(master).unwrap().into_iter()
+                .find(|rel| rel.kind.ends_with("/theme"))
+                .and_then(|rel| rel.target_part(master))
+                .unwrap()
+        };
+        let slide_theme = theme_of("ppt/slideMasters/slideMaster1.xml");
+        let notes_theme = theme_of("ppt/notesMasters/notesMaster1.xml");
+        assert_ne!(notes_theme, slide_theme);
+        assert!(package.contains(&notes_theme));
+        assert_eq!(package.content_type(&notes_theme).unwrap().as_deref(),
+            Some("application/vnd.openxmlformats-officedocument.theme+xml"));
+
+        let mut reopened = crate::open(bytes).unwrap();
+        let parts = reopened.source.slide_parts(&reopened.presentation);
+        let part = parts[1].as_deref().unwrap();
+        let morph_slide = String::from_utf8(package.read(part).unwrap()).unwrap();
+        assert!(morph_slide.contains("<mc:AlternateContent xmlns:mc="), "{morph_slide}");
+        assert!(morph_slide.contains(concat!(
+            "<mc:Choice xmlns:p159=\"http://schemas.microsoft.com/office/powerpoint/2015/09/main\" Requires=\"p159\">",
+            "<p:transition spd=\"med\" p14:dur=\"650\"><p159:morph option=\"byObject\"/>"
+        )), "{morph_slide}");
+        assert!(morph_slide.contains("<mc:Fallback><p:transition spd=\"med\"><p:fade/>"), "{morph_slide}");
+
+        let slides = &mut reopened.presentation.slides;
+        assert_eq!(slides[0].notes.trim(), "Introduce the six steps.");
+        assert!(slides[0].transition.is_none());
+        let fade = slides[2].transition.as_ref().unwrap();
+        assert_eq!((fade.effect.as_str(), fade.duration), ("fade", 350));
+        let morph = slides[1].transition.as_mut().unwrap();
+        assert_eq!((morph.effect.as_str(), morph.duration), ("morph", 650));
+        morph.duration = 850;
+        let saved = reopened.source.save(&reopened.presentation, Default::default()).unwrap();
+        let edited = crate::read(&saved).unwrap();
+        let morph = edited.slides[1].transition.as_ref().unwrap();
+        assert_eq!((morph.effect.as_str(), morph.duration), ("morph", 850));
+    }
+
+    #[test]
     fn marp_preserves_pptx_specific_transition_properties() {
         use ibis_doc_model::model::Transition;
 
