@@ -2126,7 +2126,25 @@ fn parse_markdown_into(
     target: MarkdownTarget,
 ) -> Result<(MarkdownSourceMap, Option<crate::design_system::DesignSystemTheme>), Error> {
     let original_text = text;
-    let text = shape_text::strip(metafile_preview::strip(text));
+    let sanitized: std::borrow::Cow<'_, str> = if text
+        .bytes()
+        .any(|b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r'))
+    {
+        let mut out = String::with_capacity(text.len());
+        for ch in text.chars() {
+            if ch == '\0' {
+                out.push('\u{FFFD}');
+            } else if (ch as u32) < 0x20 && !matches!(ch, '\t' | '\n' | '\r') {
+                continue;
+            } else {
+                out.push(ch);
+            }
+        }
+        std::borrow::Cow::Owned(out)
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    };
+    let text = shape_text::strip(metafile_preview::strip(sanitized.as_ref()));
     let text_unmodified = std::ptr::eq(text.as_ptr(), original_text.as_ptr()) && text.len() == original_text.len();
     let trimmed_start = text.trim_start_matches(['\n', '\r']);
     let frontmatter = roundtrip::document_frontmatter(trimmed_start);
@@ -8276,30 +8294,47 @@ fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &RunFormat) -
         }
 
         // Inline math: `$math$`
-        if let Some(after) = rest.strip_prefix('$') {
-            if !after.starts_with('$') {
-                if let Some(end) = after.find('$') {
-                    let latex = &after[..end];
-                    if !latex.is_empty() && !latex.starts_with(' ') && !latex.ends_with(' ') {
-                        flush_plain(&mut plain, &mut out, base_fmt);
-                        let math = parse_latex(latex);
-                        out.push(FlowRun {
-                            kind: FlowRunKind::Math {
-                                math,
-                                display: false,
-                            },
-                            style: FlowRunStyle::default(),
-                            format: base_fmt.clone(),
-                            char_style: None,
-                            link: None,
-                            revision: None,
-                            show_field_code: false,
-                            field_locked: false,
-                            control: None,
-                        });
-                        i += 1 + end + 1;
-                        continue;
-                    }
+        if let Some(after) = rest.strip_prefix('$')
+            && !after.starts_with('$')
+        {
+            let mut search_from = 0usize;
+            let mut found_end = None;
+            while let Some(rel) = after[search_from..].find('$') {
+                let candidate = search_from + rel;
+                let abs_pos = i + 1 + candidate;
+                if inline
+                    .code
+                    .range(..=abs_pos)
+                    .next_back()
+                    .is_some_and(|(_, (end, _))| abs_pos < *end)
+                {
+                    search_from = candidate + 1;
+                    continue;
+                }
+                found_end = Some(candidate);
+                break;
+            }
+            if let Some(end) = found_end {
+                let latex = &after[..end];
+                if !latex.is_empty() && !latex.starts_with(' ') && !latex.ends_with(' ') {
+                    flush_plain(&mut plain, &mut out, base_fmt);
+                    let math = parse_latex(latex);
+                    out.push(FlowRun {
+                        kind: FlowRunKind::Math {
+                            math,
+                            display: false,
+                        },
+                        style: FlowRunStyle::default(),
+                        format: base_fmt.clone(),
+                        char_style: None,
+                        link: None,
+                        revision: None,
+                        show_field_code: false,
+                        field_locked: false,
+                        control: None,
+                    });
+                    i += 1 + end + 1;
+                    continue;
                 }
             }
         }
