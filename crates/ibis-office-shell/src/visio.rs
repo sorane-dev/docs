@@ -71,8 +71,10 @@ pub(crate) fn from_presentation(presentation: &Presentation) -> Result<Vec<u8>, 
                 }
                 let label = if !pic.name.trim().is_empty() {
                     pic.name.clone()
-                } else {
+                } else if !pic.alt_text.title.trim().is_empty() {
                     pic.alt_text.title.clone()
+                } else {
+                    pic.alt_text.description.clone()
                 };
                 (DiagramShape::RoundedRectangle, &CARDINAL, [226, 232, 240], label)
             }

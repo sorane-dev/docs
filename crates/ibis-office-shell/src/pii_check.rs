@@ -22,15 +22,46 @@ impl BaseEditor {
     /// The words of the message box for what the check found (`None` findings: the document is clean).
     pub fn pii_check_message(&self) -> (String, usize) {
         let report = ibis_formats::pii_preflight::inspect_presentation_pii(self.presentation());
-        if report.is_clean() {
+        let mut egov_issues: Vec<String> = Vec::new();
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(path) = self.file_path() {
+            let file_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let byte_size = std::fs::metadata(&path)
+                .map(|m| m.len() as usize)
+                .unwrap_or(0);
+            egov_issues = ibis_formats::pii_preflight::inspect_egov_submission_package(
+                &file_name,
+                byte_size,
+                10 * 1024 * 1024,
+            );
+        }
+
+        let total_issues = report.findings.len() + egov_issues.len();
+        if total_issues == 0 {
             return (text("pii.clean").to_string(), 0);
         }
-        let mut lines = vec![format("pii.found", &[("count", &report.findings.len())]).to_string(), String::new()];
-        lines.extend(report.findings.iter().take(LISTED).map(|f| format!("• {}: {}", f.location, f.detail)));
-        if report.findings.len() > LISTED {
-            lines.push(format("pii.more", &[("count", &(report.findings.len() - LISTED))]).to_string());
+        let mut lines = vec![format("pii.found", &[("count", &total_issues)]).to_string(), String::new()];
+        lines.extend(
+            report
+                .findings
+                .iter()
+                .take(LISTED)
+                .map(|f| format!("• {}: {}", f.location, f.detail)),
+        );
+        let remaining_slots = LISTED.saturating_sub(report.findings.len());
+        lines.extend(
+            egov_issues
+                .iter()
+                .take(remaining_slots)
+                .map(|issue| format!("• e-Gov / 電子申請チェック: {issue}")),
+        );
+        if total_issues > LISTED {
+            lines.push(format("pii.more", &[("count", &(total_issues - LISTED))]).to_string());
         }
-        (lines.join("\n"), report.findings.len())
+        (lines.join("\n"), total_issues)
     }
 
     /// 個人情報の消し忘れの検査: the document looked at, the result in a message box. When hidden slides or sheets, notes or comments were found, the box has

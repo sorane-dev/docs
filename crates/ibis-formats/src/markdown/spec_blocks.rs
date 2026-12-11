@@ -960,7 +960,7 @@ pub fn diagnose_markdown_specification(
                     severity: "warning",
                     kind: "cloud_arch_edge_missing_fw_rule",
                     message: format!("構成図 `arch` の通信 `{from} -> {to}` に対応するルールが `fw-rule` に見つかりません。"),
-                    suggestion: Some(format!("`fw-rule` の `rules:` に `src: {from}`, `dst: {to}` を追加してください。")),
+                    suggestion: Some(format!("`fw-rule` の `rules:` に `- {{ src: {from}, dst: {to}, proto: tcp, port: 443, action: ALLOW }}` の形式でルールを追加してください。")),
                 });
             }
         }

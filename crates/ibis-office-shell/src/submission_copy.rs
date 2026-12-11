@@ -11,7 +11,9 @@ use std::sync::Arc;
 use gpui_kit::*;
 use ibis_formats::Kind;
 use ibis_formats::embedded_objects::{editable_word_copy, workbook_values_copy};
-use ibis_formats::pii_preflight::{PiiPreflightReport, inspect_presentation_pii};
+use ibis_formats::pii_preflight::{
+    PiiPreflightReport, inspect_egov_submission_package, inspect_presentation_pii,
+};
 use ibis_formats::sanitization_text::MAX_INPUT_BYTES;
 
 use crate::chrome::MenuItem;
@@ -305,11 +307,31 @@ impl BaseEditor {
                 ("patterns", &copy.pii.sensitive_pattern_hits),
             ],
         );
+        let suggested = format!("{stem}-{}.{extension}", text("submission-copy.suffix"));
+        let egov_issues = inspect_egov_submission_package(
+            &suggested,
+            copy.bytes.len(),
+            10 * 1024 * 1024,
+        );
+        let mut extra_warnings = Vec::new();
+        if copy.pii.cloud_identifier_hits > 0 {
+            extra_warnings.push(format!(
+                "• クラウド識別子（ARN / OCID / Access Key / Subscription ID）を {} 件検知しました。",
+                copy.pii.cloud_identifier_hits
+            ));
+        }
+        for issue in egov_issues {
+            extra_warnings.push(format!("• e-Gov / 電子申請チェック: {issue}"));
+        }
+        let extra_block = if extra_warnings.is_empty() {
+            String::new()
+        } else {
+            format!("\n\n{}", extra_warnings.join("\n"))
+        };
         let message = format!(
-            "{from}\n\n{details}\n{retained}\n\n{findings}\n{}",
+            "{from}\n\n{details}\n{retained}\n\n{findings}\n{}{extra_block}",
             text("submission-copy.scope"),
         );
-        let suggested = format!("{stem}-{}.{extension}", text("submission-copy.suffix"));
         self.set_status(text("submission-copy.review").to_string(), cx);
         self.ask_with_buttons(
             text("submission-copy.title"),
