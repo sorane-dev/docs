@@ -10525,7 +10525,9 @@ dependencies = [
  "sha1 0.10.7",
  "sha2 0.10.9",
  "similar",
+ "sorane-egov-law",
  "sorane-github",
+ "sorane-http",
  "sorane-identity",
  "sorane-vc",
  "tempfile",
@@ -18047,6 +18049,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b8a731ed60e89177c8a7ab05fe0f1511cedd3e70e773f288f9de33a9cfdc21e"
 
 [[package]]
+name = "sorane-egov-law"
+version = "0.8.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "sorane-http",
+]
+
+[[package]]
 name = "sorane-format-kit"
 version = "0.8.0"
 dependencies = [
@@ -18061,6 +18073,16 @@ dependencies = [
  "base64 0.22.1",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "sorane-http"
+version = "0.8.0"
+dependencies = [
+ "js-sys",
+ "ureq",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
