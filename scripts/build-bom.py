@@ -134,6 +134,30 @@ def add_payload(appdir, components, edges, namespace):
 
 
 def add_crypto(platform, components, edges):
+    def record_algorithm(consumer, source, usage, name, properties, oid=None):
+        ref = f"ibisoffice:crypto:algorithm:{name}"
+        identity = {key: value for key, value in properties.items() if key != "cryptoFunctions"}
+        asset = components.setdefault(ref, {
+            "type": "cryptographic-asset", "bom-ref": ref, "name": name,
+            "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": dict(identity)},
+            "properties": [],
+        })
+        crypto = asset["cryptoProperties"]
+        algorithm = crypto["algorithmProperties"]
+        if ({key: value for key, value in algorithm.items() if key != "cryptoFunctions"} != identity
+                or (oid is not None and crypto.get("oid", oid) != oid)):
+            raise ValueError(f"conflicting algorithm properties for {name}")
+        if oid is not None:
+            crypto["oid"] = oid
+        # Separate consumers can use different operations of the same algorithm.
+        algorithm["cryptoFunctions"] = sorted(set(algorithm.get("cryptoFunctions", ()))
+                                              | set(properties.get("cryptoFunctions", ())))
+        asset["properties"].extend([
+            {"name": "ibisOffice:evidence:source", "value": source},
+            {"name": "ibisOffice:evidence:usage", "value": usage},
+        ])
+        edges[consumer].add(ref)
+
     # Capabilities reviewed in source for the selected build.
     # Required direct dependencies detect manifest changes that need review.
     def record(package, required, source, usage, assets, *, oids=None):
@@ -149,21 +173,7 @@ def add_crypto(platform, components, edges):
         if not Path(source).is_file():
             raise ValueError(f"missing crypto evidence source: {source}")
         for name, properties in assets.items():
-            ref = f"ibisoffice:crypto:algorithm:{name}"
-            crypto_properties = {"assetType": "algorithm", "algorithmProperties": properties}
-            if oids and name in oids:
-                crypto_properties["oid"] = oids[name]
-            asset = components.setdefault(ref, {
-                "type": "cryptographic-asset", "bom-ref": ref, "name": name,
-                "cryptoProperties": crypto_properties, "properties": [],
-            })
-            if asset["cryptoProperties"] != crypto_properties:
-                raise ValueError(f"conflicting algorithm properties for {name}")
-            asset["properties"].extend([
-                {"name": "ibisOffice:evidence:source", "value": source},
-                {"name": "ibisOffice:evidence:usage", "value": usage},
-            ])
-            edges[consumer].add(ref)
+            record_algorithm(consumer, source, usage, name, properties, (oids or {}).get(name))
         return consumer
 
     aes = {
@@ -302,19 +312,7 @@ def add_crypto(platform, components, edges):
             if not Path(source).is_file():
                 raise ValueError(f"missing web crypto evidence source: {source}")
             for name, properties in assets.items():
-                ref = f"ibisoffice:crypto:algorithm:{name}"
-                crypto_properties = {"assetType": "algorithm", "algorithmProperties": properties}
-                asset = components.setdefault(ref, {
-                    "type": "cryptographic-asset", "bom-ref": ref, "name": name,
-                    "cryptoProperties": crypto_properties, "properties": [],
-                })
-                if asset["cryptoProperties"] != crypto_properties:
-                    raise ValueError(f"conflicting algorithm properties for {name}")
-                asset["properties"].extend([
-                    {"name": "ibisOffice:evidence:source", "value": source},
-                    {"name": "ibisOffice:evidence:usage", "value": usage},
-                ])
-                edges[app_ref].add(ref)
+                record_algorithm(app_ref, source, usage, name, properties)
         return
     if platform in ("android-arm64", "ios-arm64"):
         return

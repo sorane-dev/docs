@@ -1400,12 +1400,12 @@ pub fn inspect_manifest_digests(package: &Package, signature_part: &str) -> Resu
 // Implements only the strict, namespace-clean subset of OPC Relationship
 // Transform followed by inclusive C14N 1.0. Markup Compatibility and other
 // extensions are rejected rather than silently transformed incorrectly.
-struct RelationshipTransformResult {
-    bytes: Vec<u8>,
+pub(crate) struct RelationshipTransformResult {
+    pub(crate) bytes: Vec<u8>,
     selection: RelationshipSelection,
 }
 
-fn relationship_transform(package: &Package, path: &str, signature: &crate::XmlDocument, transforms: crate::NodeId) -> Result<Option<RelationshipTransformResult>, Error> {
+pub(crate) fn relationship_transform(package: &Package, path: &str, signature: &crate::XmlDocument, transforms: crate::NodeId) -> Result<Option<RelationshipTransformResult>, Error> {
     use std::collections::HashSet;
     if !path.ends_with(".rels") { return Ok(None) }
     let attrs_allowed = |doc: &crate::XmlDocument, node: crate::NodeId, allowed: &[&str]| {
@@ -1481,7 +1481,7 @@ fn relationship_transform(package: &Package, path: &str, signature: &crate::XmlD
 
 fn is_namespace_attr(name: &str) -> bool { name == "xmlns" || name.starts_with("xmlns:") }
 
-fn escape_c14n_attr(out: &mut String, value: &str) {
+pub(crate) fn escape_c14n_attr(out: &mut String, value: &str) {
     for c in value.chars() {
         match c { '&' => out.push_str("&amp;"), '<' => out.push_str("&lt;"), '"' => out.push_str("&quot;"), '\t' => out.push_str("&#x9;"), '\n' => out.push_str("&#xA;"), '\r' => out.push_str("&#xD;"), _ => out.push(c) }
     }

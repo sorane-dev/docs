@@ -5,6 +5,7 @@
 //! Incremental approval signing for ordinary, unsigned PDFs.
 
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use sha2::{Digest, Sha256};
 
@@ -51,6 +52,23 @@ fn first_page(document: &mut PdfContainer, root: &CosDict) -> Result<(ObjectId, 
     Err(Error::new("PDF page tree is too deep"))
 }
 
+/// Check that the document can be prepared for approval signing before asking for a card.
+pub fn check_signing_input(input: &[u8]) -> Result<()> {
+    let mut document = PdfContainer::from_bytes(input)?;
+    let (_, root) = document.catalog()?;
+    check_document_for_signing(&document, &root)?;
+    first_page(&mut document, &root).map(|_| ())
+}
+
+fn check_document_for_signing(document: &PdfContainer, root: &CosDict) -> Result<()> {
+    if document.is_encrypted() || root.get(b"AcroForm").is_some() || root.get(b"Perms").is_some() {
+        return Err(Error::new(
+            "signing requires an unencrypted PDF without forms or document permissions",
+        ));
+    }
+    Ok(())
+}
+
 /// Add an invisible approval signature using a detached CMS returned by `sign`.
 /// The callback receives the SHA-256 digest of the PDF's signed byte ranges.
 /// The embedded key is checked against the returned signature before output.
@@ -79,13 +97,52 @@ pub fn sign_detached_with_ranges(
     pdf_date: &str,
     sign: impl FnOnce([&[u8]; 2]) -> Result<Vec<u8>>,
 ) -> Result<Vec<u8>> {
+    let prepared = prepare_approval_signature(input, signer_name, pdf_date)?;
+    let cms = sign(prepared.signed_ranges())?;
+    prepared.finish(&cms)
+}
+
+/// A PDF revision with its signed byte ranges fixed and its CMS slot reserved.
+pub struct PreparedApprovalSignature {
+    bytes: Vec<u8>,
+    contents: Range<usize>,
+}
+
+impl PreparedApprovalSignature {
+    pub fn signed_ranges(&self) -> [&[u8]; 2] {
+        [
+            &self.bytes[..self.contents.start],
+            &self.bytes[self.contents.end..],
+        ]
+    }
+
+    /// Insert CMS after verifying that it signs these exact byte ranges.
+    pub fn finish(mut self, cms: &[u8]) -> Result<Vec<u8>> {
+        if cms.len() > RESERVED_CMS_BYTES {
+            return Err(Error::new(
+                "CMS signature exceeds the reserved PDF Contents space",
+            ));
+        }
+        check_detached_cms(cms, self.signed_ranges())?;
+        let mut encoded = String::with_capacity(cms.len() * 2);
+        for byte in cms {
+            write!(encoded, "{byte:02X}").expect("writing to a String is infallible");
+        }
+        let start = self.contents.start + 1;
+        self.bytes[start..start + encoded.len()].copy_from_slice(encoded.as_bytes());
+        Ok(self.bytes)
+    }
+}
+
+/// Prepare an incremental approval-signature revision before contacting a signer.
+pub fn prepare_approval_signature(
+    input: Vec<u8>,
+    signer_name: &str,
+    pdf_date: &str,
+) -> Result<PreparedApprovalSignature> {
     let mut document = PdfContainer::from_bytes(input)?;
     let (root_id, mut root) = document.catalog()?;
-    if document.is_encrypted() || root.get(b"AcroForm").is_some() || root.get(b"Perms").is_some() {
-        return Err(Error::new(
-            "signing requires an unencrypted PDF without forms or document permissions",
-        ));
-    }
+    check_document_for_signing(&document, &root)?;
     let (page_id, mut page) = first_page(&mut document, &root)?;
     let mut annotations = match page.get(b"Annots") {
         None => Vec::new(),
@@ -172,31 +229,58 @@ pub fn sign_detached_with_ranges(
     }
     bytes[range_pos..range_pos + range.len()].copy_from_slice(range.as_bytes());
 
-    let ranges = [&bytes[..contents.start], &bytes[contents.end..]];
-    let cms = sign(ranges)?;
-    if cms.len() > RESERVED_CMS_BYTES {
-        return Err(Error::new(
-            "CMS signature exceeds the reserved PDF Contents space",
-        ));
-    }
+    Ok(PreparedApprovalSignature { bytes, contents })
+}
+
+/// Check a detached CMS against the supplied content and embedded signer key.
+pub fn check_detached_cms(cms: &[u8], content: [&[u8]; 2]) -> Result<()> {
     let dss = crate::signature_evidence::Dss::default();
     let policy = crate::signature_evidence::ValidationPolicy {
         roots: &[],
         reference: None,
         dss: &dss,
     };
-    if !matches!(signature_cms::inspect(&cms, ranges, &policy, None, false),
+    if !matches!(signature_cms::inspect(cms, content, &policy, None, false),
         CmsInspection::Signers(signers) if signers.len() == 1 && signers[0].status == CmsSignerStatus::MatchesEmbeddedKey)
     {
         return Err(Error::new(
-            "CMS signature does not match the PDF byte ranges and embedded key",
+            "CMS signature does not match the content and embedded key",
         ));
     }
-    let mut encoded = String::with_capacity(cms.len() * 2);
-    for byte in cms {
-        write!(encoded, "{byte:02X}").expect("writing to a String is infallible");
+    Ok(())
+}
+
+/// Verify a signed copy produced by the approval-signing workflow against its
+/// exact original. Authentication and certificate revocation are separate.
+pub fn verify_approval_copy(original: &[u8], candidate: &[u8]) -> Result<()> {
+    use crate::signature::{ByteRangeStatus, SubFilter, inspect_signatures};
+
+    let mismatch = || Error::new("This PDF is not the expected signed approval copy");
+    if candidate.len() <= original.len() || !candidate.starts_with(original) {
+        return Err(mismatch());
     }
-    bytes[contents.start + 1..contents.start + 1 + encoded.len()]
-        .copy_from_slice(encoded.as_bytes());
-    Ok(bytes)
+    let mut document = PdfContainer::from_bytes(candidate)?;
+    let records = inspect_signatures(&mut document)?;
+    let [record] = records.as_slice() else {
+        return Err(mismatch());
+    };
+    if record.status != ByteRangeStatus::CoversWholeFile
+        || record.sub_filter != Some(SubFilter::AdbePkcs7Detached)
+    {
+        return Err(mismatch());
+    }
+    let signer = record.signer_name.as_deref().ok_or_else(mismatch)?;
+    let CosObj::Dict(signature) = document.resolve(record.sig_obj)? else {
+        return Err(mismatch());
+    };
+    let Some(CosObj::Str(date)) = signature.get(b"M") else {
+        return Err(mismatch());
+    };
+    let date = std::str::from_utf8(date.as_bytes()).map_err(|_| mismatch())?;
+    let canonical =
+        prepare_approval_signature(original.to_vec(), signer, date)?.finish(&record.cms_bytes)?;
+    if canonical != candidate {
+        return Err(mismatch());
+    }
+    Ok(())
 }

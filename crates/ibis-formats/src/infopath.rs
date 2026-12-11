@@ -701,6 +701,66 @@ pub fn open_workbook(data: &[u8]) -> Result<crate::Opened, Error> {
     })
 }
 
+impl InfoPathSummary {
+    /// Convert extracted InfoPath form fields and XSD types into a unified `BindingSpec`.
+    pub fn to_binding_spec(&self) -> crate::binding_ir::BindingSpec {
+        use crate::binding_ir::{
+            Anchor, BindingNode, BindingSpec, BoundaryRules, Capability, Codec, Constraints,
+            DocumentFormat, DocumentMatcher, FieldBinding,
+        };
+        let nodes = self
+            .fields
+            .iter()
+            .map(|f| {
+                let codec = match f.xsd_type.as_deref() {
+                    Some(t) if t.ends_with("integer") || t.ends_with("int") || t.ends_with("long") => {
+                        Codec::Integer
+                    }
+                    Some(t) if t.ends_with("boolean") => Codec::Bool,
+                    Some(t) if t.ends_with("date") => Codec::DateIso,
+                    _ => Codec::Text {
+                        preserve_leading_zeros: false,
+                    },
+                };
+                let segs: Vec<String> = f
+                    .path
+                    .split('/')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                BindingNode::Field(FieldBinding {
+                    path: f.path.trim_start_matches('/').replace('/', "."),
+                    label: f.label.clone(),
+                    anchors: vec![Anchor::XmlPath(segs)],
+                    codec,
+                    owner: None,
+                    constraints: Constraints::default(),
+                    unsupported_anchors: Vec::new(),
+                })
+            })
+            .collect();
+
+        BindingSpec {
+            id: format!("infopath:{}", self.form_name),
+            version: self
+                .solution_version
+                .clone()
+                .unwrap_or_else(|| "1.0.0".to_string()),
+            title: self.form_name.clone(),
+            format: DocumentFormat::Xml,
+            capability: Capability::ReadWrite,
+            matcher: DocumentMatcher::default(),
+            boundaries: BoundaryRules::default(),
+            nodes,
+        }
+    }
+}
+
+/// Inspect an InfoPath XML or `.xsn` template and synthesize a `BindingSpec`.
+pub fn inspect_to_binding_spec(data: &[u8]) -> Result<crate::binding_ir::BindingSpec, Error> {
+    Ok(inspect_infopath(data)?.to_binding_spec())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -833,5 +893,12 @@ mod tests {
             .filter_map(|s| s.name.as_deref())
             .collect();
         assert_eq!(names, vec!["概要", "フィールド", "CAB構成"]);
+
+        let spec = inspect_to_binding_spec(&cab).expect("binding spec");
+        assert_eq!(spec.nodes.len(), 2);
+        assert!(matches!(
+            &spec.nodes[1],
+            crate::binding_ir::BindingNode::Field(f) if matches!(f.codec, crate::binding_ir::Codec::Integer)
+        ));
     }
 }
