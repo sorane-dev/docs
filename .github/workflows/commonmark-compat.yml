@@ -9,6 +9,8 @@ on:
       - 'scripts/test-data/fetch-commonmark-spec.sh'
       - 'scripts/test-data/fetch-gfm-spec.sh'
       - 'scripts/test-data/fetch-pulldown-specs.sh'
+      - 'scripts/test-data/fetch-dialect-corpus.sh'
+      - 'scripts/test-data/fetch-markdown-it-fixtures.sh'
       - '.github/workflows/commonmark-compat.yml'
   pull_request:
     paths:
@@ -18,6 +20,8 @@ on:
       - 'scripts/test-data/fetch-commonmark-spec.sh'
       - 'scripts/test-data/fetch-gfm-spec.sh'
       - 'scripts/test-data/fetch-pulldown-specs.sh'
+      - 'scripts/test-data/fetch-dialect-corpus.sh'
+      - 'scripts/test-data/fetch-markdown-it-fixtures.sh'
       - '.github/workflows/commonmark-compat.yml'
   workflow_dispatch:
   schedule:
@@ -59,6 +63,14 @@ jobs:
         run: bash scripts/test-data/fetch-pulldown-specs.sh
       - name: Run pulldown-cmark extension specs baseline
         run: cargo test --locked -p ibis-formats --test pulldown_specs_roundtrip -- --ignored --nocapture
+      - name: Fetch dialect corpus & markdown-it fixtures
+        run: |
+          bash scripts/test-data/fetch-dialect-corpus.sh
+          bash scripts/test-data/fetch-markdown-it-fixtures.sh
+      - name: Run dialect corpus & markdown-it fixtures
+        run: |
+          cargo test --locked -p ibis-formats --test dialect_corpus_roundtrip -- --ignored --nocapture
+          cargo test --locked -p ibis-formats --test markdown_it_fixtures_roundtrip -- --ignored --nocapture
       - name: Run docs Markdown corpus & Office reverse roundtrip (nightly / manual)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
@@ -72,5 +84,7 @@ jobs:
           path: |
             target/commonmark/failures.tsv
             target/gfm/failures.tsv
+            target/gfm/regression_failures.tsv
             target/pulldown-specs/failures.tsv
+            target/markdown-it/failures.tsv
           if-no-files-found: ignore

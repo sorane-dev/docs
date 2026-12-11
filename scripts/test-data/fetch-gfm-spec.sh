@@ -18,3 +18,10 @@ curl -fsSL --retry 3 --retry-delay 2 "${PATHOLOGICAL_URL}" -o "${PATHOLOGICAL_OU
 grep -q 'pathological = {' "${PATHOLOGICAL_OUT}.tmp"
 mv "${PATHOLOGICAL_OUT}.tmp" "${PATHOLOGICAL_OUT}"
 echo "Fetched cmark-gfm pathological tests (${PATHOLOGICAL_OUT})"
+
+REGRESSION_URL="https://raw.githubusercontent.com/github/cmark-gfm/master/test/regression.txt"
+REGRESSION_OUT="${OUT_DIR}/regression.txt"
+curl -fsSL --retry 3 --retry-delay 2 "${REGRESSION_URL}" -o "${REGRESSION_OUT}.tmp"
+grep -q 'example' "${REGRESSION_OUT}.tmp"
+mv "${REGRESSION_OUT}.tmp" "${REGRESSION_OUT}"
+echo "Fetched cmark-gfm regression tests (${REGRESSION_OUT})"
