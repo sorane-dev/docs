@@ -58,3 +58,27 @@ ibisOffice --export gha-audit .github/workflows/ci.yml --out-file gha.sarif
 ibisOffice --export lock-diff --old-sbom old/Cargo.lock Cargo.lock --out-file lock-diff.md
 ibisOffice --export slsa-audit provenance.intoto.jsonl --out-file slsa-audit.xlsx
 ```
+
+### Step 5: 設定ファイル棚卸し・署名・共有前点検・OSPO 事務支援
+TLS 走査以外の設定ファイル棚卸し、証明書期限アラート、署名文書監査、CBOM の Ed25519 SSHSIG 署名・検証、外部共有前サニタイズ点検、および OSPO 向けレポート出力もオフラインで実行できます。
+
+```sh
+# 暗号設定ファイル（sshd_config / nginx.conf / openssl.cnf）の CBOM 化
+ibisOffice --export config-cbom /etc/ssh/sshd_config --out-file sshd.cbom.cdx.json
+
+# マイルストーン進捗・証明書有効期限アラート・署名済み文書の PQC 再署名監査
+ibisOffice --export pqc-milestone cbom.cdx.json --out-file pqc-milestone.md
+ibisOffice --export cert-expiry cbom.cdx.json --out-file cert-expiry.xlsx
+ibisOffice --export signed-doc-audit ./signed-pdfs --out-file signed-doc-audit.xlsx
+
+# CBOM の Ed25519 SSHSIG 署名・検証、および外部共有前サニタイズチェックリスト
+ibisOffice --export cbom-sign cbom.cdx.json --profile ed25519.seed --out-file cbom.cdx.json.sig
+ibisOffice --export cbom-verify cbom.cdx.json --profile cbom.cdx.json.sig --old-sbom allowed_signers
+ibisOffice --export preshare-sanitize plan.xlsx --out-file preshare-checklist.md
+
+# OSPO 事務支援（帰属表示・OSS 受入れレビュー・ライセンス仕分け・例外申請ドラフト）
+ibisOffice --export third-party-notices sbom.cdx.json --out-file THIRD-PARTY-NOTICES.md
+ibisOffice --export oss-intake --old-sbom old/Cargo.lock --new-sbom Cargo.lock sbom.cdx.json --out-file oss-intake.xlsx
+ibisOffice --export license-triage sbom.cdx.json --out-file license-triage.xlsx
+ibisOffice --export pqc-exceptions plan.xlsx --out-file pqc-exceptions.md
+```
