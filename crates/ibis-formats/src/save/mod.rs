@@ -615,6 +615,11 @@ impl Source {
         self.kind == Kind::Document && matches!((self.package.read(PART), blank.read(PART)), (Ok(own), Ok(blank)) if own == blank)
     }
 
+    /// Snapshot the package from which the current document is being shown.
+    pub fn signature_package(&self) -> Package {
+        self.package.clone()
+    }
+
     /// Whether the file as it was read has digital signatures (the OPC `digital-signature/origin` relationship, issue #232).
     pub fn has_signature(&self) -> bool {
         ibis_ooxml::signature::has_signature(&self.package)

@@ -1,6 +1,6 @@
 //! 国税電子申告 (e-Tax `.xtx`/`.xml`)・地方税 (eLTAX) XML の判定と Markdown サマリ出力。
 
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
 use crate::Error;
 
@@ -138,7 +138,12 @@ fn collect_fields(node: Node<'_, '_>, prefix: &str, out: &mut Vec<EtaxField>) {
 /// e-Tax / eLTAX XML を解析して構造化レポートを返す。
 pub fn inspect_etax(data: &[u8]) -> Result<EtaxReport, Error> {
     let text = decode_xml_bytes(data);
-    let doc = Document::parse(&text).map_err(|e| Error::xml("e-Tax XML", e))?;
+    let doc = crate::format_util::parse_xml_bounded(
+        &text,
+        "e-Tax XML",
+        crate::format_util::DEFAULT_MAX_XML_BYTES,
+        crate::format_util::DEFAULT_MAX_XML_NODES,
+    )?;
     let root = doc.root_element();
     let namespace = root.default_namespace().unwrap_or("").to_string();
     let system_name = if namespace.contains("eltax.jp") {

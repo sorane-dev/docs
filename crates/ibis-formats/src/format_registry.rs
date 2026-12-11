@@ -866,6 +866,28 @@ const SDMX: FormatDesc = FormatDesc {
     preview: Some(PreviewHow::MarkdownOnly(crate::sdmx::is_sdmx_or_estat, crate::sdmx::to_markdown)),
 };
 
+const ISO20022: FormatDesc = FormatDesc {
+    id: "iso20022",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::iso20022::is_iso20022_xml),
+    extract: Some(ExtractHow::SniffOnly(crate::iso20022::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::iso20022::is_iso20022_xml, crate::iso20022::to_markdown)),
+};
+
+const XBRL_OIM: FormatDesc = FormatDesc {
+    id: "xbrl-oim",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::xbrl_oim::is_xbrl_oim),
+    extract: Some(ExtractHow::SniffOnly(crate::xbrl_oim::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::xbrl_oim::is_xbrl_oim, crate::xbrl_oim::to_markdown)),
+};
+
 const OPEN_DATA: FormatDesc = FormatDesc {
     id: "open-data",
     extensions: &[],
@@ -1048,8 +1070,8 @@ const PKI: FormatDesc = FormatDesc {
 
 /// Extract walk order: the historical `extract_to_markdown` chain after the JTD guard.
 pub static EXTRACT_ORDER: &[&FormatDesc] = &[
-    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EGOV_ZIP, &MYNA_ZIP, &TDNET_ZIP, &MOJ_MAP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
-    &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &IDML, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
+    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EGOV_ZIP, &MYNA_ZIP, &TDNET_ZIP, &XBRL_OIM, &MOJ_MAP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
+    &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &IDML, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &ISO20022, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
     &IWORK, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &CALS_XML, &GTFS, &JUST_LEGACY, &ACCESS, &OASYS, &DICOM, &ARCHIVE, &EMAIL,
 ];
 
@@ -1063,15 +1085,15 @@ pub static SVG_ORDER: &[&FormatDesc] = &[
 /// dedicated `open()` arms (EPUB, UOT, iWork, Publisher, MS Project, Visio, …)
 /// are left in place so this does not rewrite that chain.
 pub static PREVIEW_ORDER: &[&FormatDesc] = &[
-    &EMAIL, &ETAX, &EGOV_ZIP, &EGOV_XML, &MYNA_ZIP, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &TDNET_ZIP, &MOJ_MAP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &ONENOTE,
+    &EMAIL, &ETAX, &EGOV_ZIP, &EGOV_XML, &MYNA_ZIP, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &ISO20022, &SDMX, &XBRL_OIM, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &TDNET_ZIP, &MOJ_MAP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &ONENOTE,
     &MODEL3D, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &PIM, &PUBLISHER, &CALS_XML, &GEOPACKAGE, &HDF5, &CAD, &SHP_ZIP, &KSJ_GEOJSON_ZIP, &GIS,
     &GTFS, &ACCESS, &ARCHIVE,
 ];
 
 /// All descriptors, including picker-only entries such as OASYS.
 pub static FORMATS: &[&FormatDesc] = &[
-    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EGOV_ZIP, &MYNA_ZIP, &TDNET_ZIP, &MOJ_MAP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
-    &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &IDML, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
+    &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EGOV_ZIP, &MYNA_ZIP, &TDNET_ZIP, &XBRL_OIM, &MOJ_MAP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
+    &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &IDML, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &ISO20022, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
     &IWORK, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL, &CALS_XML, &GTFS, &JUST_LEGACY,
     &ACCESS, &OASYS, &DICOM, &PKI,
 ];
@@ -1124,6 +1146,7 @@ pub fn is_extractable_zip(data: &[u8]) -> bool {
             || crate::egov::is_egov_zip(data)
             || crate::myna_xml::is_myna_zip(data)
             || crate::xbrl::is_tdnet_zip(data)
+            || crate::xbrl_oim::is_xbrl_oim_zip(data)
             || crate::moj_map::is_moj_map_zip(data))
 }
 
@@ -1153,7 +1176,7 @@ pub fn export_svg(ext: Option<&str>, data: &[u8]) -> Result<Option<String>, Erro
 /// XML profiles offered by the shared document opener. Prefer schema-specific
 /// reports and drawings before falling back to the generic XML tree.
 pub(crate) fn preview_xml(data: &[u8]) -> Result<Option<(String, Option<String>)>, Error> {
-    for format in [&LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &MOJ_MAP, &JMA_COMMONS, &TRANSIT_EXT, &MS_PROJECT, &INFOPATH, &XBRL, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &CALS_XML, &GIS, &BPMN, &DIAGRAM] {
+    for format in [&LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &MOJ_MAP, &JMA_COMMONS, &TRANSIT_EXT, &MS_PROJECT, &INFOPATH, &XBRL, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &ISO20022, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &CALS_XML, &GIS, &BPMN, &DIAGRAM] {
         if let Some(preview) = format.try_preview(data)? {
             return Ok(Some(preview));
         }
@@ -1167,6 +1190,42 @@ pub fn preview_markdown_and_svg(data: &[u8]) -> Result<Option<(String, Option<St
         if let Some(preview) = fmt.try_preview(data)? {
             return Ok(Some(preview));
         }
+    }
+    Ok(None)
+}
+
+/// Open any tabular, e-filing, financial, or geospatial ledger format directly as an
+/// editable multi-sheet XLSX workbook when supported.
+pub fn open_tabular_workbook(data: &[u8]) -> Result<Option<crate::Opened>, Error> {
+    if crate::jp_pint::is_ubl_invoice(data) {
+        return crate::jp_pint::invoice_to_workbook(data).map(Some);
+    }
+    if crate::iso20022::is_iso20022_xml(data) {
+        return crate::iso20022::open_workbook(data).map(Some);
+    }
+    if crate::xbrl_oim::is_xbrl_oim(data) {
+        return crate::xbrl_oim::open_workbook(data).map(Some);
+    }
+    if crate::sdmx::is_sdmx_or_estat(data) {
+        return crate::sdmx::open_workbook(data).map(Some);
+    }
+    if crate::myna_xml::is_myna_xml(data) || crate::myna_xml::is_myna_zip(data) {
+        return crate::myna_xml::open_workbook(data).map(Some);
+    }
+    if crate::cals_xml::is_cals_xml(data) {
+        return crate::cals_xml::open_workbook(data).map(Some);
+    }
+    if crate::infopath::is_infopath(data) {
+        return crate::infopath::open_workbook(data).map(Some);
+    }
+    if crate::sima::is_sima(data) {
+        return crate::sima::open_workbook(data).map(Some);
+    }
+    if crate::ms_project::is_ms_project(data) {
+        return crate::ms_project::open_workbook(data).map(Some);
+    }
+    if crate::xbrl::is_xbrl(data) {
+        return crate::xbrl::open_workbook(data).map(Some);
     }
     Ok(None)
 }
@@ -1289,5 +1348,16 @@ mod tests {
             out.push((key, rest[..q2].to_string()));
         }
         out
+    }
+
+    #[test]
+    fn open_tabular_workbook_dispatches_across_formats() {
+        let iso = br#"<?xml version="1.0" encoding="UTF-8"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.03"><CstmrCdtTrfInitn><GrpHdr><MsgId>M1</MsgId></GrpHdr></CstmrCdtTrfInitn></Document>"#;
+        assert!(open_tabular_workbook(iso).unwrap().is_some());
+
+        let oim = br#"{"documentInfo":{"documentType":"https://xbrl.org/2021/xbrl-json"},"facts":{}}"#;
+        assert!(open_tabular_workbook(oim).unwrap().is_some());
+
+        assert!(open_tabular_workbook(b"plain text").unwrap().is_none());
     }
 }

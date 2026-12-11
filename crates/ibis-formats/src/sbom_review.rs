@@ -31,7 +31,8 @@ pub use crypto::{
 pub use crypto::{
     ComplianceFinding, ComplianceProfile, ComplianceReport, FlagAlgorithmRule,
     RequiredPropertyRule, RollupSnapshot, SystemRollupRow, aggregate_migration_ledgers,
-    cbom_compliance_xlsx, check_cbom_compliance, rollup_snapshot_csv, rollup_snapshot_xlsx,
+    cbom_compliance_with_diff_xlsx, cbom_compliance_xlsx, check_cbom_compliance,
+    rollup_snapshot_csv, rollup_snapshot_xlsx, sign_cbom_sshsig, verify_cbom_sshsig,
 };
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod build_search;
@@ -50,7 +51,8 @@ pub use sarif_vex::{
 pub use supply_chain_audit::{
     SlsaAuditReport, SlsaCheck, WorkflowFinding, audit_github_workflow,
     audit_github_workflow_sarif, audit_slsa_provenance, diff_lockfiles, diff_lockfiles_markdown,
-    slsa_audit_xlsx, triage_license_and_export_xlsx,
+    export_exception_requests_markdown, generate_oss_intake_review_xlsx,
+    generate_third_party_notices_markdown, slsa_audit_xlsx, triage_license_and_export_xlsx,
 };
 
 type Package = (String, String);

@@ -11,11 +11,12 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use ibis_formats::sbom_review::{
-    ComplianceProfile, LedgerProfile, aggregate_migration_ledgers, cbom_compliance_xlsx,
-    check_cbom_compliance, enrich_hosts_from_csv, export_openvex_from_workbook,
-    generate_profile_ledger_xlsx, parse_tls_scan_bytes, refresh_sarif_review_xlsx,
-    rollup_snapshot_csv, rollup_snapshot_xlsx, sarif_review_xlsx, tls_hosts_to_cbom_json,
-    tls_posture_summary_xlsx,
+    ComplianceProfile, LedgerProfile, aggregate_migration_ledgers,
+    cbom_compliance_with_diff_xlsx, check_cbom_compliance, enrich_hosts_from_csv,
+    export_exception_requests_markdown, export_openvex_from_workbook, generate_profile_ledger_xlsx,
+    generate_third_party_notices_markdown, parse_tls_scan_bytes, refresh_profile_ledger_xlsx,
+    refresh_sarif_review_xlsx, rollup_snapshot_csv, rollup_snapshot_xlsx, sarif_review_xlsx,
+    tls_hosts_to_cbom_json, tls_posture_summary_xlsx,
 };
 use ibis_formats::static_triage::{triage_csv_bytes, triage_ooxml_bytes, triage_pdf_bytes};
 use serde_json::{Value, json};
@@ -239,6 +240,43 @@ fn export_pqc_plan(service: &mut Service, args: &Value) -> Result<Value, ToolErr
     }))
 }
 
+fn refresh_pqc_plan(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let wb_path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("workbook_path")?,
+        &["xlsx"],
+        true,
+    )?;
+    let cbom_path = paths::resolve(&service.allow_dirs, args.str_arg("cbom_path")?, &["json"], true)?;
+    let profile_path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("profile_path")?,
+        &["yaml", "yml", "json"],
+        true,
+    )?;
+    let out_path = paths::resolve(&service.allow_dirs, args.str_arg("out_path")?, &["xlsx"], false)?;
+
+    let wb_bytes = fs::read(&wb_path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", wb_path.display())))?;
+    let opened = ibis_formats::open(wb_bytes).map_err(|e| ToolError::invalid(e.to_string()))?;
+    let cbom_bytes = fs::read(&cbom_path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", cbom_path.display())))?;
+    let profile_yaml = fs::read_to_string(&profile_path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", profile_path.display())))?;
+    let profile = LedgerProfile::from_yaml_str(&profile_yaml).map_err(ToolError::invalid)?;
+
+    let name = cbom_path.file_name().and_then(|n| n.to_str()).unwrap_or("cbom.json");
+    let xlsx = refresh_profile_ledger_xlsx(&opened.presentation, (name, &cbom_bytes), &profile)
+        .map_err(ToolError::invalid)?;
+    fs::write(&out_path, &xlsx)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", out_path.display())))?;
+
+    Ok(json!({
+        "out_path": out_path.to_string_lossy(),
+        "bytes": xlsx.len(),
+    }))
+}
+
 fn export_cbom_check(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let cbom_path = paths::resolve(&service.allow_dirs, args.str_arg("cbom_path")?, &["json"], true)?;
     let profile_path = paths::resolve(
@@ -249,6 +287,12 @@ fn export_cbom_check(service: &mut Service, args: &Value) -> Result<Value, ToolE
     )?;
     let cbom_bytes = fs::read(&cbom_path)
         .map_err(|e| ToolError::invalid(format!("{}: {e}", cbom_path.display())))?;
+    let prev_bytes = if let Some(prev_arg) = args.get("prev_cbom_path").and_then(|v| v.as_str()) {
+        let p = paths::resolve(&service.allow_dirs, prev_arg, &["json"], true)?;
+        Some(fs::read(&p).map_err(|e| ToolError::invalid(format!("{}: {e}", p.display())))?)
+    } else {
+        None
+    };
     let profile_yaml = fs::read_to_string(&profile_path)
         .map_err(|e| ToolError::invalid(format!("{}: {e}", profile_path.display())))?;
     let profile = ComplianceProfile::from_yaml_str(&profile_yaml).map_err(ToolError::invalid)?;
@@ -257,7 +301,8 @@ fn export_cbom_check(service: &mut Service, args: &Value) -> Result<Value, ToolE
     let mut xlsx_written = None;
     if let Some(out_arg) = args.get("out_xlsx_path").and_then(|v| v.as_str()) {
         let out_path = paths::resolve(&service.allow_dirs, out_arg, &["xlsx"], false)?;
-        let xlsx = cbom_compliance_xlsx(&cbom_bytes, &profile).map_err(ToolError::invalid)?;
+        let xlsx = cbom_compliance_with_diff_xlsx(&cbom_bytes, prev_bytes.as_deref(), &profile)
+            .map_err(ToolError::invalid)?;
         fs::write(&out_path, &xlsx)
             .map_err(|e| ToolError::invalid(format!("{}: {e}", out_path.display())))?;
         xlsx_written = Some(out_path.to_string_lossy().to_string());
@@ -317,6 +362,34 @@ fn export_pqc_rollup(service: &mut Service, args: &Value) -> Result<Value, ToolE
         "total_assets": snap.total_assets,
         "out_xlsx_path": out_xlsx.to_string_lossy(),
         "out_csv_path": csv_written,
+    }))
+}
+
+fn export_third_party_notices(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let sbom_path = paths::resolve(&service.allow_dirs, args.str_arg("sbom_path")?, &["json"], true)?;
+    let out_path = paths::resolve(&service.allow_dirs, args.str_arg("out_path")?, &["md"], false)?;
+    let sbom_bytes = fs::read(&sbom_path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", sbom_path.display())))?;
+    let md = generate_third_party_notices_markdown(&sbom_bytes).map_err(ToolError::invalid)?;
+    fs::write(&out_path, md.as_bytes())
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", out_path.display())))?;
+    Ok(json!({
+        "out_path": out_path.to_string_lossy(),
+        "bytes": md.len(),
+    }))
+}
+
+fn export_pqc_exceptions(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let wb_path = paths::resolve(&service.allow_dirs, args.str_arg("workbook_path")?, &["xlsx"], true)?;
+    let out_path = paths::resolve(&service.allow_dirs, args.str_arg("out_path")?, &["md"], false)?;
+    let wb_bytes = fs::read(&wb_path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", wb_path.display())))?;
+    let md = export_exception_requests_markdown(&wb_bytes).map_err(ToolError::invalid)?;
+    fs::write(&out_path, md.as_bytes())
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", out_path.display())))?;
+    Ok(json!({
+        "out_path": out_path.to_string_lossy(),
+        "bytes": md.len(),
     }))
 }
 
@@ -427,6 +500,24 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: export_pqc_plan,
         },
         Tool {
+            name: "app_refresh_pqc_plan",
+            description: "Refresh an existing PQC migration plan XLSX workbook with a newer CycloneDX CBOM while preserving carried-forward annotations.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("workbook_path", string("Path to the existing PQC migration plan .xlsx workbook.")),
+                        ("cbom_path", string("Path to the newer CycloneDX 1.6 CBOM .json.")),
+                        ("profile_path", string("Path to LedgerProfile .yaml/.yml/.json.")),
+                        ("out_path", string("Destination .xlsx file path.")),
+                    ],
+                    &["workbook_path", "cbom_path", "profile_path", "out_path"],
+                )
+            },
+            run: refresh_pqc_plan,
+        },
+        Tool {
             name: "app_export_cbom_check",
             description: "Validate a CycloneDX CBOM JSON against an external ComplianceProfile YAML and optionally write a findings XLSX workbook.",
             access: Access::File,
@@ -436,6 +527,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                     &[
                         ("cbom_path", string("Path to CycloneDX CBOM .json.")),
                         ("profile_path", string("Path to ComplianceProfile .yaml/.yml/.json.")),
+                        ("prev_cbom_path", string("Optional previous CBOM .json to include a CBOM Diff sheet.")),
                         ("out_xlsx_path", string("Optional destination .xlsx findings report path.")),
                     ],
                     &["cbom_path", "profile_path"],
@@ -467,6 +559,38 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: export_pqc_rollup,
+        },
+        Tool {
+            name: "app_export_third_party_notices",
+            description: "Generate a THIRD-PARTY-NOTICES.md attribution file from a CycloneDX or SPDX JSON SBOM.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("sbom_path", string("Path to CycloneDX or SPDX .json SBOM.")),
+                        ("out_path", string("Destination .md file path.")),
+                    ],
+                    &["sbom_path", "out_path"],
+                )
+            },
+            run: export_third_party_notices,
+        },
+        Tool {
+            name: "app_export_pqc_exceptions",
+            description: "Extract PQC exception-candidate rows from a migration plan .xlsx workbook into a Markdown approval request draft.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("workbook_path", string("Path to a PQC migration plan .xlsx workbook.")),
+                        ("out_path", string("Destination .md file path.")),
+                    ],
+                    &["workbook_path", "out_path"],
+                )
+            },
+            run: export_pqc_exceptions,
         },
     ]
 }

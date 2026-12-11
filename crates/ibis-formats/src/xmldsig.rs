@@ -268,17 +268,21 @@ fn read_der_len(der: &[u8], pos: usize) -> Option<(usize, usize)> {
         return Some((first as usize, pos + 1));
     }
     let count = (first & 0x7f) as usize;
-    if count == 0 || count > 4 || pos + 1 + count > der.len() {
+    let end = pos.checked_add(1)?.checked_add(count)?;
+    if count == 0 || count > 4 || end > der.len() {
         return None;
     }
     let mut len = 0usize;
-    for &b in &der[pos + 1..pos + 1 + count] {
+    for &b in &der[pos + 1..end] {
         len = (len << 8) | (b as usize);
     }
-    Some((len, pos + 1 + count))
+    Some((len, end))
 }
 
 fn format_asn1_time(tag: u8, s: &str) -> Option<String> {
+    if !s.is_ascii() {
+        return None;
+    }
     if tag == 0x17 && s.len() >= 13 {
         let yy: u16 = s[0..2].parse().ok()?;
         let yyyy = if yy >= 50 { 1900 + yy } else { 2000 + yy };
@@ -302,12 +306,13 @@ pub(crate) fn parse_x509_summary(b64: &str) -> Option<(Option<String>, Option<St
             let tag = der[i + 5];
             if matches!(tag, 0x0c | 0x13 | 0x16 | 0x1e)
                 && let Some((len, start)) = read_der_len(&der, i + 6)
-                && start + len <= der.len()
+                && let Some(end) = start.checked_add(len)
+                && end <= der.len()
             {
-                if let Ok(s) = std::str::from_utf8(&der[start..start + len]) {
+                if let Ok(s) = std::str::from_utf8(&der[start..end]) {
                     cns.push(s.to_string());
                 }
-                i = start + len;
+                i = end;
                 continue;
             }
         }
@@ -321,13 +326,14 @@ pub(crate) fn parse_x509_summary(b64: &str) -> Option<(Option<String>, Option<St
         if (tag == 0x17 || tag == 0x18)
             && let Some((len, start)) = read_der_len(&der, j + 1)
             && (10..=20).contains(&len)
-            && start + len <= der.len()
-            && let Ok(s) = std::str::from_utf8(&der[start..start + len])
+            && let Some(end) = start.checked_add(len)
+            && end <= der.len()
+            && let Ok(s) = std::str::from_utf8(&der[start..end])
             && s.ends_with('Z')
             && let Some(fmt) = format_asn1_time(tag, s)
         {
             times.push(fmt);
-            j = start + len;
+            j = end;
             continue;
         }
         j += 1;
@@ -438,5 +444,9 @@ mod tests {
         assert_eq!(wrapped_checks.len(), 1);
         assert_eq!(wrapped_checks[0].reference_checks.len(), 1);
         assert_eq!(wrapped_checks[0].reference_checks[0].1, XmlSigCheck::Mismatch);
+
+        // Non-ASCII UTF-8 bytes in ASN.1 time must not panic on byte-index slicing
+        assert_eq!(format_asn1_time(0x17, "あいうえおかきくけこZ"), None);
+        assert_eq!(format_asn1_time(0x18, "あいうえおかきくけこZ"), None);
     }
 }

@@ -2896,3 +2896,40 @@ shell.anonymize.export	Save Anonymized Copy…
 shell.anonymize.saved	Saved anonymized copy: {name} ({rows_out}/{rows_in} rows, min k={min_k}, residual DLP={dlp})
 shell.anonymize.wasm-note	Final export recomputes pseudonymization with a fresh ephemeral browser CSPRNG salt.
 shell.anonymize.preview-error	Preview calculation error: {error}
+file.pdf-sign	Digitally Sign PDF…
+pdf-sign.read	Read Signing Certificate
+pdf-sign.signer	Signer: {name}
+pdf-sign.disclosure	The PDF will contain your signing certificate, which includes your name, address, date of birth and sex.
+pdf-sign.pin	Signature PIN (6–16 uppercase letters or digits)
+pdf-sign.invalid-pin	Enter your signature PIN using 6–16 uppercase letters or digits.
+pdf-sign.save	Save Signed Copy…
+pdf-sign.save-first	Save your PDF changes before signing.
+pdf-sign.too-large	Signing is available for PDFs up to 64 MiB.
+pdf-sign.working	Working…
+pdf-sign.tap-card	Hold your My Number Card near your device.
+pdf-sign.card-busy	Wait for the other card operation to finish and try again.
+pdf-sign.no-card	Place your My Number Card on a connected card reader.
+pdf-sign.multiple-cards	Leave only the My Number Card you want to sign with on a reader.
+pdf-sign.cancelled	Signing was cancelled.
+pdf-sign.destination	The signed copy could not be written to the selected location.
+pdf-sign.handoff-pick	Select Signed Copy…
+file.ooxml-sign	Digitally Sign Office File…
+file.zip-sign	Digitally Sign ZIP…
+pdf-sign.review-document	Review the document, then read the signing certificate on your My Number Card.
+pdf-sign.sign-document	Create Signature
+pdf-sign.document-signed	The signature matches the document. Save the signed copy.
+pdf-sign.zip-signed	The signature matches the ZIP. Keep the .p7s signature with the original ZIP.
+pdf-sign.office-save-first	Save your changes in the Office file before signing.
+pdf-sign.office-already-signed	This Office file already has a digital signature.
+pdf-sign.zip-input	Choose a .zip archive to sign.
+pdf-sign.zip-too-large	Signing is available for ZIP archives up to 64 MiB.
+pdf-sign.zip-entries	Files in the ZIP ({count} total, first 10 shown)
+pdf-sign.output-extension	Use the .{extension} file extension.
+pdf-sign.copy-saved	Saved {name}.
+pdf-sign.zip-save	Save Signature File…
+pdf-sign.handoff-document-help	Save the original and open it in soraneDocs on a device that can sign with your My Number Card. Return here and select the signed copy.
+pdf-sign.handoff-original	Save Original…
+pdf-sign.handoff-document-verified	The signature matches the original. You can save the signed copy.
+pdf-sign.handoff-document-mismatch	The file does not contain the expected digital signature on the original.
+pdf-sign.handoff-zip-help	Save the ZIP and use Digitally Sign ZIP in soraneDocs on a card-capable device. Return here and select the .p7s file.
+pdf-sign.handoff-zip-pick	Select Signature File…

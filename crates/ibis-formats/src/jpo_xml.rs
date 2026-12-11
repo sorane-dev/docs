@@ -7,8 +7,9 @@ use std::fmt::Write;
 use roxmltree::Node;
 
 use crate::format_util::{
-    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, decode_xml_bytes, escape_md_cell, looks_like_xml,
-    parse_xml_bounded, strip_external_doctype, xml_sniff_head,
+    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, collect_xml_text as collect_text,
+    decode_xml_bytes, escape_md_cell, looks_like_xml, parse_xml_bounded, strip_external_doctype,
+    xml_sniff_head,
 };
 use crate::{Error, Opened};
 
@@ -26,26 +27,10 @@ pub fn is_jpo_xml(data: &[u8]) -> bool {
         || (head.contains("<invention-title") && head.contains("<claims"))
 }
 
-fn collect_text(node: Node<'_, '_>) -> String {
-    let mut out = String::new();
-    for desc in node.descendants().filter(|n| n.is_text()) {
-        if let Some(t) = desc.text() {
-            let trimmed = t.trim();
-            if !trimmed.is_empty() {
-                if !out.is_empty() {
-                    out.push(' ');
-                }
-                out.push_str(trimmed);
-            }
-        }
-    }
-    out
-}
-
 fn first_desc_text(node: Node<'_, '_>, names: &[&str]) -> Option<String> {
     node.descendants()
         .find(|n| n.is_element() && names.contains(&n.tag_name().name()))
-        .map(collect_text)
+        .map(crate::format_util::collect_xml_text)
         .filter(|s| !s.is_empty())
 }
 

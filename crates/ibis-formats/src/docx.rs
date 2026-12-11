@@ -4469,7 +4469,8 @@ pub(crate) fn read_with_package(package: &Package) -> Result<(Presentation, Sour
             let Some(id) = wattr(node, "id").and_then(|v| v.parse::<u32>().ok()) else { continue };
             let mut content = Vec::new();
             reader.blocks(node, &[index as u32], &part_rels, None, &mut content);
-            notes[i].push(Note { id, blocks: content, custom_mark: custom_notes.contains(&(i == 1, id)) });
+            let label = node.attribute(("urn:sorane:ibis", "label")).map(str::to_string);
+            notes[i].push(Note { id, blocks: content, custom_mark: custom_notes.contains(&(i == 1, id)), label });
         }
         reader.sources.note_parts[i] = Some(part);
     }

@@ -30,21 +30,7 @@ pub fn is_moj_map_xml(data: &[u8]) -> bool {
 
 /// Returns `true` if `data` is a ZIP archive containing a Registry Map XML.
 pub fn is_moj_map_zip(data: &[u8]) -> bool {
-    if !data.starts_with(b"PK\x03\x04") {
-        return false;
-    }
-    let Ok(archive) = Archive::new(data) else {
-        return false;
-    };
-    for name in archive.names().into_iter().take(64) {
-        if name.to_ascii_lowercase().ends_with(".xml")
-            && let Ok(Some(bytes)) = archive.read(&name)
-            && is_moj_map_xml(&bytes)
-        {
-            return true;
-        }
-    }
-    false
+    crate::format_util::zip_any_xml_entry(data, usize::MAX, 64, is_moj_map_xml)
 }
 
 pub fn is_moj_map(data: &[u8]) -> bool {

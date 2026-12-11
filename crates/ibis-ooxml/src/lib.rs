@@ -28,6 +28,7 @@ pub mod ocsp;
 pub mod package;
 pub mod password_policy;
 pub mod signatures;
+pub mod signing;
 pub mod signature;
 pub mod xml;
 pub mod zip;

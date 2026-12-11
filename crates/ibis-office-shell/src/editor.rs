@@ -557,6 +557,7 @@ pub struct BaseEditor {
     pub host: crate::host_editor::EditorHost,
     /// パスワード (the dialog that asks for or sets a password: `shell/password_window.rs`).
     pub password_dialog: Option<crate::password_window::PasswordState>,
+    pub(crate) pdf_signing: Option<crate::pdf_signing_dialog::PdfSigningDialog>,
     #[cfg(target_os = "macos")]
     pub(crate) card_scan: Option<crate::card_scan_dialog::CardScanDialog>,
     #[cfg(target_os = "macos")]
@@ -1080,6 +1081,7 @@ impl BaseEditor {
             dicom_dialog: None,
             host: Default::default(),
             password_dialog: None,
+            pdf_signing: None,
             #[cfg(target_os = "macos")]
             card_scan: None,
             #[cfg(target_os = "macos")]
@@ -1733,6 +1735,7 @@ impl BaseEditor {
         with_format!(self, show_end(self, window, cx));
         self.opened_from_legacy = presentation.opened_from_legacy;
         self.signature = Default::default();
+        self.pdf_signing = None;
         self.save_loss_acknowledged = false;
         self.jtd.original = None;
         self.jtd.omissions = None;
@@ -6375,7 +6378,7 @@ impl BaseEditor {
                 || self.sanitize_dialog_is_open()
                 || self.tabular_anonymize_dialog_is_open()
                 || distribution_open;
-            if self.settings.is_some() || password_dialog_open || self.font_setup_is_open() || self.classification_dialog_is_open() || pdf_redaction_open || ocr_setup_open || card_scan_open {
+            if self.settings.is_some() || password_dialog_open || self.font_setup_is_open() || self.classification_dialog_is_open() || pdf_redaction_open || ocr_setup_open || card_scan_open || self.pdf_signing.is_some() {
                 let _ = self.render_sidebar(window, cx);
             }
             // Windows and Linux: the start window's menus below the title row (macOS has them in the system's menu bar).
@@ -7119,6 +7122,7 @@ impl BaseEditor {
                 dicom_dialog: _,
                 host: _,
                 password_dialog: _,
+                pdf_signing: _,
                 #[cfg(target_os = "macos")]
                 card_scan: _,
                 #[cfg(target_os = "macos")]

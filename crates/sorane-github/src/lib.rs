@@ -168,6 +168,10 @@ const JA_HELP_FILES: &[HelpFile] = &[
         content: include_str!("../../../assets/help/ja/ai-assistant-and-mcp.md"),
     },
     HelpFile {
+        path: "help/security-and-pqc.md",
+        content: include_str!("../../../assets/help/ja/security-and-pqc.md"),
+    },
+    HelpFile {
         path: "help/samples/index.md",
         content: include_str!("../../../assets/help/ja/samples/index.md"),
     },
@@ -221,6 +225,10 @@ const EN_HELP_FILES: &[HelpFile] = &[
     HelpFile {
         path: "help/ai-assistant-and-mcp.md",
         content: include_str!("../../../assets/help/en/ai-assistant-and-mcp.md"),
+    },
+    HelpFile {
+        path: "help/security-and-pqc.md",
+        content: include_str!("../../../assets/help/en/security-and-pqc.md"),
     },
     HelpFile {
         path: "help/samples/index.md",
@@ -982,7 +990,8 @@ mod tests {
     fn builtin_help_files_exist_for_ja_and_en() {
         for locale in [HelpLocale::Ja, HelpLocale::En] {
             let files = help_files(locale);
-            assert_eq!(files.len(), 23);
+            assert_eq!(files.len(), 24);
+            assert!(help_file(locale, "help/security-and-pqc.md").is_some());
             assert!(help_file(locale, "help/index.md").is_some());
             assert!(help_file(locale, "help/shortcuts.md").is_some());
             assert!(help_file(locale, "help/markdown-basics.md").is_some());
@@ -1006,7 +1015,7 @@ mod tests {
             assert!(help_file(locale, "help/samples/stations.xml").is_some());
             assert!(help_file(locale, "help/samples/field-match-candidates.csv").is_some());
             let initial = build_initial_vault_files("soraneDocs", locale);
-            assert_eq!(initial.len(), 24);
+            assert_eq!(initial.len(), 25);
             assert_eq!(initial[0].0, "index.md");
         }
     }

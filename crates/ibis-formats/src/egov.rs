@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
 use crate::format_util::{
     DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, decode_xml_bytes, escape_md_cell, looks_like_xml,
@@ -207,7 +207,13 @@ fn format_xml_report(name: Option<&str>, data: &[u8]) -> Result<String, Error> {
 
 fn inspect_xsl_summary(bytes: &[u8]) -> Option<(Option<String>, usize)> {
     let text = decode_xml_bytes(bytes);
-    let doc = Document::parse(&text).ok()?;
+    let doc = parse_xml_bounded(
+        &text,
+        "e-Gov XSL",
+        DEFAULT_MAX_XML_BYTES,
+        DEFAULT_MAX_XML_NODES,
+    )
+    .ok()?;
     let root = doc.root_element();
     let version = root.attribute("version").map(str::to_string);
     let templates = doc
