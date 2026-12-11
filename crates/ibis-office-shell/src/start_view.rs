@@ -522,6 +522,9 @@ impl BaseEditor {
             .on_click(cx.listener(|editor, _, window, cx| editor.open_mobile_card_scan(window, cx))));
         #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
         let scan_card = None::<gpui_kit::component::button::Button>;
+        let sign_zip = (!crate::host::is_connected()).then(|| crate::chrome::action_button("start-zip-sign")
+            .label(crate::i18n::text("file.zip-sign"))
+            .on_click(cx.listener(|editor, _, window, cx| editor.pick_zip_for_signing(window, cx))));
         let select_action = start_view_config().and_then(|c| c.select_action).map(|sa| {
             let action = sa.action.clone();
             let url = sa.url.clone();
@@ -596,6 +599,7 @@ impl BaseEditor {
                     .gap_3()
                     .child(open)
                     .children(scan_card)
+                    .children(sign_zip)
                     .when_some(select_action, |row, btn| row.child(btn)),
             );
 
@@ -800,6 +804,19 @@ impl BaseEditor {
                 hover,
                 background,
                 |this, _, window, cx| this.open_mobile_card_scan(window, cx),
+                cx,
+            ));
+            body = body.child(self.mobile_action_button(
+                "start-zip-sign",
+                "draw",
+                crate::i18n::text("file.zip-sign"),
+                None,
+                foreground,
+                muted,
+                border,
+                hover,
+                background,
+                |this, _, window, cx| this.pick_zip_for_signing(window, cx),
                 cx,
             ));
         }

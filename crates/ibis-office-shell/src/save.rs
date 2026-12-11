@@ -1006,6 +1006,25 @@ fn stream_save(source: &ibis_formats::Source, current: &ibis_doc_model::Presenta
     Ok(Some(hash.load(std::sync::atomic::Ordering::Relaxed)))
 }
 
+/// Write a complete copy atomically, leaving an existing destination untouched.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn write_new(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::path::Path;
+
+    let dir = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|error| error.to_string())?;
+    file.write_all(bytes)
+        .and_then(|()| file.as_file().sync_all())
+        .map_err(|error| error.to_string())?;
+    file.persist_noclobber(path)
+        .map_err(|error| format!("Could not save {} ({})", path.display(), error.error))?;
+    Ok(())
+}
+
 /// Write `bytes` to a new file next to `path`, then move it over `path`.
 #[cfg(not(target_family = "wasm"))]
 pub fn write_replacing(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {

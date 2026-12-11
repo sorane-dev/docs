@@ -315,9 +315,39 @@ for later edits, and evidence renewal are outside the current checks.
 [RFC 6960](https://www.rfc-editor.org/rfc/rfc6960.html) ·
 [ETSI EN 319 142-1](https://www.etsi.org/deliver/etsi_en/319100_319199/31914201/01.03.01_60/en_31914201v010301p.pdf)
 
-## JPKI PDF approval signature pilot
+## Sign a file with a My Number Card
 
-Use the desktop `sorane-card` command with a compatible PC/SC reader and
+1. Open and review the document. Choose **Digitally Sign PDF…** or
+   **Digitally Sign Office File…** in the File or mobile viewer menu. For an
+   archive, choose **Digitally Sign ZIP…** and select the original file.
+2. Read the signing certificate. Use a connected PC/SC reader on desktop or
+   hold the card near the iOS or Android device.
+3. Review the signer name and the certificate information that will be disclosed.
+   Enter the signature PIN and choose **Create Signature**. On mobile, hold the
+   same card near the device again.
+4. Save the signed copy or the separate signature file. On iOS, find it in the
+   app's Documents folder in Files.
+
+PDF signing adds one approval signature to an unsigned, unencrypted PDF
+without forms or document permissions, up to 64 MiB. Office signing embeds
+an OPC signature in a saved, unsigned DOCX, XLSX or PPTX. Office core properties
+remain package metadata. ZIP signing produces
+a detached CMS signature (`.zip.p7s`) for the exact archive bytes, up to 64 MiB.
+Keep the ZIP and its signature file together. Docs checks the new signature
+against the selected file. Use the recipient's procedure to establish
+certificate trust, revocation status and acceptance.
+
+### From the browser
+
+Choose the matching signing command and save the original. Open the document
+or select the ZIP in soraneDocs on a card-capable device and sign it. Return to
+the original browser dialog and select the signed copy or `.p7s` file. The
+browser checks the returned signature against the original and offers the
+verified result for download. The browser processes the files locally.
+
+## Developer tool for PDF approval signatures
+
+Build the `sorane-card` command from source and use it with a compatible PC/SC reader and
 the signer's physical My Number card. Review the exact PDF before running
 the command.
 
