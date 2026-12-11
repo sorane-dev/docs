@@ -2897,7 +2897,9 @@ shell.anonymize.preview-error	プレビュー計算エラー: {error}
 file.pdf-sign	PDFに電子署名…
 pdf-sign.read	署名用証明書を読み取る
 pdf-sign.signer	署名者　{name}
-pdf-sign.disclosure	氏名・住所・生年月日・性別を含む署名用電子証明書がPDFに埋め込まれます。
+pdf-sign.disclosure-pdf	署名済みPDFに、氏名・住所・生年月日・性別を含む署名用電子証明書が埋め込まれます。署名済みPDFを受け取った人は、これらの情報を確認できます。
+pdf-sign.disclosure-office	署名済みOfficeファイルに、氏名・住所・生年月日・性別を含む署名用電子証明書が埋め込まれます。署名済みOfficeファイルを受け取った人は、これらの情報を確認できます。
+pdf-sign.disclosure-zip	元のZIPは変更されません。別の署名ファイル（.p7s）に、氏名・住所・生年月日・性別を含む署名用電子証明書が格納されます。署名ファイルを受け取った人は、これらの情報を確認できます。
 pdf-sign.pin	署名用暗証番号（英大文字・数字で6〜16文字）
 pdf-sign.invalid-pin	署名用暗証番号を英大文字・数字で6〜16文字入力してください。
 pdf-sign.save	署名済みコピーを保存…

@@ -114,6 +114,14 @@ impl SigningTarget {
         }
     }
 
+    fn disclosure_key(&self) -> &'static str {
+        match self {
+            Self::Pdf(_) => "pdf-sign.disclosure-pdf",
+            Self::Office { .. } => "pdf-sign.disclosure-office",
+            Self::Zip { .. } => "pdf-sign.disclosure-zip",
+        }
+    }
+
     fn extension(&self) -> &'static str {
         match self {
             Self::Pdf(_) => "pdf",
@@ -388,7 +396,7 @@ impl BaseEditor {
                             .text_sm()
                             .child(format("pdf-sign.signer", &[("name", &signer.name)])),
                     )
-                    .child(chrome::panel_note(text("pdf-sign.disclosure")))
+                    .child(chrome::panel_note(text(state.target.disclosure_key())))
                     .child(div().text_sm().child(text("pdf-sign.pin")))
                     .child(
                         chrome::transient_text_field(&state.pin)
@@ -575,5 +583,60 @@ impl BaseEditor {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SigningTarget;
+    use crate::i18n::{Language, lookup_in};
+    use std::sync::Arc;
+
+    #[test]
+    fn signing_disclosure_names_each_output_in_both_languages() {
+        let office = ibis_ooxml::Package::open(
+            &include_bytes!(
+                "../../../test/fixtures/building-confirmation/confirm-application-template.docx"
+            )[..],
+        )
+        .unwrap();
+        let targets = [
+            (
+                SigningTarget::Office {
+                    package: Box::new(office),
+                    extension: "docx",
+                },
+                "The signed Office file",
+                "署名済みOfficeファイルに",
+            ),
+            (
+                SigningTarget::Pdf(Arc::from([])),
+                "The signed PDF",
+                "署名済みPDFに",
+            ),
+            (
+                SigningTarget::Zip {
+                    bytes: Arc::from([]),
+                    count: 0,
+                    entries: Vec::new(),
+                },
+                "The original ZIP is not changed. The separate signature file (.p7s)",
+                "元のZIPは変更されません。別の署名ファイル（.p7s）に",
+            ),
+        ];
+        for (target, en_prefix, ja_prefix) in targets {
+            let key = target.disclosure_key();
+            let en = lookup_in(Language::English, key).unwrap();
+            let ja = lookup_in(Language::Japanese, key).unwrap();
+            assert!(en.starts_with(en_prefix), "{key}: {en}");
+            assert!(ja.starts_with(ja_prefix), "{key}: {ja}");
+            assert!(
+                en.contains("your name, address, date of birth and sex"),
+                "{en}"
+            );
+            assert!(ja.contains("氏名・住所・生年月日・性別"), "{ja}");
+            assert!(en.contains("Anyone who receives"), "{en}");
+            assert!(ja.contains("受け取った人"), "{ja}");
+        }
     }
 }

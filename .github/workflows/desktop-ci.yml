@@ -1,4 +1,4 @@
-# Sorane pushes publish macOS previews; sorane-v* tags publish milestone releases.
+# Sorane pushes publish macOS and Linux previews; sorane-v* tags publish milestone releases.
 name: Desktop build CI
 on:
   push:
@@ -49,6 +49,7 @@ jobs:
       release_tag: ${{ steps.meta.outputs.release_tag }}
       notarize_macos: ${{ steps.meta.outputs.notarize_macos }}
       publish_macos_preview: ${{ steps.meta.outputs.publish_macos_preview }}
+      publish_linux_preview: ${{ steps.meta.outputs.publish_linux_preview }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -98,6 +99,7 @@ jobs:
             echo "publish_release=$publish"
             echo "notarize_macos=$notarize"
             echo "publish_macos_preview=$preview"
+            echo "publish_linux_preview=$preview"
             echo "release_version=$rel_ver"
             echo "release_tag=$release_tag"
           } >> "$GITHUB_OUTPUT"
@@ -151,6 +153,9 @@ jobs:
         run: cargo test --locked -p ibis-office-app --features scenarios --test scenarios -- shell::standard_encryption_read_only shell::markdown_desktop_roundtrip xlsx::issue263_u2 xlsx::issue263_u4
       - name: Open certificate and signed PDF fixtures in PKI previews
         if: matrix.platform == 'macos-arm64'
+        env:
+          # The debug workspace preview test needs more than libtest's default stack.
+          RUST_MIN_STACK: '16777216'
         run: |
           cargo test --locked -p ibis-office-app --test workspace_pki_tab
           cargo test --locked -p ibis-office-app --features scenarios --test scenarios -- shell::pki_ shell::issue235_a_signed_pdf_has_the_bar_and_the_report
@@ -644,50 +649,35 @@ jobs:
       - name: Publish the verified ZIP and inventory
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git fetch --force origin +refs/heads/sorane:refs/remotes/origin/sorane
-          git merge-base --is-ancestor "$EXPECTED_SOURCE_SHA" origin/sorane
-          (cd package && sha256sum -c SHA256SUMS)
-          build_name="$(jq -er --arg sha "$EXPECTED_SOURCE_SHA" --arg run "$GITHUB_RUN_ID" --arg repo "$GITHUB_REPOSITORY" '
-            select(.source_sha == $sha and .run_id == $run and .repository == $repo) | .build_name | strings
-          ' package/build-info.json)"
-          [[ "$build_name" =~ ^docs-v([0-9]+\.[0-9]+\.[0-9]+-build[0-9]+)$ ]]
-          build="${BASH_REMATCH[1]}"
-          tag="sorane-macos-v$build"
-          zip="Docs-$build-macOS-arm64.zip"
-          mkdir release
-          cp package/desktop-macos-arm64-ci.zip "release/$zip"
-          cp package/{macos-arm64.sbom.cdx.json,macos-arm64.cbom.cdx.json,build-info.json} release/
-          (cd release && sha256sum -- "$zip" build-info.json macos-arm64.cbom.cdx.json macos-arm64.sbom.cdx.json > SHA256SUMS)
-          notes="Developer ID-signed and notarized macOS arm64 build from $EXPECTED_SOURCE_SHA. Build and verification: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          assets="$(printf '%s\n' "$zip" SHA256SUMS build-info.json macos-arm64.cbom.cdx.json macos-arm64.sbom.cdx.json | jq -R . | jq -cs 'sort')"
+        run: scripts/publish-desktop-preview.sh macos-arm64
 
-          tag_commit="$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f1)"
-          if [[ -n "$tag_commit" && "$tag_commit" != "$EXPECTED_SOURCE_SHA" ]]; then
-            echo "::error::The preview tag points to a different commit."
-            exit 1
-          fi
-
-          # A retried publishing job can complete a draft from the same run.
-          # A completed release is immutable to this workflow.
-          if gh release view "$tag" --json body,isDraft,isPrerelease,targetCommitish,assets > existing.json 2>/dev/null; then
-            jq -e --arg notes "$notes" '.isPrerelease and ((.body | rtrimstr("\n")) == $notes)' existing.json >/dev/null
-            if jq -e '.isDraft | not' existing.json >/dev/null; then
-              test "$tag_commit" = "$EXPECTED_SOURCE_SHA"
-              jq -e --argjson expected "$assets" '([.assets[].name] | sort) == $expected' existing.json >/dev/null
-              echo "This build's prerelease has already been published."
-              exit 0
-            fi
-            jq -e --arg sha "$EXPECTED_SOURCE_SHA" --argjson expected "$assets" '
-              .targetCommitish == $sha and (([.assets[].name] - $expected) | length == 0)
-            ' existing.json >/dev/null
-          else
-            gh release create "$tag" --draft --prerelease --latest=false --target "$EXPECTED_SOURCE_SHA" \
-              --title "soraneDocs macOS $build" --notes "$notes"
-          fi
-          gh release upload "$tag" --clobber release/*
-          gh release edit "$tag" --draft=false --prerelease --latest=false
+  publish-linux-preview:
+    name: Publish verified Linux preview
+    if: needs.validate-source.outputs.publish_linux_preview == 'true'
+    needs: [validate-source, linux, verify-linux-provenance]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.EXPECTED_SOURCE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.linux.outputs.appimage_artifact_id }}
+          merge-multiple: true
+          path: package
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.linux.outputs.provenance_artifact_id }}
+          merge-multiple: true
+          path: provenance
+      - name: Publish the verified ZIP and inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/publish-desktop-preview.sh linux-x64-appimage
 
   milestone-flatpak:
     name: Build milestone Flatpak packages
@@ -732,14 +722,13 @@ jobs:
           git merge-base --is-ancestor "$EXPECTED_SOURCE_SHA" origin/sorane
           mkdir release
           macos_zip="Docs-${REL_VERSION}-macOS-arm64.zip"
-          for platform in linux-x64 macos-arm64 windows-x64 android-arm64 ios-arm64; do
+          for platform in linux-x64 macos-arm64 android-arm64 ios-arm64; do
             dir="artifacts/desktop-ci-$platform"
             (cd "$dir" && sha256sum -c SHA256SUMS)
             python3 -c 'import json,os,sys; assert json.load(open(sys.argv[1]))["source_sha"] == os.environ["EXPECTED_SOURCE_SHA"]' "$dir/build-info.json"
             case "$platform" in
               linux-x64) package=desktop-linux-x64-ci.AppImage ;;
               macos-arm64) package=desktop-macos-arm64-ci.zip ;;
-              windows-x64) package=desktop-windows-x64-ci.zip ;;
               android-arm64) package=desktop-android-arm64-ci.apk ;;
               ios-arm64) package=desktop-ios-arm64-ci.zip ;;
             esac
@@ -771,6 +760,7 @@ jobs:
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/linux-appimage-builder.yml" \
             --signer-digest "$APPIMAGE_BUILDER_SHA" --source-digest "$EXPECTED_SOURCE_SHA" \
             --source-ref "$GITHUB_REF" --deny-self-hosted-runners
+          python3 scripts/zip-linux-appimage.py release/desktop-linux-x64-ci.AppImage "release/Docs-${REL_VERSION}-Linux-x64.zip"
           if [[ -n "$SORANE_UPDATE_SIGNING_KEY" ]]; then
             key_file=$(mktemp)
             trap 'rm -f "$key_file"' EXIT
@@ -781,7 +771,6 @@ jobs:
               --days 30 \
               --out update-meta \
               macos-arm64="release/$macos_zip" \
-              windows-x64=release/desktop-windows-x64-ci.zip \
               linux-x64-appimage=release/desktop-linux-x64-ci.AppImage
             cp update-meta/sorane-update.json update-meta/sorane-update.json.sig release/
             rm -f "$key_file"
@@ -795,5 +784,5 @@ jobs:
             release_flags+=(--target "$EXPECTED_SOURCE_SHA")
           fi
           gh release create "$TAG" "${release_flags[@]}" --title "Docs $TAG" \
-            --notes "Release build $REL_VERSION from commit $EXPECTED_SOURCE_SHA. The macOS ZIP is Developer ID signed and notarized. Windows is unsigned." \
+            --notes "Release build $REL_VERSION from commit $EXPECTED_SOURCE_SHA. The macOS ZIP is Developer ID signed and notarized. The Linux ZIP contains the provenance-verified AppImage." \
             release/*

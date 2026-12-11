@@ -105,14 +105,18 @@ PR と通常の手動実行の成果物は CI 検証用に保存する。macOS �
 ad-hoc 署名で、Windows に配布署名はない。CI の起動テストでは異常な引数の終了コードや
 パッケージ構造を確認する。
 
-### macOS のビルドごとの公開
+### macOS と Linux のビルドごとの公開
 
 `sorane` への push で開始したmacOS arm64ビルドは、Developer ID 署名、公証、
 展開後の検証と BOM の照合を通過すると、GitHub Releases に公開する。
 タグは `sorane-macos-v0.8.11-build900`、ZIP は `Docs-0.8.11-build900-macOS-arm64.zip` の
 形式で、ビルド番号には `sorane` のコミットの first-parent 件数を使用する。
 アプリの `CFBundleShortVersionString` は三要素のバージョン番号、`CFBundleVersion` はビルド番号を持つ。
-公開する ZIP にはチェックサム、SBOM、CBOM と `build-info.json` を添付する。
+Linux x64 は署名付き来歴と BOM の検証を通過すると、macOS と独立して GitHub Releases に公開する。
+タグは `sorane-linux-v0.8.11-build900`、ZIP は `Docs-0.8.11-build900-Linux-x64.zip` の形式で、
+展開すると実行権限付きの `soraneDocs.AppImage` が得られる。
+公開 ZIP にはチェックサム、SBOM、CBOM と `build-info.json` を添付する。
+Linux の署名付き来歴は展開した AppImage を検証するために添付する。
 
 ビルドごとの配布はプレリリース扱いで、安定版の Latest と自動更新用メタデータは
 マイルストーン Release で管理する。公開ジョブを再実行すると同じ実行の下書きから
@@ -139,11 +143,12 @@ Linux のビルドと署名は、コミットを固定した再利用ワーク�
 署名権限はその中の署名ジョブに付与し、PR 実行は読み取り専用の呼び出しを使う。
 署名ジョブはコードを checkout せず、ビルドが返した不変の artifact ID で同じ実行の AppImage を取得してハッシュする。
 署名した証跡は `desktop-ci-linux-x64-provenance` に収録し、
-マイルストーン Release では AppImage と同じ場所に置く。
+プレリリースとマイルストーン Release に添付する。
 手動で Linux だけを検証する場合は Desktop build CI の `appimage_only` を選ぶ。
 
 検証時は、信頼するコミットと Git ref を指定する。タグ付き Release の場合は
 `refs/tags/sorane-v…`、統合ブランチのビルドでは `refs/heads/sorane` を使う。
+ZIP を使う場合は、以下の入力ファイルを展開した `soraneDocs.AppImage` に読み替える。
 
 ```bash
 gh attestation verify desktop-linux-x64-ci.AppImage \
@@ -164,8 +169,8 @@ CI はさらに別のランナーへ AppImage と bundle をダウンロード�
 
 `sorane` の履歴にある検証済みコミットに `sorane-v1.2.3` のようなタグを
 push すると、Desktop build CI が同じコミットの Linux x64 AppImage、Flatpak x86_64／arm64、
-macOS arm64、Windows x64、Android arm64、iOS arm64 をビルド・検証し、
-全ジョブ成功後に GitHub Release を作成する。
+macOS arm64、Android arm64、iOS arm64 の配布パッケージをビルド・検証し、
+全ジョブ成功後に GitHub Release を作成する。Windows x64 の成果物は CI 検証用に保存する。
 `-rc.1` のようなハイフン付き接尾辞は prerelease として公開される。
 上流タグと区別するため `sorane-v` を使う。
 
@@ -180,7 +185,7 @@ Flatpak はパッケージと BOM を同じタグのビルドで生成する。�
 公開時にも `sorane` の履歴にあることを確認し、既存 Release は上書きしない。
 タグを付け替えて再利用せず、修正には新しいタグを使う。Release は自動公開される。
 macOS arm64 の `Docs-<version>-macOS-arm64.zip` には、Developer ID で署名し、
-Apple の公証チケットを付けた `soraneDocs.app` が入る。Windows は未署名。
+Apple の公証チケットを付けた `soraneDocs.app` が入る。Linux は AppImage と、その ZIP 版を公開する。
 公開前には対象コミットの CI と配布内容を確認する。
 
 ### macOS 直接配布
