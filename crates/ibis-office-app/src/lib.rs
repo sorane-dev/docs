@@ -597,6 +597,10 @@ struct Args {
     river_stations: Option<std::path::PathBuf>,
     /// CycloneDX and OSV-Scanner inputs for `--export sbom-review`.
     sbom_review_inputs: [Option<std::path::PathBuf>; 4],
+    /// Optional external YAML profile for `--export cbom-plan` / `cbom-check`.
+    profile: Option<std::path::PathBuf>,
+    /// Optional host metadata CSV for `--export tls-cbom`.
+    hosts_csv: Option<std::path::PathBuf>,
     ai_query: Option<std::path::PathBuf>,
     /// Require a matching preview digest before applying an AI edit.
     require_preview: bool,
@@ -757,6 +761,8 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
             "--new-sbom" => args.sbom_review_inputs[1] = Some(value()?.into()),
             "--old-scan" => args.sbom_review_inputs[2] = Some(value()?.into()),
             "--new-scan" => args.sbom_review_inputs[3] = Some(value()?.into()),
+            "--profile" => args.profile = Some(value()?.into()),
+            "--hosts-csv" => args.hosts_csv = Some(value()?.into()),
             "--out-file" => args.out_file = Some(value()?.into()),
             "--gis-layer" => args.gis_layer = Some(value()?),
             "--gis-where" => args.gis_where = Some(gis_condition(&value()?)?),
@@ -888,8 +894,12 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
         {
             return Err("--export cbom-reconcile requires --old-sbom <cbom.json>, one PKI artifact input and --out-file <report.xlsx>".into());
         }
-    } else if args.sbom_review_inputs.iter().any(Option::is_some) {
-        return Err("SBOM inputs require --export sbom-review, --export cbom-compare or --export cbom-reconcile".into());
+    } else if !matches!(
+        args.export.as_deref(),
+        Some("cbom-check" | "cbom-agility" | "lock-diff")
+    ) && args.sbom_review_inputs.iter().any(Option::is_some)
+    {
+        return Err("SBOM inputs require --export sbom-review, --export cbom-compare, --export cbom-reconcile, --export cbom-check, --export cbom-agility, or --export lock-diff".into());
     }
     if args.export.as_deref() == Some("sbom-table")
         && (input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path))
@@ -928,6 +938,25 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
     }
     if args.export.as_deref() == Some("cbom-check") && input_count != 1 {
         return Err("--export cbom-check requires one CBOM JSON input".into());
+    }
+    if args.export.as_deref() == Some("cbom-rollup") && input_count != 1 {
+        return Err("--export cbom-rollup requires a directory of .xlsx ledgers".into());
+    }
+    if args.export.as_deref() == Some("cbom-agility")
+        && (input_count != 1 || args.sbom_review_inputs[0].is_none())
+    {
+        return Err("--export cbom-agility requires --old-sbom <sbom.json> and one CBOM JSON input".into());
+    }
+    if args.export.as_deref() == Some("gha-audit") && input_count != 1 {
+        return Err("--export gha-audit requires one workflow YAML input".into());
+    }
+    if args.export.as_deref() == Some("lock-diff")
+        && (input_count != 1 || args.sbom_review_inputs[0].is_none())
+    {
+        return Err("--export lock-diff requires --old-sbom <old.lock> and one new lockfile input".into());
+    }
+    if args.export.as_deref() == Some("slsa-audit") && input_count != 1 {
+        return Err("--export slsa-audit requires one provenance (.intoto.jsonl / bundle) input".into());
     }
     let has_area_options = args.gis_area_layer.is_some() || args.gis_area_key.is_some()
         || args.gis_area_where.is_some() || args.gis_value.is_some() || args.gis_keep_unmatched;
@@ -1277,7 +1306,11 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
     if format == "tls-cbom" {
         let path = args.path.as_deref().ok_or("TLS CBOM export requires one scan file")?;
         let (name, bytes) = read_sbom_input(path)?;
-        let hosts = ibis_formats::sbom_review::parse_tls_scan_bytes(&bytes)?;
+        let mut hosts = ibis_formats::sbom_review::parse_tls_scan_bytes(&bytes)?;
+        if let Some(csv_path) = args.hosts_csv.as_deref() {
+            let csv_bytes = std::fs::read(csv_path).map_err(|err| format!("{}: {err}", csv_path.display()))?;
+            ibis_formats::sbom_review::enrich_hosts_from_csv(&mut hosts, &csv_bytes)?;
+        }
         let out = args.out_file.as_deref();
         let payload = if out.is_some_and(is_xlsx_path) {
             ibis_formats::sbom_review::tls_posture_summary_xlsx(&hosts)?
@@ -1289,9 +1322,11 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
     if format == "cbom-plan" {
         let path = args.path.as_deref().ok_or("CBOM plan requires one CBOM JSON input")?;
         let (name, bytes) = read_sbom_input(path)?;
-        let profile = ibis_formats::sbom_review::LedgerProfile::from_yaml_str(
-            include_str!("../../../docs/templates/pqc-ledger-nist.yaml"),
-        )?;
+        let profile_yaml = match args.profile.as_deref() {
+            Some(p) => std::fs::read_to_string(p).map_err(|err| format!("{}: {err}", p.display()))?,
+            None => include_str!("../../../docs/templates/pqc-ledger-nist.yaml").to_string(),
+        };
+        let profile = ibis_formats::sbom_review::LedgerProfile::from_yaml_str(&profile_yaml)?;
         let report = ibis_formats::sbom_review::generate_profile_ledger_xlsx(
             (name.as_ref(), &bytes),
             &profile,
@@ -1302,13 +1337,23 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
     if format == "cbom-check" {
         let path = args.path.as_deref().ok_or("CBOM check requires one CBOM JSON input")?;
         let (_name, bytes) = read_sbom_input(path)?;
-        let profile = ibis_formats::sbom_review::ComplianceProfile::from_yaml_str(
-            include_str!("../../../docs/templates/pqc-compliance-nist.yaml"),
-        )?;
+        let prev_bytes = match args.sbom_review_inputs[0].as_deref() {
+            Some(p) => Some(read_sbom_input(p)?.1),
+            None => None,
+        };
+        let profile_yaml = match args.profile.as_deref() {
+            Some(p) => std::fs::read_to_string(p).map_err(|err| format!("{}: {err}", p.display()))?,
+            None => include_str!("../../../docs/templates/pqc-compliance-nist.yaml").to_string(),
+        };
+        let profile = ibis_formats::sbom_review::ComplianceProfile::from_yaml_str(&profile_yaml)?;
         let report = ibis_formats::sbom_review::check_cbom_compliance(&bytes, &profile)?;
         if let Some(out) = args.out_file.as_deref() {
             let payload = if is_xlsx_path(out) {
-                ibis_formats::sbom_review::cbom_compliance_xlsx(&bytes, &profile)?
+                ibis_formats::sbom_review::cbom_compliance_with_diff_xlsx(
+                    &bytes,
+                    prev_bytes.as_deref(),
+                    &profile,
+                )?
             } else {
                 report.to_markdown().into_bytes()
             };
@@ -1323,6 +1368,75 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             ));
         }
         return Ok(());
+    }
+    if format == "cbom-rollup" {
+        let dir = args.path.as_deref().ok_or("CBOM rollup requires a directory of .xlsx ledgers")?;
+        let mut loaded: Vec<(String, Vec<u8>)> = Vec::new();
+        for entry in std::fs::read_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))? {
+            let p = entry.map_err(|err| err.to_string())?.path();
+            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsx")) {
+                let bytes = std::fs::read(&p).map_err(|err| format!("{}: {err}", p.display()))?;
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("ledger.xlsx").to_string();
+                loaded.push((name, bytes));
+            }
+        }
+        loaded.sort_by(|a, b| a.0.cmp(&b.0));
+        let refs: Vec<(&str, &[u8])> = loaded.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+        let snap = ibis_formats::sbom_review::aggregate_migration_ledgers(&refs, "2027-07-01")?;
+        let out = args.out_file.as_deref();
+        let payload = if out.is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("csv"))) {
+            ibis_formats::sbom_review::rollup_snapshot_csv(&snap).into_bytes()
+        } else {
+            ibis_formats::sbom_review::rollup_snapshot_xlsx(&snap, None)?
+        };
+        return write_export_bytes(out, &payload);
+    }
+    if format == "cbom-agility" {
+        let cbom_path = args.path.as_deref().ok_or("CBOM agility requires one CBOM JSON input")?;
+        let sbom_path = args.sbom_review_inputs[0].as_deref().ok_or("CBOM agility requires --old-sbom <sbom.json>")?;
+        let (_, sbom_bytes) = read_sbom_input(sbom_path)?;
+        let (_, cbom_bytes) = read_sbom_input(cbom_path)?;
+        let out = args.out_file.as_deref();
+        let payload = if out.is_some_and(is_xlsx_path) {
+            ibis_formats::sbom_review::crypto_agility_xlsx(&sbom_bytes, &cbom_bytes)?
+        } else {
+            ibis_formats::sbom_review::analyze_crypto_dependency_paths(&sbom_bytes, &cbom_bytes)?
+                .to_mermaid()
+                .into_bytes()
+        };
+        return write_export_bytes(out, &payload);
+    }
+    if format == "gha-audit" {
+        let path = args.path.as_deref().ok_or("GHA audit requires one workflow YAML input")?;
+        let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("workflow.yml");
+        let sarif = ibis_formats::sbom_review::audit_github_workflow_sarif(name, &text);
+        return write_export_bytes(args.out_file.as_deref(), sarif.as_bytes());
+    }
+    if format == "lock-diff" {
+        let new_path = args.path.as_deref().ok_or("Lockfile diff requires one new lockfile")?;
+        let old_path = args.sbom_review_inputs[0].as_deref().ok_or("Lockfile diff requires --old-sbom <old.lock>")?;
+        let old_bytes = std::fs::read(old_path).map_err(|err| format!("{}: {err}", old_path.display()))?;
+        let new_bytes = std::fs::read(new_path).map_err(|err| format!("{}: {err}", new_path.display()))?;
+        let md = ibis_formats::sbom_review::diff_lockfiles_markdown(&old_bytes, &new_bytes)?;
+        return write_export_bytes(args.out_file.as_deref(), md.as_bytes());
+    }
+    if format == "slsa-audit" {
+        let path = args.path.as_deref().ok_or("SLSA audit requires one provenance file")?;
+        let prov_bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let sbom_bytes = match args.sbom_review_inputs[0].as_deref() {
+            Some(p) => Some(read_sbom_input(p)?.1),
+            None => None,
+        };
+        let out = args.out_file.as_deref();
+        let payload = if out.is_some_and(is_xlsx_path) {
+            ibis_formats::sbom_review::slsa_audit_xlsx(&prov_bytes, None, sbom_bytes.as_deref())?
+        } else {
+            ibis_formats::sbom_review::audit_slsa_provenance(&prov_bytes, None, sbom_bytes.as_deref())?
+                .to_markdown()
+                .into_bytes()
+        };
+        return write_export_bytes(out, &payload);
     }
     if format == "sbom-review" {
         let inputs = args.sbom_review_inputs.iter().flatten()

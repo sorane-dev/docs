@@ -2153,16 +2153,13 @@ impl SoraneWorkspace {
         {
             let vault = self.vault.as_ref()?;
             let rel = vault.relative_path_for(template_path)?;
-            vault.web_file_bytes(&rel).map(|b| String::from_utf8_lossy(b).into_owned())
+            vault.cached_contents().get(&rel).cloned()
         }
     }
 
     fn expand_template_text(raw: &str, title: &str) -> String {
         let today = today_iso_date();
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let secs = ibis_office_shell::clock::unix_millis() / 1000;
         let hh = (secs / 3600) % 24;
         let mm = (secs / 60) % 60;
         let time_str = format!("{hh:02}:{mm:02}");
@@ -2215,7 +2212,6 @@ impl SoraneWorkspace {
                 Some(full_path),
                 rel.clone(),
                 content.into_bytes(),
-                false,
                 window,
                 cx,
             );

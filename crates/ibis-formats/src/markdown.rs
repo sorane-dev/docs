@@ -4522,10 +4522,11 @@ fn parse_blocks_at_quote_depth(
                 let mut body_rows = Vec::new();
                 while i < lines.len() {
                     let row_trimmed = lines[i].trim();
-                    if !is_table_row(row_trimmed)
+                    if row_trimmed.is_empty()
                         || row_trimmed.starts_with('>')
                         || row_trimmed.starts_with("```")
                         || row_trimmed.starts_with("~~~")
+                        || is_horizontal_rule(row_trimmed)
                         || parse_atx_heading(row_trimmed).is_some()
                         || parse_list_marker(lines[i]).is_some()
                     {

@@ -1086,4 +1086,11 @@ fn sbom_review_arguments_are_checked_together() {
     assert!(parse(&["--export", "cbom-plan", "app.cdx.json"]).is_err(), "cbom-plan requires --out-file <plan.xlsx>");
     assert!(parse(&["--export", "cbom-plan", "app.cdx.json", "--out-file", "plan.xlsx"]).is_ok());
     assert!(parse(&["--export", "cbom-check", "app.cdx.json"]).is_ok());
+    assert!(parse(&["--export", "cbom-plan", "app.cdx.json", "--profile", "custom.yaml", "--out-file", "plan.xlsx"]).is_ok());
+    assert!(parse(&["--export", "tls-cbom", "sslyze.json", "--hosts-csv", "hosts.csv"]).is_ok());
+    assert!(parse(&["--export", "cbom-rollup", "ledgers_dir", "--out-file", "rollup.xlsx"]).is_ok());
+    assert!(parse(&["--export", "cbom-agility", "--old-sbom", "sbom.json", "cbom.json"]).is_ok());
+    assert!(parse(&["--export", "gha-audit", ".github/workflows/ci.yml"]).is_ok());
+    assert!(parse(&["--export", "lock-diff", "--old-sbom", "old.lock", "new.lock"]).is_ok());
+    assert!(parse(&["--export", "slsa-audit", "prov.intoto.jsonl"]).is_ok());
 }
