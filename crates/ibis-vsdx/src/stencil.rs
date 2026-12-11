@@ -17,6 +17,8 @@ pub struct VssxMaster {
     pub height_emu: i64,
     pub preset: &'static str,
     pub fill_hex: u32,
+    pub props: Vec<(String, String)>,
+    pub svg_bytes: Option<Vec<u8>>,
 }
 
 fn parse_hex_color(raw: &str) -> Option<u32> {
@@ -44,6 +46,62 @@ fn classify_master_preset(name: &str, has_ellipse: bool) -> &'static str {
     } else {
         "rect"
     }
+}
+
+fn extract_geometry_svg(m_doc: &Document, width_in: f64, height_in: f64, fill_hex: u32) -> Option<Vec<u8>> {
+    let w = (width_in * 100.0).max(10.0);
+    let h = (height_in * 100.0).max(10.0);
+    let mut path_cmds = Vec::new();
+    let mut non_trivial_cmds = 0usize;
+
+    for sec in m_doc
+        .descendants()
+        .filter(|n| n.tag_name().name() == "Section" && n.attribute("N") == Some("Geometry"))
+    {
+        for row in sec.children().filter(|n| n.tag_name().name() == "Row") {
+            let rtype = row.attribute("T").unwrap_or("");
+            let mut x_val: Option<f64> = None;
+            let mut y_val: Option<f64> = None;
+            for cell in row.children().filter(|n| n.tag_name().name() == "Cell") {
+                match cell.attribute("N").unwrap_or("") {
+                    "X" => x_val = cell.attribute("V").and_then(|v| v.parse::<f64>().ok()),
+                    "Y" => y_val = cell.attribute("V").and_then(|v| v.parse::<f64>().ok()),
+                    _ => {}
+                }
+            }
+            if let (Some(xv), Some(yv)) = (x_val, y_val)
+                && xv.is_finite()
+                && yv.is_finite()
+            {
+                let sx = xv * 100.0;
+                // Visio Y=0 is bottom; SVG Y=0 is top.
+                let sy = (h - yv * 100.0).max(0.0);
+                match rtype {
+                    "MoveTo" => path_cmds.push(format!("M{sx:.2},{sy:.2}")),
+                    "LineTo" => {
+                        non_trivial_cmds += 1;
+                        path_cmds.push(format!("L{sx:.2},{sy:.2}"));
+                    }
+                    "ArcTo" | "EllipticalArcTo" => {
+                        non_trivial_cmds += 2;
+                        path_cmds.push(format!("L{sx:.2},{sy:.2}"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // Only emit custom SVG when geometry has > 4 segments (i.e. not a simple box).
+    if path_cmds.is_empty() || non_trivial_cmds <= 4 {
+        return None;
+    }
+    let d = path_cmds.join(" ");
+    let fill = format!("#{:06x}", fill_hex);
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:.2} {h:.2}"><path d="{d} Z" fill="{fill}" fill-opacity="0.88" stroke="#1e293b" stroke-width="2"/></svg>"##
+    );
+    Some(svg.into_bytes())
 }
 
 /// Parses Visio `.vssx` stencil masters from `visio/masters/masters.xml` and `masterN.xml`.
@@ -96,10 +154,14 @@ pub fn parse_vssx_masters(bytes: &[u8]) -> Result<Vec<VssxMaster>, String> {
             continue;
         }
 
+        let mut width_in = 1.97_f64;
+        let mut height_in = 0.98_f64;
         let mut width_emu = 1_800_000i64;
         let mut height_emu = 900_000i64;
         let mut fill_hex = 0x4472c4u32;
         let mut has_ellipse = false;
+        let mut props = Vec::new();
+        let mut svg_bytes = None;
 
         let rel_id = m
             .descendants()
@@ -123,6 +185,7 @@ pub fn parse_vssx_masters(bytes: &[u8]) -> Result<Vec<VssxMaster>, String> {
                             && inches.is_finite()
                             && inches > 0.05
                         {
+                            width_in = inches;
                             width_emu = ((inches * EMU_PER_INCH) as i64).clamp(450_000, 6_000_000);
                         }
                     }
@@ -131,6 +194,7 @@ pub fn parse_vssx_masters(bytes: &[u8]) -> Result<Vec<VssxMaster>, String> {
                             && inches.is_finite()
                             && inches > 0.05
                         {
+                            height_in = inches;
                             height_emu = ((inches * EMU_PER_INCH) as i64).clamp(300_000, 4_500_000);
                         }
                     }
@@ -142,7 +206,33 @@ pub fn parse_vssx_masters(bytes: &[u8]) -> Result<Vec<VssxMaster>, String> {
                     _ => {}
                 }
             }
+            for prop_sec in m_doc
+                .descendants()
+                .filter(|n| n.tag_name().name() == "Section" && n.attribute("N") == Some("Property"))
+            {
+                for row in prop_sec.children().filter(|n| n.tag_name().name() == "Row") {
+                    let key = row
+                        .attribute("N")
+                        .unwrap_or("")
+                        .trim()
+                        .to_owned();
+                    let mut val = String::new();
+                    let mut label = String::new();
+                    for cell in row.children().filter(|n| n.tag_name().name() == "Cell") {
+                        match cell.attribute("N").unwrap_or("") {
+                            "Value" => val = cell.attribute("V").unwrap_or("").trim().to_owned(),
+                            "Label" => label = cell.attribute("V").unwrap_or("").trim().to_owned(),
+                            _ => {}
+                        }
+                    }
+                    let final_key = if !label.is_empty() { label } else { key };
+                    if !final_key.is_empty() {
+                        props.push((final_key, val));
+                    }
+                }
+            }
             has_ellipse = m_doc.descendants().any(|n| n.tag_name().name() == "Ellipse");
+            svg_bytes = extract_geometry_svg(&m_doc, width_in, height_in, fill_hex);
         }
 
         let preset = classify_master_preset(&name, has_ellipse);
@@ -153,6 +243,8 @@ pub fn parse_vssx_masters(bytes: &[u8]) -> Result<Vec<VssxMaster>, String> {
             height_emu,
             preset,
             fill_hex,
+            props,
+            svg_bytes,
         });
         if out.len() >= 120 {
             break;
@@ -203,6 +295,17 @@ mod tests {
     <Cell N="Width" V="2.0"/>
     <Cell N="Height" V="1.0"/>
     <Cell N="FillForegnd" V="#EA8A00"/>
+    <Section N="Property">
+      <Row N="CIDR"><Cell N="Label" V="cidr"/><Cell N="Value" V="10.10.0.0/16"/></Row>
+    </Section>
+    <Section N="Geometry">
+      <Row T="MoveTo"><Cell N="X" V="0"/><Cell N="Y" V="0.5"/></Row>
+      <Row T="LineTo"><Cell N="X" V="0.5"/><Cell N="Y" V="1.0"/></Row>
+      <Row T="LineTo"><Cell N="X" V="1.5"/><Cell N="Y" V="1.0"/></Row>
+      <Row T="LineTo"><Cell N="X" V="2.0"/><Cell N="Y" V="0.5"/></Row>
+      <Row T="LineTo"><Cell N="X" V="1.5"/><Cell N="Y" V="0"/></Row>
+      <Row T="LineTo"><Cell N="X" V="0.5"/><Cell N="Y" V="0"/></Row>
+    </Section>
   </Shape></Shapes>
 </MasterContents>"##,
         )
@@ -214,6 +317,8 @@ mod tests {
         assert_eq!(masters[0].name, "Gateway");
         assert_eq!(masters[0].width_emu, 1_828_800);
         assert_eq!(masters[0].fill_hex, 0xEA8A00);
+        assert_eq!(masters[0].props, vec![("cidr".to_string(), "10.10.0.0/16".to_string())]);
+        assert!(masters[0].svg_bytes.as_ref().is_some_and(|b| b.starts_with(b"<svg")));
         assert_eq!(masters[1].preset, "diamond");
     }
 }

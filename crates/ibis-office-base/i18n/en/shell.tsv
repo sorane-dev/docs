@@ -2105,6 +2105,10 @@ vsdx.stencil.export-arch	Copy Selection as arch YAML
 vsdx.stencil.select-zone	Select Shapes in Zone
 vsdx.stencil.import-vssx	Import .vssx Stencil
 vsdx.stencil.section.vssx	Imported .vssx
+vsdx.stencil.reroute	Reroute Connectors (Avoid Obstacles)
+vsdx.stencil.section.shape-data	Shape Data
+vsdx.stencil.shape-data.empty	Select a shape to view/add properties
+vsdx.stencil.shape-data.copy-tsv	Copy Shape Data as TSV
 vsdx.stencil.cloud-aws	AWS
 vsdx.stencil.cloud-azure	Azure
 vsdx.stencil.cloud-gcp	Google Cloud

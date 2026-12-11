@@ -469,6 +469,130 @@ fn make_glued_arrow(
     (line, glue)
 }
 
+fn segment_intersects_rect(a: EmuPoint, b: EmuPoint, r: EmuRect) -> bool {
+    let min_x = a.x.min(b.x);
+    let max_x = a.x.max(b.x);
+    let min_y = a.y.min(b.y);
+    let max_y = a.y.max(b.y);
+    if max_x < r.x || min_x > r.right() || max_y < r.y || min_y > r.bottom() {
+        return false;
+    }
+    // Check midpoint + 4 samples along the segment against the padded obstacle box.
+    for step in 1..=7 {
+        let t_num = step;
+        let px = a.x + ((b.x - a.x) * t_num) / 8;
+        let py = a.y + ((b.y - a.y) * t_num) / 8;
+        if px > r.x && px < r.right() && py > r.y && py < r.bottom() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Chooses the `(from_side, to_side)` cardinal pair that avoids intermediate obstacle boxes
+/// and minimizes Manhattan routing distance.
+pub(crate) fn best_obstacle_avoiding_sides(
+    from_rect: EmuRect,
+    to_rect: EmuRect,
+    obstacles: &[EmuRect],
+) -> (StencilSide, StencilSide) {
+    let sides = [
+        StencilSide::Right,
+        StencilSide::Left,
+        StencilSide::Bottom,
+        StencilSide::Top,
+    ];
+    let mut best: Option<(i128, (StencilSide, StencilSide))> = None;
+    for &fs in &sides {
+        for &ts in &sides {
+            let a = site_point(from_rect, fs);
+            let b = site_point(to_rect, ts);
+            // Orthogonal L-route midpoint check (both H-then-V and V-then-H).
+            let mid_hv = EmuPoint::new(b.x, a.y);
+            let mid_vh = EmuPoint::new(a.x, b.y);
+            let hits_hv = obstacles
+                .iter()
+                .filter(|&&r| segment_intersects_rect(a, mid_hv, r) || segment_intersects_rect(mid_hv, b, r))
+                .count() as i128;
+            let hits_vh = obstacles
+                .iter()
+                .filter(|&&r| segment_intersects_rect(a, mid_vh, r) || segment_intersects_rect(mid_vh, b, r))
+                .count() as i128;
+            let hits = hits_hv.min(hits_vh);
+            let dist = (a.x - b.x).abs() as i128 + (a.y - b.y).abs() as i128;
+            let score = hits * 100_000_000 + dist;
+            if best.as_ref().is_none_or(|(b_score, _)| score < *b_score) {
+                best = Some((score, (fs, ts)));
+            }
+        }
+    }
+    best.map(|(_, pair)| pair).unwrap_or((StencilSide::Right, StencilSide::Left))
+}
+
+/// Reroutes all glued connectors on the active slide to avoid intermediate obstacle shapes.
+pub(crate) fn reroute_glued_connectors(editor: &mut BaseEditor, cx: &mut Context<BaseEditor>) {
+    let slide_id = editor.current_slide;
+    let slide = editor.slide();
+    let obstacles: Vec<(ShapeId, EmuRect)> = slide
+        .shapes
+        .iter()
+        .filter(|s| matches!(s.kind, ShapeKind::Auto(_) | ShapeKind::Picture(_)) && s.frame.width < 2_400_000)
+        .map(|s| (s.id, s.frame))
+        .collect();
+
+    let mut frame_updates = Vec::new();
+    let mut glue_updates = Vec::new();
+
+    for shape in &slide.shapes {
+        if !matches!(shape.kind, ShapeKind::Line(_)) {
+            continue;
+        }
+        let Some(glue) = slide.shape_glues.get(&shape.id) else {
+            continue;
+        };
+        let (Some((from_id, _)), Some((to_id, _))) = (glue.start, glue.end) else {
+            continue;
+        };
+        let Some(from_shape) = slide.shape(ShapeId(from_id)) else {
+            continue;
+        };
+        let Some(to_shape) = slide.shape(ShapeId(to_id)) else {
+            continue;
+        };
+        let local_obs: Vec<EmuRect> = obstacles
+            .iter()
+            .filter(|(id, _)| id.0 != from_id && id.0 != to_id)
+            .map(|(_, r)| *r)
+            .collect();
+        let (fs, ts) = best_obstacle_avoiding_sides(from_shape.frame, to_shape.frame, &local_obs);
+        let a = site_point(from_shape.frame, fs);
+        let b = site_point(to_shape.frame, ts);
+        frame_updates.push((shape.id, EmuRect::from_corners(a, b)));
+        let from_preset = shape_preset(from_shape).unwrap_or("rect");
+        let to_preset = shape_preset(to_shape).unwrap_or("rect");
+        glue_updates.push(Command::SetShapeGlue {
+            slide: slide_id,
+            shape: shape.id,
+            glue: Some(Glue {
+                start: Some((from_id, site_index(from_preset, fs))),
+                end: Some((to_id, site_index(to_preset, ts))),
+            }),
+        });
+    }
+
+    if frame_updates.is_empty() {
+        return;
+    }
+    let mut commands = vec![Command::SetFrame {
+        slide: slide_id,
+        frames: frame_updates,
+        with_attached: false,
+    }];
+    commands.extend(glue_updates);
+    editor.run(commands, cx);
+    cx.notify();
+}
+
 fn next_shape_id(editor: &BaseEditor) -> u64 {
     editor.slide().shapes.iter().map(|s| s.id.0).max().unwrap_or(0) + 1
 }
@@ -657,6 +781,17 @@ pub(crate) fn place_stencil_at(
     }
 
     editor.run(commands, cx);
+    if let Some(prov) = stencil_id.strip_prefix("visio-stencil-cloud-") {
+        if let Some(st) = editor.pptx_mut() {
+            let entry = st.visio_shape_data.entry(shape_id).or_default();
+            if prov == "zone" {
+                entry.insert("boundary".into(), "closed".into());
+                entry.insert("cidr".into(), "10.10.0.0/16".into());
+            } else {
+                entry.insert("provider".into(), prov.to_owned());
+            }
+        }
+    }
     editor.set_selection(vec![shape_id]);
     cx.notify();
 }
@@ -691,7 +826,37 @@ pub(crate) fn place_vssx_master(
     };
     let frame = EmuRect::new(x, y, master.width_emu, master.height_emu);
     let shape_id = ShapeId(next_shape_id(editor));
-    let shape = make_diagram_shape(shape_id, master.preset, frame, fill_hex, &master.name);
+    let shape = if let Some(svg) = &master.svg_bytes {
+        let media = editor.document.ids().add_media(ibis_doc_model::MediaFormat::Svg, svg.clone());
+        editor.resources.add_picture(media, ibis_doc_model::MediaFormat::Svg, svg);
+        let picture = ibis_doc_model::Picture {
+            media,
+            crop: Default::default(),
+            stroke: None,
+            corner: 0,
+            duotone: None,
+            clear: None,
+            luminance: None,
+            clip: None,
+            alt_text: ibis_doc_model::AltText {
+                title: master.name.clone(),
+                description: format!("VSSX Master {}", master.name),
+            },
+            decorative: false,
+            name: master.name.clone(),
+            shadow: None,
+            reflection: None,
+            soft_edge: None,
+            geometry: None,
+            effects: Default::default(),
+            tile: None,
+            fill_rect: None,
+            artistic_effect: None,
+        };
+        Shape::new(shape_id, frame, ShapeKind::Picture(picture))
+    } else {
+        make_diagram_shape(shape_id, master.preset, frame, fill_hex, &master.name)
+    };
     let index = editor.slide().shapes.len();
     editor.run(
         vec![Command::InsertShape {
@@ -700,6 +865,14 @@ pub(crate) fn place_vssx_master(
         }],
         cx,
     );
+    if !master.props.is_empty()
+        && let Some(st) = editor.pptx_mut()
+    {
+        let map = st.visio_shape_data.entry(shape_id).or_default();
+        for (k, v) in &master.props {
+            map.insert(k.clone(), v.clone());
+        }
+    }
     editor.set_selection(vec![shape_id]);
     cx.notify();
 }
@@ -1378,7 +1551,27 @@ pub(crate) fn render_stencil_pane(editor: &BaseEditor, cx: &mut Context<BaseEdit
             "vsdx.stencil.tool.line",
             tool == Tool::Line { kind: LineKind::Straight, arrow: ArrowKind::None },
             Tool::Line { kind: LineKind::Straight, arrow: ArrowKind::None },
-        ));
+        ))
+        .child(
+            h_flex()
+                .id("visio-reroute-connectors")
+                .w_full()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.sidebar_border)
+                .bg(theme.background)
+                .hover(|s| s.bg(theme.accent).border_color(theme.primary))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    reroute_glued_connectors(this, cx);
+                }))
+                .child(Icon::new(Material("alt_route")).size_4().text_color(theme.primary))
+                .child(div().text_xs().text_color(theme.foreground).truncate().child(text("vsdx.stencil.reroute"))),
+        );
 
     let mut color_row = h_flex().gap_1p5().flex_wrap();
     for &(cid, hex) in QUICK_COLORS {
@@ -1895,6 +2088,192 @@ pub(crate) fn render_stencil_pane(editor: &BaseEditor, cx: &mut Context<BaseEdit
         sec
     };
 
+    let shape_data_section = {
+        let selected = editor.selected_ids();
+        let first_id = selected.first().copied();
+        let props = first_id.and_then(|id| {
+            editor
+                .pptx()
+                .and_then(|st| st.visio_shape_data.get(&id).cloned())
+        });
+        let mut sec = v_flex().gap_1();
+        if let Some(sid) = first_id {
+            if let Some(map) = props
+                && !map.is_empty()
+            {
+                for (k, v) in map {
+                    sec = sec.child(
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .gap_1()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(theme.background)
+                            .border_1()
+                            .border_color(theme.sidebar_border)
+                            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(k))
+                            .child(div().text_xs().text_color(theme.foreground).truncate().child(v)),
+                    );
+                }
+            }
+            let mut quick_keys = h_flex().gap_1().flex_wrap();
+            for (kidx, &(key, def_val)) in [
+                ("cidr", "10.0.0.0/16"),
+                ("ip", "10.0.1.10"),
+                ("arn", "arn:aws:..."),
+                ("owner", "platform-team"),
+                ("slo", "99.95%"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                quick_keys = quick_keys.child(
+                    div()
+                        .id(("visio-sdata-add", kidx))
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(theme.sidebar_border)
+                        .bg(theme.background)
+                        .hover(|s| s.bg(theme.accent).border_color(theme.primary))
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(theme.foreground)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(st) = this.pptx_mut() {
+                                st.visio_shape_data
+                                    .entry(sid)
+                                    .or_default()
+                                    .entry(key.to_owned())
+                                    .or_insert_with(|| def_val.to_owned());
+                            }
+                            cx.notify();
+                        }))
+                        .child(format!("+ {key}")),
+                );
+            }
+            sec = sec.child(quick_keys);
+        } else {
+            sec = sec.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(text("vsdx.stencil.shape-data.empty")),
+            );
+        }
+        sec = sec.child(
+            h_flex()
+                .id("visio-copy-shape-data-tsv")
+                .w_full()
+                .items_center()
+                .gap_1p5()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.sidebar_border)
+                .bg(theme.background)
+                .hover(|s| s.bg(theme.accent).border_color(theme.primary))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut tsv = String::from("ShapeID\tLabel\tKey\tValue\n");
+                    let slide = this.slide();
+                    if let Some(st) = this.pptx() {
+                        for (sid, map) in &st.visio_shape_data {
+                            let lbl = slide
+                                .shape(*sid)
+                                .map(|s| shape_plain_label(slide, s))
+                                .unwrap_or_else(|| format!("node_{}", sid.0));
+                            for (k, v) in map {
+                                tsv.push_str(&format!("{}\t{}\t{}\t{}\n", sid.0, lbl, k, v));
+                            }
+                        }
+                    }
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(tsv));
+                }))
+                .child(Icon::new(Material("table_view")).size_3p5().text_color(theme.primary))
+                .child(div().text_xs().text_color(theme.foreground).truncate().child(text("vsdx.stencil.shape-data.copy-tsv"))),
+        );
+        sec
+    };
+
+    #[cfg(target_family = "wasm")]
+    let wasm_icons_section = {
+        let wasm_icons = crate::shell::icon_pack_setup::list_wasm_svg_icons();
+        let mut sec = v_flex().gap_1();
+        if wasm_icons.is_empty() {
+            sec = sec.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(text("vsdx.stencil.icons.empty")),
+            );
+        } else {
+            let mut grid = h_flex().gap_1().flex_wrap();
+            for (idx, (prov, svc)) in wasm_icons.into_iter().take(48).enumerate() {
+                let p2 = prov.clone();
+                let s2 = svc.clone();
+                grid = grid.child(
+                    div()
+                        .id(("visio-wasm-icon", idx))
+                        .px_1p5()
+                        .py_1()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(theme.sidebar_border)
+                        .bg(theme.background)
+                        .hover(|s| s.bg(theme.accent).border_color(theme.primary))
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(theme.foreground)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(bytes) = crate::shell::icon_pack_setup::get_wasm_svg_icon(&p2, &s2) {
+                                this.commit_edit(window, cx);
+                                let slide_id = this.current_slide;
+                                let frame = EmuRect::new(450_000, 450_000, 540_000, 540_000);
+                                let media = this.document.ids().add_media(ibis_doc_model::MediaFormat::Svg, bytes.clone());
+                                this.resources.add_picture(media, ibis_doc_model::MediaFormat::Svg, &bytes);
+                                let sid = ShapeId(next_shape_id(this));
+                                let label = format!("{p2}:{s2}");
+                                let pic = ibis_doc_model::Picture {
+                                    media,
+                                    crop: Default::default(),
+                                    stroke: None,
+                                    corner: 0,
+                                    duotone: None,
+                                    clear: None,
+                                    luminance: None,
+                                    clip: None,
+                                    alt_text: ibis_doc_model::AltText { title: label.clone(), description: format!("Icon {label}") },
+                                    decorative: false,
+                                    name: label,
+                                    shadow: None,
+                                    reflection: None,
+                                    soft_edge: None,
+                                    geometry: None,
+                                    effects: Default::default(),
+                                    tile: None,
+                                    fill_rect: None,
+                                    artistic_effect: None,
+                                };
+                                let shape = Shape::new(sid, frame, ShapeKind::Picture(pic));
+                                let index = this.slide().shapes.len();
+                                this.run(vec![Command::InsertShape { slide: slide_id, shapes: vec![(index, shape)] }], cx);
+                                this.set_selection(vec![sid]);
+                                cx.notify();
+                            }
+                        }))
+                        .child(format!("{prov}:{svc}")),
+                );
+            }
+            sec = sec.child(grid);
+        }
+        sec
+    };
+
     let mut body = v_flex()
         .id("visio-stencil-scroll")
         .flex_1()
@@ -1925,6 +2304,12 @@ pub(crate) fn render_stencil_pane(editor: &BaseEditor, cx: &mut Context<BaseEdit
         .child(
             v_flex()
                 .gap_1()
+                .child(section_title("vsdx.stencil.section.shape-data"))
+                .child(shape_data_section),
+        )
+        .child(
+            v_flex()
+                .gap_1()
                 .child(section_title("vsdx.stencil.section.colors"))
                 .child(color_row),
         )
@@ -1940,6 +2325,16 @@ pub(crate) fn render_stencil_pane(editor: &BaseEditor, cx: &mut Context<BaseEdit
                 .child(section_title("vsdx.stencil.section.vssx"))
                 .child(vssx_section),
         );
+
+    #[cfg(target_family = "wasm")]
+    {
+        body = body.child(
+            v_flex()
+                .gap_1p5()
+                .child(section_title("vsdx.stencil.section.icons"))
+                .child(wasm_icons_section),
+        );
+    }
 
     #[cfg(not(target_family = "wasm"))]
     {
@@ -2148,5 +2543,15 @@ mod tests {
 
         let excluded = nearest_cardinal_site([&ellipse, &rect], 1_000_000, 500_000, VISIO_SNAP_RADIUS, Some(10));
         assert_eq!(excluded, None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn reroutes_around_obstacle_box() {
+        let from_rect = EmuRect::new(0, 1_000_000, 1_000_000, 600_000);
+        let to_rect = EmuRect::new(3_000_000, 1_000_000, 1_000_000, 600_000);
+        // Obstacle sits directly between from_rect and to_rect.
+        let obstacle = EmuRect::new(1_500_000, 900_000, 1_000_000, 800_000);
+        let (fs, ts) = best_obstacle_avoiding_sides(from_rect, to_rect, &[obstacle]);
+        assert_ne!((fs, ts), (StencilSide::Right, StencilSide::Left));
     }
 }
