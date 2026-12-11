@@ -380,21 +380,28 @@ impl XvcdSummary {
             DocumentFormat, DocumentMatcher, FieldBinding, XmlRootMatcher,
         };
         let mut used_paths = BTreeMap::<String, usize>::new();
+        let normalize_segs = |a: &str, b: &str| -> Vec<String> {
+            let mut segs: Vec<String> = a
+                .split('/')
+                .chain(b.split('/'))
+                .map(|s| {
+                    let s = s.trim().trim_start_matches('@');
+                    s.split('[').next().unwrap_or(s).trim()
+                })
+                .filter(|s| !s.is_empty() && *s != "*" && *s != "." && *s != "text()")
+                .map(str::to_string)
+                .collect();
+            if segs.is_empty() {
+                segs.push("value".to_string());
+            }
+            segs
+        };
+
         let nodes = self
             .bindings
             .iter()
             .map(|b| {
-                let mut segs: Vec<String> = b
-                    .template_match
-                    .split('/')
-                    .chain(b.xpath.split('/'))
-                    .map(|s| s.trim().trim_start_matches('@'))
-                    .filter(|s| !s.is_empty() && *s != "*" && *s != ".")
-                    .map(str::to_string)
-                    .collect();
-                if segs.is_empty() {
-                    segs.push("value".to_string());
-                }
+                let segs = normalize_segs(&b.template_match, &b.xpath);
                 let base_path = segs.join(".");
                 let count = used_paths.entry(base_path.clone()).or_insert(0);
                 *count += 1;
@@ -456,6 +463,69 @@ pub fn inspect_to_binding_spec(data: &[u8]) -> Result<crate::binding_ir::Binding
     Ok(inspect_xvcd(data)?.to_binding_spec())
 }
 
+/// Render a static form wireframe SVG from an XVCD vocabulary definition.
+pub fn to_svg(data: &[u8]) -> Result<String, Error> {
+    let s = inspect_xvcd(data)?;
+    let rows = s.bindings.len().clamp(1, 24);
+    let height = 96 + rows * 34;
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 {height}\" width=\"640\" height=\"{height}\">\n"
+    );
+    svg.push_str("<rect width=\"640\" height=\"100%\" fill=\"#f8fafc\"/>\n");
+    svg.push_str("<rect x=\"16\" y=\"16\" width=\"608\" height=\"52\" rx=\"8\" fill=\"#1e293b\"/>\n");
+    let _ = writeln!(
+        svg,
+        "<text x=\"32\" y=\"48\" font-family=\"sans-serif\" font-size=\"16\" font-weight=\"bold\" fill=\"#ffffff\">[xfy XVCD] {}</text>",
+        crate::format_util::escape_xml(&s.vocabulary_name)
+    );
+    for (idx, b) in s.bindings.iter().take(24).enumerate() {
+        let y = 84 + idx * 34;
+        let _ = writeln!(
+            svg,
+            "<rect x=\"24\" y=\"{y}\" width=\"592\" height=\"28\" rx=\"4\" fill=\"#ffffff\" stroke=\"#cbd5e1\"/>"
+        );
+        let _ = writeln!(
+            svg,
+            "<text x=\"34\" y=\"{}\" font-family=\"sans-serif\" font-size=\"12\" fill=\"#0f172a\">{}</text>",
+            y + 18,
+            crate::format_util::escape_xml(&b.label)
+        );
+        let _ = writeln!(
+            svg,
+            "<text x=\"320\" y=\"{}\" font-family=\"monospace\" font-size=\"11\" fill=\"#475569\">[{}] {}</text>",
+            y + 18,
+            crate::format_util::escape_xml(&b.widget),
+            crate::format_util::escape_xml(&b.xpath)
+        );
+    }
+    svg.push_str("</svg>");
+    Ok(svg)
+}
+
+/// Export a draft `*.view.json` XML display definition from an XVCD file.
+pub fn to_view_json(data: &[u8]) -> Result<String, Error> {
+    let s = inspect_xvcd(data)?;
+    let fields: Vec<serde_json::Value> = s
+        .bindings
+        .iter()
+        .map(|b| {
+            serde_json::json!({
+                "label": b.label,
+                "xpath": format!("{}/{}", b.template_match, b.xpath),
+                "widget": b.widget,
+            })
+        })
+        .collect();
+    let doc = serde_json::json!({
+        "title": s.vocabulary_name,
+        "version": s.version,
+        "namespace": s.target_namespace,
+        "root": s.root_element,
+        "fields": fields,
+    });
+    serde_json::to_string_pretty(&doc).map_err(|e| Error::new(e.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,7 +538,7 @@ mod tests {
     <xvcd:root name="invoice"/>
   </xvcd:vocabulary>
   <xvcd:template match="inv:invoice">
-    <xvcd:input select="inv:number" label="請求書番号"/>
+    <xvcd:input select="inv:number[1]" label="請求書番号"/>
     <xvcd:input select="inv:total" label="合計金額"/>
   </xvcd:template>
   <xvcd:command name="recalc" label="再計算">
@@ -491,8 +561,16 @@ mod tests {
 
         let md = to_markdown(xvcd).unwrap();
         assert!(md.contains("請求書ボキャブラリ"));
-        assert!(md.contains("inv:number"));
+        assert!(md.contains("inv:number[1]"));
         assert!(md.contains("再計算"));
+
+        let svg = to_svg(xvcd).unwrap();
+        assert!(svg.contains("[xfy XVCD] 請求書ボキャブラリ"));
+        assert!(svg.contains("請求書番号"));
+
+        let vj = to_view_json(xvcd).unwrap();
+        assert!(vj.contains("請求書ボキャブラリ"));
+        assert!(vj.contains("inv:number[1]"));
 
         let wb = open_workbook(xvcd).unwrap();
         let names: Vec<_> = wb
@@ -509,5 +587,10 @@ mod tests {
             spec.matcher.xml_root.as_ref().map(|r| r.name.as_str()),
             Some("invoice")
         );
+        if let crate::binding_ir::BindingNode::Field(f) = &spec.nodes[0] {
+            assert_eq!(f.path, "inv:invoice.inv:number");
+        } else {
+            panic!("expected Field");
+        }
     }
 }
