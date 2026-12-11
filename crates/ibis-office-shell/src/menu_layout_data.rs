@@ -652,6 +652,8 @@ pub(super) const SHEET: &[MenuSpec] = &[
         LayoutItem::Cmd("file.open-folder"),
         LayoutItem::Cmd("xlsx.cbom-compare"),
         LayoutItem::Cmd("xlsx.cbom-migration"),
+        LayoutItem::Cmd("xlsx.cbom-plan"),
+        LayoutItem::Cmd("xlsx.cbom-check"),
         LayoutItem::Cmd("xlsx.cbom-reconcile"),
         LayoutItem::Cmd("xlsx.refresh-sbom-review"),
         LayoutItem::Cmd("xlsx.refresh-cbom-migration"),

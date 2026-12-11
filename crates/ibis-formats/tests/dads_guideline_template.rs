@@ -5,7 +5,11 @@
 //! guideline document rendering (cover page, Normative/Informative badges,
 //! draft & sensitivity labels, dotted H2 borders, TOC, DOCX save/reload).
 
-use ibis_doc_model::{Block, BorderStyle, FlowRunKind, Rgb, ShapeKind};
+use std::io::Cursor;
+
+use ibis_doc_model::{
+    Block, BorderStyle, FlowRunKind, MediaFormat, Presentation, Rgb, ShapeKind,
+};
 use ibis_formats::markdown::open_markdown;
 
 #[test]
@@ -67,6 +71,7 @@ fn dads_guideline_public_informative_cover_styles_and_docx_roundtrip() {
         .expect("save public DADS guideline DOCX");
     assert!(docx_bytes.starts_with(b"PK\x03\x04"), "valid ZIP/DOCX header");
     let reopened = ibis_formats::read(&docx_bytes).expect("reopen saved DOCX");
+    assert_indexed_cover(&reopened, (2480, 1754), 330_000);
     let flow = reopened.flow.as_ref().expect("reopened Word document");
     let first = match &flow.body[0] {
         Block::Paragraph(paragraph) => paragraph,
@@ -142,12 +147,13 @@ fn dads_guideline_draft_normative_with_sensitivity_badges_and_watermark() {
         .save(&opened.presentation, Default::default())
         .expect("save draft DADS guideline DOCX");
     let reopened = ibis_formats::read(&docx_bytes).expect("reopen draft DOCX");
+    assert_indexed_cover(&reopened, (2480, 1169), 225_000);
     assert!(reopened.flow.is_some());
 }
 
 #[test]
 fn dads_guideline_auto_activates_with_design_system_dads_and_ds_number() {
-    let md = "---\ndesign_system: dads\nds_number: DS-999.1\ntitle: 自動判定テスト\nnormative_status: Normative\ndraft: true\ndraft_watermark: false\n---\n\n# 1 はじめに\n\n## 1.1 テスト節\n\n本文です。\n";
+    let md = "---\ndesign_system: dads\nds_number: DS-999.1\nsize: A5\ntitle: 自動判定テスト\nnormative_status: Normative\ndraft: true\ndraft_watermark: false\n---\n\n# 1 はじめに\n\n## 1.1 テスト節\n\n本文です。\n";
     let opened = open_markdown(md.as_bytes().to_vec()).expect("open markdown");
     let flow = opened.presentation.flow.as_ref().expect("flow");
 
@@ -160,6 +166,29 @@ fn dads_guideline_auto_activates_with_design_system_dads_and_ds_number() {
     assert!(body_text.contains("DS-999.1"));
     assert!(body_text.contains("Normative"));
     assert!(body_text.contains("DRAFT"));
+
+    // A5 is 1,748 pixels wide at 300 ppi, so every packed row needs four pad bits.
+    let cover = opened.presentation.media.iter()
+        .find(|media| media.format == MediaFormat::Png)
+        .expect("A5 cover PNG");
+    let pixels = image::load_from_memory(&cover.data).expect("decode the padded cover").to_rgb8();
+    assert_eq!(pixels.dimensions(), (1748, 1240));
+    assert!(pixels.rows().next().unwrap().all(|pixel| pixel.0 == [255, 255, 255]));
+    assert!(pixels.rows().last().unwrap().all(|pixel| pixel.0 == [0, 23, 193]));
+}
+
+fn assert_indexed_cover(doc: &Presentation, dimensions: (u32, u32), max_bytes: usize) {
+    let cover = doc.media.iter()
+        .find(|media| media.format == MediaFormat::Png)
+        .expect("embedded cover PNG");
+    assert!(cover.data.len() < max_bytes, "cover PNG is {} bytes", cover.data.len());
+    let decoder = png::Decoder::new(Cursor::new(cover.data.as_ref()));
+    let reader = decoder.read_info().expect("decode cover PNG header");
+    let info = reader.info();
+    assert_eq!((info.width, info.height), dimensions);
+    assert_eq!(info.color_type, png::ColorType::Indexed);
+    assert_eq!(info.bit_depth, png::BitDepth::One);
+    assert_eq!(info.palette.as_deref(), Some(&[255, 255, 255, 0, 23, 193][..]));
 }
 
 fn collect_all_body_text(blocks: &[Block]) -> String {

@@ -66,8 +66,9 @@ pub use ledger_profile::{
 };
 pub use pqc_insights::{
     CryptoAgilityPath, CryptoAgilityReport, analyze_crypto_dependency_paths,
-    audit_signed_documents_xlsx, cbom_from_tls_scan, crypto_agility_xlsx,
-    pqc_milestone_progress_markdown,
+    audit_signed_documents_xlsx, cbom_from_tls_scan, certificate_expiry_alerts_xlsx,
+    crypto_agility_xlsx, parse_crypto_config_to_cbom, pqc_milestone_progress_markdown,
+    pre_share_sanitization_checklist_markdown,
 };
 pub use tls_scan::{
     ObservedTlsHost, enrich_hosts_from_csv, normalize_kex_group, parse_tls_scan_bytes,

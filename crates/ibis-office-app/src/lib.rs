@@ -896,10 +896,10 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
         }
     } else if !matches!(
         args.export.as_deref(),
-        Some("cbom-check" | "cbom-agility" | "lock-diff")
+        Some("cbom-check" | "cbom-agility" | "lock-diff" | "oss-intake" | "cbom-verify")
     ) && args.sbom_review_inputs.iter().any(Option::is_some)
     {
-        return Err("SBOM inputs require --export sbom-review, --export cbom-compare, --export cbom-reconcile, --export cbom-check, --export cbom-agility, or --export lock-diff".into());
+        return Err("SBOM inputs require --export sbom-review, --export cbom-compare, --export cbom-reconcile, --export cbom-check, --export cbom-agility, --export lock-diff, --export oss-intake, or --export cbom-verify".into());
     }
     if args.export.as_deref() == Some("sbom-table")
         && (input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path))
@@ -963,6 +963,44 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
     }
     if args.export.as_deref() == Some("pqc-exceptions") && input_count != 1 {
         return Err("--export pqc-exceptions requires one migration plan .xlsx workbook".into());
+    }
+    if args.export.as_deref() == Some("oss-intake")
+        && (input_count != 1
+            || args.sbom_review_inputs[0].is_none()
+            || args.sbom_review_inputs[1].is_none()
+            || !args.out_file.as_deref().is_some_and(is_xlsx_path))
+    {
+        return Err("--export oss-intake requires --old-sbom <old.lock>, --new-sbom <new.lock>, one SBOM JSON input, and --out-file <intake.xlsx>".into());
+    }
+    if args.export.as_deref() == Some("license-triage")
+        && (input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path))
+    {
+        return Err("--export license-triage requires one SBOM JSON input and --out-file <licenses.xlsx>".into());
+    }
+    if args.export.as_deref() == Some("signed-doc-audit")
+        && (input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path))
+    {
+        return Err("--export signed-doc-audit requires one document or directory and --out-file <audit.xlsx>".into());
+    }
+    if args.export.as_deref() == Some("pqc-milestone") && input_count != 1 {
+        return Err("--export pqc-milestone requires one CBOM JSON input".into());
+    }
+    if args.export.as_deref() == Some("cbom-sign") && (input_count != 1 || args.profile.is_none()) {
+        return Err("--export cbom-sign requires one CBOM JSON input and --profile <ed25519-seed.key>".into());
+    }
+    if args.export.as_deref() == Some("cbom-verify") && (input_count != 1 || args.profile.is_none()) {
+        return Err("--export cbom-verify requires one CBOM JSON input and --profile <cbom.sig>".into());
+    }
+    if args.export.as_deref() == Some("config-cbom") && input_count != 1 {
+        return Err("--export config-cbom requires one crypto config input (sshd_config / nginx.conf / openssl.cnf)".into());
+    }
+    if args.export.as_deref() == Some("cert-expiry")
+        && (input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path))
+    {
+        return Err("--export cert-expiry requires one CBOM JSON input and --out-file <expiry.xlsx>".into());
+    }
+    if args.export.as_deref() == Some("preshare-sanitize") && input_count != 1 {
+        return Err("--export preshare-sanitize requires one CBOM JSON or migration plan .xlsx input".into());
     }
     let has_area_options = args.gis_area_layer.is_some() || args.gis_area_key.is_some()
         || args.gis_area_where.is_some() || args.gis_value.is_some() || args.gis_keep_unmatched;
@@ -1454,6 +1492,111 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         let path = args.path.as_deref().ok_or("PQC exceptions requires one migration plan .xlsx")?;
         let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
         let md = ibis_formats::sbom_review::export_exception_requests_markdown(&bytes)?;
+        return write_export_bytes(args.out_file.as_deref(), md.as_bytes());
+    }
+    if format == "oss-intake" {
+        let sbom_path = args.path.as_deref().ok_or("OSS intake requires one SBOM JSON")?;
+        let old_path = args.sbom_review_inputs[0].as_deref().ok_or("OSS intake requires --old-sbom <old.lock>")?;
+        let new_path = args.sbom_review_inputs[1].as_deref().ok_or("OSS intake requires --new-sbom <new.lock>")?;
+        let old_bytes = std::fs::read(old_path).map_err(|err| format!("{}: {err}", old_path.display()))?;
+        let new_bytes = std::fs::read(new_path).map_err(|err| format!("{}: {err}", new_path.display()))?;
+        let (_, sbom_bytes) = read_sbom_input(sbom_path)?;
+        let xlsx = ibis_formats::sbom_review::generate_oss_intake_review_xlsx(&old_bytes, &new_bytes, &sbom_bytes)?;
+        return write_export_bytes(args.out_file.as_deref(), &xlsx);
+    }
+    if format == "license-triage" {
+        let path = args.path.as_deref().ok_or("License triage requires one SBOM JSON")?;
+        let (_, bytes) = read_sbom_input(path)?;
+        let xlsx = ibis_formats::sbom_review::triage_license_and_export_xlsx(&bytes)?;
+        return write_export_bytes(args.out_file.as_deref(), &xlsx);
+    }
+    if format == "signed-doc-audit" {
+        let path = args.path.as_deref().ok_or("Signed doc audit requires a file or directory")?;
+        let mut loaded: Vec<(String, Vec<u8>)> = Vec::new();
+        if path.is_dir() {
+            for entry in std::fs::read_dir(path).map_err(|err| format!("{}: {err}", path.display()))? {
+                let p = entry.map_err(|err| err.to_string())?.path();
+                if p.is_file() {
+                    let bytes = std::fs::read(&p).map_err(|err| format!("{}: {err}", p.display()))?;
+                    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("doc").to_string();
+                    loaded.push((name, bytes));
+                }
+            }
+            loaded.sort_by(|a, b| a.0.cmp(&b.0));
+        } else {
+            let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("doc").to_string();
+            loaded.push((name, bytes));
+        }
+        let refs: Vec<(&str, &[u8])> = loaded.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+        let xlsx = ibis_formats::sbom_review::audit_signed_documents_xlsx(&refs)?;
+        return write_export_bytes(args.out_file.as_deref(), &xlsx);
+    }
+    if format == "pqc-milestone" {
+        let path = args.path.as_deref().ok_or("PQC milestone requires one CBOM JSON")?;
+        let (_, bytes) = read_sbom_input(path)?;
+        let md = ibis_formats::sbom_review::pqc_milestone_progress_markdown(&bytes)?;
+        return write_export_bytes(args.out_file.as_deref(), md.as_bytes());
+    }
+    if format == "cbom-sign" {
+        let path = args.path.as_deref().ok_or("CBOM sign requires one CBOM JSON")?;
+        let key_path = args.profile.as_deref().ok_or("CBOM sign requires --profile <ed25519-seed.key>")?;
+        let (_, cbom_bytes) = read_sbom_input(path)?;
+        let raw_seed = std::fs::read(key_path).map_err(|err| format!("{}: {err}", key_path.display()))?;
+        let seed: [u8; 32] = if raw_seed.len() == 32 {
+            raw_seed.try_into().map_err(|_| "invalid 32-byte seed".to_string())?
+        } else {
+            let text = std::str::from_utf8(&raw_seed)
+                .map_err(|_| "key seed must be 32 raw bytes or 64 hex chars".to_string())?
+                .trim();
+            if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("key seed must be 32 raw bytes or 64 hex chars".into());
+            }
+            let mut out = [0u8; 32];
+            for i in 0..32 {
+                out[i] = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16)
+                    .map_err(|e| format!("invalid hex seed: {e}"))?;
+            }
+            out
+        };
+        let (sig, pubkey) = ibis_formats::sbom_review::sign_cbom_sshsig(&cbom_bytes, &seed)?;
+        eprintln!("Public key: {pubkey}");
+        return write_export_bytes(args.out_file.as_deref(), sig.as_bytes());
+    }
+    if format == "cbom-verify" {
+        let path = args.path.as_deref().ok_or("CBOM verify requires one CBOM JSON")?;
+        let sig_path = args.profile.as_deref().ok_or("CBOM verify requires --profile <cbom.sig>")?;
+        let (_, cbom_bytes) = read_sbom_input(path)?;
+        let sig_bytes = std::fs::read(sig_path).map_err(|err| format!("{}: {err}", sig_path.display()))?;
+        let allowed = match args.sbom_review_inputs[0].as_deref() {
+            Some(p) => Some(std::fs::read_to_string(p).map_err(|err| format!("{}: {err}", p.display()))?),
+            None => None,
+        };
+        let ok = ibis_formats::sbom_review::verify_cbom_sshsig(&cbom_bytes, &sig_bytes, allowed.as_deref())?;
+        if !ok {
+            return Err("CBOM SSHSIG signature verification failed".into());
+        }
+        println!("CBOM SSHSIG signature verified (namespace = cbom).");
+        return Ok(());
+    }
+    if format == "config-cbom" {
+        let path = args.path.as_deref().ok_or("Config CBOM requires one crypto config input")?;
+        let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("crypto.conf");
+        let cbom = ibis_formats::sbom_review::parse_crypto_config_to_cbom(name, &text)?;
+        return write_export_bytes(args.out_file.as_deref(), &cbom);
+    }
+    if format == "cert-expiry" {
+        let path = args.path.as_deref().ok_or("Cert expiry requires one CBOM JSON")?;
+        let (_, bytes) = read_sbom_input(path)?;
+        let xlsx = ibis_formats::sbom_review::certificate_expiry_alerts_xlsx(&bytes, "2026-12-10")?;
+        return write_export_bytes(args.out_file.as_deref(), &xlsx);
+    }
+    if format == "preshare-sanitize" {
+        let path = args.path.as_deref().ok_or("Pre-share sanitize requires one CBOM JSON or .xlsx")?;
+        let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("artifact");
+        let md = ibis_formats::sbom_review::pre_share_sanitization_checklist_markdown(name, &bytes)?;
         return write_export_bytes(args.out_file.as_deref(), md.as_bytes());
     }
     if format == "sbom-review" {
