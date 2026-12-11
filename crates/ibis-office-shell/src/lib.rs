@@ -88,7 +88,7 @@ pub mod host;
 pub mod momentum_settings;
 pub mod host_editor;
 pub mod host_file_dialog;
-mod visio;
+pub mod visio;
 pub mod local_save;
 pub mod file_actions;
 pub use sorane_identity::{csca, jpdl_card, jpki_card, passport_card, passport_signature};

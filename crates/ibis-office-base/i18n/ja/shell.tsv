@@ -2094,8 +2094,15 @@ vsdx.stencil.tool.select	選択ツール
 vsdx.stencil.tool.arrow	矢印コネクタ
 vsdx.stencil.tool.double-arrow	双方向コネクタ
 vsdx.stencil.tool.line	直線コネクタ
+vsdx.stencil.tool.elbow-arrow	直角矢印コネクタ
+vsdx.stencil.tool.elbow-double-arrow	直角双方向コネクタ
 vsdx.stencil.section.cloud	クラウド / 構成カード
 vsdx.stencil.section.icons	SVG アイコンパック
+vsdx.stencil.icons.search	クリックして文字入力で絞り込み…
+vsdx.stencil.export-arch	選択図形を arch YAML でコピー
+vsdx.stencil.select-zone	ゾーン内の図形をすべて選択
+vsdx.stencil.import-vssx	.vssx ステンシルを読み込む
+vsdx.stencil.section.vssx	インポート済み .vssx
 vsdx.stencil.cloud-aws	AWS
 vsdx.stencil.cloud-azure	Azure
 vsdx.stencil.cloud-gcp	Google Cloud
