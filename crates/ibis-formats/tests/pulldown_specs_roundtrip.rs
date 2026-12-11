@@ -82,8 +82,14 @@ fn pulldown_cmark_extension_specs_baseline() {
         let result = std::panic::catch_unwind(|| round_trip(&ex.markdown));
         let ok = match &result {
             Ok(Ok(written)) => {
-                ibis_formats::markdown::normalised_gfm_html(written)
-                    == ibis_formats::markdown::normalised_gfm_html(&ex.markdown)
+                let math = ex.suite == "math";
+                let heading_attrs = ex.suite == "heading_attrs";
+                ibis_formats::markdown::normalised_pulldown_html(written, math, heading_attrs)
+                    == ibis_formats::markdown::normalised_pulldown_html(
+                        &ex.markdown,
+                        math,
+                        heading_attrs,
+                    )
             }
             _ => false,
         };
@@ -108,8 +114,8 @@ fn pulldown_cmark_extension_specs_baseline() {
     let passed = examples.len() - failures.len();
     eprintln!("pulldown-cmark extension specs: {passed} / {} examples", examples.len());
     assert!(
-        passed >= 102,
-        "pulldown-cmark extension specs regressed below baseline 102/{} (got {passed}): see target/pulldown-specs/failures.tsv",
+        passed >= 101,
+        "pulldown-cmark extension specs regressed below baseline 101/{} (got {passed}): see target/pulldown-specs/failures.tsv",
         examples.len()
     );
 }

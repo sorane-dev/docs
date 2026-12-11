@@ -284,13 +284,11 @@ fn hostile_and_deeply_nested_markdown_never_panics() {
         let _ = round_trip_docx(&out);
     }
 
-    // NUL / control characters must never panic (may return clean Err on XML validation).
+    // NUL / control characters are sanitized per CommonMark 2.3 / XML 1.0 and roundtrip cleanly.
     let nul_case = "\u{0000}\u{0007}\u{FFFD} control chars\n";
-    if let Ok(docx) = ibis_formats::markdown::import_markdown_to_docx_bytes(nul_case.as_bytes()) {
-        if let Ok(opened) = ibis_formats::open(docx) {
-            let _ = ibis_formats::markdown::export_presentation_to_markdown(&opened.presentation);
-        }
-    }
+    let nul_out = round_trip_docx(nul_case);
+    assert!(!nul_out.contains('\0'), "NUL must be sanitized");
+    assert!(nul_out.contains("control chars"), "{nul_out}");
 }
 
 struct XorShift64(u64);
