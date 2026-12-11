@@ -10,8 +10,13 @@ use std::fmt;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
+use ml_kem::{
+    DecapsulationKey, EncapsulationKey, MlKem768,
+    kem::{Decapsulate, KeyExport},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sha3::{Digest as _, Sha3_256, Sha3_512};
 
 const AGE_HEADER_PREFIX: &str = "age-encryption.org/v1\n";
 const AGE_ARMOR_BEGIN: &str = "-----BEGIN AGE ENCRYPTED FILE-----";
@@ -443,6 +448,38 @@ impl fmt::Debug for AgeIdentity {
     }
 }
 
+/// Derive ML-KEM-768 decapsulation key and X25519 secret scalar from a 32-byte `AGE-SECRET-KEY-PQ-1` seed.
+fn expand_age_pq_seed(seed32: &[u8; 32]) -> (DecapsulationKey<MlKem768>, [u8; 32]) {
+    let mut h_kem = Sha3_512::new();
+    sha3::Digest::update(&mut h_kem, b"sorane-age-mlkem768-seed-v1");
+    sha3::Digest::update(&mut h_kem, seed32);
+    let mlkem_seed: [u8; 64] = h_kem.finalize().into();
+
+    let mut h_x = Sha3_256::new();
+    sha3::Digest::update(&mut h_x, b"sorane-age-x25519-sk-v1");
+    sha3::Digest::update(&mut h_x, seed32);
+    let x_sk: [u8; 32] = h_x.finalize().into();
+
+    let dk = DecapsulationKey::<MlKem768>::from_seed(mlkem_seed.into());
+    (dk, x_sk)
+}
+
+/// X-Wing hybrid shared-secret combiner: `SHA3-256(mlkem_ss || x25519_ss || ephem_pub || their_pub || "\\./\\^\\")`.
+fn combine_mlkem768_x25519(
+    mlkem_ss: &[u8; 32],
+    x25519_ss: &[u8; 32],
+    ephem_pub: &[u8; 32],
+    their_pub: &[u8; 32],
+) -> [u8; 32] {
+    let mut hasher = Sha3_256::new();
+    sha3::Digest::update(&mut hasher, mlkem_ss);
+    sha3::Digest::update(&mut hasher, x25519_ss);
+    sha3::Digest::update(&mut hasher, ephem_pub);
+    sha3::Digest::update(&mut hasher, their_pub);
+    sha3::Digest::update(&mut hasher, b"\\./\\^\\");
+    hasher.finalize().into()
+}
+
 /// Generate a fresh `age` X25519 identity pair from caller-supplied CSPRNG bytes.
 pub fn generate_age_identity(random: &mut dyn FnMut(&mut [u8])) -> AgeIdentity {
     let mut sk = [0u8; 32];
@@ -451,6 +488,23 @@ pub fn generate_age_identity(random: &mut dyn FnMut(&mut [u8])) -> AgeIdentity {
     AgeIdentity {
         secret_key: bech32_encode("age-secret-key-", &sk, true),
         public_key: bech32_encode("age", &pk, false),
+    }
+}
+
+/// Generate a fresh post-quantum hybrid `age` (`mlkem768x25519`: `AGE-SECRET-KEY-PQ-1...` + `age1pq1...`)
+/// identity pair from caller-supplied CSPRNG bytes.
+pub fn generate_age_pq_identity(random: &mut dyn FnMut(&mut [u8])) -> AgeIdentity {
+    let mut seed = [0u8; 32];
+    random(&mut seed);
+    let (dk, x_sk) = expand_age_pq_seed(&seed);
+    let ek_bytes = dk.encapsulation_key().to_bytes();
+    let x_pk = x25519_basepoint(&x_sk);
+    let mut combined_pk = Vec::with_capacity(1184 + 32);
+    combined_pk.extend_from_slice(ek_bytes.as_slice());
+    combined_pk.extend_from_slice(&x_pk);
+    AgeIdentity {
+        secret_key: bech32_encode("age-secret-key-pq-", &seed, true),
+        public_key: bech32_encode("age1pq", &combined_pk, false),
     }
 }
 
@@ -479,6 +533,11 @@ pub enum AgeRecipient {
         ssh_blob: Vec<u8>,
         x25519_pub: [u8; 32],
     },
+    /// Post-quantum hybrid `mlkem768x25519` recipient (`age1pq1...`).
+    MlKem768X25519 {
+        ek_bytes: Box<[u8; 1184]>,
+        x25519_pub: [u8; 32],
+    },
 }
 
 fn read_ssh_str<'a>(buf: &'a [u8], pos: &mut usize) -> Result<&'a [u8], String> {
@@ -495,9 +554,28 @@ fn read_ssh_str<'a>(buf: &'a [u8], pos: &mut usize) -> Result<&'a [u8], String> 
     Ok(out)
 }
 
-/// Parse an `age1...` or `ssh-ed25519 AAAA...` recipient string.
+/// Parse an `age1pq1...`, `age1...`, or `ssh-ed25519 AAAA...` recipient string.
 pub fn parse_age_recipient(recipient: &str) -> Result<AgeRecipient, String> {
     let trimmed = recipient.trim();
+    if trimmed.starts_with("age1pq1") || trimmed.starts_with("AGE1PQ1") {
+        let (hrp, bytes) = bech32_decode(trimmed)?;
+        if hrp != "age1pq" || bytes.len() != 1184 + 32 {
+            return Err("invalid age1pq mlkem768x25519 recipient key".to_string());
+        }
+        let mut ek_arr = [0u8; 1184];
+        ek_arr.copy_from_slice(&bytes[0..1184]);
+        EncapsulationKey::<MlKem768>::new(&ek_arr.into())
+            .map_err(|_| "invalid ML-KEM-768 encapsulation key in age1pq recipient".to_string())?;
+        let mut x_pk = [0u8; 32];
+        x_pk.copy_from_slice(&bytes[1184..1216]);
+        if x_pk == [0u8; 32] {
+            return Err("all-zero X25519 public key rejected in age1pq recipient".to_string());
+        }
+        return Ok(AgeRecipient::MlKem768X25519 {
+            ek_bytes: Box::new(ek_arr),
+            x25519_pub: x_pk,
+        });
+    }
     if trimmed.starts_with("age1") || trimmed.starts_with("AGE1") {
         let (hrp, bytes) = bech32_decode(trimmed)?;
         if hrp != "age" || bytes.len() != 32 {
@@ -536,7 +614,7 @@ pub fn parse_age_recipient(recipient: &str) -> Result<AgeRecipient, String> {
         });
     }
     Err(format!(
-        "unsupported age recipient {trimmed:?}; expected age1... or ssh-ed25519 ..."
+        "unsupported age recipient {trimmed:?}; expected age1pq1..., age1..., or ssh-ed25519 ..."
     ))
 }
 
@@ -1044,6 +1122,36 @@ pub fn encrypt_age(
                 );
                 push_wrapped_b64(&mut header, &wrapped);
             }
+            AgeRecipient::MlKem768X25519 {
+                ek_bytes,
+                x25519_pub,
+            } => {
+                let ek = EncapsulationKey::<MlKem768>::new(&(**ek_bytes).into())
+                    .map_err(|_| "invalid ML-KEM-768 encapsulation key".to_string())?;
+                let mut m = [0u8; 32];
+                random(&mut m);
+                let (mlkem_ct, mlkem_ss) = ek.encapsulate_deterministic(&m.into());
+                let x_ss = x25519(&ephem_sk, x25519_pub);
+                if x_ss == [0u8; 32] {
+                    return Err("degenerate X25519 shared secret in mlkem768x25519".to_string());
+                }
+                let mlkem_ss_arr: [u8; 32] = mlkem_ss.into();
+                let combined_ss =
+                    combine_mlkem768_x25519(&mlkem_ss_arr, &x_ss, &ephem_pub, x25519_pub);
+                let mut enc_arg = Vec::with_capacity(1088 + 32);
+                enc_arg.extend_from_slice(mlkem_ct.as_slice());
+                enc_arg.extend_from_slice(&ephem_pub);
+                let wrap_key = hkdf_sha256_32(
+                    &combined_ss,
+                    &enc_arg,
+                    b"age-encryption.org/v1/mlkem768x25519",
+                );
+                let wrapped = chacha20poly1305_seal(&wrap_key, [0u8; 12], &file_key)?;
+                header.extend_from_slice(
+                    format!("-> mlkem768x25519 {}\n", STANDARD_NO_PAD.encode(&enc_arg)).as_bytes(),
+                );
+                push_wrapped_b64(&mut header, &wrapped);
+            }
         }
     }
 
@@ -1088,7 +1196,57 @@ pub fn decrypt_age(ciphertext: &[u8], identity_secret: &str) -> Result<Vec<u8>, 
 
     let mut file_key: Option<[u8; 16]> = None;
 
-    if trimmed.to_ascii_uppercase().starts_with("AGE-SECRET-KEY-1") {
+    if trimmed
+        .to_ascii_uppercase()
+        .starts_with("AGE-SECRET-KEY-PQ-1")
+    {
+        let (hrp, seed_bytes) = bech32_decode(trimmed)?;
+        if hrp != "age-secret-key-pq-" || seed_bytes.len() != 32 {
+            return Err("invalid AGE-SECRET-KEY-PQ-1 secret key".to_string());
+        }
+        let mut seed = [0u8; 32];
+        seed.copy_from_slice(&seed_bytes);
+        let (dk, my_x_sk) = expand_age_pq_seed(&seed);
+        let my_x_pub = x25519_basepoint(&my_x_sk);
+
+        for stanza in &parsed.stanzas {
+            if stanza.kind != "mlkem768x25519" || stanza.args.len() != 1 {
+                continue;
+            }
+            let Ok(enc_arg) = STANDARD_NO_PAD.decode(stanza.args[0].as_bytes()) else {
+                continue;
+            };
+            if enc_arg.len() != 1088 + 32 {
+                continue;
+            }
+            let mut ct_arr = [0u8; 1088];
+            ct_arr.copy_from_slice(&enc_arg[0..1088]);
+            let mut ephem_pub = [0u8; 32];
+            ephem_pub.copy_from_slice(&enc_arg[1088..1120]);
+
+            let mlkem_ss = dk.decapsulate(&ct_arr.into());
+            let x_ss = x25519(&my_x_sk, &ephem_pub);
+            if x_ss == [0u8; 32] {
+                continue;
+            }
+            let mlkem_ss_arr: [u8; 32] = mlkem_ss.into();
+            let combined_ss =
+                combine_mlkem768_x25519(&mlkem_ss_arr, &x_ss, &ephem_pub, &my_x_pub);
+            let wrap_key = hkdf_sha256_32(
+                &combined_ss,
+                &enc_arg,
+                b"age-encryption.org/v1/mlkem768x25519",
+            );
+            if let Ok(plain) = chacha20poly1305_open(&wrap_key, [0u8; 12], &stanza.body)
+                && plain.len() == 16
+            {
+                let mut fk = [0u8; 16];
+                fk.copy_from_slice(&plain);
+                file_key = Some(fk);
+                break;
+            }
+        }
+    } else if trimmed.to_ascii_uppercase().starts_with("AGE-SECRET-KEY-1") {
         let (hrp, sk_bytes) = bech32_decode(trimmed)?;
         if hrp != "age-secret-key-" || sk_bytes.len() != 32 {
             return Err("invalid AGE-SECRET-KEY-1 secret key".to_string());
@@ -1376,5 +1534,31 @@ mod tests {
         let mut bad_aad = aad;
         bad_aad[0] ^= 0x01;
         assert!(chacha20poly1305_open_aad(&key, nonce, &bad_aad, &sealed).is_err());
+    }
+
+    #[test]
+    fn age_encrypts_and_decrypts_mlkem768x25519_hybrid_and_multi_recipient() {
+        let mut rng = lcg_random(0x2026_F1B5);
+        let pq_alice = generate_age_pq_identity(&mut rng);
+        assert!(pq_alice.public_key.starts_with("age1pq1"));
+        assert!(pq_alice.secret_key.starts_with("AGE-SECRET-KEY-PQ-1"));
+        let x_bob = generate_age_identity(&mut rng);
+
+        let recips = vec![
+            parse_age_recipient(&pq_alice.public_key).unwrap(),
+            parse_age_recipient(&x_bob.public_key).unwrap(),
+        ];
+        let msg = b"Confidential PQC-protected soraneDocs distribution payload";
+        let armored = encrypt_age(msg, &recips, true, &mut rng).unwrap();
+        let summary = inspect_age_header(&armored).unwrap();
+        assert_eq!(summary.recipient_count, 2);
+        assert_eq!(summary.recipients[0].kind, "mlkem768x25519");
+        assert_eq!(summary.recipients[1].kind, "X25519");
+
+        assert_eq!(decrypt_age(&armored, &pq_alice.secret_key).unwrap(), msg);
+        assert_eq!(decrypt_age(&armored, &x_bob.secret_key).unwrap(), msg);
+
+        let pq_eve = generate_age_pq_identity(&mut rng);
+        assert!(decrypt_age(&armored, &pq_eve.secret_key).is_err());
     }
 }

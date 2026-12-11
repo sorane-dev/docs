@@ -1616,6 +1616,8 @@ pub enum DetachedSignatureFormat {
     OpenPgpDetached,
     OpenPgpCleartext,
     SshSig,
+    MlDsa65,
+    SlhDsaSha2_128f,
 }
 
 /// Unified verification result for OpenPGP and `SSHSIG` signatures.
@@ -1905,8 +1907,424 @@ pub fn verify_openpgp_detached(
     }
 }
 
+const PQC_SIG_ARMOR: &str = "SORANE PQC SIGNATURE";
+const PQC_PUB_ARMOR: &str = "SORANE PQC PUBLIC KEY";
+
+fn decode_pqc_armor(input: &[u8], expected_label: &str) -> Result<Vec<u8>, String> {
+    if input.len() > MAX_SIGNATURE_BYTES {
+        return Err("armored PQC input exceeds size limit".to_string());
+    }
+    let text = std::str::from_utf8(input).map_err(|_| "armored PQC input is not UTF-8")?;
+    let begin_marker = format!("-----BEGIN {expected_label}-----");
+    let end_marker = format!("-----END {expected_label}-----");
+    let mut lines = text.lines();
+    let mut found_begin = false;
+    for line in &mut lines {
+        if line.trim() == begin_marker {
+            found_begin = true;
+            break;
+        }
+    }
+    if !found_begin {
+        return Err(format!("missing {begin_marker} header"));
+    }
+    let mut b64 = String::new();
+    let mut expected_crc: Option<u32> = None;
+    let mut in_headers = true;
+    let mut found_end = false;
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == end_marker {
+            found_end = true;
+            break;
+        }
+        if in_headers {
+            if trimmed.is_empty() {
+                in_headers = false;
+                continue;
+            }
+            if trimmed.contains(':') {
+                continue;
+            }
+            in_headers = false;
+        }
+        if let Some(crc_b64) = trimmed.strip_prefix('=') {
+            if crc_b64.len() == 4 {
+                let bytes = STANDARD
+                    .decode(crc_b64)
+                    .map_err(|e| format!("invalid PQC CRC24 base64: {e}"))?;
+                if bytes.len() == 3 {
+                    expected_crc =
+                        Some(((bytes[0] as u32) << 16) | ((bytes[1] as u32) << 8) | (bytes[2] as u32));
+                }
+            }
+            continue;
+        }
+        b64.push_str(trimmed);
+    }
+    if !found_end {
+        return Err(format!("missing {end_marker} footer"));
+    }
+    let body = STANDARD
+        .decode(b64.as_bytes())
+        .map_err(|e| format!("invalid PQC armor base64: {e}"))?;
+    if let Some(crc) = expected_crc
+        && crc24_openpgp(&body) != crc
+    {
+        return Err("PQC armor CRC24 checksum mismatch".to_string());
+    }
+    Ok(body)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PqcPublicKeyEnvelope {
+    v: u8,
+    alg: String,
+    label: String,
+    fingerprint: String,
+    pk_b64: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PqcSignatureEnvelope {
+    v: u8,
+    alg: String,
+    namespace: String,
+    fingerprint: String,
+    msg_sha256_b64: String,
+    sig_b64: String,
+}
+
+fn pqc_signing_input(alg: &str, namespace: &str, message: &[u8]) -> (Vec<u8>, [u8; 32]) {
+    let digest: [u8; 32] = Sha256::digest(message).into();
+    let mut input = Vec::with_capacity(64 + alg.len() + namespace.len());
+    input.extend_from_slice(b"SORANE-PQC-DETACHED-V1\0");
+    input.extend_from_slice(alg.as_bytes());
+    input.push(0);
+    input.extend_from_slice(namespace.as_bytes());
+    input.push(0);
+    input.extend_from_slice(&digest);
+    (input, digest)
+}
+
+fn derive_slhdsa_128f_seeds(seed32: &[u8; 32]) -> ([u8; 16], [u8; 16], [u8; 16]) {
+    let mut h = sha2::Sha512::new();
+    h.update(b"sorane-slhdsa-sha2-128f-keygen-v1\0");
+    h.update(seed32);
+    let out: [u8; 64] = h.finalize().into();
+    let mut s1 = [0u8; 16];
+    let mut s2 = [0u8; 16];
+    let mut s3 = [0u8; 16];
+    s1.copy_from_slice(&out[0..16]);
+    s2.copy_from_slice(&out[16..32]);
+    s3.copy_from_slice(&out[32..48]);
+    (s1, s2, s3)
+}
+
+/// Export an `ML-DSA-65` public key envelope from a 32-byte seed. Returns `(armored_pem, sha256_fingerprint)`.
+pub fn export_mldsa65_public_key(seed: &[u8; 32], label: &str) -> Result<(String, String), String> {
+    use ml_dsa::{Keypair as _, MlDsa65, SigningKey};
+    let sk = SigningKey::<MlDsa65>::from_seed(&(*seed).into());
+    let vk_bytes = sk.verifying_key().encode();
+    let fp = hex_upper(&Sha256::digest(vk_bytes.as_slice()));
+    let env = PqcPublicKeyEnvelope {
+        v: 1,
+        alg: "ML-DSA-65".to_string(),
+        label: label.to_string(),
+        fingerprint: fp.clone(),
+        pk_b64: STANDARD.encode(vk_bytes.as_slice()),
+    };
+    let json = serde_json::to_vec(&env).map_err(|e| e.to_string())?;
+    Ok((encode_ascii_armor(PQC_PUB_ARMOR, &json), fp))
+}
+
+/// Sign `message` with `ML-DSA-65` (FIPS 204) using a 32-byte seed and namespace. Returns `(armored_sig, sha256_fingerprint)`.
+pub fn sign_mldsa65_detached(
+    message: &[u8],
+    seed: &[u8; 32],
+    namespace: &str,
+) -> Result<(String, String), String> {
+    use ml_dsa::{Keypair as _, MlDsa65, SigningKey, signature::Signer as _};
+    let sk = SigningKey::<MlDsa65>::from_seed(&(*seed).into());
+    let vk_bytes = sk.verifying_key().encode();
+    let fp = hex_upper(&Sha256::digest(vk_bytes.as_slice()));
+    let (input, digest) = pqc_signing_input("ML-DSA-65", namespace, message);
+    let sig = sk.sign(&input);
+    let sig_bytes = sig.encode();
+    let env = PqcSignatureEnvelope {
+        v: 1,
+        alg: "ML-DSA-65".to_string(),
+        namespace: namespace.to_string(),
+        fingerprint: fp.clone(),
+        msg_sha256_b64: STANDARD.encode(digest),
+        sig_b64: STANDARD.encode(sig_bytes.as_slice()),
+    };
+    let json = serde_json::to_vec(&env).map_err(|e| e.to_string())?;
+    Ok((encode_ascii_armor(PQC_SIG_ARMOR, &json), fp))
+}
+
+/// Export an `SLH-DSA-SHA2-128f` public key envelope from a 32-byte seed. Returns `(armored_pem, sha256_fingerprint)`.
+pub fn export_slhdsa_sha2_128f_public_key(
+    seed: &[u8; 32],
+    label: &str,
+) -> Result<(String, String), String> {
+    use slh_dsa::signature::Keypair as _;
+    let (s1, s2, s3) = derive_slhdsa_128f_seeds(seed);
+    let sk = slh_dsa::SigningKey::<slh_dsa::Sha2_128f>::slh_keygen_internal(&s1, &s2, &s3);
+    let vk_bytes = sk.verifying_key().to_bytes();
+    let fp = hex_upper(&Sha256::digest(vk_bytes.as_slice()));
+    let env = PqcPublicKeyEnvelope {
+        v: 1,
+        alg: "SLH-DSA-SHA2-128f".to_string(),
+        label: label.to_string(),
+        fingerprint: fp.clone(),
+        pk_b64: STANDARD.encode(vk_bytes.as_slice()),
+    };
+    let json = serde_json::to_vec(&env).map_err(|e| e.to_string())?;
+    Ok((encode_ascii_armor(PQC_PUB_ARMOR, &json), fp))
+}
+
+/// Derive raw encoded `ML-DSA-65` public key bytes from a 32-byte seed.
+pub fn mldsa65_public_key_bytes(seed: &[u8; 32]) -> Vec<u8> {
+    use ml_dsa::{Keypair as _, MlDsa65, SigningKey};
+    let sk = SigningKey::<MlDsa65>::from_seed(&(*seed).into());
+    sk.verifying_key().encode().as_slice().to_vec()
+}
+
+/// Sign raw `message` bytes with `ML-DSA-65` from a 32-byte seed.
+pub fn sign_mldsa65_raw(seed: &[u8; 32], message: &[u8]) -> Vec<u8> {
+    use ml_dsa::{MlDsa65, SigningKey, signature::Signer as _};
+    let sk = SigningKey::<MlDsa65>::from_seed(&(*seed).into());
+    sk.sign(message).encode().as_slice().to_vec()
+}
+
+/// Verify a raw `ML-DSA-65` signature over `message` with raw encoded public key bytes.
+pub fn verify_mldsa65_raw(pk_bytes: &[u8], message: &[u8], sig_raw: &[u8]) -> bool {
+    use ml_dsa::{MlDsa65, Signature, VerifyingKey, signature::Verifier as _};
+    let (Ok(enc_vk), Ok(sig)) = (
+        ml_dsa::EncodedVerifyingKey::<MlDsa65>::try_from(pk_bytes),
+        Signature::<MlDsa65>::try_from(sig_raw),
+    ) else {
+        return false;
+    };
+    let vk = VerifyingKey::<MlDsa65>::decode(&enc_vk);
+    vk.verify(message, &sig).is_ok()
+}
+
+/// Verify a raw `SLH-DSA-SHA2-128f` signature over `message` with raw encoded public key bytes.
+pub fn verify_slhdsa_128f_raw(pk_bytes: &[u8], message: &[u8], sig_raw: &[u8]) -> bool {
+    use slh_dsa::signature::Verifier as _;
+    let (Ok(vk), Ok(sig)) = (
+        slh_dsa::VerifyingKey::<slh_dsa::Sha2_128f>::try_from(pk_bytes),
+        slh_dsa::Signature::<slh_dsa::Sha2_128f>::try_from(sig_raw),
+    ) else {
+        return false;
+    };
+    vk.verify(message, &sig).is_ok()
+}
+
+/// Sign `message` with `SLH-DSA-SHA2-128f` (FIPS 205) using a 32-byte seed and namespace. Returns `(armored_sig, sha256_fingerprint)`.
+pub fn sign_slhdsa_sha2_128f_detached(
+    message: &[u8],
+    seed: &[u8; 32],
+    namespace: &str,
+) -> Result<(String, String), String> {
+    use slh_dsa::signature::{Keypair as _, Signer as _};
+    let (s1, s2, s3) = derive_slhdsa_128f_seeds(seed);
+    let sk = slh_dsa::SigningKey::<slh_dsa::Sha2_128f>::slh_keygen_internal(&s1, &s2, &s3);
+    let vk_bytes = sk.verifying_key().to_bytes();
+    let fp = hex_upper(&Sha256::digest(vk_bytes.as_slice()));
+    let (input, digest) = pqc_signing_input("SLH-DSA-SHA2-128f", namespace, message);
+    let sig = sk.sign(&input);
+    let sig_bytes = sig.to_bytes();
+    let env = PqcSignatureEnvelope {
+        v: 1,
+        alg: "SLH-DSA-SHA2-128f".to_string(),
+        namespace: namespace.to_string(),
+        fingerprint: fp.clone(),
+        msg_sha256_b64: STANDARD.encode(digest),
+        sig_b64: STANDARD.encode(sig_bytes.as_slice()),
+    };
+    let json = serde_json::to_vec(&env).map_err(|e| e.to_string())?;
+    Ok((encode_ascii_armor(PQC_SIG_ARMOR, &json), fp))
+}
+
+/// Verify a `SORANE PQC SIGNATURE` detached signature (`ML-DSA-65` or `SLH-DSA-SHA2-128f`).
+pub fn verify_pqc_detached(
+    message: &[u8],
+    sig_bytes: &[u8],
+    public_key_bytes: Option<&[u8]>,
+    expected_namespace: Option<&str>,
+) -> DetachedSignatureVerification {
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+
+    let armor_body = match decode_pqc_armor(sig_bytes, PQC_SIG_ARMOR) {
+        Ok(body) => body,
+        Err(e) => {
+            return DetachedSignatureVerification {
+                format: DetachedSignatureFormat::MlDsa65,
+                verified: false,
+                crypto_valid: false,
+                trusted_signer_matched: None,
+                signer_identity: None,
+                key_fingerprint: None,
+                algorithm: None,
+                hash_algorithm: Some("SHA-256".to_string()),
+                created_unix: None,
+                namespace: None,
+                errors: vec![e],
+                warnings,
+            };
+        }
+    };
+
+    let sig_env: PqcSignatureEnvelope = match serde_json::from_slice(&armor_body) {
+        Ok(v) => v,
+        Err(e) => {
+            return DetachedSignatureVerification {
+                format: DetachedSignatureFormat::MlDsa65,
+                verified: false,
+                crypto_valid: false,
+                trusted_signer_matched: None,
+                signer_identity: None,
+                key_fingerprint: None,
+                algorithm: None,
+                hash_algorithm: Some("SHA-256".to_string()),
+                created_unix: None,
+                namespace: None,
+                errors: vec![format!("invalid PQC signature JSON: {e}")],
+                warnings,
+            };
+        }
+    };
+
+    let format = match sig_env.alg.as_str() {
+        "ML-DSA-65" => DetachedSignatureFormat::MlDsa65,
+        "SLH-DSA-SHA2-128f" => DetachedSignatureFormat::SlhDsaSha2_128f,
+        other => {
+            return DetachedSignatureVerification {
+                format: DetachedSignatureFormat::MlDsa65,
+                verified: false,
+                crypto_valid: false,
+                trusted_signer_matched: None,
+                signer_identity: None,
+                key_fingerprint: Some(sig_env.fingerprint),
+                algorithm: Some(other.to_string()),
+                hash_algorithm: Some("SHA-256".to_string()),
+                created_unix: None,
+                namespace: Some(sig_env.namespace),
+                errors: vec![format!("unsupported PQC signature algorithm {other}")],
+                warnings,
+            };
+        }
+    };
+
+    if let Some(ns) = expected_namespace
+        && sig_env.namespace != ns
+    {
+        errors.push(format!(
+            "namespace mismatch: expected {ns:?}, got {:?}",
+            sig_env.namespace
+        ));
+    }
+
+    let (input, actual_digest) = pqc_signing_input(&sig_env.alg, &sig_env.namespace, message);
+    if STANDARD.encode(actual_digest) != sig_env.msg_sha256_b64 {
+        errors.push("message SHA-256 digest mismatch".to_string());
+    }
+
+    let mut crypto_valid = false;
+    let mut trusted_signer_matched = None;
+    let mut signer_identity = None;
+
+    if let Some(pk_raw) = public_key_bytes {
+        match decode_pqc_armor(pk_raw, PQC_PUB_ARMOR)
+            .ok()
+            .and_then(|body| serde_json::from_slice::<PqcPublicKeyEnvelope>(&body).ok())
+        {
+            Some(pk_env) => {
+                signer_identity = Some(pk_env.label.clone());
+                if pk_env.alg != sig_env.alg {
+                    errors.push(format!(
+                        "public key algorithm {} does not match signature algorithm {}",
+                        pk_env.alg, sig_env.alg
+                    ));
+                    trusted_signer_matched = Some(false);
+                } else if let (Ok(pk_bytes), Ok(sig_raw)) = (
+                    STANDARD.decode(pk_env.pk_b64.as_bytes()),
+                    STANDARD.decode(sig_env.sig_b64.as_bytes()),
+                ) {
+                    let fp = hex_upper(&Sha256::digest(&pk_bytes));
+                    trusted_signer_matched = Some(fp == sig_env.fingerprint);
+                    if fp != sig_env.fingerprint {
+                        errors.push("public key fingerprint does not match signature".to_string());
+                    } else if sig_env.alg == "ML-DSA-65" {
+                        use ml_dsa::{MlDsa65, Signature, VerifyingKey, signature::Verifier as _};
+                        if let (Ok(enc_vk), Ok(sig)) = (
+                            ml_dsa::EncodedVerifyingKey::<MlDsa65>::try_from(pk_bytes.as_slice()),
+                            Signature::<MlDsa65>::try_from(sig_raw.as_slice()),
+                        ) {
+                            let vk = VerifyingKey::<MlDsa65>::decode(&enc_vk);
+                            if vk.verify(&input, &sig).is_ok() {
+                                crypto_valid = true;
+                            } else {
+                                errors.push("ML-DSA-65 signature verification failed".to_string());
+                            }
+                        } else {
+                            errors.push("malformed ML-DSA-65 key or signature length".to_string());
+                        }
+                    } else {
+                        use slh_dsa::signature::Verifier as _;
+                        if let (Ok(vk), Ok(sig)) = (
+                            slh_dsa::VerifyingKey::<slh_dsa::Sha2_128f>::try_from(pk_bytes.as_slice()),
+                            slh_dsa::Signature::<slh_dsa::Sha2_128f>::try_from(sig_raw.as_slice()),
+                        ) {
+                            if vk.verify(&input, &sig).is_ok() {
+                                crypto_valid = true;
+                            } else {
+                                errors.push(
+                                    "SLH-DSA-SHA2-128f signature verification failed".to_string(),
+                                );
+                            }
+                        } else {
+                            errors.push(
+                                "malformed SLH-DSA-SHA2-128f key or signature length".to_string(),
+                            );
+                        }
+                    }
+                } else {
+                    errors.push("invalid base64 in PQC public key or signature".to_string());
+                }
+            }
+            None => {
+                errors.push("invalid SORANE PQC PUBLIC KEY armor".to_string());
+                trusted_signer_matched = Some(false);
+            }
+        }
+    } else {
+        warnings.push("No PQC public key provided; cryptographic signature not verified.".to_string());
+    }
+
+    let verified = crypto_valid && errors.is_empty() && trusted_signer_matched == Some(true);
+    DetachedSignatureVerification {
+        format,
+        verified,
+        crypto_valid,
+        trusted_signer_matched,
+        signer_identity,
+        key_fingerprint: Some(sig_env.fingerprint),
+        algorithm: Some(sig_env.alg),
+        hash_algorithm: Some("SHA-256".to_string()),
+        created_unix: None,
+        namespace: Some(sig_env.namespace),
+        errors,
+        warnings,
+    }
+}
+
 /// Auto-detect and verify a detached OpenPGP signature, OpenPGP cleartext message,
-/// or OpenSSH `SSHSIG` signature.
+/// OpenSSH `SSHSIG` signature, or `SORANE PQC SIGNATURE` (`ML-DSA-65` / `SLH-DSA-SHA2-128f`).
 pub fn verify_detached_signature(
     message: &[u8],
     sig_bytes: &[u8],
@@ -1914,6 +2332,10 @@ pub fn verify_detached_signature(
     expected_namespace: Option<&str>,
 ) -> DetachedSignatureVerification {
     if std::str::from_utf8(sig_bytes)
+        .is_ok_and(|s| s.contains("-----BEGIN SORANE PQC SIGNATURE-----"))
+    {
+        verify_pqc_detached(message, sig_bytes, public_key_or_allowed_signers, expected_namespace)
+    } else if std::str::from_utf8(sig_bytes)
         .is_ok_and(|s| s.contains("-----BEGIN SSH SIGNATURE-----"))
     {
         let allowed = public_key_or_allowed_signers
