@@ -108,13 +108,60 @@ pub fn normalised_html(text: &str) -> String {
 /// Same as [`normalised_html`] with GFM extensions (tables, strikethrough, tasklists) enabled.
 #[doc(hidden)]
 pub fn normalised_gfm_html(text: &str) -> String {
-    use pulldown_cmark::{Options, Parser, html};
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
     let opts = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES;
+    let mut body_events = Vec::new();
+    let mut def_events: HashMap<String, Vec<Event<'_>>> = HashMap::new();
+    let mut ref_order: Vec<String> = Vec::new();
+    let mut active_def: Option<(String, usize, Vec<Event<'_>>)> = None;
+    for event in Parser::new_ext(text, opts) {
+        if let Some((_label, depth, buf)) = active_def.as_mut() {
+            match &event {
+                Event::Start(Tag::FootnoteDefinition(_)) => *depth += 1,
+                Event::End(TagEnd::FootnoteDefinition) => {
+                    *depth -= 1;
+                    if *depth == 0 {
+                        buf.push(event);
+                        let (label, _, events) = active_def.take().unwrap();
+                        def_events.entry(label).or_insert(events);
+                        continue;
+                    }
+                }
+                Event::FootnoteReference(ref_label) => {
+                    let s = ref_label.to_string();
+                    if !ref_order.contains(&s) {
+                        ref_order.push(s);
+                    }
+                }
+                _ => {}
+            }
+            buf.push(event);
+        } else {
+            match &event {
+                Event::Start(Tag::FootnoteDefinition(label)) => {
+                    active_def = Some((label.to_string(), 1, vec![event]));
+                }
+                Event::FootnoteReference(label) => {
+                    let s = label.to_string();
+                    if !ref_order.contains(&s) {
+                        ref_order.push(s);
+                    }
+                    body_events.push(event);
+                }
+                _ => body_events.push(event),
+            }
+        }
+    }
+    for label in ref_order {
+        if let Some(events) = def_events.remove(&label) {
+            body_events.extend(events);
+        }
+    }
     let mut out = String::new();
-    html::push_html(&mut out, Parser::new_ext(text, opts));
+    html::push_html(&mut out, body_events.into_iter());
     let mut normalised = String::new();
     let mut rest = out.as_str();
     while !rest.is_empty() {
