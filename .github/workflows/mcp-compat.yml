@@ -52,6 +52,10 @@ jobs:
             tools_security::tests::encrypted_envelope_tools_roundtrip_age_and_openpgp_v6 \
             | tee "$RUNNER_TEMP/sorane-document-security.log"
           grep -F 'test result: ok. 2 passed;' "$RUNNER_TEMP/sorane-document-security.log"
+      - name: Test OpenPGP interoperability with GnuPG
+        run: |
+          gpg --version
+          cargo test --locked -p sorane-pki --test openpgp_gnupg -- --ignored
       - run: cargo build --locked -p ibis-mcp --bin ibisOffice-mcp
       - name: Check MCP 2025-11-25 and 2026-07-28 compatibility
         run: bash scripts/check-mcp-conformance.sh

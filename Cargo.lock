@@ -17585,6 +17585,7 @@ dependencies = [
  "sha2 0.10.9",
  "sorane-format-kit",
  "subtle",
+ "tempfile",
  "x509-cert",
  "x509-ocsp",
 ]
