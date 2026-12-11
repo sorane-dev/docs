@@ -2153,7 +2153,7 @@ impl SoraneWorkspace {
         {
             let vault = self.vault.as_ref()?;
             let rel = vault.relative_path_for(template_path)?;
-            vault.web_file_bytes(&rel).map(|b| String::from_utf8_lossy(b).into_owned())
+            vault.bytes_for(&rel).map(|b| String::from_utf8_lossy(&b).into_owned())
         }
     }
 
@@ -2215,7 +2215,6 @@ impl SoraneWorkspace {
                 Some(full_path),
                 rel.clone(),
                 content.into_bytes(),
-                false,
                 window,
                 cx,
             );

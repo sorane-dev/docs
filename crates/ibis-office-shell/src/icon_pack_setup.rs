@@ -477,7 +477,6 @@ pub fn download_and_install(entry: &IconPackEntry) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     #[test]
     fn parses_list_and_extracts_safe_svgs_from_zip() {
@@ -490,18 +489,17 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].provider, "dads");
 
-        let mut buf = Vec::new();
-        {
-            let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
-            let opts = zip::write::SimpleFileOptions::default();
-            zw.start_file("repo-main/assets/My Icon.svg", opts).unwrap();
-            zw.write_all(b"<svg xmlns='http://www.w3.org/2000/svg'><rect width='10' height='10'/></svg>").unwrap();
-            zw.start_file("repo-main/LICENSE", opts).unwrap();
-            zw.write_all(b"MIT License").unwrap();
-            zw.start_file("repo-main/invalid.svg", opts).unwrap();
-            zw.write_all(b"not an svg").unwrap();
-            zw.finish().unwrap();
-        }
+        let mut zw = ibis_ooxml::zip::Writer::new();
+        let meta = ibis_ooxml::zip::EntryMeta::default;
+        zw.add(
+            "repo-main/assets/My Icon.svg",
+            meta(),
+            b"<svg xmlns='http://www.w3.org/2000/svg'><rect width='10' height='10'/></svg>",
+        )
+        .unwrap();
+        zw.add("repo-main/LICENSE", meta(), b"MIT License").unwrap();
+        zw.add("repo-main/invalid.svg", meta(), b"not an svg").unwrap();
+        let buf = zw.finish().unwrap();
 
         let tmp = std::env::temp_dir().join(format!("sorane-icon-pack-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
