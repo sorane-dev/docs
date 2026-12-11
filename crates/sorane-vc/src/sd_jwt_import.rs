@@ -969,6 +969,14 @@ pub fn parse_mdoc_text(
     parse_mdoc_bytes(&decode_mdoc_text(input)?, issuer_jwk_json)
 }
 
+/// Algorithm-agile variant of [`parse_mdoc_text`] accepting any [`crate::sd_jwt_mdoc::CoseDeviceVerifier`].
+pub fn parse_mdoc_text_with_verifier(
+    input: &str,
+    verifier: Option<&dyn crate::sd_jwt_mdoc::CoseDeviceVerifier>,
+) -> Result<ParsedCredential, String> {
+    parse_mdoc_bytes_with_verifier(&decode_mdoc_text(input)?, verifier)
+}
+
 /// Reads a single mdoc or single-document DeviceResponse for diagnostic comparisons.
 pub fn parse_single_mdoc_text(
     input: &str,
@@ -982,6 +990,15 @@ pub fn parse_single_mdoc_bytes(
     bytes: &[u8],
     issuer_jwk_json: Option<&str>,
 ) -> Result<ParsedCredential, String> {
+    parse_single_mdoc_bytes_with_verifier(bytes, issuer_jwk_json, None)
+}
+
+/// Algorithm-agile variant of [`parse_single_mdoc_bytes`] accepting an optional [`crate::sd_jwt_mdoc::CoseDeviceVerifier`].
+pub fn parse_single_mdoc_bytes_with_verifier(
+    bytes: &[u8],
+    issuer_jwk_json: Option<&str>,
+    verifier: Option<&dyn crate::sd_jwt_mdoc::CoseDeviceVerifier>,
+) -> Result<ParsedCredential, String> {
     let root = decode_cbor(bytes)?;
     if let Some(documents) = root.map_get("documents")
         && !documents.as_array().is_some_and(|docs| docs.len() == 1)
@@ -993,7 +1010,7 @@ pub fn parse_single_mdoc_bytes(
     if document.map_get("docType").and_then(CborValue::as_text).is_none() {
         return Err("missing mDOC docType".into());
     }
-    parse_mdoc_document(&root, issuer_jwk_json)
+    parse_mdoc_document_with_verifier(&root, issuer_jwk_json, verifier)
 }
 
 fn decode_mdoc_text(input: &str) -> Result<Vec<u8>, String> {
@@ -1040,12 +1057,21 @@ pub fn parse_mdoc_bytes(
     cbor_bytes: &[u8],
     issuer_jwk_json: Option<&str>,
 ) -> Result<ParsedCredential, String> {
-    parse_mdoc_document(&decode_cbor(cbor_bytes)?, issuer_jwk_json)
+    parse_mdoc_document_with_verifier(&decode_cbor(cbor_bytes)?, issuer_jwk_json, None)
 }
 
-fn parse_mdoc_document(
+/// Algorithm-agile variant of [`parse_mdoc_bytes`] accepting any [`crate::sd_jwt_mdoc::CoseDeviceVerifier`].
+pub fn parse_mdoc_bytes_with_verifier(
+    cbor_bytes: &[u8],
+    verifier: Option<&dyn crate::sd_jwt_mdoc::CoseDeviceVerifier>,
+) -> Result<ParsedCredential, String> {
+    parse_mdoc_document_with_verifier(&decode_cbor(cbor_bytes)?, None, verifier)
+}
+
+fn parse_mdoc_document_with_verifier(
     root: &CborValue,
     issuer_jwk_json: Option<&str>,
+    verifier: Option<&dyn crate::sd_jwt_mdoc::CoseDeviceVerifier>,
 ) -> Result<ParsedCredential, String> {
     let doc = if let Some(docs) = root.map_get("documents").and_then(CborValue::as_array) {
         docs.first()
@@ -1105,9 +1131,7 @@ fn parse_mdoc_document(
                 }
             }
 
-            if let Some(sb) = sig_bytes
-                && sb.len() == 64
-            {
+            if let Some(sb) = sig_bytes {
                 let sig_structure = CborValue::Array(vec![
                     CborValue::Text("Signature1".into()),
                     CborValue::Bytes(protected.to_vec()),
@@ -1115,16 +1139,33 @@ fn parse_mdoc_document(
                     CborValue::Bytes(pb.to_vec()),
                 ]);
                 let tbs = encode_cbor(&sig_structure);
-                let mut sig = [0u8; 64];
-                sig.copy_from_slice(sb);
+                let protected_alg = decode_cbor(protected)
+                    .ok()
+                    .and_then(|m| match m.map_get_int(1) {
+                        Some(CborValue::Unsigned(u)) => Some(*u as i128),
+                        Some(CborValue::Negative(n)) => Some(*n),
+                        _ => None,
+                    });
 
-                if let Some((px, py)) = issuer_jwk_json.and_then(parse_p256_public_coords_from_jwk) {
-                    signature_valid = Some(verify_es256(&px, &py, &tbs, &sig));
-                } else {
-                    let demo = Es256KeyPair::demo_issuer_key();
-                    if verify_es256(&demo.x, &demo.y, &tbs, &sig) {
-                        signature_valid = Some(true);
+                if let Some(v) = verifier {
+                    signature_valid = Some(
+                        protected_alg == Some(v.cose_alg())
+                            && v.verify_cose_sig_structure(&tbs, sb),
+                    );
+                } else if sb.len() == 64 && protected_alg == Some(-7) {
+                    let mut sig = [0u8; 64];
+                    sig.copy_from_slice(sb);
+
+                    if let Some((px, py)) = issuer_jwk_json.and_then(parse_p256_public_coords_from_jwk) {
+                        signature_valid = Some(verify_es256(&px, &py, &tbs, &sig));
+                    } else {
+                        let demo = Es256KeyPair::demo_issuer_key();
+                        if verify_es256(&demo.x, &demo.y, &tbs, &sig) {
+                            signature_valid = Some(true);
+                        }
                     }
+                } else if issuer_jwk_json.is_some() {
+                    signature_valid = Some(false);
                 }
             }
         }
