@@ -14,7 +14,6 @@ import {
 import {
   clearKey,
   computeJwkThumbprintShort,
-  pollCrossDeviceRelayOnce,
   signEs256,
   submitOid4vpDirectPost,
   verifyEs256,
@@ -166,21 +165,6 @@ test('sorane-webcrypto-vc.ts rejects invalid JWKs, auto-initializes keys, reject
     const direct = await submitOid4vpDirectPost('https://verifier.example.jp/post', 'vp_token=1');
     assert.equal(direct.relayed, false);
     assert.equal(direct.redirect_uri, 'https://verifier.example.jp/ok');
-
-    const { generateSpotSigningKey } = await import('../../www/spot/relay-auth.js');
-    const signingKey = await generateSpotSigningKey('ES256');
-    globalThis.fetch = async () => new Response('fail', { status: 500 });
-    await assert.rejects(
-      () =>
-        pollCrossDeviceRelayOnce({
-          relayBase: 'https://docs.sorane.dev',
-          tenantId: 't-1',
-          signingKey,
-          session: /** @type {any} */ ({ sessionId: 's-1' }),
-          fetchImpl: globalThis.fetch,
-        }),
-      /500/,
-    );
   } finally {
     globalThis.fetch = origFetch;
   }

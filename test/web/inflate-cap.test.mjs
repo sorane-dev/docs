@@ -2,8 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deflateRawSync } from 'node:zlib';
-import { base64UrlEncode, decompressPayload, inflateRawCapped, MAX_DECOMPRESSED_BYTES } from '../../www/spot/cose-envelope.js';
-import { decodeCompressedManifestParam } from '../../www/spot/tenant-setup.js';
+import { base64UrlEncode, decompressPayload, inflateRawCapped, MAX_DECOMPRESSED_BYTES } from '../../www/sorane-cose-utils.js';
 
 const flagged = (body) => new Uint8Array([0x01, ...body]);
 
@@ -27,8 +26,4 @@ test('decompressPayload keeps ordinary payloads and honours the absolute cap', a
   assert.equal(MAX_DECOMPRESSED_BYTES, 64 * 1024 * 1024);
 });
 
-test('?mz= manifest param may not expand past 1 MiB', async () => {
-  const manifest = { tenant_id: 't', form_id: 'f', version: 1, fields: [], pad: 'a'.repeat(2 * 1024 * 1024) };
-  const mz = base64UrlEncode(deflateRawSync(Buffer.from(JSON.stringify(manifest))));
-  await assert.rejects(decodeCompressedManifestParam(mz), /exceeds/);
-});
+

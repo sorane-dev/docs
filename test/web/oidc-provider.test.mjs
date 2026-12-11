@@ -6,7 +6,7 @@ import {
   buildOidcAuthorizeUrl,
   verifyOidcIdToken,
 } from '../../worker/oidc-provider.js';
-import { base64UrlEncode } from '../../www/spot/cose-envelope.js';
+import { base64UrlEncode } from '../../www/sorane-cose-utils.js';
 
 async function makeEs256Signer(kid = 'es-kid-1') {
   const pair = await crypto.subtle.generateKey(

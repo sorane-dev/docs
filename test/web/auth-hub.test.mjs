@@ -5,7 +5,7 @@ import { dispatchAuthHub } from '../../worker/auth-hub.js';
 import { dispatchGoogleVault } from '../../worker/google-vault.js';
 import { sealSession as sealGitHubSession } from '../../worker/github-vault.js';
 import { createAuthHubClient } from '../../www/sorane-auth-hub.js';
-import { base64UrlEncode } from '../../www/spot/cose-envelope.js';
+import { base64UrlEncode } from '../../www/sorane-cose-utils.js';
 
 function extractCookies(headers) {
   const cookies = [];
