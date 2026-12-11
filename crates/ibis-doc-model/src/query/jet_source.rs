@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-use super::{QColumn, QTable, QType, sqlite_source::dataset_sql_type};
+use super::{QColumn, QTable, QType};
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+use super::{db_workbook, sqlite_source};
 use crate::CellValue;
 use jetdb::{
     BlobValue, ColumnType, ComplexColumn, ComplexValues, MacroDef, MacroStatement, PageReader,
@@ -9,6 +11,7 @@ use jetdb::{
     read_table_def, read_vba_project, table_names,
 };
 use serde_json::json;
+use std::io::Cursor;
 use std::path::Path;
 
 const MAX_TABLES: usize = 1_024;
@@ -16,6 +19,26 @@ const MAX_COLUMNS: usize = 256;
 const MAX_ROWS: usize = 1_048_575;
 const MAX_CELLS: usize = 5_000_000;
 const MAX_TEXT_BYTES: usize = 128 * 1024 * 1024;
+
+fn dataset_sql_type(ty: QType) -> &'static str {
+    match ty {
+        QType::Any => "DYNAMIC",
+        QType::Text => "TEXT",
+        QType::Whole | QType::Int32 | QType::Logical => "INTEGER",
+        _ => "REAL",
+    }
+}
+
+fn charge_dataset_text(row: &[CellValue], budget: &mut usize) -> Result<(), String> {
+    for value in row {
+        if let CellValue::Text(text) = value {
+            *budget = budget
+                .checked_sub(text.len())
+                .ok_or("Access table exceeds the in-memory text limit")?;
+        }
+    }
+    Ok(())
+}
 
 pub fn is_jet_extension(path: &Path) -> bool {
     path.extension().is_some_and(|ext| {
@@ -25,15 +48,8 @@ pub fn is_jet_extension(path: &Path) -> bool {
     })
 }
 
-fn open_jet(path: &Path) -> Result<PageReader, String> {
-    open_jet_with_password(path, None)
-}
-
-fn open_jet_with_password(path: &Path, password: Option<&str>) -> Result<PageReader, String> {
-    if !path.is_file() {
-        return Err("Select a local Microsoft Access (.mdb/.accdb) database file".into());
-    }
-    PageReader::open_with_password(path, password).map_err(|error| match error {
+fn map_jet_open_error(error: jetdb::FileError) -> String {
+    match error {
         jetdb::FileError::PasswordRequired => {
             "Access database is password-protected (password_required)".into()
         }
@@ -44,7 +60,25 @@ fn open_jet_with_password(path: &Path, password: Option<&str>) -> Result<PageRea
             format!("Access database uses unsupported encryption: {reason}")
         }
         other => format!("Failed to open Access database: {other}"),
-    })
+    }
+}
+
+fn open_jet(path: &Path) -> Result<PageReader, String> {
+    open_jet_with_password(path, None)
+}
+
+fn open_jet_with_password(path: &Path, password: Option<&str>) -> Result<PageReader, String> {
+    if !path.is_file() {
+        return Err("Select a local Microsoft Access (.mdb/.accdb) database file".into());
+    }
+    PageReader::open_with_password(path, password).map_err(map_jet_open_error)
+}
+
+fn open_jet_bytes_with_password(
+    bytes: Vec<u8>,
+    password: Option<&str>,
+) -> Result<PageReader, String> {
+    PageReader::open_reader_with_password(Cursor::new(bytes), password).map_err(map_jet_open_error)
 }
 
 pub(crate) fn jet_type_to_qtype(col_type: ColumnType) -> QType {
@@ -166,7 +200,25 @@ pub fn jet_tables(path: &Path) -> Result<Vec<String>, String> {
 /// List user table names in a password-protected Access (.mdb / .accdb) database.
 pub fn jet_tables_with_password(path: &Path, password: Option<&str>) -> Result<Vec<String>, String> {
     let mut reader = open_jet_with_password(path, password)?;
-    let mut names = table_names(&mut reader).map_err(|error| error.to_string())?;
+    jet_tables_from_reader(&mut reader)
+}
+
+/// List user table names in an in-memory Microsoft Access (.mdb / .accdb) database.
+pub fn jet_tables_from_bytes(bytes: Vec<u8>) -> Result<Vec<String>, String> {
+    jet_tables_from_bytes_with_password(bytes, None)
+}
+
+/// List user table names in an in-memory password-protected Access (.mdb / .accdb) database.
+pub fn jet_tables_from_bytes_with_password(
+    bytes: Vec<u8>,
+    password: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let mut reader = open_jet_bytes_with_password(bytes, password)?;
+    jet_tables_from_reader(&mut reader)
+}
+
+fn jet_tables_from_reader(reader: &mut PageReader) -> Result<Vec<String>, String> {
+    let mut names = table_names(reader).map_err(|error| error.to_string())?;
     if names.len() > MAX_TABLES {
         return Err("Access database has too many tables to list".into());
     }
@@ -217,13 +269,23 @@ fn scan_jet_table(
     selected: &[String],
     schema_only: bool,
     password: Option<&str>,
-    mut visit: impl FnMut(&[QColumn], Option<Vec<CellValue>>) -> Result<(), String>,
+    visit: impl FnMut(&[QColumn], Option<Vec<CellValue>>) -> Result<(), String>,
 ) -> Result<usize, String> {
     let mut reader = open_jet_with_password(path, password)?;
-    let catalog = read_catalog(&mut reader).map_err(|error| error.to_string())?;
+    scan_jet_table_from_reader(&mut reader, table, selected, schema_only, visit)
+}
+
+fn scan_jet_table_from_reader(
+    reader: &mut PageReader,
+    table: &str,
+    selected: &[String],
+    schema_only: bool,
+    mut visit: impl FnMut(&[QColumn], Option<Vec<CellValue>>) -> Result<(), String>,
+) -> Result<usize, String> {
+    let catalog = read_catalog(reader).map_err(|error| error.to_string())?;
     let entry = find_table(&catalog, table).map_err(|error| error.to_string())?;
     let table_def =
-        read_table_def(&mut reader, &entry.name, entry.table_page).map_err(|error| error.to_string())?;
+        read_table_def(reader, &entry.name, entry.table_page).map_err(|error| error.to_string())?;
     let (columns, indices) = resolve_projection(&table_def, selected)?;
     visit(&columns, None)?;
     if schema_only {
@@ -237,7 +299,7 @@ fn scan_jet_table(
             let col = &table_def.columns[idx];
             if col.col_type == ColumnType::ComplexType {
                 resolved.push(
-                    read_complex_column(&mut reader, &catalog, &table_def, col)
+                    read_complex_column(reader, &catalog, &table_def, col)
                         .ok()
                         .flatten(),
                 );
@@ -255,7 +317,7 @@ fn scan_jet_table(
         TableRows::new(&table_def, &calculated).with_columns(&indices)
     };
     let mut count = 0usize;
-    while let Some(row) = rows.next_row(&mut reader).map_err(|error| error.to_string())? {
+    while let Some(row) = rows.next_row(reader).map_err(|error| error.to_string())? {
         count += 1;
         if count > MAX_ROWS || columns.len().saturating_mul(count) > MAX_CELLS {
             return Err("Access table exceeds the query editor's row or cell limit".into());
@@ -263,7 +325,7 @@ fn scan_jet_table(
         let mut values = Vec::with_capacity(row.values.len());
         for (pos, val) in row.values.into_iter().enumerate() {
             if let (Some(Some(cc)), Value::Long(complex_id)) = (complex_cols.get(pos), &val) {
-                if let Ok(cv) = cc.values(&mut reader, *complex_id) {
+                if let Ok(cv) = cc.values(reader, *complex_id) {
                     values.push(complex_values_to_cell(cv));
                     continue;
                 }
@@ -347,15 +409,39 @@ pub fn read_jet_table_bounded_with_password(
     max_text: usize,
     password: Option<&str>,
 ) -> Result<QTable, String> {
+    let mut reader = open_jet_with_password(path, password)?;
+    read_jet_table_bounded_from_reader(&mut reader, table, selected, max_cells, max_text)
+}
+
+/// Read one in-memory password-protected Access table within explicit cell and text budgets.
+pub fn read_jet_table_bounded_from_bytes_with_password(
+    bytes: Vec<u8>,
+    table: &str,
+    selected: &[String],
+    max_cells: usize,
+    max_text: usize,
+    password: Option<&str>,
+) -> Result<QTable, String> {
+    let mut reader = open_jet_bytes_with_password(bytes, password)?;
+    read_jet_table_bounded_from_reader(&mut reader, table, selected, max_cells, max_text)
+}
+
+fn read_jet_table_bounded_from_reader(
+    reader: &mut PageReader,
+    table: &str,
+    selected: &[String],
+    max_cells: usize,
+    max_text: usize,
+) -> Result<QTable, String> {
     let mut table_out = QTable::default();
     let mut text_budget = max_text.min(MAX_TEXT_BYTES);
     let mut cell_budget = max_cells.min(MAX_CELLS);
-    visit_jet_table_with_password(path, table, selected, false, password, |columns, row| {
+    scan_jet_table_from_reader(reader, table, selected, false, |columns, row| {
         if let Some(row) = row {
             cell_budget = cell_budget
                 .checked_sub(columns.len())
                 .ok_or("Access table exceeds the in-memory cell limit")?;
-            super::sqlite_source::charge_dataset_text(&row, &mut text_budget)?;
+            charge_dataset_text(&row, &mut text_budget)?;
             table_out.rows.push(row);
         } else {
             table_out.columns = columns.to_vec();
@@ -509,9 +595,27 @@ pub fn jet_inspect_schema_with_password(
     password: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     let mut reader = open_jet_with_password(path, password)?;
+    jet_inspect_schema_from_reader(&mut reader)
+}
+
+/// Inspect schema, relationships, saved queries, forms/reports, and VBA modules in an in-memory Access database.
+pub fn jet_inspect_schema_from_bytes(bytes: Vec<u8>) -> Result<serde_json::Value, String> {
+    jet_inspect_schema_from_bytes_with_password(bytes, None)
+}
+
+/// Inspect schema, relationships, saved queries, forms/reports, and VBA modules in an in-memory password-protected Access database.
+pub fn jet_inspect_schema_from_bytes_with_password(
+    bytes: Vec<u8>,
+    password: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let mut reader = open_jet_bytes_with_password(bytes, password)?;
+    jet_inspect_schema_from_reader(&mut reader)
+}
+
+fn jet_inspect_schema_from_reader(reader: &mut PageReader) -> Result<serde_json::Value, String> {
     let version = format!("{:?}", reader.header().version);
-    let catalog = read_catalog(&mut reader).map_err(|error| error.to_string())?;
-    let mut names = table_names(&mut reader).map_err(|error| error.to_string())?;
+    let catalog = read_catalog(reader).map_err(|error| error.to_string())?;
+    let mut names = table_names(reader).map_err(|error| error.to_string())?;
     if names.len() > MAX_TABLES {
         return Err("Access database has too many tables to inspect".into());
     }
@@ -520,7 +624,7 @@ pub fn jet_inspect_schema_with_password(
     let mut tables = Vec::with_capacity(names.len());
     for name in &names {
         let entry = find_table(&catalog, name).map_err(|error| error.to_string())?;
-        let def = read_table_def(&mut reader, &entry.name, entry.table_page)
+        let def = read_table_def(reader, &entry.name, entry.table_page)
             .map_err(|error| error.to_string())?;
         let columns: Vec<_> = def
             .columns
@@ -564,7 +668,7 @@ pub fn jet_inspect_schema_with_password(
         }));
     }
 
-    let relationships = read_relationships(&mut reader)
+    let relationships = read_relationships(reader)
         .unwrap_or_default()
         .into_iter()
         .map(|rel| {
@@ -580,13 +684,13 @@ pub fn jet_inspect_schema_with_password(
         })
         .collect::<Vec<_>>();
 
-    let queries = read_queries(&mut reader)
+    let queries = read_queries(reader)
         .unwrap_or_default()
         .into_iter()
         .map(|qdef| query_def_to_json(&qdef))
         .collect::<Vec<_>>();
 
-    let forms = list_forms(&mut reader)
+    let forms = list_forms(reader)
         .unwrap_or_default()
         .into_iter()
         .map(|form| {
@@ -597,7 +701,7 @@ pub fn jet_inspect_schema_with_password(
         })
         .collect::<Vec<_>>();
 
-    let vba_modules = read_vba_project(&mut reader)
+    let vba_modules = read_vba_project(reader)
         .ok()
         .map(|proj| {
             proj.modules
@@ -612,13 +716,13 @@ pub fn jet_inspect_schema_with_password(
         })
         .unwrap_or_default();
 
-    let macros: Vec<_> = list_macros(&mut reader)
+    let macros: Vec<_> = list_macros(reader)
         .unwrap_or_default()
         .into_iter()
         .map(|m| m.name)
         .collect();
 
-    let linked_tables = read_linked_tables(&mut reader, &catalog);
+    let linked_tables = read_linked_tables(reader, &catalog);
 
     Ok(json!({
         "format": version,
@@ -720,13 +824,38 @@ pub fn jet_migration_markdown_with_password(
     path: &Path,
     password: Option<&str>,
 ) -> Result<String, String> {
-    use std::fmt::Write as _;
-
     let schema = jet_inspect_schema_with_password(path, password)?;
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("database.mdb");
+    jet_migration_markdown_from_schema(&schema, file_name)
+}
+
+/// Generate a Markdown migration specification with a Mermaid `erDiagram` for an in-memory Access database.
+pub fn jet_migration_markdown_from_bytes(
+    bytes: Vec<u8>,
+    file_name: Option<&str>,
+) -> Result<String, String> {
+    jet_migration_markdown_from_bytes_with_password(bytes, file_name, None)
+}
+
+/// Generate a Markdown migration specification with a Mermaid `erDiagram` for an in-memory password-protected Access database.
+pub fn jet_migration_markdown_from_bytes_with_password(
+    bytes: Vec<u8>,
+    file_name: Option<&str>,
+    password: Option<&str>,
+) -> Result<String, String> {
+    let schema = jet_inspect_schema_from_bytes_with_password(bytes, password)?;
+    jet_migration_markdown_from_schema(&schema, file_name.unwrap_or("database.mdb"))
+}
+
+fn jet_migration_markdown_from_schema(
+    schema: &serde_json::Value,
+    file_name: &str,
+) -> Result<String, String> {
+    use std::fmt::Write as _;
+
     let format = schema["format"].as_str().unwrap_or("Jet");
 
     let mut md = String::new();
@@ -847,7 +976,24 @@ fn blob_value_to_json(val: &BlobValue) -> serde_json::Value {
 /// Extract VBA module source code from an Access database.
 pub fn jet_inspect_vba(path: &Path, module: Option<&str>) -> Result<serde_json::Value, String> {
     let mut reader = open_jet(path)?;
-    let project = match read_vba_project(&mut reader) {
+    jet_inspect_vba_from_reader(&mut reader, module)
+}
+
+/// Extract VBA module source code from an in-memory password-protected Access database.
+pub fn jet_inspect_vba_from_bytes_with_password(
+    bytes: Vec<u8>,
+    module: Option<&str>,
+    password: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let mut reader = open_jet_bytes_with_password(bytes, password)?;
+    jet_inspect_vba_from_reader(&mut reader, module)
+}
+
+fn jet_inspect_vba_from_reader(
+    reader: &mut PageReader,
+    module: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let project = match read_vba_project(reader) {
         Ok(proj) => proj,
         Err(jetdb::FileError::ModuleNotFound { .. }) => {
             return Ok(json!({ "modules": [] }));
@@ -1858,7 +2004,7 @@ pub fn jet_export_bundle_with_password(
                         truncated = true;
                         return Ok(());
                     }
-                    if super::sqlite_source::charge_dataset_text(&row, &mut remaining_text).is_err()
+                    if charge_dataset_text(&row, &mut remaining_text).is_err()
                     {
                         truncated = true;
                         return Ok(());
@@ -1897,6 +2043,10 @@ pub fn jet_export_bundle_with_password(
 
     Ok(bundle)
 }
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod desktop_exports {
+    use super::*;
 
 /// Materialize user tables from an Access (.mdb / .accdb) database into a standalone SQLite file via Turso.
 pub fn jet_export_sqlite(
@@ -2892,8 +3042,12 @@ pub fn jet_export_html_with_password(
         "summary": bundle["summary"].clone(),
     }))
 }
+}
 
-#[cfg(test)]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub use desktop_exports::*;
+
+#[cfg(all(test, any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod tests {
     use super::*;
 

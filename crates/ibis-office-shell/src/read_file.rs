@@ -113,8 +113,6 @@ pub(crate) fn open_document_bytes_with_password(
     data: &[u8],
     password: Option<&str>,
 ) -> Result<Option<CommonOpen>, String> {
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    let _ = password;
     use ibis_formats::docx_convert::DocxConvertFormat;
     if let Some(opened) = ibis_formats::xmlss::try_open(data).map_err(|e| e.to_string())? {
         return Ok(Some(CommonOpen::Standard {
@@ -264,6 +262,43 @@ pub(crate) fn open_document_bytes_with_password(
     if let Some(ext) = extension.filter(|ext| ibis_doc_model::query::is_db_workbook_extension(ext)) {
         let opened = open_db_workbook_bytes(name, ext, base_dir, data, password)?;
         return Ok(Some(CommonOpen::Standard { opened, editable_import: None, bom_format: None, is_law: false }));
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    if ibis_formats::access::is_access(data)
+        || extension.is_some_and(|ext| {
+            ["mdb", "accdb", "mde", "accde"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+    {
+        let opened = ibis_formats::access::open_workbook_with_password(data, password).map_err(
+            |err| {
+                let msg = err.to_string();
+                if msg.contains("password_required") {
+                    NEEDS_PASSWORD.to_string()
+                } else if msg.contains("invalid_password") {
+                    WRONG_PASSWORD.to_string()
+                } else {
+                    msg
+                }
+            },
+        )?;
+        return Ok(Some(CommonOpen::Standard {
+            opened,
+            editable_import: None,
+            bom_format: None,
+            is_law: false,
+        }));
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("dbf")) || ibis_formats::gis::is_dbf(data) {
+        let opened = ibis_formats::gis::open_dbf_workbook(data).map_err(|e| e.to_string())?;
+        return Ok(Some(CommonOpen::Standard {
+            opened,
+            editable_import: None,
+            bom_format: None,
+            is_law: false,
+        }));
     }
     if let Some(format) = editable_import {
         let opened = format.open(data, base_dir).map_err(|e| e.to_string())?;
@@ -1263,6 +1298,40 @@ mod hancom_tests {
         let flow = loaded.presentation.flow.as_ref().unwrap();
         assert!(matches!(&flow.body[0], ibis_doc_model::Block::Paragraph(p) if p.text() == "신청서"));
     }
+}
+
+pub(crate) fn static_triage_warning(data: &[u8], extension: Option<&str>) -> Option<String> {
+    let ext = extension?.to_ascii_lowercase();
+    let report = match ext.as_str() {
+        "docx" | "xlsx" | "pptx" | "docm" | "xlsm" | "pptm" => {
+            ibis_formats::static_triage::triage_ooxml_bytes(data).ok()?
+        }
+        "pdf" => ibis_formats::static_triage::triage_pdf_bytes(data),
+        "csv" => ibis_formats::static_triage::triage_csv_bytes(data),
+        _ => return None,
+    };
+    let risky: Vec<_> = report
+        .signals
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.severity,
+                ibis_formats::static_triage::TriageSeverity::High
+                    | ibis_formats::static_triage::TriageSeverity::Medium
+            )
+        })
+        .collect();
+    if risky.is_empty() {
+        return None;
+    }
+    let first = &risky[0];
+    Some(crate::i18n::format(
+        "editor.static-triage-warning",
+        &[
+            ("count", &risky.len().to_string()),
+            ("first", &format!("{}: {}", first.category, first.detail)),
+        ],
+    ))
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]

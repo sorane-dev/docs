@@ -12,7 +12,6 @@
 //!   section headings, table styles, running header & right-aligned page footer).
 
 use std::collections::BTreeMap;
-use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 
 use ibis_doc_model::{
@@ -1878,20 +1877,35 @@ fn cover_gradient(
 }
 
 fn generate_cover_gradient_png(width: u32, height: u32, target: Rgb) -> Vec<u8> {
-    let blue = image::Rgb([target.r(), target.g(), target.b()]);
-    let white = image::Rgb([255, 255, 255]);
-    let image = image::RgbImage::from_fn(width, height, |x, y| {
+    // PNG packs one palette index per bit, starting at the high bit of each byte.
+    // Pad each scanline independently for page widths that are not a multiple of eight.
+    let stride = width.div_ceil(8) as usize;
+    let mut pixels = vec![0u8; stride * height as usize];
+    for (y, row) in pixels.chunks_exact_mut(stride).enumerate() {
         let progress = y as f32 / height.saturating_sub(1).max(1) as f32;
         let density = (progress / 0.94).min(1.0).powf(2.25);
-        let hash = x.wrapping_mul(374_761_393).wrapping_add(y.wrapping_mul(668_265_263));
-        let hash = (hash ^ (hash >> 13)).wrapping_mul(1_274_126_177);
-        let threshold = ((hash ^ (hash >> 16)) & 0xFFFF) as f32 / 65_536.0;
-        if threshold < density { blue } else { white }
-    });
-    let mut buf = Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgb8(image).write_to(&mut buf, image::ImageFormat::Png)
-        .expect("encode a cover gradient into memory");
-    buf.into_inner()
+        let row_hash = (y as u32).wrapping_mul(668_265_263);
+        for x in 0..width {
+            let hash = x.wrapping_mul(374_761_393).wrapping_add(row_hash);
+            let hash = (hash ^ (hash >> 13)).wrapping_mul(1_274_126_177);
+            let threshold = ((hash ^ (hash >> 16)) & 0xFFFF) as f32 / 65_536.0;
+            if threshold < density {
+                row[(x / 8) as usize] |= 0x80 >> (x % 8);
+            }
+        }
+    }
+
+    let mut buf = Vec::new();
+    let mut encoder = png::Encoder::new(&mut buf, width, height);
+    encoder.set_color(png::ColorType::Indexed);
+    encoder.set_depth(png::BitDepth::One);
+    encoder.set_palette(vec![255, 255, 255, target.r(), target.g(), target.b()]);
+    encoder.set_compression(png::Compression::Balanced);
+    encoder.set_filter(png::Filter::NoFilter);
+    let mut writer = encoder.write_header().expect("encode the cover PNG header");
+    writer.write_image_data(&pixels).expect("encode the cover PNG pixels");
+    writer.finish().expect("finish encoding the cover PNG");
+    buf
 }
 
 pub(super) fn load_image_asset(path: &std::path::Path) -> Option<(MediaFormat, Vec<u8>, u32, u32)> {

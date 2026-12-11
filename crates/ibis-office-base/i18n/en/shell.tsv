@@ -1907,6 +1907,15 @@ xlsx.cbom-reconcile	Reconcile with PKI files…
 xlsx.cbom-select-artifacts	Choose certificates or signature files to reconcile
 xlsx.cbom-reconcile-failed	Could not reconcile with PKI files: {error}
 xlsx.refresh-cbom-migration	Refresh CBOM migration ledger…
+xlsx.cbom-plan	Create PQC plan from profile…
+xlsx.cbom-plan-select-profile	Choose a LedgerProfile (.yaml / .json)
+xlsx.cbom-plan-failed	Could not create PQC plan: {error}
+xlsx.cbom-check	Check CBOM compliance…
+xlsx.cbom-check-select-profile	Choose a ComplianceProfile (.yaml / .json)
+xlsx.cbom-check-failed	Could not check CBOM compliance: {error}
+xlsx.cbom-check-passed	CBOM check passed ({warnings} warning(s)).
+xlsx.cbom-check-has-errors	CBOM check failed: {errors} error(s), {warnings} warning(s).
+editor.static-triage-warning	Security triage warning ({count} finding(s)): {first}
 shell.menu.window-bar	Show Menu Bar in Window
 editor.csv.exceeds-sheet	This CSV exceeds the sheet row limit. Only the initial rows are shown in this read-only preview.
 editor.csv.open-sql	Analyze with SQL

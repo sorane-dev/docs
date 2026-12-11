@@ -995,6 +995,17 @@ const ACCESS: FormatDesc = FormatDesc {
     preview: Some(PreviewHow::MarkdownOnly(crate::access::is_access, crate::access::to_markdown)),
 };
 
+const LEGACY_DB: FormatDesc = FormatDesc {
+    id: "legacy-db",
+    extensions: &["bson", "edb", "pst", "ost"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::legacy_db::is_legacy_db),
+    extract: Some(ExtractHow::SniffOnly(crate::legacy_db::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::legacy_db::is_legacy_db, crate::legacy_db::to_markdown)),
+};
+
 fn export_just_legacy_svg(_ext: Option<&str>, data: &[u8]) -> Result<Option<String>, Error> {
     if crate::just_legacy::is_hanako(data) {
         crate::just_legacy::to_svg(data).map(Some)
@@ -1087,7 +1098,7 @@ const PKI: FormatDesc = FormatDesc {
 pub static EXTRACT_ORDER: &[&FormatDesc] = &[
     &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EGOV_ZIP, &MYNA_ZIP, &TDNET_ZIP, &XBRL_OIM, &MOJ_MAP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
     &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &IDML, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &ISO20022, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &MS_PROJECT, &INFOPATH, &XVCD, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
-    &IWORK, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &CALS_XML, &GTFS, &JUST_LEGACY, &ACCESS, &OASYS, &DICOM, &ARCHIVE, &EMAIL,
+    &IWORK, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &CALS_XML, &GTFS, &JUST_LEGACY, &ACCESS, &LEGACY_DB, &OASYS, &DICOM, &ARCHIVE, &EMAIL,
 ];
 
 /// SVG walk order: the historical `export_svg` chain.
@@ -1102,7 +1113,7 @@ pub static SVG_ORDER: &[&FormatDesc] = &[
 pub static PREVIEW_ORDER: &[&FormatDesc] = &[
     &EMAIL, &ETAX, &EGOV_ZIP, &EGOV_XML, &MYNA_ZIP, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &ISO20022, &SDMX, &XBRL_OIM, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &TDNET_ZIP, &MOJ_MAP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &XVCD, &ONENOTE,
     &MODEL3D, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &PIM, &PUBLISHER, &CALS_XML, &GEOPACKAGE, &HDF5, &CAD, &SHP_ZIP, &KSJ_GEOJSON_ZIP, &GIS,
-    &GTFS, &ACCESS, &ARCHIVE,
+    &GTFS, &ACCESS, &LEGACY_DB, &ARCHIVE,
 ];
 
 /// All descriptors, including picker-only entries such as OASYS.
@@ -1110,7 +1121,7 @@ pub static FORMATS: &[&FormatDesc] = &[
     &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EGOV_ZIP, &MYNA_ZIP, &TDNET_ZIP, &XBRL_OIM, &MOJ_MAP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
     &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &SIMA, &CLOUD_GIS, &JMA_COMMONS, &TRANSIT_EXT, &IDML, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &ISO20022, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &MS_PROJECT, &INFOPATH, &XVCD, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
     &IWORK, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL, &CALS_XML, &GTFS, &JUST_LEGACY,
-    &ACCESS, &OASYS, &DICOM, &PKI,
+    &ACCESS, &LEGACY_DB, &OASYS, &DICOM, &PKI,
 ];
 
 /// Allow-list used by the doc-service extract tools, in the order shown in
@@ -1127,7 +1138,7 @@ const TOOL_EXTRACTABLE_EXTENSIONS: &[&str] = &[
     "one", "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb",
     "ics", "vcf", "p7s", "lzh", "7z", "eml", "msg", "mbox", "dat",
     "drawio", "dio", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "tif", "tiff",
-    "jsd", "jst", "jhd", "jhb", "mdb", "accdb", "mde", "accde",
+    "jsd", "jst", "jhd", "jhb", "mdb", "accdb", "mde", "accde", "bson", "edb", "pst", "ost",
     "sim", "fgb", "pmtiles", "pb", "xvcd",
 ];
 
@@ -1244,6 +1255,12 @@ pub fn open_tabular_workbook(data: &[u8]) -> Result<Option<crate::Opened>, Error
     }
     if crate::access::is_access(data) {
         return crate::access::open_workbook(data).map(Some);
+    }
+    if crate::gis::is_dbf(data) {
+        return crate::gis::open_dbf_workbook(data).map(Some);
+    }
+    if crate::legacy_db::is_legacy_db(data) {
+        return crate::legacy_db::open_workbook(data).map(Some);
     }
     if crate::xbrl::is_xbrl(data) {
         return crate::xbrl::open_workbook(data).map(Some);

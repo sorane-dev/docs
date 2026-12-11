@@ -2351,6 +2351,7 @@ impl BaseEditor {
             } else {
                 crate::read_file::open_document_bytes(name.as_ref(), None, &data)
             };
+            let triage_warning = crate::read_file::static_triage_warning(&data, extension);
             let result = match common {
                 Ok(Some(CommonOpen::Standard { opened, editable_import, bom_format, is_law })) => {
                     opened_import = editable_import;
@@ -2654,6 +2655,8 @@ impl BaseEditor {
                     }
                     if csv_exceeded {
                         this.set_status(crate::i18n::text("editor.csv.exceeds-sheet").to_string(), cx);
+                    } else if let Some(warning) = triage_warning {
+                        this.set_status(warning, cx);
                     }
                     this.web.law_source = law_source;
                     this.bom_source = bom_source;

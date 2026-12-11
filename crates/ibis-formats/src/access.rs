@@ -57,28 +57,23 @@ pub fn to_markdown_with_password(data: &[u8], password: Option<&str>) -> Result<
     md.push_str(&format!("- **Pages:** {}\n", info.page_count));
     md.push_str(&format!("- **File size:** {} bytes\n", data.len()));
 
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     if data.len() <= 256 * 1024 * 1024 {
         let is_ace = data.get(4..).is_some_and(|s| s.starts_with(ACE_MAGIC));
-        let suffix = if is_ace { ".accdb" } else { ".mdb" };
-        if let Ok(mut tmp) = tempfile::Builder::new().suffix(suffix).tempfile() {
-            use std::io::Write as _;
-            if tmp.write_all(data).is_ok() && tmp.flush().is_ok() {
-                let res = ibis_doc_model::query::jet_migration_markdown_with_password(
-                    tmp.path(),
-                    password,
-                );
-                match res {
-                    Ok(extra) if !extra.trim().is_empty() => {
-                        md.push_str("\n---\n\n");
-                        md.push_str(&extra);
-                    }
-                    Err(err) if err.to_ascii_lowercase().contains("password") => {
-                        md.push_str("\n> 注: この Access データベースはパスワードで保護されています。パスワードを指定して開くことができます。\n");
-                    }
-                    _ => {}
-                }
+        let default_name = if is_ace { "database.accdb" } else { "database.mdb" };
+        let res = ibis_doc_model::query::jet_migration_markdown_from_bytes_with_password(
+            data.to_vec(),
+            Some(default_name),
+            password,
+        );
+        match res {
+            Ok(extra) if !extra.trim().is_empty() => {
+                md.push_str("\n---\n\n");
+                md.push_str(&extra);
             }
+            Err(err) if err.to_ascii_lowercase().contains("password") => {
+                md.push_str("\n> 注: この Access データベースはパスワードで保護されています。パスワードを指定して開くことができます。\n");
+            }
+            _ => {}
         }
     }
 
@@ -123,96 +118,203 @@ pub fn open_workbook_with_password(data: &[u8], password: Option<&str>) -> Resul
             crate::workbook_assembly::table_sheet(tpl, info_rows)?,
         ));
 
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         if data.len() <= 256 * 1024 * 1024 {
-            let is_ace = data.get(4..).is_some_and(|s| s.starts_with(ACE_MAGIC));
-            let suffix = if is_ace { ".accdb" } else { ".mdb" };
-            if let Ok(mut tmp) = tempfile::Builder::new().suffix(suffix).tempfile() {
-                use std::io::Write as _;
-                if tmp.write_all(data).is_ok() && tmp.flush().is_ok() {
-                    if let Ok(schema) =
-                        ibis_doc_model::query::jet_inspect_schema_with_password(tmp.path(), password)
-                    {
-                        let mut cat_rows = vec![vec![text_cell("種別"), text_cell("名前")]];
-                        for (kind, key) in [
-                            ("Table", "tables"),
-                            ("Query", "queries"),
-                            ("Form/Report", "forms"),
-                            ("Macro", "macros"),
-                            ("VBA Module", "vba_modules"),
-                        ] {
-                            if let Some(arr) = schema.get(key).and_then(|v| v.as_array()) {
-                                for item in arr {
-                                    let name = item
-                                        .get("name")
-                                        .and_then(|v| v.as_str())
-                                        .or_else(|| item.as_str())
-                                        .unwrap_or("-");
-                                    cat_rows.push(vec![text_cell(kind), text_cell(name)]);
-                                }
+            let schema_res = ibis_doc_model::query::jet_inspect_schema_from_bytes_with_password(
+                data.to_vec(),
+                password,
+            );
+            match schema_res {
+                Ok(schema) => {
+                    let mut cat_rows = vec![vec![text_cell("種別"), text_cell("名前")]];
+                    for (kind, key) in [
+                        ("Table", "tables"),
+                        ("Query", "queries"),
+                        ("Form/Report", "forms"),
+                        ("Macro", "macros"),
+                        ("VBA Module", "vba_modules"),
+                    ] {
+                        if let Some(arr) = schema.get(key).and_then(|v| v.as_array()) {
+                            for item in arr {
+                                let name = item
+                                    .get("name")
+                                    .and_then(|v| v.as_str())
+                                    .or_else(|| item.as_str())
+                                    .unwrap_or("-");
+                                cat_rows.push(vec![text_cell(kind), text_cell(name)]);
                             }
                         }
-                        if cat_rows.len() > 1 {
-                            sheets.push((
-                                "カタログ".to_string(),
-                                crate::workbook_assembly::table_sheet(tpl, cat_rows)?,
-                            ));
-                        }
+                    }
+                    if cat_rows.len() > 1 {
+                        sheets.push((
+                            "カタログ".to_string(),
+                            crate::workbook_assembly::table_sheet(tpl, cat_rows)?,
+                        ));
+                    }
 
-                        if let Some(rels) = schema.get("relationships").and_then(|v| v.as_array())
-                            && !rels.is_empty()
+                    if let Some(rels) = schema.get("relationships").and_then(|v| v.as_array())
+                        && !rels.is_empty()
+                    {
+                        let mut rel_rows = vec![vec![
+                            text_cell("リレーション名"),
+                            text_cell("参照元テーブル"),
+                            text_cell("参照先テーブル"),
+                        ]];
+                        for rel in rels {
+                            rel_rows.push(vec![
+                                text_cell(rel.get("name").and_then(|v| v.as_str()).unwrap_or("-")),
+                                text_cell(rel.get("from_table").and_then(|v| v.as_str()).unwrap_or("-")),
+                                text_cell(rel.get("to_table").and_then(|v| v.as_str()).unwrap_or("-")),
+                            ]);
+                        }
+                        sheets.push((
+                            "リレーションシップ".to_string(),
+                            crate::workbook_assembly::table_sheet(tpl, rel_rows)?,
+                        ));
+                    }
+
+                    if let Some(queries) = schema.get("queries").and_then(|v| v.as_array())
+                        && !queries.is_empty()
+                    {
+                        let mut q_rows = vec![vec![
+                            text_cell("クエリ名"),
+                            text_cell("種別"),
+                            text_cell("アクションクエリ"),
+                            text_cell("SQL"),
+                            text_cell("SQLite互換SQL"),
+                            text_cell("パラメータ数"),
+                        ]];
+                        for q in queries {
+                            let param_count = q
+                                .get("parameters")
+                                .and_then(|v| v.as_array())
+                                .map_or(0, |a| a.len());
+                            q_rows.push(vec![
+                                text_cell(q.get("name").and_then(|v| v.as_str()).unwrap_or("-")),
+                                text_cell(q.get("query_type").and_then(|v| v.as_str()).unwrap_or("-")),
+                                ibis_doc_model::CellValue::Bool(
+                                    q.get("is_action_query").and_then(|v| v.as_bool()).unwrap_or(false),
+                                ),
+                                text_cell(q.get("sql").and_then(|v| v.as_str()).unwrap_or("")),
+                                text_cell(q.get("sqlite_sql").and_then(|v| v.as_str()).unwrap_or("")),
+                                ibis_doc_model::CellValue::Number(param_count as f64),
+                            ]);
+                        }
+                        sheets.push((
+                            "クエリ".to_string(),
+                            crate::workbook_assembly::table_sheet(tpl, q_rows)?,
+                        ));
+                    }
+
+                    if let Some(forms) = schema.get("forms").and_then(|v| v.as_array())
+                        && !forms.is_empty()
+                    {
+                        let mut f_rows = vec![vec![text_cell("名前"), text_cell("種別")]];
+                        for f in forms {
+                            f_rows.push(vec![
+                                text_cell(f.get("name").and_then(|v| v.as_str()).unwrap_or("-")),
+                                text_cell(f.get("object_type").and_then(|v| v.as_str()).unwrap_or("Form")),
+                            ]);
+                        }
+                        sheets.push((
+                            "フォーム・レポート".to_string(),
+                            crate::workbook_assembly::table_sheet(tpl, f_rows)?,
+                        ));
+                    }
+
+                    if let Some(vba) = schema.get("vba_modules").and_then(|v| v.as_array())
+                        && !vba.is_empty()
+                    {
+                        let mut v_rows = vec![vec![text_cell("モジュール名"), text_cell("種別")]];
+                        for m in vba {
+                            v_rows.push(vec![
+                                text_cell(m.get("name").and_then(|v| v.as_str()).unwrap_or("-")),
+                                text_cell(m.get("module_type").and_then(|v| v.as_str()).unwrap_or("Module")),
+                            ]);
+                        }
+                        sheets.push((
+                            "VBAモジュール".to_string(),
+                            crate::workbook_assembly::table_sheet(tpl, v_rows)?,
+                        ));
+                        if let Ok(vba_detail) =
+                            ibis_doc_model::query::jet_inspect_vba_from_bytes_with_password(
+                                data.to_vec(),
+                                None,
+                                password,
+                            )
+                            && let Some(mods) = vba_detail.get("modules").and_then(|v| v.as_array())
+                            && !mods.is_empty()
                         {
-                            let mut rel_rows = vec![vec![
-                                text_cell("リレーション名"),
-                                text_cell("参照元テーブル"),
-                                text_cell("参照先テーブル"),
+                            let mut src_rows = vec![vec![
+                                text_cell("モジュール名"),
+                                text_cell("種別"),
+                                text_cell("行数"),
+                                text_cell("ソースコード"),
                             ]];
-                            for rel in rels {
-                                rel_rows.push(vec![
-                                    text_cell(rel.get("name").and_then(|v| v.as_str()).unwrap_or("-")),
-                                    text_cell(rel.get("from_table").and_then(|v| v.as_str()).unwrap_or("-")),
-                                    text_cell(rel.get("to_table").and_then(|v| v.as_str()).unwrap_or("-")),
+                            for m in mods {
+                                let src = m.get("source").and_then(|v| v.as_str()).unwrap_or("");
+                                let line_count = src.lines().count();
+                                let bounded: String = src.chars().take(32_000).collect();
+                                src_rows.push(vec![
+                                    text_cell(m.get("name").and_then(|v| v.as_str()).unwrap_or("-")),
+                                    text_cell(m.get("module_type").and_then(|v| v.as_str()).unwrap_or("Module")),
+                                    ibis_doc_model::CellValue::Number(line_count as f64),
+                                    text_cell(&bounded),
                                 ]);
                             }
                             sheets.push((
-                                "リレーションシップ".to_string(),
-                                crate::workbook_assembly::table_sheet(tpl, rel_rows)?,
+                                "VBAソース".to_string(),
+                                crate::workbook_assembly::table_sheet(tpl, src_rows)?,
                             ));
                         }
                     }
+                }
+                Err(err)
+                    if err.contains("password_required") || err.contains("invalid_password") =>
+                {
+                    return Err(Error::new(err));
+                }
+                Err(_) => {}
+            }
 
-                    if let Ok(tables) =
-                        ibis_doc_model::query::jet_tables_with_password(tmp.path(), password)
-                    {
-                        for tname in tables.into_iter().take(32) {
-                            if let Ok(qtable) =
-                                ibis_doc_model::query::read_jet_table_bounded_with_password(
-                                    tmp.path(),
-                                    &tname,
-                                    &[],
-                                    50_000,
-                                    8 * 1024 * 1024,
-                                    password,
-                                )
-                            {
-                                let headers: Vec<ibis_doc_model::CellValue> =
-                                    qtable.names().into_iter().map(|n| text_cell(&n)).collect();
-                                if headers.is_empty() {
-                                    continue;
-                                }
-                                let mut trows = vec![headers];
-                                for row in qtable.rows.into_iter().take(1_000) {
-                                    trows.push(row);
-                                }
-                                let sname: String = tname.chars().take(31).collect();
-                                sheets.push((
-                                    sname,
-                                    crate::workbook_assembly::table_sheet(tpl, trows)?,
-                                ));
+            match ibis_doc_model::query::jet_tables_from_bytes_with_password(
+                data.to_vec(),
+                password,
+            ) {
+                Ok(tables) => {
+                    for tname in tables.into_iter().take(32) {
+                        if let Ok(qtable) =
+                            ibis_doc_model::query::read_jet_table_bounded_from_bytes_with_password(
+                                data.to_vec(),
+                                &tname,
+                                &[],
+                                50_000,
+                                8 * 1024 * 1024,
+                                password,
+                            )
+                        {
+                            let headers: Vec<ibis_doc_model::CellValue> =
+                                qtable.names().into_iter().map(|n| text_cell(&n)).collect();
+                            if headers.is_empty() {
+                                continue;
                             }
+                            let mut trows = vec![headers];
+                            for row in qtable.rows.into_iter().take(1_000) {
+                                trows.push(row);
+                            }
+                            let sname: String = tname.chars().take(31).collect();
+                            sheets.push((
+                                sname,
+                                crate::workbook_assembly::table_sheet(tpl, trows)?,
+                            ));
                         }
                     }
                 }
+                Err(err)
+                    if err.contains("password_required") || err.contains("invalid_password") =>
+                {
+                    return Err(Error::new(err));
+                }
+                Err(_) => {}
             }
         }
 
@@ -252,5 +354,23 @@ mod tests {
 
         let wb = open_workbook(&accdb).unwrap();
         assert!(!wb.presentation.slides.is_empty());
+    }
+
+    #[test]
+    fn opens_sample_password_accdb_and_propagates_errors() {
+        let Some(path) = ibis_doc_model::test_fixture::path("access320/ace-password.accdb") else {
+            return;
+        };
+        let bytes = std::fs::read(&path).unwrap();
+        let err_none = open_workbook_with_password(&bytes, None)
+            .err()
+            .expect("expected password_required error");
+        assert!(err_none.to_string().contains("password_required"), "{err_none}");
+        let err_wrong = open_workbook_with_password(&bytes, Some("not-it"))
+            .err()
+            .expect("expected invalid_password error");
+        assert!(err_wrong.to_string().contains("invalid_password"), "{err_wrong}");
+        let wb = open_workbook_with_password(&bytes, Some("ibis-test")).unwrap();
+        assert!(wb.presentation.slides.len() >= 3);
     }
 }

@@ -96,6 +96,29 @@ fn build_cbom_migration_ledger(source: &crate::read_file::BomSource) -> Result<i
     ibis_formats::open(report).map_err(|err| err.to_string())
 }
 
+fn build_pqc_plan_with_profile_yaml(
+    source: &crate::read_file::BomSource,
+    profile_yaml: &str,
+) -> Result<ibis_formats::Opened, String> {
+    let (name, bytes) = read_verified_bom_source(source)?;
+    let profile = ibis_formats::sbom_review::LedgerProfile::from_yaml_str(profile_yaml)?;
+    let defaults = std::collections::BTreeMap::new();
+    let report = ibis_formats::sbom_review::generate_profile_ledger_xlsx((&name, &bytes), &profile, &defaults)?;
+    ibis_formats::open(report).map_err(|err| err.to_string())
+}
+
+fn build_cbom_check_with_profile_yaml(
+    source: &crate::read_file::BomSource,
+    profile_yaml: &str,
+) -> Result<(ibis_formats::Opened, ibis_formats::sbom_review::ComplianceReport), String> {
+    let (_name, bytes) = read_verified_bom_source(source)?;
+    let profile = ibis_formats::sbom_review::ComplianceProfile::from_yaml_str(profile_yaml)?;
+    let summary = ibis_formats::sbom_review::check_cbom_compliance(&bytes, &profile)?;
+    let report = ibis_formats::sbom_review::cbom_compliance_with_diff_xlsx(&bytes, None, &profile)?;
+    let opened = ibis_formats::open(report).map_err(|err| err.to_string())?;
+    Ok((opened, summary))
+}
+
 fn reconcile_cbom_with_named_bytes(
     source: &crate::read_file::BomSource,
     loaded: &[(String, Vec<u8>)],
@@ -511,6 +534,114 @@ impl BaseEditor {
             match build_cbom_migration_ledger(&source) {
                 Ok(opened) => open_generated_workbook(self, opened, window, cx),
                 Err(error) => self.set_status(crate::i18n::format("xlsx.cbom-migration-failed", &[("error", &error)]), cx),
+            }
+        }
+    }
+
+    /// Generate a PQC migration plan workbook from the open CBOM and an external LedgerProfile YAML/JSON.
+    pub fn open_pqc_plan_with_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.bom_source.clone().filter(|source| source.has_crypto_assets) else {
+            return;
+        };
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                extensions: vec!["yaml".into(), "yml".into(), "json".into()],
+                multiple: false,
+                prompt: Some(crate::i18n::text("xlsx.cbom-plan-select-profile").into()),
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else { return };
+                let Some(path) = paths.into_iter().next() else { return };
+                let result = cx.background_executor().spawn(async move {
+                    std::thread::Builder::new().name("cbom-plan".into()).stack_size(8 * 1024 * 1024)
+                        .spawn(move || {
+                            let (_n, raw) = read_bounded_file(&path)?;
+                            let yaml = String::from_utf8(raw).map_err(|e| e.to_string())?;
+                            build_pqc_plan_with_profile_yaml(&source, &yaml)
+                        })
+                        .map_err(|error| error.to_string())?
+                        .join().map_err(|_| "PQC plan worker failed".to_string())?
+                }).await;
+                this.update_in(cx, |this, window, cx| match result {
+                    Ok(opened) => open_generated_workbook(this, opened, window, cx),
+                    Err(error) => this.set_status(crate::i18n::format("xlsx.cbom-plan-failed", &[("error", &error)]), cx),
+                }).ok();
+            }).detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let default_yaml = include_str!("../../../docs/templates/pqc-ledger-nist.yaml");
+            match build_pqc_plan_with_profile_yaml(&source, default_yaml) {
+                Ok(opened) => open_generated_workbook(self, opened, window, cx),
+                Err(error) => self.set_status(crate::i18n::format("xlsx.cbom-plan-failed", &[("error", &error)]), cx),
+            }
+        }
+    }
+
+    /// Validate the open CBOM against an external ComplianceProfile YAML/JSON and open findings workbook.
+    pub fn check_open_cbom_compliance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.bom_source.clone().filter(|source| source.has_crypto_assets) else {
+            return;
+        };
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                extensions: vec!["yaml".into(), "yml".into(), "json".into()],
+                multiple: false,
+                prompt: Some(crate::i18n::text("xlsx.cbom-check-select-profile").into()),
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else { return };
+                let Some(path) = paths.into_iter().next() else { return };
+                let result = cx.background_executor().spawn(async move {
+                    std::thread::Builder::new().name("cbom-check".into()).stack_size(8 * 1024 * 1024)
+                        .spawn(move || {
+                            let (_n, raw) = read_bounded_file(&path)?;
+                            let yaml = String::from_utf8(raw).map_err(|e| e.to_string())?;
+                            build_cbom_check_with_profile_yaml(&source, &yaml)
+                        })
+                        .map_err(|error| error.to_string())?
+                        .join().map_err(|_| "CBOM check worker failed".to_string())?
+                }).await;
+                this.update_in(cx, |this, window, cx| match result {
+                    Ok((opened, summary)) => {
+                        open_generated_workbook(this, opened, window, cx);
+                        let msg = if summary.passed {
+                            crate::i18n::format("xlsx.cbom-check-passed", &[("warnings", &summary.warning_count.to_string())])
+                        } else {
+                            crate::i18n::format("xlsx.cbom-check-has-errors", &[
+                                ("errors", &summary.error_count.to_string()),
+                                ("warnings", &summary.warning_count.to_string()),
+                            ])
+                        };
+                        this.set_status(msg, cx);
+                    }
+                    Err(error) => this.set_status(crate::i18n::format("xlsx.cbom-check-failed", &[("error", &error)]), cx),
+                }).ok();
+            }).detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let default_yaml = include_str!("../../../docs/templates/pqc-compliance-nist.yaml");
+            match build_cbom_check_with_profile_yaml(&source, default_yaml) {
+                Ok((opened, summary)) => {
+                    open_generated_workbook(self, opened, window, cx);
+                    let msg = if summary.passed {
+                        crate::i18n::format("xlsx.cbom-check-passed", &[("warnings", &summary.warning_count.to_string())])
+                    } else {
+                        crate::i18n::format("xlsx.cbom-check-has-errors", &[
+                            ("errors", &summary.error_count.to_string()),
+                            ("warnings", &summary.warning_count.to_string()),
+                        ])
+                    };
+                    self.set_status(msg, cx);
+                }
+                Err(error) => self.set_status(crate::i18n::format("xlsx.cbom-check-failed", &[("error", &error)]), cx),
             }
         }
     }
