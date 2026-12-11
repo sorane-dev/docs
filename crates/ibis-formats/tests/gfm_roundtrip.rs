@@ -111,13 +111,12 @@ fn gfm_extensions_survive_open_save_and_write_back() {
         passed,
         examples.len()
     );
-    // Known gaps in target/gfm/failures.tsv:
-    // - Footnotes ex 23: pulldown-cmark emits footnote definitions in-place (including [^unused])
-    //   rather than collecting referenced definitions at the end like cmark-gfm.
-    assert!(
-        passed >= 29,
-        "GFM roundtrip regressed below baseline 29/{} (got {}): see target/gfm/failures.tsv",
+    assert_eq!(
+        passed,
         examples.len(),
-        passed
+        "GFM roundtrip failed {} examples (got {}/{}): see target/gfm/failures.tsv",
+        failures.len(),
+        passed,
+        examples.len()
     );
 }
