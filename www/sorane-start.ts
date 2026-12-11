@@ -167,6 +167,7 @@
       ],
       links: [
         { label: '公式サイト', url: 'https://sorane.dev/' },
+        { label: 'デスクトップ版のダウンロード', url: 'https://sorane.dev/apps.html#デスクトップ版のダウンロード' },
         { label: '文書サンプルギャラリー', url: '/gallery/' },
         { label: '照合データセット', url: '/datasets/' },
         { label: '3Dプレビュー', url: './mesh-preview/' },

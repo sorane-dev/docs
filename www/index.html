@@ -26,6 +26,7 @@
       #status-brand-name { font-size: 26px; font-weight: 400; color: #0f172a; letter-spacing: -0.01em; }
       #status-brand-name strong { font-weight: 700; }
       #status-brand-powered { font-size: 11px; font-weight: 500; color: #64748b; margin-top: 2px; }
+      #status-download { color: #18508a; padding: 8px; pointer-events: auto; text-underline-offset: .18em; }
       /* Download progress of the app; shown once the size (Content-Length) is known. */
       #progress { display: none; width: min(320px, 70vw); height: 4px; border-radius: 2px; background: #e3e7ee; overflow: hidden; }
       #progress > div { position: relative; width: 0; height: 100%; background: #1a5fd6; transition: width .1s linear; overflow: hidden; }
@@ -66,6 +67,7 @@
       </div>
       <span id="status-text">soraneDocs を読み込んでいます…</span>
       <div id="progress" role="progressbar" aria-label="読み込み進捗"><div></div></div>
+      <a id="status-download" href="https://sorane.dev/apps.html#デスクトップ版のダウンロード">デスクトップ版のダウンロード</a>
     </div>
     <script src="./boot.js"></script>
     <script src="./sorane-start.js"></script>
