@@ -114,8 +114,8 @@ fn pulldown_cmark_extension_specs_baseline() {
     let passed = examples.len() - failures.len();
     eprintln!("pulldown-cmark extension specs: {passed} / {} examples", examples.len());
     assert!(
-        passed >= 101,
-        "pulldown-cmark extension specs regressed below baseline 101/{} (got {passed}): see target/pulldown-specs/failures.tsv",
+        passed >= 105,
+        "pulldown-cmark extension specs regressed below baseline 105/{} (got {passed}): see target/pulldown-specs/failures.tsv",
         examples.len()
     );
 }
