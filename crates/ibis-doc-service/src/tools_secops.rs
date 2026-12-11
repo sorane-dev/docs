@@ -11,12 +11,14 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use ibis_formats::sbom_review::{
-    ComplianceProfile, LedgerProfile, aggregate_migration_ledgers,
+    ComplianceProfile, LedgerProfile, aggregate_migration_ledgers, audit_signed_documents_xlsx,
     cbom_compliance_with_diff_xlsx, check_cbom_compliance, enrich_hosts_from_csv,
-    export_exception_requests_markdown, export_openvex_from_workbook, generate_profile_ledger_xlsx,
-    generate_third_party_notices_markdown, parse_tls_scan_bytes, refresh_profile_ledger_xlsx,
-    refresh_sarif_review_xlsx, rollup_snapshot_csv, rollup_snapshot_xlsx, sarif_review_xlsx,
-    tls_hosts_to_cbom_json, tls_posture_summary_xlsx,
+    export_exception_requests_markdown, export_openvex_from_workbook,
+    generate_oss_intake_review_xlsx, generate_profile_ledger_xlsx,
+    generate_third_party_notices_markdown, parse_tls_scan_bytes, pqc_milestone_progress_markdown,
+    refresh_profile_ledger_xlsx, refresh_sarif_review_xlsx, rollup_snapshot_csv,
+    rollup_snapshot_xlsx, sarif_review_xlsx, sign_cbom_sshsig, tls_hosts_to_cbom_json,
+    tls_posture_summary_xlsx, triage_license_and_export_xlsx, verify_cbom_sshsig,
 };
 use ibis_formats::static_triage::{triage_csv_bytes, triage_ooxml_bytes, triage_pdf_bytes};
 use serde_json::{Value, json};
@@ -393,6 +395,123 @@ fn export_pqc_exceptions(service: &mut Service, args: &Value) -> Result<Value, T
     }))
 }
 
+fn export_oss_intake(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let old_path = paths::resolve(&service.allow_dirs, args.str_arg("old_lock_path")?, &["lock", "json", "txt"], true)?;
+    let new_path = paths::resolve(&service.allow_dirs, args.str_arg("new_lock_path")?, &["lock", "json", "txt"], true)?;
+    let sbom_path = paths::resolve(&service.allow_dirs, args.str_arg("sbom_path")?, &["json"], true)?;
+    let out_path = paths::resolve(&service.allow_dirs, args.str_arg("out_path")?, &["xlsx"], false)?;
+    let old_bytes = fs::read(&old_path).map_err(|e| ToolError::invalid(format!("{}: {e}", old_path.display())))?;
+    let new_bytes = fs::read(&new_path).map_err(|e| ToolError::invalid(format!("{}: {e}", new_path.display())))?;
+    let sbom_bytes = fs::read(&sbom_path).map_err(|e| ToolError::invalid(format!("{}: {e}", sbom_path.display())))?;
+    let xlsx = generate_oss_intake_review_xlsx(&old_bytes, &new_bytes, &sbom_bytes).map_err(ToolError::invalid)?;
+    fs::write(&out_path, &xlsx).map_err(|e| ToolError::invalid(format!("{}: {e}", out_path.display())))?;
+    Ok(json!({ "out_path": out_path.to_string_lossy(), "bytes": xlsx.len() }))
+}
+
+fn export_license_triage(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let sbom_path = paths::resolve(&service.allow_dirs, args.str_arg("sbom_path")?, &["json"], true)?;
+    let out_path = paths::resolve(&service.allow_dirs, args.str_arg("out_path")?, &["xlsx"], false)?;
+    let sbom_bytes = fs::read(&sbom_path).map_err(|e| ToolError::invalid(format!("{}: {e}", sbom_path.display())))?;
+    let xlsx = triage_license_and_export_xlsx(&sbom_bytes).map_err(ToolError::invalid)?;
+    fs::write(&out_path, &xlsx).map_err(|e| ToolError::invalid(format!("{}: {e}", out_path.display())))?;
+    Ok(json!({ "out_path": out_path.to_string_lossy(), "bytes": xlsx.len() }))
+}
+
+fn export_signed_doc_audit(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let doc_list = args
+        .get("doc_paths")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| ToolError::invalid("doc_paths must be an array of file paths"))?;
+    if doc_list.is_empty() {
+        return Err(ToolError::invalid("doc_paths must not be empty"));
+    }
+    let out_path = paths::resolve(&service.allow_dirs, args.str_arg("out_path")?, &["xlsx"], false)?;
+    let mut loaded: Vec<(String, Vec<u8>)> = Vec::with_capacity(doc_list.len());
+    for item in doc_list {
+        let raw = item.as_str().ok_or_else(|| ToolError::invalid("doc_paths entries must be strings"))?;
+        let p = paths::resolve(&service.allow_dirs, raw, &["pdf", "docx", "xlsx", "pptx", "p7s", "sig"], true)?;
+        let bytes = fs::read(&p).map_err(|e| ToolError::invalid(format!("{}: {e}", p.display())))?;
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("doc").to_string();
+        loaded.push((name, bytes));
+    }
+    let refs: Vec<(&str, &[u8])> = loaded.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+    let xlsx = audit_signed_documents_xlsx(&refs).map_err(ToolError::invalid)?;
+    fs::write(&out_path, &xlsx).map_err(|e| ToolError::invalid(format!("{}: {e}", out_path.display())))?;
+    Ok(json!({ "out_path": out_path.to_string_lossy(), "documents": refs.len(), "bytes": xlsx.len() }))
+}
+
+fn get_pqc_milestone(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let cbom_path = paths::resolve(&service.allow_dirs, args.str_arg("cbom_path")?, &["json"], true)?;
+    let cbom_bytes = fs::read(&cbom_path).map_err(|e| ToolError::invalid(format!("{}: {e}", cbom_path.display())))?;
+    let md = pqc_milestone_progress_markdown(&cbom_bytes).map_err(ToolError::invalid)?;
+    let mut out_written = None;
+    if let Some(out_arg) = args.get("out_path").and_then(|v| v.as_str()) {
+        let out_path = paths::resolve(&service.allow_dirs, out_arg, &["md"], false)?;
+        fs::write(&out_path, md.as_bytes()).map_err(|e| ToolError::invalid(format!("{}: {e}", out_path.display())))?;
+        out_written = Some(out_path.to_string_lossy().to_string());
+    }
+    Ok(json!({ "markdown": md, "out_path": out_written }))
+}
+
+fn parse_ed25519_seed32(raw: &[u8]) -> Result<[u8; 32], ToolError> {
+    if raw.len() == 32 {
+        let mut out = [0u8; 32];
+        out.copy_from_slice(raw);
+        return Ok(out);
+    }
+    let text = std::str::from_utf8(raw)
+        .map_err(|_| ToolError::invalid("key_seed_path must contain 32 raw bytes or 64 hex chars"))?
+        .trim();
+    if text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let mut out = [0u8; 32];
+        for i in 0..32 {
+            out[i] = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16)
+                .map_err(|e| ToolError::invalid(format!("invalid hex seed: {e}")))?;
+        }
+        return Ok(out);
+    }
+    Err(ToolError::invalid("key_seed_path must contain 32 raw bytes or 64 hex chars"))
+}
+
+fn export_cbom_sshsig(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let cbom_path = paths::resolve(&service.allow_dirs, args.str_arg("cbom_path")?, &["json"], true)?;
+    let seed_path = paths::resolve(&service.allow_dirs, args.str_arg("key_seed_path")?, &["key", "seed", "txt", "bin"], true)?;
+    let out_sig_path = paths::resolve(&service.allow_dirs, args.str_arg("out_sig_path")?, &["sig"], false)?;
+    let cbom_bytes = fs::read(&cbom_path).map_err(|e| ToolError::invalid(format!("{}: {e}", cbom_path.display())))?;
+    let seed_raw = fs::read(&seed_path).map_err(|e| ToolError::invalid(format!("{}: {e}", seed_path.display())))?;
+    let seed = parse_ed25519_seed32(&seed_raw)?;
+    let (sig, pubkey) = sign_cbom_sshsig(&cbom_bytes, &seed).map_err(ToolError::invalid)?;
+    fs::write(&out_sig_path, sig.as_bytes()).map_err(|e| ToolError::invalid(format!("{}: {e}", out_sig_path.display())))?;
+    let mut out_pub_written = None;
+    if let Some(pub_arg) = args.get("out_pub_path").and_then(|v| v.as_str()) {
+        let pub_path = paths::resolve(&service.allow_dirs, pub_arg, &["pub", "txt"], false)?;
+        fs::write(&pub_path, format!("{pubkey}\n").as_bytes())
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", pub_path.display())))?;
+        out_pub_written = Some(pub_path.to_string_lossy().to_string());
+    }
+    Ok(json!({
+        "out_sig_path": out_sig_path.to_string_lossy(),
+        "out_pub_path": out_pub_written,
+        "pubkey": pubkey,
+    }))
+}
+
+fn get_cbom_sshsig_verify(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let cbom_path = paths::resolve(&service.allow_dirs, args.str_arg("cbom_path")?, &["json"], true)?;
+    let sig_path = paths::resolve(&service.allow_dirs, args.str_arg("sig_path")?, &["sig"], true)?;
+    let cbom_bytes = fs::read(&cbom_path).map_err(|e| ToolError::invalid(format!("{}: {e}", cbom_path.display())))?;
+    let sig_bytes = fs::read(&sig_path).map_err(|e| ToolError::invalid(format!("{}: {e}", sig_path.display())))?;
+    let allowed = match args.get("allowed_signers_path").and_then(|v| v.as_str()) {
+        Some(raw) => {
+            let p = paths::resolve(&service.allow_dirs, raw, &["txt", "pub", "allowed_signers"], true)?;
+            Some(fs::read_to_string(&p).map_err(|e| ToolError::invalid(format!("{}: {e}", p.display())))?)
+        }
+        None => None,
+    };
+    let verified = verify_cbom_sshsig(&cbom_bytes, &sig_bytes, allowed.as_deref()).map_err(ToolError::invalid)?;
+    Ok(json!({ "verified": verified }))
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -592,6 +711,114 @@ pub(crate) fn tools() -> Vec<Tool> {
             },
             run: export_pqc_exceptions,
         },
+        Tool {
+            name: "app_export_oss_intake",
+            description: "Generate an OSPO OSS intake review XLSX workbook combining lockfile diff and SBOM license triage.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("old_lock_path", string("Path to previous Cargo.lock or package-lock.json.")),
+                        ("new_lock_path", string("Path to new Cargo.lock or package-lock.json.")),
+                        ("sbom_path", string("Path to CycloneDX SBOM .json.")),
+                        ("out_path", string("Destination .xlsx file path.")),
+                    ],
+                    &["old_lock_path", "new_lock_path", "sbom_path", "out_path"],
+                )
+            },
+            run: export_oss_intake,
+        },
+        Tool {
+            name: "app_export_license_triage",
+            description: "Triage SPDX licenses in a CycloneDX SBOM JSON (Permissive / Weak-Copyleft / Copyleft / Unknown) into an XLSX workbook.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("sbom_path", string("Path to CycloneDX SBOM .json.")),
+                        ("out_path", string("Destination .xlsx file path.")),
+                    ],
+                    &["sbom_path", "out_path"],
+                )
+            },
+            run: export_license_triage,
+        },
+        Tool {
+            name: "app_export_signed_doc_audit",
+            description: "Audit signed PDF / OOXML / CMS documents for PQC re-signing and long-term validation (LTV) readiness into an XLSX workbook.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        (
+                            "doc_paths",
+                            json!({
+                                "type": "array",
+                                "description": "Array of signed PDF/OOXML/CMS file paths.",
+                                "items": string("Path to document")
+                            }),
+                        ),
+                        ("out_path", string("Destination .xlsx file path.")),
+                    ],
+                    &["doc_paths", "out_path"],
+                )
+            },
+            run: export_signed_doc_audit,
+        },
+        Tool {
+            name: "app_get_pqc_milestone",
+            description: "Compute a PQC migration milestone readiness summary in Markdown from a CycloneDX CBOM JSON.",
+            access: Access::File,
+            returns_content: true,
+            schema: &|| {
+                object(
+                    &[
+                        ("cbom_path", string("Path to CycloneDX CBOM .json.")),
+                        ("out_path", string("Optional destination .md file path.")),
+                    ],
+                    &["cbom_path"],
+                )
+            },
+            run: get_pqc_milestone,
+        },
+        Tool {
+            name: "app_export_cbom_sshsig",
+            description: "Sign a CycloneDX CBOM JSON with an Ed25519 SSHSIG detached signature (namespace = cbom).",
+            access: Access::File,
+            returns_content: true,
+            schema: &|| {
+                object(
+                    &[
+                        ("cbom_path", string("Path to CycloneDX CBOM .json.")),
+                        ("key_seed_path", string("Path to 32-byte raw or 64-char hex Ed25519 seed file.")),
+                        ("out_sig_path", string("Destination .sig file path.")),
+                        ("out_pub_path", string("Optional destination .pub OpenSSH public key path.")),
+                    ],
+                    &["cbom_path", "key_seed_path", "out_sig_path"],
+                )
+            },
+            run: export_cbom_sshsig,
+        },
+        Tool {
+            name: "app_get_cbom_sshsig_verify",
+            description: "Verify an Ed25519 SSHSIG detached signature (namespace = cbom) over a CycloneDX CBOM JSON.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &|| {
+                object(
+                    &[
+                        ("cbom_path", string("Path to CycloneDX CBOM .json.")),
+                        ("sig_path", string("Path to .sig SSHSIG detached signature.")),
+                        ("allowed_signers_path", string("Optional allowed_signers file path.")),
+                    ],
+                    &["cbom_path", "sig_path"],
+                )
+            },
+            run: get_cbom_sshsig_verify,
+        },
     ]
 }
 
@@ -711,5 +938,84 @@ mod tests {
         .unwrap();
         assert_eq!(ru["total_systems"], 1);
         assert!(rollup_csv.exists());
+    }
+
+    #[test]
+    fn ospo_and_cbom_sshsig_tools_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let cbom_path = dir.path().join("cbom.json");
+        let seed_path = dir.path().join("ed25519.seed");
+        let sig_path = dir.path().join("cbom.sig");
+        let pub_path = dir.path().join("cbom.pub");
+        let allowed_path = dir.path().join("allowed_signers.txt");
+        let lic_xlsx = dir.path().join("licenses.xlsx");
+        let milestone_md = dir.path().join("milestone.md");
+
+        fs::write(
+            &cbom_path,
+            json!({
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.6",
+                "components": [{
+                    "type": "cryptographic-asset",
+                    "bom-ref": "rsa-1",
+                    "name": "RSA-2048",
+                    "licenses": [{ "license": { "id": "MIT" } }],
+                    "cryptoProperties": {
+                        "assetType": "algorithm",
+                        "algorithmProperties": { "primitive": "signature", "parameterSetIdentifier": "2048" }
+                    }
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(&seed_path, "01".repeat(32)).unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        let ms = get_pqc_milestone(
+            &mut svc,
+            &json!({
+                "cbom_path": cbom_path.to_str().unwrap(),
+                "out_path": milestone_md.to_str().unwrap()
+            }),
+        )
+        .unwrap();
+        assert!(ms["markdown"].as_str().unwrap().contains("PQC"));
+        assert!(milestone_md.exists());
+
+        export_license_triage(
+            &mut svc,
+            &json!({
+                "sbom_path": cbom_path.to_str().unwrap(),
+                "out_path": lic_xlsx.to_str().unwrap()
+            }),
+        )
+        .unwrap();
+        assert!(lic_xlsx.exists());
+
+        let signed = export_cbom_sshsig(
+            &mut svc,
+            &json!({
+                "cbom_path": cbom_path.to_str().unwrap(),
+                "key_seed_path": seed_path.to_str().unwrap(),
+                "out_sig_path": sig_path.to_str().unwrap(),
+                "out_pub_path": pub_path.to_str().unwrap()
+            }),
+        )
+        .unwrap();
+        let pubkey = signed["pubkey"].as_str().unwrap();
+        fs::write(&allowed_path, format!("ci@sorane.dev {pubkey}\n")).unwrap();
+
+        let verified = get_cbom_sshsig_verify(
+            &mut svc,
+            &json!({
+                "cbom_path": cbom_path.to_str().unwrap(),
+                "sig_path": sig_path.to_str().unwrap(),
+                "allowed_signers_path": allowed_path.to_str().unwrap()
+            }),
+        )
+        .unwrap();
+        assert_eq!(verified["verified"], true);
     }
 }

@@ -1095,4 +1095,11 @@ fn sbom_review_arguments_are_checked_together() {
     assert!(parse(&["--export", "slsa-audit", "prov.intoto.jsonl"]).is_ok());
     assert!(parse(&["--export", "third-party-notices", "sbom.cdx.json"]).is_ok());
     assert!(parse(&["--export", "pqc-exceptions", "plan.xlsx"]).is_ok());
+    assert!(parse(&["--export", "oss-intake", "--old-sbom", "old.lock", "--new-sbom", "new.lock", "sbom.cdx.json", "--out-file", "intake.xlsx"]).is_ok());
+    assert!(parse(&["--export", "oss-intake", "sbom.cdx.json", "--out-file", "intake.xlsx"]).is_err());
+    assert!(parse(&["--export", "license-triage", "sbom.cdx.json", "--out-file", "licenses.xlsx"]).is_ok());
+    assert!(parse(&["--export", "signed-doc-audit", "signed.pdf", "--out-file", "audit.xlsx"]).is_ok());
+    assert!(parse(&["--export", "pqc-milestone", "cbom.cdx.json"]).is_ok());
+    assert!(parse(&["--export", "cbom-sign", "cbom.cdx.json", "--profile", "ed25519.seed"]).is_ok());
+    assert!(parse(&["--export", "cbom-verify", "cbom.cdx.json", "--profile", "cbom.sig", "--old-sbom", "allowed_signers"]).is_ok());
 }
