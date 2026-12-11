@@ -28,7 +28,7 @@ pub use avro_source::read_avro;
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod jet_source;
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-pub use jet_source::{JetBundleMode, is_jet_extension, jet_dataset_columns, jet_export_attachments, jet_export_bundle, jet_export_bundle_with_password, jet_export_html, jet_export_html_with_password, jet_export_sqlite, jet_export_sqlite_with_password, jet_inspect_form, jet_inspect_schema, jet_inspect_schema_with_password, jet_inspect_vba, jet_migration_markdown, jet_tables, jet_tables_with_password, jet_transpile_vba, jet_verify_sqlite, jet_verify_sqlite_with_password, read_jet_table_bounded, read_jet_table_bounded_with_password, transpile_vba_source_to_js};
+pub use jet_source::{JetBundleMode, is_jet_extension, jet_dataset_columns, jet_export_attachments, jet_export_bundle, jet_export_bundle_with_password, jet_export_html, jet_export_html_with_password, jet_export_sqlite, jet_export_sqlite_with_password, jet_inspect_form, jet_inspect_schema, jet_inspect_schema_with_password, jet_inspect_vba, jet_migration_markdown, jet_migration_markdown_with_password, jet_tables, jet_tables_with_password, jet_transpile_vba, jet_verify_sqlite, jet_verify_sqlite_with_password, read_jet_table_bounded, read_jet_table_bounded_with_password, transpile_vba_source_to_js};
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod dbf_source;
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
