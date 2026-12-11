@@ -51,7 +51,7 @@ jobs:
       publish_macos_preview: ${{ steps.meta.outputs.publish_macos_preview }}
       publish_linux_preview: ${{ steps.meta.outputs.publish_linux_preview }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.EXPECTED_SOURCE_SHA }}
           fetch-depth: 0
@@ -108,6 +108,8 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || !inputs.appimage_only
     name: ${{ matrix.name }}
     needs: validate-source
+    outputs:
+      macos_artifact_id: ${{ matrix.platform == 'macos-arm64' && steps.upload_desktop.outputs.artifact-id || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -123,7 +125,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.EXPECTED_SOURCE_SHA }}
           submodules: recursive
@@ -405,6 +407,7 @@ jobs:
         shell: bash
         run: ${{ matrix.python }} scripts/desktop-ci-info.py artifacts ci-artifact
       - uses: actions/upload-artifact@v4
+        id: upload_desktop
         with:
           name: desktop-ci-${{ matrix.platform }}
           path: ci-artifact/
@@ -439,7 +442,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.EXPECTED_SOURCE_SHA }}
           persist-credentials: false
@@ -502,7 +505,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.EXPECTED_SOURCE_SHA }}
           submodules: recursive
@@ -563,7 +566,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.EXPECTED_SOURCE_SHA }}
           submodules: recursive
@@ -612,7 +615,10 @@ jobs:
 
   verify-macos-preview:
     name: Verify macOS preview BOMs
-    if: "!cancelled() && needs.validate-source.outputs.publish_macos_preview == 'true'"
+    if: >-
+      !cancelled() &&
+      needs.validate-source.outputs.publish_macos_preview == 'true' &&
+      needs.desktop.outputs.macos_artifact_id != ''
     needs: [validate-source, desktop]
     uses: ./.github/workflows/verify-build-boms.yml
     with:
@@ -628,7 +634,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.EXPECTED_SOURCE_SHA }}
           fetch-depth: 0

@@ -15,14 +15,43 @@ pub use crypto::is_cbom_inventory;
 pub use crypto::migration_ledger_xlsx as cbom_migration_xlsx;
 pub use crypto::reconcile_cbom_with_files_xlsx;
 pub use crypto::refresh_migration_ledger_xlsx as refresh_cbom_migration_xlsx;
+pub use crypto::{
+    CryptoAgilityPath, CryptoAgilityReport, analyze_crypto_dependency_paths,
+    audit_signed_documents_xlsx, cbom_from_tls_scan, crypto_agility_xlsx,
+    pqc_milestone_progress_markdown,
+};
+pub use crypto::{
+    ObservedTlsHost, enrich_hosts_from_csv, normalize_kex_group, parse_tls_scan_bytes,
+    tls_hosts_to_cbom_json, tls_posture_summary_xlsx,
+};
+pub use crypto::{
+    AlgorithmClassificationRule, LedgerProfile, ProfileColumnDef, TargetDateRule,
+    generate_profile_ledger_xlsx, refresh_profile_ledger_xlsx,
+};
+pub use crypto::{
+    ComplianceFinding, ComplianceProfile, ComplianceReport, FlagAlgorithmRule,
+    RequiredPropertyRule, RollupSnapshot, SystemRollupRow, aggregate_migration_ledgers,
+    cbom_compliance_xlsx, check_cbom_compliance, rollup_snapshot_csv, rollup_snapshot_xlsx,
+};
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod build_search;
 mod ledger;
+mod sarif_vex;
+mod supply_chain_audit;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub use build_search::{
     search_crypto_xlsx as search_cbom_builds_xlsx, search_xlsx as search_sbom_builds_xlsx,
 };
 pub use ledger::{can_refresh, open_action_queue, refresh_xlsx};
+pub use sarif_vex::{
+    csaf_review_xlsx, export_openvex_from_workbook, extract_spdx_inventory, parse_csaf_to_markdown,
+    refresh_sarif_review_xlsx, sarif_review_xlsx,
+};
+pub use supply_chain_audit::{
+    SlsaAuditReport, SlsaCheck, WorkflowFinding, audit_github_workflow,
+    audit_github_workflow_sarif, audit_slsa_provenance, diff_lockfiles, diff_lockfiles_markdown,
+    slsa_audit_xlsx, triage_license_and_export_xlsx,
+};
 
 type Package = (String, String);
 type Inventory = BTreeMap<Package, BTreeSet<String>>;
@@ -565,7 +594,9 @@ fn comparison_input_artifacts<'a>(
     ("Input artifacts", &["Role", "File", "SHA-256"], rows)
 }
 
-fn write_workbook(tables: impl IntoIterator<Item = Table>) -> Result<Vec<u8>, String> {
+fn write_workbook<'a>(
+    tables: impl IntoIterator<Item = (&'a str, &'a [&'a str], Vec<Vec<String>>)>,
+) -> Result<Vec<u8>, String> {
     let opened = assemble_workbook(tables)?;
     opened
         .source
@@ -573,7 +604,9 @@ fn write_workbook(tables: impl IntoIterator<Item = Table>) -> Result<Vec<u8>, St
         .map_err(|e| e.to_string())
 }
 
-fn assemble_workbook(tables: impl IntoIterator<Item = Table>) -> Result<crate::Opened, String> {
+fn assemble_workbook<'a>(
+    tables: impl IntoIterator<Item = (&'a str, &'a [&'a str], Vec<Vec<String>>)>,
+) -> Result<crate::Opened, String> {
     use ibis_doc_model::{
         AutoFilter, CellRange, CellStyle, CellValue,
         sheet::{CellKind, SheetCell},

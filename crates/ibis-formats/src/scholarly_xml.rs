@@ -8,27 +8,22 @@ use std::fmt::Write;
 
 use roxmltree::{Document, Node};
 
-use crate::format_util::{decode_text_auto, escape_md_cell};
+use crate::format_util::{
+    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, collect_xml_text as collect_text,
+    decode_xml_bytes, escape_md_cell, looks_like_xml, parse_xml_bounded, strip_external_doctype,
+    xml_sniff_head,
+};
 use crate::{Error, Opened};
 
 const TEI_NS: &str = "http://www.tei-c.org/ns/1.0";
 const DCNDL_NS: &str = "http://ndl.go.jp/dcndl/terms/";
 const OAIPMH_NS: &str = "http://www.openarchives.org/OAI/2.0/";
 
-fn looks_like_xml(data: &[u8]) -> bool {
-    let head = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
-    head.iter()
-        .copied()
-        .find(|b| !b.is_ascii_whitespace())
-        .is_some_and(|b| b == b'<')
-}
-
 pub fn is_jats_xml(data: &[u8]) -> bool {
     if data.is_empty() || !looks_like_xml(data) {
         return false;
     }
-    let text = decode_text_auto(data);
-    let head: String = text.chars().take(4096).collect();
+    let head = xml_sniff_head(data, 4096);
     head.contains("<article")
         && (head.contains("<article-meta") || head.contains("jats.nlm.nih.gov") || head.contains("JATS"))
 }
@@ -43,8 +38,7 @@ pub fn is_ndl_xml(data: &[u8]) -> bool {
     if data.is_empty() || !looks_like_xml(data) {
         return false;
     }
-    let text = decode_text_auto(data);
-    let head: String = text.chars().take(4096).collect();
+    let head = xml_sniff_head(data, 4096);
     head.contains(DCNDL_NS)
         || head.contains(OAIPMH_NS)
         || head.contains("searchRetrieveResponse")
@@ -54,26 +48,10 @@ pub fn is_scholarly_xml(data: &[u8]) -> bool {
     is_jats_xml(data) || is_tei_xml(data) || is_ndl_xml(data)
 }
 
-fn collect_text(node: Node<'_, '_>) -> String {
-    let mut out = String::new();
-    for desc in node.descendants().filter(|n| n.is_text()) {
-        if let Some(t) = desc.text() {
-            let trimmed = t.trim();
-            if !trimmed.is_empty() {
-                if !out.is_empty() {
-                    out.push(' ');
-                }
-                out.push_str(trimmed);
-            }
-        }
-    }
-    out
-}
-
 fn first_desc_text(node: Node<'_, '_>, name: &str) -> Option<String> {
     node.descendants()
         .find(|n| n.is_element() && n.tag_name().name() == name)
-        .map(collect_text)
+        .map(crate::format_util::collect_xml_text)
         .filter(|s| !s.is_empty())
 }
 
@@ -209,9 +187,14 @@ fn render_ndl(doc: &Document<'_>) -> Result<String, Error> {
 }
 
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
-    let text = decode_text_auto(data);
-    let doc = Document::parse(text.trim_start_matches('\u{FEFF}'))
-        .map_err(|e| Error::new(format!("Invalid scholarly/archive XML: {e}")))?;
+    let text = decode_xml_bytes(data);
+    let clean = strip_external_doctype(&text);
+    let doc = parse_xml_bounded(
+        &clean,
+        "scholarly/archive XML",
+        DEFAULT_MAX_XML_BYTES,
+        DEFAULT_MAX_XML_NODES,
+    )?;
     if is_jats_xml(data) {
         render_jats(&doc)
     } else if is_tei_xml(data) {

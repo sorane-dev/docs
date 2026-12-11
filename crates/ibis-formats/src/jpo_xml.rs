@@ -4,49 +4,21 @@
 
 use std::fmt::Write;
 
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
-use crate::format_util::{decode_text_auto, escape_md_cell};
+use crate::format_util::{
+    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, collect_xml_text as collect_text,
+    decode_xml_bytes, escape_md_cell, looks_like_xml, parse_xml_bounded, strip_external_doctype,
+    xml_sniff_head,
+};
 use crate::{Error, Opened};
-
-const MAX_XML_BYTES: usize = 32 * 1024 * 1024;
-
-fn decode_xml(data: &[u8]) -> String {
-    let head: String = data
-        .iter()
-        .take(512)
-        .map(|&b| if b.is_ascii() { b as char } else { ' ' })
-        .collect();
-    let lower = head.to_ascii_lowercase();
-    if lower.contains("encoding=\"shift_jis\"") || lower.contains("encoding=\"euc-jp\"") {
-        let enc = if lower.contains("euc-jp") {
-            encoding_rs::EUC_JP
-        } else {
-            encoding_rs::SHIFT_JIS
-        };
-        let (cow, _, _) = enc.decode(data);
-        return cow.into_owned();
-    }
-    decode_text_auto(data)
-        .trim_start_matches('\u{FEFF}')
-        .to_string()
-}
-
-fn looks_like_xml(data: &[u8]) -> bool {
-    let head = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
-    head.iter()
-        .copied()
-        .find(|b| !b.is_ascii_whitespace())
-        .is_some_and(|b| b == b'<')
-}
 
 /// Detect JPO / WIPO ST.96 or ST.36 patent/utility/design XML.
 pub fn is_jpo_xml(data: &[u8]) -> bool {
-    if data.is_empty() || data.len() > MAX_XML_BYTES || !looks_like_xml(data) {
+    if data.is_empty() || data.len() > DEFAULT_MAX_XML_BYTES || !looks_like_xml(data) {
         return false;
     }
-    let text = decode_xml(data);
-    let head: String = text.chars().take(4096).collect();
+    let head = xml_sniff_head(data, 4096);
     head.contains("www.wipo.int/standards/XMLSchema/ST96")
         || head.contains("www.jpo.go.jp/standards/XMLSchema/ST96")
         || head.contains("<jp-official-gazette")
@@ -55,33 +27,22 @@ pub fn is_jpo_xml(data: &[u8]) -> bool {
         || (head.contains("<invention-title") && head.contains("<claims"))
 }
 
-fn collect_text(node: Node<'_, '_>) -> String {
-    let mut out = String::new();
-    for desc in node.descendants().filter(|n| n.is_text()) {
-        if let Some(t) = desc.text() {
-            let trimmed = t.trim();
-            if !trimmed.is_empty() {
-                if !out.is_empty() {
-                    out.push(' ');
-                }
-                out.push_str(trimmed);
-            }
-        }
-    }
-    out
-}
-
 fn first_desc_text(node: Node<'_, '_>, names: &[&str]) -> Option<String> {
     node.descendants()
         .find(|n| n.is_element() && names.contains(&n.tag_name().name()))
-        .map(collect_text)
+        .map(crate::format_util::collect_xml_text)
         .filter(|s| !s.is_empty())
 }
 
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
-    let text = decode_xml(data);
-    let doc = Document::parse(&text)
-        .map_err(|e| Error::new(format!("Invalid JPO / WIPO XML: {e}")))?;
+    let text = decode_xml_bytes(data);
+    let clean = strip_external_doctype(&text);
+    let doc = parse_xml_bounded(
+        &clean,
+        "JPO / WIPO XML",
+        DEFAULT_MAX_XML_BYTES,
+        DEFAULT_MAX_XML_NODES,
+    )?;
     let root = doc.root_element();
     let root_name = root.tag_name().name();
     let is_st96 = root

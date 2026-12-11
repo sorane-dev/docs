@@ -145,4 +145,58 @@ fn real_downloaded_public_samples_if_present() {
         let svg = export_svg(Some("fgb"), &bytes).unwrap().unwrap();
         assert!(svg.contains("<rect"));
     }
+
+    let jats = base.join("pmc_jats.xml");
+    if jats.exists() {
+        let bytes = std::fs::read(&jats).unwrap();
+        let res = extract_to_markdown(Some("xml"), &bytes).unwrap();
+        assert_eq!(res.format, "scholarly-xml");
+        assert!(res.markdown.contains("JATS XML"));
+    }
+}
+
+#[test]
+fn tabular_formats_export_to_xlsx_workbooks() {
+    let iryouhi = r#"<?xml version="1.0" encoding="UTF-8"?>
+<医療費通知情報>
+  <医療費明細>
+    <受診年月>2026-11</受診年月>
+    <療養を受けた者>佐藤花子</療養を受けた者>
+    <区分>医科</区分>
+    <医療機関等名称>関東総合病院</医療機関等名称>
+    <支払った医療費の額>5400</支払った医療費の額>
+  </医療費明細>
+</医療費通知情報>"#
+        .as_bytes();
+    let wb = ibis_formats::myna_xml::open_workbook(iryouhi).unwrap();
+    let xlsx = wb.source.save(&wb.presentation, Default::default()).unwrap();
+    assert!(xlsx.starts_with(b"PK\x03\x04"));
+
+    let sdmx = r#"<?xml version="1.0" encoding="UTF-8"?>
+<message:GenericData xmlns:message="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/message" xmlns:generic="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/data/generic">
+  <message:Header><message:ID>SDMX-WB</message:ID></message:Header>
+  <message:DataSet><generic:Series><generic:SeriesKey><generic:Value id="IND" value="POP"/></generic:SeriesKey><generic:Obs><generic:ObsDimension value="2026"/><generic:ObsValue value="123000"/></generic:Obs></generic:Series></message:DataSet>
+</message:GenericData>"#
+        .as_bytes();
+    let wb = ibis_formats::sdmx::open_workbook(sdmx).unwrap();
+    let xlsx = wb.source.save(&wb.presentation, Default::default()).unwrap();
+    assert!(xlsx.starts_with(b"PK\x03\x04"));
+
+    let sim = "G00,01,測量,\nA01,1,K1,35000.0,10000.0,10.0,\nZ00,\n".as_bytes();
+    let wb = ibis_formats::sima::open_workbook(sim).unwrap();
+    let xlsx = wb.source.save(&wb.presentation, Default::default()).unwrap();
+    assert!(xlsx.starts_with(b"PK\x03\x04"));
+
+    let ubl = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+  <cbc:ID>INV-1</cbc:ID>
+  <cbc:IssueDate>2026-12-10</cbc:IssueDate>
+  <cbc:DocumentCurrencyCode>JPY</cbc:DocumentCurrencyCode>
+  <cac:InvoiceLine><cbc:ID>1</cbc:ID><cbc:InvoicedQuantity>2</cbc:InvoicedQuantity><cbc:LineExtensionAmount>2000</cbc:LineExtensionAmount><cac:Item><cbc:Name>品目A</cbc:Name></cac:Item><cac:Price><cbc:PriceAmount>1000</cbc:PriceAmount></cac:Price></cac:InvoiceLine>
+</Invoice>"#
+        .as_bytes();
+    let wb = ibis_formats::jp_pint::invoice_to_workbook(ubl).unwrap();
+    assert_eq!(wb.presentation.slides.len(), 2);
+    let xlsx = wb.source.save(&wb.presentation, Default::default()).unwrap();
+    assert!(xlsx.starts_with(b"PK\x03\x04"));
 }

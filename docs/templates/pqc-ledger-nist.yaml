@@ -1,0 +1,48 @@
+schema: sorane.cbom.ledger.v1
+locale: en
+columns:
+  - key: system_name
+    label_ja: システム名
+    label_en: System Name
+    carry_forward: true
+  - key: usage
+    label_ja: 用途
+    label_en: Usage
+    default_from_primitive:
+      kem: Key Establishment
+      key-agreement: Key Establishment
+      signature: Signature
+      ae: Encryption
+      block-cipher: Encryption
+      hash: Hash
+      default: Other
+    carry_forward: true
+  - key: retention_period
+    label_ja: データの秘匿期間
+    label_en: Data Retention Period
+    carry_forward: true
+  - key: exception_candidate
+    label_ja: 例外の候補
+    label_en: Exception Candidate
+    default_value: No
+    carry_forward: true
+default_target_dates:
+  - when: { usage: Key Establishment }
+    value: "2030-12-31"
+  - when: { usage: Signature }
+    value: "2031-12-31"
+  - when: {}
+    value: "2035-12-31"
+algorithm_classification:
+  - match_any: ["ML-KEM", "ML-DSA", "SLH-DSA"]
+    category: FIPS 203/204/205 (PQC)
+    migration_tier: Quantum-resistant
+    registry_state: Production
+  - match_any: ["SHA-1", "MD5", "3DES", "RC4"]
+    category: Deprecated Legacy
+    migration_tier: Immediate
+    registry_state: Deprecated
+  - match_any: ["RSA", "ECDSA", "ECDH", "X25519", "Ed25519"]
+    category: Classical Asymmetric
+    migration_tier: Deprecate by 2030
+    registry_state: Transition

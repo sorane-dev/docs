@@ -117,7 +117,7 @@ mod tests {
         let mut doc = FlowDocument::default();
         doc.body.push(Block::Paragraph(paragraph(1, &[("ab", None), ("cd", Some(dark))], None)));
         doc.header.push(Block::Paragraph(paragraph(2, &[("h", None)], Some(dark))));
-        doc.footnotes.push(ibis_doc_model::Note { id: 1, blocks: vec![Block::Paragraph(paragraph(3, &[("n", None)], Some(dark)))], custom_mark: false });
+        doc.footnotes.push(ibis_doc_model::Note { id: 1, blocks: vec![Block::Paragraph(paragraph(3, &[("n", None)], Some(dark)))], custom_mark: false, label: None });
         // After "abc" the caret is in the highlighted run; before "c" (after "ab") it is in the plain one.
         assert_eq!(under_caret(&doc, 1, 3, false), dark);
         assert_eq!(under_caret(&doc, 1, 2, false), Rgb::WHITE);

@@ -1,0 +1,71 @@
+schema: sorane.cbom.ledger.v1
+locale: ja
+columns:
+  - key: system_name
+    label_ja: システム名
+    label_en: System Name
+    carry_forward: true
+  - key: critical_system
+    label_ja: 重要システム
+    label_en: Critical System
+    default_value: 非該当
+    carry_forward: true
+  - key: usage
+    label_ja: 用途
+    label_en: Usage
+    default_from_primitive:
+      kem: 鍵確立
+      key-agreement: 鍵確立
+      signature: 署名
+      ae: 暗号化
+      block-cipher: 暗号化
+      hash: ハッシュ
+      default: その他
+    carry_forward: true
+  - key: retention_period
+    label_ja: データの秘匿期間
+    label_en: Data Retention Period
+    carry_forward: true
+  - key: external_pinning
+    label_ja: 外部規定による固定
+    label_en: External Regulation Pinning
+    default_value: 非固定
+    carry_forward: true
+  - key: planned_migration_ym
+    label_ja: 移行予定時期
+    label_en: Planned Migration (YYYY-MM)
+    carry_forward: true
+  - key: exception_candidate
+    label_ja: 例外の候補
+    label_en: Exception Candidate
+    default_value: 非候補
+    carry_forward: true
+  - key: algo_category
+    label_ja: CRYPTREC 区分
+    label_en: CRYPTREC Category
+    carry_forward: true
+  - key: registry_state
+    label_ja: 登録簿状態
+    label_en: Registry State
+    default_value: 本番
+    carry_forward: true
+default_target_dates:
+  - when: { critical_system: "該当", usage: "鍵確立" }
+    value: "2030-12-31"
+  - when: { critical_system: "該当", usage: "署名" }
+    value: "2031-12-31"
+  - when: { critical_system: "該当" }
+    value: "2035-12-31"
+algorithm_classification:
+  - match_any: ["ML-KEM", "ML-DSA", "SLH-DSA"]
+    category: PQC リスト
+    migration_tier: Quantum-resistant
+    registry_state: 実験
+  - match_any: ["SHA-1", "MD5", "3DES", "RC4"]
+    category: 運用監視
+    migration_tier: Immediate
+    registry_state: 廃止
+  - match_any: ["RSA", "ECDSA", "ECDH", "X25519", "Ed25519", "AES"]
+    category: 電子政府推奨（現行）
+    migration_tier: Deprecate by 2030
+    registry_state: 本番

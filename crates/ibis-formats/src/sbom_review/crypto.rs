@@ -47,9 +47,31 @@ const RELATIONSHIP_COLUMNS: &[&str] = &[
     "Target",
 ];
 
+mod compliance_and_rollups;
 mod impact;
+mod ledger_profile;
 mod migration;
 mod observed;
+mod pqc_insights;
+mod tls_scan;
+pub use compliance_and_rollups::{
+    ComplianceFinding, ComplianceProfile, ComplianceReport, FlagAlgorithmRule,
+    RequiredPropertyRule, RollupSnapshot, SystemRollupRow, aggregate_migration_ledgers,
+    cbom_compliance_xlsx, check_cbom_compliance, rollup_snapshot_csv, rollup_snapshot_xlsx,
+};
+pub use ledger_profile::{
+    AlgorithmClassificationRule, LedgerProfile, ProfileColumnDef, TargetDateRule,
+    generate_profile_ledger_xlsx, refresh_profile_ledger_xlsx,
+};
+pub use pqc_insights::{
+    CryptoAgilityPath, CryptoAgilityReport, analyze_crypto_dependency_paths,
+    audit_signed_documents_xlsx, cbom_from_tls_scan, crypto_agility_xlsx,
+    pqc_milestone_progress_markdown,
+};
+pub use tls_scan::{
+    ObservedTlsHost, enrich_hosts_from_csv, normalize_kex_group, parse_tls_scan_bytes,
+    tls_hosts_to_cbom_json, tls_posture_summary_xlsx,
+};
 pub use migration::{
     can_refresh_migration_ledger, migration_ledger_xlsx, refresh_migration_ledger_xlsx,
 };

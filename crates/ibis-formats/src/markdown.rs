@@ -56,6 +56,7 @@ pub mod faq_dataset;
 pub mod legal_policy;
 pub mod oss_manual;
 pub mod reproducible;
+pub mod security_blocks;
 mod spec_blocks;
 pub mod standards;
 pub mod vault_impact;
@@ -101,6 +102,91 @@ pub fn normalised_html(text: &str) -> String {
         rest = after;
     }
     // A space next to a tag is not told from none.
+    normalised.replace("> ", ">").replace(" <", "<")
+}
+
+/// Same as [`normalised_html`] with GFM extensions (tables, strikethrough, tasklists) enabled.
+#[doc(hidden)]
+pub fn normalised_gfm_html(text: &str) -> String {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
+    let opts = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES;
+    let mut body_events = Vec::new();
+    let mut def_events: HashMap<String, Vec<Event<'_>>> = HashMap::new();
+    let mut ref_order: Vec<String> = Vec::new();
+    let mut active_def: Option<(String, usize, Vec<Event<'_>>)> = None;
+    for event in Parser::new_ext(text, opts) {
+        if let Some((_label, depth, buf)) = active_def.as_mut() {
+            match &event {
+                Event::Start(Tag::FootnoteDefinition(_)) => *depth += 1,
+                Event::End(TagEnd::FootnoteDefinition) => {
+                    *depth -= 1;
+                    if *depth == 0 {
+                        buf.push(event);
+                        let (label, _, events) = active_def.take().unwrap();
+                        def_events.entry(label).or_insert(events);
+                        continue;
+                    }
+                }
+                Event::FootnoteReference(ref_label) => {
+                    let s = ref_label.to_string();
+                    if !ref_order.contains(&s) {
+                        ref_order.push(s);
+                    }
+                }
+                _ => {}
+            }
+            buf.push(event);
+        } else {
+            match &event {
+                Event::Start(Tag::FootnoteDefinition(label)) => {
+                    active_def = Some((label.to_string(), 1, vec![event]));
+                }
+                Event::FootnoteReference(label) => {
+                    let s = label.to_string();
+                    if !ref_order.contains(&s) {
+                        ref_order.push(s);
+                    }
+                    body_events.push(event);
+                }
+                _ => body_events.push(event),
+            }
+        }
+    }
+    for label in ref_order {
+        if let Some(events) = def_events.remove(&label) {
+            body_events.extend(events);
+        }
+    }
+    let mut out = String::new();
+    html::push_html(&mut out, body_events.into_iter());
+    let mut normalised = String::new();
+    let mut rest = out.as_str();
+    while !rest.is_empty() {
+        let (flow, pre, after) = match rest.find("<pre") {
+            Some(start) => match rest[start..].find("</pre>") {
+                Some(end) => (&rest[..start], &rest[start..start + end + 6], &rest[start + end + 6..]),
+                None => (&rest[..start], &rest[start..], ""),
+            },
+            None => (rest, "", ""),
+        };
+        let mut previous_space = false;
+        for c in flow.chars() {
+            if c.is_whitespace() {
+                if !previous_space {
+                    normalised.push(' ');
+                }
+                previous_space = true;
+            } else {
+                normalised.push(c);
+                previous_space = false;
+            }
+        }
+        normalised.push_str(pre);
+        rest = after;
+    }
     normalised.replace("> ", ">").replace(" <", "<")
 }
 
@@ -512,6 +598,17 @@ fn preprocess_extended_markdown(
         }
     }
 
+    // Pass A2: Security engineering blocks (:::finding, :::finding-summary, :::ioc, :::timeline, :::internal-only, :::redacted)
+    {
+        let cur = owned.as_deref().unwrap_or(raw_text);
+        let audience = extract_simple_frontmatter_str(cur, "audience");
+        if let Some(sec_md) =
+            security_blocks::preprocess_security_markdown_with_audience(cur, audience.as_deref())
+        {
+            owned = Some(sec_md);
+        }
+    }
+
     // Pass B: Academic BibTeX (inline ```bibtex or frontmatter bibliography:) + Quarto cross-references
     {
         let cur = owned.as_deref().unwrap_or(raw_text);
@@ -707,6 +804,7 @@ pub fn parse_markdown_fragment_blocks(
         footnote_ids: HashMap::new(),
         footnote_order: Vec::new(),
         next_footnote_id: 1,
+        defined_footnote_labels: None,
         comments: Vec::new(),
         media,
         source: None,
@@ -1786,6 +1884,7 @@ struct ParseContext<'a> {
     footnote_ids: HashMap<String, u32>,
     footnote_order: Vec<(String, u32)>,
     next_footnote_id: u32,
+    defined_footnote_labels: Option<std::collections::HashSet<String>>,
     comments: Vec<Comment>,
     media: &'a mut Vec<Media>,
     source: Option<&'a crate::Source>,
@@ -2039,6 +2138,7 @@ fn parse_markdown_into(
         footnote_ids: HashMap::new(),
         footnote_order: Vec::new(),
         next_footnote_id: 1,
+        defined_footnote_labels: None,
         comments: Vec::new(),
         media,
         source,
@@ -2110,6 +2210,18 @@ fn parse_markdown_into(
     let mut footnote_defs: HashMap<String, String> = HashMap::new();
     let body_text_cow = collect_markdown_links(body_text, &mut ctx);
     let body_borrowed = matches!(body_text_cow, std::borrow::Cow::Borrowed(_));
+    let mut defined_labels = std::collections::HashSet::new();
+    for line in body_text_cow.lines() {
+        let trimmed = line.trim();
+        if let Some(after_bracket) = trimmed.strip_prefix("[^")
+            && let Some((label, _rest)) = after_bracket.split_once("]:")
+            && !label.is_empty()
+            && !label.contains(' ')
+        {
+            defined_labels.insert(label.to_string());
+        }
+    }
+    ctx.defined_footnote_labels = Some(defined_labels);
     let mut raw_block_lines: Vec<std::ops::Range<usize>> = Vec::new();
     let mut blocks = parse_blocks_with_lines(&body_text_cow, &mut ctx, &mut footnote_defs, Some(&mut raw_block_lines))?;
     if let Some(Block::Paragraph(paragraph)) = blocks.last()
@@ -2185,12 +2297,11 @@ fn parse_markdown_into(
         }
     }
 
-    // Build notes in order of reference or definition.
-    for (label, _def_text) in &footnote_defs {
-        let _ = ctx.footnote_id_for(label);
-    }
-    let order = ctx.footnote_order.clone();
-    for (label, note_id) in order {
+    // Build notes in order of reference (including transitive references inside note bodies).
+    let mut note_idx = 0;
+    while note_idx < ctx.footnote_order.len() {
+        let (label, note_id) = ctx.footnote_order[note_idx].clone();
+        note_idx += 1;
         let endnote = markdown_endnote_id(&label).is_some();
         let content = footnote_defs
             .get(&label)
@@ -2255,6 +2366,7 @@ fn parse_markdown_into(
         notes.push(Note {
             id: note_id,
             blocks,
+            label: (!endnote && label != note_id.to_string()).then_some(label),
             ..Default::default()
         });
     }
@@ -2531,7 +2643,7 @@ fn is_document_frontmatter_key(key: &str) -> bool {
         "margins.top" | "margins.bottom" | "margins.left" | "margins.right" |
         "page.columns" | "page.column_separator" | "page.direction" | "page.line_numbers" |
         "sensitivity" | "confidentiality" | "classification" | "security_classification" |
-        "securityclassification" | "sensitivity_level" | "classification_profile" |
+        "securityclassification" | "sensitivity_level" | "classification_profile" | "tlp" |
         "classification_tags" | "handling_tags" | "restriction_tags" | "distribution_scope" |
         "scope" | "audience" | "distribution_purpose" | "purpose" | "handling_notice" |
         "handling" | "classification_owner" | "label_owner" | "owner" |
@@ -4146,7 +4258,6 @@ fn parse_blocks_at_quote_depth(
                         }
                     }
                     footnote_defs.insert(label.to_string(), def);
-                    let _ = ctx.footnote_id_for(label);
                     continue;
                 }
             }
@@ -4400,17 +4511,32 @@ fn parse_blocks_at_quote_depth(
         }
 
         // Pipe table: row followed by separator row `| --- | --- |`
-        if is_table_row(trimmed) && i + 1 < lines.len() && is_table_separator(lines[i + 1].trim()) {
+        if is_table_row(trimmed)
+            && i + 1 < lines.len()
+            && is_table_separator(lines[i + 1].trim())
+        {
             let header_cells = split_table_row(trimmed);
             let alignments = parse_table_alignments(lines[i + 1].trim());
-            i += 2;
-            let mut body_rows = Vec::new();
-            while i < lines.len() && is_table_row(lines[i].trim()) {
-                body_rows.push(split_table_row(lines[i].trim()));
-                i += 1;
+            if header_cells.len() == alignments.len() {
+                i += 2;
+                let mut body_rows = Vec::new();
+                while i < lines.len() {
+                    let row_trimmed = lines[i].trim();
+                    if !is_table_row(row_trimmed)
+                        || row_trimmed.starts_with('>')
+                        || row_trimmed.starts_with("```")
+                        || row_trimmed.starts_with("~~~")
+                        || parse_atx_heading(row_trimmed).is_some()
+                        || parse_list_marker(lines[i]).is_some()
+                    {
+                        break;
+                    }
+                    body_rows.push(split_table_row(row_trimmed));
+                    i += 1;
+                }
+                blocks.push(build_table_block(header_cells, alignments, body_rows, ctx, 0));
+                continue;
             }
-            blocks.push(build_table_block(header_cells, alignments, body_rows, ctx, 0));
-            continue;
         }
 
         // Blockquote or GitHub Alert: `> ...`
@@ -4615,7 +4741,8 @@ fn starts_markdown_block(lines: &[&str], i: usize) -> bool {
         || list_interrupts_paragraph(l_raw)
         || (is_table_row(l_trim)
             && i + 1 < lines.len()
-            && is_table_separator(lines[i + 1].trim()))
+            && is_table_separator(lines[i + 1].trim())
+            && split_table_row(l_trim).len() == split_table_row(lines[i + 1].trim()).len())
         || (l_trim.starts_with("[^") && l_trim.contains("]:"))
 }
 
@@ -5336,9 +5463,23 @@ fn plain_quote_paragraph(lines: &[&str], ctx: &mut ParseContext<'_>) -> FlowPara
 // Pipe Table parsing
 // ============================================================================
 
+fn has_unescaped_pipe(s: &str) -> bool {
+    let mut escaped = false;
+    for ch in s.chars() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '|' {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_table_row(s: &str) -> bool {
     let s = s.trim();
-    s.starts_with('|') && s.ends_with('|') && s.len() >= 3
+    !s.is_empty() && has_unescaped_pipe(s)
 }
 
 fn is_table_separator(s: &str) -> bool {
@@ -5349,14 +5490,18 @@ fn is_table_separator(s: &str) -> bool {
     !cells.is_empty()
         && cells.iter().all(|c| {
             let t = c.trim().trim_start_matches(':').trim_end_matches(':');
-            t.len() >= 3 && t.chars().all(|ch| ch == '-')
+            !t.is_empty() && t.chars().all(|ch| ch == '-')
         })
 }
 
 pub fn split_table_row(s: &str) -> Vec<String> {
     let trimmed = s.trim();
     let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
-    let inner = inner.strip_suffix('|').unwrap_or(inner);
+    let inner = if inner.ends_with('|') && !inner.ends_with("\\|") {
+        &inner[..inner.len() - 1]
+    } else {
+        inner
+    };
     let mut cells = Vec::new();
     let mut cur = String::new();
     let mut chars = inner.chars().peekable();
@@ -5547,11 +5692,17 @@ fn build_table_block(
     ctx: &mut ParseContext<'_>,
     depth: usize,
 ) -> Block {
-    let col_count = header_cells
-        .len()
-        .max(alignments.len())
-        .max(body_rows.iter().map(Vec::len).max().unwrap_or(0))
-        .max(1);
+    let gfm_col_count = (!header_cells.is_empty()
+        && header_cells.len() == alignments.len()
+        && !header_cells.first().is_some_and(|cell| cell.contains("<!-- docx-table:")))
+    .then_some(header_cells.len());
+    let col_count = gfm_col_count.unwrap_or_else(|| {
+        header_cells
+            .len()
+            .max(alignments.len())
+            .max(body_rows.iter().map(Vec::len).max().unwrap_or(0))
+            .max(1)
+    });
 
     let layout = header_cells.first_mut().and_then(|cell| form_table_layout(cell, col_count));
     let first_row_header = layout.as_ref().map(|layout| layout.first_row_header).unwrap_or_else(|| !header_cells.first_mut().is_some_and(|cell| {
@@ -7911,7 +8062,14 @@ fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &RunFormat) -
         if let Some(after) = rest.strip_prefix("[^") {
             if let Some(close) = after.find(']') {
                 let label = &after[..close];
-                if !label.is_empty() && !label.contains(' ') && !after[close + 1..].starts_with(':') {
+                if !label.is_empty()
+                    && !label.contains(' ')
+                    && !after[close + 1..].starts_with(':')
+                    && ctx
+                        .defined_footnote_labels
+                        .as_ref()
+                        .is_none_or(|defs| defs.contains(label))
+                {
                     flush_plain(&mut plain, &mut out, base_fmt);
                     let id = ctx.footnote_id_for(label);
                     let mut fmt = base_fmt.clone();
@@ -8779,7 +8937,10 @@ fn export_markdown_with_positions<'a>(
     for (notes, endnote) in [(&doc.footnotes, false), (&doc.endnotes, true)] {
         for note in notes {
             let start = out.len();
-            let label = markdown_note_label(note.id, endnote);
+            let label = note
+                .label
+                .clone()
+                .unwrap_or_else(|| markdown_note_label(note.id, endnote));
             let mut blocks = note.blocks.clone();
             if let Some(Block::Paragraph(paragraph)) = blocks.first_mut() {
                 let marker_runs = paragraph.runs.iter().take_while(|run| {
@@ -8794,9 +8955,20 @@ fn export_markdown_with_positions<'a>(
 
             if let [Block::Paragraph(paragraph)] = blocks.as_slice()
                 && paragraph.list.is_none()
+                && !(paragraph.direct.shading.is_some_and(|s| s.is_some())
+                    && paragraph.direct.borders[0].is_some_and(|b| b.is_some())
+                    && paragraph.direct.borders[2].is_some_and(|b| b.is_some()))
+                && !(paragraph.direct.borders[3].is_some_and(|b| b.is_some())
+                    && paragraph.direct.borders[0].is_none())
+                && !paragraph.style.as_deref().is_some_and(|s| {
+                    s.starts_with(MARKDOWN_CODE_STYLE_PREFIX)
+                        || markdown_quote_style(Some(s)).is_some()
+                        || s.starts_with("Heading")
+                        || s.starts_with("heading ")
+                })
                 && !paragraph.runs.iter().any(|run| matches!(run.kind, FlowRunKind::LineBreak | FlowRunKind::Math { display: true, .. }))
             {
-                let text = serialize_runs(&paragraph.runs, media, &comments_by_id);
+                let text = serialize_runs_with_notes(&paragraph.runs, media, &comments_by_id, Some(doc));
                 if !text.contains('\n') {
                     out.push_str(&format!("[^{label}]: {}\n", text.trim()));
                     record(MarkdownSource::Note { note, endnote }, start, out.len());
@@ -9330,7 +9502,7 @@ fn prepare_ai_edit(
         let comments = HashMap::new();
         let render = |paragraph: &FlowParagraph| {
             if cell_edit {
-                return serialize_table_paragraph(paragraph, media, &comments);
+                return serialize_table_paragraph(paragraph, media, &comments, false);
             }
             let mut out = String::new();
             serialize_paragraph(paragraph, doc, media, &comments, &mut out, false, &mut Vec::new(), None);
@@ -10318,7 +10490,7 @@ fn serialize_paragraph(
                 .skip_while(|r| matches!(r.kind, FlowRunKind::LineBreak))
                 .cloned()
                 .collect();
-            let body = serialize_runs(&rest_runs, media, comments);
+            let body = serialize_runs_with_notes(&rest_runs, media, comments, Some(doc));
             for line in body.lines() {
                 out.push_str("> ");
                 out.push_str(line);
@@ -10327,7 +10499,7 @@ fn serialize_paragraph(
             out.push('\n');
             return;
         }
-        let body = serialize_runs(&p.runs, media, comments);
+        let body = serialize_runs_with_notes(&p.runs, media, comments, Some(doc));
         for line in body.lines() {
             out.push_str("> ");
             out.push_str(line);
@@ -10342,7 +10514,7 @@ fn serialize_paragraph(
         if form_layout {
             serialize_form_runs(p, media, comments, true)
         } else {
-            serialize_runs(&p.runs, media, comments)
+            serialize_runs_with_notes(&p.runs, media, comments, Some(doc))
         }
     };
 
@@ -10384,11 +10556,21 @@ fn serialize_paragraph(
         ..
     }) = p.runs.first()
     {
+        let level = p.list.map(|l| l.level as usize).unwrap_or_else(|| {
+            p.direct
+                .left
+                .map(|left| (left / (18 * EMU_PER_PT)).max(0) as usize)
+                .unwrap_or(0)
+        });
+        let indent = " ".repeat(
+            markdown_quoted_list_style(p.style.as_deref())
+                .map_or(level * 2, |(indent, _, _)| indent),
+        );
         let rest_runs: Vec<FlowRun> = p.runs[1..].to_vec();
-        let text = serialize_runs(&rest_runs, media, comments);
+        let text = serialize_runs_with_notes(&rest_runs, media, comments, Some(doc));
         let text = text.strip_prefix(' ').unwrap_or(&text);
         let mark = if *checked { "[x]" } else { "[ ]" };
-        out.push_str(&format!("- {mark} {text}{attr_suffix}\n"));
+        out.push_str(&format!("{indent}- {mark} {text}{attr_suffix}\n"));
         return;
     }
 
@@ -10483,12 +10665,31 @@ fn serialize_form_runs(
     text
 }
 
-fn serialize_table_paragraph(p: &FlowParagraph, media: &[Media], comments: &HashMap<u32, &Comment>) -> String {
+fn serialize_table_paragraph(
+    p: &FlowParagraph,
+    media: &[Media],
+    comments: &HashMap<u32, &Comment>,
+    strip_header_bold: bool,
+) -> String {
     let mut text = String::new();
     for bookmark in p.bookmarks.iter().filter(|b| is_word_bookmark(b)) {
         text.push_str(&format!("{TABLE_BOOKMARK_MARKER}{bookmark} --> "));
     }
-    text.push_str(&serialize_runs(&p.runs, media, comments));
+    let mut stripped;
+    let runs = if strip_header_bold
+        && !p.runs.is_empty()
+        && p.runs.iter().all(|r| r.format.bold == Some(true))
+    {
+        stripped = FlowParagraph { runs: p.runs.clone(), ..FlowParagraph::default() };
+        for run in &mut stripped.runs {
+            run.format.bold = None;
+        }
+        stripped.normalize();
+        &stripped.runs
+    } else {
+        &p.runs
+    };
+    text.push_str(&serialize_runs(runs, media, comments));
     escape_table_paragraph(text)
 }
 
@@ -10580,7 +10781,12 @@ fn serialize_table<'a>(
                         text.push_str(&serialize_form_runs(paragraph, media, comments, false));
                         cell_parts.push(escape_table_paragraph(text));
                     }
-                    Block::Paragraph(paragraph) => cell_parts.push(serialize_table_paragraph(paragraph, media, comments)),
+                    Block::Paragraph(paragraph) => cell_parts.push(serialize_table_paragraph(
+                        paragraph,
+                        media,
+                        comments,
+                        row.header && !form_layout,
+                    )),
                     Block::Table(table) => {
                         let mut source = String::new();
                         serialize_table(table, media, comments, &mut source, &mut |_, _, _, _, _| {});
@@ -10978,6 +11184,15 @@ fn serialize_runs(
     media: &[Media],
     comments: &HashMap<u32, &Comment>,
 ) -> String {
+    serialize_runs_with_notes(runs, media, comments, None)
+}
+
+fn serialize_runs_with_notes(
+    runs: &[FlowRun],
+    media: &[Media],
+    comments: &HashMap<u32, &Comment>,
+    doc: Option<&FlowDocument>,
+) -> String {
     // Drop the escape-only style before joining text with the same formatting.
     let mut escaped_paragraph;
     let runs = if runs.iter().any(markdown_run_has_escape) {
@@ -11023,13 +11238,13 @@ fn serialize_runs(
             let common = runs[index..end].iter().fold(3, |flags, run| flags & markdown_emphasis_flags(run));
             flags = markdown_link_start(run.char_style.as_deref()).unwrap_or(0) & common;
             let label = write_markdown_emphasis(runs[index..end].iter().map(|run| {
-                (markdown_emphasis_flags(run) & !flags, serialize_run_piece(run, media, comments))
+                (markdown_emphasis_flags(run) & !flags, serialize_run_piece(run, media, comments, doc))
             }).collect());
             if !label.is_empty() || is_markdown_empty_link(run) {
                 pieces.push((flags, format_markdown_link(&label, link)));
             }
         } else {
-            let mut piece = serialize_run_piece(run, media, comments);
+            let mut piece = serialize_run_piece(run, media, comments, doc);
             if let Some(link) = &run.link && !piece.is_empty() {
                 piece = format_markdown_link(&piece, link);
             }
@@ -11106,6 +11321,7 @@ fn serialize_run_piece(
     run: &FlowRun,
     media: &[Media],
     comments: &HashMap<u32, &Comment>,
+    doc: Option<&FlowDocument>,
 ) -> String {
     if is_markdown_empty_link(run) {
         return String::new();
@@ -11157,7 +11373,16 @@ fn serialize_run_piece(
             }
         }
         FlowRunKind::Ruby { base, text, .. } => format!("{{{base}|{text}}}"),
-        FlowRunKind::NoteRef { id, endnote } => format!("[^{}]", markdown_note_label(*id, *endnote)),
+        FlowRunKind::NoteRef { id, endnote } => {
+            let label = doc
+                .and_then(|d| {
+                    let notes = if *endnote { &d.endnotes } else { &d.footnotes };
+                    notes.iter().find(|n| n.id == *id).and_then(|n| n.label.as_deref())
+                })
+                .map(str::to_string)
+                .unwrap_or_else(|| markdown_note_label(*id, *endnote));
+            format!("[^{label}]")
+        }
         FlowRunKind::CommentRef(cid) => {
             if let Some(c) = comments.get(cid) {
                 let body: String = c
@@ -12904,7 +13129,7 @@ mod tests {
         let opened = open_markdown(source.as_bytes().to_vec()).unwrap();
         check(&opened.presentation);
         let saved = export_presentation_to_markdown(&opened.presentation).unwrap();
-        assert!(saved.contains("    > > | **Label** | **Status** | **Count** |\n    > > | :--- | :---: | ---: |\n    > > | A \\| B | **Ready** | 42 |\n    > >\n    > > Still inside."), "{saved}");
+        assert!(saved.contains("    > > | Label | Status | Count |\n    > > | :--- | :---: | ---: |\n    > > | A \\| B | **Ready** | 42 |\n    > >\n    > > Still inside."), "{saved}");
         assert!(saved.ends_with("    > Outer quote again.\n\n11. Publish\n\nOutside.\n"), "{saved}");
         let reopened = open_markdown(saved.as_bytes().to_vec()).unwrap();
         check(&reopened.presentation);
@@ -12919,7 +13144,7 @@ mod tests {
         let source = "- > | Name | Count |\n  > | :--- | ---: |\n  > | A | 42 |\n\n- Next.\n";
         let docx = import_markdown_to_docx_bytes(source.as_bytes()).unwrap();
         let saved = export_docx_to_markdown(&docx).unwrap();
-        assert!(saved.starts_with("- \n  > | **Name** | **Count** |\n  > | :--- | ---: |"), "{saved}");
+        assert!(saved.starts_with("- \n  > | Name | Count |\n  > | :--- | ---: |"), "{saved}");
         let reopened = open_markdown(saved.as_bytes().to_vec()).unwrap();
         assert_eq!(export_presentation_to_markdown(&reopened.presentation).unwrap(), saved);
     }
@@ -12959,7 +13184,7 @@ mod tests {
         let opened = open_markdown(source.as_bytes().to_vec()).unwrap();
         check(&opened.presentation);
         let saved = export_presentation_to_markdown(&opened.presentation).unwrap();
-        assert!(saved.contains("> > | **Name** | **Status** | **Count** |\n> > | :--- | :---: | ---: |\n> > | A \\| B | **Ready** | 42 |\n> >\n> > After the table."), "{saved}");
+        assert!(saved.contains("> > | Name | Status | Count |\n> > | :--- | :---: | ---: |\n> > | A \\| B | **Ready** | 42 |\n> >\n> > After the table."), "{saved}");
         assert!(saved.ends_with("> Back outside the inner quote.\n\nOutside every quote.\n"), "{saved}");
         let reopened = open_markdown(saved.as_bytes().to_vec()).unwrap();
         check(&reopened.presentation);
@@ -13000,7 +13225,7 @@ mod tests {
             let opened = open_markdown(source.as_bytes().to_vec()).unwrap();
             check(&opened.presentation);
             let saved = export_presentation_to_markdown(&opened.presentation).unwrap();
-            assert!(saved.contains(&format!("\n\n{indent}| **Label** | **Status** | **Count** |\n{indent}| :--- | :---: | ---: |")), "{saved}");
+            assert!(saved.contains(&format!("\n\n{indent}| Label | Status | Count |\n{indent}| :--- | :---: | ---: |")), "{saved}");
             assert!(saved.contains(&format!("\n\n{next} Publish\n\nOutside.")), "{saved}");
             let reopened = open_markdown(saved.as_bytes().to_vec()).unwrap();
             check(&reopened.presentation);
@@ -13016,7 +13241,7 @@ mod tests {
         let source = "- | Name | Count |\n  | :--- | ---: |\n  | A | 42 |\n\n- Next\n";
         let docx = import_markdown_to_docx_bytes(source.as_bytes()).unwrap();
         let saved = export_docx_to_markdown(&docx).unwrap();
-        assert!(saved.starts_with("- \n  | **Name** | **Count** |\n  | :--- | ---: |"), "{saved}");
+        assert!(saved.starts_with("- \n  | Name | Count |\n  | :--- | ---: |"), "{saved}");
         let reopened = open_markdown(saved.as_bytes().to_vec()).unwrap();
         let flow = reopened.presentation.flow.as_deref().unwrap();
         assert!(matches!(flow.body.as_slice(), [Block::Paragraph(item), Block::Table(table), Block::Paragraph(next)]
@@ -14434,7 +14659,7 @@ series:
         assert!(out.contains("- level 0"));
         assert!(out.contains("  - level 1"));
         assert!(out.contains("    - level 2"));
-        assert!(out.contains("| **Left** | **Center** | **Right** |"));
+        assert!(out.contains("| Left | Center | Right |"));
         assert!(out.contains("| :--- | :---: | ---: |"));
         assert!(out.contains("| a | b | c |"));
     }
@@ -19381,5 +19606,91 @@ contact: 内線 1234
         )
         .unwrap();
         assert!(exported_myst.contains("> [!WARNING]"), "exported_myst={exported_myst}");
+    }
+
+    #[test]
+    fn security_markdown_tlp_and_findings_end_to_end() {
+        let md = "\
+---
+title: 脆弱性診断報告書
+tlp: AMBER+STRICT
+---
+
+# サマリー
+
+:::finding-summary
+
+# 詳細
+
+:::finding
+id: SEC-001
+title: SSRF in Webhook Endpoint
+cvss: CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:L/A:N
+cwe: CWE-918
+status: open
+affected: /api/webhooks/test
+remediation: Allowlist outbound hosts and block link-local metadata IPs.
+:::
+
+:::ioc
+- URL | hxxps://169.254.169[.]254/latest/meta-data/ | Metadata probe
+:::
+
+:::timeline
+- 2026-12-01T12:00:00Z | Discovery | Reproduced SSRF
+- 2026-12-01T09:00:00Z | Recon | Identified webhook endpoint
+:::
+";
+        let opened = open_markdown(md.as_bytes().to_vec()).expect("open security markdown");
+        let flow = opened.presentation.flow.as_deref().expect("flow");
+        let header_text: String = flow
+            .header
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => Some(flow_paragraph_plain_text(p)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            header_text.contains("TLP:AMBER+STRICT"),
+            "expected TLP:AMBER+STRICT header banner, got: {header_text}"
+        );
+
+        let mut body_text = String::new();
+        for b in &flow.body {
+            if let Block::Table(t) = b {
+                for row in &t.rows {
+                    for cell in &row.cells {
+                        for cb in &cell.blocks {
+                            if let Block::Paragraph(p) = cb {
+                                body_text.push_str(&flow_paragraph_plain_text(p));
+                                body_text.push(' ');
+                            }
+                        }
+                    }
+                    body_text.push('\n');
+                }
+            }
+        }
+        assert!(body_text.contains("SEC-001"), "expected SEC-001: {body_text}");
+        assert!(body_text.contains("8.5"), "expected CVSS 8.5: {body_text}");
+        assert!(body_text.contains("[HIGH]"), "expected [HIGH] badge: {body_text}");
+        assert!(
+            body_text.contains("hxxps://169.254.169[.]254/latest/meta-data/"),
+            "expected defanged IOC: {body_text}"
+        );
+
+        let docx = opened
+            .source
+            .save(&opened.presentation, crate::SaveOptions::default())
+            .expect("save DOCX");
+        let inspected = crate::sensitivity::inspect_ooxml_sensitivity(&docx)
+            .unwrap()
+            .expect("tlp metadata in docx");
+        assert!(
+            inspected.tags.iter().any(|t| t == "TLP:AMBER+STRICT"),
+            "tags={:?}",
+            inspected.tags
+        );
     }
 }

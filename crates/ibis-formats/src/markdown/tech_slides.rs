@@ -665,6 +665,8 @@ impl CspIconRef {
                 "aws" => ("AWS", Rgb::from_rgb(234, 138, 0)),
                 "gcp" | "google" => ("GCP", Rgb::from_rgb(66, 133, 244)),
                 "azure" | "az" => ("AZ", Rgb::from_rgb(0, 120, 212)),
+                "oci" | "oracle" => ("OCI", Rgb::from_rgb(248, 0, 0)),
+                "sakura" | "sakuracloud" => ("SAKURA", Rgb::from_rgb(230, 80, 140)),
                 "cf" | "cloudflare" => ("CF", Rgb::from_rgb(243, 128, 32)),
                 "k8s" | "cncf" | "kubernetes" => ("K8S", Rgb::from_rgb(50, 108, 229)),
                 "github" | "gh" => ("GH", Rgb::from_rgb(36, 41, 47)),
@@ -718,6 +720,16 @@ struct ArchZoneSpec {
     label: String,
     #[serde(default)]
     color: Option<String>,
+    #[serde(default)]
+    boundary: Option<String>,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    region: Option<String>,
+    #[serde(default)]
+    cidr: Option<String>,
+    #[serde(default)]
+    account: Option<String>,
     #[serde(default)]
     nodes: Vec<ArchNodeSpec>,
 }
@@ -922,6 +934,11 @@ pub(super) fn build_arch_shapes(
             id: "default".to_string(),
             label: spec.title.clone().unwrap_or_else(|| "System".to_string()),
             color: None,
+            boundary: None,
+            provider: None,
+            region: None,
+            cidr: None,
+            account: None,
             nodes: std::mem::take(&mut spec.nodes),
         });
     }
@@ -1094,16 +1111,44 @@ pub(super) fn build_arch_shapes(
             (zone_w - 180_000).max(400_000),
             zone_header_h - 30_000,
         );
-        let mut header_paras = vec![Paragraph {
-            runs: vec![Run {
-                text: zone.label,
+        let mut zone_meta_parts: Vec<String> = Vec::new();
+        if let Some(b) = zone.boundary.as_deref().filter(|s| !s.trim().is_empty()) {
+            zone_meta_parts.push(b.trim().to_owned());
+        }
+        if let Some(p) = zone.provider.as_deref().filter(|s| !s.trim().is_empty()) {
+            zone_meta_parts.push(p.trim().to_owned());
+        }
+        if let Some(r) = zone.region.as_deref().filter(|s| !s.trim().is_empty()) {
+            zone_meta_parts.push(r.trim().to_owned());
+        }
+        if let Some(c) = zone.cidr.as_deref().filter(|s| !s.trim().is_empty()) {
+            zone_meta_parts.push(c.trim().to_owned());
+        }
+        if let Some(a) = zone.account.as_deref().filter(|s| !s.trim().is_empty()) {
+            zone_meta_parts.push(a.trim().to_owned());
+        }
+        let mut header_runs = vec![Run {
+            text: zone.label,
+            style: RunStyle {
+                font_size: Some(if is_focused { 1250 } else { 1150 }),
+                bold: Some(true),
+                color: Some(accent),
+                ..RunStyle::default()
+            },
+        }];
+        if !zone_meta_parts.is_empty() {
+            header_runs.push(Run {
+                text: format!("  [{}]", zone_meta_parts.join(" · ")),
                 style: RunStyle {
-                    font_size: Some(if is_focused { 1250 } else { 1150 }),
-                    bold: Some(true),
-                    color: Some(accent),
+                    font_size: Some(850),
+                    bold: Some(false),
+                    color: Some(palette.muted),
                     ..RunStyle::default()
                 },
-            }],
+            });
+        }
+        let mut header_paras = vec![Paragraph {
+            runs: header_runs,
             ..Paragraph::default()
         }];
         autofit_paragraphs(&mut header_paras, header_frame.width, header_frame.height, Insets::default(), 850);

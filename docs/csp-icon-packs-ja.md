@@ -38,7 +38,7 @@ edges:
 
 各クラウド事業者の公式アイコン（AWS Architecture Icons、Google Cloud Architecture Icons、Azure Architecture Icons、Cloudflare Brand Assets、CNCF / Kubernetes Icons 等）には独自の商標・利用規約があるため、soraneDocs の OSS リポジトリ本体には同梱していません。
 
-- **既定動作（オフライン／パック未配置時）**: 各 CSP のブランドカラーを用いたネイティブ図形バッジ（`[AWS]` / `[GCP]` / `[AZ]` / `[CF]` / `[K8S]` 等）で描画します。
+- **既定動作（オフライン／パック未配置時）**: 各 CSP のブランドカラーを用いたネイティブ図形バッジ（`[AWS]` / `[GCP]` / `[AZ]` / `[OCI]` / `[SAKURA]` / `[CF]` / `[K8S]` 等）で描画します。
 - **公式 SVG パック配置時**: Markdown / YAML の記述を 1 文字も変えずに、ノード左側の専用スロットへ公式 SVG アイコンを自動埋め込みします（PowerPoint 上でもベクタ画像＋編集可能テキストとしてそのまま編集可能）。
 
 ## 配置ディレクトリと探索順
@@ -66,6 +66,10 @@ my-design-vault/
 │       │   └── bigquery.svg
 │       ├── azure/
 │       │   └── functions.svg
+│       ├── oci/
+│       │   └── vcn.svg
+│       ├── sakura/
+│       │   └── cloud-server.svg
 │       ├── cf/
 │       │   └── workers.svg
 │       └── k8s/
@@ -81,6 +85,8 @@ my-design-vault/
 - **AWS**: AWS Architecture Icons（`https://aws.amazon.com/architecture/icons/`）
 - **Google Cloud**: Google Cloud Architecture Diagramming Tool / Official Icons（`https://cloud.google.com/icons`）
 - **Microsoft Azure**: Azure Architecture Icons（`https://learn.microsoft.com/azure/architecture/icons/`）
+- **Oracle Cloud Infrastructure (OCI)**: OCI Architecture Diagram Toolkit / Icons（`https://docs.oracle.com/iaas/Content/General/Reference/graphicsforarchitecture.htm`）
+- **さくらインターネット**: さくらのクラウド 公式アイコン素材（`https://cloud.sakura.ad.jp/` / 開発者向けアセット）
 - **Cloudflare**: Cloudflare Brand / Developer Icons（`https://www.cloudflare.com/press-kit/`）
 - **CNCF / Kubernetes**: CNCF Artwork（`https://github.com/cncf/artwork`）
 

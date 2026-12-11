@@ -163,11 +163,34 @@ pub fn inspect_signatures(doc: &Document<'_>) -> Vec<XmlSignatureInfo> {
     out
 }
 
+pub use ibis_ooxml::signature::{Check as XmlSigCheck, StandaloneXmlSigCheck, verify_standalone_xml_signatures as verify_xml_signatures};
+
+pub fn format_check_label(check: &XmlSigCheck) -> &'static str {
+    match check {
+        XmlSigCheck::Match => "一致 (検証成功)",
+        XmlSigCheck::Mismatch => "不一致 (改ざん・破損の可能性)",
+        XmlSigCheck::PartMissing => "対象欠落",
+        XmlSigCheck::Unsupported(_) => "未対応アルゴリズム/形式",
+        XmlSigCheck::Uninspectable(_) => "検証不可",
+    }
+}
+
 pub fn append_signature_markdown(md: &mut String, sigs: &[XmlSignatureInfo]) {
+    append_signature_markdown_with_checks(md, sigs, &[]);
+}
+
+pub fn append_signature_markdown_with_checks(
+    md: &mut String,
+    sigs: &[XmlSignatureInfo],
+    checks: &[StandaloneXmlSigCheck],
+) {
     if sigs.is_empty() {
         return;
     }
     md.push_str("\n## 電子署名情報 (XMLDSig / XAdES)\n\n");
+    if !checks.is_empty() {
+        md.push_str("> 注: 暗号検証はファイル内の埋め込み証明書・鍵との整合性のみを確認します（信頼ストア・失効確認 CRL/OCSP は対象外）。\n\n");
+    }
     for (idx, sig) in sigs.iter().enumerate() {
         let label = sig
             .id
@@ -176,6 +199,21 @@ pub fn append_signature_markdown(md: &mut String, sigs: &[XmlSignatureInfo]) {
             .unwrap_or_else(|| format!("署名 #{}", idx + 1));
         let _ = writeln!(md, "### {label}\n");
         md.push_str("| 項目 | 値 |\n| --- | --- |\n");
+        if let Some(chk) = checks.get(idx) {
+            let _ = writeln!(
+                md,
+                "| 暗号署名検証 (SignedInfo) | **{}** |",
+                format_check_label(&chk.signature_check)
+            );
+            for (uri, rchk) in chk.reference_checks.iter().take(5) {
+                let target = if uri.is_empty() { "(文書全体)" } else { uri.as_str() };
+                let _ = writeln!(
+                    md,
+                    "| ダイジェスト検証 (`{target}`) | {} |",
+                    format_check_label(rchk)
+                );
+            }
+        }
         if let Some(m) = sig.signature_method.as_deref() {
             let _ = writeln!(md, "| 署名アルゴリズム | `{}` |", short_algorithm_name(m));
         }
@@ -230,17 +268,21 @@ fn read_der_len(der: &[u8], pos: usize) -> Option<(usize, usize)> {
         return Some((first as usize, pos + 1));
     }
     let count = (first & 0x7f) as usize;
-    if count == 0 || count > 4 || pos + 1 + count > der.len() {
+    let end = pos.checked_add(1)?.checked_add(count)?;
+    if count == 0 || count > 4 || end > der.len() {
         return None;
     }
     let mut len = 0usize;
-    for &b in &der[pos + 1..pos + 1 + count] {
+    for &b in &der[pos + 1..end] {
         len = (len << 8) | (b as usize);
     }
-    Some((len, pos + 1 + count))
+    Some((len, end))
 }
 
 fn format_asn1_time(tag: u8, s: &str) -> Option<String> {
+    if !s.is_ascii() {
+        return None;
+    }
     if tag == 0x17 && s.len() >= 13 {
         let yy: u16 = s[0..2].parse().ok()?;
         let yyyy = if yy >= 50 { 1900 + yy } else { 2000 + yy };
@@ -252,7 +294,7 @@ fn format_asn1_time(tag: u8, s: &str) -> Option<String> {
     }
 }
 
-fn parse_x509_summary(b64: &str) -> Option<(Option<String>, Option<String>, Option<String>)> {
+pub(crate) fn parse_x509_summary(b64: &str) -> Option<(Option<String>, Option<String>, Option<String>)> {
     let clean: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     let der = base64::engine::general_purpose::STANDARD
         .decode(clean.as_bytes())
@@ -264,12 +306,13 @@ fn parse_x509_summary(b64: &str) -> Option<(Option<String>, Option<String>, Opti
             let tag = der[i + 5];
             if matches!(tag, 0x0c | 0x13 | 0x16 | 0x1e)
                 && let Some((len, start)) = read_der_len(&der, i + 6)
-                && start + len <= der.len()
+                && let Some(end) = start.checked_add(len)
+                && end <= der.len()
             {
-                if let Ok(s) = std::str::from_utf8(&der[start..start + len]) {
+                if let Ok(s) = std::str::from_utf8(&der[start..end]) {
                     cns.push(s.to_string());
                 }
-                i = start + len;
+                i = end;
                 continue;
             }
         }
@@ -283,13 +326,14 @@ fn parse_x509_summary(b64: &str) -> Option<(Option<String>, Option<String>, Opti
         if (tag == 0x17 || tag == 0x18)
             && let Some((len, start)) = read_der_len(&der, j + 1)
             && (10..=20).contains(&len)
-            && start + len <= der.len()
-            && let Ok(s) = std::str::from_utf8(&der[start..start + len])
+            && let Some(end) = start.checked_add(len)
+            && end <= der.len()
+            && let Ok(s) = std::str::from_utf8(&der[start..end])
             && s.ends_with('Z')
             && let Some(fmt) = format_asn1_time(tag, s)
         {
             times.push(fmt);
-            j = start + len;
+            j = end;
             continue;
         }
         j += 1;
@@ -367,5 +411,42 @@ mod tests {
         assert!(md.contains("rsa-sha256"));
         assert!(md.contains("2026-12-01T09:00:00Z"));
         assert!(md.contains("タイムスタンプ | あり"));
+    }
+
+    #[test]
+    fn verifies_rsa_sha256_signature_and_detects_tampering() {
+        let valid = include_bytes!("../../ibis-ooxml/tests/fixtures/signatures/rsa-sha256-synthetic.xml");
+        let checks = verify_xml_signatures(valid);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].signature_check, XmlSigCheck::Match);
+
+        let tampered = String::from_utf8_lossy(valid).replace("#test", "#evil");
+        let tampered_checks = verify_xml_signatures(tampered.as_bytes());
+        assert_eq!(tampered_checks.len(), 1);
+        assert_eq!(tampered_checks[0].signature_check, XmlSigCheck::Mismatch);
+
+        // XML Signature Wrapping guard: duplicate Id attributes must be rejected
+        let wrapped = r##"<?xml version="1.0" encoding="UTF-8"?>
+            <Signature xmlns="http://www.w3.org/2000/09/xmldsig#">
+                <SignedInfo>
+                    <CanonicalizationMethod Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"/>
+                    <SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>
+                    <Reference URI="#test">
+                        <DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>
+                        <DigestValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</DigestValue>
+                    </Reference>
+                </SignedInfo>
+                <SignatureValue>AAAA</SignatureValue>
+                <Object Id="test">a</Object>
+                <Object Id="test">b</Object>
+            </Signature>"##;
+        let wrapped_checks = verify_xml_signatures(wrapped.as_bytes());
+        assert_eq!(wrapped_checks.len(), 1);
+        assert_eq!(wrapped_checks[0].reference_checks.len(), 1);
+        assert_eq!(wrapped_checks[0].reference_checks[0].1, XmlSigCheck::Mismatch);
+
+        // Non-ASCII UTF-8 bytes in ASN.1 time must not panic on byte-index slicing
+        assert_eq!(format_asn1_time(0x17, "あいうえおかきくけこZ"), None);
+        assert_eq!(format_asn1_time(0x18, "あいうえおかきくけこZ"), None);
     }
 }

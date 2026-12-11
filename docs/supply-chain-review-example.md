@@ -161,3 +161,22 @@ cargo run --locked -p ibis-formats --example sbom_build_search -- \
 
 デスクトップ版では、CBOM を開いた状態の **ファイル** メニューから「PQC移行レビュー台帳を作成…」「実物PKIファイルと乖離チェック…」を実行でき、担当者や移行方針を記入した台帳は「CBOM移行台帳を新版で更新…」で次版 CBOM へ引き継げる。
 
+## SARIF / OpenVEX / CSAF 2.0 / 静的トリアージ連携
+
+```sh
+# 1. SARIF v2.1.0 スキャン結果から版間引き継ぎ可能なレビュー台帳 XLSX を生成
+ibisOffice --export sarif-review scan.sarif --out-file sarif-review.xlsx
+
+# 2. レビュー済み SBOM/OSV 台帳 XLSX から OpenVEX v0.2.0 JSON を書き出し
+ibisOffice --export openvex reviewed-findings.xlsx --out-file vex.openvex.json
+
+# 3. 不審な OOXML / CSV / PDF を開く前に静的トリアージ（JSON / Markdown）
+ibisOffice --export static-triage untrusted.docx --out-file triage.md
+```
+
+MCP ツールからは `app_export_sarif_review`・`app_refresh_sarif_review`・`app_export_openvex`・`app_get_static_triage` を利用でき、ライブラリ層では SPDX 2.3 / 3.0 JSON-LD 正規化および OASIS CSAF 2.0 アドバイザリの Markdown / XLSX 変換にも対応している。
+
+### PQC 移行支援・サプライチェーンリスク監査 API（`ibis_formats::sbom_review`）
+
+- **PQC 移行支援**: `analyze_crypto_dependency_paths` / `crypto_agility_xlsx`（CBOM × SBOM 依存パス＆鍵長・署名サイズ影響分析）、`audit_signed_documents_xlsx`（PDF / OOXML / CMS の PQC 再署名監査台帳）、`cbom_from_tls_scan`（`testssl.sh` JSON / `sslscan` XML → CycloneDX 1.6 CBOM）、`pqc_milestone_progress_markdown`（NIST IR 8547 / CNSA 2.0 達成率レポート）。
+- **サプライチェーンリスク監査**: `audit_slsa_provenance` / `slsa_audit_xlsx`（in-toto / Sigstore 来歴 × SBOM × 成果物ダイジェスト監査）、`diff_lockfiles_markdown`（`Cargo.lock` / `package-lock.json` 差分＋タイポスクワット検知）、`audit_github_workflow_sarif`（GitHub Actions 静的セキュリティ監査 → SARIF v2.1.0）、`triage_license_and_export_xlsx`（ライセンス＆暗号輸出規制トリアージ XLSX）。

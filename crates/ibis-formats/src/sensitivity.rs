@@ -1063,6 +1063,26 @@ fn collect_prop_tags(props: &BTreeMap<String, String>) -> Vec<String> {
     };
     push_matching(PRIMARY_ASCII, PRIMARY_JP);
     push_matching(RESTRICTION_ASCII, RESTRICTION_JP);
+    if let Some(tlp_val) = find_prop_value(props, &["tlp", "sorane_tlp"], &[]) {
+        for raw in parse_tag_list(&tlp_val) {
+            let norm = raw.trim().to_ascii_uppercase().replace('_', "-");
+            let canonical = match norm.as_str() {
+                "RED" | "TLP:RED" | "TLP-RED" => "TLP:RED".to_string(),
+                "AMBER+STRICT" | "AMBER-STRICT" | "TLP:AMBER+STRICT" | "TLP-AMBER-STRICT" => {
+                    "TLP:AMBER+STRICT".to_string()
+                }
+                "AMBER" | "TLP:AMBER" | "TLP-AMBER" => "TLP:AMBER".to_string(),
+                "GREEN" | "TLP:GREEN" | "TLP-GREEN" => "TLP:GREEN".to_string(),
+                "CLEAR" | "WHITE" | "TLP:CLEAR" | "TLP:WHITE" | "TLP-CLEAR" | "TLP-WHITE" => {
+                    "TLP:CLEAR".to_string()
+                }
+                _ => raw,
+            };
+            if !out.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&canonical)) {
+                out.push(canonical);
+            }
+        }
+    }
     out
 }
 
@@ -1071,7 +1091,7 @@ fn extract_from_property_map(
     purview_source: SensitivityLabelSource,
     custom_source: SensitivityLabelSource,
 ) -> Option<SensitivityLabel> {
-    let profile = find_prop_value(
+    let mut profile = find_prop_value(
         props,
         &[
             "sorane_classificationprofile",
@@ -1080,6 +1100,9 @@ fn extract_from_property_map(
         ],
         &[],
     );
+    if profile.is_none() && find_prop_value(props, &["tlp", "sorane_tlp"], &[]).is_some() {
+        profile = Some("tlp".to_string());
+    }
     let tags = collect_prop_tags(props);
     let distribution_scope = find_prop_value(
         props,

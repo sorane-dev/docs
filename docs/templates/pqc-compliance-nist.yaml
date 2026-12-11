@@ -1,0 +1,13 @@
+schema: sorane.cbom.compliance.v1
+require_cyclonedx_version: "1.6"
+require_algorithm_parameters: true
+required_asset_types:
+  - algorithm
+required_properties: []
+flag_algorithms:
+  - match_any: ["SHA-1", "MD5", "3DES", "RC4"]
+    severity: error
+    message: Deprecated weak legacy algorithm must be replaced
+  - match_any: ["RSA", "ECDSA", "ECDH", "X25519", "Ed25519"]
+    severity: warning
+    message: Quantum-vulnerable classical asymmetric algorithm (plan PQC transition)

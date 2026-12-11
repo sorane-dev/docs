@@ -6,10 +6,13 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
-use crate::format_util::{decode_text_auto, escape_md_cell};
-use crate::xmldsig::{append_signature_markdown, inspect_signatures};
+use crate::format_util::{
+    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, decode_xml_bytes, escape_md_cell, looks_like_xml,
+    parse_xml_bounded, xml_sniff_head,
+};
+use crate::xmldsig::inspect_signatures;
 use crate::zip::Archive;
 use crate::{Error, Opened};
 
@@ -17,40 +20,7 @@ const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_XML_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FIELDS: usize = 300;
 
-fn decode_xml_bytes(data: &[u8]) -> String {
-    let head: String = data
-        .iter()
-        .take(512)
-        .map(|&b| if b.is_ascii() { b as char } else { ' ' })
-        .collect();
-    let lower = head.to_ascii_lowercase();
-    if lower.contains("encoding=\"shift_jis\"")
-        || lower.contains("encoding='shift_jis'")
-        || lower.contains("encoding=\"windows-31j\"")
-        || lower.contains("encoding=\"ms932\"")
-    {
-        let (cow, _, _) = encoding_rs::SHIFT_JIS.decode(data);
-        return cow.into_owned();
-    }
-    if lower.contains("encoding=\"euc-jp\"") || lower.contains("encoding='euc-jp'") {
-        let (cow, _, _) = encoding_rs::EUC_JP.decode(data);
-        return cow.into_owned();
-    }
-    decode_text_auto(data)
-        .trim_start_matches('\u{FEFF}')
-        .to_string()
-}
-
-fn looks_like_xml(data: &[u8]) -> bool {
-    let head = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
-    head.iter()
-        .copied()
-        .find(|b| !b.is_ascii_whitespace())
-        .is_some_and(|b| b == b'<')
-}
-
-fn has_egov_markers(text: &str) -> bool {
-    let head: String = text.chars().take(4096).collect();
+fn has_egov_markers(head: &str) -> bool {
     const MARKERS: [&str; 14] = [
         "e-gov.go.jp",
         "nenkin.go.jp",
@@ -85,8 +55,8 @@ pub fn is_egov_xml(data: &[u8]) -> bool {
     if data.is_empty() || data.len() > MAX_XML_BYTES || !looks_like_xml(data) {
         return false;
     }
-    let text = decode_xml_bytes(data);
-    has_egov_markers(&text)
+    let head = xml_sniff_head(data, 4096);
+    has_egov_markers(&head)
 }
 
 /// Returns `true` if `data` is an e-Gov official document ZIP (`XML + XSL` or e-Gov XML package).
@@ -161,7 +131,12 @@ fn collect_fields(node: Node<'_, '_>, prefix: &str, out: &mut Vec<(String, Strin
 fn format_xml_report(name: Option<&str>, data: &[u8]) -> Result<String, Error> {
     let text = decode_xml_bytes(data);
     let stylesheet_href = extract_stylesheet_href(&text);
-    let doc = Document::parse(&text).map_err(|e| Error::new(format!("Invalid e-Gov XML: {e}")))?;
+    let doc = parse_xml_bounded(
+        &text,
+        "e-Gov XML",
+        DEFAULT_MAX_XML_BYTES,
+        DEFAULT_MAX_XML_NODES,
+    )?;
     let root = doc.root_element();
     let mut fields = Vec::new();
     for child in root.children().filter(|n| n.is_element()) {
@@ -213,7 +188,8 @@ fn format_xml_report(name: Option<&str>, data: &[u8]) -> Result<String, Error> {
         }
     }
 
-    append_signature_markdown(&mut md, &sigs);
+    let sig_checks = crate::xmldsig::verify_xml_signatures(text.as_bytes());
+    crate::xmldsig::append_signature_markdown_with_checks(&mut md, &sigs, &sig_checks);
 
     if !fields.is_empty() {
         md.push_str("\n## 記載項目一覧\n\n| パス | 値 |\n| --- | --- |\n");
@@ -231,7 +207,13 @@ fn format_xml_report(name: Option<&str>, data: &[u8]) -> Result<String, Error> {
 
 fn inspect_xsl_summary(bytes: &[u8]) -> Option<(Option<String>, usize)> {
     let text = decode_xml_bytes(bytes);
-    let doc = Document::parse(&text).ok()?;
+    let doc = parse_xml_bounded(
+        &text,
+        "e-Gov XSL",
+        DEFAULT_MAX_XML_BYTES,
+        DEFAULT_MAX_XML_NODES,
+    )
+    .ok()?;
     let root = doc.root_element();
     let version = root.attribute("version").map(str::to_string);
     let templates = doc

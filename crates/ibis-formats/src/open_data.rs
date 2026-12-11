@@ -7,10 +7,12 @@
 
 use std::fmt::Write;
 
-use roxmltree::Document;
 use serde_json::Value;
 
-use crate::format_util::{decode_text_auto, escape_md_cell};
+use crate::format_util::{
+    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, decode_xml_bytes, escape_md_cell,
+    looks_like_json, looks_like_xml, parse_xml_bounded, xml_sniff_head,
+};
 use crate::{Error, Opened};
 
 const DCAT_NS: &str = "http://www.w3.org/ns/dcat#";
@@ -19,24 +21,8 @@ fn strip_bom(data: &[u8]) -> &[u8] {
     data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data)
 }
 
-fn looks_like_json(data: &[u8]) -> bool {
-    strip_bom(data)
-        .iter()
-        .copied()
-        .find(|b| !b.is_ascii_whitespace())
-        .is_some_and(|b| b == b'{')
-}
-
-fn looks_like_xml(data: &[u8]) -> bool {
-    strip_bom(data)
-        .iter()
-        .copied()
-        .find(|b| !b.is_ascii_whitespace())
-        .is_some_and(|b| b == b'<')
-}
-
 pub fn is_open_data_json(data: &[u8]) -> bool {
-    if data.is_empty() || !looks_like_json(data) {
+    if data.is_empty() || data.len() > DEFAULT_MAX_XML_BYTES || !looks_like_json(data) {
         return false;
     }
     let Ok(val) = serde_json::from_slice::<Value>(strip_bom(data)) else {
@@ -46,11 +32,10 @@ pub fn is_open_data_json(data: &[u8]) -> bool {
 }
 
 pub fn is_dcat_rdf_xml(data: &[u8]) -> bool {
-    if data.is_empty() || !looks_like_xml(data) {
+    if data.is_empty() || data.len() > DEFAULT_MAX_XML_BYTES || !looks_like_xml(data) {
         return false;
     }
-    let text = decode_text_auto(data);
-    let head: String = text.chars().take(4096).collect();
+    let head = xml_sniff_head(data, 4096);
     head.contains(DCAT_NS) && (head.contains("Dataset") || head.contains("Catalog"))
 }
 
@@ -82,9 +67,22 @@ fn is_datapackage(val: &Value) -> bool {
         && !is_ckan(val)
 }
 
+fn contains_dcat_marker(val: &Value, depth: usize) -> bool {
+    if depth > 6 {
+        return false;
+    }
+    match val {
+        Value::String(s) => s == "dcat:Dataset" || s == "dcat:Catalog" || s.contains(DCAT_NS),
+        Value::Array(arr) => arr.iter().take(64).any(|v| contains_dcat_marker(v, depth + 1)),
+        Value::Object(map) => map.iter().any(|(k, v)| {
+            k.contains("dcat:") || k.contains(DCAT_NS) || contains_dcat_marker(v, depth + 1)
+        }),
+        _ => false,
+    }
+}
+
 fn is_dcat_jsonld(val: &Value) -> bool {
-    let s = val.to_string();
-    s.contains("dcat:Dataset") || s.contains("dcat:Catalog") || s.contains("http://www.w3.org/ns/dcat#")
+    contains_dcat_marker(val, 0)
 }
 
 fn render_ocds(val: &Value) -> Result<String, Error> {
@@ -244,9 +242,13 @@ fn render_datapackage(val: &Value) -> Result<String, Error> {
 }
 
 fn render_dcat_rdf(data: &[u8]) -> Result<String, Error> {
-    let text = decode_text_auto(data);
-    let doc = Document::parse(text.trim_start_matches('\u{FEFF}'))
-        .map_err(|e| Error::new(format!("Invalid DCAT RDF/XML: {e}")))?;
+    let text = decode_xml_bytes(data);
+    let doc = parse_xml_bounded(
+        &text,
+        "DCAT RDF/XML",
+        DEFAULT_MAX_XML_BYTES,
+        DEFAULT_MAX_XML_NODES,
+    )?;
     let root = doc.root_element();
     let mut datasets = Vec::new();
     for ds in root

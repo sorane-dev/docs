@@ -363,10 +363,13 @@ fn ubl_desc_text<'a>(node: roxmltree::Node<'a, 'a>, local: &str) -> Option<&'a s
 
 /// Parse a JP PINT / Peppol BIS / UBL 2.1 Invoice or CreditNote XML into Markdown.
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
-    let text = crate::format_util::decode_text_auto(data);
-    let text = text.trim_start_matches('\u{FEFF}');
-    let doc = roxmltree::Document::parse(text)
-        .map_err(|e| Error::new(format!("Invalid UBL / JP PINT XML: {e}")))?;
+    let text = crate::format_util::decode_xml_bytes(data);
+    let doc = crate::format_util::parse_xml_bounded(
+        &text,
+        "UBL / JP PINT XML",
+        crate::format_util::DEFAULT_MAX_XML_BYTES,
+        crate::format_util::DEFAULT_MAX_XML_NODES,
+    )?;
     let root = doc.root_element();
     let root_name = root.tag_name().name();
     let is_credit_note = root_name == "CreditNote";
@@ -514,6 +517,141 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
 pub fn open(data: &[u8]) -> Result<crate::Opened, Error> {
     let md = to_markdown(data)?;
     crate::markdown::open_markdown(md.into_bytes())
+}
+
+fn txt(s: &str) -> CellValue {
+    CellValue::Text(s.to_string().into())
+}
+
+fn num_cell(s: &str) -> CellValue {
+    s.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(CellValue::Number)
+        .unwrap_or_else(|| txt(s))
+}
+
+/// Open a JP PINT / Peppol BIS / UBL 2.1 Invoice XML as a two-sheet (`Invoice`, `Lines`) workbook.
+pub fn invoice_to_workbook(data: &[u8]) -> Result<crate::Opened, Error> {
+    let text = crate::format_util::decode_xml_bytes(data);
+    let doc = crate::format_util::parse_xml_bounded(
+        &text,
+        "UBL / JP PINT XML",
+        crate::format_util::DEFAULT_MAX_XML_BYTES,
+        crate::format_util::DEFAULT_MAX_XML_NODES,
+    )?;
+    let root = doc.root_element();
+    let root_name = root.tag_name().name();
+    let is_credit_note = root_name == "CreditNote";
+    if !matches!(
+        (root_name, root.default_namespace()),
+        ("Invoice", Some(UBL_INVOICE_NS)) | ("CreditNote", Some(UBL_CREDIT_NOTE_NS))
+    ) {
+        return Err(Error::new("Not a UBL 2.1 Invoice or CreditNote XML"));
+    }
+
+    let supplier = root
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "AccountingSupplierParty");
+    let customer = root
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "AccountingCustomerParty");
+    let supplier_name = supplier
+        .and_then(|n| ubl_desc_text(n, "RegistrationName").or_else(|| ubl_desc_text(n, "Name")))
+        .unwrap_or("");
+    let supplier_reg = supplier
+        .and_then(|n| {
+            n.descendants()
+                .find(|c| c.is_element() && c.tag_name().name() == "PartyTaxScheme")
+                .and_then(|pts| ubl_desc_text(pts, "CompanyID"))
+        })
+        .unwrap_or("");
+    let customer_name = customer
+        .and_then(|n| ubl_desc_text(n, "RegistrationName").or_else(|| ubl_desc_text(n, "Name")))
+        .unwrap_or("");
+    let customer_endpoint = customer
+        .and_then(|n| ubl_desc_text(n, "EndpointID"))
+        .unwrap_or("");
+
+    let period = root
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "InvoicePeriod");
+    let invoice_rows = vec![
+        vec![txt("number"), txt(ubl_child_text(root, "ID").unwrap_or(""))],
+        vec![txt("issue_date"), txt(ubl_child_text(root, "IssueDate").unwrap_or(""))],
+        vec![txt("due_date"), txt(ubl_child_text(root, "DueDate").unwrap_or(""))],
+        vec![
+            txt("period_start"),
+            txt(period.and_then(|p| ubl_child_text(p, "StartDate")).unwrap_or("")),
+        ],
+        vec![
+            txt("period_end"),
+            txt(period.and_then(|p| ubl_child_text(p, "EndDate")).unwrap_or("")),
+        ],
+        vec![txt("seller_name"), txt(supplier_name)],
+        vec![txt("seller_registration"), txt(supplier_reg)],
+        vec![txt("buyer_name"), txt(customer_name)],
+        vec![txt("buyer_endpoint"), txt(customer_endpoint)],
+        vec![
+            txt("currency"),
+            txt(ubl_child_text(root, "DocumentCurrencyCode").unwrap_or("JPY")),
+        ],
+    ];
+
+    let line_tag = if is_credit_note { "CreditNoteLine" } else { "InvoiceLine" };
+    let qty_tag = if is_credit_note { "CreditedQuantity" } else { "InvoicedQuantity" };
+    let mut line_rows = vec![vec![
+        txt("item"),
+        txt("quantity"),
+        txt("unit_price"),
+        txt("tax_rate"),
+        txt("line_amount"),
+    ]];
+    for line in root
+        .children()
+        .filter(|n| n.is_element() && n.tag_name().name() == line_tag)
+        .take(MAX_LINES)
+    {
+        let item = line
+            .children()
+            .find(|n| n.is_element() && n.tag_name().name() == "Item");
+        let name = item.and_then(|i| ubl_child_text(i, "Name")).unwrap_or("");
+        let qty = ubl_child_text(line, qty_tag).unwrap_or("1");
+        let price = line
+            .children()
+            .find(|n| n.is_element() && n.tag_name().name() == "Price")
+            .and_then(|p| ubl_child_text(p, "PriceAmount"))
+            .unwrap_or("0");
+        let rate = item
+            .and_then(|i| {
+                i.children()
+                    .find(|n| n.is_element() && n.tag_name().name() == "ClassifiedTaxCategory")
+            })
+            .and_then(|c| ubl_child_text(c, "Percent"))
+            .unwrap_or("0");
+        let amt = ubl_child_text(line, "LineExtensionAmount").unwrap_or("0");
+        line_rows.push(vec![
+            txt(name),
+            num_cell(qty),
+            num_cell(price),
+            num_cell(rate),
+            num_cell(amt),
+        ]);
+    }
+
+    crate::workbook_assembly::assemble(|tpl| {
+        Ok(vec![
+            (
+                "Invoice".to_string(),
+                crate::workbook_assembly::table_sheet(tpl, invoice_rows)?,
+            ),
+            (
+                "Lines".to_string(),
+                crate::workbook_assembly::table_sheet(tpl, line_rows)?,
+            ),
+        ])
+    })
 }
 
 #[cfg(test)]

@@ -749,3 +749,139 @@ fn check_signature_value(doc: &Document, root: NodeId, signed_info: NodeId, sign
         (first_signer, Check::Unsupported(format!("public key {}", other_key.unwrap_or_default())))
     }
 }
+
+/// Cryptographic verification summary for a standalone `<ds:Signature>` element.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StandaloneXmlSigCheck {
+    pub id: Option<String>,
+    pub signer: Option<String>,
+    pub signature_check: Check,
+    pub reference_checks: Vec<(String, Check)>,
+}
+
+enum IdLookup {
+    Found(NodeId),
+    Missing,
+    Duplicate,
+}
+
+fn find_element_by_id(doc: &Document, id_val: &str) -> IdLookup {
+    let Some(root) = doc.root_element() else {
+        return IdLookup::Missing;
+    };
+    let mut found = None;
+    for node in doc.descendants(root) {
+        if doc.is_element(node)
+            && (doc.attr(node, "Id") == Some(id_val)
+                || doc.attr(node, "ID") == Some(id_val)
+                || doc.attr(node, "id") == Some(id_val))
+        {
+            if found.is_some() {
+                return IdLookup::Duplicate;
+            }
+            found = Some(node);
+        }
+    }
+    match found {
+        Some(n) => IdLookup::Found(n),
+        None => IdLookup::Missing,
+    }
+}
+
+/// Verify all `<ds:Signature>` elements in a standalone XML document (e-Gov, e-Tax, MynaPortal, etc.).
+pub fn verify_standalone_xml_signatures(xml_bytes: &[u8]) -> Vec<StandaloneXmlSigCheck> {
+    let bytes = xml_bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(xml_bytes);
+    let Ok(doc) = Document::parse(bytes) else {
+        return Vec::new();
+    };
+    let Some(root) = doc.root_element() else {
+        return Vec::new();
+    };
+
+    let sigs: Vec<NodeId> = doc
+        .descendants(root)
+        .into_iter()
+        .filter(|&node| {
+            doc.is_element(node)
+                && doc.local_name(node) == "Signature"
+                && doc.namespace(node) == Some(NS_DSIG)
+        })
+        .collect();
+
+    let mut out = Vec::new();
+    for sig in sigs {
+        let id = doc.attr(sig, "Id").map(str::to_string);
+        let Some(signed_info) = doc.child(sig, "SignedInfo") else {
+            out.push(StandaloneXmlSigCheck {
+                id,
+                signer: None,
+                signature_check: Check::Uninspectable(Reason::TargetMissing),
+                reference_checks: Vec::new(),
+            });
+            continue;
+        };
+        let sig_val_b64 = doc
+            .child(sig, "SignatureValue")
+            .map(|n| doc.text(n))
+            .unwrap_or_default();
+        let (signer, signature_check) = match crate::base64::decode(&sig_val_b64) {
+            Some(sig_bytes) => check_signature_value(&doc, sig, signed_info, &sig_bytes),
+            None => (None, Check::Uninspectable(Reason::BadKey)),
+        };
+
+        let mut reference_checks = Vec::new();
+        for r in doc.children_named(signed_info, "Reference") {
+            let uri = doc.attr(r, "URI").unwrap_or("");
+            let dm = doc
+                .child(r, "DigestMethod")
+                .and_then(|n| doc.attr(n, "Algorithm"))
+                .unwrap_or("");
+            let dv_b64 = doc
+                .child(r, "DigestValue")
+                .map(|n| doc.text(n))
+                .unwrap_or_default();
+            let check = match (digest_hash(dm), crate::base64::decode(&dv_b64)) {
+                (None, _) => Check::Unsupported(dm.to_string()),
+                (_, None) => Check::Uninspectable(Reason::NotXml),
+                (Some(hash), Some(expected)) => {
+                    if let Some(target_id) = uri.strip_prefix('#') {
+                        match find_element_by_id(&doc, target_id) {
+                            IdLookup::Found(target) => {
+                                let exclusive = doc
+                                    .child(r, "Transforms")
+                                    .map(|ts| {
+                                        doc.children_named(ts, "Transform").any(|t| {
+                                            doc.attr(t, "Algorithm")
+                                                .is_some_and(|a| a.contains("xml-exc-c14n"))
+                                        })
+                                    })
+                                    .unwrap_or(false);
+                                let canonical = c14n::canonicalize_subtree(&doc, target, exclusive);
+                                if hash.digest(&canonical) == expected {
+                                    Check::Match
+                                } else {
+                                    Check::Mismatch
+                                }
+                            }
+                            IdLookup::Duplicate => Check::Mismatch,
+                            IdLookup::Missing => Check::Uninspectable(Reason::TargetMissing),
+                        }
+                    } else if uri.is_empty() {
+                        Check::Unsupported("enveloped-empty-uri".to_string())
+                    } else {
+                        Check::Uninspectable(Reason::External)
+                    }
+                }
+            };
+            reference_checks.push((uri.to_string(), check));
+        }
+
+        out.push(StandaloneXmlSigCheck {
+            id,
+            signer,
+            signature_check,
+            reference_checks,
+        });
+    }
+    out
+}

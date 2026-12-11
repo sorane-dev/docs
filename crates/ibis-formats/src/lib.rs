@@ -141,6 +141,7 @@ pub mod dpc;
 pub mod fhir;
 pub mod xml_preview;
 pub mod pii_preflight;
+pub mod static_triage;
 pub mod uke;
 pub mod words;
 pub mod progress;

@@ -1,6 +1,6 @@
 //! 国税電子申告 (e-Tax `.xtx`/`.xml`)・地方税 (eLTAX) XML の判定と Markdown サマリ出力。
 
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
 use crate::Error;
 
@@ -36,22 +36,7 @@ pub struct EtaxReport {
 }
 
 fn decode_xml_bytes(data: &[u8]) -> String {
-    let head_ascii: String = data
-        .iter()
-        .take(256)
-        .map(|&b| if b.is_ascii() { b as char } else { ' ' })
-        .collect();
-    let lower = head_ascii.to_ascii_lowercase();
-    if lower.contains("encoding=\"shift_jis\"")
-        || lower.contains("encoding='shift_jis'")
-        || lower.contains("encoding=\"windows-31j\"")
-    {
-        let (cow, _, _) = encoding_rs::SHIFT_JIS.decode(data);
-        return cow.into_owned();
-    }
-    String::from_utf8_lossy(data)
-        .trim_start_matches('\u{FEFF}')
-        .to_string()
+    crate::format_util::decode_xml_bytes(data)
 }
 
 /// バイト列が e-Tax (`.xtx`/`.xml`) または eLTAX XML かどうかを判定する。
@@ -153,7 +138,12 @@ fn collect_fields(node: Node<'_, '_>, prefix: &str, out: &mut Vec<EtaxField>) {
 /// e-Tax / eLTAX XML を解析して構造化レポートを返す。
 pub fn inspect_etax(data: &[u8]) -> Result<EtaxReport, Error> {
     let text = decode_xml_bytes(data);
-    let doc = Document::parse(&text).map_err(|e| Error::xml("e-Tax XML", e))?;
+    let doc = crate::format_util::parse_xml_bounded(
+        &text,
+        "e-Tax XML",
+        crate::format_util::DEFAULT_MAX_XML_BYTES,
+        crate::format_util::DEFAULT_MAX_XML_NODES,
+    )?;
     let root = doc.root_element();
     let namespace = root.default_namespace().unwrap_or("").to_string();
     let system_name = if namespace.contains("eltax.jp") {
@@ -204,7 +194,7 @@ pub fn inspect_etax(data: &[u8]) -> Result<EtaxReport, Error> {
         let has_x509 = x509_node.is_some();
         let (cert_issuer, cert_subject, cert_validity) = x509_node
             .and_then(|n| n.text())
-            .and_then(parse_x509_summary)
+            .and_then(crate::xmldsig::parse_x509_summary)
             .unwrap_or((None, None, None));
         EtaxSignatureInfo {
             signature_method,
@@ -267,115 +257,6 @@ fn etax_label(path: &str) -> Option<&'static str> {
     }
 }
 
-fn decode_base64(input: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(input.len() * 3 / 4);
-    let mut buf = 0u32;
-    let mut bits = 0u8;
-    for b in input.bytes() {
-        let val = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => break,
-            b' ' | b'\r' | b'\n' | b'\t' => continue,
-            _ => return None,
-        };
-        buf = (buf << 6) | (val as u32);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buf >> bits) as u8);
-        }
-    }
-    Some(out)
-}
-
-fn read_der_len(bytes: &[u8], pos: usize) -> Option<(usize, usize)> {
-    let first = *bytes.get(pos)?;
-    if first < 0x80 {
-        Some((first as usize, pos + 1))
-    } else {
-        let num = (first & 0x7f) as usize;
-        if num == 0 || num > 4 || pos + 1 + num > bytes.len() {
-            return None;
-        }
-        let mut len = 0usize;
-        for &b in &bytes[pos + 1..pos + 1 + num] {
-            len = (len << 8) | (b as usize);
-        }
-        Some((len, pos + 1 + num))
-    }
-}
-
-fn format_asn1_time(tag: u8, val: &str) -> Option<String> {
-    if tag == 0x17 && val.len() >= 6 {
-        let yy: u16 = val[0..2].parse().ok()?;
-        let year = if yy >= 50 { 1900 + yy } else { 2000 + yy };
-        return Some(format!("{year:04}-{}-{}", &val[2..4], &val[4..6]));
-    }
-    if tag == 0x18 && val.len() >= 8 {
-        return Some(format!("{}-{}-{}", &val[0..4], &val[4..6], &val[6..8]));
-    }
-    None
-}
-
-fn parse_x509_summary(b64: &str) -> Option<(Option<String>, Option<String>, Option<String>)> {
-    let der = decode_base64(b64)?;
-    // Scan for OID 2.5.4.3 (CommonName: 06 03 55 04 03)
-    let mut cns = Vec::new();
-    let mut i = 0usize;
-    while i + 7 < der.len() {
-        if der[i..i + 5] == [0x06, 0x03, 0x55, 0x04, 0x03] {
-            let tag = der[i + 5];
-            if matches!(tag, 0x0c | 0x13 | 0x16 | 0x1e) {
-                if let Some((len, start)) = read_der_len(&der, i + 6) {
-                    if start + len <= der.len() {
-                        if let Ok(s) = std::str::from_utf8(&der[start..start + len]) {
-                            cns.push(s.to_string());
-                        }
-                        i = start + len;
-                        continue;
-                    }
-                }
-            }
-        }
-        i += 1;
-    }
-
-    // Scan for UTCTime (0x17) / GeneralizedTime (0x18) pairs
-    let mut times = Vec::new();
-    let mut j = 0usize;
-    while j + 2 < der.len() && times.len() < 2 {
-        let tag = der[j];
-        if tag == 0x17 || tag == 0x18 {
-            if let Some((len, start)) = read_der_len(&der, j + 1) {
-                if (10..=20).contains(&len) && start + len <= der.len() {
-                    if let Ok(s) = std::str::from_utf8(&der[start..start + len]) {
-                        if s.ends_with('Z') {
-                            if let Some(fmt) = format_asn1_time(tag, s) {
-                                times.push(fmt);
-                                j = start + len;
-                                continue;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        j += 1;
-    }
-
-    let issuer = cns.first().cloned();
-    let subject = cns.get(1).cloned().or_else(|| issuer.clone());
-    let validity = if times.len() >= 2 {
-        Some(format!("{} 〜 {}", times[0], times[1]))
-    } else {
-        None
-    };
-    Some((issuer, subject, validity))
-}
 
 /// e-Tax / eLTAX XML の概要と抽出項目を Markdown で返す。
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
