@@ -1,0 +1,21 @@
+//! Sans-I/O e-Gov electronic filing (API v2) client, `DataRoot` ZIP packager,
+//! pure-Rust enveloped XML-DSig signer, and skeleton XML dynamic form IR.
+
+pub mod client;
+pub mod error;
+pub mod package;
+pub mod skeleton_form;
+pub mod xmldsig_sign;
+
+pub use client::{
+    ApplicationStatus, CorrectionNotice, DeliveryItem, EgovApiConfig, EgovAuthConfig,
+    EgovFilingClient, ProcedureSummary, SubmissionReceipt, TokenResponse, build_authorize_url,
+    exchange_authorization_code, pkce_s256_challenge, refresh_access_token,
+};
+pub use error::FilingError;
+pub use package::{
+    AttachmentEntry, BuiltPackage, FormEntry, MAX_FILENAME_WITH_EXT_BYTES, MAX_SUBDIRECTORIES,
+    MAX_ZIP_BYTES, PackageManifest, SignatureMode,
+};
+pub use skeleton_form::{DynamicFormSchema, FieldType, FormField, fill_skeleton_xml};
+pub use xmldsig_sign::{XmlSigner, sign_enveloped_xml_sha256, sign_xml_sha256_with_target};
