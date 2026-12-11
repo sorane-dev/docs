@@ -35,8 +35,10 @@ jobs:
         with:
           toolchain: nightly-2026-10-28
       - uses: Swatinem/rust-cache@v2
-      - name: Run Markdown unit tests
-        run: cargo test --locked -p ibis-formats --lib markdown::tests
+      - name: Run Markdown unit and regression tests
+        run: |
+          cargo test --locked -p ibis-formats --lib markdown::tests
+          cargo test --locked -p ibis-formats --test markdown_regression
       - name: Fetch CommonMark 0.31.2 spec
         run: bash scripts/test-data/fetch-commonmark-spec.sh
       - name: Run CommonMark 0.31.2 roundtrip suite (652 examples)
