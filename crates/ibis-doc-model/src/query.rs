@@ -31,7 +31,8 @@ mod jet_source;
 pub use jet_source::{
     JetBundleMode, is_jet_extension, jet_dataset_columns, jet_inspect_form, jet_inspect_schema,
     jet_inspect_schema_from_bytes, jet_inspect_schema_from_bytes_with_password,
-    jet_inspect_schema_with_password, jet_inspect_vba, jet_migration_markdown,
+    jet_inspect_schema_with_password, jet_inspect_vba, jet_inspect_vba_from_bytes_with_password,
+    jet_migration_markdown,
     jet_migration_markdown_from_bytes, jet_migration_markdown_from_bytes_with_password,
     jet_migration_markdown_with_password, jet_tables, jet_tables_from_bytes,
     jet_tables_from_bytes_with_password, jet_tables_with_password, jet_transpile_vba,
