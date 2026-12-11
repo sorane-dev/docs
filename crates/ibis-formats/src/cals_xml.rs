@@ -4,6 +4,10 @@
 //! Pure-Rust reader for Japanese MLIT/MAFF/municipal CALS/EC electronic delivery XML files
 //! (`INDEX_D.XML`, `INDEX_C.XML`, `DRAWING.XML`, `PHOTO.XML`, etc.).
 
+use crate::format_util::{
+    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, decode_xml_bytes, escape_md_cell,
+    parse_xml_bounded, strip_external_doctype, xml_sniff_head,
+};
 use crate::{Error, Opened};
 
 pub fn is_cals_xml(data: &[u8]) -> bool {
@@ -12,8 +16,7 @@ pub fn is_cals_xml(data: &[u8]) -> bool {
     if !declaration.is_some_and(|start| xml[start..].starts_with(b"<?xml")) {
         return false;
     }
-    let text = decode_xml_bytes(data);
-    let head: String = text.chars().take(2048).collect();
+    let head = xml_sniff_head(data, 2048);
     if !head.contains('<') {
         return false;
     }
@@ -32,47 +35,24 @@ pub fn is_cals_xml(data: &[u8]) -> bool {
     head.contains("<?xml") && MARKERS.iter().any(|m| head.contains(m))
 }
 
-pub fn decode_xml_bytes(data: &[u8]) -> String {
-    let head_ascii: String = data
-        .iter()
-        .take(256)
-        .map(|&b| if b.is_ascii() { b as char } else { ' ' })
-        .collect();
-    let lower = head_ascii.to_ascii_lowercase();
-    if lower.contains("encoding=\"shift_jis\"")
-        || lower.contains("encoding='shift_jis'")
-        || lower.contains("encoding=\"csシフトjis\"")
-        || lower.contains("encoding=\"windows-31j\"")
-    {
-        let (cow, _, _) = encoding_rs::SHIFT_JIS.decode(data);
-        return cow.into_owned();
-    }
-    if lower.contains("encoding=\"euc-jp\"") || lower.contains("encoding='euc-jp'") {
-        let (cow, _, _) = encoding_rs::EUC_JP.decode(data);
-        return cow.into_owned();
-    }
-    match std::str::from_utf8(data) {
-        Ok(s) => s.strip_prefix('\u{FEFF}').unwrap_or(s).to_string(),
-        Err(_) => {
-            let (cow, _, _) = encoding_rs::SHIFT_JIS.decode(data);
-            cow.into_owned()
-        }
-    }
-}
+type CalsStructure = (
+    String,
+    Vec<(String, String)>,
+    Vec<(String, Vec<Vec<(String, String)>>)>,
+);
 
-pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
+fn parse_cals_structure(data: &[u8]) -> Result<CalsStructure, Error> {
     let xml = decode_xml_bytes(data);
-    let doc = roxmltree::Document::parse_with_options(
-        &xml,
-        roxmltree::ParsingOptions {
-            allow_dtd: true,
-            ..Default::default()
-        },
-    )
-    .map_err(|e| Error::new(format!("invalid CALS/EC XML: {e}")))?;
+    let clean = strip_external_doctype(&xml);
+    let doc = parse_xml_bounded(
+        &clean,
+        "CALS/EC XML",
+        DEFAULT_MAX_XML_BYTES,
+        DEFAULT_MAX_XML_NODES,
+    )?;
 
     let root = doc.root_element();
-    let mut md = format!("# 電子納品管理XML ({})\n\n", root.tag_name().name());
+    let root_tag = root.tag_name().name().to_string();
 
     let mut kv_rows: Vec<(String, String)> = Vec::new();
     let mut list_groups: Vec<(String, Vec<Vec<(String, String)>>)> = Vec::new();
@@ -117,10 +97,17 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
         }
     }
 
+    Ok((root_tag, kv_rows, list_groups))
+}
+
+pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
+    let (root_tag, kv_rows, list_groups) = parse_cals_structure(data)?;
+    let mut md = format!("# 電子納品管理XML ({root_tag})\n\n");
+
     if !kv_rows.is_empty() {
         md.push_str("## 基本情報\n\n| 項目 | 内容 |\n| --- | --- |\n");
         for (k, v) in kv_rows {
-            md.push_str(&format!("| {} | {} |\n", escape_md(&k), escape_md(&v)));
+            md.push_str(&format!("| {} | {} |\n", escape_md_cell(&k), escape_md_cell(&v)));
         }
         md.push('\n');
     }
@@ -143,7 +130,7 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
         md.push_str(&format!("## {group} ({}件)\n\n", rows.len()));
         md.push('|');
         for h in &headers {
-            md.push_str(&format!(" {} |", escape_md(h)));
+            md.push_str(&format!(" {} |", escape_md_cell(h)));
         }
         md.push_str("\n|");
         for _ in &headers {
@@ -158,7 +145,7 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
                     .find(|(k, _)| k == h)
                     .map(|(_, v)| v.as_str())
                     .unwrap_or("");
-                md.push_str(&format!(" {} |", escape_md(val)));
+                md.push_str(&format!(" {} |", escape_md_cell(val)));
             }
             md.push('\n');
         }
@@ -197,8 +184,63 @@ fn collect_leaf_pairs(node: roxmltree::Node<'_, '_>, prefix: &str, out: &mut Vec
     }
 }
 
-fn escape_md(s: &str) -> String {
-    crate::format_util::escape_md_cell(s)
+fn text_cell(s: &str) -> ibis_doc_model::CellValue {
+    ibis_doc_model::CellValue::Text(s.to_string().into())
+}
+
+/// Open a CALS/EC electronic delivery XML as a multi-sheet XLSX workbook (`基本情報` + repeating tables).
+pub fn open_workbook(data: &[u8]) -> Result<Opened, Error> {
+    let (root_tag, kv_rows, list_groups) = parse_cals_structure(data)?;
+    crate::workbook_assembly::assemble(|tpl| {
+        let mut sheets = Vec::new();
+        let mut info_rows = vec![vec![text_cell("項目"), text_cell("内容")]];
+        info_rows.push(vec![text_cell("ルート要素"), text_cell(&root_tag)]);
+        for (k, v) in kv_rows {
+            info_rows.push(vec![text_cell(&k), text_cell(&v)]);
+        }
+        sheets.push((
+            "基本情報".to_string(),
+            crate::workbook_assembly::table_sheet(tpl, info_rows)?,
+        ));
+
+        for (group, rows) in list_groups {
+            if rows.is_empty() {
+                continue;
+            }
+            let mut headers: Vec<String> = Vec::new();
+            for row in &rows {
+                for (k, _) in row {
+                    if !headers.contains(k) {
+                        headers.push(k.clone());
+                    }
+                }
+            }
+            if headers.is_empty() {
+                continue;
+            }
+            let mut sheet_rows = vec![headers.iter().map(|h| text_cell(h)).collect::<Vec<_>>()];
+            for row in &rows {
+                let cells = headers
+                    .iter()
+                    .map(|h| {
+                        let val = row
+                            .iter()
+                            .find(|(k, _)| k == h)
+                            .map(|(_, v)| v.as_str())
+                            .unwrap_or("");
+                        text_cell(val)
+                    })
+                    .collect();
+                sheet_rows.push(cells);
+            }
+            let sheet_name: String = group.chars().take(31).collect();
+            sheets.push((
+                sheet_name,
+                crate::workbook_assembly::table_sheet(tpl, sheet_rows)?,
+            ));
+        }
+        Ok(sheets)
+    })
 }
 
 pub fn open(data: &[u8]) -> Result<Opened, Error> {
@@ -248,5 +290,15 @@ mod tests {
         assert!(md.contains("橋梁詳細設計業務"), "{md}");
         assert!(md.contains("01一般図.SFC"), "{md}");
         assert!(md.contains("図面情報 (2件)"), "{md}");
+
+        let wb = open_workbook(&sjis).unwrap();
+        let names: Vec<_> = wb
+            .presentation
+            .slides
+            .iter()
+            .filter_map(|s| s.name.as_deref())
+            .collect();
+        assert!(names.contains(&"基本情報"), "{names:?}");
+        assert!(names.contains(&"図面情報"), "{names:?}");
     }
 }

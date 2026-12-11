@@ -630,18 +630,48 @@ fn parse_jww(data: &[u8]) -> Result<CadDrawing, Error> {
                 if p + sz > data.len() {
                     break;
                 }
+                let cx = jww_f64(data, p + 15);
+                let cy = jww_f64(data, p + 23);
+                drawing.entities.push(CadEntity::Circle {
+                    layer: layer.clone(),
+                    cx,
+                    cy,
+                    r: 0.5,
+                });
                 p += sz;
             }
             "CDataSunpou" => {
                 if p + 146 > data.len() {
                     break;
                 }
+                let x1 = jww_f64(data, p + 15);
+                let y1 = jww_f64(data, p + 23);
+                let x2 = jww_f64(data, p + 31);
+                let y2 = jww_f64(data, p + 39);
+                drawing.entities.push(CadEntity::Line {
+                    layer: layer.clone(),
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                });
                 let Some((p_font, _)) = read_jww_cstring(data, p + 145) else {
                     break;
                 };
-                let Some((p_end, _)) = read_jww_cstring(data, p_font) else {
+                let Some((p_end, text_bytes)) = read_jww_cstring(data, p_font) else {
                     break;
                 };
+                let (txt_cow, _, _) = encoding_rs::SHIFT_JIS.decode(text_bytes);
+                let text = txt_cow.trim().to_string();
+                if !text.is_empty() {
+                    drawing.entities.push(CadEntity::Text {
+                        layer: layer.clone(),
+                        x: (x1 + x2) * 0.5,
+                        y: (y1 + y2) * 0.5,
+                        height: 3.0,
+                        text,
+                    });
+                }
                 p = p_end.saturating_add(236);
             }
             "CDataBlock" => {
@@ -1505,6 +1535,61 @@ ENDSEC; END-ISO-10303-21;"#;
         let md = to_markdown(&jww).unwrap();
         assert!(md.contains("建築平面図"));
         assert!(md.contains("耐震天井"));
+    }
+
+    #[test]
+    fn parses_jww_point_and_dimension_entities() {
+        let mut jww = b"JwwData.".to_vec();
+        jww.extend_from_slice(&700u32.to_le_bytes());
+        jww.push(0); // empty memo
+        let header_tail = 8
+            + 16 * (20 + 16 * 8)
+            + (14 * 4 + 100)
+            + 16 * 16
+            + 16
+            + 96
+            + (8 * 28 + 44 + 12)
+            + (10 * 8 + 8 + 10 * 8 + 10 * 16 + 8 * 16 + 5 * 20 + 4 * 16 + 144)
+            + 257 * 8
+            + 257 * 17
+            + 33 * 16
+            + 33 * (1 + 4 + 10 * 8)
+            + (10 * 28 + 100);
+        jww.extend(std::iter::repeat_n(0u8, header_tail));
+        jww.extend_from_slice(&2u16.to_le_bytes()); // 2 entities
+
+        // 1) CDataTen (point)
+        jww.extend_from_slice(&0xFFFFu16.to_le_bytes());
+        jww.extend_from_slice(&700u16.to_le_bytes());
+        jww.extend_from_slice(&8u16.to_le_bytes());
+        jww.extend_from_slice(b"CDataTen");
+        jww.extend(std::iter::repeat_n(0u8, 15));
+        jww.extend_from_slice(&12.5f64.to_le_bytes()); // cx
+        jww.extend_from_slice(&24.5f64.to_le_bytes()); // cy
+        jww.extend(std::iter::repeat_n(0u8, 4)); // remaining bytes to 35
+
+        // 2) CDataSunpou (dimension line + Shift-JIS text)
+        jww.extend_from_slice(&0xFFFFu16.to_le_bytes());
+        jww.extend_from_slice(&700u16.to_le_bytes());
+        jww.extend_from_slice(&11u16.to_le_bytes());
+        jww.extend_from_slice(b"CDataSunpou");
+        jww.extend(std::iter::repeat_n(0u8, 15));
+        for v in [0.0f64, 50.0, 100.0, 50.0] {
+            jww.extend_from_slice(&v.to_le_bytes());
+        }
+        jww.extend(std::iter::repeat_n(0u8, 145 - 47));
+        jww.push(0); // font name
+        let (dim_sjis, _, _) = encoding_rs::SHIFT_JIS.encode("1000mm");
+        jww.push(dim_sjis.len() as u8);
+        jww.extend_from_slice(&dim_sjis);
+        jww.extend(std::iter::repeat_n(0u8, 236));
+
+        let drawing = parse(&jww).unwrap();
+        assert_eq!(drawing.entities.len(), 3); // Circle + Line + Text
+        let svg = to_svg(&jww).unwrap();
+        assert!(svg.contains("<circle"));
+        assert!(svg.contains("<line"));
+        assert!(svg.contains("1000mm"));
     }
 
     #[test]
