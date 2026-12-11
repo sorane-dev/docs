@@ -8,6 +8,7 @@ on:
       - 'Cargo.lock'
       - 'scripts/test-data/fetch-commonmark-spec.sh'
       - 'scripts/test-data/fetch-gfm-spec.sh'
+      - 'scripts/test-data/fetch-pulldown-specs.sh'
       - '.github/workflows/commonmark-compat.yml'
   pull_request:
     paths:
@@ -16,6 +17,7 @@ on:
       - 'Cargo.lock'
       - 'scripts/test-data/fetch-commonmark-spec.sh'
       - 'scripts/test-data/fetch-gfm-spec.sh'
+      - 'scripts/test-data/fetch-pulldown-specs.sh'
       - '.github/workflows/commonmark-compat.yml'
   workflow_dispatch:
   schedule:
@@ -45,10 +47,16 @@ jobs:
         run: bash scripts/test-data/fetch-commonmark-spec.sh
       - name: Run CommonMark 0.31.2 roundtrip suite (652 examples)
         run: cargo test --locked -p ibis-formats --test commonmark_roundtrip -- --ignored --nocapture
-      - name: Fetch cmark-gfm extensions spec
+      - name: Fetch cmark-gfm extensions & pathological tests
         run: bash scripts/test-data/fetch-gfm-spec.sh
-      - name: Run GFM extensions roundtrip baseline
-        run: cargo test --locked -p ibis-formats --test gfm_roundtrip -- --ignored --nocapture
+      - name: Run GFM extensions roundtrip & pathological suite
+        run: |
+          cargo test --locked -p ibis-formats --test gfm_roundtrip -- --ignored --nocapture
+          cargo test --locked -p ibis-formats --test gfm_pathological -- --ignored --nocapture
+      - name: Fetch pulldown-cmark extension specs
+        run: bash scripts/test-data/fetch-pulldown-specs.sh
+      - name: Run pulldown-cmark extension specs baseline
+        run: cargo test --locked -p ibis-formats --test pulldown_specs_roundtrip -- --ignored --nocapture
       - name: Run docs Markdown corpus smoke test (nightly / manual)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: cargo test --locked -p ibis-formats --test markdown_corpus -- --ignored --nocapture
@@ -60,4 +68,5 @@ jobs:
           path: |
             target/commonmark/failures.tsv
             target/gfm/failures.tsv
+            target/pulldown-specs/failures.tsv
           if-no-files-found: ignore
