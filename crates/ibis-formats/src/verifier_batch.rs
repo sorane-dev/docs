@@ -16,8 +16,10 @@ use sorane_vc::sd_jwt::{
 };
 use sorane_vc::sd_jwt_binding::ClaimValue;
 use sorane_vc::sd_jwt_import::{
-    ParsedCredentialFormat, parse_sd_jwt, parse_single_mdoc_bytes, parse_single_mdoc_text,
+    ParsedCredentialFormat, parse_sd_jwt, parse_single_mdoc_bytes,
+    parse_single_mdoc_bytes_with_verifier, parse_single_mdoc_text,
 };
+use sorane_vc::sd_jwt_mdoc::CoseDeviceVerifier;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -166,6 +168,33 @@ impl JwsVerifier for PqcJwsVerifier {
     }
 }
 
+impl CoseDeviceVerifier for PqcJwsVerifier {
+    fn cose_alg(&self) -> i128 {
+        match self.alg_name {
+            "ML-DSA-65" => -49,
+            "SLH-DSA-SHA2-128f" => -51,
+            _ => 0,
+        }
+    }
+
+    fn verify_cose_sig_structure(&self, sig_structure: &[u8], signature: &[u8]) -> bool {
+        self.verify_jws_input(sig_structure, signature)
+    }
+}
+
+fn pqc_verifier_from_jwk(jwk: &Value) -> Option<PqcJwsVerifier> {
+    if jwk["kty"].as_str() != Some("AKP") {
+        return None;
+    }
+    let alg_name = match jwk["alg"].as_str() {
+        Some("ML-DSA-65") => "ML-DSA-65",
+        Some("SLH-DSA-SHA2-128f") => "SLH-DSA-SHA2-128f",
+        _ => return None,
+    };
+    let pk_bytes = jwk["pub"].as_str().and_then(base64url_decode)?;
+    Some(PqcJwsVerifier { alg_name, pk_bytes })
+}
+
 fn verify_jws_with_jwk(jws: &str, jwk: &Value) -> bool {
     match jwk["kty"].as_str() {
         Some("EC") if jwk["crv"] == "P-256" => {
@@ -178,15 +207,10 @@ fn verify_jws_with_jwk(jws: &str, jwk: &Value) -> bool {
             verify_jws_with_verifier(jws, &Es256VerifyingKey { x, y })
         }
         Some("AKP") => {
-            let alg_name = match jwk["alg"].as_str() {
-                Some("ML-DSA-65") => "ML-DSA-65",
-                Some("SLH-DSA-SHA2-128f") => "SLH-DSA-SHA2-128f",
-                _ => return false,
-            };
-            let Some(pk_bytes) = jwk["pub"].as_str().and_then(base64url_decode) else {
+            let Some(verifier) = pqc_verifier_from_jwk(jwk) else {
                 return false;
             };
-            verify_jws_with_verifier(jws, &PqcJwsVerifier { alg_name, pk_bytes })
+            verify_jws_with_verifier(jws, &verifier)
         }
         _ => false,
     }
@@ -266,11 +290,18 @@ pub fn verify_credential_bytes(
             .map_err(|_| "UTF-8 として読み込めませんでした".to_string())
             .and_then(|s| parse_sd_jwt(s, trusted_jwk))
     } else if ext_lower == "mdoc" {
-        parse_single_mdoc_bytes(bytes, trusted_jwk).or_else(|_| {
-            std::str::from_utf8(bytes)
-                .map_err(|_| "mDOC バイナリ/テキストの解析に失敗しました".to_string())
-                .and_then(|s| parse_single_mdoc_text(s, trusted_jwk))
-        })
+        let pqc_verifier = trusted_jwk
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .and_then(|v| pqc_verifier_from_jwk(&v));
+        if let Some(ref v) = pqc_verifier {
+            parse_single_mdoc_bytes_with_verifier(bytes, trusted_jwk, Some(v))
+        } else {
+            parse_single_mdoc_bytes(bytes, trusted_jwk).or_else(|_| {
+                std::str::from_utf8(bytes)
+                    .map_err(|_| "mDOC バイナリ/テキストの解析に失敗しました".to_string())
+                    .and_then(|s| parse_single_mdoc_text(s, trusted_jwk))
+            })
+        }
     } else {
         Err(format!("未対応の拡張子です: {ext}"))
     };
@@ -914,5 +945,59 @@ mod tests {
         assert!(verify_jws_with_jwk(&kb_jwt, &jwk));
         let tampered = format!("{kb_hdr}.{kb_pay}.{}", base64url_encode(b"bad-sig"));
         assert!(!verify_jws_with_jwk(&tampered, &jwk));
+    }
+
+    #[test]
+    fn verifier_batch_verifies_akp_mldsa65_mdoc() {
+        use sorane_vc::sd_jwt::base64url_encode;
+        use sorane_vc::sd_jwt_binding::{BindingSource, BoundClaim, SheetClaimBindings};
+        use sorane_vc::sd_jwt_mdoc::{CoseSigner, MdocOptions, issue_mdoc_with_signer};
+
+        struct Mldsa65CoseSigner([u8; 32]);
+        impl CoseSigner for Mldsa65CoseSigner {
+            fn cose_alg(&self) -> i128 {
+                -49
+            }
+            fn sign_cose_sig_structure(&self, sig_structure: &[u8]) -> Result<Vec<u8>, String> {
+                Ok(sorane_pki::detached_sig::sign_mldsa65_raw(
+                    &self.0,
+                    sig_structure,
+                ))
+            }
+        }
+
+        let seed = [0x88u8; 32];
+        let vk_bytes = sorane_pki::detached_sig::mldsa65_public_key_bytes(&seed);
+        let jwk = json!({
+            "kty": "AKP",
+            "alg": "ML-DSA-65",
+            "pub": base64url_encode(&vk_bytes),
+        });
+        let bindings = SheetClaimBindings {
+            slide: ibis_doc_model::SlideId(1),
+            claims: vec![BoundClaim {
+                path: vec!["given_name".into()],
+                path_str: "given_name".into(),
+                value: ClaimValue::String("Sorane".into()),
+                selective: true,
+                disclose: true,
+                source: BindingSource::Cell { row: 0, column: 1 },
+            }],
+            disclosures: BTreeMap::new(),
+        };
+        let out = issue_mdoc_with_signer(&bindings, &MdocOptions::default(), &Mldsa65CoseSigner(seed))
+            .unwrap();
+        let policy = BatchVerifyPolicy {
+            issuer_jwk_json: Some(jwk.to_string()),
+            ..Default::default()
+        };
+        let item = verify_credential_bytes(
+            "credentials/pqc.mdoc",
+            "mdoc",
+            &out.device_response_all,
+            &policy,
+        );
+        assert_eq!(item.verdict, VerifyVerdict::Verified);
+        assert_eq!(item.issuer_sig_status, "verified");
     }
 }

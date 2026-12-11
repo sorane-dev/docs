@@ -81,9 +81,14 @@ export async function registerCorporate() {
     if (!asset) continue;
     const buffer = await (await fetchPart(asset.filename)).arrayBuffer();
     if (buffer.byteLength !== asset.bytes) throw new Error('法人データセットのサイズが一致しません');
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', buffer));
+    const expectedRaw = asset.sha256;
+    const colon = expectedRaw.indexOf(':');
+    const algRaw = colon > 0 ? expectedRaw.slice(0, colon).toLowerCase() : 'sha256';
+    const expectedHex = (colon > 0 ? expectedRaw.slice(colon + 1) : expectedRaw).toLowerCase();
+    const webCryptoAlg = algRaw === 'sha384' ? 'SHA-384' : algRaw === 'sha512' ? 'SHA-512' : 'SHA-256';
+    const digest = new Uint8Array(await crypto.subtle.digest(webCryptoAlg, buffer));
     const hash = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
-    if (hash !== asset.sha256) throw new Error('法人データセットの SHA-256 が一致しません');
+    if (hash !== expectedHex) throw new Error(`法人データセットの ${webCryptoAlg} が一致しません`);
     parts.push(buffer);
   }
   const cache = await caches.open(cacheName);
