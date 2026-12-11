@@ -274,6 +274,7 @@ fn file_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
         item("file.pdf-batch-redact", "visibility_off").on(|this, window, cx| this.open_pdf_batch_redaction(window, cx)).into(),
         item("file.export-public", "download").disabled(!editor.has_document).on(|this, window, cx| this.export_public_copy(false, window, cx)).into(),
         item("file.distribution-package", "send").disabled(!editor.has_document).on(|this, window, cx| this.open_distribution_dialog(window, cx)).into(),
+        item("file.openpgp-keys", "key").on(|this, window, cx| this.open_openpgp_keys_dialog(window, cx)).into(),
         item("file.protect", "lock").on(|this, window, cx| this.protect_with_password(window, cx)).into(),
         item("file.language", "language").into(),
         item("file.page-setup", "crop_landscape").into(),

@@ -883,6 +883,29 @@ impl BaseEditor {
                             cx.notify();
                         }
                     })),
+            )
+            .child(
+                div()
+                    .id("dist-sig-openpgp-keys")
+                    .px_2()
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(rgb(0xdadce0))
+                    .bg(rgb(0xffffff))
+                    .text_xs()
+                    .text_color(rgb(0x1a73e8))
+                    .cursor_pointer()
+                    .child(
+                        if crate::i18n::language() == ibis_office_base::i18n::Language::Japanese {
+                            "公開鍵ストア…"
+                        } else {
+                            "Manage Keys…"
+                        },
+                    )
+                    .on_click(cx.listener(|e, _, w, cx| {
+                        e.open_openpgp_keys_dialog(w, cx);
+                    })),
             );
 
         let body = v_flex()
