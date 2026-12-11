@@ -1311,9 +1311,24 @@ pub fn export_openpgp_ed25519_public_key(
 
     let mut packets = Vec::new();
     write_openpgp_packet(&mut packets, 6, &pub_body);
-    if !user_id.trim().is_empty() {
-        write_openpgp_packet(&mut packets, 13, user_id.trim().as_bytes());
-    }
+    let user_id = match user_id.trim() {
+        "" => b"soraneDocs signer".as_slice(),
+        user_id => user_id.as_bytes(),
+    };
+    let uid_len = u32::try_from(user_id.len()).map_err(|_| "OpenPGP User ID too long")?;
+    // RFC 4880 v4 certification hashes the framed primary key and User ID.
+    let mut certification = Vec::new();
+    certification.push(0x99);
+    certification.extend_from_slice(&(pub_body.len() as u16).to_be_bytes());
+    certification.extend_from_slice(&pub_body);
+    certification.push(0xB4);
+    certification.extend_from_slice(&uid_len.to_be_bytes());
+    certification.extend_from_slice(user_id);
+
+    let (self_signature, _) =
+        sign_openpgp_v4_ed25519_raw(&certification, seed32, 0x13, created_unix)?;
+    write_openpgp_packet(&mut packets, 13, user_id);
+    packets.extend_from_slice(&self_signature);
     Ok((
         encode_ascii_armor("PGP PUBLIC KEY BLOCK", &packets),
         summary.fingerprint,
@@ -1794,6 +1809,13 @@ pub fn verify_openpgp_detached(
         )
     };
 
+    let sig_result = sig_result.and_then(|signature| {
+        if matches!(signature.sig_type, 0x00 | 0x01) {
+            Ok(signature)
+        } else {
+            Err("OpenPGP signature is not a document signature".to_string())
+        }
+    });
     let sig = match sig_result {
         Ok(s) => s,
         Err(e) => {

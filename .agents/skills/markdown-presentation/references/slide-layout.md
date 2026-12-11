@@ -68,5 +68,5 @@ Override automatic detection on a single slide (`_`) or from that slide onward (
 - `<!-- _class: lead | invert | kpi | matrix | layers | funnel | timeline | compare | cards | columns | vertical -->`
 - `<!-- _backgroundColor: #0F172A -->` / `<!-- _color: #F8FAFC -->`
 - `<!-- _header: "..." -->` / `<!-- _footer: "..." -->` / `<!-- _paginate: false | skip | hold -->`
-- `<!-- _transition: fade 400ms | push 500ms | wipe 500ms | morph 650ms -->`
+- `<!-- _transition: fade 400ms | push 500ms | wipe 500ms | morph 650ms | none -->` sets the transition from this slide to the next. Subsequent slide boundaries use the global `transition` again unless overridden.
 - Speaker notes: plain HTML comments (`<!-- ここは発表者ノートに入ります -->`)

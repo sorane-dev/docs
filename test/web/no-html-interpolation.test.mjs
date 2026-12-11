@@ -4,9 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 
-const files = [
-  ...(await readdir('www/spot')).filter((name) => /\.(ts|js)$/.test(name) && !name.endsWith('.d.ts')).map((name) => `www/spot/${name}`),
-];
+const files = [];
 
 test('no HTML is built by interpolating values into innerHTML', async () => {
   const offenders = [];

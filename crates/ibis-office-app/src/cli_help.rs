@@ -5,8 +5,8 @@
 //! window system's `NSApplication`) are made. A program started by a tool that has no window server (a sandbox of a coding agent) used to abort there: `-h` was taken for the file to open.
 //! The usage is written here and nowhere else (`USAGE`); the documents `publish/docs/cli-options*.md` say the same options.
 
-/// The formats `--export` takes (the usage and the error for another say this one list).
-pub(crate) const EXPORT_FORMATS: &str = "png, pdf, pdf-image, html, md, txt, row-heights, ui";
+/// Common formats accepted by `--export`.
+pub(crate) const EXPORT_FORMATS: &str = "png, pdf, pdf-image, html, md, pptx, ai-json, txt, row-heights, ui";
 
 /// The usage, with the version at its head.
 pub(crate) fn usage() -> String {
@@ -15,7 +15,7 @@ pub(crate) fn usage() -> String {
 \n\
 Usage:\n\
   ibisOffice [OPTIONS] [--] [FILE]          open FILE (the start window without one); a file name that begins with - comes after --\n\
-  ibisOffice --export FORMAT [OPTIONS] FILE convert without a window; FORMAT is one of: {formats}\n\
+  ibisOffice --export FORMAT [OPTIONS] FILE convert without a window (common formats: {formats})\n\
   ibisOffice --mcp [OPTIONS]                the MCP server (ibisOffice --mcp --help for its options)\n\
   ibisOffice -h, --help                     show this usage\n\
   ibisOffice -V, --version                  show the version\n\
@@ -79,7 +79,7 @@ mod tests {
         assert_eq!(answer(args(&["--", "-h"])), None);
     }
 
-    /// H02: the usage names what the program does, and its list of export formats is the one the error for another format gives.
+    /// H02: the usage names the main commands and common export formats.
     #[test]
     fn the_usage_names_the_commands() {
         let text = usage();

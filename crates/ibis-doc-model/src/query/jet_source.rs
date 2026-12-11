@@ -426,6 +426,48 @@ pub fn read_jet_table_bounded_from_bytes_with_password(
     read_jet_table_bounded_from_reader(&mut reader, table, selected, max_cells, max_text)
 }
 
+/// Single-pass snapshot of an Access database for workbook assembly (avoids re-parsing or re-deriving encryption keys per table).
+#[derive(Debug, Clone)]
+pub struct JetWorkbookSnapshot {
+    pub schema: serde_json::Value,
+    pub vba_modules: Vec<serde_json::Value>,
+    pub tables: Vec<(String, QTable)>,
+}
+
+/// Read schema, VBA modules, and bounded table rows from an in-memory Access database using a single `PageReader`.
+pub fn jet_read_workbook_snapshot_from_bytes_with_password(
+    bytes: Vec<u8>,
+    max_tables: usize,
+    max_cells_per_table: usize,
+    max_text_per_table: usize,
+    password: Option<&str>,
+) -> Result<JetWorkbookSnapshot, String> {
+    let mut reader = open_jet_bytes_with_password(bytes, password)?;
+    let schema = jet_inspect_schema_from_reader(&mut reader)?;
+    let vba_modules = jet_inspect_vba_from_reader(&mut reader, None)
+        .ok()
+        .and_then(|v| v.get("modules").and_then(|m| m.as_array()).cloned())
+        .unwrap_or_default();
+    let table_names = jet_tables_from_reader(&mut reader)?;
+    let mut tables = Vec::new();
+    for tname in table_names.into_iter().take(max_tables) {
+        if let Ok(qtable) = read_jet_table_bounded_from_reader(
+            &mut reader,
+            &tname,
+            &[],
+            max_cells_per_table,
+            max_text_per_table,
+        ) {
+            tables.push((tname, qtable));
+        }
+    }
+    Ok(JetWorkbookSnapshot {
+        schema,
+        vba_modules,
+        tables,
+    })
+}
+
 fn read_jet_table_bounded_from_reader(
     reader: &mut PageReader,
     table: &str,

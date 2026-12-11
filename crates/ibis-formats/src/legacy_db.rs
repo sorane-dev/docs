@@ -117,6 +117,7 @@ fn ese_to_markdown(data: &[u8]) -> Result<String, Error> {
 
 fn open_ese_workbook(data: &[u8]) -> Result<Opened, Error> {
     crate::workbook_assembly::assemble(|tpl| {
+        #[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(unused_mut))]
         let mut sheets = vec![(
             "概要".to_string(),
             crate::workbook_assembly::table_sheet(
@@ -200,6 +201,7 @@ fn pst_to_markdown(data: &[u8]) -> Result<String, Error> {
 
 fn open_pst_workbook(data: &[u8]) -> Result<Opened, Error> {
     crate::workbook_assembly::assemble(|tpl| {
+        #[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(unused_mut))]
         let mut sheets = vec![(
             "概要".to_string(),
             crate::workbook_assembly::table_sheet(
@@ -281,6 +283,10 @@ fn read_i64(buf: &[u8], pos: &mut usize) -> Result<i64, Error> {
 }
 
 fn parse_bson_doc(buf: &[u8]) -> Result<BTreeMap<String, String>, Error> {
+    parse_bson_doc_depth(buf, 0)
+}
+
+fn parse_bson_doc_depth(buf: &[u8], depth: usize) -> Result<BTreeMap<String, String>, Error> {
     let mut pos = 4;
     let mut map = BTreeMap::new();
     while pos < buf.len().saturating_sub(1) {
@@ -312,7 +318,20 @@ fn parse_bson_doc(buf: &[u8]) -> Result<BTreeMap<String, String>, Error> {
                 let end = pos - 4 + (sub_len as usize);
                 let bytes = &buf[pos - 4..end];
                 pos = end;
-                format!("[{} bytes]", bytes.len())
+                if depth < 6
+                    && let Ok(sub) = parse_bson_doc_depth(bytes, depth + 1)
+                {
+                    if tag == 0x04 {
+                        let items: Vec<String> = sub.into_values().collect();
+                        format!("[{}]", items.join(", "))
+                    } else {
+                        let pairs: Vec<String> =
+                            sub.into_iter().map(|(k, v)| format!("{k}: {v}")).collect();
+                        format!("{{{}}}", pairs.join(", "))
+                    }
+                } else {
+                    format!("[{} bytes]", bytes.len())
+                }
             }
             0x05 => {
                 let blen = read_i32(buf, &mut pos)?;

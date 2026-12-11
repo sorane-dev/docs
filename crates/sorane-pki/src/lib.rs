@@ -902,3 +902,6 @@ fn graph_node(
         }
     }
 }
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub mod openpgp_certificate;

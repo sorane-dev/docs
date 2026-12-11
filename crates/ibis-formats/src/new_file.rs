@@ -212,7 +212,7 @@ pub fn new_presentation_for(right_to_left: bool) -> Result<Vec<u8>, Error> {
     );
     let ct = |part: &str, kind: &str| format!(r#"<Override PartName="/{part}" ContentType="application/vnd.openxmlformats-officedocument.{kind}+xml"/>"#);
     let content_types = format!(
-        r#"{HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>{}{}{}{}{}{}{}{}{}{}</Types>"#,
+        r#"{HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>{}{}{}{}{}{}{}{}{}{}{}</Types>"#,
         ct("ppt/presentation.xml", "presentationml.presentation.main"),
         ct("ppt/slideMasters/slideMaster1.xml", "presentationml.slideMaster"),
         ct("ppt/notesMasters/notesMaster1.xml", "presentationml.notesMaster"),
@@ -221,6 +221,7 @@ pub fn new_presentation_for(right_to_left: bool) -> Result<Vec<u8>, Error> {
         ct("ppt/slideLayouts/slideLayout3.xml", "presentationml.slideLayout"),
         ct("ppt/slides/slide1.xml", "presentationml.slide"),
         ct("ppt/theme/theme1.xml", "theme"),
+        ct("ppt/theme/theme2.xml", "theme"),
         ct("ppt/presProps.xml", "presentationml.presProps"),
         ct("ppt/viewProps.xml", "presentationml.viewProps"),
     );
@@ -241,7 +242,8 @@ pub fn new_presentation_for(right_to_left: bool) -> Result<Vec<u8>, Error> {
         ),
         ("ppt/slideMasters/slideMaster1.xml", master(right_to_left)),
         ("ppt/notesMasters/notesMaster1.xml", notes_master()),
-        ("ppt/notesMasters/_rels/notesMaster1.xml.rels", rels(&[("rId1", "theme", "../theme/theme1.xml")])),
+        // PowerPoint repairs decks whose slide master and notes master share a theme part.
+        ("ppt/notesMasters/_rels/notesMaster1.xml.rels", rels(&[("rId1", "theme", "../theme/theme2.xml")])),
         (
             "ppt/slideMasters/_rels/slideMaster1.xml.rels",
             rels(&[
@@ -260,6 +262,7 @@ pub fn new_presentation_for(right_to_left: bool) -> Result<Vec<u8>, Error> {
         ("ppt/slides/slide1.xml", slide),
         ("ppt/slides/_rels/slide1.xml.rels", rels(&[("rId1", "slideLayout", "../slideLayouts/slideLayout1.xml")])),
         ("ppt/theme/theme1.xml", theme_365()),
+        ("ppt/theme/theme2.xml", theme_365()),
         ("ppt/presProps.xml", format!(r#"{HEAD}<p:presentationPr xmlns:a="{A}" xmlns:r="{R}" xmlns:p="{P}"/>"#)),
         (
             "ppt/viewProps.xml",

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 const HELP: &str = "ibisOffice --mcp [--allow-dir <folder>]... [--read-only] [--mcp-dlp-mode block_confidential|mask_pii_on_read|allow_all] [--allow-confidential-mcp] [--max-documents N] [--max-file-size MB] [--running-app] [--assistant-socket <path> | --assistant-workspace <folder>] [--http <port> [--allow-origin <origin>]...]\n\
 ibisOffice --mcp [--allow-dir <folder>]... [--read-only] [--mcp-dlp-mode block_confidential|mask_pii_on_read|allow_all] [--allow-confidential-mcp] [--running-app] --call <tool> [--args <JSON>] [--folder <folder>] [--revision working-tree|git|open-document] [--commit <sha>] [--expected-revision <value>]\n\n\
 Runs a Model Context Protocol server on standard input and output (or, with --http, on 127.0.0.1): docx, xlsx and pptx files under the allowed folders can be read, edited and saved by an AI.\n\
+  --openpgp-key-store <folder>  use an existing, operator-controlled folder for registered public keys\n\
   --allow-dir <folder>   a folder whose files may be opened and saved (repeatable; with none, no file is reachable)\n\
   --assistant-socket <path>  connect to a running GUI Assistant (Linux/macOS)\n\
   --assistant-workspace <folder>  discover shared Assistant windows (Linux/macOS)\n\
@@ -32,6 +33,7 @@ Runs a Model Context Protocol server on standard input and output (or, with --ht
 /// What the arguments say, or why they are wrong.
 pub(crate) struct Options {
     pub dirs: Vec<PathBuf>,
+    pub openpgp_key_store: Option<PathBuf>,
     pub read_only: bool,
     pub mcp_dlp_mode: McpDlpMode,
     pub limits: Limits,
@@ -48,6 +50,7 @@ pub(crate) struct Options {
 
 pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, String> {
     let mut dirs = Vec::new();
+    let mut openpgp_key_store = None;
     let mut read_only = false;
     let mut mcp_dlp_mode = McpDlpMode::BlockConfidential;
     let mut assistant_socket = None;
@@ -61,6 +64,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opt
     while let Some(arg) = iter.next() {
         let mut value = || iter.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
+            "--openpgp-key-store" => openpgp_key_store = Some(PathBuf::from(value()?)),
             "--allow-dir" => dirs.push(PathBuf::from(value()?)),
             "--read-only" => read_only = true,
             "--mcp-dlp-mode" => {
@@ -147,7 +151,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opt
             Some((tool, args))
         }
     };
-    Ok(Some(Options { dirs, read_only, mcp_dlp_mode, limits, assistant_socket, assistant_workspace, http, allowed_origins, running_app, call }))
+    Ok(Some(Options { dirs, openpgp_key_store, read_only, mcp_dlp_mode, limits, assistant_socket, assistant_workspace, http, allowed_origins, running_app, call }))
 }
 
 /// The `ibisOffice` program that draws the exports: this program itself when it is `ibisOffice --mcp`, the `ibisOffice` next to it when it is `ibisOffice-mcp`.
@@ -188,7 +192,7 @@ pub fn run_from_args(args: impl IntoIterator<Item = String>) -> i32 {
             println!("ibisOffice --mcp --preview-cog URL | --preview-cog --stac ITEM_URL [--asset KEY]");
             0
         }
-        Ok(Some(Options { dirs, read_only, mcp_dlp_mode, limits, assistant_socket, assistant_workspace, http, allowed_origins, running_app, call })) => {
+        Ok(Some(Options { dirs, openpgp_key_store, read_only, mcp_dlp_mode, limits, assistant_socket, assistant_workspace, http, allowed_origins, running_app, call })) => {
             for dir in &dirs {
                 if !dir.is_dir() {
                     eprintln!("ibisOffice --mcp: {} is not a folder", dir.display());
@@ -196,6 +200,15 @@ pub fn run_from_args(args: impl IntoIterator<Item = String>) -> i32 {
                 }
             }
             let mut service = Service::new(&dirs, read_only, limits);
+            if let Some(directory) = openpgp_key_store {
+                match directory.canonicalize() {
+                    Ok(path) if path.is_dir() => service.set_openpgp_key_store(path),
+                    _ => {
+                        eprintln!("--openpgp-key-store must name an existing directory");
+                        return 2;
+                    }
+                }
+            }
             service.set_mcp_dlp_mode(mcp_dlp_mode);
             service.set_exporter(exporter());
             service.set_version(crate::VERSION);
