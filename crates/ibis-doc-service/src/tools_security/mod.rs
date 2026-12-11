@@ -788,6 +788,72 @@ fn preflight_egov_submission(service: &mut Service, args: &Value) -> Result<Valu
         .map_err(|e| ToolError::new("internal", format!("failed to serialize report: {e}")))
 }
 
+fn submission_preflight(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["docx", "xlsx", "pptx"],
+        true,
+    )?;
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    if ibis_formats::is_encrypted(&bytes) {
+        return Err(ToolError::invalid("Encrypted document cannot be inspected without decryption"));
+    }
+    let byte_size = bytes.len();
+    let max_bytes = args
+        .get("max_bytes")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(10 * 1024 * 1024);
+    let has_signature_or_vc = args
+        .get("has_signature_or_vc")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let opened = ibis_formats::open(std::sync::Arc::<[u8]>::from(bytes))
+        .map_err(|e| ToolError::invalid(e.to_string()))?;
+    let report = ibis_formats::pii_preflight::inspect_presentation_pii(&opened.presentation);
+    let checklist = ibis_formats::pii_preflight::build_submission_preflight_checklist(
+        &opened.presentation,
+        &file_name,
+        byte_size,
+        max_bytes,
+        has_signature_or_vc,
+    );
+    let all_passed = checklist.iter().all(|item| item.passed);
+    let checklist_json: Vec<Value> = checklist
+        .into_iter()
+        .map(|item| {
+            json!({
+                "category": item.category,
+                "passed": item.passed,
+                "detail": item.detail,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "path": path.to_string_lossy(),
+        "file_name": file_name,
+        "byte_size": byte_size,
+        "max_bytes": max_bytes,
+        "all_passed": all_passed,
+        "pii_report": {
+            "hidden_slides": report.hidden_slides,
+            "notes_count": report.notes_count,
+            "comments_count": report.comments_count,
+            "hidden_sheets": report.hidden_sheets,
+            "sensitive_pattern_hits": report.sensitive_pattern_hits,
+            "cloud_identifier_hits": report.cloud_identifier_hits,
+            "finding_count": report.findings.len(),
+        },
+        "checklist": checklist_json,
+    }))
+}
+
 mod distribution;
 mod envelope;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -805,6 +871,32 @@ pub(crate) fn tools() -> Vec<Tool> {
             returns_content: false,
             schema: &|| object(&[], &[]),
             run: get_dlp_policy,
+        },
+        Tool {
+            name: "app_submission_preflight",
+            description: "Run a unified administrative and cloud pre-submission checklist on a .docx, .xlsx, or .pptx document: inspects hidden slides/sheets/notes/comments, PII patterns, cloud identifiers (AWS ARN, OCI OCID, AKIA, Azure Subscription), e-Gov filename/size limits, embedded fonts, and signature/VC state.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable .docx, .xlsx, or .pptx file path.")),
+                        (
+                            "max_bytes",
+                            json!({
+                                "type": "integer",
+                                "description": "Maximum allowed submission byte size (default 10485760 = 10 MiB)."
+                            }),
+                        ),
+                        (
+                            "has_signature_or_vc",
+                            boolean("Whether a signature or verifiable credential (VC) is attached (default false)."),
+                        ),
+                    ],
+                    &["path"],
+                )
+            },
+            run: submission_preflight,
         },
         Tool {
             name: "app_get_password_strength",
@@ -2223,5 +2315,43 @@ tags:
                 .unwrap()
                 .contains("要修正")
         );
+    }
+
+    #[test]
+    fn submission_preflight_tool_reports_checklist_and_egov_constraints() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc_path = dir.path().join("application_2026.docx");
+        let blank = ibis_formats::blank_file(ibis_formats::Kind::Document).unwrap();
+        std::fs::write(&doc_path, &*blank).unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], true, Limits::default());
+        let ok_res = svc
+            .call(
+                "app_submission_preflight",
+                &json!({
+                    "path": doc_path.to_string_lossy(),
+                    "has_signature_or_vc": true,
+                }),
+            )
+            .unwrap();
+        assert_eq!(ok_res["file_name"], "application_2026.docx");
+        let checklist = ok_res["checklist"].as_array().unwrap();
+        assert_eq!(checklist.len(), 5);
+        assert_eq!(checklist[0]["passed"], true); // PII / 隠しデータ
+        assert_eq!(checklist[1]["passed"], true); // クラウド識別子
+        assert_eq!(checklist[2]["passed"], true); // e-Gov / 電子申請制約
+        assert_eq!(checklist[4]["passed"], true); // 電子署名 / VC
+
+        let over_limit = svc
+            .call(
+                "app_submission_preflight",
+                &json!({
+                    "path": doc_path.to_string_lossy(),
+                    "max_bytes": 10,
+                }),
+            )
+            .unwrap();
+        assert_eq!(over_limit["all_passed"], false);
+        assert_eq!(over_limit["checklist"][2]["passed"], false);
     }
 }
