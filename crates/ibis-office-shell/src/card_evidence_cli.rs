@@ -18,6 +18,7 @@ sorane-card scan SCAN.json EVIDENCE.sorid
 sorane-card claims EVIDENCE.sorid
 sorane-card present EVIDENCE.sorid REQUEST.json VP.json
 sorane-card sign-pdf INPUT.pdf SIGNED.pdf [READER]
+sorane-card append-dss INPUT.pdf OUTPUT.pdf CERT.der [--crl CRL.der ...] [--ocsp OCSP.der ...]
 
 Card PINs, passport MRZ fields and evidence passphrases are prompted privately.
 The presentation command writes a vp_token JSON value for the named verifier.
@@ -343,6 +344,56 @@ fn sign_pdf(input: &Path, output: &Path, reader: Option<&str>) -> Result<(), Str
     write_new(output, &signed)
 }
 
+fn append_dss(args: &[std::ffi::OsString]) -> Result<(), String> {
+    use crate::jpki_document_signing::MAX_SIGNING_PDF_BYTES;
+    const MAX_ARTIFACT_BYTES: usize = 4 * 1024 * 1024;
+
+    if args.len() < 3 {
+        return Err(HELP.into());
+    }
+    let input = Path::new(&args[0]);
+    let output = Path::new(&args[1]);
+    if output.symlink_metadata().is_ok() {
+        return Err("The DSS output already exists".into());
+    }
+    let pdf = read(input, MAX_SIGNING_PDF_BYTES)?;
+
+    let mut certs: Vec<Vec<u8>> = Vec::new();
+    let mut crls: Vec<Vec<u8>> = Vec::new();
+    let mut ocsps: Vec<Vec<u8>> = Vec::new();
+    let mut i = 2usize;
+    while i < args.len() {
+        match args[i].to_str() {
+            Some("--crl") => {
+                let p = args.get(i + 1).ok_or("--crl requires a path")?;
+                crls.push(read(Path::new(p), MAX_ARTIFACT_BYTES)?);
+                i += 2;
+            }
+            Some("--ocsp") => {
+                let p = args.get(i + 1).ok_or("--ocsp requires a path")?;
+                ocsps.push(read(Path::new(p), MAX_ARTIFACT_BYTES)?);
+                i += 2;
+            }
+            _ => {
+                certs.push(read(Path::new(&args[i]), MAX_ARTIFACT_BYTES)?);
+                i += 1;
+            }
+        }
+    }
+
+    let cert_refs: Vec<&[u8]> = certs.iter().map(Vec::as_slice).collect();
+    let crl_refs: Vec<&[u8]> = crls.iter().map(Vec::as_slice).collect();
+    let ocsp_refs: Vec<&[u8]> = ocsps.iter().map(Vec::as_slice).collect();
+    let updated = ibis_pdf::signing::append_dss_incremental(
+        pdf,
+        &cert_refs,
+        &crl_refs,
+        &ocsp_refs,
+    )
+    .map_err(|e| e.to_string())?;
+    write_new(output, &updated)
+}
+
 pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), String> {
     let args: Vec<_> = args.into_iter().collect();
     let command = args.first().and_then(|s| s.to_str());
@@ -368,6 +419,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), Str
             let reader = reader.to_str().ok_or("Reader name must be UTF-8")?;
             sign_pdf(Path::new(input), Path::new(output), Some(reader))?;
         }
+        (Some("append-dss"), rest) => append_dss(rest)?,
         _ => return Err(HELP.into()),
     }
     Ok(())

@@ -592,8 +592,11 @@ const IDML: FormatDesc = FormatDesc {
 const ETAX: FormatDesc = FormatDesc {
     id: "etax",
     extensions: &["etax", "xtx"],
-    mime_by_ext: &[],
-    web_open: false,
+    mime_by_ext: &[
+        ("etax", "application/xml; charset=utf-8"),
+        ("xtx", "application/xml; charset=utf-8"),
+    ],
+    web_open: true,
     sniff: Some(crate::etax::is_etax),
     extract: Some(ExtractHow::ExtOrSniff(crate::etax::to_markdown)),
     svg: Some(SvgHow::ExtOrSniff(crate::etax::to_svg)),

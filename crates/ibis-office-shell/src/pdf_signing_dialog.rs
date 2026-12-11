@@ -464,7 +464,7 @@ impl BaseEditor {
                     if signer.is_none()
                         && let SigningTarget::Pdf(source) = target.as_ref()
                     {
-                        ibis_pdf::signing::check_signing_input(source)
+                        ibis_pdf::signing::check_cosigning_input(source)
                             .map_err(|error| error.to_string())?;
                     }
                     let check_active = || {
