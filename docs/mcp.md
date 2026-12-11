@@ -66,6 +66,21 @@ Each `--call` is a separate run and nothing stays open afterward. Tools that tak
 
 A read result says which version was read in `revision`: the `kind` (`working_tree`, `git` or `open_document`), the `commit` for a Git read, and the `file_sha256` of the file. The state of an open document changes with each edit. A tool that changes a document or saves a file accepts `expected_revision`: the `state` an earlier result gave (or, for `app_save_document`, the `file_sha256` of the file you read). When the document or the file is no longer at that version, the call is refused with `revision_mismatch` and nothing is changed; read it again and redo the change.
 
+## Register and use OpenPGP public keys
+
+Create a dedicated directory you control and pass it to both the CLI and MCP server with `--openpgp-key-store <folder>`. Keep the public key file and documents to verify within an allowed directory.
+
+```sh
+ibisOffice --mcp --allow-dir . --openpgp-key-store "$KEY_STORE" \
+  --call app_add_openpgp_public_key \
+  --args '{"path":"sender.asc","fingerprint":"<independently confirmed full fingerprint>"}'
+
+ibisOffice --mcp --allow-dir . --openpgp-key-store "$KEY_STORE" --read-only \
+  --call app_list_openpgp_public_keys
+```
+
+To verify with a registered key, pass the document `path` and `registered_fingerprint` to `app_get_detached_signature`. Supply `signature_path` if the detached signature is stored elsewhere. A true `registered_key_matched` means the signature verifies against the selected primary key. Confirm the signer’s identity, key expiration, and revocation status separately.
+
 ## Sharing a workflow across coding agents
 
 The repository's [ibis-office skill](../.agents/skills/ibis-office/SKILL.md) covers both files on disk and the Assistant in an open GUI window. Copy the whole `.agents/skills/ibis-office/` directory to a client skill location to keep its references and sample input together. [Connection examples for Codex, OpenCode and Claude Code](../.agents/skills/ibis-office/references/mcp-setup.md)

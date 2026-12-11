@@ -221,6 +221,7 @@ pub struct Service {
     pub(crate) report_refresh: Option<crate::tools_sqlite::ReviewedReportRefresh>,
     /// The running ibisOffice (`--running-app`): a call on a document of its windows is made there.
     pub(crate) remote: Option<Box<dyn RemoteLink>>,
+    pub(crate) openpgp_key_store: Option<PathBuf>,
     pub(crate) mcp_dlp_mode: McpDlpMode,
 }
 
@@ -231,8 +232,13 @@ impl Service {
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             report_refresh: None,
             remote: None,
+            openpgp_key_store: None,
             mcp_dlp_mode: McpDlpMode::BlockConfidential,
         }
+    }
+
+    pub fn set_openpgp_key_store(&mut self, directory: PathBuf) {
+        self.openpgp_key_store = Some(directory);
     }
 
     pub fn set_mcp_dlp_mode(&mut self, mode: McpDlpMode) {

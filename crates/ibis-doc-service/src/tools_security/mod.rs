@@ -721,6 +721,8 @@ fn get_dlp_policy(service: &mut Service, args: &Value) -> Result<Value, ToolErro
 
 mod distribution;
 mod envelope;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod openpgp_keys;
 
 use distribution::*;
 use envelope::*;
@@ -1019,6 +1021,27 @@ pub(crate) fn tools() -> Vec<Tool> {
             },
             run: get_document_provenance,
         },
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        Tool {
+            name: "app_add_openpgp_public_key",
+            description: "Register one OpenPGP public key in the configured store after matching its full primary fingerprint. Registration records the key without authenticating its User IDs.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| object(&[
+                ("path", string("Public key file within an allowed directory.")),
+                ("fingerprint", string("Expected full primary fingerprint obtained independently.")),
+            ], &["path", "fingerprint"]),
+            run: openpgp_keys::add_openpgp_public_key,
+        },
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        Tool {
+            name: "app_list_openpgp_public_keys",
+            description: "List registered public keys and their unverified User IDs and subkey metadata.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| object(&[], &[]),
+            run: openpgp_keys::list_openpgp_public_keys,
+        },
         Tool {
             name: "app_get_detached_signature",
             description: "Inspect and cryptographically verify an OpenPGP detached signature (.asc/.sig), OpenPGP cleartext-signed Markdown/text, or OpenSSH SSHSIG (.sig) against a document and optional public key or allowed_signers file. Auto-discovers adjacent <path>.asc or <path>.sig sidecars when signature_path is omitted.",
@@ -1031,6 +1054,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                         ("signature_path", string("Optional detached signature path (.asc/.sig). Auto-discovers adjacent sidecar or inline PGP cleartext if omitted.")),
                         ("public_key_path", string("Optional OpenPGP public key (.asc/.pgp) or OpenSSH .pub/allowed_signers file path.")),
                         ("public_key", string("Optional inline OpenPGP armored public key or OpenSSH .pub/allowed_signers text.")),
+                        ("registered_fingerprint", string("Full registered OpenPGP primary fingerprint. Mutually exclusive with public_key and public_key_path.")),
                         ("namespace", string("Optional expected SSHSIG namespace (e.g. 'file').")),
                     ],
                     &["path"],

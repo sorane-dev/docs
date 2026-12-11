@@ -69,6 +69,29 @@ pub(super) fn get_detached_signature(service: &mut Service, args: &Value) -> Res
         })?
     };
 
+    if let Some(fingerprint) = args.get("registered_fingerprint") {
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        {
+            if args.get("public_key").is_some() || args.get("public_key_path").is_some() {
+                return Err(ToolError::invalid("choose one public key source"));
+            }
+            let fingerprint = fingerprint.as_str().ok_or_else(|| {
+                ToolError::invalid("registered_fingerprint must be a string")
+            })?;
+            let mut result = super::openpgp_keys::verify_registered(
+                service, fingerprint, &doc_bytes, &sig_bytes,
+            )?;
+            result["path"] = json!(path.display().to_string());
+            result["signature_source"] = json!(sig_source);
+            return Ok(result);
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        {
+            let _ = fingerprint;
+            return Err(ToolError::invalid("registered OpenPGP keys are unavailable"));
+        }
+    }
+
     let pubkey_bytes: Option<Vec<u8>> = if let Some(pk_path_arg) =
         args.get("public_key_path").and_then(Value::as_str)
     {
