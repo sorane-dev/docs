@@ -4552,8 +4552,18 @@ fn parse_blocks_at_quote_depth(
         // ATX Heading: `#` .. `######`
         let target = myst_heading_target(&lines, i);
         let heading = target.map_or(trimmed, |_| lines[i + 1].trim());
-        if let Some((level, heading_text)) = parse_atx_heading(heading) {
-            let (clean_text, mut attrs) = strip_trailing_block_attrs(heading_text);
+        if let Some((level, heading_text, had_trailing_hashes)) = parse_atx_heading_raw(heading) {
+            let (clean_text, mut attrs) = if had_trailing_hashes {
+                let mut attrs = BlockAttrs::default();
+                if heading_text.trim_end().ends_with('}') && heading_text.rfind('{').is_some() {
+                    attrs.literal_brace = true;
+                }
+                (heading_text, attrs)
+            } else {
+                let (clean_text, attrs) = strip_trailing_block_attrs(heading_text);
+                let (clean_text, _) = strip_atx_closing_hashes(clean_text);
+                (clean_text, attrs)
+            };
             if let Some(target) = target {
                 attrs.id = Some(target.to_owned());
                 i += 1;
@@ -4563,7 +4573,7 @@ fn parse_blocks_at_quote_depth(
                 id: ctx.fresh_id(),
                 style: Some(style_id),
                 direct: attrs.paragraph_format(),
-                bookmarks: attrs.id.into_iter().collect(),
+                bookmarks: attrs.bookmarks(),
                 runs: parse_inlines(clean_text, ctx, &RunFormat::default()),
                 ..FlowParagraph::default()
             };
@@ -4575,33 +4585,29 @@ fn parse_blocks_at_quote_depth(
         }
 
         // Pipe table: row followed by separator row `| --- | --- |`
-        if is_table_row(trimmed)
-            && i + 1 < lines.len()
-            && is_table_separator(lines[i + 1].trim())
-        {
+        if is_table_header_pair(&lines, i) {
             let header_cells = split_table_row(trimmed);
             let alignments = parse_table_alignments(lines[i + 1].trim());
-            if header_cells.len() == alignments.len() {
-                i += 2;
-                let mut body_rows = Vec::new();
-                while i < lines.len() {
-                    let row_trimmed = lines[i].trim();
-                    if row_trimmed.is_empty()
-                        || row_trimmed.starts_with('>')
-                        || row_trimmed.starts_with("```")
-                        || row_trimmed.starts_with("~~~")
-                        || is_horizontal_rule(row_trimmed)
-                        || parse_atx_heading(row_trimmed).is_some()
-                        || parse_list_marker(lines[i]).is_some()
-                    {
-                        break;
-                    }
-                    body_rows.push(split_table_row(row_trimmed));
-                    i += 1;
+            i += 2;
+            let mut body_rows = Vec::new();
+            while i < lines.len() {
+                let row_trimmed = lines[i].trim();
+                if row_trimmed.is_empty()
+                    || row_trimmed == "|"
+                    || row_trimmed.starts_with('>')
+                    || row_trimmed.starts_with("```")
+                    || row_trimmed.starts_with("~~~")
+                    || is_horizontal_rule(row_trimmed)
+                    || parse_atx_heading(row_trimmed).is_some()
+                    || parse_list_marker(lines[i]).is_some()
+                {
+                    break;
                 }
-                blocks.push(build_table_block(header_cells, alignments, body_rows, ctx, 0));
-                continue;
+                body_rows.push(split_table_row(row_trimmed));
+                i += 1;
             }
+            blocks.push(build_table_block(header_cells, alignments, body_rows, ctx, 0));
+            continue;
         }
 
         // Blockquote or GitHub Alert: `> ...`
@@ -4752,6 +4758,12 @@ fn parse_blocks_at_quote_depth(
         if !para_lines.is_empty() {
             let mut runs = Vec::new();
             let mut para_attrs = BlockAttrs::default();
+            let multiline_setext_brace = setext_level.is_some()
+                && para_lines.len() > 1
+                && para_lines.last().is_some_and(|line| {
+                    let t = line.trim_end();
+                    t.ends_with('}') && !t.contains('{')
+                });
             let joined_heading;
             if setext_level.is_some()
                 && para_lines.len() > 1
@@ -4761,7 +4773,15 @@ fn parse_blocks_at_quote_depth(
                 joined_heading = para_lines.iter().map(|line| line.trim()).collect::<Vec<_>>().join(" ");
                 para_lines = vec![&joined_heading];
             }
-            append_markdown_paragraph_lines(&para_lines, ctx, &mut runs, &mut para_attrs);
+            if multiline_setext_brace {
+                let mut ignored = BlockAttrs::default();
+                append_markdown_paragraph_lines(&para_lines, ctx, &mut runs, &mut ignored);
+                // Re-parse without stripping trailing attrs so multiline `{...}` stays literal text.
+                runs = parse_inlines(para_lines[0], ctx, &RunFormat::default());
+                para_attrs.literal_brace = true;
+            } else {
+                append_markdown_paragraph_lines(&para_lines, ctx, &mut runs, &mut para_attrs);
+            }
             let style = setext_level
                 .map(|level| ctx.ensure_heading_style(level))
                 .or_else(|| ctx.styles.default_paragraph.clone());
@@ -4769,7 +4789,7 @@ fn parse_blocks_at_quote_depth(
                 id: ctx.fresh_id(),
                 style,
                 direct: para_attrs.paragraph_format(),
-                bookmarks: para_attrs.id.into_iter().collect(),
+                bookmarks: para_attrs.bookmarks(),
                 runs,
                 ..FlowParagraph::default()
             };
@@ -4804,11 +4824,23 @@ fn starts_markdown_block(lines: &[&str], i: usize) -> bool {
         || myst::colon_directive(&lines[i..]).is_some()
         || (markdown_indent(l_raw) <= 3 && (is_horizontal_rule(l_trim) || parse_atx_heading(l_trim).is_some()))
         || list_interrupts_paragraph(l_raw)
-        || (is_table_row(l_trim)
-            && i + 1 < lines.len()
-            && is_table_separator(lines[i + 1].trim())
-            && split_table_row(l_trim).len() == split_table_row(lines[i + 1].trim()).len())
+        || is_table_header_pair(lines, i)
         || (l_trim.starts_with("[^") && l_trim.contains("]:"))
+}
+
+fn is_table_header_pair(lines: &[&str], i: usize) -> bool {
+    if i + 1 >= lines.len()
+        || markdown_indent(lines[i]) > 3
+        || markdown_indent(lines[i + 1]) > 3
+    {
+        return false;
+    }
+    let header = lines[i].trim();
+    let sep = lines[i + 1].trim();
+    !ends_with_markdown_break_escape(header)
+        && is_table_row(header)
+        && is_table_separator(sep)
+        && split_table_row(header).len() == split_table_row(sep).len()
 }
 
 fn append_markdown_paragraph_lines(
@@ -4906,6 +4938,8 @@ struct BlockAttrs {
     id: Option<String>,
     align: Option<FlowAlign>,
     spacing: Option<(Emu, Emu, LineHeight)>,
+    extra: Vec<String>,
+    literal_brace: bool,
 }
 
 impl BlockAttrs {
@@ -4917,6 +4951,20 @@ impl BlockAttrs {
             format.line = Some(line);
         }
         format
+    }
+
+    fn bookmarks(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(id) = &self.id {
+            out.push(id.clone());
+        }
+        if !self.extra.is_empty() {
+            out.push(format!("__ibis_attr__:{}", self.extra.join(" ")));
+        }
+        if self.literal_brace {
+            out.push("__ibis_literal_brace__".to_string());
+        }
+        out
     }
 }
 
@@ -4935,7 +4983,10 @@ fn strip_trailing_block_attrs(text: &str) -> (&str, BlockAttrs) {
             {
                 let mut attrs = BlockAttrs::default();
                 let mut recognized = false;
-                for token in inner.split_whitespace() {
+                for token in inner
+                    .split(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C'))
+                    .filter(|t| !t.is_empty())
+                {
                     if let Some(id) = token.strip_prefix('#') {
                         if !id.is_empty() {
                             attrs.id = Some(id.to_string());
@@ -4952,6 +5003,8 @@ fn strip_trailing_block_attrs(text: &str) -> (&str, BlockAttrs) {
                         };
                         if attrs.align.is_some() {
                             recognized = true;
+                        } else {
+                            attrs.extra.push(token.to_string());
                         }
                     } else if let Some(value) = token.strip_prefix("docx-spacing=") {
                         let parts: Vec<_> = value.split(';').collect();
@@ -4968,6 +5021,8 @@ fn strip_trailing_block_attrs(text: &str) -> (&str, BlockAttrs) {
                             _ => None,
                         };
                         recognized = true;
+                    } else {
+                        attrs.extra.push(token.to_string());
                     }
                 }
                 if recognized {
@@ -5013,25 +5068,35 @@ fn parse_setext_underline(line: &str) -> Option<u8> {
     }
 }
 
-fn parse_atx_heading(s: &str) -> Option<(u8, &str)> {
+fn strip_atx_closing_hashes(trimmed: &str) -> (&str, bool) {
+    let before_hashes = trimmed.trim_end_matches('#');
+    if before_hashes.len() < trimmed.len()
+        && (before_hashes.is_empty() || before_hashes.ends_with([' ', '\t']))
+    {
+        (before_hashes.trim_end(), true)
+    } else {
+        (trimmed, false)
+    }
+}
+
+fn parse_atx_heading_raw(s: &str) -> Option<(u8, &str, bool)> {
     let hashes = s.chars().take_while(|&c| c == '#').count();
     if (1..=6).contains(&hashes) {
         let rest = &s[hashes..];
         if rest.is_empty() {
-            return Some((hashes as u8, ""));
+            return Some((hashes as u8, "", false));
         }
         if let Some(stripped) = rest.strip_prefix([' ', '\t']) {
             let trimmed = stripped.trim();
-            let before_hashes = trimmed.trim_end_matches('#');
-            let text = if before_hashes.is_empty() || before_hashes.ends_with([' ', '\t']) {
-                before_hashes.trim_end()
-            } else {
-                trimmed
-            };
-            return Some((hashes as u8, text));
+            let (text, had_trailing_hashes) = strip_atx_closing_hashes(trimmed);
+            return Some((hashes as u8, text, had_trailing_hashes));
         }
     }
     None
+}
+
+fn parse_atx_heading(s: &str) -> Option<(u8, &str)> {
+    parse_atx_heading_raw(s).map(|(level, text, _)| (level, text))
 }
 
 struct ListMarker<'a> {
@@ -10659,7 +10724,15 @@ fn serialize_paragraph(
     if let Some(lvl) = heading_level.filter(|&l| (1..=6).contains(&l)) {
         let hashes = "#".repeat(lvl as usize);
         let text = serialize_text();
-        out.push_str(&format!("{hashes} {text}{attr_suffix}\n\n"));
+        let closing = if attr_suffix.is_empty()
+            && p.bookmarks.iter().any(|b| b == "__ibis_literal_brace__")
+            && text.trim_end().ends_with('}')
+        {
+            format!(" {hashes}")
+        } else {
+            String::new()
+        };
+        out.push_str(&format!("{hashes} {text}{closing}{attr_suffix}\n\n"));
         return;
     }
 
@@ -10738,8 +10811,20 @@ fn markdown_list_prefix(
 
 fn format_block_attrs(p: &FlowParagraph, form_layout: bool) -> String {
     let mut parts = Vec::new();
-    if let Some(bm) = p.bookmarks.first().filter(|b| !b.starts_with("_Toc")) {
+    if let Some(bm) = p
+        .bookmarks
+        .iter()
+        .find(|b| !b.starts_with("_Toc") && !b.starts_with("__ibis_"))
+    {
         parts.push(format!("#{bm}"));
+    }
+    for extra in p
+        .bookmarks
+        .iter()
+        .filter_map(|b| b.strip_prefix("__ibis_attr__:"))
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(extra.to_string());
     }
     if let Some(align) = p.direct.align {
         match align {
