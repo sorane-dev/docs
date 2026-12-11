@@ -1905,6 +1905,15 @@ xlsx.cbom-reconcile	実物PKIファイルと乖離チェック…
 xlsx.cbom-select-artifacts	照合する証明書・署名ファイルを選択
 xlsx.cbom-reconcile-failed	実物ファイルと照合できませんでした（{error}）
 xlsx.refresh-cbom-migration	CBOM移行台帳を新版で更新…
+xlsx.cbom-plan	プロファイルからPQC移行計画を作成…
+xlsx.cbom-plan-select-profile	LedgerProfile（.yaml / .json）を選択
+xlsx.cbom-plan-failed	PQC移行計画を作成できませんでした（{error}）
+xlsx.cbom-check	CBOMの受入れ・準拠検査…
+xlsx.cbom-check-select-profile	ComplianceProfile（.yaml / .json）を選択
+xlsx.cbom-check-failed	CBOMの準拠検査に失敗しました（{error}）
+xlsx.cbom-check-passed	CBOM受入れ検査に合格しました（警告 {warnings}件）
+xlsx.cbom-check-has-errors	CBOM受入れ検査で不合格: エラー {errors}件、警告 {warnings}件
+editor.static-triage-warning	事前セキュリティ検査の警告（{count}件）: {first}
 shell.menu.window-bar	ウィンドウ内のメニューバーを表示
 editor.csv.exceeds-sheet	CSVがシートの行上限を超えました。先頭の行だけを読み取り専用で表示しています。
 editor.csv.open-sql	SQLで分析

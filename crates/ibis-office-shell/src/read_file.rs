@@ -1290,6 +1290,40 @@ mod hancom_tests {
     }
 }
 
+pub(crate) fn static_triage_warning(data: &[u8], extension: Option<&str>) -> Option<String> {
+    let ext = extension?.to_ascii_lowercase();
+    let report = match ext.as_str() {
+        "docx" | "xlsx" | "pptx" | "docm" | "xlsm" | "pptm" => {
+            ibis_formats::static_triage::triage_ooxml_bytes(data).ok()?
+        }
+        "pdf" => ibis_formats::static_triage::triage_pdf_bytes(data),
+        "csv" => ibis_formats::static_triage::triage_csv_bytes(data),
+        _ => return None,
+    };
+    let risky: Vec<_> = report
+        .signals
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.severity,
+                ibis_formats::static_triage::TriageSeverity::High
+                    | ibis_formats::static_triage::TriageSeverity::Medium
+            )
+        })
+        .collect();
+    if risky.is_empty() {
+        return None;
+    }
+    let first = &risky[0];
+    Some(crate::i18n::format(
+        "editor.static-triage-warning",
+        &[
+            ("count", &risky.len().to_string()),
+            ("first", &format!("{}: {}", first.category, first.detail)),
+        ],
+    ))
+}
+
 #[cfg(all(test, not(target_family = "wasm")))]
 mod sbom_tests {
     #[test]

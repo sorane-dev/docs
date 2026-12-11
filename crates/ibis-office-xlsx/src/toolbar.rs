@@ -3386,7 +3386,11 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
                 .on(|this, window, cx| this.compare_open_cbom(window, cx))),
             ("xlsx.cbom-compare", MenuItem::tr("xlsx.cbom-migration").icon("assignment")
                 .on(|this, window, cx| this.open_cbom_migration_ledger(window, cx))),
-            ("xlsx.cbom-migration", MenuItem::tr("xlsx.cbom-reconcile").icon("fact_check")
+            ("xlsx.cbom-migration", MenuItem::tr("xlsx.cbom-plan").icon("fact_check")
+                .on(|this, window, cx| this.open_pqc_plan_with_profile(window, cx))),
+            ("xlsx.cbom-plan", MenuItem::tr("xlsx.cbom-check").icon("verified")
+                .on(|this, window, cx| this.check_open_cbom_compliance(window, cx))),
+            ("xlsx.cbom-check", MenuItem::tr("xlsx.cbom-reconcile").icon("fact_check")
                 .on(|this, window, cx| this.reconcile_open_cbom(window, cx))),
         ] {
             let mut entry = item.into();
