@@ -206,6 +206,7 @@ mod pdf_signing_dialog;
 pub mod sanitize_dialog;
 pub mod tabular_anonymize_dialog;
 pub mod distribution_dialog;
+pub mod openpgp_keys_dialog;
 pub mod ocr_setup_dialog;
 pub mod asr_setup_dialog;
 pub mod fonts_late;
