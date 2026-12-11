@@ -253,6 +253,16 @@ pub fn cbom_compliance_xlsx(
     cbom_bytes: &[u8],
     profile: &ComplianceProfile,
 ) -> Result<Vec<u8>, String> {
+    cbom_compliance_with_diff_xlsx(cbom_bytes, None, profile)
+}
+
+/// Export CBOM compliance findings XLSX, optionally including a `CBOM Diff` sheet
+/// comparing `prev_cbom_bytes` -> `cbom_bytes` by `bom-ref`.
+pub fn cbom_compliance_with_diff_xlsx(
+    cbom_bytes: &[u8],
+    prev_cbom_bytes: Option<&[u8]>,
+    profile: &ComplianceProfile,
+) -> Result<Vec<u8>, String> {
     let report = check_cbom_compliance(cbom_bytes, profile)?;
     let rows: Vec<Vec<String>> = report
         .findings
@@ -268,18 +278,87 @@ pub fn cbom_compliance_xlsx(
         .collect();
     let headers: &[&str] = &["Severity", "Rule", "Target", "Message"];
     let summary_headers: &[&str] = &["Result", "Errors", "Warnings"];
+    let summary_rows = vec![vec![
+        if report.passed { "PASS" } else { "FAIL" }.to_string(),
+        report.error_count.to_string(),
+        report.warning_count.to_string(),
+    ]];
+
+    if let Some(prev_raw) = prev_cbom_bytes {
+        let prev_doc: Value =
+            serde_json::from_slice(prev_raw).map_err(|e| format!("Prev CBOM JSON: {e}"))?;
+        let cur_doc: Value =
+            serde_json::from_slice(cbom_bytes).map_err(|e| format!("CBOM JSON: {e}"))?;
+        let collect_map = |doc: &Value| -> BTreeMap<String, String> {
+            let mut m = BTreeMap::new();
+            if let Some(comps) = doc["components"].as_array() {
+                for c in comps {
+                    if c["type"].as_str() == Some("cryptographic-asset")
+                        || c.get("cryptoProperties").is_some()
+                    {
+                        let r = c["bom-ref"].as_str().unwrap_or("").to_string();
+                        let n = c["name"].as_str().unwrap_or(&r).to_string();
+                        if !r.is_empty() {
+                            m.insert(r, n);
+                        }
+                    }
+                }
+            }
+            m
+        };
+        let old_m = collect_map(&prev_doc);
+        let new_m = collect_map(&cur_doc);
+        let mut diff_rows = Vec::new();
+        for (r, n) in &new_m {
+            match old_m.get(r) {
+                None => diff_rows.push(vec!["Added".into(), r.clone(), "—".into(), n.clone()]),
+                Some(old_n) if old_n != n => {
+                    diff_rows.push(vec!["Changed".into(), r.clone(), old_n.clone(), n.clone()])
+                }
+                _ => {}
+            }
+        }
+        for (r, old_n) in &old_m {
+            if !new_m.contains_key(r) {
+                diff_rows.push(vec!["Removed".into(), r.clone(), old_n.clone(), "—".into()]);
+            }
+        }
+        let diff_headers: &[&str] = &["Change", "BOM reference", "Previous", "Current"];
+        return write_workbook([
+            ("Compliance Findings", headers, rows),
+            ("Summary", summary_headers, summary_rows),
+            ("CBOM Diff", diff_headers, diff_rows),
+        ]);
+    }
+
     write_workbook([
         ("Compliance Findings", headers, rows),
-        (
-            "Summary",
-            summary_headers,
-            vec![vec![
-                if report.passed { "PASS" } else { "FAIL" }.to_string(),
-                report.error_count.to_string(),
-                report.warning_count.to_string(),
-            ]],
-        ),
+        ("Summary", summary_headers, summary_rows),
     ])
+}
+
+/// Sign a CBOM payload using Ed25519 SSHSIG (`namespace = "cbom"`) via `sorane-pki`.
+/// Returns `(armored_sshsig, openssh_pubkey_line)`.
+pub fn sign_cbom_sshsig(cbom_bytes: &[u8], seed32: &[u8; 32]) -> Result<(String, String), String> {
+    sorane_pki::detached_sig::sign_sshsig_ed25519(cbom_bytes, seed32, "cbom")
+}
+
+/// Verify a CBOM SSHSIG detached signature (`namespace = "cbom"`) via `sorane-pki`.
+pub fn verify_cbom_sshsig(
+    cbom_bytes: &[u8],
+    sig_bytes: &[u8],
+    allowed_signers: Option<&str>,
+) -> Result<bool, String> {
+    let res = sorane_pki::detached_sig::verify_sshsig(
+        cbom_bytes,
+        sig_bytes,
+        Some("cbom"),
+        allowed_signers,
+    );
+    if !res.errors.is_empty() {
+        return Err(res.errors.join("; "));
+    }
+    Ok(res.verified)
 }
 
 // ---------------------------------------------------------------------------
@@ -615,5 +694,47 @@ mod tests {
         let csv = rollup_snapshot_csv(&snap);
         assert!(csv.contains("Sys-A"));
         assert!(csv.contains("Sys-C"));
+    }
+
+    #[test]
+    fn signs_and_verifies_cbom_sshsig_and_exports_diff_compliance() {
+        let yaml = include_str!("../../../../../docs/templates/pqc-compliance-nist.yaml");
+        let profile = ComplianceProfile::from_yaml_str(yaml).unwrap();
+        let prev = json!({
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [{
+                "type": "cryptographic-asset",
+                "bom-ref": "alg-1",
+                "name": "RSA-2048",
+                "cryptoProperties": { "assetType": "algorithm", "algorithmProperties": { "primitive": "signature", "parameterSetIdentifier": "2048" } }
+            }]
+        })
+        .to_string();
+        let cur = json!({
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [{
+                "type": "cryptographic-asset",
+                "bom-ref": "alg-2",
+                "name": "ML-DSA-65",
+                "cryptoProperties": { "assetType": "algorithm", "algorithmProperties": { "primitive": "signature", "parameterSetIdentifier": "ML-DSA-65" } }
+            }]
+        })
+        .to_string();
+
+        let xlsx = cbom_compliance_with_diff_xlsx(cur.as_bytes(), Some(prev.as_bytes()), &profile).unwrap();
+        let opened = crate::open(xlsx).unwrap();
+        assert_eq!(
+            opened.presentation.workbook.as_ref().unwrap().sheets[2].name,
+            "CBOM Diff"
+        );
+
+        let seed = [7u8; 32];
+        let (sig, _fp) = sign_cbom_sshsig(cur.as_bytes(), &seed).unwrap();
+        let (pub_line, _) = sorane_pki::detached_sig::export_ssh_ed25519_public_key(&seed, "vendor@example.test").unwrap();
+        let allowed = format!("vendor@example.test {pub_line}");
+        assert!(verify_cbom_sshsig(cur.as_bytes(), sig.as_bytes(), Some(&allowed)).unwrap());
+        assert!(!verify_cbom_sshsig(prev.as_bytes(), sig.as_bytes(), Some(&allowed)).unwrap_or(false));
     }
 }
