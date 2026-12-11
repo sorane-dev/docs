@@ -300,6 +300,18 @@ pub(crate) fn open_document_bytes_with_password(
             is_law: false,
         }));
     }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("bson"))
+        || ibis_formats::legacy_db::is_bson(data)
+    {
+        let opened = ibis_formats::legacy_db::open_workbook(data).map_err(|e| e.to_string())?;
+        return Ok(Some(CommonOpen::Standard {
+            opened,
+            editable_import: None,
+            bom_format: None,
+            is_law: false,
+        }));
+    }
     if let Some(format) = editable_import {
         let opened = format.open(data, base_dir).map_err(|e| e.to_string())?;
         return Ok(Some(CommonOpen::Standard { opened, editable_import: Some(format), bom_format: None, is_law: false }));

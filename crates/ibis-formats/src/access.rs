@@ -119,12 +119,15 @@ pub fn open_workbook_with_password(data: &[u8], password: Option<&str>) -> Resul
         ));
 
         if data.len() <= 256 * 1024 * 1024 {
-            let schema_res = ibis_doc_model::query::jet_inspect_schema_from_bytes_with_password(
+            match ibis_doc_model::query::jet_read_workbook_snapshot_from_bytes_with_password(
                 data.to_vec(),
+                32,
+                50_000,
+                8 * 1024 * 1024,
                 password,
-            );
-            match schema_res {
-                Ok(schema) => {
+            ) {
+                Ok(snapshot) => {
+                    let schema = &snapshot.schema;
                     let mut cat_rows = vec![vec![text_cell("種別"), text_cell("名前")]];
                     for (kind, key) in [
                         ("Table", "tables"),
@@ -235,78 +238,47 @@ pub fn open_workbook_with_password(data: &[u8], password: Option<&str>) -> Resul
                             "VBAモジュール".to_string(),
                             crate::workbook_assembly::table_sheet(tpl, v_rows)?,
                         ));
-                        if let Ok(vba_detail) =
-                            ibis_doc_model::query::jet_inspect_vba_from_bytes_with_password(
-                                data.to_vec(),
-                                None,
-                                password,
-                            )
-                            && let Some(mods) = vba_detail.get("modules").and_then(|v| v.as_array())
-                            && !mods.is_empty()
-                        {
-                            let mut src_rows = vec![vec![
-                                text_cell("モジュール名"),
-                                text_cell("種別"),
-                                text_cell("行数"),
-                                text_cell("ソースコード"),
-                            ]];
-                            for m in mods {
-                                let src = m.get("source").and_then(|v| v.as_str()).unwrap_or("");
-                                let line_count = src.lines().count();
-                                let bounded: String = src.chars().take(32_000).collect();
-                                src_rows.push(vec![
-                                    text_cell(m.get("name").and_then(|v| v.as_str()).unwrap_or("-")),
-                                    text_cell(m.get("module_type").and_then(|v| v.as_str()).unwrap_or("Module")),
-                                    ibis_doc_model::CellValue::Number(line_count as f64),
-                                    text_cell(&bounded),
-                                ]);
-                            }
-                            sheets.push((
-                                "VBAソース".to_string(),
-                                crate::workbook_assembly::table_sheet(tpl, src_rows)?,
-                            ));
-                        }
                     }
-                }
-                Err(err)
-                    if err.contains("password_required") || err.contains("invalid_password") =>
-                {
-                    return Err(Error::new(err));
-                }
-                Err(_) => {}
-            }
 
-            match ibis_doc_model::query::jet_tables_from_bytes_with_password(
-                data.to_vec(),
-                password,
-            ) {
-                Ok(tables) => {
-                    for tname in tables.into_iter().take(32) {
-                        if let Ok(qtable) =
-                            ibis_doc_model::query::read_jet_table_bounded_from_bytes_with_password(
-                                data.to_vec(),
-                                &tname,
-                                &[],
-                                50_000,
-                                8 * 1024 * 1024,
-                                password,
-                            )
-                        {
-                            let headers: Vec<ibis_doc_model::CellValue> =
-                                qtable.names().into_iter().map(|n| text_cell(&n)).collect();
-                            if headers.is_empty() {
-                                continue;
-                            }
-                            let mut trows = vec![headers];
-                            for row in qtable.rows.into_iter().take(1_000) {
-                                trows.push(row);
-                            }
-                            let sname: String = tname.chars().take(31).collect();
-                            sheets.push((
-                                sname,
-                                crate::workbook_assembly::table_sheet(tpl, trows)?,
-                            ));
+                    if !snapshot.vba_modules.is_empty() {
+                        let mut src_rows = vec![vec![
+                            text_cell("モジュール名"),
+                            text_cell("種別"),
+                            text_cell("行数"),
+                            text_cell("ソースコード"),
+                        ]];
+                        for m in &snapshot.vba_modules {
+                            let src = m.get("source").and_then(|v| v.as_str()).unwrap_or("");
+                            let line_count = src.lines().count();
+                            let bounded: String = src.chars().take(32_000).collect();
+                            src_rows.push(vec![
+                                text_cell(m.get("name").and_then(|v| v.as_str()).unwrap_or("-")),
+                                text_cell(m.get("module_type").and_then(|v| v.as_str()).unwrap_or("Module")),
+                                ibis_doc_model::CellValue::Number(line_count as f64),
+                                text_cell(&bounded),
+                            ]);
                         }
+                        sheets.push((
+                            "VBAソース".to_string(),
+                            crate::workbook_assembly::table_sheet(tpl, src_rows)?,
+                        ));
+                    }
+
+                    for (tname, qtable) in snapshot.tables {
+                        let headers: Vec<ibis_doc_model::CellValue> =
+                            qtable.names().into_iter().map(|n| text_cell(&n)).collect();
+                        if headers.is_empty() {
+                            continue;
+                        }
+                        let mut trows = vec![headers];
+                        for row in qtable.rows.into_iter().take(1_000) {
+                            trows.push(row);
+                        }
+                        let sname: String = tname.chars().take(31).collect();
+                        sheets.push((
+                            sname,
+                            crate::workbook_assembly::table_sheet(tpl, trows)?,
+                        ));
                     }
                 }
                 Err(err)
