@@ -46,13 +46,13 @@ arrow-ipc = { version = "60", default-features = false, features = ["lz4", "zstd
 arrow-schema = { version = "60", optional = true }
 bytes = { version = "1", optional = true }
 parquet = { version = "60.1", default-features = false, features = ["snap", "flate2-zlib-rs", "lz4", "brotli", "zstd"], optional = true }
+jetdb = { version = "0.4", optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 encoding_rs = "0.8"
 apache-avro = { version = "0.22", default-features = false, features = ["snappy"], optional = true }
 # Select the Rust backend on desktop. The Web build uses the bundled C decoder with its Wasm shim.
 zstd = { version = "0.14", default-features = false, features = ["rust-backend"], optional = true }
-jetdb = { version = "0.4", optional = true }
 ese-core = { version = "0.2", optional = true }
 outlook-pst-ost = { version = "1.3", optional = true }
 turso_core = { version = "0.8.3", default-features = false, features = ["fs", "json", "uuid", "pure-rust-crypto"], optional = true }
