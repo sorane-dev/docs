@@ -1194,6 +1194,42 @@ pub fn preview_markdown_and_svg(data: &[u8]) -> Result<Option<(String, Option<St
     Ok(None)
 }
 
+/// Open any tabular, e-filing, financial, or geospatial ledger format directly as an
+/// editable multi-sheet XLSX workbook when supported.
+pub fn open_tabular_workbook(data: &[u8]) -> Result<Option<crate::Opened>, Error> {
+    if crate::jp_pint::is_ubl_invoice(data) {
+        return crate::jp_pint::invoice_to_workbook(data).map(Some);
+    }
+    if crate::iso20022::is_iso20022_xml(data) {
+        return crate::iso20022::open_workbook(data).map(Some);
+    }
+    if crate::xbrl_oim::is_xbrl_oim(data) {
+        return crate::xbrl_oim::open_workbook(data).map(Some);
+    }
+    if crate::sdmx::is_sdmx_or_estat(data) {
+        return crate::sdmx::open_workbook(data).map(Some);
+    }
+    if crate::myna_xml::is_myna_xml(data) || crate::myna_xml::is_myna_zip(data) {
+        return crate::myna_xml::open_workbook(data).map(Some);
+    }
+    if crate::cals_xml::is_cals_xml(data) {
+        return crate::cals_xml::open_workbook(data).map(Some);
+    }
+    if crate::infopath::is_infopath(data) {
+        return crate::infopath::open_workbook(data).map(Some);
+    }
+    if crate::sima::is_sima(data) {
+        return crate::sima::open_workbook(data).map(Some);
+    }
+    if crate::ms_project::is_ms_project(data) {
+        return crate::ms_project::open_workbook(data).map(Some);
+    }
+    if crate::xbrl::is_xbrl(data) {
+        return crate::xbrl::open_workbook(data).map(Some);
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1312,5 +1348,16 @@ mod tests {
             out.push((key, rest[..q2].to_string()));
         }
         out
+    }
+
+    #[test]
+    fn open_tabular_workbook_dispatches_across_formats() {
+        let iso = br#"<?xml version="1.0" encoding="UTF-8"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.03"><CstmrCdtTrfInitn><GrpHdr><MsgId>M1</MsgId></GrpHdr></CstmrCdtTrfInitn></Document>"#;
+        assert!(open_tabular_workbook(iso).unwrap().is_some());
+
+        let oim = br#"{"documentInfo":{"documentType":"https://xbrl.org/2021/xbrl-json"},"facts":{}}"#;
+        assert!(open_tabular_workbook(oim).unwrap().is_some());
+
+        assert!(open_tabular_workbook(b"plain text").unwrap().is_none());
     }
 }
