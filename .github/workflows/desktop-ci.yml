@@ -376,8 +376,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dir = 'ci-package/ibisOffice'
           New-Item -ItemType Directory -Force "$dir/Resources/artborders", "$dir/Resources/Licenses" | Out-Null
-          Copy-Item target/release/ibisOffice.exe,target/release/ibisOfficeUpdater.exe,target/release/sorane-card.exe $dir
-          & "$dir/sorane-card.exe" --help
+          Copy-Item target/release/ibisOffice.exe,target/release/ibisOfficeUpdater.exe $dir
+          & "target/release/sorane-card.exe" --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item crates/ibis-formats/data/artborders/OfficeOpenXML-WordprocessingMLArtBorders.zip,crates/ibis-formats/data/artborders/ECMA-NOTICE.txt "$dir/Resources/artborders"
           Copy-Item LICENSE,NOTICE,COMMERCIAL-LICENSE.md,crates/ibis-office-render/fonts/carlito/OFL.txt "$dir/Resources/Licenses"

@@ -136,23 +136,22 @@ def add_payload(appdir, components, edges, namespace):
 def add_crypto(platform, components, edges):
     def record_algorithm(consumer, source, usage, name, properties, oid=None):
         ref = f"ibisoffice:crypto:algorithm:{name}"
-        algorithm = dict(properties)
-        functions = algorithm.pop("cryptoFunctions")
-        crypto_properties = {"assetType": "algorithm", "algorithmProperties": algorithm}
-        if oid:
-            crypto_properties["oid"] = oid
+        identity = {key: value for key, value in properties.items() if key != "cryptoFunctions"}
         asset = components.setdefault(ref, {
             "type": "cryptographic-asset", "bom-ref": ref, "name": name,
-            "cryptoProperties": {**crypto_properties, "algorithmProperties": {**algorithm, "cryptoFunctions": []}},
+            "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": dict(identity)},
             "properties": [],
         })
-        existing = asset["cryptoProperties"]
-        existing_algorithm = dict(existing["algorithmProperties"])
-        existing_functions = existing_algorithm.pop("cryptoFunctions")
-        if {**existing, "algorithmProperties": existing_algorithm} != crypto_properties:
+        crypto = asset["cryptoProperties"]
+        algorithm = crypto["algorithmProperties"]
+        if ({key: value for key, value in algorithm.items() if key != "cryptoFunctions"} != identity
+                or (oid is not None and crypto.get("oid", oid) != oid)):
             raise ValueError(f"conflicting algorithm properties for {name}")
-        # One algorithm can serve several consumers with different operations.
-        existing["algorithmProperties"]["cryptoFunctions"] = list(dict.fromkeys(existing_functions + functions))
+        if oid is not None:
+            crypto["oid"] = oid
+        # Separate consumers can use different operations of the same algorithm.
+        algorithm["cryptoFunctions"] = sorted(set(algorithm.get("cryptoFunctions", ()))
+                                              | set(properties.get("cryptoFunctions", ())))
         asset["properties"].extend([
             {"name": "ibisOffice:evidence:source", "value": source},
             {"name": "ibisOffice:evidence:usage", "value": usage},
