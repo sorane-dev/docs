@@ -635,6 +635,183 @@ pub fn triage_license_and_export_xlsx(sbom_bytes: &[u8]) -> Result<Vec<u8>, Stri
     write_workbook([("License & Export Triage", headers, rows)])
 }
 
+// ---------------------------------------------------------------------------
+// 5. OSPO Notices, OSS Intake Review, and PQC Exception Request Export
+// ---------------------------------------------------------------------------
+
+/// Generate a `THIRD-PARTY-NOTICES.md` attribution document from a CycloneDX or SPDX 2.x/3.0 JSON.
+pub fn generate_third_party_notices_markdown(sbom_bytes: &[u8]) -> Result<String, String> {
+    let doc: Value = serde_json::from_slice(sbom_bytes).map_err(|e| format!("SBOM JSON: {e}"))?;
+    let mut entries: Vec<(String, String, String, String)> = Vec::new();
+
+    if let Some(comps) = doc["components"].as_array() {
+        for c in comps {
+            let name = c["name"].as_str().unwrap_or("—").to_string();
+            let ver = c["version"].as_str().unwrap_or("—").to_string();
+            let lic = c["licenses"]
+                .as_array()
+                .and_then(|arr| arr.first())
+                .and_then(|l| {
+                    l["license"]["id"]
+                        .as_str()
+                        .or_else(|| l["license"]["name"].as_str())
+                        .or_else(|| l["expression"].as_str())
+                })
+                .unwrap_or("NOASSERTION")
+                .to_string();
+            let copyright = c["copyright"]
+                .as_str()
+                .or_else(|| c["supplier"]["name"].as_str())
+                .unwrap_or("—")
+                .to_string();
+            entries.push((name, ver, lic, copyright));
+        }
+    } else if let Some(pkgs) = doc["packages"].as_array() {
+        for p in pkgs {
+            let name = p["name"].as_str().unwrap_or("—").to_string();
+            let ver = p["versionInfo"].as_str().unwrap_or("—").to_string();
+            let lic = p["licenseConcluded"]
+                .as_str()
+                .or_else(|| p["licenseDeclared"].as_str())
+                .unwrap_or("NOASSERTION")
+                .to_string();
+            let copyright = p["copyrightText"].as_str().unwrap_or("—").to_string();
+            entries.push((name, ver, lic, copyright));
+        }
+    }
+
+    entries.sort();
+    entries.dedup();
+
+    let mut out = String::from("# Third-Party Software Notices\n\n");
+    if entries.is_empty() {
+        out.push_str("No third-party components found in the supplied SBOM.\n");
+        return Ok(out);
+    }
+    out.push_str("| Component | Version | License | Copyright / Supplier |\n| --- | --- | --- | --- |\n");
+    for (name, ver, lic, copy) in entries {
+        out.push_str(&format!(
+            "| `{}` | `{}` | {} | {} |\n",
+            name.replace('`', ""),
+            ver.replace('`', ""),
+            lic.replace('|', "\\|"),
+            copy.replace('|', "\\|")
+        ));
+    }
+    Ok(out)
+}
+
+/// Extract PQC exception-candidate rows from a migration plan XLSX workbook into
+/// a structured Markdown approval-request draft (CA-EXC-01).
+pub fn export_exception_requests_markdown(ledger_xlsx_bytes: &[u8]) -> Result<String, String> {
+    use ibis_doc_model::{CellValue, sheet_calc::sheet_of_slide};
+
+    let opened = crate::open(ledger_xlsx_bytes.to_vec()).map_err(|e| format!("XLSX open: {e}"))?;
+    let sheet_id = opened
+        .presentation
+        .workbook
+        .as_ref()
+        .and_then(|wb| wb.sheets.first())
+        .and_then(|s| s.slide)
+        .ok_or("Missing migration ledger sheet")?;
+    let sheet = opened
+        .presentation
+        .slides
+        .iter()
+        .find(|s| s.id == sheet_id)
+        .and_then(sheet_of_slide)
+        .ok_or("Missing migration ledger slide")?;
+
+    let mut col_idx = BTreeMap::new();
+    for c in sheet.cells_in_rows(0, 0) {
+        col_idx.insert(c.text.clone(), c.column);
+    }
+    let find_col = |names: &[&str]| names.iter().find_map(|n| col_idx.get(*n).copied());
+    let ref_c = find_col(&["BOM reference", "BOM参照"]);
+    let name_c = find_col(&["Name", "名称"]);
+    let sys_c = find_col(&["システム名", "System Name"]);
+    let exc_c = find_col(&["例外の候補", "Exception Candidate"]);
+    let target_c = find_col(&["目標期限", "Target date"]);
+    let strat_c = find_col(&["移行方針", "Migration strategy"]);
+    let rat_c = find_col(&["判断理由", "Rationale"]);
+
+    let row_ids: BTreeSet<u32> = sheet
+        .cells
+        .iter()
+        .filter_map(|c| (c.row > 0).then_some(c.row))
+        .collect();
+
+    let mut out = String::from("# 暗号移行 例外資産申請書ドラフト（CA-EXC-01）\n\n");
+    let mut count = 0usize;
+    for r in row_ids {
+        let text_at = |c: Option<u32>| -> String {
+            c.and_then(|col| sheet.cell(r, col))
+                .map_or(String::new(), |cell| match &cell.value {
+                    CellValue::Text(s) if cell.formula.is_none() => s.clone(),
+                    _ => cell.text.clone(),
+                })
+        };
+        let exc = text_at(exc_c);
+        if !(exc == "候補" || exc.eq_ignore_ascii_case("yes") || exc.eq_ignore_ascii_case("candidate")) {
+            continue;
+        }
+        count += 1;
+        out.push_str(&format!(
+            "## 例外申請 #{count}: {} (`{}`)\n\n",
+            text_at(name_c),
+            text_at(ref_c)
+        ));
+        out.push_str(&format!("- **システム名**: {}\n", text_at(sys_c)));
+        out.push_str(&format!("- **目標期限**: {}\n", text_at(target_c)));
+        out.push_str(&format!("- **移行方針・補償統制**: {}\n", text_at(strat_c)));
+        out.push_str(&format!("- **例外理由**: {}\n\n", text_at(rat_c)));
+    }
+    if count == 0 {
+        out.push_str("例外の候補としてマークされた資産はありません。\n");
+    }
+    Ok(out)
+}
+
+/// Generate a combined OSPO OSS Intake Review XLSX workbook from old/new lockfiles and SBOM JSON.
+pub fn generate_oss_intake_review_xlsx(
+    old_lock_bytes: &[u8],
+    new_lock_bytes: &[u8],
+    sbom_bytes: &[u8],
+) -> Result<Vec<u8>, String> {
+    let diffs = diff_lockfiles(old_lock_bytes, new_lock_bytes)?;
+    let diff_rows: Vec<Vec<String>> = diffs
+        .into_iter()
+        .map(|d| vec![d.name, d.change, d.old_version, d.new_version, d.risk_note])
+        .collect();
+    let diff_headers: &[&str] = &["Package", "Change", "Old Version", "New Version", "Risk Note"];
+
+    let doc: Value = serde_json::from_slice(sbom_bytes).map_err(|e| format!("SBOM JSON: {e}"))?;
+    let mut lic_rows = Vec::new();
+    if let Some(comps) = doc["components"].as_array() {
+        for c in comps {
+            let name = c["name"].as_str().unwrap_or("—").to_string();
+            let ver = c["version"].as_str().unwrap_or("—").to_string();
+            let lic = c["licenses"]
+                .as_array()
+                .and_then(|arr| arr.first())
+                .and_then(|l| {
+                    l["license"]["id"]
+                        .as_str()
+                        .or_else(|| l["license"]["name"].as_str())
+                        .or_else(|| l["expression"].as_str())
+                })
+                .unwrap_or("NOASSERTION")
+                .to_string();
+            lic_rows.push(vec![name, ver, lic]);
+        }
+    }
+    let lic_headers: &[&str] = &["Component", "Version", "License"];
+    write_workbook([
+        ("Lockfile Changes", diff_headers, diff_rows),
+        ("SBOM Licenses", lic_headers, lic_rows),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -706,5 +883,58 @@ jobs:
             opened.presentation.workbook.as_ref().unwrap().sheets[0].name,
             "License & Export Triage"
         );
+    }
+
+    #[test]
+    fn generates_ospo_notices_intake_and_pqc_exceptions() {
+        let sbom = json!({
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                { "name": "serde", "version": "1.0.210", "licenses": [{ "license": { "id": "MIT OR Apache-2.0" } }], "copyright": "Serde Developers" }
+            ]
+        })
+        .to_string();
+        let notices = generate_third_party_notices_markdown(sbom.as_bytes()).unwrap();
+        assert!(notices.contains("`serde`"));
+        assert!(notices.contains("MIT OR Apache-2.0"));
+        assert!(notices.contains("Serde Developers"));
+
+        let old_lock = b"[[package]]\nname = \"serde\"\nversion = \"1.0.200\"\n";
+        let new_lock = b"[[package]]\nname = \"serde\"\nversion = \"1.0.210\"\n";
+        let intake = generate_oss_intake_review_xlsx(old_lock, new_lock, sbom.as_bytes()).unwrap();
+        let opened_intake = crate::open(intake).unwrap();
+        assert_eq!(
+            opened_intake.presentation.workbook.as_ref().unwrap().sheets[0].name,
+            "Lockfile Changes"
+        );
+
+        let lp = crate::sbom_review::LedgerProfile::from_yaml_str(include_str!(
+            "../../../../docs/templates/pqc-ledger-ds5x1-example.yaml"
+        ))
+        .unwrap();
+        let cbom = json!({
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [{
+                "type": "cryptographic-asset",
+                "bom-ref": "rsa-legacy",
+                "name": "RSA-2048",
+                "cryptoProperties": { "assetType": "algorithm", "algorithmProperties": { "primitive": "signature" } }
+            }]
+        })
+        .to_string();
+        let mut ov = BTreeMap::new();
+        ov.insert("system_name".into(), "HSM-Gateway".into());
+        ov.insert("exception_candidate".into(), "候補".into());
+        let plan = crate::sbom_review::generate_profile_ledger_xlsx(
+            ("cbom.json", cbom.as_bytes()),
+            &lp,
+            &ov,
+        )
+        .unwrap();
+        let exc_md = export_exception_requests_markdown(&plan).unwrap();
+        assert!(exc_md.contains("例外申請 #1: RSA-2048 (`rsa-legacy`)"));
+        assert!(exc_md.contains("HSM-Gateway"));
     }
 }

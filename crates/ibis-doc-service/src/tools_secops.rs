@@ -13,9 +13,10 @@ use std::fs;
 use ibis_formats::sbom_review::{
     ComplianceProfile, LedgerProfile, aggregate_migration_ledgers,
     cbom_compliance_with_diff_xlsx, check_cbom_compliance, enrich_hosts_from_csv,
-    export_openvex_from_workbook, generate_profile_ledger_xlsx, parse_tls_scan_bytes,
-    refresh_profile_ledger_xlsx, refresh_sarif_review_xlsx, rollup_snapshot_csv,
-    rollup_snapshot_xlsx, sarif_review_xlsx, tls_hosts_to_cbom_json, tls_posture_summary_xlsx,
+    export_exception_requests_markdown, export_openvex_from_workbook, generate_profile_ledger_xlsx,
+    generate_third_party_notices_markdown, parse_tls_scan_bytes, refresh_profile_ledger_xlsx,
+    refresh_sarif_review_xlsx, rollup_snapshot_csv, rollup_snapshot_xlsx, sarif_review_xlsx,
+    tls_hosts_to_cbom_json, tls_posture_summary_xlsx,
 };
 use ibis_formats::static_triage::{triage_csv_bytes, triage_ooxml_bytes, triage_pdf_bytes};
 use serde_json::{Value, json};
@@ -364,6 +365,34 @@ fn export_pqc_rollup(service: &mut Service, args: &Value) -> Result<Value, ToolE
     }))
 }
 
+fn export_third_party_notices(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let sbom_path = paths::resolve(&service.allow_dirs, args.str_arg("sbom_path")?, &["json"], true)?;
+    let out_path = paths::resolve(&service.allow_dirs, args.str_arg("out_path")?, &["md"], false)?;
+    let sbom_bytes = fs::read(&sbom_path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", sbom_path.display())))?;
+    let md = generate_third_party_notices_markdown(&sbom_bytes).map_err(ToolError::invalid)?;
+    fs::write(&out_path, md.as_bytes())
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", out_path.display())))?;
+    Ok(json!({
+        "out_path": out_path.to_string_lossy(),
+        "bytes": md.len(),
+    }))
+}
+
+fn export_pqc_exceptions(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let wb_path = paths::resolve(&service.allow_dirs, args.str_arg("workbook_path")?, &["xlsx"], true)?;
+    let out_path = paths::resolve(&service.allow_dirs, args.str_arg("out_path")?, &["md"], false)?;
+    let wb_bytes = fs::read(&wb_path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", wb_path.display())))?;
+    let md = export_exception_requests_markdown(&wb_bytes).map_err(ToolError::invalid)?;
+    fs::write(&out_path, md.as_bytes())
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", out_path.display())))?;
+    Ok(json!({
+        "out_path": out_path.to_string_lossy(),
+        "bytes": md.len(),
+    }))
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -530,6 +559,38 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: export_pqc_rollup,
+        },
+        Tool {
+            name: "app_export_third_party_notices",
+            description: "Generate a THIRD-PARTY-NOTICES.md attribution file from a CycloneDX or SPDX JSON SBOM.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("sbom_path", string("Path to CycloneDX or SPDX .json SBOM.")),
+                        ("out_path", string("Destination .md file path.")),
+                    ],
+                    &["sbom_path", "out_path"],
+                )
+            },
+            run: export_third_party_notices,
+        },
+        Tool {
+            name: "app_export_pqc_exceptions",
+            description: "Extract PQC exception-candidate rows from a migration plan .xlsx workbook into a Markdown approval request draft.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("workbook_path", string("Path to a PQC migration plan .xlsx workbook.")),
+                        ("out_path", string("Destination .md file path.")),
+                    ],
+                    &["workbook_path", "out_path"],
+                )
+            },
+            run: export_pqc_exceptions,
         },
     ]
 }

@@ -958,6 +958,12 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
     if args.export.as_deref() == Some("slsa-audit") && input_count != 1 {
         return Err("--export slsa-audit requires one provenance (.intoto.jsonl / bundle) input".into());
     }
+    if args.export.as_deref() == Some("third-party-notices") && input_count != 1 {
+        return Err("--export third-party-notices requires one SBOM JSON input".into());
+    }
+    if args.export.as_deref() == Some("pqc-exceptions") && input_count != 1 {
+        return Err("--export pqc-exceptions requires one migration plan .xlsx workbook".into());
+    }
     let has_area_options = args.gis_area_layer.is_some() || args.gis_area_key.is_some()
         || args.gis_area_where.is_some() || args.gis_value.is_some() || args.gis_keep_unmatched;
     if matches!(args.export.as_deref(), Some("gis-xlsx" | "gis-html")) {
@@ -1437,6 +1443,18 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 .into_bytes()
         };
         return write_export_bytes(out, &payload);
+    }
+    if format == "third-party-notices" {
+        let path = args.path.as_deref().ok_or("Third-party notices requires one SBOM JSON")?;
+        let (_, bytes) = read_sbom_input(path)?;
+        let md = ibis_formats::sbom_review::generate_third_party_notices_markdown(&bytes)?;
+        return write_export_bytes(args.out_file.as_deref(), md.as_bytes());
+    }
+    if format == "pqc-exceptions" {
+        let path = args.path.as_deref().ok_or("PQC exceptions requires one migration plan .xlsx")?;
+        let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let md = ibis_formats::sbom_review::export_exception_requests_markdown(&bytes)?;
+        return write_export_bytes(args.out_file.as_deref(), md.as_bytes());
     }
     if format == "sbom-review" {
         let inputs = args.sbom_review_inputs.iter().flatten()
