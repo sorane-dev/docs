@@ -7568,11 +7568,42 @@ fn markdown_inline_ranges(text: &str) -> MarkdownInlineRanges {
 }
 
 fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &RunFormat) -> Vec<FlowRun> {
+    if text.is_empty() {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     let mut plain = String::new();
     let mut i = 0;
     let bytes = text.as_bytes();
     let inline = markdown_inline_ranges(text);
+    let bracket_matches = if text.contains('[') && text.contains(']') {
+        let mut matches = HashMap::new();
+        let mut stack = Vec::new();
+        let mut escaped = false;
+        for (pos, ch) in text.char_indices() {
+            if inline.code.range(..=pos).next_back().is_some_and(|(_, (end, _))| pos < *end) {
+                continue;
+            }
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match ch {
+                '\\' => escaped = true,
+                '[' => stack.push(pos),
+                ']' => {
+                    if let Some(open) = stack.pop() {
+                        matches.insert(open, pos);
+                    }
+                }
+                _ => {}
+            }
+        }
+        matches
+    } else {
+        HashMap::new()
+    };
+    let last_gt = text.rfind('>');
 
     let flush_plain = |plain: &mut String, out: &mut Vec<FlowRun>, fmt: &RunFormat| {
         if !plain.is_empty() {
@@ -8097,10 +8128,7 @@ fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &RunFormat) -
 
         // Span attributes or Link: `[text]{.tcy}` / `[text]{.em}` / `[text](url)`
         if let Some(after_open) = rest.strip_prefix('[') {
-            if let Some(close_bracket) = find_matching_bracket_outside(after_open, |offset| {
-                let position = i + 1 + offset;
-                inline.code.range(..=position).next_back().is_some_and(|(_, (end, _))| position < *end)
-            }) {
+            if let Some(close_bracket) = bracket_matches.get(&i).map(|&close_pos| close_pos - (i + 1)) {
                 let inner_text = &after_open[..close_bracket];
                 let after_bracket = &after_open[close_bracket + 1..];
 
@@ -8155,8 +8183,8 @@ fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &RunFormat) -
                     i = *end;
                     continue;
                 }
-                if let Some(target) = after_bracket.strip_prefix("(<")
-                    && !target.contains('>')
+                if after_bracket.starts_with("(<")
+                    && last_gt.is_none_or(|pos| i + 1 + close_bracket + 2 > pos)
                 {
                     flush_plain(&mut plain, &mut out, base_fmt);
                     out.push(markdown_literal_punctuation('[', base_fmt, ctx));
@@ -8224,9 +8252,14 @@ fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &RunFormat) -
             continue;
         }
         if bytes[i] == b'`' {
+            let run_len = bytes[i..].iter().take_while(|&&b| b == b'`').count();
             flush_plain(&mut plain, &mut out, base_fmt);
-            out.push(markdown_literal_punctuation('`', base_fmt, ctx));
-            i += 1;
+            let mut run = markdown_literal_punctuation('`', base_fmt, ctx);
+            if run_len > 1 {
+                run.kind = FlowRunKind::Text("`".repeat(run_len));
+            }
+            out.push(run);
+            i += run_len;
             continue;
         }
 
