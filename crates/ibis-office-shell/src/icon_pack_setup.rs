@@ -474,6 +474,49 @@ pub fn download_and_install(entry: &IconPackEntry) -> Result<usize, String> {
     )
 }
 
+/// In-memory SVG icon cache for Web (WASM) builds, hydrated from IndexedDB (`www/icon-pack-store.ts`).
+#[cfg(target_family = "wasm")]
+mod wasm_store {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static STORE: OnceLock<Mutex<BTreeMap<(String, String), Vec<u8>>>> = OnceLock::new();
+
+    pub fn map() -> &'static Mutex<BTreeMap<(String, String), Vec<u8>>> {
+        STORE.get_or_init(|| Mutex::new(BTreeMap::new()))
+    }
+}
+
+#[cfg(target_family = "wasm")]
+pub fn register_wasm_svg_icon(provider: &str, service: &str, svg_bytes: Vec<u8>) -> bool {
+    if !safe_slug(provider) || !safe_slug(service) || svg_bytes.len() > MAX_SVG_BYTES {
+        return false;
+    }
+    if !svg_bytes.windows(4).any(|w| w.eq_ignore_ascii_case(b"<svg")) {
+        return false;
+    }
+    let mut guard = wasm_store::map().lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= 6_000 {
+        return false;
+    }
+    guard.insert((provider.to_ascii_lowercase(), service.to_ascii_lowercase()), svg_bytes);
+    true
+}
+
+#[cfg(target_family = "wasm")]
+pub fn list_wasm_svg_icons() -> Vec<(String, String)> {
+    let guard = wasm_store::map().lock().unwrap_or_else(|e| e.into_inner());
+    guard.keys().cloned().collect()
+}
+
+#[cfg(target_family = "wasm")]
+pub fn get_wasm_svg_icon(provider: &str, service: &str) -> Option<Vec<u8>> {
+    let guard = wasm_store::map().lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .get(&(provider.to_ascii_lowercase(), service.to_ascii_lowercase()))
+        .cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

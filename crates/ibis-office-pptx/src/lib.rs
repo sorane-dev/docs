@@ -244,6 +244,8 @@ pub struct State {
     pub(crate) visio_icon_provider: Option<String>,
     /// Imported `.vssx` stencil masters for the current session.
     pub(crate) visio_vssx_masters: Vec<crate::shell::visio::VssxMaster>,
+    /// Per-shape custom metadata (`cidr`, `ip`, `arn`, `owner`, etc.) for Visio Shape Data & arch export.
+    pub(crate) visio_shape_data: std::collections::HashMap<ibis_doc_model::ShapeId, std::collections::BTreeMap<String, String>>,
     /// Active bidirectional Marp Markdown Split / Source view state.
     pub(crate) markdown_source: Option<crate::shell::markdown_split::MarkdownSplitHost>,
     /// True once initial workspace auto-Split initialization has been evaluated.
@@ -252,7 +254,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { mermaid_edit: None, slideshow: None, master_view: None, notes_format: None, animation_copy: None, photo_album: None, section_panel: None, layout_panel: None, print_panel: None, #[cfg(feature = "export")] edit_points: None, path_draw: None, notes_marks_panel: None, print_settings: Default::default(), folded_sections: Default::default(), section_selection: None, cell_size_panel: None, grid_guides_panel: None, comments: None, animation_pane: false, animation_expanded: Default::default(), animation_drag_folded: Vec::new(), animation_table: Default::default(), animation_dnd: Default::default(), sidebar_settings: None, smartart_text_pane: false, smartart_reorder: Default::default(), animation_options_panel: None, reading_order_pane: None, link_panel: None, clips: Vec::new(), transition_sound: None, clip_hover: None, table_border_hover: None, clip_seek: None, clip_volume: Default::default(), timing_panel: None, show_panel: None, notes_field: None, notes_hidden: false, notes_touched: Default::default(), pane_width: None, notes_height: notes::PANE_HEIGHT, notes_open_percent: None, pane_drag: None, grid_view: false, outline_view: false, outline_edit: None, ink: None, math_panel: None, notes_page_view: false, slide_selection: Vec::new(), properties_panel: None, inspect_panel: None, accessibility_panel: None, compatibility_panel: None, slide_zoom_dialog: None, section_zoom_dialog: None, summary_zoom_dialog: None, compare_panel: None, audio_record: None, threed_panel: None, record_preview: None, screen_reader: None, trust_center: None, visio_auto_connect: true, visio_fill_override: None, visio_hover_site: None, visio_icon_search: String::new(), visio_icon_provider: None, visio_vssx_masters: Vec::new(), markdown_source: None, auto_split_initialized: false }
+        Self { mermaid_edit: None, slideshow: None, master_view: None, notes_format: None, animation_copy: None, photo_album: None, section_panel: None, layout_panel: None, print_panel: None, #[cfg(feature = "export")] edit_points: None, path_draw: None, notes_marks_panel: None, print_settings: Default::default(), folded_sections: Default::default(), section_selection: None, cell_size_panel: None, grid_guides_panel: None, comments: None, animation_pane: false, animation_expanded: Default::default(), animation_drag_folded: Vec::new(), animation_table: Default::default(), animation_dnd: Default::default(), sidebar_settings: None, smartart_text_pane: false, smartart_reorder: Default::default(), animation_options_panel: None, reading_order_pane: None, link_panel: None, clips: Vec::new(), transition_sound: None, clip_hover: None, table_border_hover: None, clip_seek: None, clip_volume: Default::default(), timing_panel: None, show_panel: None, notes_field: None, notes_hidden: false, notes_touched: Default::default(), pane_width: None, notes_height: notes::PANE_HEIGHT, notes_open_percent: None, pane_drag: None, grid_view: false, outline_view: false, outline_edit: None, ink: None, math_panel: None, notes_page_view: false, slide_selection: Vec::new(), properties_panel: None, inspect_panel: None, accessibility_panel: None, compatibility_panel: None, slide_zoom_dialog: None, section_zoom_dialog: None, summary_zoom_dialog: None, compare_panel: None, audio_record: None, threed_panel: None, record_preview: None, screen_reader: None, trust_center: None, visio_auto_connect: true, visio_fill_override: None, visio_hover_site: None, visio_icon_search: String::new(), visio_icon_provider: None, visio_vssx_masters: Vec::new(), visio_shape_data: Default::default(), markdown_source: None, auto_split_initialized: false }
     }
 }
 
@@ -355,6 +357,7 @@ impl crate::shell::format::GestureView for State {
             visio_icon_search: _,
             visio_icon_provider: _,
             visio_vssx_masters: _,
+            visio_shape_data: _,
             markdown_source: _,
             auto_split_initialized: _,
         } = self;

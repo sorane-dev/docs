@@ -2103,6 +2103,10 @@ vsdx.stencil.export-arch	選択図形を arch YAML でコピー
 vsdx.stencil.select-zone	ゾーン内の図形をすべて選択
 vsdx.stencil.import-vssx	.vssx ステンシルを読み込む
 vsdx.stencil.section.vssx	インポート済み .vssx
+vsdx.stencil.reroute	配線を障害物回避で整列
+vsdx.stencil.section.shape-data	図形データ (Shape Data)
+vsdx.stencil.shape-data.empty	図形を選択すると属性を表示・追加できます
+vsdx.stencil.shape-data.copy-tsv	図形データを TSV でコピー (Excel用)
 vsdx.stencil.cloud-aws	AWS
 vsdx.stencil.cloud-azure	Azure
 vsdx.stencil.cloud-gcp	Google Cloud
