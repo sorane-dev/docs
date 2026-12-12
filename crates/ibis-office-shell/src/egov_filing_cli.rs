@@ -367,13 +367,14 @@ pub(crate) fn etax_build(
         .map_err(|e| format!("Invalid e-Tax manifest JSON in {}: {e}", manifest_path.display()))?;
     let base_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
 
+    let is_eltax = cli.domain == "eltax";
     let domain = match cli.domain.as_str() {
-        "shotoku" => sorane_etax::TaxDomain::Shotoku,
+        "shotoku" | "eltax" => sorane_etax::TaxDomain::Shotoku,
         "hojin" => sorane_etax::TaxDomain::Hojin,
         "shohi" => sorane_etax::TaxDomain::Shohi,
         "shinsei" => sorane_etax::TaxDomain::Shinsei,
         "kyotsu" => sorane_etax::TaxDomain::Kyotsu,
-        other => return Err(format!("Unsupported e-Tax domain: {other}")),
+        other => return Err(format!("Unsupported e-Tax/eLTAX domain: {other}")),
     };
 
     let mut forms = Vec::with_capacity(cli.forms.len() + cli.drafts.len() + 1);
@@ -405,28 +406,51 @@ pub(crate) fn etax_build(
         });
     }
 
-    let pkg = sorane_etax::XtxPackage {
-        domain,
-        header: cli.header,
-        forms,
-    };
-
-    let out_bytes = if sign {
-        let mut card = PcscCardTransport::connect(reader_name)?;
-        let doc_signer = JpkiDocumentSigner::read(&mut card)?;
-        eprintln!(
-            "Sign e-Tax .xtx for {} as {:?}.",
-            pkg.header.nozeisha_nm, doc_signer.name
-        );
-        if prompt_secret("Type YES to confirm e-Tax XML-DSig signing: ")?.as_str() != "YES" {
-            return Err("Signing was cancelled".into());
+    let out_bytes = if is_eltax {
+        let pkg = sorane_etax::EltaxPackage {
+            header: sorane_etax::EltaxHeader::from_etax_header(&cli.header),
+            forms,
+        };
+        if sign {
+            let mut card = PcscCardTransport::connect(reader_name)?;
+            let doc_signer = JpkiDocumentSigner::read(&mut card)?;
+            eprintln!(
+                "Sign eLTAX XML for {} as {:?}.",
+                pkg.header.name, doc_signer.name
+            );
+            if prompt_secret("Type YES to confirm eLTAX XML-DSig signing: ")?.as_str() != "YES" {
+                return Err("Signing was cancelled".into());
+            }
+            let pin = prompt_secret("JPKI signature PIN: ")?;
+            let xml_signer = JpkiXmlSigner::new(&doc_signer, &mut card, pin);
+            pkg.build_signed_xml(&xml_signer, Some("EltaxSig1"))
+                .map_err(|e| e.to_string())?
+        } else {
+            pkg.build_unsigned_xml().map_err(|e| e.to_string())?
         }
-        let pin = prompt_secret("JPKI signature PIN: ")?;
-        let xml_signer = JpkiXmlSigner::new(&doc_signer, &mut card, pin);
-        pkg.build_signed_xml(&xml_signer, Some("EtaxSig1"))
-            .map_err(|e| e.to_string())?
     } else {
-        pkg.build_unsigned_xml().map_err(|e| e.to_string())?
+        let pkg = sorane_etax::XtxPackage {
+            domain,
+            header: cli.header,
+            forms,
+        };
+        if sign {
+            let mut card = PcscCardTransport::connect(reader_name)?;
+            let doc_signer = JpkiDocumentSigner::read(&mut card)?;
+            eprintln!(
+                "Sign e-Tax .xtx for {} as {:?}.",
+                pkg.header.nozeisha_nm, doc_signer.name
+            );
+            if prompt_secret("Type YES to confirm e-Tax XML-DSig signing: ")?.as_str() != "YES" {
+                return Err("Signing was cancelled".into());
+            }
+            let pin = prompt_secret("JPKI signature PIN: ")?;
+            let xml_signer = JpkiXmlSigner::new(&doc_signer, &mut card, pin);
+            pkg.build_signed_xml(&xml_signer, Some("EtaxSig1"))
+                .map_err(|e| e.to_string())?
+        } else {
+            pkg.build_unsigned_xml().map_err(|e| e.to_string())?
+        }
     };
 
     write_new(output_path, &out_bytes)?;

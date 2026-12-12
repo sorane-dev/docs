@@ -35,6 +35,7 @@ pub struct CertificateInspectionReport {
     pub certificates: Vec<DeductionSummary>,
     pub withholding_slips: Vec<crate::deduction::WithholdingSummary>,
     pub medical_notices: Vec<crate::deduction::MedicalExpenseSummary>,
+    pub tax_estimate: IncomeTaxEstimate,
 }
 
 /// Inspect mixed e-Tax XML documents (TEG800/810/700, withholding slips, medical notices)
@@ -86,6 +87,22 @@ pub fn inspect_etax_certificates(
         report.certificates.push(summary);
     }
     report.medical_deduction_yen = report.medical_expense_yen.saturating_sub(100_000);
+    let draft = IncomeTaxDraft {
+        tax_year: 0,
+        salary_income_yen: report.salary_income_yen,
+        withheld_tax_yen: report.withheld_tax_yen,
+        social_insurance_yen: report.social_insurance_yen,
+        medical_deduction_yen: report.medical_deduction_yen,
+        deductions: AggregatedDeductions {
+            life_insurance_yen: report.life_insurance_yen,
+            earthquake_insurance_yen: report.earthquake_insurance_yen,
+            donation_yen: report.donation_yen,
+            medical_expense_yen: report.medical_expense_yen,
+            other_yen: report.other_yen,
+            certificates: Vec::new(),
+        },
+    };
+    report.tax_estimate = draft.estimate_tax();
     Ok(report)
 }
 
@@ -285,7 +302,7 @@ impl IncomeTaxDraft {
 }
 
 /// Deterministic draft income-tax estimate (概算試算) derived from [`IncomeTaxDraft`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IncomeTaxEstimate {
     pub salary_deduction_yen: u64,
     pub salary_income_after_deduction_yen: u64,
@@ -470,6 +487,8 @@ pub enum EtaxFormDraft {
     Koa220(IncomeExpenseStatementDraft),
     Shz010(ConsumptionTaxDraft),
     Hoz600(CorporateTaxDraft),
+    R0100(crate::eltax::SalaryPaymentReportDraft),
+    C2000(crate::eltax::LocalCorporateTaxDraft),
 }
 
 impl EtaxFormDraft {
@@ -480,6 +499,8 @@ impl EtaxFormDraft {
             Self::Koa220(_) => "KOA220",
             Self::Shz010(_) => "SHZ010",
             Self::Hoz600(_) => "HOZ600",
+            Self::R0100(_) => "R0100",
+            Self::C2000(_) => "C2000",
         }
     }
 
@@ -490,6 +511,8 @@ impl EtaxFormDraft {
             Self::Koa220(d) => d.build_koa220_fragment(),
             Self::Shz010(d) => d.build_shz010_fragment(),
             Self::Hoz600(d) => d.build_hoz600_fragment(),
+            Self::R0100(d) => d.build_r0100_fragment(),
+            Self::C2000(d) => d.build_c2000_fragment(),
         };
         crate::XtxContentForm {
             form_id: self.form_id().to_string(),
