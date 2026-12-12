@@ -138,8 +138,10 @@ fn signed_pdf() {
     report_in_both(
         &file,
         &["電子署名の確認", "Signature1", "ibisOffice Test Signer", "Approval", "adbe.pkcs7.detached",
+            "署名の対象範囲の指定が不正か、ファイルに合っていません",
             "バイト範囲が署名の Contents だけを除外していません", "証明書の信頼・失効、タイムスタンプは確認していない"],
         &["Check Digital Signatures", "Signature1", "ibisOffice Test Signer", "Approval", "adbe.pkcs7.detached",
+            "the signed range is malformed or does not fit the file",
             "the byte range does not exclude exactly the signature Contents", "the certificate's trust and revocation, and time stamps were not checked"],
         true,
     );

@@ -31,6 +31,11 @@ def main():
     required = ["## 著作権表示", "## ライセンス本文"]
     if args.desktop:
         required += [
+            "## 同梱しているデータ・フォント・アイコン",
+            "## Rust の部品",
+            "| arrow-array |",
+            "| ttf-parser |",
+            "| rustls |",
             "Apache Arrow\nCopyright",
             "Apache Avro\nCopyright",
             "This product includes software developed at The Apache Software Foundation",
