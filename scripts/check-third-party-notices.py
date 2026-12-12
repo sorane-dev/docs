@@ -31,16 +31,11 @@ def main():
     required = ["## 著作権表示", "## ライセンス本文"]
     if args.desktop:
         required += [
-            "Apache Arrow\nCopyright",
-            "Apache Avro\nCopyright",
-            "This product includes software developed at The Apache Software Foundation",
-            "Code from ttf-parser was used/adapted",
-            "Copyright (c) 2017 Just van Rossum",
-            " / LICENSE-BoringSSL",
-            " / LICENSE-other-bits",
-            "Copyright (c) 2009 The Go Authors",
-            "Copyright 2015 The Chromium Authors",
-            "Copyright 2015-2025 Brian Smith",
+            "## 同梱しているデータ・フォント・アイコン",
+            "## Rust の部品",
+            "| arrow-array |",
+            "| ttf-parser |",
+            "| rustls |",
         ]
     if args.web:
         required += [

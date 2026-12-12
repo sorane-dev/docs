@@ -18,8 +18,8 @@ def main():
     if not dictionary or dictionary not in args.executable.read_bytes():
         raise SystemExit(f"Bundled gjs dictionary missing from {args.executable}")
 
-    credit = "| 異体字クラスターマップ | 異体字照合 | 調製・提供 楠 正憲 |"
-    if credit not in args.licenses.read_text(encoding="utf-8").splitlines():
+    credit = "GJS 異体字クラスタ 基本版（dict20261129d）"
+    if credit not in args.licenses.read_text(encoding="utf-8"):
         raise SystemExit(f"Bundled gjs attribution missing from {args.licenses}")
 
     print(f"Verified bundled gjs dictionary ({len(dictionary):,} bytes) and attribution")

@@ -881,6 +881,14 @@ void ibis_ios_pick_file_for_open(int64_t request_id) {
     });
 }
 
+void ibis_ios_pick_photo_for_open(int64_t request_id) {
+    ibis_ios_pick_file_for_open(request_id);
+}
+
+void ibis_ios_pick_image_file_for_open(int64_t request_id) {
+    ibis_ios_pick_file_for_open(request_id);
+}
+
 void ibis_ios_pick_path_for_save(int64_t request_id, const char *suggested_name) {
     NSString *name = suggested_name ? [NSString stringWithUTF8String:suggested_name] : @"document.docx";
     NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
@@ -902,6 +910,33 @@ bool ibis_ios_sync_saved_file(const char *path) {
     }
     if (scoped) [url stopAccessingSecurityScopedResource];
     return ok;
+}
+
+bool ibis_ios_has_original(const char *path) {
+    if (!path) return false;
+    NSString *localPath = [NSString stringWithUTF8String:path];
+    return g_exportUrlByTempPath[localPath] != nil;
+}
+
+int32_t ibis_ios_refresh_from_original(const char *path) {
+    if (!path) return 1;
+    NSString *localPath = [NSString stringWithUTF8String:path];
+    NSURL *url = g_exportUrlByTempPath[localPath];
+    if (!url) return 1;
+    BOOL scoped = [url startAccessingSecurityScopedResource];
+    NSData *data = [NSData dataWithContentsOfURL:url];
+    BOOL ok = NO;
+    if (data) {
+        ok = [data writeToFile:localPath atomically:YES];
+    }
+    if (scoped) [url stopAccessingSecurityScopedResource];
+    return ok ? 0 : -1;
+}
+
+void ibis_ios_release_working_copy(const char *path) {
+    if (!path) return;
+    NSString *localPath = [NSString stringWithUTF8String:path];
+    [g_exportUrlByTempPath removeObjectForKey:localPath];
 }
 
 void ibis_ios_free_bytes(uint8_t *bytes) {
