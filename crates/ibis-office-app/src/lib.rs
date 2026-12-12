@@ -1631,7 +1631,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             }
             out
         };
-        let (sig, pubkey) = ibis_formats::sbom_review::sign_cbom_sshsig(&cbom_bytes, &seed)?;
+        let (sig, _fp) = ibis_formats::sbom_review::sign_cbom_sshsig(&cbom_bytes, &seed)?;
+        let pubkey = ibis_formats::sbom_review::cbom_sshsig_public_key(&seed);
         eprintln!("Public key: {pubkey}");
         return write_export_bytes(args.out_file.as_deref(), sig.as_bytes());
     }

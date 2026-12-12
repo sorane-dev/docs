@@ -18,7 +18,8 @@ use ibis_formats::sbom_review::{
     generate_third_party_notices_markdown, parse_crypto_config_to_cbom, parse_tls_scan_bytes,
     pqc_milestone_progress_markdown, pre_share_sanitization_checklist_markdown,
     refresh_profile_ledger_xlsx, refresh_sarif_review_xlsx, rollup_snapshot_csv,
-    rollup_snapshot_xlsx, sarif_review_xlsx, sign_cbom_sshsig, tls_hosts_to_cbom_json,
+    cbom_sshsig_public_key, rollup_snapshot_xlsx, sarif_review_xlsx, sign_cbom_sshsig,
+    tls_hosts_to_cbom_json,
     tls_posture_summary_xlsx, triage_license_and_export_xlsx, verify_cbom_sshsig,
 };
 use ibis_formats::static_triage::{triage_csv_bytes, triage_ooxml_bytes, triage_pdf_bytes};
@@ -481,7 +482,8 @@ fn export_cbom_sshsig(service: &mut Service, args: &Value) -> Result<Value, Tool
     let cbom_bytes = fs::read(&cbom_path).map_err(|e| ToolError::invalid(format!("{}: {e}", cbom_path.display())))?;
     let seed_raw = fs::read(&seed_path).map_err(|e| ToolError::invalid(format!("{}: {e}", seed_path.display())))?;
     let seed = parse_ed25519_seed32(&seed_raw)?;
-    let (sig, pubkey) = sign_cbom_sshsig(&cbom_bytes, &seed).map_err(ToolError::invalid)?;
+    let (sig, fingerprint) = sign_cbom_sshsig(&cbom_bytes, &seed).map_err(ToolError::invalid)?;
+    let pubkey = cbom_sshsig_public_key(&seed);
     fs::write(&out_sig_path, sig.as_bytes()).map_err(|e| ToolError::invalid(format!("{}: {e}", out_sig_path.display())))?;
     let mut out_pub_written = None;
     if let Some(pub_arg) = args.get("out_pub_path").and_then(|v| v.as_str()) {
@@ -494,6 +496,7 @@ fn export_cbom_sshsig(service: &mut Service, args: &Value) -> Result<Value, Tool
         "out_sig_path": out_sig_path.to_string_lossy(),
         "out_pub_path": out_pub_written,
         "pubkey": pubkey,
+        "fingerprint": fingerprint,
     }))
 }
 

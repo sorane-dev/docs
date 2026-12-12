@@ -1627,6 +1627,16 @@ pub fn export_ssh_ed25519_public_key(
 
 /// Create an armored OpenSSH `SSHSIG` detached signature (`-----BEGIN SSH SIGNATURE-----`)
 /// interoperable with `ssh-keygen -Y verify`.
+/// Format the OpenSSH public key line (`ssh-ed25519 <base64>`) for an Ed25519 seed.
+pub fn ed25519_ssh_public_key(seed32: &[u8; 32]) -> String {
+    let sk = ed25519_dalek::SigningKey::from_bytes(seed32);
+    let pk_bytes = sk.verifying_key().to_bytes();
+    let mut pub_blob = Vec::new();
+    write_ssh_string(&mut pub_blob, b"ssh-ed25519");
+    write_ssh_string(&mut pub_blob, &pk_bytes);
+    format!("ssh-ed25519 {}", STANDARD.encode(&pub_blob))
+}
+
 pub fn sign_sshsig_ed25519(
     message: &[u8],
     seed32: &[u8; 32],

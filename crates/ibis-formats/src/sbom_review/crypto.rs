@@ -58,7 +58,8 @@ pub use compliance_and_rollups::{
     ComplianceFinding, ComplianceProfile, ComplianceReport, FlagAlgorithmRule,
     RequiredPropertyRule, RollupSnapshot, SystemRollupRow, aggregate_migration_ledgers,
     cbom_compliance_with_diff_xlsx, cbom_compliance_xlsx, check_cbom_compliance,
-    rollup_snapshot_csv, rollup_snapshot_xlsx, sign_cbom_sshsig, verify_cbom_sshsig,
+    cbom_sshsig_public_key, rollup_snapshot_csv, rollup_snapshot_xlsx, sign_cbom_sshsig,
+    verify_cbom_sshsig,
 };
 pub use ledger_profile::{
     AlgorithmClassificationRule, LedgerProfile, ProfileColumnDef, TargetDateRule,
