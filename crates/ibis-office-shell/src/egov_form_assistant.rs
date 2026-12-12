@@ -17,11 +17,7 @@ pub(crate) fn inspect_egov_form(
 ) -> Result<Value, String> {
     let mut schema =
         DynamicFormSchema::from_skeleton_xml(xml.as_bytes()).map_err(|e| e.to_string())?;
-    if let Some(pid) = proc_id
-        && !pid.trim().is_empty()
-    {
-        schema.apply_procedure_profile(pid);
-    }
+    let matched_proc_id = schema.apply_matching_procedure_profile(proc_id);
     if let Some(xsd_str) = xsd
         && !xsd_str.trim().is_empty()
     {
@@ -32,6 +28,7 @@ pub(crate) fn inspect_egov_form(
     let markdown_summary = schema.to_markdown_summary(&BTreeMap::new());
     Ok(json!({
         "root_name": schema.root_name,
+        "matched_proc_id": matched_proc_id,
         "field_count": schema.fields.len(),
         "repeatable_groups": schema.repeatable_groups,
         "fields": schema.fields,
@@ -48,11 +45,7 @@ pub(crate) fn fill_egov_form(
 ) -> Result<Value, String> {
     let mut schema =
         DynamicFormSchema::from_skeleton_xml(xml.as_bytes()).map_err(|e| e.to_string())?;
-    if let Some(pid) = proc_id
-        && !pid.trim().is_empty()
-    {
-        schema.apply_procedure_profile(pid);
-    }
+    schema.apply_matching_procedure_profile(proc_id);
     if let Some(xsd_str) = xsd
         && !xsd_str.trim().is_empty()
     {
