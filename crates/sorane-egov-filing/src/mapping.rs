@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::skeleton_form::DynamicFormSchema;
+use crate::skeleton_form::{CharWidth, DynamicFormSchema};
 
 /// Bidirectional mapping rule between a VC/Prefill claim and an e-Gov XML field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,7 +17,15 @@ pub struct ClaimMapping {
 /// Infer a canonical VC/Prefill claim key from an XML element's local name and XPath.
 pub fn infer_vc_claim(element_name: &str, xpath: &str) -> Option<String> {
     let n = element_name.trim();
-    // Exact or common Japanese e-Gov element names
+    if xpath.contains("生年月日") {
+        match n {
+            "元号" => return Some("birth_date.era".into()),
+            "年" => return Some("birth_date.wareki_year".into()),
+            "月" => return Some("birth_date.month".into()),
+            "日" => return Some("birth_date.day".into()),
+            _ => {}
+        }
+    }
     if n == "個人番号" || n == "マイナンバー" {
         return Some("my_number".into());
     }
@@ -71,16 +79,51 @@ pub fn infer_vc_claim(element_name: &str, xpath: &str) -> Option<String> {
     if n == "法人番号" {
         return Some("corporate_number".into());
     }
-    // Fallback by XPath suffix for nested <申請者><住所> etc.
     if xpath.ends_with("/申請者/氏名") {
         return Some("full_name".into());
     }
     None
 }
 
+/// Convert an ISO date (`YYYY-MM-DD`, `YYYY/MM/DD`, or `YYYYMMDD`) into Japanese Wareki parts:
+/// `(era_code, wareki_year, month, day)` where era_code is `"5"` (令和), `"4"` (平成), `"3"` (昭和).
+pub fn iso_to_wareki(iso: &str) -> Option<(&'static str, u32, u32, u32)> {
+    let digits: String = iso.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() != 8 {
+        return None;
+    }
+    let year: u32 = digits[0..4].parse().ok()?;
+    let month: u32 = digits[4..6].parse().ok()?;
+    let day: u32 = digits[6..8].parse().ok()?;
+    let ymd = year * 10000 + month * 100 + day;
+
+    if ymd >= 2019_05_01 {
+        Some(("5", year - 2018, month, day))
+    } else if ymd >= 1989_01_08 {
+        Some(("4", year - 1988, month, day))
+    } else if ymd >= 1926_12_25 {
+        Some(("3", year - 1925, month, day))
+    } else {
+        None
+    }
+}
+
+/// Convert ASCII printable characters and spaces into Japanese full-width equivalents.
+pub fn to_full_width(input: &str) -> String {
+    input
+        .chars()
+        .map(|ch| match ch {
+            ' ' => '　',
+            '!'..='~' => char::from_u32(ch as u32 + 0xFEE0).unwrap_or(ch),
+            _ => ch,
+        })
+        .collect()
+}
+
 /// Resolve a VC claim value from flat/nested VC claims, bridging syntax gaps such as:
 /// - `full_name` <- `family_name` + `" "` + `given_name`
 /// - `address.full` <- `address` or (`address.region` + `address.locality` + `address.street_address`)
+/// - `birth_date.{era, wareki_year, year, month, day}` <- `birth_date`
 pub fn resolve_claim_value(claims: &BTreeMap<String, String>, claim_key: &str) -> Option<String> {
     if let Some(direct) = claims.get(claim_key).filter(|v| !v.trim().is_empty()) {
         return Some(direct.clone());
@@ -119,18 +162,44 @@ pub fn resolve_claim_value(claims: &BTreeMap<String, String>, claim_key: &str) -
                 Some(parts.concat())
             }
         }
+        "birth_date.era"
+        | "birth_date.wareki_year"
+        | "birth_date.year"
+        | "birth_date.month"
+        | "birth_date.day" => {
+            let bday = claims.get("birth_date")?;
+            let (era, wy, m, d) = iso_to_wareki(bday)?;
+            let digits: String = bday.chars().filter(char::is_ascii_digit).collect();
+            match claim_key {
+                "birth_date.era" => Some(era.to_string()),
+                "birth_date.wareki_year" => Some(format!("{wy:02}")),
+                "birth_date.year" => Some(digits[0..4].to_string()),
+                "birth_date.month" => Some(format!("{m:02}")),
+                "birth_date.day" => Some(format!("{d:02}")),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
 
 impl DynamicFormSchema {
-    /// Map VC / prefill claims (`claim_key -> value`) onto matching XPaths in this schema.
+    /// Map VC / prefill claims (`claim_key -> value`) onto matching XPaths in this schema,
+    /// applying `CharWidth::FullWidth` normalization when specified in constraints.
     pub fn bind_vc_claims(&self, claims: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         let mut bound = BTreeMap::new();
         for field in &self.fields {
             if let Some(claim_key) = &field.vc_claim
-                && let Some(val) = resolve_claim_value(claims, claim_key)
+                && let Some(mut val) = resolve_claim_value(claims, claim_key)
             {
+                if field
+                    .constraints
+                    .as_ref()
+                    .and_then(|c| c.char_width)
+                    == Some(CharWidth::FullWidth)
+                {
+                    val = to_full_width(&val);
+                }
                 bound.insert(field.xpath.clone(), val);
             }
         }

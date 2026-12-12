@@ -14,7 +14,7 @@ pub use client::{
     exchange_authorization_code, pkce_s256_challenge, refresh_access_token,
 };
 pub use error::FilingError;
-pub use mapping::{ClaimMapping, infer_vc_claim, resolve_claim_value};
+pub use mapping::{ClaimMapping, infer_vc_claim, iso_to_wareki, resolve_claim_value, to_full_width};
 pub use package::{
     AttachmentEntry, BuiltPackage, FormEntry, MAX_FILENAME_WITH_EXT_BYTES, MAX_SUBDIRECTORIES,
     MAX_ZIP_BYTES, PackageManifest, SignatureMode,

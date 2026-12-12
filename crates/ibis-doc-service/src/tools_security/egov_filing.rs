@@ -8,7 +8,8 @@ use sorane_egov_filing::{
 };
 
 use crate::paths;
-use crate::service::{Args, Service, ToolError};
+use crate::service::Args;
+use crate::{Service, ToolError};
 
 pub(super) fn extract_egov_skeleton_schema(
     service: &mut Service,

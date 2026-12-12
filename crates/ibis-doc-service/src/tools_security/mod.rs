@@ -1389,7 +1389,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         Tool {
             name: "app_fill_egov_skeleton_xml",
             description: "Fill an e-Gov skeleton XML with XPath-keyed field values (e.g. from user input or VC claims) while preserving namespaces and structure.",
-            access: Access::Write,
+            access: Access::File,
             returns_content: false,
             schema: &|| {
                 object(
@@ -1414,7 +1414,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         Tool {
             name: "app_build_egov_package",
             description: "Assemble an e-Gov submission ZIP package (DataRoot 構成管理情報 XML + forms + attachments, enforcing 100 MiB / 256-byte filename / 999-folder limits).",
-            access: Access::Write,
+            access: Access::File,
             returns_content: false,
             schema: &|| {
                 object(

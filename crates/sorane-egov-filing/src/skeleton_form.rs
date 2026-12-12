@@ -151,17 +151,23 @@ impl DynamicFormSchema {
 
 /// Inject user/VC field values (keyed by XPath) into a skeleton XML while preserving
 /// original declarations, namespaces, attributes, comments, and untouched elements.
+///
+/// If `values` references indexed repeatable elements (e.g. `/届書/明細[2]/金額`)
+/// beyond the number of elements present in `skeleton_xml`, the last matching
+/// sibling element is cloned automatically before filling.
 pub fn fill_skeleton_xml(
     skeleton_xml: &[u8],
     values: &BTreeMap<String, String>,
 ) -> Result<Vec<u8>, FilingError> {
-    let xml_str = std::str::from_utf8(
+    let raw_str = std::str::from_utf8(
         skeleton_xml
             .strip_prefix(b"\xef\xbb\xbf")
             .unwrap_or(skeleton_xml),
     )
     .map_err(|e| FilingError::Xml(format!("skeleton XML is not valid UTF-8: {e}")))?;
-    let doc = Document::parse(xml_str)
+
+    let xml_str = expand_repeatable_elements(raw_str, values)?;
+    let doc = Document::parse(&xml_str)
         .map_err(|e| FilingError::Xml(format!("failed to parse skeleton XML: {e}")))?;
     let root = doc.root_element();
 
@@ -169,7 +175,7 @@ pub fn fill_skeleton_xml(
     collect_fill_targets(
         root,
         &format!("/{}", root.tag_name().name()),
-        xml_str,
+        &xml_str,
         values,
         &mut targets,
     )?;
@@ -177,11 +183,97 @@ pub fn fill_skeleton_xml(
     // Apply edits from back to front so earlier byte offsets remain valid.
     targets.sort_by(|a, b| b.0.cmp(&a.0));
 
-    let mut out = xml_str.to_string();
+    let mut out = xml_str;
     for (start, end, replacement) in targets {
         out.replace_range(start..end, &replacement);
     }
     Ok(out.into_bytes())
+}
+
+fn expand_repeatable_elements(
+    xml_str: &str,
+    values: &BTreeMap<String, String>,
+) -> Result<String, FilingError> {
+    // Collect max requested index per base group path (e.g. "/届書/明細" -> 3).
+    let mut requested: BTreeMap<String, usize> = BTreeMap::new();
+    for xpath in values.keys() {
+        let mut prefix = String::new();
+        for seg in xpath.split('/').filter(|s| !s.is_empty()) {
+            if let Some(bracket) = seg.find('[')
+                && seg.ends_with(']')
+                && let Ok(idx) = seg[bracket + 1..seg.len() - 1].parse::<usize>()
+            {
+                let base = &seg[..bracket];
+                let group_path = format!("{prefix}/{base}");
+                let entry = requested.entry(group_path).or_insert(1);
+                if idx > *entry {
+                    *entry = idx;
+                }
+                prefix = format!("{prefix}/{base}");
+            } else {
+                prefix = format!("{prefix}/{seg}");
+            }
+        }
+    }
+    if requested.values().all(|&n| n <= 1) {
+        return Ok(xml_str.to_string());
+    }
+
+    let mut current = xml_str.to_string();
+    for (group_path, target_count) in requested {
+        if target_count <= 1 {
+            continue;
+        }
+        let doc = Document::parse(&current)
+            .map_err(|e| FilingError::Xml(format!("failed to parse XML during expansion: {e}")))?;
+        let root = doc.root_element();
+        let mut matches: Vec<(usize, usize)> = Vec::new();
+        find_nodes_by_base_path(
+            root,
+            &format!("/{}", root.tag_name().name()),
+            &group_path,
+            &mut matches,
+        );
+        if matches.is_empty() || matches.len() >= target_count {
+            continue;
+        }
+        let (last_start, last_end) = *matches.last().unwrap();
+        let template = current[last_start..last_end].to_string();
+        let indent = current[..last_start]
+            .rsplit('\n')
+            .next()
+            .filter(|s| s.chars().all(|c| c == ' ' || c == '\t'))
+            .unwrap_or("");
+        let extra_copies = target_count - matches.len();
+        let mut insertion = String::new();
+        for _ in 0..extra_copies {
+            insertion.push('\n');
+            insertion.push_str(indent);
+            insertion.push_str(&template);
+        }
+        current.insert_str(last_end, &insertion);
+    }
+    Ok(current)
+}
+
+fn find_nodes_by_base_path(
+    node: Node<'_, '_>,
+    current_base_path: &str,
+    target_base_path: &str,
+    out: &mut Vec<(usize, usize)>,
+) {
+    if current_base_path == target_base_path {
+        let r = node.range();
+        out.push((r.start, r.end));
+        return;
+    }
+    if !target_base_path.starts_with(current_base_path) {
+        return;
+    }
+    for child in node.children().filter(|c| c.is_element()) {
+        let child_path = format!("{current_base_path}/{}", child.tag_name().name());
+        find_nodes_by_base_path(child, &child_path, target_base_path, out);
+    }
 }
 
 fn collect_leaf_fields(
@@ -559,5 +651,77 @@ mod tests {
             bound_36.get("/協定届/事業の名称").map(String::as_str),
             Some("株式会社空音")
         );
+    }
+
+    #[test]
+    fn converts_wareki_fullwidth_and_expands_repeatable_rows() {
+        let skeleton = r#"<算定基礎届>
+  <事業所名称/>
+  <被保険者明細>
+    <氏名/>
+    <生年月日>
+      <元号/>
+      <年/>
+      <月/>
+      <日/>
+    </生年月日>
+    <報酬月額>0</報酬月額>
+  </被保険者明細>
+</算定基礎届>"#
+            .as_bytes();
+
+        let mut schema = DynamicFormSchema::from_skeleton_xml(skeleton).unwrap();
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "/算定基礎届/事業所名称".into(),
+            FieldMetadataOverride {
+                constraints: Some(FieldConstraints {
+                    char_width: Some(CharWidth::FullWidth),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        schema.apply_metadata_overrides(&overrides);
+
+        let mut vc = BTreeMap::new();
+        vc.insert("organization_name".into(), "Sorane Inc 123".into());
+        vc.insert("birth_date".into(), "1990-05-01".into());
+        vc.insert("full_name".into(), "空音 太郎".into());
+
+        let mut bound = schema.bind_vc_claims(&vc);
+        assert_eq!(
+            bound.get("/算定基礎届/事業所名称").map(String::as_str),
+            Some("Ｓｏｒａｎｅ　Ｉｎｃ　１２３")
+        );
+        assert_eq!(
+            bound.get("/算定基礎届/被保険者明細/生年月日/元号").map(String::as_str),
+            Some("4")
+        );
+        assert_eq!(
+            bound.get("/算定基礎届/被保険者明細/生年月日/年").map(String::as_str),
+            Some("02")
+        );
+        assert_eq!(
+            bound.get("/算定基礎届/被保険者明細/生年月日/月").map(String::as_str),
+            Some("05")
+        );
+        assert_eq!(
+            bound.get("/算定基礎届/被保険者明細/生年月日/日").map(String::as_str),
+            Some("01")
+        );
+
+        // Expand 1 template row into 2 rows using [1] and [2] XPaths.
+        bound.insert("/算定基礎届/被保険者明細[1]/氏名".into(), "空音 太郎".into());
+        bound.insert("/算定基礎届/被保険者明細[1]/報酬月額".into(), "300000".into());
+        bound.insert("/算定基礎届/被保険者明細[2]/氏名".into(), "空音 花子".into());
+        bound.insert("/算定基礎届/被保険者明細[2]/報酬月額".into(), "320000".into());
+
+        let filled = fill_skeleton_xml(skeleton, &bound).unwrap();
+        let filled_str = String::from_utf8(filled).unwrap();
+        assert!(filled_str.contains("<氏名>空音 太郎</氏名>"));
+        assert!(filled_str.contains("<報酬月額>300000</報酬月額>"));
+        assert!(filled_str.contains("<氏名>空音 花子</氏名>"));
+        assert!(filled_str.contains("<報酬月額>320000</報酬月額>"));
     }
 }
