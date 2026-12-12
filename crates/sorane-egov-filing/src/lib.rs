@@ -10,7 +10,9 @@ pub mod skeleton_form;
 pub mod xmldsig_sign;
 pub mod xsd;
 
-pub use catalog::{ProcedureProfile, builtin_procedure_profiles, find_procedure_profile};
+pub use catalog::{
+    ProcedureProfile, builtin_procedure_profiles, find_procedure_profile, search_procedure_profiles,
+};
 
 pub use client::{
     ApplicationStatus, CorrectionNotice, DeliveryItem, EgovApiConfig, EgovAuthConfig,

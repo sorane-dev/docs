@@ -8535,6 +8535,7 @@ impl BaseEditor {
                     Ok(a) => match crate::egov_form_assistant::inspect_egov_form(
                         &a.xml,
                         a.xsd.as_deref(),
+                        a.proc_id.as_deref(),
                     ) {
                         Ok(val) => (val.to_string(), None, "✓ egov_inspect_form".to_string()),
                         Err(e) => (
@@ -8555,6 +8556,7 @@ impl BaseEditor {
                     Ok(a) => match crate::egov_form_assistant::fill_egov_form(
                         &a.xml,
                         a.xsd.as_deref(),
+                        a.proc_id.as_deref(),
                         a.vc_claims.as_ref(),
                         a.values.as_ref(),
                     ) {

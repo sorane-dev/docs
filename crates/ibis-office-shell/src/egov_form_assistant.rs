@@ -10,9 +10,18 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use sorane_egov_filing::{DynamicFormSchema, fill_skeleton_xml};
 
-pub(crate) fn inspect_egov_form(xml: &str, xsd: Option<&str>) -> Result<Value, String> {
+pub(crate) fn inspect_egov_form(
+    xml: &str,
+    xsd: Option<&str>,
+    proc_id: Option<&str>,
+) -> Result<Value, String> {
     let mut schema =
         DynamicFormSchema::from_skeleton_xml(xml.as_bytes()).map_err(|e| e.to_string())?;
+    if let Some(pid) = proc_id
+        && !pid.trim().is_empty()
+    {
+        schema.apply_procedure_profile(pid);
+    }
     if let Some(xsd_str) = xsd
         && !xsd_str.trim().is_empty()
     {
@@ -33,11 +42,17 @@ pub(crate) fn inspect_egov_form(xml: &str, xsd: Option<&str>) -> Result<Value, S
 pub(crate) fn fill_egov_form(
     xml: &str,
     xsd: Option<&str>,
+    proc_id: Option<&str>,
     vc_claims: Option<&BTreeMap<String, String>>,
     values: Option<&BTreeMap<String, String>>,
 ) -> Result<Value, String> {
     let mut schema =
         DynamicFormSchema::from_skeleton_xml(xml.as_bytes()).map_err(|e| e.to_string())?;
+    if let Some(pid) = proc_id
+        && !pid.trim().is_empty()
+    {
+        schema.apply_procedure_profile(pid);
+    }
     if let Some(xsd_str) = xsd
         && !xsd_str.trim().is_empty()
     {

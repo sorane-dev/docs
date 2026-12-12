@@ -32,169 +32,302 @@ impl From<SignatureModeSerde> for SignatureMode {
     }
 }
 
-/// Return built-in profiles for representative labor & social insurance procedures.
+fn preset_my_number() -> FieldMetadataOverride {
+    FieldMetadataOverride {
+        required: Some(true),
+        field_type: Some(FieldType::Code),
+        vc_claim: Some("my_number".into()),
+        constraints: Some(FieldConstraints {
+            max_length: Some(12),
+            pattern: Some(r"^\d{12}$".into()),
+            char_width: Some(CharWidth::DigitsOnly),
+        }),
+        ..Default::default()
+    }
+}
+
+fn preset_full_name() -> FieldMetadataOverride {
+    FieldMetadataOverride {
+        required: Some(true),
+        vc_claim: Some("full_name".into()),
+        constraints: Some(FieldConstraints {
+            char_width: Some(CharWidth::FullWidth),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn preset_org_name() -> FieldMetadataOverride {
+    FieldMetadataOverride {
+        required: Some(true),
+        vc_claim: Some("organization_name".into()),
+        constraints: Some(FieldConstraints {
+            char_width: Some(CharWidth::FullWidth),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn preset_address() -> FieldMetadataOverride {
+    FieldMetadataOverride {
+        required: Some(true),
+        vc_claim: Some("address.full".into()),
+        constraints: Some(FieldConstraints {
+            char_width: Some(CharWidth::FullWidth),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn preset_establishment_number() -> FieldMetadataOverride {
+    FieldMetadataOverride {
+        required: Some(true),
+        field_type: Some(FieldType::Code),
+        vc_claim: Some("establishment_number".into()),
+        constraints: Some(FieldConstraints {
+            char_width: Some(CharWidth::HalfWidth),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn preset_code_options(options: &[(&str, &str)]) -> FieldMetadataOverride {
+    FieldMetadataOverride {
+        required: Some(true),
+        field_type: Some(FieldType::Code),
+        options: options
+            .iter()
+            .map(|(v, l)| FieldOption {
+                value: (*v).into(),
+                label: (*l).into(),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn profile(
+    proc_id: &str,
+    proc_name: &str,
+    category: &str,
+    overrides: Vec<(&str, FieldMetadataOverride)>,
+) -> ProcedureProfile {
+    ProcedureProfile {
+        proc_id: proc_id.into(),
+        proc_name: proc_name.into(),
+        category: category.into(),
+        signature_mode: SignatureModeSerde::Standard,
+        field_overrides: overrides
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    }
+}
+
+/// Return built-in profiles for 18 major labor & social insurance procedures across 4 categories:
+/// 雇用保険, 社会保険, 労働基準, 労働保険適用徴収.
 pub fn builtin_procedure_profiles() -> Vec<ProcedureProfile> {
     vec![
-        ProcedureProfile {
-            proc_id: "4950086801020000".into(),
-            proc_name: "雇用保険被保険者資格取得届".into(),
-            category: "雇用保険".into(),
-            signature_mode: SignatureModeSerde::Standard,
-            field_overrides: BTreeMap::from([
+        // --- 雇用保険 (6) ---
+        profile(
+            "4950086801020000",
+            "雇用保険被保険者資格取得届",
+            "雇用保険",
+            vec![
+                ("/事業所番号", preset_establishment_number()),
+                ("/被保険者氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+                ("/取得区分", preset_code_options(&[("1", "新規"), ("2", "再取得")])),
+            ],
+        ),
+        profile(
+            "4950086801030000",
+            "雇用保険被保険者資格喪失届",
+            "雇用保険",
+            vec![
+                ("/事業所番号", preset_establishment_number()),
+                ("/被保険者氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
                 (
-                    "/個人番号".into(),
-                    FieldMetadataOverride {
-                        required: Some(true),
-                        field_type: Some(FieldType::Code),
-                        vc_claim: Some("my_number".into()),
-                        constraints: Some(FieldConstraints {
-                            max_length: Some(12),
-                            pattern: Some(r"^\d{12}$".into()),
-                            char_width: Some(CharWidth::DigitsOnly),
-                        }),
-                        ..Default::default()
-                    },
+                    "/喪失原因",
+                    preset_code_options(&[
+                        ("1", "離職以外の理由"),
+                        ("2", "事業主都合以外の離職"),
+                        ("3", "事業主都合による離職"),
+                    ]),
                 ),
-                (
-                    "/被保険者氏名".into(),
-                    FieldMetadataOverride {
-                        required: Some(true),
-                        vc_claim: Some("full_name".into()),
-                        constraints: Some(FieldConstraints {
-                            char_width: Some(CharWidth::FullWidth),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    },
-                ),
-                (
-                    "/取得区分".into(),
-                    FieldMetadataOverride {
-                        required: Some(true),
-                        field_type: Some(FieldType::Code),
-                        options: vec![
-                            FieldOption {
-                                value: "1".into(),
-                                label: "新規".into(),
-                            },
-                            FieldOption {
-                                value: "2".into(),
-                                label: "再取得".into(),
-                            },
-                        ],
-                        ..Default::default()
-                    },
-                ),
-            ]),
-        },
-        ProcedureProfile {
-            proc_id: "4950086801030000".into(),
-            proc_name: "雇用保険被保険者資格喪失届".into(),
-            category: "雇用保険".into(),
-            signature_mode: SignatureModeSerde::Standard,
-            field_overrides: BTreeMap::from([
-                (
-                    "/個人番号".into(),
-                    FieldMetadataOverride {
-                        required: Some(true),
-                        field_type: Some(FieldType::Code),
-                        vc_claim: Some("my_number".into()),
-                        constraints: Some(FieldConstraints {
-                            max_length: Some(12),
-                            pattern: Some(r"^\d{12}$".into()),
-                            char_width: Some(CharWidth::DigitsOnly),
-                        }),
-                        ..Default::default()
-                    },
-                ),
-                (
-                    "/喪失原因".into(),
-                    FieldMetadataOverride {
-                        required: Some(true),
-                        field_type: Some(FieldType::Code),
-                        options: vec![
-                            FieldOption {
-                                value: "1".into(),
-                                label: "離職以外の理由".into(),
-                            },
-                            FieldOption {
-                                value: "2".into(),
-                                label: "事業主都合以外の離職".into(),
-                            },
-                            FieldOption {
-                                value: "3".into(),
-                                label: "事業主都合による離職".into(),
-                            },
-                        ],
-                        ..Default::default()
-                    },
-                ),
-            ]),
-        },
-        ProcedureProfile {
-            proc_id: "0010001000000001".into(),
-            proc_name: "健康保険・厚生年金保険 被保険者報酬月額算定基礎届".into(),
-            category: "社会保険".into(),
-            signature_mode: SignatureModeSerde::Standard,
-            field_overrides: BTreeMap::from([
-                (
-                    "/事業所名称".into(),
-                    FieldMetadataOverride {
-                        required: Some(true),
-                        vc_claim: Some("organization_name".into()),
-                        constraints: Some(FieldConstraints {
-                            char_width: Some(CharWidth::FullWidth),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    },
-                ),
-                (
-                    "/氏名".into(),
-                    FieldMetadataOverride {
-                        required: Some(true),
-                        vc_claim: Some("full_name".into()),
-                        constraints: Some(FieldConstraints {
-                            char_width: Some(CharWidth::FullWidth),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    },
-                ),
-            ]),
-        },
-        ProcedureProfile {
-            proc_id: "0010002000000001".into(),
-            proc_name: "時間外労働・休日労働に関する協定届（36協定届）".into(),
-            category: "労働基準".into(),
-            signature_mode: SignatureModeSerde::Standard,
-            field_overrides: BTreeMap::from([
-                (
-                    "/事業の名称".into(),
-                    FieldMetadataOverride {
-                        required: Some(true),
-                        vc_claim: Some("organization_name".into()),
-                        constraints: Some(FieldConstraints {
-                            char_width: Some(CharWidth::FullWidth),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    },
-                ),
-                (
-                    "/事業場所在地".into(),
-                    FieldMetadataOverride {
-                        required: Some(true),
-                        vc_claim: Some("address.full".into()),
-                        constraints: Some(FieldConstraints {
-                            char_width: Some(CharWidth::FullWidth),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    },
-                ),
-            ]),
-        },
+            ],
+        ),
+        profile(
+            "4950086801040000",
+            "雇用保険被保険者転勤届",
+            "雇用保険",
+            vec![
+                ("/事業所番号", preset_establishment_number()),
+                ("/被保険者氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+            ],
+        ),
+        profile(
+            "4950086801050000",
+            "雇用保険被保険者氏名変更・個人番号登録届",
+            "雇用保険",
+            vec![
+                ("/事業所番号", preset_establishment_number()),
+                ("/被保険者氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+            ],
+        ),
+        profile(
+            "4950086802010000",
+            "育児休業給付金支給申請書",
+            "雇用保険",
+            vec![
+                ("/事業所番号", preset_establishment_number()),
+                ("/被保険者氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+            ],
+        ),
+        profile(
+            "4950086802020000",
+            "高年齢雇用継続給付支給申請書",
+            "雇用保険",
+            vec![
+                ("/事業所番号", preset_establishment_number()),
+                ("/被保険者氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+            ],
+        ),
+        // --- 社会保険 (6) ---
+        profile(
+            "0010001000000001",
+            "健康保険・厚生年金保険 被保険者報酬月額算定基礎届",
+            "社会保険",
+            vec![
+                ("/適用事業所番号", preset_establishment_number()),
+                ("/事業所名称", preset_org_name()),
+                ("/氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010001000000002",
+            "健康保険・厚生年金保険 被保険者資格取得届",
+            "社会保険",
+            vec![
+                ("/適用事業所番号", preset_establishment_number()),
+                ("/事業所名称", preset_org_name()),
+                ("/氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+            ],
+        ),
+        profile(
+            "0010001000000003",
+            "健康保険・厚生年金保険 被保険者資格喪失届",
+            "社会保険",
+            vec![
+                ("/適用事業所番号", preset_establishment_number()),
+                ("/事業所名称", preset_org_name()),
+                ("/氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+            ],
+        ),
+        profile(
+            "0010001000000004",
+            "健康保険・厚生年金保険 被保険者報酬月額変更届",
+            "社会保険",
+            vec![
+                ("/適用事業所番号", preset_establishment_number()),
+                ("/事業所名称", preset_org_name()),
+                ("/氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010001000000005",
+            "健康保険・厚生年金保険 被保険者賞与支払届",
+            "社会保険",
+            vec![
+                ("/適用事業所番号", preset_establishment_number()),
+                ("/事業所名称", preset_org_name()),
+                ("/氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010001000000006",
+            "健康保険 被扶養者（異動）届",
+            "社会保険",
+            vec![
+                ("/適用事業所番号", preset_establishment_number()),
+                ("/被保険者氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+            ],
+        ),
+        // --- 労働基準 (3) ---
+        profile(
+            "0010002000000001",
+            "時間外労働・休日労働に関する協定届（36協定届）",
+            "労働基準",
+            vec![
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/使用者職氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010002000000002",
+            "就業規則（変更）届",
+            "労働基準",
+            vec![
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/使用者職氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010002000000003",
+            "1年単位の変形労働時間制に関する協定届",
+            "労働基準",
+            vec![
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/使用者職氏名", preset_full_name()),
+            ],
+        ),
+        // --- 労働保険適用徴収 (3) ---
+        profile(
+            "0010003000000001",
+            "労働保険 保険関係成立届",
+            "労働保険適用徴収",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/事業主氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010003000000002",
+            "労働保険 概算・増加概算・確定保険料申告書（年度更新）",
+            "労働保険適用徴収",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+            ],
+        ),
+        profile(
+            "0010003000000003",
+            "労働保険 名称、所在地等変更届",
+            "労働保険適用徴収",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+            ],
+        ),
     ]
 }
 
@@ -203,6 +336,26 @@ pub fn find_procedure_profile(proc_id: &str) -> Option<ProcedureProfile> {
     builtin_procedure_profiles()
         .into_iter()
         .find(|p| p.proc_id == proc_id.trim())
+}
+
+/// Search built-in procedure profiles by optional keyword and/or category.
+pub fn search_procedure_profiles(
+    keyword: Option<&str>,
+    category: Option<&str>,
+) -> Vec<ProcedureProfile> {
+    let kw = keyword.map(str::trim).filter(|s| !s.is_empty());
+    let cat = category.map(str::trim).filter(|s| !s.is_empty());
+
+    builtin_procedure_profiles()
+        .into_iter()
+        .filter(|p| {
+            let cat_ok = cat.is_none_or(|c| p.category == c);
+            let kw_ok = kw.is_none_or(|k| {
+                p.proc_name.contains(k) || p.proc_id.contains(k) || p.category.contains(k)
+            });
+            cat_ok && kw_ok
+        })
+        .collect()
 }
 
 impl DynamicFormSchema {
@@ -228,10 +381,29 @@ impl DynamicFormSchema {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
-    fn applies_builtin_procedure_profile_by_id() {
-        let xml = r#"<雇用保険資格取得届>
+    fn catalog_contains_18_unique_procedures_across_4_categories() {
+        let all = builtin_procedure_profiles();
+        assert_eq!(all.len(), 18);
+
+        let ids: BTreeSet<&str> = all.iter().map(|p| p.proc_id.as_str()).collect();
+        assert_eq!(ids.len(), 18);
+
+        let cats: BTreeSet<&str> = all.iter().map(|p| p.category.as_str()).collect();
+        assert_eq!(
+            cats,
+            BTreeSet::from(["雇用保険", "社会保険", "労働基準", "労働保険適用徴収"])
+        );
+
+        assert_eq!(search_procedure_profiles(Some("賞与"), None).len(), 1);
+        assert_eq!(search_procedure_profiles(None, Some("労働基準")).len(), 3);
+    }
+
+    #[test]
+    fn applies_builtin_procedure_profile_across_categories() {
+        let emp_xml = r#"<雇用保険資格取得届>
   <被保険者>
     <被保険者氏名/>
     <個人番号/>
@@ -239,14 +411,22 @@ mod tests {
   </被保険者>
 </雇用保険資格取得届>"#
             .as_bytes();
+        let mut emp_schema = DynamicFormSchema::from_skeleton_xml(emp_xml).unwrap();
+        assert!(emp_schema.apply_procedure_profile("4950086801020000"));
+        assert!(emp_schema.fields[0].required);
+        assert_eq!(emp_schema.fields[1].constraints.as_ref().unwrap().max_length, Some(12));
+        assert_eq!(emp_schema.fields[2].options.len(), 2);
 
-        let mut schema = DynamicFormSchema::from_skeleton_xml(xml).unwrap();
-        assert!(schema.apply_procedure_profile("4950086801020000"));
-        assert!(!schema.apply_procedure_profile("9999999999999999"));
-
-        assert!(schema.fields[0].required);
-        assert_eq!(schema.fields[1].constraints.as_ref().unwrap().max_length, Some(12));
-        assert_eq!(schema.fields[2].options.len(), 2);
-        assert_eq!(schema.fields[2].options[0].label, "新規");
+        let choushu_xml = r#"<保険関係成立届>
+  <労働保険番号/>
+  <事業の名称/>
+  <事業場所在地/>
+  <事業主氏名/>
+</保険関係成立届>"#
+            .as_bytes();
+        let mut choushu_schema = DynamicFormSchema::from_skeleton_xml(choushu_xml).unwrap();
+        assert!(choushu_schema.apply_procedure_profile("0010003000000001"));
+        assert!(!choushu_schema.apply_procedure_profile("9999999999999999"));
+        assert!(choushu_schema.fields.iter().all(|f| f.required));
     }
 }

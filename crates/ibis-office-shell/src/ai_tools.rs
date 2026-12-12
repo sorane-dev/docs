@@ -836,12 +836,13 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
             kind: "function",
             function: ToolFunctionDef {
                 name: "egov_inspect_form".into(),
-                description: "Extract a dynamic form schema (editable XPaths, inferred field types, VC claim bindings, repeatable groups, and optional XSD constraints/options) and Markdown summary from an e-Gov skeleton XML.".into(),
+                description: "Extract a dynamic form schema (editable XPaths, inferred field types, VC claim bindings, repeatable groups, and optional XSD/procedure profile constraints) and Markdown summary from an e-Gov skeleton XML.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
                         "xml": { "type": "string", "description": "UTF-8 e-Gov skeleton XML content." },
-                        "xsd": { "type": "string", "description": "Optional W3C XML Schema (.xsd) content to overlay enumerations and constraints." }
+                        "xsd": { "type": "string", "description": "Optional W3C XML Schema (.xsd) content to overlay enumerations and constraints." },
+                        "proc_id": { "type": "string", "description": "Optional e-Gov procedure ID (手続ID) to apply built-in procedure profile constraints." }
                     },
                     "required": ["xml"],
                     "additionalProperties": false
@@ -852,12 +853,13 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
             kind: "function",
             function: ToolFunctionDef {
                 name: "egov_fill_form".into(),
-                description: "Fill an e-Gov skeleton XML using canonical VC/prefill claims and/or XPath-keyed values, expanding repeatable rows, validating against optional XSD constraints, and returning filled XML + Markdown summary.".into(),
+                description: "Fill an e-Gov skeleton XML using canonical VC/prefill claims and/or XPath-keyed values, expanding repeatable rows, validating against optional XSD/procedure profile constraints, and returning filled XML + Markdown summary.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
                         "xml": { "type": "string", "description": "UTF-8 e-Gov skeleton XML content." },
                         "xsd": { "type": "string", "description": "Optional W3C XML Schema (.xsd) content for validation." },
+                        "proc_id": { "type": "string", "description": "Optional e-Gov procedure ID (手続ID) to apply built-in procedure profile constraints." },
                         "vc_claims": {
                             "type": "object",
                             "description": "Optional canonical VC/prefill claims (e.g. family_name, given_name, birth_date, my_number).",
@@ -934,12 +936,14 @@ pub struct FetchEgovLawArgs {
 pub struct EgovInspectFormArgs {
     pub xml: String,
     pub xsd: Option<String>,
+    pub proc_id: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub struct EgovFillFormArgs {
     pub xml: String,
     pub xsd: Option<String>,
+    pub proc_id: Option<String>,
     pub vc_claims: Option<std::collections::BTreeMap<String, String>>,
     pub values: Option<std::collections::BTreeMap<String, String>>,
 }
