@@ -1381,6 +1381,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                         ("path", string("Readable skeleton .xml file path.")),
                         ("xml", string("Inline UTF-8 skeleton XML string (alternative to 'path').")),
                         ("xsd_path", string("Optional readable W3C .xsd schema file path to overlay enumerations and constraints.")),
+                        ("proc_id", string("Optional e-Gov procedure ID (手続ID) to apply built-in procedure profile constraints.")),
                     ],
                     &[],
                 )
@@ -1398,6 +1399,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                         ("path", string("Readable skeleton .xml file path.")),
                         ("xml", string("Inline UTF-8 skeleton XML string (alternative to 'path').")),
                         ("xsd_path", string("Optional readable W3C .xsd schema file path for validation.")),
+                        ("proc_id", string("Optional e-Gov procedure ID (手続ID) to apply built-in procedure profile constraints.")),
                         (
                             "vc_claims",
                             json!({

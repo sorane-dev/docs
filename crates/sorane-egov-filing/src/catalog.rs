@@ -46,6 +46,33 @@ fn preset_my_number() -> FieldMetadataOverride {
     }
 }
 
+fn preset_basic_pension_number() -> FieldMetadataOverride {
+    FieldMetadataOverride {
+        required: Some(true),
+        field_type: Some(FieldType::Code),
+        vc_claim: Some("basic_pension_number".into()),
+        constraints: Some(FieldConstraints {
+            max_length: Some(10),
+            pattern: Some(r"^\d{10}$".into()),
+            char_width: Some(CharWidth::DigitsOnly),
+        }),
+        ..Default::default()
+    }
+}
+
+fn preset_insured_person_number() -> FieldMetadataOverride {
+    FieldMetadataOverride {
+        required: Some(true),
+        field_type: Some(FieldType::Code),
+        vc_claim: Some("insured_person_number".into()),
+        constraints: Some(FieldConstraints {
+            char_width: Some(CharWidth::HalfWidth),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 fn preset_full_name() -> FieldMetadataOverride {
     FieldMetadataOverride {
         required: Some(true),
@@ -95,6 +122,45 @@ fn preset_establishment_number() -> FieldMetadataOverride {
     }
 }
 
+fn preset_bank_name() -> FieldMetadataOverride {
+    FieldMetadataOverride {
+        required: Some(true),
+        vc_claim: Some("bank_name".into()),
+        constraints: Some(FieldConstraints {
+            char_width: Some(CharWidth::FullWidth),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn preset_account_number() -> FieldMetadataOverride {
+    FieldMetadataOverride {
+        required: Some(true),
+        field_type: Some(FieldType::Code),
+        vc_claim: Some("account_number".into()),
+        constraints: Some(FieldConstraints {
+            max_length: Some(8),
+            char_width: Some(CharWidth::DigitsOnly),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn preset_employee_count() -> FieldMetadataOverride {
+    FieldMetadataOverride {
+        required: Some(true),
+        field_type: Some(FieldType::Number),
+        vc_claim: Some("employee_count".into()),
+        constraints: Some(FieldConstraints {
+            char_width: Some(CharWidth::DigitsOnly),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 fn preset_code_options(options: &[(&str, &str)]) -> FieldMetadataOverride {
     FieldMetadataOverride {
         required: Some(true),
@@ -128,11 +194,11 @@ fn profile(
     }
 }
 
-/// Return built-in profiles for 18 major labor & social insurance procedures across 4 categories:
+/// Return built-in profiles for 32 high-volume labor & social insurance procedures across 4 categories:
 /// 雇用保険, 社会保険, 労働基準, 労働保険適用徴収.
 pub fn builtin_procedure_profiles() -> Vec<ProcedureProfile> {
     vec![
-        // --- 雇用保険 (6) ---
+        // --- 雇用保険 (10) ---
         profile(
             "4950086801020000",
             "雇用保険被保険者資格取得届",
@@ -150,6 +216,7 @@ pub fn builtin_procedure_profiles() -> Vec<ProcedureProfile> {
             "雇用保険",
             vec![
                 ("/事業所番号", preset_establishment_number()),
+                ("/被保険者番号", preset_insured_person_number()),
                 ("/被保険者氏名", preset_full_name()),
                 ("/個人番号", preset_my_number()),
                 (
@@ -168,6 +235,7 @@ pub fn builtin_procedure_profiles() -> Vec<ProcedureProfile> {
             "雇用保険",
             vec![
                 ("/事業所番号", preset_establishment_number()),
+                ("/被保険者番号", preset_insured_person_number()),
                 ("/被保険者氏名", preset_full_name()),
                 ("/個人番号", preset_my_number()),
             ],
@@ -178,8 +246,29 @@ pub fn builtin_procedure_profiles() -> Vec<ProcedureProfile> {
             "雇用保険",
             vec![
                 ("/事業所番号", preset_establishment_number()),
+                ("/被保険者番号", preset_insured_person_number()),
                 ("/被保険者氏名", preset_full_name()),
                 ("/個人番号", preset_my_number()),
+            ],
+        ),
+        profile(
+            "4950086801060000",
+            "雇用保険適用事業所設置届",
+            "雇用保険",
+            vec![
+                ("/事業所名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/事業主氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "4950086801070000",
+            "雇用保険事業主事業所各種変更届",
+            "雇用保険",
+            vec![
+                ("/事業所番号", preset_establishment_number()),
+                ("/事業所名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
             ],
         ),
         profile(
@@ -188,8 +277,11 @@ pub fn builtin_procedure_profiles() -> Vec<ProcedureProfile> {
             "雇用保険",
             vec![
                 ("/事業所番号", preset_establishment_number()),
+                ("/被保険者番号", preset_insured_person_number()),
                 ("/被保険者氏名", preset_full_name()),
                 ("/個人番号", preset_my_number()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
             ],
         ),
         profile(
@@ -198,11 +290,37 @@ pub fn builtin_procedure_profiles() -> Vec<ProcedureProfile> {
             "雇用保険",
             vec![
                 ("/事業所番号", preset_establishment_number()),
+                ("/被保険者番号", preset_insured_person_number()),
                 ("/被保険者氏名", preset_full_name()),
                 ("/個人番号", preset_my_number()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
             ],
         ),
-        // --- 社会保険 (6) ---
+        profile(
+            "4950086802030000",
+            "介護休業給付金支給申請書",
+            "雇用保険",
+            vec![
+                ("/事業所番号", preset_establishment_number()),
+                ("/被保険者番号", preset_insured_person_number()),
+                ("/被保険者氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        profile(
+            "4950086802040000",
+            "雇用保険被保険者六十歳到達時等賃金証明書",
+            "雇用保険",
+            vec![
+                ("/事業所番号", preset_establishment_number()),
+                ("/被保険者番号", preset_insured_person_number()),
+                ("/被保険者氏名", preset_full_name()),
+            ],
+        ),
+        // --- 社会保険 (10) ---
         profile(
             "0010001000000001",
             "健康保険・厚生年金保険 被保険者報酬月額算定基礎届",
@@ -222,6 +340,7 @@ pub fn builtin_procedure_profiles() -> Vec<ProcedureProfile> {
                 ("/事業所名称", preset_org_name()),
                 ("/氏名", preset_full_name()),
                 ("/個人番号", preset_my_number()),
+                ("/基礎年金番号", preset_basic_pension_number()),
             ],
         ),
         profile(
@@ -263,9 +382,50 @@ pub fn builtin_procedure_profiles() -> Vec<ProcedureProfile> {
                 ("/適用事業所番号", preset_establishment_number()),
                 ("/被保険者氏名", preset_full_name()),
                 ("/個人番号", preset_my_number()),
+                ("/基礎年金番号", preset_basic_pension_number()),
             ],
         ),
-        // --- 労働基準 (3) ---
+        profile(
+            "0010001000000007",
+            "健康保険・厚生年金保険 新規適用届",
+            "社会保険",
+            vec![
+                ("/事業所名称", preset_org_name()),
+                ("/所在地", preset_address()),
+                ("/事業主氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010001000000008",
+            "健康保険・厚生年金保険 育児休業等取得者申出書",
+            "社会保険",
+            vec![
+                ("/適用事業所番号", preset_establishment_number()),
+                ("/被保険者氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+            ],
+        ),
+        profile(
+            "0010001000000009",
+            "健康保険 傷病手当金支給申請書",
+            "社会保険",
+            vec![
+                ("/被保険者氏名", preset_full_name()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        profile(
+            "0010001000000010",
+            "国民年金 第3号被保険者関係届",
+            "社会保険",
+            vec![
+                ("/氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+                ("/基礎年金番号", preset_basic_pension_number()),
+            ],
+        ),
+        // --- 労働基準・安全衛生 (6) ---
         profile(
             "0010002000000001",
             "時間外労働・休日労働に関する協定届（36協定届）",
@@ -296,7 +456,39 @@ pub fn builtin_procedure_profiles() -> Vec<ProcedureProfile> {
                 ("/使用者職氏名", preset_full_name()),
             ],
         ),
-        // --- 労働保険適用徴収 (3) ---
+        profile(
+            "0010002000000004",
+            "1箇月単位の変形労働時間制に関する協定届",
+            "労働基準",
+            vec![
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/使用者職氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010002000000005",
+            "定期健康診断結果報告書",
+            "労働基準",
+            vec![
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/常時使用労働者数", preset_employee_count()),
+                ("/産業医氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010002000000006",
+            "総括安全衛生管理者・安全管理者・衛生管理者・産業医選任報告",
+            "労働基準",
+            vec![
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/常時使用労働者数", preset_employee_count()),
+                ("/産業医氏名", preset_full_name()),
+            ],
+        ),
+        // --- 労働保険適用徴収 (6) ---
         profile(
             "0010003000000001",
             "労働保険 保険関係成立届",
@@ -321,6 +513,36 @@ pub fn builtin_procedure_profiles() -> Vec<ProcedureProfile> {
         profile(
             "0010003000000003",
             "労働保険 名称、所在地等変更届",
+            "労働保険適用徴収",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+            ],
+        ),
+        profile(
+            "0010003000000004",
+            "労働保険 代理人選任・解任届",
+            "労働保険適用徴収",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/事業の名称", preset_org_name()),
+                ("/事業主氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010003000000005",
+            "労働保険 一括有期事業開始届",
+            "労働保険適用徴収",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+            ],
+        ),
+        profile(
+            "0010003000000006",
+            "労働保険 継続事業一括認可・追加・取消申請書",
             "労働保険適用徴収",
             vec![
                 ("/労働保険番号", preset_establishment_number()),
@@ -384,12 +606,12 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn catalog_contains_18_unique_procedures_across_4_categories() {
+    fn catalog_contains_32_unique_procedures_across_4_categories() {
         let all = builtin_procedure_profiles();
-        assert_eq!(all.len(), 18);
+        assert_eq!(all.len(), 32);
 
         let ids: BTreeSet<&str> = all.iter().map(|p| p.proc_id.as_str()).collect();
-        assert_eq!(ids.len(), 18);
+        assert_eq!(ids.len(), 32);
 
         let cats: BTreeSet<&str> = all.iter().map(|p| p.category.as_str()).collect();
         assert_eq!(
@@ -398,35 +620,41 @@ mod tests {
         );
 
         assert_eq!(search_procedure_profiles(Some("賞与"), None).len(), 1);
-        assert_eq!(search_procedure_profiles(None, Some("労働基準")).len(), 3);
+        assert_eq!(search_procedure_profiles(None, Some("労働基準")).len(), 6);
+        assert_eq!(search_procedure_profiles(None, Some("雇用保険")).len(), 10);
+        assert_eq!(search_procedure_profiles(None, Some("社会保険")).len(), 10);
+        assert_eq!(search_procedure_profiles(None, Some("労働保険適用徴収")).len(), 6);
     }
 
     #[test]
-    fn applies_builtin_procedure_profile_across_categories() {
-        let emp_xml = r#"<雇用保険資格取得届>
-  <被保険者>
-    <被保険者氏名/>
-    <個人番号/>
-    <取得区分/>
-  </被保険者>
-</雇用保険資格取得届>"#
+    fn applies_high_volume_vocabularies_and_profiles() {
+        let ikuji_xml = r#"<育児休業給付金支給申請書>
+  <事業所番号/>
+  <被保険者番号/>
+  <被保険者氏名/>
+  <個人番号/>
+  <金融機関名/>
+  <預金種目/>
+  <口座番号/>
+</育児休業給付金支給申請書>"#
             .as_bytes();
-        let mut emp_schema = DynamicFormSchema::from_skeleton_xml(emp_xml).unwrap();
-        assert!(emp_schema.apply_procedure_profile("4950086801020000"));
-        assert!(emp_schema.fields[0].required);
-        assert_eq!(emp_schema.fields[1].constraints.as_ref().unwrap().max_length, Some(12));
-        assert_eq!(emp_schema.fields[2].options.len(), 2);
+        let mut schema = DynamicFormSchema::from_skeleton_xml(ikuji_xml).unwrap();
+        assert!(schema.apply_procedure_profile("4950086802010000"));
+        assert_eq!(schema.fields[1].vc_claim.as_deref(), Some("insured_person_number"));
+        assert_eq!(schema.fields[4].vc_claim.as_deref(), Some("bank_name"));
+        assert_eq!(schema.fields[5].options.len(), 2); // 預金種目: 普通 / 当座
+        assert_eq!(schema.fields[6].constraints.as_ref().unwrap().max_length, Some(8));
 
-        let choushu_xml = r#"<保険関係成立届>
-  <労働保険番号/>
+        let kenkou_xml = r#"<定期健康診断結果報告書>
   <事業の名称/>
   <事業場所在地/>
-  <事業主氏名/>
-</保険関係成立届>"#
+  <常時使用労働者数/>
+  <産業医氏名/>
+</定期健康診断結果報告書>"#
             .as_bytes();
-        let mut choushu_schema = DynamicFormSchema::from_skeleton_xml(choushu_xml).unwrap();
-        assert!(choushu_schema.apply_procedure_profile("0010003000000001"));
-        assert!(!choushu_schema.apply_procedure_profile("9999999999999999"));
-        assert!(choushu_schema.fields.iter().all(|f| f.required));
+        let mut k_schema = DynamicFormSchema::from_skeleton_xml(kenkou_xml).unwrap();
+        assert!(k_schema.apply_procedure_profile("0010002000000005"));
+        assert_eq!(k_schema.fields[2].field_type, FieldType::Number);
+        assert_eq!(k_schema.fields[2].vc_claim.as_deref(), Some("employee_count"));
     }
 }

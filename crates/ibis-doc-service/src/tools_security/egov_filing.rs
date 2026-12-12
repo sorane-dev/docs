@@ -15,10 +15,15 @@ pub(super) fn extract_egov_skeleton_schema(
     service: &mut Service,
     args: &Value,
 ) -> Result<Value, ToolError> {
-    crate::edit::only_known(args, &["path", "xml", "xsd_path"])?;
+    crate::edit::only_known(args, &["path", "xml", "xsd_path", "proc_id"])?;
     let bytes = load_xml_input(service, args)?;
     let mut schema = DynamicFormSchema::from_skeleton_xml(&bytes)
         .map_err(|e| ToolError::invalid(format!("failed to parse skeleton XML: {e}")))?;
+    if let Some(pid) = args.opt_str("proc_id")?
+        && !pid.trim().is_empty()
+    {
+        schema.apply_procedure_profile(pid);
+    }
     if let Some(raw_xsd) = args.opt_str("xsd_path")? {
         let resolved_xsd = paths::resolve(&service.allow_dirs, raw_xsd, &["xsd"], true)?;
         let xsd_bytes = fs::read(&resolved_xsd).map_err(|e| {
@@ -40,10 +45,18 @@ pub(super) fn fill_egov_skeleton_xml_tool(
     service: &mut Service,
     args: &Value,
 ) -> Result<Value, ToolError> {
-    crate::edit::only_known(args, &["path", "xml", "xsd_path", "vc_claims", "values", "output_path"])?;
+    crate::edit::only_known(
+        args,
+        &["path", "xml", "xsd_path", "proc_id", "vc_claims", "values", "output_path"],
+    )?;
     let bytes = load_xml_input(service, args)?;
     let mut schema = DynamicFormSchema::from_skeleton_xml(&bytes)
         .map_err(|e| ToolError::invalid(format!("failed to parse skeleton XML: {e}")))?;
+    if let Some(pid) = args.opt_str("proc_id")?
+        && !pid.trim().is_empty()
+    {
+        schema.apply_procedure_profile(pid);
+    }
     if let Some(raw_xsd) = args.opt_str("xsd_path")? {
         let resolved_xsd = paths::resolve(&service.allow_dirs, raw_xsd, &["xsd"], true)?;
         let xsd_bytes = fs::read(&resolved_xsd).map_err(|e| {

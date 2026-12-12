@@ -501,6 +501,16 @@ fn default_options_for_element(name: &str) -> Vec<FieldOption> {
                 label: "昭和".into(),
             },
         ],
+        "預金種目" | "口座種別" => vec![
+            FieldOption {
+                value: "1".into(),
+                label: "普通".into(),
+            },
+            FieldOption {
+                value: "2".into(),
+                label: "当座".into(),
+            },
+        ],
         _ => Vec::new(),
     }
 }
@@ -520,7 +530,11 @@ fn infer_field_type(name: &str, explicit_type: Option<&str>) -> FieldType {
         FieldType::Date
     } else if name.contains("金額")
         || name.contains("月額")
+        || name.contains("賃金")
+        || name.contains("賞与")
+        || name.contains("保険料")
         || name.contains("人数")
+        || name.contains("労働者数")
         || lower.contains("amount")
     {
         FieldType::Number
@@ -529,6 +543,8 @@ fn infer_field_type(name: &str, explicit_type: Option<&str>) -> FieldType {
     } else if name.contains("コード")
         || name.contains("番号")
         || name.contains("区分")
+        || name.contains("種別")
+        || name == "預金種目"
         || name == "性別"
         || name == "元号"
         || lower.ends_with("id")

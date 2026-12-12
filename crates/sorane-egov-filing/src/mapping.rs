@@ -26,8 +26,35 @@ pub fn infer_vc_claim(element_name: &str, xpath: &str) -> Option<String> {
             _ => {}
         }
     }
+    if xpath.contains("資格取得年月日") {
+        match n {
+            "元号" => return Some("qualification_date.era".into()),
+            "年" => return Some("qualification_date.wareki_year".into()),
+            "月" => return Some("qualification_date.month".into()),
+            "日" => return Some("qualification_date.day".into()),
+            _ => {}
+        }
+    }
+    if xpath.contains("資格喪失年月日") || xpath.contains("離職年月日") {
+        match n {
+            "元号" => return Some("loss_date.era".into()),
+            "年" => return Some("loss_date.wareki_year".into()),
+            "月" => return Some("loss_date.month".into()),
+            "日" => return Some("loss_date.day".into()),
+            _ => {}
+        }
+    }
     if n == "個人番号" || n == "マイナンバー" {
         return Some("my_number".into());
+    }
+    if n == "基礎年金番号" {
+        return Some("basic_pension_number".into());
+    }
+    if n == "被保険者番号" || n == "雇用保険被保険者番号" {
+        return Some("insured_person_number".into());
+    }
+    if n == "被保険者整理番号" || n == "整理番号" {
+        return Some("insured_serial_number".into());
     }
     if n == "氏" || n == "姓" || n == "漢字氏" {
         return Some("family_name".into());
@@ -40,6 +67,8 @@ pub fn infer_vc_claim(element_name: &str, xpath: &str) -> Option<String> {
         || n == "申請者氏名"
         || n == "事業主氏名"
         || n == "使用者職氏名"
+        || n == "産業医氏名"
+        || n == "衛生管理者氏名"
     {
         return Some("full_name".into());
     }
@@ -48,6 +77,12 @@ pub fn infer_vc_claim(element_name: &str, xpath: &str) -> Option<String> {
     }
     if n == "生年月日" {
         return Some("birth_date".into());
+    }
+    if n == "資格取得年月日" {
+        return Some("qualification_date".into());
+    }
+    if n == "資格喪失年月日" || n == "離職年月日" {
+        return Some("loss_date".into());
     }
     if n == "性別" {
         return Some("gender".into());
@@ -76,8 +111,29 @@ pub fn infer_vc_claim(element_name: &str, xpath: &str) -> Option<String> {
     if n == "事業所名称" || n == "事業の名称" || n == "法人名" || n == "名称" {
         return Some("organization_name".into());
     }
+    if n == "事業の種類" || n == "業種" {
+        return Some("industry_type".into());
+    }
     if n == "法人番号" {
         return Some("corporate_number".into());
+    }
+    if n == "金融機関名" || n == "銀行名" {
+        return Some("bank_name".into());
+    }
+    if n == "支店名" || n == "店舗名" {
+        return Some("branch_name".into());
+    }
+    if n == "預金種目" || n == "口座種別" {
+        return Some("account_type".into());
+    }
+    if n == "口座番号" {
+        return Some("account_number".into());
+    }
+    if n == "賃金月額" || n == "報酬月額" || n == "標準報酬月額" {
+        return Some("wage_amount".into());
+    }
+    if n == "労働者数" || n == "常時使用労働者数" || n == "受診労働者数" {
+        return Some("employee_count".into());
     }
     if xpath.ends_with("/申請者/氏名") {
         return Some("full_name".into());
@@ -120,13 +176,32 @@ pub fn to_full_width(input: &str) -> String {
         .collect()
 }
 
+fn resolve_wareki_part(claims: &BTreeMap<String, String>, base_key: &str, part: &str) -> Option<String> {
+    let iso = claims.get(base_key)?;
+    let (era, wy, m, d) = iso_to_wareki(iso)?;
+    let digits: String = iso.chars().filter(char::is_ascii_digit).collect();
+    match part {
+        "era" => Some(era.to_string()),
+        "wareki_year" => Some(format!("{wy:02}")),
+        "year" => Some(digits[0..4].to_string()),
+        "month" => Some(format!("{m:02}")),
+        "day" => Some(format!("{d:02}")),
+        _ => None,
+    }
+}
+
 /// Resolve a VC claim value from flat/nested VC claims, bridging syntax gaps such as:
 /// - `full_name` <- `family_name` + `" "` + `given_name`
 /// - `address.full` <- `address` or (`address.region` + `address.locality` + `address.street_address`)
-/// - `birth_date.{era, wareki_year, year, month, day}` <- `birth_date`
+/// - `{birth_date, qualification_date, loss_date}.{era, wareki_year, year, month, day}`
 pub fn resolve_claim_value(claims: &BTreeMap<String, String>, claim_key: &str) -> Option<String> {
     if let Some(direct) = claims.get(claim_key).filter(|v| !v.trim().is_empty()) {
         return Some(direct.clone());
+    }
+    if let Some((base, part)) = claim_key.split_once('.')
+        && matches!(base, "birth_date" | "qualification_date" | "loss_date")
+    {
+        return resolve_wareki_part(claims, base, part);
     }
     match claim_key {
         "full_name" => {
@@ -160,23 +235,6 @@ pub fn resolve_claim_value(claims: &BTreeMap<String, String>, claim_key: &str) -
                 None
             } else {
                 Some(parts.concat())
-            }
-        }
-        "birth_date.era"
-        | "birth_date.wareki_year"
-        | "birth_date.year"
-        | "birth_date.month"
-        | "birth_date.day" => {
-            let bday = claims.get("birth_date")?;
-            let (era, wy, m, d) = iso_to_wareki(bday)?;
-            let digits: String = bday.chars().filter(char::is_ascii_digit).collect();
-            match claim_key {
-                "birth_date.era" => Some(era.to_string()),
-                "birth_date.wareki_year" => Some(format!("{wy:02}")),
-                "birth_date.year" => Some(digits[0..4].to_string()),
-                "birth_date.month" => Some(format!("{m:02}")),
-                "birth_date.day" => Some(format!("{d:02}")),
-                _ => None,
             }
         }
         _ => None,
