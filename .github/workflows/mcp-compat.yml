@@ -43,6 +43,8 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: cargo test --locked -p ibis-mcp
       - name: Test document security and Binding IR service flows
+        env:
+          RUST_MIN_STACK: '16777216'
         shell: bash
         run: |
           set -euo pipefail
