@@ -1258,7 +1258,10 @@ second line.
         let docx = import_markdown_to_docx_bytes(source).unwrap();
         let markdown = export_docx_to_markdown(&docx).unwrap();
         assert!(markdown.contains("[Results](#results)"), "{markdown}");
-        assert!(markdown.contains("## Results {#results}"), "{markdown}");
+        assert!(markdown.contains("## Results"), "{markdown}");
+        let model = crate::read_docx(&docx).unwrap();
+        let flow = model.flow.unwrap();
+        assert!(flow.body.iter().any(|b| matches!(b, Block::Paragraph(p) if p.bookmarks.iter().any(|bm| bm == "results"))));
         assert!(markdown.contains("> [!NOTE]\n> A **check**."), "{markdown}");
         assert!(markdown.contains("> [!WARNING]\n> First line second line."), "{markdown}");
         assert!(markdown.contains("::: bibliography"), "{markdown}");

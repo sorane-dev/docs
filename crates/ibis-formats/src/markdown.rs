@@ -7966,6 +7966,19 @@ fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &RunFormat) -
             }
         }
 
+        if let Some((size, body)) = rest.strip_prefix(FORM_RUN_SIZE).and_then(|s| s.split_once(" -->"))
+            && let Ok(size) = size.parse::<u32>()
+            && (1..=14400).contains(&size)
+            && let Some((quoted, _)) = body.split_once(FORM_RUN_END)
+            && !quoted.contains(FORM_RUN_SIZE)
+        {
+            flush_plain(&mut plain, &mut out, base_fmt);
+            let format = RunFormat { size: Some(size), ..base_fmt.clone() };
+            out.extend(parse_inlines(quoted, ctx, &format));
+            i += rest.len() - body.len() + quoted.len() + FORM_RUN_END.len();
+            continue;
+        }
+
         // A comment or a style element inside a line: kept as written in a hidden run, not drawn (K0188). A space that follows one that comes after a space goes with it.
         if bytes[i] == b'<' {
             let mut len = hidden::span_len(rest);
@@ -7989,19 +8002,6 @@ fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &RunFormat) -
                 i += 1 + next_ch.len_utf8();
                 continue;
             }
-        }
-
-        if let Some((size, body)) = rest.strip_prefix(FORM_RUN_SIZE).and_then(|s| s.split_once(" -->"))
-            && let Ok(size) = size.parse::<u32>()
-            && (1..=14400).contains(&size)
-            && let Some((quoted, _)) = body.split_once(FORM_RUN_END)
-            && !quoted.contains(FORM_RUN_SIZE)
-        {
-            flush_plain(&mut plain, &mut out, base_fmt);
-            let format = RunFormat { size: Some(size), ..base_fmt.clone() };
-            out.extend(parse_inlines(quoted, ctx, &format));
-            i += rest.len() - body.len() + quoted.len() + FORM_RUN_END.len();
-            continue;
         }
 
         if let Some((id, _)) = rest.strip_prefix("{{form:").and_then(|body| body.split_once("}}"))

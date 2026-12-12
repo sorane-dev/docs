@@ -30,7 +30,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILDS = {
     "web": (os.path.join(ROOT, "www", "license.md"), "wasm32-unknown-unknown", "Web 版"),
     "macos": (os.path.join(ROOT, "crates", "ibis-office-app", "macos", "license.md"), "aarch64-apple-darwin", "macOS 版"),
-    "linux": (os.path.join(ROOT, "crates", "ibis-office-app", "linux", "license.md"), "x86_64-unknown-linux-gnu", "Linux 版"),
+    "linux": (os.path.join(ROOT, "crates", "ibis-office-app", "linux", "license.md"), os.environ.get("IBIS_LINUX_TARGET", "x86_64-unknown-linux-gnu"), "Linux 版"),
+    "android": (os.path.join(ROOT, "target", "third-party-android.md"), os.environ.get("IBIS_ANDROID_TARGET", "aarch64-linux-android"), "Android 版"),
+    "ios": (os.path.join(ROOT, "target", "third-party-ios.md"), os.environ.get("IBIS_IOS_TARGET", "aarch64-apple-ios"), "iOS 版"),
+    "windows": (os.path.join(ROOT, "crates", "ibis-office-app", "windows", "license.md"), "x86_64-pc-windows-msvc", "Windows 版"),
 }
 # What each build ships besides the app: the AppImage's runtime is in the Linux one.
 EXTRA_PACKAGES = {"linux": ["ibis-appimage"]}
@@ -38,14 +41,15 @@ OWN = {"ibis-office-app", "ibis-office-shell", "ibis-office-pptx", "ibis-office-
 
 
 def run(*args):
-    return subprocess.run(args, cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(args, cwd=ROOT, check=True, capture_output=True, text=True, encoding="utf-8").stdout
 
 
-def crates(target, extra=()):
+def crates(target, extra=(), mobile=False):
     tree = ""
     for package in ["ibis-office-app", *extra]:
         tree += run("cargo", "tree", "--locked", "-p", package, "--target", target,
-                    "-e", "normal", "--prefix", "none", "-f", "{p}")
+                    "-e", "normal", "--prefix", "none", "-f", "{p}",
+                    *(["--no-default-features"] if mobile else []))
     names = set()
     for line in tree.splitlines():
         m = re.match(r"(\S+) v(\S+)", line.strip())
@@ -104,6 +108,8 @@ def find_license_file(package, pattern):
 
 def main():
     builds = sys.argv[1:] or list(BUILDS)
+    if len(builds) != 1 and os.environ.get("IBIS_THIRD_PARTY_NOTICES"):
+        sys.exit("IBIS_THIRD_PARTY_NOTICES requires exactly one build")
     for build in builds:
         if build not in BUILDS:
             sys.exit(f"unknown build {build}: one of {', '.join(BUILDS)}")
@@ -143,7 +149,8 @@ def bundled_parts(build):
 
 def write(build):
     out_path, target, label = BUILDS[build]
-    packages = crates(target, EXTRA_PACKAGES.get(build, ()))
+    out_path = os.environ.get("IBIS_THIRD_PARTY_NOTICES") or out_path
+    packages = crates(target, EXTRA_PACKAGES.get(build, ()), mobile=build in ("android", "ios"))
     licences = {}
     rows = []
     notices = []
@@ -241,7 +248,7 @@ def write(build):
     vc_dir = os.path.join(ROOT, "crates", "ibis-doc-model", "data", "variant-clusters", "basic")
     vc_notice = open(os.path.join(vc_dir, "NOTICE.md"), encoding="utf-8").read().strip()
     vc_licenses = [(n, open(os.path.join(vc_dir, f"LICENSE-{n}.txt"), encoding="utf-8").read().strip()) for n in ("Mozc", "NIJL", "OpenCC", "Unicode")]
-    where = {"web": " Web 版（`www/`）", "macos": " macOS 版（`ibisOffice.app`）", "linux": " Linux 版（AppImage）"}[build]
+    where = {"web": " Web 版（`www/`）", "macos": " macOS 版（`ibisOffice.app`）", "linux": " Linux 版（AppImage）", "windows": " Windows 版", "android": " Android 版", "ios": " iOS 版"}[build]
     md = [f"# サードパーティのライセンス（{label}）",
           "",
           f"ibisOffice の{where}に含まれる、ibisOffice 以外の部品と、そのライセンスが求める表示です。"
@@ -313,6 +320,7 @@ def write(build):
     md += ["", "## ライセンス本文", "", "複数のライセンスから選べる部品は、MIT または Apache-2.0 を選んでいます。", ""]
     for ident, text in texts:
         md += [f"### {ident}", "", "```text", text, "```", ""]
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write("\n".join(md) + "\n")
     print(f"wrote {os.path.relpath(out_path, ROOT)}: {len(rows)} crates, {len(texts)} licence texts")

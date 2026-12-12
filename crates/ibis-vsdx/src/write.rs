@@ -821,8 +821,8 @@ mod tests {
             scene
                 .display_list
                 .iter()
-                .any(|cmd| matches!(cmd, ibis_pdf::DisplayCmd::DrawImage { .. })),
-            "expected DrawImage command from ForeignData bitmap"
+                .any(|cmd| matches!(cmd, ibis_pdf::DisplayCmd::DrawPicture { .. } | ibis_pdf::DisplayCmd::DrawImage { .. })),
+            "expected DrawPicture/DrawImage command from ForeignData bitmap"
         );
     }
 }

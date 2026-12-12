@@ -190,7 +190,7 @@ fn http_modern_requests_require_matching_standard_headers() {
         assert_eq!(answer["id"], 42);
         assert_eq!(answer["error"]["code"], -32020);
     }
-    let (status, answer) = post(port, &format!("127.0.0.1:{port}"), "mcp-method: tools/call\r\nMCP-NAME: app_list_documents\r\n", &body);
+    let (status, answer) = post(port, &format!("127.0.0.1:{port}"), "MCP-Protocol-Version: 2026-07-28\r\nmcp-method: tools/call\r\nMCP-NAME: app_list_documents\r\n", &body);
     assert_eq!(status, 200, "{answer}");
 }
 

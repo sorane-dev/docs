@@ -4861,17 +4861,14 @@ impl FlowParagraph {
             let style = styles.run_format(&base, run.char_style.as_deref(), &run.format).style();
             // A ruby whose base changed size keeps its オフセット (GitHub issue #380, R20): its raise moves as much as Word's raise of a new ruby
             // moves between the two sizes, so the ruby stays as far over its base, bigger or smaller (`ruby_offset`).
-            if let FlowRunKind::Ruby { raise, .. } = &mut run.kind
-                && style.size != run.style.size
-            {
-                *raise = ruby_raise_for_offset(ruby_offset(*raise, run.style.size), style.size);
+            if let FlowRunKind::Ruby { size, raise, .. } = &mut run.kind {
+                if *size == 0 && *raise == 0 {
+                    (*size, *raise) = default_ruby_metrics(style.size);
+                } else if style.size != run.style.size {
+                    *raise = ruby_raise_for_offset(ruby_offset(*raise, run.style.size), style.size);
+                }
             }
             run.style = style;
-            if let FlowRunKind::Ruby { size, raise, .. } = &mut run.kind
-                && *size == 0 && *raise == 0
-            {
-                (*size, *raise) = default_ruby_metrics(run.style.size);
-            }
         }
         let mut mark = base;
         mark.overlay(&self.mark_format);
