@@ -942,6 +942,41 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
+                name: "jpo_build_patent".into(),
+                description: "Convert a Markdown patent specification into JPO ST.96 XML and Internet Shutsugan HTML with filing validation.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "title": { "type": "string", "description": "Invention title (発明の名称)." },
+                        "applicant_name": { "type": "string", "description": "Applicant name (出願人氏名/名称)." },
+                        "markdown": { "type": "string", "description": "Markdown specification with headings (# 技術分野, # 実施形態, # 特許請求の範囲, # 要約)." }
+                    },
+                    "required": ["title", "applicant_name", "markdown"],
+                    "additionalProperties": false
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "cals_build_delivery".into(),
+                description: "Generate MLIT/municipal CALS/EC electronic delivery XMLs (INDEX_C.XML, DRAWING.XML, PHOTO.XML) and run filename/format preflight.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "meta": { "type": "object", "description": "CalsProjectMeta JSON." },
+                        "drawings": { "type": "array", "items": { "type": "object" } },
+                        "photos": { "type": "array", "items": { "type": "object" } },
+                        "reports": { "type": "array", "items": { "type": "object" } }
+                    },
+                    "required": ["meta"],
+                    "additionalProperties": false
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
                 name: "open_markdown_document".into(),
                 description: "Open a generated Markdown document (such as 新旧対照表, 改め文, 参照条文, 法律案要綱, or 理由) in ibisOffice as a DOCX document. Opens in a new tab by default; only use target='window' when the user explicitly requests a new window.".into(),
                 parameters: json!({
@@ -1032,6 +1067,24 @@ pub struct EtaxBuildXtxArgs {
     pub drafts: Option<Vec<sorane_etax::EtaxFormDraft>>,
     pub auto_koa110_year: Option<u16>,
     pub certificate_xmls: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+pub struct JpoBuildPatentArgs {
+    pub title: String,
+    pub applicant_name: String,
+    pub markdown: String,
+}
+
+#[derive(Deserialize)]
+pub struct CalsBuildDeliveryArgs {
+    pub meta: sorane_egov_filing::CalsProjectMeta,
+    #[serde(default)]
+    pub drawings: Vec<sorane_egov_filing::CalsDrawingEntry>,
+    #[serde(default)]
+    pub photos: Vec<sorane_egov_filing::CalsPhotoEntry>,
+    #[serde(default)]
+    pub reports: Vec<sorane_egov_filing::CalsReportEntry>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
