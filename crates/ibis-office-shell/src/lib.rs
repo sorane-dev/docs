@@ -108,6 +108,7 @@ mod card_wallet_location;
 pub mod card_evidence_cli;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub(crate) mod egov_filing_cli;
+pub(crate) mod egov_form_assistant;
 pub mod vc_transport;
 mod image_provenance;
 mod signature_ui;
