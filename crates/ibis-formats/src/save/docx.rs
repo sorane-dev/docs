@@ -3787,6 +3787,9 @@ impl Writer<'_> {
         // The runs of the copy that hold none of the new paragraph's text (a
         // floating shape, a field's result…) stay with the original.
         let runs_before: Vec<NodeId> = self.doc.descendants(node).into_iter().filter(|&n| self.doc.is_element(n) && self.doc.local_name(n) == "r").collect();
+        let marks_before: HashSet<NodeId> = self.doc.descendants(node).into_iter().filter(|&n| {
+            matches!(self.doc.local_name(n), "bookmarkStart" | "bookmarkEnd" | "commentRangeStart" | "commentRangeEnd" | "commentReference" | "permStart" | "permEnd" | "subDoc")
+        }).collect();
         let used = self.paragraph_runs(node, template, new, atoms)?;
         for r in runs_before {
             if !used.contains(&r) && self.doc.parent(r).is_some() {
@@ -3795,7 +3798,7 @@ impl Writer<'_> {
         }
         // What the copy must not keep goes before the new paragraph's own
         // marks (bookmarks, a field's start) are written.
-        self.clean_copy(node);
+        self.clean_copy(node, &marks_before, &used);
         let template = FlowParagraph { bookmarks: Vec::new(), field_start: None, field_end: false, section_break: ibis_doc_model::SectionBreak::None, section: None, subdoc: None, ..template.clone() };
         self.paragraph_props(node, &template, new)?;
         Ok(())
@@ -5496,7 +5499,7 @@ impl Writer<'_> {
 
     /// Remove from a copied paragraph what must be unique or belongs to the
     /// original (bookmarks, comment ranges, ids, a section break).
-    fn clean_copy(&mut self, p: NodeId) {
+    fn clean_copy(&mut self, p: NodeId, marks_before: &HashSet<NodeId>, used: &HashSet<NodeId>) {
         // (`w14:paraId` and `w14:textId` stay: `renew_para_ids` gave the copy its own when it was made.)
         if para_id_attr(self.doc, p, "paraId").is_none()
             && let Some((name, _)) = para_id_attr(self.doc, p, "textId")
@@ -5507,7 +5510,7 @@ impl Writer<'_> {
             self.doc.remove_attr(p, attr);
         }
         for node in self.doc.descendants(p) {
-            if matches!(self.doc.local_name(node), "bookmarkStart" | "bookmarkEnd" | "commentRangeStart" | "commentRangeEnd" | "commentReference" | "permStart" | "permEnd" | "subDoc") {
+            if marks_before.contains(&node) && !used.contains(&node) && self.doc.parent(node).is_some() {
                 self.doc.detach(node);
             }
         }
