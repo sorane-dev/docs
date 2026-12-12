@@ -208,7 +208,12 @@ impl BaseEditor {
 
     /// What is known of this document for the choice of what is written under a name (`ibis_formats::save_format::choose`, the one choice of every save).
     pub fn save_facts(&self) -> ibis_formats::save_format::SaveFacts {
-        ibis_formats::save_format::SaveFacts { kind: ibis_formats::Kind::of(self.presentation()), marp: self.presentation().marp.is_some(), law: self.has_law_source() }
+        ibis_formats::save_format::SaveFacts {
+            kind: ibis_formats::Kind::of(self.presentation()),
+            marp: self.presentation().marp.is_some()
+                || self.source.as_ref().is_some_and(|s| s.is_generated_from_markdown()),
+            law: self.has_law_source(),
+        }
     }
 
     /// The sheet shown (what a workbook written as .csv or .tsv is).

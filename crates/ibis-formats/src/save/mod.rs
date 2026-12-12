@@ -699,6 +699,10 @@ impl Source {
         self.generated_from_markdown = true;
     }
 
+    pub fn is_generated_from_markdown(&self) -> bool {
+        self.generated_from_markdown
+    }
+
     /// Set the exact Markdown backing a parsed flow for subsequent source-map edits.
     pub fn set_original_markdown(
         &mut self,

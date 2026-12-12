@@ -115,7 +115,14 @@ pub fn plan(request: &SaveRequest) -> Result<Planned, SaveError> {
             };
             made(bytes, false)
         }
-        SaveFormat::MarpMarkdown => made(ibis_formats::marp::write::write(model).into_bytes(), false),
+        SaveFormat::MarpMarkdown => {
+            let bytes = if model.marp.is_some() {
+                ibis_formats::marp::write::write(model).into_bytes()
+            } else {
+                ibis_formats::markdown::export_presentation_to_markdown(model).map(String::into_bytes).map_err(failed)?
+            };
+            made(bytes, false)
+        }
         SaveFormat::LawXml => made(ibis_lawtext::export_presentation_to_law_xml(model).map_err(failed)?.into_bytes(), false),
         SaveFormat::Lawtext => made(ibis_lawtext::export_presentation_to_lawtext(model).map_err(failed)?.into_bytes(), false),
         SaveFormat::Csv => made(ibis_formats::csv::sheet_to_csv(model, request.sheet), false),

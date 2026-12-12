@@ -28,7 +28,7 @@ def main():
         plex = Path(args.plex).read_bytes() if args.plex else None
 
     text = notice.decode("utf-8").replace("\r\n", "\n")
-    required = ["## 依存元の帰属表示と個別ライセンス"]
+    required = ["## 著作権表示", "## ライセンス本文"]
     if args.desktop:
         required += [
             "Apache Arrow\nCopyright",
