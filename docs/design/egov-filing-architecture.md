@@ -135,7 +135,7 @@ ZIP 書き込みにはワークスペース既存の `ibis_ooxml::zip::Writer` �
 
 - **新規コードの配置**: `crates/sorane-egov-filing` のみに実装し、`Cargo.toml` のワークスペースメンバーとして登録する。
 - **既存クレートへの影響**: ゼロ（`ibis-formats` / `ibis-office-shell` / `ibis-ooxml` は変更不要）。
-- **今後の UI / CLI 接続**:
-  1. `sorane-card` CLI への JPKI `XmlSigner` アダプタ追加と `egov-submit` サブコマンド化
-  2. `ibis-office-shell` のフォーム画面・MCP ツールからの `DynamicFormSchema` 呼び出し（薄いアダプタのみ）
-  3. `worker/egov-shinsei.ts` の Cloudflare Worker ルーティング追加
+- **実装済みの UI / CLI / Worker 接続**:
+  1. `sorane-card` CLI（`crates/ibis-office-shell/src/egov_filing_cli.rs`）への JPKI `JpkiXmlSigner` アダプタ追加と `egov-pack` / `egov-submit` / `egov-status` サブコマンド化
+  2. `ibis-doc-service` MCP ツール（`crates/ibis-doc-service/src/tools_security/egov_filing.rs`）の `app_extract_egov_skeleton_schema` / `app_fill_egov_skeleton_xml` / `app_build_egov_package` 追加
+  3. `worker/egov-shinsei.ts`（`worker/index.ts`・`wrangler.jsonc`）の Cloudflare Worker プロキシ追加
