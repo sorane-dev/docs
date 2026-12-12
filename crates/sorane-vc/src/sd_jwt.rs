@@ -1399,10 +1399,16 @@ fn collect_resolved_disclosures(
         if k == "_sd" || k == "_sd_alg" {
             continue;
         }
-        if let ClaimValue::Object(child) = v {
-            let mut next_prefix = prefix.to_vec();
-            next_prefix.push(k.clone());
-            collect_resolved_disclosures(child, &next_prefix, ancestors, by_digest, out);
+        let mut next_prefix = prefix.to_vec();
+        next_prefix.push(k.clone());
+        match v {
+            ClaimValue::Object(child) => {
+                collect_resolved_disclosures(child, &next_prefix, ancestors, by_digest, out);
+            }
+            ClaimValue::Array(items) => {
+                collect_resolved_array_disclosures(items, &next_prefix, ancestors, by_digest, out);
+            }
+            _ => {}
         }
     }
     if let Some(ClaimValue::Array(digests)) = obj.get("_sd") {
@@ -1422,11 +1428,66 @@ fn collect_resolved_disclosures(
                 value: val.clone(),
                 ancestors: ancestors.to_vec(),
             });
-            if let ClaimValue::Object(child) = val {
-                let mut next_ancestors = ancestors.to_vec();
-                next_ancestors.push(encoded.clone());
-                collect_resolved_disclosures(child, &next_prefix, &next_ancestors, by_digest, out);
+            let mut next_ancestors = ancestors.to_vec();
+            next_ancestors.push(encoded.clone());
+            match val {
+                ClaimValue::Object(child) => {
+                    collect_resolved_disclosures(child, &next_prefix, &next_ancestors, by_digest, out);
+                }
+                ClaimValue::Array(items) => {
+                    collect_resolved_array_disclosures(items, &next_prefix, &next_ancestors, by_digest, out);
+                }
+                _ => {}
             }
+        }
+    }
+}
+
+fn collect_resolved_array_disclosures(
+    items: &[ClaimValue],
+    prefix: &[String],
+    ancestors: &[String],
+    by_digest: &BTreeMap<String, (String, Option<String>, ClaimValue)>,
+    out: &mut Vec<ResolvedDisclosure>,
+) {
+    if prefix.len() >= 32 {
+        return;
+    }
+    for (idx, item) in items.iter().enumerate() {
+        let mut elem_prefix = prefix.to_vec();
+        elem_prefix.push(idx.to_string());
+        match item {
+            ClaimValue::Object(elem_obj) => {
+                if elem_obj.len() == 1
+                    && let Some(ClaimValue::String(digest)) = elem_obj.get("...")
+                {
+                    if let Some((encoded, None, val)) = by_digest.get(digest.as_str()) {
+                        out.push(ResolvedDisclosure {
+                            path_str: elem_prefix.join("."),
+                            encoded: encoded.clone(),
+                            value: val.clone(),
+                            ancestors: ancestors.to_vec(),
+                        });
+                        let mut next_ancestors = ancestors.to_vec();
+                        next_ancestors.push(encoded.clone());
+                        match val {
+                            ClaimValue::Object(child) => {
+                                collect_resolved_disclosures(child, &elem_prefix, &next_ancestors, by_digest, out);
+                            }
+                            ClaimValue::Array(nested_items) => {
+                                collect_resolved_array_disclosures(nested_items, &elem_prefix, &next_ancestors, by_digest, out);
+                            }
+                            _ => {}
+                        }
+                    }
+                } else {
+                    collect_resolved_disclosures(elem_obj, &elem_prefix, ancestors, by_digest, out);
+                }
+            }
+            ClaimValue::Array(nested_items) => {
+                collect_resolved_array_disclosures(nested_items, &elem_prefix, ancestors, by_digest, out);
+            }
+            _ => {}
         }
     }
 }
@@ -1453,6 +1514,15 @@ fn inspect_sd_jwt_disclosures(
         .as_object()
         .ok_or_else(|| "JWT payload must be a JSON object".to_string())?
         .clone();
+
+    if let Some(alg_val) = payload_obj.get("_sd_alg") {
+        let alg = alg_val
+            .as_str()
+            .ok_or_else(|| "_sd_alg must be a string".to_string())?;
+        if alg != "sha-256" {
+            return Err(format!("unsupported _sd_alg '{alg}'"));
+        }
+    }
 
     let mut raw_disclosures = Vec::new();
     let mut by_digest: BTreeMap<String, (String, Option<String>, ClaimValue)> = BTreeMap::new();
@@ -1481,11 +1551,17 @@ fn inspect_sd_jwt_disclosures(
                     .as_str()
                     .ok_or_else(|| format!("disclosure #{idx} claim name must be a string"))?
                     .to_string();
+                if name == "_sd" || name == "..." {
+                    return Err(format!("forbidden claim name '{name}' in disclosure #{idx}"));
+                }
                 (p.to_string(), Some(name), arr[2].clone())
             }
             2 => (p.to_string(), None, arr[1].clone()),
             _ => return Err(format!("disclosure #{idx} must have 2 or 3 elements")),
         };
+        if by_digest.contains_key(&digest) {
+            return Err(format!("duplicate disclosure digest in disclosure #{idx}"));
+        }
         raw_disclosures.push(p.to_string());
         by_digest.insert(digest, entry);
     }
