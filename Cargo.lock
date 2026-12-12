@@ -18204,6 +18204,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sorane-etax"
+version = "0.8.0"
+dependencies = [
+ "ibis-ooxml",
+ "roxmltree 0.21.1",
+ "rsa",
+ "serde",
+ "sha2 0.10.9",
+ "sorane-egov-filing",
+]
+
+[[package]]
 name = "sorane-format-kit"
 version = "0.8.0"
 dependencies = [
