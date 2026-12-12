@@ -44,4 +44,15 @@
 | :--- | :--- |
 | `crates/ibis-formats` (`etax.rs`) | `.etax` / `.xtx` 判定、Markdown / SVG プレビュー（upstream 既存資産） |
 | `crates/sorane-egov-filing` | Pure-Rust XML-DSig (`XmlSigner`)、和暦変換 (`iso_to_wareki`)、XSD・動的フォーム IR |
-| `crates/sorane-etax`（新規） | `.xtx` `<DATA>`/`<IT>`/`<CATALOG>`/`<CONTENTS>` 構築、控除証明書 XML 集計、署名付き `.xtx` 出力 |
+| `crates/sorane-etax` | `.xtx` `<DATA>`/`<IT>`/`<CATALOG>`/`<CONTENTS>` 構築、控除証明書 XML 集計（`TEG800`/`TEG810`/`TEG700`）、確定申告様式（`KOA110`/`SHZ010`/`HOZ600`）生成、署名付き `.xtx` 出力 |
+
+---
+
+## 4. 実装済みの CLI / MCP 導線
+
+- **`sorane-card` CLI**（`crates/ibis-office-shell/src/egov_filing_cli.rs`）:
+  - `sorane-card etax-deduction CERT.xml [CERT2.xml ...]`: 控除証明書の解析・合算
+  - `sorane-card etax-build MANIFEST.json OUTPUT.xtx [--sign [READER]]`: `.xtx` 生成・JPKI XML-DSig 署名
+- **`ibis-doc-service` MCP ツール**（`crates/ibis-doc-service/src/tools_security/egov_filing.rs`）:
+  - `app_inspect_etax_deduction`: 控除証明書 XML 解析・合算
+  - `app_build_etax_xtx`: `.xtx` `<DATA>` XML 生成
