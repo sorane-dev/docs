@@ -9,7 +9,6 @@ import { startLocalBrowserWorker } from './local-browser-worker.mjs';
 
 const credential = (await readFile(new URL('../test/fixtures/structured-preview/training.sd-jwt', import.meta.url), 'utf8')).trim();
 const modal = '#sorane-vc-import-modal';
-const inbox = '**/api/relay/v1/inbox?*';
 const challenge = 'sorane Web VC browser fixture';
 const artifacts = process.env.IBIS_HTML_ARTIFACTS;
 const audience = 'https://verifier.example.invalid';
@@ -32,30 +31,25 @@ async function openImport(page) {
   await page.locator(`${modal} [data-qr-box] svg`).waitFor();
   const uri = new URL(await page.locator(`${modal} input[readonly]`).inputValue());
   assert.equal(uri.origin, new URL(page.url()).origin);
-  assert.equal(uri.pathname, '/spot/');
-  assert.equal(uri.searchParams.get('relay'), uri.origin);
+  assert.equal(uri.pathname, '/');
   assert.ok(uri.searchParams.get('nonce'));
-  assert.match(uri.searchParams.get('tenant_id'), /^k1\./);
+  assert.equal(uri.searchParams.get('relay'), null);
   return uri;
 }
 
-async function sendFromWallet(wallet, uri) {
+async function encryptFromWallet(wallet, uri) {
   const encrypted = await wallet.evaluate(async ({ publicKey, credentialText }) => {
     const { encryptCrossDevicePayload } = await import('/sorane-webcrypto-vc.js');
     return encryptCrossDevicePayload(publicKey, credentialText);
   }, { publicKey: JSON.parse(uri.searchParams.get('epk')), credentialText: credential });
-  const envelope = `spot1:${JSON.stringify(encrypted)}`;
-  assert.ok(!envelope.includes(credential), 'Wallet must send ciphertext');
-  const envelopeId = createHash('sha256').update(envelope).digest('hex');
-  const response = await wallet.request.post(new URL('/api/relay/v1/submit', uri).href, {
-    data: {
-      tenant_id: uri.searchParams.get('tenant_id'),
-      items: [{ envelope_id: envelopeId, form_id: uri.searchParams.get('vc_session'), envelope }],
-    },
-  });
-  assert.equal(response.status(), 200);
-  assert.deepEqual((await response.json()).accepted, [envelopeId]);
-  return envelopeId;
+  const envelope = JSON.stringify(encrypted);
+  assert.ok(!envelope.includes(credential), 'The envelope must contain ciphertext');
+  return envelope;
+}
+
+async function pasteEnvelope(page, envelope) {
+  await page.locator(`${modal} [data-payload]`).fill(envelope);
+  await page.locator(`${modal} [data-import]`).click();
 }
 
 async function copyPresentation(page) {
@@ -158,25 +152,22 @@ try {
   }, { path: requestPath, text: requestNote });
 
   const wallet = await browser.newPage({ isMobile: true, hasTouch: true, serviceWorkers: 'block' });
-  await wallet.goto(new URL('/spot/', worker.url).href, { waitUntil: 'domcontentloaded' });
+  const walletUrl = new URL('/vc-wallet-browser-fixture', worker.url).href;
+  await wallet.route(walletUrl, (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Wallet fixture</title>' }));
+  await wallet.goto(walletUrl, { waitUntil: 'domcontentloaded' });
 
-  // Hold a real, successful poll response until the user has closed the import.
-  const heldPoll = Promise.withResolvers();
-  await page.route(inbox, (route) => heldPoll.resolve(route), { times: 1 });
-  const [cancelled] = await Promise.all([openImport(page), page.waitForRequest(inbox)]);
-  const cancelledEnvelope = await sendFromWallet(wallet, cancelled);
-  const route = await heldPoll.promise;
-  const lateResponse = await route.fetch({ timeout: 10_000 });
-  assert.equal(lateResponse.status(), 200);
-  assert.deepEqual((await lateResponse.json()).items.map((item) => item.envelope_id), [cancelledEnvelope]);
+  const cancelled = await openImport(page);
+  const staleEnvelope = await encryptFromWallet(wallet, cancelled);
   await page.locator(modal).getByRole('button', { name: '閉じる', exact: true }).click();
   await page.locator(modal).waitFor({ state: 'detached' });
-  await route.fulfill({ response: lateResponse });
 
-  // Complete a fresh session and observe the credential delivered to the app.
+  // A fresh session can decrypt only the envelope addressed to its QR key.
   const active = await openImport(page);
   assert.notEqual(active.searchParams.get('vc_session'), cancelled.searchParams.get('vc_session'));
-  await sendFromWallet(wallet, active);
+  await pasteEnvelope(page, staleEnvelope);
+  await page.locator(`${modal} [data-status][style*="rgb(185, 28, 28)"]`).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.vcImports), []);
+  await pasteEnvelope(page, await encryptFromWallet(wallet, active));
   await page.locator(modal).getByText('取り込み完了', { exact: false }).waitFor();
   await page.locator(modal).waitFor({ state: 'detached' });
   const imported = await page.evaluate(() => window.vcImports);
@@ -187,7 +178,7 @@ try {
   const presentation = await copyPresentation(page);
   await checkPresentationAndHolderKey(page, presentation);
   assert.deepEqual(errors, [], 'Unexpected Web VC page errors');
-  console.log('Web VC browser E2E passed: Wallet fixture -> relay -> Form Assist -> selective presentation, cancellation and persisted holder key');
+  console.log('Web VC browser E2E passed: encrypted envelope import, stale session rejection, selective presentation and persisted holder key');
 } catch (error) {
   if (artifacts && page) {
     await mkdir(artifacts, { recursive: true });

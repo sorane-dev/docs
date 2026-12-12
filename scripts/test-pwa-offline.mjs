@@ -277,7 +277,7 @@ try {
     });
     const editB2 = async (value) => {
       await csvPage.locator('canvas').first().click({ position: { x: 105, y: 230 } });
-      await csvPage.keyboard.press('ControlOrMeta+Home');
+      await csvPage.keyboard.press('Control+Home');
       await csvPage.keyboard.press('ArrowRight');
       await csvPage.keyboard.press('ArrowDown');
       await csvPage.keyboard.type(value, { delay: 40 });
