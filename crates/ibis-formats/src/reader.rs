@@ -3380,7 +3380,7 @@ pub(crate) async fn read_xlsx_core(package: &Package<'_>, records: Option<&[Vec<
             Some(ibis_doc_model::query::decode_queries(doc.root_element().text().unwrap_or("")))
         })
         .unwrap_or_default();
-    let query_reports = main_rels.values()
+    let query_reports: std::collections::BTreeMap<String, serde_json::Value> = main_rels.values()
         .filter(|rel| !rel.external && rel.kind.ends_with("/customXml"))
         .filter_map(|rel| package.read(&rel.target).ok())
         .filter(|bytes| bytes.len() <= 4 * 1024 * 1024)

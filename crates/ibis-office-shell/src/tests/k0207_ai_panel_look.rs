@@ -72,7 +72,7 @@ fn fake(fail_from: usize) -> FakeAi {
 fn open_on(url: &str, file: &str) -> Scenario {
     use crate::ai::connection::{self, ApplyMode, Connection, Service, Status};
     connection::replace_vault_for_scenarios();
-    connection::save(&Connection { id: "k207".into(), name: CONNECTION.into(), service: Service::Compat, base_url: url.to_string(), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&Connection { id: "k207".into(), name: CONNECTION.into(), service: Service::Compat, base_url: url.to_string(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     connection::select("k207");
     connection::set_last_model("k207", MODEL);
     connection::set_apply_mode(ApplyMode::Auto);

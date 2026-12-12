@@ -421,7 +421,7 @@ fn split_table_cell(service: &mut Service, args: &Value) -> Result<Value, ToolEr
 }
 
 /// The line `docx_set_table_borders` puts, as Word writes it (K0157 O1: `w:val`, `w:sz` in eighths of a point, `w:color` or `auto`, `w:themeColor`); `None` for none.
-fn docx_line(open: &crate::service::Open, b: &crate::table_args::Borders) -> Result<Option<ibis_doc_model::flow::FlowBorder>, ToolError> {
+fn docx_line(open: &crate::service::ToolDocument, b: &crate::table_args::Borders) -> Result<Option<ibis_doc_model::flow::FlowBorder>, ToolError> {
     use crate::table_args::LineStyle as L;
     use ibis_doc_model::flow::{BorderStyle, FlowBorder};
     let Some(style) = b.style else { return Ok(None) };
@@ -453,7 +453,7 @@ fn set_table_borders(service: &mut Service, args: &Value) -> Result<Value, ToolE
     only_known(args, &known)?;
     let n = args.usize_arg("table")?;
     let line = {
-        let open = service.open_document(args.str_arg("document_id")?)?;
+        let open = service.tool_document(args.str_arg("document_id")?)?;
         let tables = body_tables(flow_of(open)?);
         let t = tables.get(n).ok_or_else(|| ToolError::new("out_of_range", format!("table {n}: the body has {} tables", tables.len())))?;
         let b = crate::table_args::borders(args, t.rows.len(), t.columns.len())?;

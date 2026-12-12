@@ -155,17 +155,21 @@ fn runs_with_offsets(p: &FlowParagraph) -> impl Iterator<Item = (usize, &ibis_do
 }
 
 fn list_hyperlinks(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    let open = service.open_document(args.str_arg("document_id")?)?;
+    let open = service.tool_document(args.str_arg("document_id")?)?;
     let flow = flow_of(open)?;
     let mut links: Vec<Value> = Vec::new();
     for (n, p) in body_paragraphs(flow).into_iter().enumerate() {
         // Neighbouring runs of one link (a link whose words are formatted differently) are one link.
         let mut current: Option<(usize, usize, Link, String)> = None;
         let flush = |c: &mut Option<(usize, usize, Link, String)>, links: &mut Vec<Value>| {
-            if let Some((offset, length, link, text)) = c.take() {
+            if let Some((offset, length, mut link, text)) = c.take() {
+                while let Link::Titled { target, .. } = link {
+                    link = *target;
+                }
                 let (key, target) = match link {
                     Link::Url(u) => ("url", u),
                     Link::Anchor(a) => ("bookmark", a),
+                    Link::Titled { .. } => unreachable!(),
                 };
                 links.push(json!({ "paragraph": n, "offset": offset, "length": length, "text": text, key: target }));
             }

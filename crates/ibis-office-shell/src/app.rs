@@ -358,7 +358,7 @@ pub fn open_tab_or_window_with(cx: &mut App, setup: impl FnOnce(&mut BaseEditor,
         Ok(()) => return,
         Err(setup) => setup,
     };
-    open_window_sized(1280., true, false, cx, setup);
+    open_window_sized(true, false, cx, setup);
 }
 
 /// Open a History tab in the active workspace window (or a new window).
@@ -557,7 +557,7 @@ pub(crate) fn resize_to_document_size(window: &mut Window, cx: &mut App) {
 
 /// Keep `bounds` on `display` as the size and place of the next window.
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn keep_bounds(bounds: Bounds<Pixels>, display: Option<String>) {
+pub fn keep_bounds(bounds: Bounds<Pixels>, display: Option<String>) {
     write_bounds(rounded(bounds), display);
 }
 
@@ -631,6 +631,22 @@ fn start_window_bounds(cx: &mut App) -> (Bounds<Pixels>, Option<DisplayId>) {
     let v = display.visible_bounds();
     let (x, y, w, h) = crate::window_cascade::start_window_in((f32::from(v.origin.x), f32::from(v.origin.y), f32::from(v.size.width), f32::from(v.size.height)), wanted);
     (Bounds::new(point(px(x), px(y)), size(px(w), px(h))), Some(display.id()))
+}
+
+pub fn window_options_for(_width: f32, remember: bool, cx: &mut App) -> WindowOptions {
+    let own = if remember { document_bounds(cx) } else { start_window_bounds(cx) };
+    let mut options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(own.0)),
+        display_id: own.1,
+        titlebar: Some(TitlebarOptions {
+            appears_transparent: true,
+            ..Default::default()
+        }),
+        focus: !crate::front::background(),
+        ..Default::default()
+    };
+    linux_desktop::identify(&mut options);
+    options
 }
 
 /// `open_window_sized`, the one place every way to a new window goes through (⌘N, the menus, the command search, a file the system hands over, the MCP). A window that is to be a step from the one in

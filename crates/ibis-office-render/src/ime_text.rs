@@ -150,3 +150,28 @@ pub fn paint_span(window: &mut Window, origin: Point<Pixels>, k: f32, style: Und
     let shapes = underline_shapes(style, size_pt, 0.0, width_px / k, baseline_px / k);
     paint_shapes(window, origin, k, &shapes, color);
 }
+
+pub(crate) fn paint_line(window: &mut Window, origin: Point<Pixels>, cells: &[(f32, f32, usize)], spans: &[ImeSpan], size_pt: f32, k: f32, baseline_px: f32, color: Hsla) {
+    for (style, from, to) in runs(cells, spans) {
+        let shapes = underline_shapes(style, size_pt, from / k, (to - from) / k, baseline_px / k);
+        paint_shapes(window, origin, k, &shapes, color);
+    }
+}
+
+pub fn paint_column(window: &mut Window, origin: Point<Pixels>, cells: &[(f32, f32, usize)], spans: &[ImeSpan], size_pt: f32, k: f32, baseline_x_px: f32, color: Hsla) {
+    for (style, from, to) in runs(cells, spans) {
+        let (boxes, strokes) = underline_shapes(style, size_pt, from / k, (to - from) / k, 0.0);
+        for [x, y, w, h] in boxes {
+            let left = baseline_x_px + y * k;
+            window.paint_quad(fill(Bounds::new(origin + point(px(left), px(x * k)), size(px((h * k).max(1.0)), px(w * k))), color));
+        }
+        for [x, y, x2, y2, w] in strokes {
+            let mut path = PathBuilder::stroke(px((w * k).max(1.0)));
+            path.move_to(origin + point(px(baseline_x_px + y * k), px(x * k)));
+            path.line_to(origin + point(px(baseline_x_px + y2 * k), px(x2 * k)));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        }
+    }
+}

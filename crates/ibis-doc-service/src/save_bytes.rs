@@ -100,8 +100,8 @@ pub fn plan(request: &SaveRequest) -> Result<Planned, SaveError> {
         }
         SaveFormat::Markdown => made(ibis_formats::docx_convert::export_docx_format(model, ibis_formats::docx_convert::DocxConvertFormat::Markdown).map_err(failed)?, false),
         SaveFormat::MarpMarkdown => made(ibis_formats::marp::write::write(model).into_bytes(), false),
-        SaveFormat::LawXml => made(ibis_formats::lawtext::export_presentation_to_law_xml(model).map_err(failed)?.into_bytes(), false),
-        SaveFormat::Lawtext => made(ibis_formats::lawtext::export_presentation_to_lawtext(model).map_err(failed)?.into_bytes(), false),
+        SaveFormat::LawXml => made(ibis_lawtext::export_presentation_to_law_xml(model).map_err(failed)?.into_bytes(), false),
+        SaveFormat::Lawtext => made(ibis_lawtext::export_presentation_to_lawtext(model).map_err(failed)?.into_bytes(), false),
         SaveFormat::Csv => made(ibis_formats::csv::sheet_to_csv(model, request.sheet), false),
         SaveFormat::Tsv => made(ibis_formats::csv::sheet_to_tsv(model, request.sheet), false),
         SaveFormat::Xls => {

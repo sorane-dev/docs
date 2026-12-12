@@ -59,7 +59,7 @@ const LONG: &str = "alpha bravo charlie delta echo foxtrot golf hotel india juli
 fn open_panel_on(file: &str) -> Scenario {
     use crate::ai::connection::{self, Connection, Service, Status};
     connection::replace_vault_for_scenarios();
-    connection::save(&Connection { id: "k193".into(), name: "k193".into(), service: Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&Connection { id: "k193".into(), name: "k193".into(), service: Service::Compat, base_url: "http://127.0.0.1:9/v1".into(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     connection::select("k193");
     let mut s = Scenario::open(file);
     s.size(1200., 800.);
@@ -604,7 +604,7 @@ fn open_panel_with_fake(script: crate::ai::client::fake::Script) -> (Scenario, c
     use crate::ai::connection::{self, Connection, Service, Status};
     connection::replace_vault_for_scenarios();
     let fake = FakeAi::start(script);
-    connection::save(&Connection { id: "k193f".into(), name: "k193f".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&Connection { id: "k193f".into(), name: "k193f".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     connection::select("k193f");
     let mut s = Scenario::open("test/editing/xlsx-sales.xlsx");
     s.size(1200., 800.);

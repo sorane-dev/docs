@@ -33,7 +33,6 @@ ibis-odf.workspace = true
 ibis-pdf = { path = "../ibis-pdf", features = ["interpret"] }
 ibis-ocr = { workspace = true, default-features = false }
 ibis-asr = { workspace = true, default-features = false }
-ibis-doc-service.workspace = true
 ibis-ofd.workspace = true
 ibis-xps.workspace = true
 ibis-vsdx.workspace = true

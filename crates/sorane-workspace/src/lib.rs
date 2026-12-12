@@ -76,7 +76,7 @@ impl WorkspaceWindowFactory for SoraneWindowFactory {
                         WindowBounds::Windowed(bounds)
                         | WindowBounds::Maximized(bounds)
                         | WindowBounds::Fullscreen(bounds) => {
-                            ibis_office_shell::app::keep_bounds(bounds);
+                            ibis_office_shell::app::keep_bounds(bounds, None);
                         }
                     }
                 }

@@ -1162,7 +1162,7 @@ impl BaseEditor {
         let (initial, source_map, law_sections, law_lint, original_law_xml) =
             self.render_initial_source_for_dialect(dialect, &flow_arc, None);
         let readonly = self.is_read_only()
-            || self.is_jtd_read_only()
+            || self.is_foreign_read_only()
             || self.is_viewing_mode()
             || self.is_protection_read_only();
 
@@ -2045,7 +2045,7 @@ impl BaseEditor {
 
         let sync_active = mode == MarkdownViewMode::Split;
         let copilot_readonly = self.is_read_only()
-            || self.is_jtd_read_only()
+            || self.is_foreign_read_only()
             || self.is_viewing_mode()
             || self.is_protection_read_only()
             || mode == MarkdownViewMode::Visual;
@@ -2259,7 +2259,7 @@ impl BaseEditor {
         };
         let theme = cx.theme().clone();
         let readonly = self.is_read_only()
-            || self.is_jtd_read_only()
+            || self.is_foreign_read_only()
             || self.is_viewing_mode()
             || self.is_protection_read_only();
         let last_error = ms.last_error.clone();

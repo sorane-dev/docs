@@ -537,39 +537,6 @@ impl FormatEditor for Presentation {
         None
     }
 
-    /// A presentation as .odp (OpenDocument), as a template, as a slide show (.ppsx) and as .pptx (whatever it was opened as).
-    #[cfg(not(target_family = "wasm"))]
-    fn bytes_for_path(editor: &BaseEditor, path: &std::path::Path, source: &ibis_formats::Source, copy: bool) -> Option<Result<crate::shell::format::FileBytes, String>> {
-        use crate::shell::format::FileBytes;
-        // Every kind of file made here (.odp, templates, slide shows, packages) is refused while the master view or the notes formatting is open.
-        if let Some(why) = Self::save_refused(editor) {
-            return Some(Err(why));
-        }
-        let extension = path.extension()?;
-        if extension.eq_ignore_ascii_case("odp") {
-            // Saved, the file's password encrypts it; a copy is left as it is (as the shell did before the formats were cut apart).
-            return Some(ibis_odf::write_odp(editor.presentation()).map(|bytes| FileBytes { bytes, protect: !copy, note: None }).map_err(|e| e.to_string()));
-        }
-        if let Some(name) = path.file_name().and_then(|n| n.to_str())
-            && let Some(res) = Self::source_bytes_for_name(editor, name, source)
-        {
-            return Some(res);
-        }
-        fn package<E: ToString>(bytes: Result<Vec<u8>, E>) -> Option<Result<FileBytes, String>> {
-            Some(bytes.map(|bytes| FileBytes { bytes, protect: true, note: None }).map_err(|e| e.to_string()))
-        }
-        if extension.to_str().is_some_and(ibis_formats::is_template) {
-            return package(source.save_template(&Self::model_for_save(editor), ibis_formats::SaveOptions::default()));
-        }
-        if extension.to_str().is_some_and(ibis_formats::is_slideshow) {
-            return package(source.save_slideshow(&Self::model_for_save(editor), ibis_formats::SaveOptions::default()));
-        }
-        if extension.eq_ignore_ascii_case("pptx") || extension.eq_ignore_ascii_case("pptm") {
-            return package(source.save_presentation(&Self::model_for_save(editor), ibis_formats::SaveOptions::default()));
-        }
-        None
-    }
-
     /// A Marp deck's boxes fitted to their text as the slides draw it (GitHub #404, `marp_fit`), once, as it is opened.
     fn prepare_model(presentation: &mut ibis_doc_model::Presentation, resources: &crate::render::shape_view::Resources, _: &TextSystem, _: Option<&str>, _: bool) {
         crate::render::marp_fit::fit(presentation, resources);
@@ -1095,7 +1062,6 @@ impl FormatEditor for Presentation {
                 .children(editor.slide_list_shown().then(|| left_pane))
                 .children(editor.slide_list_shown().then(|| editor.render_pane_divider(cx)))
                 .child(center)
-                .children(popup)
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.drag_pane(event, cx)))
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_pane_drag(cx)))
                 .into_any_element()

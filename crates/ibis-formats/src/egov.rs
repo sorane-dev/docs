@@ -234,7 +234,7 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
         let mut names = archive.names();
         names.sort();
         for name in names.into_iter().take(256) {
-            let size = archive.declared_size(&name).unwrap_or(0);
+            let size = archive.size_of(&name).and_then(|s| usize::try_from(s).ok()).unwrap_or(0);
             entries.push((name.clone(), size));
             let lower = name.to_ascii_lowercase();
             if lower.ends_with(".xml") {

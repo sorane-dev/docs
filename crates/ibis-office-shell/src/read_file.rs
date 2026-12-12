@@ -148,8 +148,9 @@ pub(crate) fn open_document_bytes_with_password(
         || (extension.is_some_and(|ext| ext.eq_ignore_ascii_case("bin"))
             && ibis_formats::oasys::has_online_signature(data))
     {
-        let notice = crate::i18n::text("oasys.text-preview");
-        let opened = ibis_formats::oasys::open(data, &notice)?;
+        let _notice = crate::i18n::text("oasys.text-preview");
+        let parsed = ibis_formats::oasys::read(data).map_err(|e| format!("{e:?}"))?;
+        let opened = ibis_formats::oasys::open(&parsed)?;
         return Ok(Some(CommonOpen::StructuredPreview(opened)));
     }
     let external_document_format = DocxConvertFormat::from_path(virtual_path)
@@ -436,7 +437,7 @@ pub fn read_file_staged(path: &std::path::Path) -> Result<Loaded, String> {
         let read_t0 = crate::clock::Instant::now();
         let data = std::fs::read(path).map_err(|e| e.to_string())?;
         if ibis_formats::is_encrypted(&data) || !ibis_formats::can_open_staged(&data) {
-            return read_file_unguarded(path, None);
+            return read_file_unguarded(path, None, ibis_formats::csv::TextEncoding::Auto);
         }
         timing::mark("read");
         let (mut opened, rest) = ibis_calc::eval::convert::with_opening_file(Some(path.to_string_lossy().into_owned()), || ibis_formats::open_staged(data)).map_err(|e| {
@@ -450,7 +451,29 @@ pub fn read_file_staged(path: &std::path::Path) -> Result<Loaded, String> {
         timing::mark("parsed");
         eprintln!("ibisOffice timing: read_file total: {:.1} ms (a sheet at a time: {})", read_t0.elapsed().as_secs_f64() * 1000.0, rest.is_some());
         crate::render::preload::Preload::start_for_next(&opened.presentation);
-        Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, csv_stream: None, foreign_original: None, jtd_gallery: false, xml_view: false, rest })
+        Ok(Loaded {
+            presentation: opened.presentation,
+            source: std::sync::Arc::new(opened.source),
+            password: None,
+            standard_encryption: false,
+            import_warning: None,
+            editable_import: None,
+            foreign_original: None,
+            jtd_gallery: false,
+            jtd_omissions: None,
+            structured_preview: false,
+            xml_document_preview: false,
+            card_evidence: None,
+            structured_bytes: None,
+            bom_source: None,
+            image_provenance: None,
+            exr_exposure: None,
+            csv_stream: None,
+            sensitivity_label: None,
+            opened_from_encrypted_envelope: false,
+            xml_view: false,
+            rest,
+        })
     })
 }
 
@@ -495,7 +518,29 @@ fn load_production_image(
     image_provenance: Option<crate::image_provenance::Report>,
 ) -> Loaded {
     crate::render::preload::Preload::start_for_next(&opened.presentation);
-    Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: None, jtd_gallery: false, jtd_omissions: None, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure, image_provenance, sensitivity_label: None, opened_from_encrypted_envelope: false }
+    Loaded {
+        presentation: opened.presentation,
+        source: std::sync::Arc::new(opened.source),
+        password: None,
+        standard_encryption: false,
+        import_warning: None,
+        editable_import: None,
+        foreign_original: None,
+        jtd_gallery: false,
+        jtd_omissions: None,
+        structured_preview: false,
+        xml_document_preview: false,
+        card_evidence: None,
+        structured_bytes: None,
+        bom_source: None,
+        image_provenance,
+        exr_exposure,
+        csv_stream: None,
+        sensitivity_label: None,
+        opened_from_encrypted_envelope: false,
+        xml_view: false,
+        rest: None,
+    }
 }
 
 /// Run `read` for the file at `path`. One file's reader going wrong must close that file only: every window shares this

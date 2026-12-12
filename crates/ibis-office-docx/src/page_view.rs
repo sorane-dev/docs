@@ -221,6 +221,9 @@ fn items_element(items: Arc<[Item]>, layer: Layer, scale: f32, res: &Resources) 
 fn paint_items(window: &mut Window, cx: &mut App, o: Point<Pixels>, k: f32, items: &[Item], layer: &Layer, print: bool, table_gridlines: bool) {
     let dark = layer.dark;
     let visible = window.content_mask().bounds;
+    let ts_gen = (std::sync::Arc::as_ptr(window.text_system()) as usize as u64)
+        ^ crate::render::shape_view::fonts_generation().wrapping_mul(0xA24B_AED4_963E_E407);
+    let recording_glyph_text = crate::render::glyph_text::recording();
     // The light fills drawn so far (a highlight, a light shading): the text drawn on one keeps its own colour on the dark page (K0099).
     let mut light_fills: Vec<(f32, f32, f32, f32)> = Vec::new();
     for (i, item) in items.iter().enumerate() {
@@ -270,99 +273,6 @@ fn paint_items(window: &mut Window, cx: &mut App, o: Point<Pixels>, k: f32, item
                 }
             }
             Item::Text { x, y, text, offsets, font, size: font_size, color } => {
-                let color = &if on_light_fill(&light_fills, *x, *y, *font_size) { *color } else { dark_color(*color, dark) };
-                let color = &fade(*color, faint);
-                let size_px = font_size * k;
-                let top = o.y + px(y * k - size_px);
-                if top > visible.origin.y + visible.size.height || top + px(size_px * 2.0) < visible.origin.y {
-                    continue;
-                }
-                let Some(page) = pagination.pages.get(index) else { return };
-                let visible = window.content_mask().bounds;
-                let ts_gen = (std::sync::Arc::as_ptr(window.text_system()) as usize as u64)
-                    ^ crate::render::shape_view::fonts_generation().wrapping_mul(0xA24B_AED4_963E_E407);
-                let recording_glyph_text = crate::render::glyph_text::recording();
-                // The light fills drawn so far (a highlight, a light shading): the text drawn on one keeps its own colour on the dark page (K0099).
-                let mut light_fills: Vec<(f32, f32, f32, f32)> = Vec::new();
-                for (i, item) in page.items.iter().enumerate() {
-                    if hide_body && i < page.body_items_count {
-                        continue;
-                    }
-                    let faint = dim_body && i < page.body_items_count;
-                    match item {
-                        // A table's cell sides with no border: the screen's dashed grid line (Word's View Gridlines; not in print, PDF or an image).
-                        Item::Cell { x, y, w, h, bare, grid_rect, .. } if !print && table_gridlines && *bare != 0 => {
-                            // Word 365's grid line (measured on its window at 100, 150 and 200% zoom, `scripts/corpus/k0355_word_gridline_shots_win.ps1`): one device pixel thick, colour #939393,
-                            // 3 device pixels on and 1 off, whatever the zoom. (On a dark page the colour is not measured: the same.)
-                            let color = hsla(0.0, 0.0, 147.0 / 255.0, 1.0);
-                            let device = 1.0 / window.scale_factor();
-                            let [x, y, w, h] = grid_rect.unwrap_or([*x, *y, *w, *h]);
-                            let (x0, y0, x1, y1) = (o.x + px(x * k), o.y + px(y * k), o.x + px((x + w) * k), o.y + px((y + h) * k));
-                            let (on, period) = (px(GRIDLINE_ON_PX * device), px(GRIDLINE_PERIOD_PX * device));
-                            let mut dashes = |horizontal: bool, from: Pixels, to: Pixels, at: Pixels| {
-                                let mut a = from;
-                                while a < to {
-                                    let b = (a + on).min(to);
-                                    let r = if horizontal { Bounds::new(point(a, at), size(b - a, px(device))) } else { Bounds::new(point(at, a), size(px(device), b - a)) };
-                                    if r.intersects(&visible) {
-                                        window.paint_quad(fill(r, color));
-                                    }
-                                    a += period;
-                                }
-                            };
-                            if bare & 1 != 0 { dashes(true, x0, x1, y0); }
-                            if bare & 2 != 0 { dashes(false, y0, y1, x1); }
-                            if bare & 4 != 0 { dashes(true, x0, x1, y1); }
-                            if bare & 8 != 0 { dashes(false, y0, y1, x0); }
-                        }
-                    }
-                    if matches!(c, '☐' | '☑' | '☒') && f32::from(shaped.width) < size_px * 0.85 {
-                        let box_run = TextRun { len: "□".len(), font: font.clone(), color: *color, background_color: None, underline: None, strikethrough: None };
-                        let box_shaped = window.text_system().shape_line(SharedString::from("□"), px(size_px), &[box_run], None);
-                        if f32::from(box_shaped.width) >= size_px * 0.9 {
-                            let ascent = f32::from(box_shaped.ascent);
-                            let origin = point(o.x + px((x + dx) * k), o.y + px(y * k - ascent));
-                            box_shaped.paint(origin, box_shaped.ascent + box_shaped.descent, TextAlign::Left, None, window, cx).ok();
-                            if c != '☐' {
-                                let mark_str = if c == '☑' { "✓" } else { "×" };
-                                let mark_run = TextRun { len: mark_str.len(), font: font.clone(), color: *color, background_color: None, underline: None, strikethrough: None };
-                                let mark_size = size_px * 0.75;
-                                let mark_shaped = window.text_system().shape_line(SharedString::from(mark_str), px(mark_size), &[mark_run], None);
-                                let mx = o.x + px((x + dx) * k + (size_px - f32::from(mark_shaped.width)) * 0.5);
-                                let my = o.y + px(y * k - f32::from(mark_shaped.ascent) - size_px * 0.08);
-                                mark_shaped.paint(point(mx, my), mark_shaped.ascent + mark_shaped.descent, TextAlign::Left, None, window, cx).ok();
-                            }
-                            continue;
-                        }
-                    }
-                    // The line box's top: the baseline less the ascent.
-                    let ascent = f32::from(shaped.ascent);
-                    let mut origin = point(o.x + px((x + dx) * k), o.y + px(y * k - ascent));
-                    // A combining mark alone in its cell, in a font whose mark has no advance (an OpenType font's, which hangs it left of its base): its ink is
-                    // centred in the half em the cell is, where Word's ＭＳ 明朝 has it (its own spacing glyph).
-                    if crate::render::rich_text::mark_stands_alone(None, c)
-                        && f32::from(shaped.width) < size_px * 0.1
-                        && let Some(face) = shaped.runs.first().map(|r| r.font_id)
-                        && let Ok(ink) = window.text_system().typographic_bounds(face, px(size_px), c)
-                    {
-                        origin.x += px(size_px / 4.0) - (ink.origin.x + ink.size.width / 2.0);
-                    }
-                    // A PDF being written copies this glyph as the character it was asked for, not as the character the font's cmap gives its glyph id
-                    // (a stand-in for a proportional typeface draws オ, （ and １ with the glyphs of ｵ, ( and 1, `palt` and `pwid`): the glyph is
-                    // painted where `paint` puts it and the character noted for it (`glyph_text`).
-                    if crate::render::glyph_text::recording()
-                        && s.chars().count() == 1
-                        && font.features.tag_value_list().iter().any(|(tag, value)| tag == "palt" && *value == 1)
-                        && shaped.runs.iter().all(|r| r.glyphs.iter().all(|g| !g.is_emoji))
-                    {
-                        for r in &shaped.runs {
-                            for g in &r.glyphs {
-                                let at = point(origin.x + g.position.x, origin.y + shaped.ascent + g.position.y);
-                                crate::render::glyph_text::note(r.font_id, g.id, at, c);
-                                let _ = window.paint_glyph(at, r.font_id, g.id, px(size_px), *color);
-                            }
-                        }
-                        Item::Text { x, y, text, offsets, font, size: font_size, color } => {
                             let color = &if on_light_fill(&light_fills, *x, *y, *font_size) { *color } else { dark_color(*color, dark) };
                             let color = &fade(*color, faint);
                             let size_px = font_size * k;
@@ -608,36 +518,6 @@ fn paint_items(window: &mut Window, cx: &mut App, o: Point<Pixels>, k: f32, item
                                 }
                             }
                         }
-                        Item::Picture { .. } | Item::Art { .. } | Item::Shape { .. } | Item::Line { .. } | Item::Shading { .. } | Item::CommentBubble { .. } | Item::Cell { .. } => {}
-                    }
-                }
-            }
-            Item::Turned { x, y, text, font, size: font_size, color, turns, xscale } => {
-                // Each glyph moved where turning the line about its
-                // start takes it, and turned about itself there.
-                let run = TextRun { len: text.len(), font: font.clone(), color: *color, background_color: None, underline: None, strikethrough: None };
-                let shaped = window.text_system().shape_line(text.clone(), px(font_size * k), &[run], None);
-                let angle = f32::from(*turns) * std::f32::consts::FRAC_PI_2;
-                let (sin, cos) = angle.sin_cos();
-                let start = point(o.x + px(x * k), o.y + px(y * k));
-                let scale = window.scale_factor();
-                for r in &shaped.runs {
-                    for glyph in &r.glyphs {
-                        let (dx, dy) = (f32::from(glyph.position.x), f32::from(glyph.position.y));
-                        let turned = point(start.x + px(dx * cos - dy * sin), start.y + px(dx * sin + dy * cos));
-                        let pivot = point(ScaledPixels(f32::from(turned.x) * scale), ScaledPixels(f32::from(turned.y) * scale));
-                        let transformation = TransformationMatrix::unit()
-                            .translate(pivot)
-                            .rotate(Radians(angle))
-                            .scale(size(*xscale, 1.0))
-                            .translate(point(ScaledPixels(-pivot.x.0), ScaledPixels(-pivot.y.0)));
-                        if let Some(c) = text.get(glyph.index..).and_then(|t| t.chars().next()) {
-                            crate::render::glyph_text::note(r.font_id, glyph.id, turned, c);
-                        }
-                        let _ = window.paint_glyph_transformed(turned, r.font_id, glyph.id, px(font_size * k), *color, transformation);
-                    }
-                }
-            }
             Item::Scaled { x, y, text, font, size: font_size, color, xscale } => {
                 // The glyph squeezed about where it starts.
                 let color = &if on_light_fill(&light_fills, *x, *y, *font_size) { *color } else { dark_color(*color, dark) };

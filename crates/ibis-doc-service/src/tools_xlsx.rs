@@ -564,49 +564,6 @@ pub(crate) fn edit_tools() -> Vec<Tool> {
             run: clear_validation,
         },
         Tool {
-            name: "xlsx_clear_cells",
-            description: "Clear contents, formats, or both from an A1 range.",
-            access: Access::Edit,
-            returns_content: false,
-            schema: &|| object(&[document_id(), ("sheet", string("The sheet's name.")), ("range", string("A1 range.")), ("what", json!({ "enum": ["contents", "formats", "all"] }))], &["document_id", "sheet", "range", "what"]),
-            run: clear_cells,
-        },
-        Tool {
-            name: "xlsx_set_format",
-            description: "Set the format of a range: bold, italic, underline, strike, size (pt), color, font, fill, number_format (Excel's format code; a format of numbers makes numbers of the numbers held as text, except those with a leading zero, 16 digits or more, or an exponent), horizontal_alignment, vertical_alignment, wrap_text, indent, text_rotation, shrink_to_fit, locked, hidden (formula hidden when the sheet is protected), style (a cell style from xlsx_list_cell_styles, applied first). Borders: xlsx_set_borders. What is not given is not changed; null takes a format back to the Normal style's.",
-            access: Access::Edit,
-            returns_content: false,
-            schema: &|| {
-                object(
-                    &[
-                        document_id(),
-                        ("sheet", string("The sheet's name.")),
-                        ("range", string("A1 range.")),
-                        ("bold", boolean("Bold.")),
-                        ("italic", boolean("Italic.")),
-                        ("underline", json!({ "description": "true (single), false, or \"none\", \"single\", \"double\".", "oneOf": [{ "type": "boolean" }, { "enum": ["none", "single", "double"] }] })),
-                        ("size", json!({ "type": "number", "description": "Points, 1 to 409.5 in steps of 0.5." })),
-                        ("color", color_schema()),
-                        ("font", font_schema()),
-                        ("fill", color_schema()),
-                        ("number_format", string("Excel's number format code, e.g. 0.00 or yyyy/m/d.")),
-                        ("horizontal_alignment", json!({ "enum": ["general", "left", "center", "right", "justify"] })),
-                        ("vertical_alignment", json!({ "enum": ["top", "center", "bottom", "justify"] })),
-                        ("wrap_text", boolean("Wrap the text in the cell.")),
-                        ("strike", boolean("Strike through.")),
-                        ("indent", json!({ "type": "integer", "minimum": 0, "maximum": 15, "description": "Indent level." })),
-                        ("text_rotation", json!({ "description": "Degrees from -90 (down) to 90 (up), or \"vertical\" (stacked letters).", "oneOf": [{ "type": "integer", "minimum": -90, "maximum": 90 }, { "enum": ["vertical"] }] })),
-                        ("shrink_to_fit", boolean("Shrink the text to fit the cell's width.")),
-                        ("locked", boolean("Locked while the sheet is protected.")),
-                        ("hidden", boolean("The formula is hidden while the sheet is protected.")),
-                        ("style", string("The name of a cell style (xlsx_list_cell_styles).")),
-                    ],
-                    &["document_id", "sheet", "range"],
-                )
-            },
-            run: set_format,
-        },
-        Tool {
             name: "xlsx_add_sheet",
             description: "Add a sheet (at the end, or at index, 0-based).",
             access: Access::Edit,
@@ -1006,7 +963,7 @@ fn set_format(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     }
     let before = sheets_of(open)?
         .into_iter()
-        .find(|(i, _, _)| open.model.document.presentation().slides[*i].id == sheet)
+        .find(|(i, _, _)| open.document.presentation().slides[*i].id == sheet)
         .and_then(|(_, _, s)| ibis_doc_model::number_text::before_format(s, sheet, &[range], &changes));
     let mut commands: Vec<Command> = before
         .into_iter()

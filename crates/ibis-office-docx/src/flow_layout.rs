@@ -3485,12 +3485,12 @@ impl<'r> Layouter<'r> {
     fn ruby_items(&self, s: &FlowRunStyle, kind: &FlowRunKind, x0: f32, y: f32, width: f32, color: Hsla) -> Vec<Item> {
         use ibis_doc_model::RubyAlign;
         let FlowRunKind::Ruby { text, size, raise, align, font, .. } = kind else { return Vec::new() };
-        let raise = &ibis_doc_model::ruby_drawn_raise(*raise);
+        let raise = ibis_doc_model::ruby_drawn_raise(*raise);
         if text.is_empty() {
             return Vec::new();
         }
         if *align == RubyAlign::RightVertical && !self.vertical.get() {
-            return self.right_vertical_items(s, text, size, x0, y, width, color);
+            return self.right_vertical_items(s, text, *size, x0, y, width, color);
         }
         // The ruby's own typeface where it has one (GitHub issue #380), else the base's.
         let mut style = FlowRunStyle { size: *size, ..s.clone() };
@@ -11660,6 +11660,8 @@ pub(crate) fn ruby_preview_items(res: &Resources, style: &FlowRunStyle, kind: &F
         cell_measures: std::cell::Cell::new(0),
         field_paragraph: std::cell::Cell::new(None),
         comment_runs: Default::default(),
+        vertical_sections: Vec::new(),
+        style_font_cache: std::cell::RefCell::new(Vec::new()),
     };
     let size = style.size as f32 / 100.0;
     let font = layouter.font(style, style.font_for(base.chars().next().unwrap_or('あ')));

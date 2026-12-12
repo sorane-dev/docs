@@ -168,6 +168,11 @@ impl WinRowMetrics {
     }
 }
 
+pub fn rotated_box_margin_px_em(external_leading_em: f64, win_ascent_em: f64, ppem: f64) -> f64 {
+    let (leading, ascent) = ((external_leading_em * ppem).round(), (win_ascent_em * ppem).round());
+    0.5 * (leading + (ascent - ppem).max(0.0))
+}
+
 pub(crate) fn font_file_win_row_metrics(data: &[u8], index: u32) -> Option<WinRowMetrics> {
     let u16_at = |at: usize| -> Option<u16> { Some(u16::from_be_bytes([*data.get(at)?, *data.get(at + 1)?])) };
     let i16_at = |at: usize| -> Option<i16> { u16_at(at).map(|v| v as i16) };

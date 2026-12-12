@@ -92,7 +92,7 @@ pub(crate) fn tools() -> Vec<Tool> {
 /// The table shape the arguments name.
 fn table_of(service: &mut Service, args: &Value) -> Result<(SlideId, ShapeId, Table), ToolError> {
     let number = args.usize_arg("slide")?;
-    let open = service.open_document(args.str_arg("document_id")?)?;
+    let open = service.tool_document(args.str_arg("document_id")?)?;
     let (slide, shape) = shape_id(open, number, args.usize_arg("shape")? as u64)?;
     match slide_at(presentation_of(open)?, number)?.shape(shape).map(|s| &s.kind) {
         Some(ShapeKind::Table(t)) => Ok((slide, shape, (**t).clone())),
@@ -104,7 +104,7 @@ fn table_of(service: &mut Service, args: &Value) -> Result<(SlideId, ShapeId, Ta
 fn change(service: &mut Service, args: &Value, (slide, shape, table): (SlideId, ShapeId, Table), grow: (i64, i64), extra: Value) -> Result<Value, ToolError> {
     let id = args.str_arg("document_id")?;
     let open = service.open_document(id)?;
-    let commands: Vec<Command> = ibis_formats::table_change(Some(&open.source), presentation_of(open)?, slide, shape, table, grow);
+    let commands: Vec<Command> = ibis_formats::table_change(Some(&open.source), presentation_of(&open.model)?, slide, shape, table, grow);
     pptx_edit(service, id, commands, extra)
 }
 
@@ -166,7 +166,7 @@ fn delete_table(service: &mut Service, args: &Value) -> Result<Value, ToolError>
 
 /// The line `pptx_set_table_borders` puts, as PowerPoint writes it (K0157 O2: `msoLineSysDot` is `sysDot`, `msoLineDash` `dash`, `msoLineDashDot` `dashDot`,
 /// `msoLineDashDotDot` `sysDashDotDot`; a double line `cmpd="dbl"`, a triple `cmpd="tri"`); `None` for none.
-fn pptx_line(open: &crate::service::Open, b: &crate::table_args::Borders) -> Result<Option<ibis_doc_model::Stroke>, ToolError> {
+fn pptx_line(open: &crate::service::ToolDocument, b: &crate::table_args::Borders) -> Result<Option<ibis_doc_model::Stroke>, ToolError> {
     use crate::edit::ColorArg;
     use crate::table_args::LineStyle as L;
     use ibis_doc_model::drawing::{LineCompound, LineDash};
@@ -200,7 +200,7 @@ fn set_table_borders(service: &mut Service, args: &Value) -> Result<Value, ToolE
     let (slide, shape, table) = table_of(service, args)?;
     let b = crate::table_args::borders(args, table.rows.len(), table.columns.len())?;
     let id = args.str_arg("document_id")?;
-    let line = pptx_line(service.open_document(id)?, &b)?;
+    let line = pptx_line(service.tool_document(id)?, &b)?;
     let table = table.with_borders(b.rows, b.columns, b.edges, line);
     pptx_edit(service, id, vec![Command::SetShapeKind { slide, shape, kind: Box::new(ShapeKind::Table(Box::new(table))) }], json!({}))
 }

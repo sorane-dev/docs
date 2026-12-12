@@ -5456,10 +5456,13 @@ fn labels_and_chapter_numbers(doc: &FlowDocument) -> (std::collections::HashMap<
                         let key = if num.start_overrides.is_empty() { (num.abstract_id, false) } else { (list.num_id, true) };
                         let level = (list.level as usize).min(8);
                         let start = |l: usize| num.start_overrides.get(&(l as u32)).copied().unwrap_or_else(|| abs.levels.get(l).map_or(1, |x| x.start));
-                        let c = counters.entry(key).or_insert([0; 9]);
-                        c[level] = if c[level] == 0 { start(level) } else { c[level] + 1 };
+                        let c = counters.entry(key).or_insert([None; 9]);
+                        c[level] = Some(match c[level] {
+                            None => start(level),
+                            Some(v) => v.saturating_add(1),
+                        });
                         for deeper in c.iter_mut().skip(level + 1) {
-                            *deeper = 0;
+                            *deeper = None;
                         }
                         let Some(lvl) = abs.levels.get(level) else { break 'own };
                         let mut text = String::new();
@@ -5470,7 +5473,7 @@ fn labels_and_chapter_numbers(doc: &FlowDocument) -> (std::collections::HashMap<
                             {
                                 chars.next();
                                 let l = (d as usize).saturating_sub(1).min(8);
-                                let n = if c[l] == 0 { start(l) } else { c[l] };
+                                let n = c[l].unwrap_or_else(|| start(l));
                                 let format = abs.levels.get(l).map_or("decimal", |x| x.format.as_str());
                                 text.push_str(&format_list_number(n, format));
                             } else {
@@ -5479,7 +5482,7 @@ fn labels_and_chapter_numbers(doc: &FlowDocument) -> (std::collections::HashMap<
                         }
                         out.insert(p.id, text);
                         let number = |l: usize| {
-                            let n = if c[l] == 0 { start(l) } else { c[l] };
+                            let n = c[l].unwrap_or_else(|| start(l));
                             format_list_number(n, abs.levels.get(l).map_or("decimal", |x| x.format.as_str()))
                         };
                         chapters.insert(p.id, (0..=level).map(number).collect::<Vec<_>>().join("."));

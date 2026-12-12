@@ -196,11 +196,11 @@ impl Open {
             self.states.push(next);
         }
         // The steps the budget of the history let go (#350): their states go, and a redo state past the redo list.
-        let first = self.document.undo_len() - self.document.undo_steps();
+        let first = self.model.document.undo_len() - self.model.document.undo_steps();
         let gone = first.saturating_sub(self.states_first).min(self.states.len() - 1);
         self.states.drain(..gone);
         self.states_first += gone;
-        let extra = self.redo_states.len().saturating_sub(self.document.redo_steps());
+        let extra = self.redo_states.len().saturating_sub(self.model.document.redo_steps());
         self.redo_states.drain(..extra);
     }
 }
@@ -419,7 +419,7 @@ impl Service {
                 map.entry("document_id").or_insert_with(|| Value::String(id.clone()));
                 map.entry("state").or_insert_with(|| Value::String(open.state().to_string()));
                 // The oldest undo steps went to keep the history within its size (#350): the AI is told that it can undo less far back.
-                let gone = dropped.map(|before| open.document.history_dropped().saturating_sub(before)).unwrap_or(0);
+                let gone = dropped.map(|before| open.model.document.history_dropped().saturating_sub(before)).unwrap_or(0);
                 if gone > 0 {
                     map.insert("undo_steps_dropped".into(), Value::from(gone));
                 }

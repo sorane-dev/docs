@@ -266,7 +266,23 @@ fn add_document(service: &mut Service, args: &Value) -> Result<Value, ToolError>
     let fingerprint = Fingerprint { size: 0, modified: None, sha256: [0; 32] };
     let id = service.new_document_id();
     let states = vec![Open::first_state(&fingerprint)];
-    let open = Open { kind, document, source: opened.source, path, fingerprint, signed: false, has_macros: false, revision: RevisionInfo { kind: "new", commit: None, path: None }, states, redo_states: Vec::new(), states_first: 0, pinned: false, live: false, seen_serial: 0 };
+    let open = Open {
+        model: crate::service::ToolDocument { kind, document, recorded_edits: None },
+        source: std::sync::Arc::new(opened.source),
+        path,
+        fingerprint,
+        signed: false,
+        has_macros: false,
+        revision: RevisionInfo { kind: "new", commit: None, path: None },
+        states,
+        redo_states: Vec::new(),
+        states_first: 0,
+        pinned: false,
+        live: false,
+        seen_serial: 0,
+        sensitivity_guarded: false,
+        sensitivity_summary: None,
+    };
     let info = describe(&id, &open);
     service.documents.insert(id, open);
     Ok(info)
@@ -566,7 +582,7 @@ fn save_document(service: &mut Service, args: &Value) -> Result<Value, ToolError
     let facts = {
         let open = service.open_document(id)?;
         let name = open.path.file_name().map(|n| n.to_string_lossy().into_owned());
-        ibis_formats::save_format::SaveFacts::of(open.document.presentation(), name.as_deref())
+        ibis_formats::save_format::SaveFacts::of(open.model.document.presentation(), name.as_deref())
     };
     let extensions = ibis_formats::save_format::writable_extensions(facts);
     let target = paths::resolve(&service.allow_dirs, args.str_arg("path")?, &extensions, false)?;

@@ -91,7 +91,6 @@ const ROTATED_90_BOTTOM_LESS_PT: f32 = 1.8;
 const TEXT_PAD_NUM_LEFT_PT: f32 = 0.0;
 const TEXT_SHIFT_TOP_PT: f32 = 0.9;
 const ROTATED_BOX_MARGIN_FIXED_PT: f32 = 0.5;
-const WIN_GRID_ABOVE_LINE_CENTRE_PT: f32 = 0.48;
 
 const TEXT_SHIFT_CENTER_PT: f32 = 0.0;
 const TEXT_SHIFT_BOTTOM_PT: f32 = 0.9;
@@ -751,7 +750,7 @@ pub fn sheet_element(sheet: &Arc<Sheet>, frame: EmuRect, scale: f32, res: &Resou
                     let trailing = t.pieces.last().is_some_and(|p| p.advance.is_none() && p.text.ends_with(' '));
                     // A turned line is placed by its upright extent (`t.right - t.left`), not by the turned advances it is drawn with (`turned_font`).
                     let placed = if (1..=180).contains(&t.rotation) { t.right - t.left } else { total };
-                    let (mut x, gap) = compute_text_x(t.align, t.left, t.right, placed, count, trailing, t.rotation, t.printed, px_per_point);
+                    let (mut x, gap) = compute_text_x(t.align, t.left, t.right, placed, count, trailing, t.rotation, *sheet.printed, px_per_point);
                     let d_px = 1.0 / window.scale_factor();
                     let (clip_left, clip_top, clip_w, clip_h) = t.clip;
                     let (start, end) = (x.max(clip_left), (x + total + gap * count.saturating_sub(1) as f32).min(clip_left + clip_w));

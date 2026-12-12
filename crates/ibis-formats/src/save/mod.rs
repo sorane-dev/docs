@@ -684,7 +684,7 @@ impl Source {
     /// GitHub issue #418): done to the baseline as to the model, it is no change to save either. `None` for a text file (its baseline is the
     /// empty sheet, not the model).
     pub fn baseline_to_finish(&mut self) -> Option<&mut Presentation> {
-        (!self.from_text).then_some(&mut self.baseline)
+        (!self.generated_from_markdown && self.original_csv_format.is_none()).then_some(&mut self.baseline)
     }
 
     pub fn rebased(mut self: Arc<Self>, current: &Presentation) -> Arc<Self> {

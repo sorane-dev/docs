@@ -144,7 +144,7 @@ pub fn open_any(name: &str, data: Vec<u8>) -> Result<ibis_formats::Opened, Strin
     }
     // A statute (.lawtext, .law.txt, the 法令標準 XML) opens as the desktop's 開く opens it (`read_file`): as a document of its law Markdown, which saving can write
     // back as Lawtext or 法令標準 XML.
-    if let Some(law) = ibis_formats::lawtext::path_input_to_markdown(std::path::Path::new(name), &data).map_err(|e| e.to_string())? {
+    if let Some(law) = ibis_lawtext::path_input_to_markdown(std::path::Path::new(name), &data).map_err(|e| e.to_string())? {
         return ibis_formats::markdown::open_markdown_with_base_dir(law.into_bytes(), None).map_err(|e| e.to_string());
     }
     // A file named as a table (`.csv`, `.tsv`, `.tab`) is a table whatever its text looks like (#368).

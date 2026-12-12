@@ -705,6 +705,10 @@ impl BaseEditor {
         let serial = self.document.change_serial();
         // Reported to this window's progress as a window's save is (nothing shows it: no box).
         self.progress.begin_save();
+        if let Some(res) = self.try_save_database(&path, window) {
+            self.progress.end();
+            return res;
+        }
         let written = self.prepare_save(&path).and_then(|job| self.progress.clone().run(|| job.run()));
         self.progress.end();
         self.finish_save(path, written?, serial, window);
@@ -719,6 +723,10 @@ impl BaseEditor {
         let serial = self.document.change_serial();
         // What is made on this thread (a format's own bytes) is the first half of the save too.
         self.progress.begin_save();
+        if let Some(res) = self.try_save_database(&path, window) {
+            self.progress.end();
+            return then(self, res, window, cx);
+        }
         let job = match self.prepare_save(&path) {
             Ok(job) => job,
             Err(error) => {
@@ -758,6 +766,115 @@ impl BaseEditor {
         .detach();
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    fn try_save_database(&mut self, path: &std::path::Path, window: &mut Window) -> Option<Result<(), String>> {
+        let saving_original = self.path.as_deref().is_some_and(|old| same_file(old, path));
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        let access_export = self.path.as_deref().filter(|source| {
+            !saving_original
+                && ibis_doc_model::query::is_jet_extension(source)
+                && path.extension().and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ibis_doc_model::query::is_sqlite_extension(ext)
+                        || (ibis_formats::mdbx::is_mdbx_extension(ext)
+                            && std::fs::symlink_metadata(path).is_err()))
+        });
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        let access_export: Option<&std::path::Path> = None;
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        let mdbx_export = self.path.as_deref().filter(|source| {
+            !saving_original
+                && source.extension().and_then(|ext| ext.to_str())
+                    .is_some_and(ibis_formats::mdbx::is_mdbx_extension)
+                && path.extension().and_then(|ext| ext.to_str())
+                    .is_some_and(ibis_doc_model::query::is_sqlite_extension)
+        });
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        let mdbx_export: Option<&std::path::Path> = None;
+
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        if let Some(ext) = path.extension().and_then(|e| e.to_str())
+            && ibis_formats::mdbx::is_mdbx_extension(ext)
+        {
+            let access_src = access_export;
+            let report = match ibis_formats::mdbx::save_workbook_to_mdbx(
+                path,
+                &self.presentation_for_save(),
+                access_src,
+            ) {
+                Ok(r) => r,
+                Err(e) => return Some(Err(e)),
+            };
+            let note = if let Some(sync) = report.get("sync") {
+                let ins = sync.get("total_inserted").and_then(|v| v.as_u64()).unwrap_or(0);
+                let upd = sync.get("total_updated").and_then(|v| v.as_u64()).unwrap_or(0);
+                let del = sync.get("total_deleted").and_then(|v| v.as_u64()).unwrap_or(0);
+                format!(".mdbx に保存しました（追加 {ins}, 更新 {upd}, 削除 {del}）")
+            } else {
+                ".mdbx パッケージとして保存しました".to_string()
+            };
+            self.save_note = Some(note.into());
+            let name: SharedString = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into();
+            if self.manages_window_title() {
+                window.set_window_title(&format!("{name} - Docs"));
+            }
+            self.file_name = Some(name);
+            self.record_recent_file(path);
+            self.set_file_path(Some(path.to_path_buf()));
+            self.watch.known = crate::file_watch::DiskStamp::after_disk_write(path);
+            self.watch.asked = None;
+            self.document.mark_clean();
+            self.cleanup_active_autorecover_file();
+            self.is_recovered = false;
+            self.is_repaired = false;
+            return Some(Ok(()));
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        if path.extension().and_then(|ext| ext.to_str())
+            .is_some_and(ibis_doc_model::query::is_sqlite_extension)
+        {
+            if std::fs::symlink_metadata(path).is_ok() {
+                return Some(Err(crate::i18n::text("file.sqlite-export-existing").to_string()));
+            }
+            let res = if let Some(source) = mdbx_export {
+                let r = ibis_formats::mdbx::save_mdbx_as_sqlite(source, path, &self.presentation_for_save()).map(|_| ());
+                if r.is_ok() {
+                    self.save_note = Some(".mdbx から SQLite データベースとして保存しました".into());
+                }
+                r
+            } else if let Some(source) = access_export {
+                let r = ibis_doc_model::query::save_access_workbook_as_sqlite(source, path, &self.presentation_for_save()).map(|_| ());
+                if r.is_ok() {
+                    self.save_note = Some("Access から SQLite へ変換して保存しました".into());
+                }
+                r
+            } else {
+                let r = ibis_doc_model::query::workbook_to_sqlite_file(path, &self.presentation_for_save()).map(|_| ());
+                if r.is_ok() {
+                    self.save_note = Some("SQLite データベースとして保存しました".into());
+                }
+                r
+            };
+            if let Err(e) = res {
+                return Some(Err(e));
+            }
+            let name: SharedString = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into();
+            if self.manages_window_title() {
+                window.set_window_title(&format!("{name} - Docs"));
+            }
+            self.file_name = Some(name);
+            self.record_recent_file(path);
+            self.set_file_path(Some(path.to_path_buf()));
+            self.watch.known = crate::file_watch::DiskStamp::after_disk_write(path);
+            self.watch.asked = None;
+            self.document.mark_clean();
+            self.cleanup_active_autorecover_file();
+            self.is_recovered = false;
+            self.is_repaired = false;
+            return Some(Ok(()));
+        }
+        None
+    }
+
     /// What the save writes, made on the window's thread (the checks, a format's own bytes for another extension, the backup:
     /// K0200 D5, the first half); the package itself is made by `SaveJob::run` from a copy of the model as it is now.
     #[cfg(not(target_family = "wasm"))]
@@ -792,99 +909,8 @@ impl BaseEditor {
         }
         // An imported sheet is a bounded snapshot, not an authoritative list of
         // database rows. In particular, absence from the sheet is not a deletion.
-        let saving_original = self.path.as_deref().is_some_and(|old| same_file(old, &path));
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        let access_export = self.path.as_deref().filter(|source| {
-            !saving_original
-                && ibis_doc_model::query::is_jet_extension(source)
-                && path.extension().and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ibis_doc_model::query::is_sqlite_extension(ext)
-                        || (ibis_formats::mdbx::is_mdbx_extension(ext)
-                            && std::fs::symlink_metadata(&path).is_err()))
-        });
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-        let access_export: Option<&std::path::Path> = None;
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        let mdbx_export = self.path.as_deref().filter(|source| {
-            !saving_original
-                && source.extension().and_then(|ext| ext.to_str())
-                    .is_some_and(ibis_formats::mdbx::is_mdbx_extension)
-                && path.extension().and_then(|ext| ext.to_str())
-                    .is_some_and(ibis_doc_model::query::is_sqlite_extension)
-        });
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-        let mdbx_export: Option<&std::path::Path> = None;
-        if access_export.is_none() && mdbx_export.is_none() {
-            check_database_workbook_output(self.path.as_deref(), &path)
-                .map_err(|key| crate::i18n::text(key).to_string())?;
-        }
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        if let Some(ext) = path.extension().and_then(|e| e.to_str())
-            && ibis_formats::mdbx::is_mdbx_extension(ext)
-        {
-            let access_src = access_export;
-            let report = ibis_formats::mdbx::save_workbook_to_mdbx(
-                &path,
-                &self.presentation_for_save(),
-                access_src,
-            )?;
-            let note = if let Some(sync) = report.get("sync") {
-                let ins = sync.get("total_inserted").and_then(|v| v.as_u64()).unwrap_or(0);
-                let upd = sync.get("total_updated").and_then(|v| v.as_u64()).unwrap_or(0);
-                let del = sync.get("total_deleted").and_then(|v| v.as_u64()).unwrap_or(0);
-                format!(".mdbx に保存しました（追加 {ins}, 更新 {upd}, 削除 {del}）")
-            } else {
-                ".mdbx パッケージとして保存しました".to_string()
-            };
-            self.save_note = Some(note.into());
-            let name: SharedString = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into();
-            if self.manages_window_title() {
-                window.set_window_title(&format!("{name} - Docs"));
-            }
-            self.file_name = Some(name);
-            self.record_recent_file(&path);
-            self.set_file_path(Some(path.clone()));
-            self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&path);
-            self.watch.asked = None;
-            self.document.mark_clean();
-            self.cleanup_active_autorecover_file();
-            self.is_recovered = false;
-            self.is_repaired = false;
-            return Ok(());
-        }
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        if path.extension().and_then(|ext| ext.to_str())
-            .is_some_and(ibis_doc_model::query::is_sqlite_extension)
-        {
-            // New outputs only; the exporters preserve unseen source rows.
-            if std::fs::symlink_metadata(&path).is_ok() {
-                return Err(crate::i18n::text("file.sqlite-export-existing").to_string());
-            }
-            if let Some(source) = mdbx_export {
-                ibis_formats::mdbx::save_mdbx_as_sqlite(source, &path, &self.presentation_for_save())?;
-                self.save_note = Some(".mdbx から SQLite データベースとして保存しました".into());
-            } else if let Some(source) = access_export {
-                ibis_doc_model::query::save_access_workbook_as_sqlite(source, &path, &self.presentation_for_save())?;
-                self.save_note = Some("Access から SQLite へ変換して保存しました".into());
-            } else {
-                ibis_doc_model::query::workbook_to_sqlite_file(&path, &self.presentation_for_save())?;
-                self.save_note = Some("SQLite データベースとして保存しました".into());
-            }
-            let name: SharedString = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into();
-            if self.manages_window_title() {
-                window.set_window_title(&format!("{name} - Docs"));
-            }
-            self.file_name = Some(name);
-            self.record_recent_file(&path);
-            self.set_file_path(Some(path.clone()));
-            self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&path);
-            self.watch.asked = None;
-            self.document.mark_clean();
-            self.cleanup_active_autorecover_file();
-            self.is_recovered = false;
-            self.is_repaired = false;
-            return Ok(());
-        }
+        check_database_workbook_output(self.path.as_deref(), path)
+            .map_err(|key| crate::i18n::text(key).to_string())?;
         let source = self.source.clone().ok_or(crate::i18n::text("_shell.saving-new-documents-is-not-yet-supported").to_string())?;
         // What is written under the name: the one choice of every save (`ibis_doc_service::save_bytes`, `ibis_formats::save_format`): the format's own package, or what
         // the name says (a workbook saved as .csv is the sheet shown, as Excel's 「CSV UTF-8」); a name of a format this document is not written as is refused.
@@ -932,7 +958,7 @@ impl BaseEditor {
     /// The file is written: it is the window's file now, clean as far as it was when the save began (`serial`: what was changed
     /// while it was written stays unsaved).
     #[cfg(not(target_family = "wasm"))]
-    fn finish_save(&mut self, path: std::path::PathBuf, _written: Written, serial: u64, window: &mut Window) {
+    fn finish_save(&mut self, path: std::path::PathBuf, written: Written, serial: u64, window: &mut Window) {
         if self.standard_read_only {
             self.standard_read_only = false;
             self.document.set_read_only(self.read_only || self.phone_view_only());

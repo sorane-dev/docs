@@ -1734,9 +1734,9 @@ impl Document {
         }).collect();
         let inverses = self.apply_all(commands)?;
         if !inverses.is_empty() {
+            let cur_len = self.undo_len();
             if let (Some(journal), Some(delta)) = (&mut self.csv_edits, csv_delta) {
                 if let Some(ops) = delta {
-                    let cur_len = self.undo_len();
                     if cur_len < journal.saved_undo_len {
                         let undone_count = journal.saved_undo_len - cur_len;
                         if journal.redo_steps.len() >= undone_count {

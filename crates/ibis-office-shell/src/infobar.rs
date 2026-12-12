@@ -355,7 +355,7 @@ impl BaseEditor {
     /// What the bar's button does: the shell's own bars here, the format's by its `infobar_action`.
     fn run_infobar_action(&mut self, kind: InfoBarKind, window: &mut Window, cx: &mut Context<Self>) {
         match kind {
-            InfoBarKind::JtdViewing => self.edit_jtd_as_docx(window, cx),
+            InfoBarKind::JtdViewing => self.edit_foreign_as_docx(window, cx),
             InfoBarKind::ModifyPassword => self.ask_modify_password_to_unlock(window, cx),
             // The model is already the current format; saving it under a new name (.xlsx / .pptx) makes it so.
             InfoBarKind::LegacyFormat => self.save_as_then(window, cx, |this, _, cx| {

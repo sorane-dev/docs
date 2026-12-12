@@ -3255,10 +3255,8 @@ pub fn add_fonts_now(cx: &App, files: Vec<Vec<u8>>) -> bool {
         log::warn!("downloaded fonts could not be loaded: {err}");
         return false;
     }
-    let svg_renderer = cx.svg_renderer();
-    for font in fonts {
-        svg_renderer.add_font(font);
-    }
+    // TODO(sorane-dev/gpui-pre#0.8.12): restore `cx.svg_renderer().add_font(font)` once gpui-pre 0.8.12 includes the SVG fontdb patch.
+    let _ = &fonts;
     let mut names = system_font_names().cloned().unwrap_or_default();
     names.extend(cx.text_system().all_font_names());
     *LATE_FONTS.write().unwrap_or_else(|e| e.into_inner()) = Some(Box::leak(Box::new(names)));

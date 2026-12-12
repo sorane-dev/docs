@@ -58,7 +58,7 @@ sorane-vc.workspace = true
 sorane-format-kit.workspace = true
 sorane-pki.workspace = true
 j2k-rs = { workspace = true, features = ["color-managed-preview"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga", "tiff", "webp"] }
 png = "0.18"
 tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
 turbo-dom-layout = { version = "=0.8.9", default-features = false }
@@ -68,8 +68,6 @@ ibis-ooxml.workspace = true
 ibis-emf.workspace = true
 # The CommonMark guard (markdown/guard.rs, #286) cuts a Markdown text into its blocks and compares what the reader writes back (MIT).
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-# Hangul import (hangul_structure.rs): decodes the pictures it shears (MIT OR Apache-2.0)
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
 miniz_oxide = "0.8"
 quick-xml = "0.42"
 roxmltree = "0.21"
@@ -141,10 +139,6 @@ path = "src/bin/calc_check.rs"
 name = "docx_form"
 path = "src/bin/docx_form.rs"
 required-features = ["form-pdf"]
-
-[[bin]]
-name = "ibis-lawtext-5set"
-path = "src/bin/lawtext_5set.rs"
 
 [[bin]]
 name = "ibis-document-types"

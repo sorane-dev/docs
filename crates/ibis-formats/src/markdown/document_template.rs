@@ -502,6 +502,10 @@ pub(super) fn apply_page_and_styles(
                 style: BorderStyle::Single,
                 space: 6 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }),
             None,
         ),
@@ -513,6 +517,10 @@ pub(super) fn apply_page_and_styles(
                 style: BorderStyle::Single,
                 space: 8 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }),
         ),
         ChapterHeadingStyle::OversizedNumeralStack | ChapterHeadingStyle::Plain => (None, None),
@@ -526,6 +534,10 @@ pub(super) fn apply_page_and_styles(
                 style: BorderStyle::Dotted,
                 space: 8 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }),
             None,
         ),
@@ -536,6 +548,10 @@ pub(super) fn apply_page_and_styles(
                 style: BorderStyle::Single,
                 space: 8 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }),
             None,
         ),
@@ -547,6 +563,10 @@ pub(super) fn apply_page_and_styles(
                 style: BorderStyle::Single,
                 space: 4 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }),
         ),
         SectionRuleStyle::None => (None, None),
@@ -719,6 +739,10 @@ fn style_table(
         style: BorderStyle::Single,
         space: 0,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
     let header_bottom = FlowBorder {
         width: (1.5 * EMU_PER_PT as f64) as Emu,
@@ -726,6 +750,10 @@ fn style_table(
         style: BorderStyle::Single,
         space: 0,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
     let header_edge = FlowBorder {
         width: (0.5 * EMU_PER_PT as f64) as Emu,
@@ -733,6 +761,10 @@ fn style_table(
         style: BorderStyle::Single,
         space: 0,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
     let booktabs_top = FlowBorder {
         width: (1.25 * EMU_PER_PT as f64) as Emu,
@@ -740,6 +772,10 @@ fn style_table(
         style: BorderStyle::Single,
         space: 0,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
     let booktabs_mid = FlowBorder {
         width: (0.75 * EMU_PER_PT as f64) as Emu,
@@ -747,6 +783,10 @@ fn style_table(
         style: BorderStyle::Single,
         space: 0,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
 
     if update_table_borders {
@@ -933,6 +973,10 @@ fn style_toc_section(
                 style: BorderStyle::Single,
                 space: 6 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }));
         } else {
             p.direct.before = Some(0);
@@ -1309,6 +1353,10 @@ fn build_cover_blocks(
             style: BorderStyle::Single,
             space: 10 * EMU_PER_PT,
             art: None,
+
+            auto: false,
+
+            theme: None,
         };
         let last_idx = header_blocks.len() - 1;
         for (idx, blk) in header_blocks.iter_mut().enumerate() {
@@ -1334,6 +1382,10 @@ fn build_cover_blocks(
             style: BorderStyle::Single,
             space: 14 * EMU_PER_PT,
             art: None,
+
+            auto: false,
+
+            theme: None,
         };
         if let Some(Block::Paragraph(first_p)) = blocks.first_mut() {
             first_p.direct.borders[0] = Some(Some(top_bar));
@@ -1446,6 +1498,10 @@ fn build_cover_blocks(
                                 style: BorderStyle::Single,
                                 space: 4 * EMU_PER_PT,
                                 art: None,
+
+                                auto: false,
+
+                                theme: None,
                             })),
                             None,
                             None,
@@ -1559,6 +1615,10 @@ fn build_cover_badge_table(
             style: BorderStyle::Single,
             space: 0,
             art: None,
+
+            auto: false,
+
+            theme: None,
         };
         let mut p = FlowParagraph {
             id: fresh_id(),
@@ -1623,6 +1683,10 @@ fn build_handling_notice_card(
         style: BorderStyle::Single,
         space: 8 * EMU_PER_PT,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
     let subtle_edge = FlowBorder {
         width: (0.5 * EMU_PER_PT as f64) as Emu,
@@ -1630,6 +1694,10 @@ fn build_handling_notice_card(
         style: BorderStyle::Single,
         space: 6 * EMU_PER_PT,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
 
     let mut entries: Vec<(&str, String)> = Vec::new();

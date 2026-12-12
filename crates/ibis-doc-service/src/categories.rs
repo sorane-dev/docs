@@ -64,6 +64,14 @@ pub fn category_of(name: &str) -> Option<&'static str> {
         }
     } else if name.starts_with("pptx_") {
         if has(&["slide", "notes", "theme", "transition", "animation", "layout", "header_footer", "document_properties", "comment"]) { "pptx-slides" } else { "pptx-objects" }
+    } else if name.starts_with("a11y_")
+        || name.starts_with("archive_")
+        || name.starts_with("delivery_")
+        || name.starts_with("doc_")
+        || name.starts_with("pdf_")
+        || name.starts_with("vba_")
+    {
+        "app-documents"
     } else {
         return None;
     })

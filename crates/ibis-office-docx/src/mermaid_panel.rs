@@ -49,7 +49,7 @@ impl BaseEditor {
     }
 
     pub(crate) fn can_edit_mermaid_source(&self) -> bool {
-        !self.is_jtd_read_only()
+        !self.is_foreign_read_only()
             && self
                 .picture_at_caret()
                 .is_some_and(|(at, _, _)| self.mermaid_picture_at(at).is_some())

@@ -52,12 +52,12 @@ fn shape_list(args: &Value) -> Result<Vec<u64>, ToolError> {
 }
 
 /// The drawn shapes and pictures of a sheet (not the sheet's grid itself).
-fn sheet_shapes<'a>(open: &'a Open, slide: SlideId) -> impl Iterator<Item = &'a Shape> {
+fn sheet_shapes<'a>(open: &'a crate::service::ToolDocument, slide: SlideId) -> impl Iterator<Item = &'a Shape> {
     open.document.presentation().slides.iter().filter(move |s| s.id == slide).flat_map(|s| s.shapes.iter()).filter(|s| !matches!(s.kind, ShapeKind::Sheet(_)))
 }
 
 /// The shapes `list` names on the slide `slide` (a sheet, or a slide), in that order.
-fn named(open: &Open, slide: SlideId, list: &[u64], place: &str) -> Result<Vec<Shape>, ToolError> {
+fn named(open: &crate::service::ToolDocument, slide: SlideId, list: &[u64], place: &str) -> Result<Vec<Shape>, ToolError> {
     list.iter()
         .map(|n| sheet_shapes(open, slide).find(|s| s.id.0 == *n).cloned().ok_or_else(|| ToolError::new("no_such_shape", format!("no shape {n} on {place}"))))
         .collect()
@@ -138,7 +138,7 @@ pub(crate) fn tools() -> Vec<Tool> {
 
 fn xlsx_list_shapes(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     only_known(args, &["document_id", "sheet"])?;
-    let open = service.open_document(args.str_arg("document_id")?)?;
+    let open = service.tool_document(args.str_arg("document_id")?)?;
     let (slide, name) = crate::tools_xlsx::sheet_id(open, args.str_arg("sheet")?)?;
     let names = open.document.presentation().slides.iter().find(|s| s.id == slide).map(|s| s.shape_names.clone()).unwrap_or_default();
     let pt = |emu: i64| (emu as f64 / 12_700.0 * 100.0).round() / 100.0;
@@ -171,7 +171,7 @@ fn xlsx_set_fill(service: &mut Service, args: &Value) -> Result<Value, ToolError
     if color.is_none() && percent.is_none() {
         return Err(ToolError::invalid("no fill is given (color or transparency)"));
     }
-    let open = service.open_document(id)?;
+    let open = service.tool_document(id)?;
     let (slide, name) = crate::tools_xlsx::sheet_id(open, args.str_arg("sheet")?)?;
     let shapes = named(open, slide, &list, &format!("sheet {name}"))?;
     let commands = commands(slide, &shapes, |shape| {
@@ -209,7 +209,7 @@ fn xlsx_set_line(service: &mut Service, args: &Value) -> Result<Value, ToolError
     if color.is_none() && width.is_none() && percent.is_none() {
         return Err(ToolError::invalid("no line format is given (color, width or transparency)"));
     }
-    let open = service.open_document(id)?;
+    let open = service.tool_document(id)?;
     let (slide, name) = crate::tools_xlsx::sheet_id(open, args.str_arg("sheet")?)?;
     let shapes = named(open, slide, &list, &format!("sheet {name}"))?;
     let commands = commands(slide, &shapes, |shape| {
@@ -270,7 +270,7 @@ fn xlsx_set_picture_properties(service: &mut Service, args: &Value) -> Result<Va
     let id = args.str_arg("document_id")?;
     let list = shape_list(args)?;
     let percent = transparency_arg(args, "transparency")?.ok_or_else(|| ToolError::invalid("no picture property is given (transparency)"))?;
-    let open = service.open_document(id)?;
+    let open = service.tool_document(id)?;
     let (slide, name) = crate::tools_xlsx::sheet_id(open, args.str_arg("sheet")?)?;
     let shapes = named(open, slide, &list, &format!("sheet {name}"))?;
     let commands = picture_commands(slide, &shapes, percent)?;
@@ -284,7 +284,7 @@ fn pptx_set_picture_properties(service: &mut Service, args: &Value) -> Result<Va
     let number = args.usize_arg("slide")?;
     let list = shape_list(args)?;
     let percent = transparency_arg(args, "transparency")?.ok_or_else(|| ToolError::invalid("no picture property is given (transparency)"))?;
-    let open = service.open_document(id)?;
+    let open = service.tool_document(id)?;
     let slide = crate::tools_pptx::slide_id(open, number)?;
     let shapes = named(open, slide, &list, &format!("slide {number}"))?;
     let commands = picture_commands(slide, &shapes, percent)?;

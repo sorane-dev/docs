@@ -118,7 +118,7 @@ fn s4_target_follows_the_check_box() {
     let services = [Service::OpenAi, Service::Claude, Service::Gemini];
     for service in services {
         let id = format!("k195-{}", service.id());
-        connection::save(&Connection { id: id.clone(), name: id.clone(), service, base_url: service.fixed_url().unwrap().into(), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+        connection::save(&Connection { id: id.clone(), name: id.clone(), service, base_url: service.fixed_url().unwrap().into(), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
         connection::save_key(&id, "sk-test-K0195");
     }
     let mut s = Scenario::open("test/editing/pptx-plan.pptx");

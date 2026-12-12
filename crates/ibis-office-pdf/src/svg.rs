@@ -19,7 +19,7 @@ pub fn picture_svg(pdf: &[u8]) -> Option<String> {
         return None;
     }
     let mut container = ibis_pdf::PdfContainer::from_bytes(pdf.to_vec()).ok()?;
-    let scene = crate::entry::page_scene(&mut container, 0).ok()?;
+    let scene = crate::entry::page_scene(&mut container, 0, None).ok()?;
     graphics(&scene).ok()?.0
 }
 

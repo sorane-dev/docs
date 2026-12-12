@@ -547,7 +547,6 @@ impl BaseEditor {
             return slide_div;
         }
         slide_div
-            .children(shapes)
             .children(super::visio_stencil::render_empty_canvas_guide(self, cx))
             .children(self.render_comment_marks(scale, cx))
             .child(self.render_selection_overlay(scale, cx))

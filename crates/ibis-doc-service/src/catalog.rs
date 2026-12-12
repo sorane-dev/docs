@@ -67,26 +67,8 @@ pub fn catalog() -> &'static [Tool] {
         let mut all = Vec::new();
         all.extend(tools_app::tools());
         all.extend(crate::categories::tools());
-        all.extend(tools_docx::tools());
-        all.extend(tools_docx::edit_tools());
-        all.extend(tools_docx_read::tools());
-        all.extend(tools_docx_layout::edit_tools());
-        all.extend(tools_docx_more::edit_tools());
-        all.extend(tools_docx_objects::edit_tools());
-        all.extend(tools_docx_set::edit_tools());
-        all.extend(tools_docx_struct::edit_tools());
-        all.extend(tools_xlsx::tools());
-        all.extend(tools_xlsx::edit_tools());
-        all.extend(tools_xlsx_read::tools());
-        all.extend(tools_xlsx_set::edit_tools());
-        all.extend(tools_xlsx_struct::edit_tools());
-        all.extend(tools_xlsx_chart::edit_tools());
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        all.extend(crate::tools_xlsx_sql::tools());
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         all.extend(crate::tools_xlsx_sql::file_tools());
-        all.extend(tools_pptx::tools());
-        all.extend(tools_pptx::edit_tools());
         all.extend(crate::tools_pptx_table::tools());
         all.extend(crate::tools_transparency::tools());
         all.extend(tools_extract::tools());

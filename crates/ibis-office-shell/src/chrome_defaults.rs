@@ -327,9 +327,9 @@ pub fn view_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
             entries.push(item("view.hide-jtd-thumbnail", "arrow_back").on(|this, window, cx| this.return_from_jtd_thumbnail(window, cx)).into());
         } else {
             entries.push(item("jtd.show-thumbnail", "image").on(|this, window, cx| this.show_jtd_thumbnail(window, cx)).into());
-            if !editor.jtd.gallery {
+            if !editor.jtd_gallery {
                 entries.push(item("jtd.show-images", "image").on(|this, window, cx| this.show_jtd_images(window, cx)).into());
-            } else if editor.jtd.gallery_body.is_some() {
+            } else if editor.jtd_gallery_body.is_some() {
                 entries.push(item("jtd.show-body", "description").on(|this, window, cx| this.show_jtd_body(window, cx)).into());
             }
         }

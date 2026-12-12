@@ -2019,7 +2019,7 @@ fn drawing<'a>(node: Node<'a, 'a>, ctx: &mut Ctx<'a>, rb: &mut RunBuilder) {
                 let color = g.get("fill-color").and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok()).map_or(ibis_doc_model::Rgb(0xC0C0C0), ibis_doc_model::Rgb);
                 let semitransparent = g.get("opacity").and_then(|o| o.trim_end_matches('%').parse::<f32>().ok()).is_some_and(|o| o < 99.0);
                 let (cx, cy) = (attr(node, "width").and_then(emu).unwrap_or(0), attr(node, "height").and_then(emu).unwrap_or(0));
-                let rotation = attr(node, "transform").map(|t| crate::odp_shape::placed_box(t, cx as f64, cy as f64, emu).2).map_or(0, |a| (crate::odp_shape::ooxml_rotation(a) as f64 / 60_000.0).round() as i32);
+                let rotation = attr(node, "transform").map(|t| ibis_formats::odf::placed_box(t, cx as f64, cy as f64, emu).2).map_or(0, |a| (ibis_formats::odf::ooxml_rotation(a) as f64 / 60_000.0).round() as i32);
                 let size = (cx > 0 && cy > 0).then(|| (((cx as f64) / 127.0).round() as u32, ((cy as f64) / 127.0).round() as u32));
                 Some(Behind::Watermark(ibis_doc_model::Watermark { text, font, color, semitransparent, rotation, size }))
             }

@@ -65,7 +65,7 @@ fn fake_with(brain: Brain) -> FakeAi {
 fn open_with(fake: &FakeAi, file: &Path) -> Scenario {
     use crate::ai::connection::{self, ApplyMode, Connection, Service, Status};
     connection::replace_vault_for_scenarios();
-    connection::save(&Connection { id: "k194".into(), name: "k194".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&Connection { id: "k194".into(), name: "k194".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     connection::select("k194");
     connection::set_apply_mode(ApplyMode::Auto);
     let mut s = Scenario::open(&file.to_string_lossy());

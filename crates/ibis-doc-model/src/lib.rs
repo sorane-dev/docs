@@ -147,7 +147,6 @@ pub use text::{east_asian_language, EastAsianLang, tate_chu_yoko_fit_scale, Kern
     TextTabAlign, TextTabStop,
 };
 
-pub mod variant_clusters;
 /// The deepest table in a table that is read as a table, one limit for every format that reads tables (docx, doc, hwp, hwpx and the others; GitHub issue #351). A table deeper than this has its text,
 /// in order, in the cell of the one at the limit (hwp and hwpx refuse the file).
 /// The value comes from measuring the whole way a document goes (`shell::limits_nested_tables_measure`, a docx of tables nested to a depth, with the limit lifted, 2026-12-01, Windows release build):

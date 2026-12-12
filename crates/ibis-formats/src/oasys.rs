@@ -71,7 +71,7 @@ pub fn is_extension(extension: &str) -> bool {
 }
 
 /// OASYS online's first bytes (also in the files exported with a `.BIN` name).
-fn has_online_signature(data: &[u8]) -> bool {
+pub fn has_online_signature(data: &[u8]) -> bool {
     matches!(data.get(..5), Some([0xf0, 0xf2, _, 0xd6, 0xc1]))
 }
 

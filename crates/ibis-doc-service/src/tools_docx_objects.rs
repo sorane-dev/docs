@@ -182,7 +182,7 @@ fn insert_shape(service: &mut Service, args: &Value) -> Result<Value, ToolError>
     };
     // What is not given is Word's 挿入 > 図形: accent 1 and its darker line of the document's theme, which follow the theme (`new_shape_colors`, GitHub issue #389); `null` is none.
     let id = args.str_arg("document_id")?;
-    let ten = ibis_formats::document_theme_colors(&service.open_document(id)?.document.presentation().theme_colors);
+    let ten = ibis_formats::document_theme_colors(&service.open_document(id)?.model.document.presentation().theme_colors);
     let (theme_fill, theme_line) = ibis_doc_model::new_shape_colors(&ten);
     let fill = match args.get("fill") {
         None => Some(theme_fill),

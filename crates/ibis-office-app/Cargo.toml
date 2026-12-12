@@ -31,6 +31,7 @@ ibis-office-docx.workspace = true
 # The workbook screen (XLSX), a crate of its own (tasks/doc/crate-split-plan.md, 16).
 ibis-office-xlsx.workspace = true
 ibis-office-pdf = { path = "../ibis-office-pdf" }
+ibis-pdf = { path = "../ibis-pdf" }
 ibis-office-vsdx = { path = "../ibis-office-vsdx" }
 # `#[editor_ext]`: the methods a format writes for the editor become extension traits (tasks/doc/crate-split-plan.md, 10).
 ibis-office-macros.workspace = true
@@ -39,6 +40,7 @@ ibis-doc-model.workspace = true
 moxcms = "0.8"
 ibis-ooxml.workspace = true
 ibis-formats.workspace = true
+ibis-lawtext.workspace = true
 # The Visio scenario tests read the pages of the drawings they save (scenarios feature only; MIT OR Apache-2.0, already in the tree).
 roxmltree = { version = "0.21", optional = true }
 ibis-odf.workspace = true
@@ -55,12 +57,14 @@ harfrust = "=0.5.2"
 # A maths font's OpenType MATH table and glyph shapes, for typesetting formulas (render/math_font.rs). Already in the tree
 # (MIT OR Apache-2.0).
 ttf-parser = "0.25"
+sorane-workspace.workspace = true
 
 # For the `export` feature: GPUI's headless renderer is part of its test
 # support, which also turns on GPUI's entity leak tracking (a small cost).
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 gpui-pre-platform = { version = "=0.3.6", features = ["test-support"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg", "tiff"], optional = true }
+tiff = { version = "0.11", default-features = false, features = ["deflate", "lzw"], optional = true }
 miniz_oxide = { version = "0.8", optional = true }
 # The raw four planes of a CMYK or YCCK JPEG (render/cmyk_jpeg.rs), converted with the CMYK converter in use. The versions the
 # `image` crate already uses (MIT OR Apache-2.0 OR Zlib); the `image` crate cannot give a four-component picture as it is.
@@ -92,6 +96,8 @@ ibis-mcp.workspace = true
 # ReadDirectoryChangesW). Already in the tree through gpui-component; futures' channel (MIT OR Apache-2.0) carries its events.
 notify = "7"
 futures = { version = "0.3", default-features = false, features = ["std"] }
+tempfile = "3"
+ureq = { version = "3.5", default-features = false, features = ["rustls", "gzip"] }
 
 # macOS only.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -132,7 +138,7 @@ quicklook-export = ["dep:krilla", "dep:subsetter", "dep:miniz_oxide", "dep:skrif
 scenarios = ["export", "dep:roxmltree", "ibis-office-docx/scenarios", "ibis-office-xlsx/scenarios", "ibis-office-pptx/scenarios", "ibis-office-vsdx/scenarios", "ibis-office-shell/scenarios", "ibis-office-base/scenarios", "ibis-office-render/scenarios"]
 # `--export png|pdf|pdf-image|ui` on the command line (macOS, Windows and Linux;
 # build.rs sets `cfg(headless_export)` for it).
-export = ["dep:gpui-pre-platform", "dep:gpui-pre-windows", "dep:gpui-pre-wgpu", "dep:image", "dep:miniz_oxide", "dep:zune-jpeg", "dep:zune-core", "dep:krilla", "dep:skrifa", "dep:subsetter", "dep:usvg", "dep:gpui-pre-macos", "ibis-office-docx/export", "ibis-office-xlsx/export", "ibis-office-pptx/export", "ibis-office-shell/export", "ibis-office-render/export"]
+export = ["dep:gpui-pre-platform", "dep:gpui-pre-windows", "dep:gpui-pre-wgpu", "dep:image", "dep:tiff", "dep:miniz_oxide", "dep:zune-jpeg", "dep:zune-core", "dep:krilla", "dep:skrifa", "dep:subsetter", "dep:usvg", "dep:gpui-pre-macos", "ibis-office-docx/export", "ibis-office-xlsx/export", "ibis-office-pptx/export", "ibis-office-shell/export", "ibis-office-render/export"]
 
 # For the `export` feature on Linux: the headless renderer of ibisOffice's
 # fork of GPUI's wgpu renderer (GPUI has none for Linux).

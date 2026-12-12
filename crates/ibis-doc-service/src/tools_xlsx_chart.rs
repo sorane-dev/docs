@@ -186,7 +186,7 @@ fn insert_shape(service: &mut Service, args: &Value) -> Result<Value, ToolError>
     let id = args.str_arg("document_id")?;
     let kind = args.str_arg("kind")?.to_string();
     let text = args.opt_str("text")?.unwrap_or("");
-    let open = service.open_document(id)?;
+    let open = service.tool_document(id)?;
     let (slide, _) = sheet_id(open, args.str_arg("sheet")?)?;
     let shape_id = open.document.ids().new_shape_id();
     let shape = crate::tools_pptx::drawn_shape(open, shape_id, &kind, args.get("frame"), text)?;

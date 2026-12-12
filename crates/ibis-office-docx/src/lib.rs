@@ -813,7 +813,7 @@ impl FormatEditor for Document {
 
     fn apply_ai_source(editor: &mut BaseEditor, kind: crate::shell::ai_tools::EditableSourceKind, source: String, cx: &mut Context<BaseEditor>) -> Result<(), String> {
         use crate::shell::ai_tools::EditableSourceKind;
-        if editor.is_read_only() || editor.is_jtd_read_only() || editor.is_viewing_mode() || editor.is_protection_read_only() {
+        if editor.is_read_only() || editor.is_foreign_read_only() || editor.is_viewing_mode() || editor.is_protection_read_only() {
             return Err("the document is read-only".into());
         }
         match kind {
@@ -1326,48 +1326,6 @@ impl FormatEditor for Document {
         if names.is_empty() { None } else { Some(names.join(", ")) }
     }
 
-    /// A document as .odt (OpenDocument) and as a template (.dotx, .dotm).
-    #[cfg(not(target_family = "wasm"))]
-    fn bytes_for_path(editor: &BaseEditor, path: &std::path::Path, source: &ibis_formats::Source, copy: bool) -> Option<Result<crate::shell::format::FileBytes, String>> {
-        use crate::shell::format::FileBytes;
-        let extension = path.extension()?;
-        if extension.eq_ignore_ascii_case("hwp") || extension.eq_ignore_ascii_case("hwpx") {
-            return Some(Err("HWP・HWPX の編集結果は .docx 形式で保存してください".into()));
-        }
-        if extension.to_str().is_some_and(ibis_formats::wpd::is_extension) {
-            return Some(Err("WordPerfect 文書の編集結果は .docx 形式で保存してください".into()));
-        }
-        if extension.eq_ignore_ascii_case("odt") {
-            // Saved, the file's password encrypts it; a copy is left as it is (as the shell did before the formats were cut apart).
-            return Some(ibis_odf::export_docx_to_odt(editor.presentation()).map(|bytes| FileBytes { bytes, protect: !copy, note: None }).map_err(|e| e.to_string()));
-        }
-        if let Some(name) = path.file_name().and_then(|n| n.to_str())
-            && let Some(res) = Self::source_bytes_for_name(editor, name, source)
-        {
-            return Some(res);
-        }
-        if extension.eq_ignore_ascii_case("dotx") || extension.eq_ignore_ascii_case("dotm") {
-            return Some(source.save_template(editor.presentation(), ibis_formats::SaveOptions::default()).map(|bytes| FileBytes { bytes, protect: true, note: None }).map_err(|e| e.to_string()));
-        }
-        // A document that was made from another kind of file (Markdown, text...) has the blank document as its source: what is written to a Word file is the model on a blank
-        // document, when the source cannot place a paragraph of the model in itself (名前を付けて保存 of an edited .md as .docx wrote nothing: "元の場所が分からない段落の変更").
-        if extension.eq_ignore_ascii_case("docx") || extension.eq_ignore_ascii_case("docm") {
-            let own = source.save(editor.presentation(), ibis_formats::SaveOptions::default());
-            // Only a document that has no package of its own (made from a .md, .txt...: its source is the blank document) is written on the blank document. A refusal for a file that
-            // is a Word package is the answer: the file is not replaced by a blank document with the model (the original's parts would be lost), and the save fails with the reason.
-            let has_package = !source.is_blank_package();
-            return Some(
-                if has_package {
-                    own
-                } else {
-                    own.or_else(|_| ibis_formats::open(ibis_formats::blank_file(ibis_formats::Kind::Document)?).and_then(|blank| blank.source.save(editor.presentation(), ibis_formats::SaveOptions::default())))
-                }
-                .map(|bytes| FileBytes { bytes, protect: true, note: None })
-                .map_err(|e| e.to_string()),
-            );
-        }
-        None
-    }
     fn pdf_job(editor: &BaseEditor, printing: bool) -> Result<crate::shell::format::PdfJob, String> {
         let bytes = editor.current_bytes()?;
         if !printing {

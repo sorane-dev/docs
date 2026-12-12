@@ -875,17 +875,13 @@ fn delete_shape(service: &mut Service, args: &Value) -> Result<Value, ToolError>
 }
 
 /// A new drawn shape for `kind` (text_box, a preset shape's name, or line) at `frame` (`{ x, y, width, height }` in points) with `text`: what `pptx_insert_shape` and `xlsx_insert_shape` both make.
-pub(crate) fn drawn_shape(open: &Open, shape_n: ShapeId, kind: &str, frame: Option<&Value>, text: &str) -> Result<Shape, ToolError> {
+pub(crate) fn drawn_shape(open: &crate::service::ToolDocument, shape_n: ShapeId, kind: &str, frame: Option<&Value>, text: &str) -> Result<Shape, ToolError> {
     let frame = frame.ok_or_else(|| ToolError::invalid("frame is { x, y, width, height } in points"))?;
     let num = |k: &str| frame.get(k).and_then(Value::as_f64).filter(|v| v.is_finite()).ok_or_else(|| ToolError::invalid(format!("frame.{k} is a number of points")));
     let (x, y, w, h) = (num("x")?, num("y")?, num("width")?, num("height")?);
     if w <= 0.0 || h <= 0.0 {
         return Err(ToolError::invalid("frame.width and frame.height are above 0"));
     }
-    let text = args.opt_str("text")?.unwrap_or("");
-    let open = service.tool_document(id)?;
-    let slide = slide_id(open, number)?;
-    let shape_n = open.model.document.ids().new_shape_id();
     let emu = |pt: f64| (pt * EMU_PER_POINT).round() as i64;
     let frame = EmuRect::new(emu(x), emu(y), emu(w), emu(h));
     Ok(if kind == "text_box" {
@@ -914,7 +910,7 @@ fn insert_shape(service: &mut Service, args: &Value) -> Result<Value, ToolError>
     let number = args.usize_arg("slide")?;
     let kind = args.str_arg("kind")?.to_string();
     let text = args.opt_str("text")?.unwrap_or("");
-    let open = service.open_document(id)?;
+    let open = service.tool_document(id)?;
     let slide = slide_id(open, number)?;
     let shape_n = open.document.ids().new_shape_id();
     let shape = drawn_shape(open, shape_n, &kind, args.get("frame"), text)?;
@@ -931,7 +927,7 @@ fn set_hyperlink(service: &mut Service, args: &Value) -> Result<Value, ToolError
         Some(Value::String(u)) if !u.trim().is_empty() => Some(u.clone()),
         Some(_) => return Err(ToolError::invalid("url is a web address, or null to take the link away")),
     };
-    let open = service.open_document(id)?;
+    let open = service.tool_document(id)?;
     let number = args.usize_arg("slide")?;
     let (slide, shape) = shape_id(open, number, args.usize_arg("shape")? as u64)?;
     let link = match (url, args.opt_usize("target_slide")?) {
@@ -968,7 +964,7 @@ fn link_target(presentation: Option<&Presentation>, link: &ibis_doc_model::text:
 /// `pptx_list_hyperlinks`: the shapes that are links (slide, shape, what it points to, its text).
 fn list_hyperlinks(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     only_known(args, &["document_id", "slide"])?;
-    let open = service.open_document(args.str_arg("document_id")?)?;
+    let open = service.tool_document(args.str_arg("document_id")?)?;
     let only = args.get("slide").and_then(Value::as_u64).map(|n| n as usize);
     let mut links = Vec::new();
     for (i, slide) in presentation_of(open)?.slides.iter().enumerate() {

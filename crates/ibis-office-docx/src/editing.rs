@@ -9377,13 +9377,6 @@ mod markdown_inline_tests {
     }
 }
 
-/// What `drop_cap_geometry` gives: the frame's line pitch (points), the capital's size (hundredths of a point) and its raise (half-points; `None` for none).
-struct DropCapGeometry {
-    pitch: f64,
-    size: u32,
-    raise: Option<i32>,
-}
-
 #[cfg(test)]
 mod issue290_tests {
     /// #290 (T28, T29 for the document): the design tab's colour schemes are the shared list (Office's), one command per scheme; the

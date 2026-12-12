@@ -161,6 +161,7 @@ fn same_document(a: &FlowDocument, b: &FlowDocument) -> bool {
         split_pg_break_and_para_mark: _,
         compat_mode: _,
         theme_fonts: _,
+        bibliography_sources: _,
     } = a;
     *page == b.page
         && *page_revision == b.page_revision
@@ -5316,6 +5317,21 @@ impl Writer<'_> {
         }
     }
 
+    /// Keep a Mermaid fence on the chart drawing (`wp:docPr/@title` `__mermaid__`, `@descr` the source).
+    /// Markdown export writes that fence back only while the series still match it.
+    fn apply_mermaid_doc_pr(&mut self, drawing: NodeId, chart: &ibis_doc_model::Chart) {
+        let Some(doc_pr) = self.doc.descendants(drawing).into_iter().find(|&n| self.doc.is_element(n) && self.doc.local_name(n) == "docPr") else {
+            return;
+        };
+        if let Some(source) = chart.mermaid_source.as_str() {
+            self.doc.set_attr(doc_pr, "title", "__mermaid__");
+            self.doc.set_attr(doc_pr, "descr", source);
+        } else if self.doc.attr(doc_pr, "title") == Some("__mermaid__") {
+            self.doc.remove_attr(doc_pr, "title");
+            self.doc.remove_attr(doc_pr, "descr");
+        }
+    }
+
     /// A new inline chart (`w:drawing`) showing the chart part related as `rid`.
     fn new_chart_drawing(&mut self, rid: &str, cx: i64, cy: i64) -> NodeId {
         let root = self.doc.root_element().unwrap_or(XmlDocument::ROOT);
@@ -6077,15 +6093,27 @@ impl Writer<'_> {
                     h
                 };
                 self.doc.insert_before(first, h);
-                if original.is_none() { match &link {
-                    Link::Url(url) => {
-                        let Some(rid) = self.link_rels.get(url) else { return Err(unsupported("リンク")) };
-                        let r = self.doc.lookup_prefix(parent, "http://schemas.openxmlformats.org/officeDocument/2006/relationships").unwrap_or_else(|| "r".into());
-                        self.doc.set_attr(h, &format!("{r}:id"), rid);
+                if original.is_none() {
+                    let mut target = link;
+                    let mut title_attr = None;
+                    while let Link::Titled { target: inner, title } = target {
+                        title_attr = Some(title);
+                        target = *inner;
                     }
-                    Link::Anchor(a) => self.doc.set_attr(h, "w:anchor", a),
+                    match &target {
+                        Link::Url(url) => {
+                            let Some(rid) = self.link_rels.get(url) else { return Err(unsupported("リンク")) };
+                            let r = self.doc.lookup_prefix(parent, "http://schemas.openxmlformats.org/officeDocument/2006/relationships").unwrap_or_else(|| "r".into());
+                            self.doc.set_attr(h, &format!("{r}:id"), rid);
+                        }
+                        Link::Anchor(a) => self.doc.set_attr(h, "w:anchor", a),
+                        Link::Titled { .. } => unreachable!(),
+                    }
+                    if let Some(title) = title_attr {
+                        self.doc.set_attr(h, "w:tooltip", &title);
+                    }
+                    self.doc.set_attr(h, "w:history", "1");
                 }
-                self.doc.set_attr(h, "w:history", "1"); }
                 for n in nodes {
                     if self.doc.parent(n) == Some(parent) {
                         let end = self.doc.children(h).len();
@@ -7208,15 +7236,17 @@ impl Writer<'_> {
                         let node = self.doc.deep_clone(n);
                         let end = self.doc.children(run).len();
                         self.doc.insert(run, end, node);
-                    } else if let (ShapeKind::Chart(_), Some(n)) = (&shape.kind, self.shape_nodes.get(&shape.id.0).copied()) {
+                    } else if let (ShapeKind::Chart(chart), Some(n)) = (&shape.kind, self.shape_nodes.get(&shape.id.0).copied()) {
                         // A chart of the file, changed: its drawing as it was (the chart part is written apart).
                         let node = self.doc.deep_clone(n);
+                        self.apply_mermaid_doc_pr(node, chart);
                         let end = self.doc.children(run).len();
                         self.doc.insert(run, end, node);
-                    } else if let ShapeKind::Chart(_) = &shape.kind {
+                    } else if let ShapeKind::Chart(chart) = &shape.kind {
                         // A new chart (an old one was copied above): an inline drawing of its part.
                         let rel = NEW_CHART_RELS.with(|r| r.borrow().get(&shape.id.0).cloned()).ok_or_else(|| unsupported("グラフの挿入"))?;
                         let node = self.new_chart_drawing(&rel, shape.frame.width, shape.frame.height);
+                        self.apply_mermaid_doc_pr(node, chart);
                         let end = self.doc.children(run).len();
                         self.doc.insert(run, end, node);
                     } else if matches!(shape.kind, ShapeKind::Auto(_) | ShapeKind::TextBox(_) | ShapeKind::Line(_)) {

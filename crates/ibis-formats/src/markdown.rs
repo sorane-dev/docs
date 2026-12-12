@@ -1891,12 +1891,6 @@ mod anchors;
 mod guard;
 mod hidden;
 
-/// The HTML of a Markdown text with whitespace outside `<pre>` made one space: what the CommonMark guard and the CommonMark test compare.
-#[doc(hidden)]
-pub fn normalised_html(markdown: &str) -> String {
-    guard::normalised_html(markdown)
-}
-
 struct ParseContext<'a> {
     target: MarkdownTarget,
     section_default_direction: CellDirection,
@@ -2572,6 +2566,7 @@ const LOOSE_SPACE_AFTER: Emu = 9 * EMU_PER_PT;
 
 /// The name of the style of an item of a loose list, and the end of the names of the styles of what is under such an item.
 const LOOSE_ITEM_STYLE_NAME: &str = "Markdown Loose Item";
+const LIST_CONTINUE_NAME: &str = "List Continue";
 const LOOSE_SUFFIX: &str = " Loose";
 
 /// Whether a paragraph is an item of a loose list, or goes on under one (by its style).
@@ -2595,6 +2590,7 @@ fn source_paragraph(source: &str, style: &str, id: u32) -> FlowParagraph {
             p.runs.push(FlowRun::new(FlowRunKind::Text(line.to_string()), FlowRunStyle::default()));
         }
     }
+    p
 }
 
 /// Make the paragraph not drawn (`w:vanish` on its text and its mark; Word's hidden text): a comment or a style element kept as written (K0188).
@@ -2609,6 +2605,10 @@ fn hide_paragraph(p: &mut FlowParagraph) {
 fn unit_round_trips(unit: &str, definitions: &str, styles: &FlowStyles) -> bool {
     let mut media = Vec::new();
     let mut ctx = ParseContext {
+        target: MarkdownTarget::Document,
+        section_default_direction: CellDirection::LrTb,
+        page: PageSetup::default(),
+        pending_plantuml: HashMap::new(),
         next_id: 10,
         next_shape_id: 10,
         next_media_id: 1,
@@ -2616,8 +2616,13 @@ fn unit_round_trips(unit: &str, definitions: &str, styles: &FlowStyles) -> bool 
         styles: styles.clone(),
         bullet_num_id: None,
         ordered_num_id: None,
+        markdown_links: HashMap::new(),
+        callout_definitions: serde_json::Value::Null,
+        reference_images: HashMap::new(),
         footnote_ids: HashMap::new(),
         footnote_order: Vec::new(),
+        next_footnote_id: 1,
+        defined_footnote_labels: None,
         comments: Vec::new(),
         media: &mut media,
         source: None,
@@ -12014,7 +12019,7 @@ fn parse_markdown_shape_placement(text: &str) -> Result<MarkdownShapePlacement, 
             let Some([rgb, alpha]) = fill.as_array().map(Vec::as_slice) else { return Err(invalid()); };
             let rgb = rgb.as_u64().filter(|n| *n <= 0xffffff).ok_or_else(invalid)?;
             let alpha = alpha.as_u64().and_then(|n| u8::try_from(n).ok()).ok_or_else(invalid)?;
-            Fill::Solid(Color { rgb: Rgb(rgb as u32), alpha, theme: None })
+            Fill::Solid(Color { rgb: Rgb(rgb as u32), alpha: ibis_doc_model::Alpha::from_u8(alpha), theme: None })
         } else {
             Fill::None
         };
@@ -12060,7 +12065,7 @@ fn write_markdown_shape_placement(
         if let Some(preset) = preset {
             data["preset"] = preset.into();
             if let Fill::Solid(color) = &auto.fill {
-                data["fill"] = serde_json::json!([color.rgb.0, color.alpha]);
+                data["fill"] = serde_json::json!([color.rgb.0, color.alpha.u8()]);
             }
         }
     }
@@ -12976,7 +12981,7 @@ pub fn export_presentation_markdown(p: &Presentation) -> String {
             marp::write_transition(transition, &mut out);
         }
         if let Fill::Solid(color) = &slide.background
-            && color.alpha == u8::MAX && color.rgb != Rgb::WHITE
+            && color.alpha.is_opaque() && color.rgb != Rgb::WHITE
         {
             out.push_str(&format!("<!-- _backgroundColor: #{:06X} -->\n\n", color.rgb.0));
         }

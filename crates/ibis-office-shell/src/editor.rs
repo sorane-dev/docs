@@ -1861,7 +1861,7 @@ impl BaseEditor {
         self.mobile_last_tap = None;
         #[cfg(not(target_family = "wasm"))]
         { self.standard_source_path = None; }
-        self.jtd.gallery_generation = self.jtd.gallery_generation.wrapping_add(1);
+        self.jtd_gallery_generation = self.jtd_gallery_generation.wrapping_add(1);
         // The pictures are decoded for this window's scale (a first decode at the size shown times it).
         ibis_office_base::picture_cache::set_display_scale(window.scale_factor());
         // The ⌄ of another file is forgotten (K0091). On a phone or a tablet a file that is made or opened has no keyboard until a place to type in is tapped (K0133 item 5: it came up by itself,
@@ -1904,7 +1904,7 @@ impl BaseEditor {
         for (_, driver) in crate::format::drivers() {
             driver.resources_renewed(self);
         }
-        self.watch_pictures(cx);
+        self.watch_pictures(window, cx);
         crate::clock::debug_timing::report("load: resources", timing);
         let timing = crate::clock::debug_timing::start();
         for (_, driver) in crate::format::drivers() {
@@ -2151,11 +2151,6 @@ impl BaseEditor {
                             slide_ready = true;
                             #[cfg(not(target_family = "wasm"))]
                             crate::timing::mark("slide-pictures");
-                        }
-                        if slide_ready && !all_ready && preload.finished() {
-                            all_ready = true;
-                            #[cfg(not(target_family = "wasm"))]
-                            crate::timing::mark("all-pictures");
                         }
                     }
                     if changed && this.on_pictures_changed(cx) {
@@ -7252,7 +7247,7 @@ impl BaseEditor {
         let popup = self.render_context_popup();
         // K0089: a row of the body that goes under the toolbar in a narrow touch window (the worksheet's formula bar); it is drawn after the body, which leaves it out.
         let bottom_row = if at_bottom && !focus { with_format!(self, render_bottom_row(self, window, cx)) } else { None };
-        self.apply_edge_colors(true, self.bottom_row_kind(at_bottom, bottom_bars, keyboard_bar, focus, bottom_row.is_some()), window, cx);
+        self.apply_edge_colors(true, self.bottom_row_kind(at_bottom, bottom_bars, keyboard_bar, focus), window, cx);
         if self.grid_only {
             return d.child(wrap_canvas_a11y(body, self.entity_id, a11y_snapshot).child(crate::input::input_region(cx)).children(popup));
         }

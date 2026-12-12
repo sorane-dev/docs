@@ -4562,6 +4562,80 @@ pub fn hit_height() -> Pixels {
     px(ibis_office_base::touch_mode::control_size(0.))
 }
 
+#[derive(IntoElement)]
+pub struct Checkbox {
+    base: Stateful<Div>,
+    id: ElementId,
+    indeterminate: bool,
+    label: SharedString,
+    accessibility_label: Option<SharedString>,
+    checked: bool,
+    disabled: bool,
+    on_change: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
+}
+
+impl Checkbox {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        let id = id.into();
+        Self { base: div().id(id.clone()), id, indeterminate: false, label: "".into(), accessibility_label: None, checked: false, disabled: false, on_change: None }
+    }
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self { self.label = label.into(); self }
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self { self.accessibility_label = Some(label.into()); self }
+    pub fn checked(mut self, checked: bool) -> Self { self.checked = checked; self }
+    pub fn shown(mut self, shown: &Shown<bool>) -> Self {
+        match shown {
+            Shown::One(on) => { self.checked = *on; self.indeterminate = false; }
+            Shown::Mixed => { self.checked = false; self.indeterminate = true; }
+            Shown::None => { self.checked = false; self.indeterminate = false; }
+        }
+        self
+    }
+    pub fn disabled(mut self, disabled: bool) -> Self { self.disabled = disabled; self }
+    pub fn on_click(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(handler)); self
+    }
+}
+
+impl Styled for Checkbox {
+    fn style(&mut self) -> &mut StyleRefinement { self.base.style() }
+}
+
+impl RenderOnce for Checkbox {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let checked = self.checked;
+        #[cfg(any(all(feature = "scenarios", any(target_os = "macos", target_os = "linux", windows)), all(feature = "web-test", target_family = "wasm")))]
+        let probe_id = self.id.clone();
+        #[cfg(all(feature = "scenarios", any(target_os = "macos", target_os = "linux", windows)))]
+        super::scenario::button_probe::record_toggle(&probe_id, checked, self.disabled, false);
+        let focus = window.use_keyed_state(self.id, cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone().tab_stop(!self.disabled);
+        let focus_click = focus.clone();
+        let keyboard_handler = self.on_change.clone();
+        let disabled = self.disabled;
+        let indicator = if self.indeterminate {
+            checkbox_box(false).child(div().w(px(8.)).h(px(2.)).bg(rgb(PRIMARY_BUTTON_BG)))
+        } else { checkbox_box(checked) };
+        let control = self.base.role(gpui_kit::Role::CheckBox).aria_label(self.accessibility_label.unwrap_or_else(|| self.label.clone()))
+            .aria_toggled(if self.indeterminate { gpui_kit::Toggled::Mixed } else if checked { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
+            .track_focus(&focus).flex().items_center().justify_start().gap_2().py(px(3.)).px_1().min_h(hit_height())
+            .when(self.disabled, |d| d.opacity(0.45))
+            .when(!self.disabled, |d| d.on_mouse_down(MouseButton::Left, move |_, window, cx| focus_click.focus(window, cx))
+                .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                    if !disabled && matches!(e.keystroke.key.as_str(), "space" | "enter") {
+                        if let Some(handler) = &keyboard_handler { handler(&!checked, window, cx); }
+                        cx.stop_propagation();
+                    }
+                }).cursor_pointer().hover(|s| s.bg(rgb(0xedf2f7))))
+            .when_some(self.on_change.filter(|_| !self.disabled), |d, handler| {
+                d.on_click(move |_, window, cx| handler(&!checked, window, cx))
+            })
+            .child(indicator)
+            .child(div().min_w_0().text_sm().child(self.label));
+        #[cfg(any(all(feature = "scenarios", any(target_os = "macos", target_os = "linux", windows)), all(feature = "web-test", target_family = "wasm")))]
+        let control = super::scenario::button_probe::observe_control(control, probe_id);
+        control
+    }
+}
+
 /// Shared checkbox indicator square with primary button blue (`PRIMARY_BUTTON_BG`) border and fill when checked (#106, #150).
 #[allow(dead_code)]
 pub fn checkbox_box(checked: bool) -> Div {

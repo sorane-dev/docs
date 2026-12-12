@@ -70,7 +70,7 @@ fn id_in(result: &str) -> Value {
 fn open_with(fake: &FakeAi, path: &str) -> Scenario {
     use crate::ai::connection::{self, ApplyMode, Connection, Service, Status};
     connection::replace_vault_for_scenarios();
-    connection::save(&Connection { id: "k196".into(), name: "k196".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), api_format: Default::default(), reasoning: String::new() });
+    connection::save(&Connection { id: "k196".into(), name: "k196".into(), service: Service::Compat, base_url: format!("{}/v1", fake.url()), env: None, status: Status::Untested, region: String::new(), aws_profile: String::new(), api_format: Default::default(), reasoning: String::new() });
     connection::select("k196");
     connection::set_apply_mode(ApplyMode::Auto);
     let mut s = Scenario::open(path);
