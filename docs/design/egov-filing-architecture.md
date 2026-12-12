@@ -145,3 +145,16 @@ ZIP 書き込みにはワークスペース既存の `ibis_ooxml::zip::Writer` �
   2. `ibis-doc-service` MCP ツール（`crates/ibis-doc-service/src/tools_security/egov_filing.rs`）の `app_extract_egov_skeleton_schema` / `app_fill_egov_skeleton_xml` / `app_build_egov_package` 追加（XSD・`vc_claims`・バリデーション対応）
   3. AI アシスタントツール（`crates/ibis-office-shell/src/egov_form_assistant.rs`・`ai_tools.rs`・`ai_assistant.rs`）の `egov_inspect_form` / `egov_fill_form` 追加（Desktop / WASM 両対応）
   4. `worker/egov-shinsei.ts`（`worker/index.ts`・`wrangler.jsonc`）の Cloudflare Worker プロキシ追加
+
+---
+
+## 7. 他府省・自治体・専門分野向け提出パッケージ拡張
+
+`sorane-egov-filing` 内の共通プリフライト基盤（[`preflight.rs`](../../crates/sorane-egov-filing/src/preflight.rs): PDF 埋め込みフォント・しおり検査、実ヘッダ判定、SHA-256 算出、ZIP パストラバーサル防止）を土台に、以下の専門分野パッケージャ・検証器を統合している。
+
+| 分野 | モジュール | 生成物・検証内容 | AI Assistant ツール |
+| :--- | :--- | :--- | :--- |
+| 特許庁（JPO） | `jpo.rs` | Markdown → ST.96 互換 XML・インターネット出願ソフト用 HTML、段落番号・請求項・図面拡張子チェック | `jpo_build_patent` |
+| 国交省・自治体（CALS/EC） | `cals.rs` | `INDEX_C.XML` / `DRAWING.XML` / `PHOTO.XML` 生成、半角英数字ファイル名検査、納品 ZIP 構築 | `cals_build_delivery` |
+| 厚労省・PMDA（薬事） | `pmda.rs` | FD 申請 XML（`J11` 等）生成、eCTD Module 1〜5 PDF プリフライト、`index.xml` / `jp-regional.xml`・ZIP 構築 | `pmda_build_filing` |
+| 法務局（登記） | `moj.rs` | 商業・不動産登記申請書 XML 生成、定款・議事録 PDF プリフライト（SHA-256 目録）、提出 ZIP 構築 | `moj_build_registration` |

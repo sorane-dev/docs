@@ -159,6 +159,23 @@ pub fn inspect_submission_file(
     }
 }
 
+/// Validate that a ZIP entry relative path is non-empty, uses forward slashes,
+/// and contains no absolute prefixes, backslashes, NUL bytes, or `.`/`..` segments.
+pub fn validate_relative_archive_path(path: &str) -> Result<String, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("アーカイブ内のファイルパスが空です".into());
+    }
+    if trimmed.starts_with('/') || trimmed.contains('\\') || trimmed.contains('\0') {
+        return Err(format!("不正なアーカイブパスです: '{path}'"));
+    }
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    if parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..") {
+        return Err(format!("パストラバーサルまたは不正なセグメントが含まれています: '{path}'"));
+    }
+    Ok(trimmed.to_string())
+}
+
 fn detect_format(file_name: &str, bytes: &[u8]) -> DetectedFormat {
     if bytes.starts_with(b"%PDF-") {
         DetectedFormat::Pdf
