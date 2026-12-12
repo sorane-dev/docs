@@ -855,11 +855,13 @@ fn submission_preflight(service: &mut Service, args: &Value) -> Result<Value, To
 }
 
 mod distribution;
+mod egov_filing;
 mod envelope;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod openpgp_keys;
 
 use distribution::*;
+use egov_filing::*;
 use envelope::*;
 
 pub(crate) fn tools() -> Vec<Tool> {
@@ -1367,6 +1369,99 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: preflight_egov_submission,
+        },
+        Tool {
+            name: "app_extract_egov_skeleton_schema",
+            description: "Extract a dynamic form schema (editable XPaths, inferred field types, required flags) from an e-Gov skeleton XML.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable skeleton .xml file path.")),
+                        ("xml", string("Inline UTF-8 skeleton XML string (alternative to 'path').")),
+                    ],
+                    &[],
+                )
+            },
+            run: extract_egov_skeleton_schema,
+        },
+        Tool {
+            name: "app_fill_egov_skeleton_xml",
+            description: "Fill an e-Gov skeleton XML with XPath-keyed field values (e.g. from user input or VC claims) while preserving namespaces and structure.",
+            access: Access::Write,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable skeleton .xml file path.")),
+                        ("xml", string("Inline UTF-8 skeleton XML string (alternative to 'path').")),
+                        (
+                            "values",
+                            json!({
+                                "type": "object",
+                                "description": "Map of XPath strings to field values.",
+                                "additionalProperties": { "type": "string" }
+                            }),
+                        ),
+                        ("output_path", string("Destination .xml path for the filled form.")),
+                    ],
+                    &["values", "output_path"],
+                )
+            },
+            run: fill_egov_skeleton_xml_tool,
+        },
+        Tool {
+            name: "app_build_egov_package",
+            description: "Assemble an e-Gov submission ZIP package (DataRoot 構成管理情報 XML + forms + attachments, enforcing 100 MiB / 256-byte filename / 999-folder limits).",
+            access: Access::Write,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("procedure_id", string("e-Gov procedure ID (手続ID).")),
+                        ("procedure_name", string("e-Gov procedure name (手続名).")),
+                        ("applicant_name", string("Optional applicant name.")),
+                        ("signature_mode", string("'standard' (default) or 'individual'.")),
+                        (
+                            "forms",
+                            json!({
+                                "type": "array",
+                                "description": "Application form XML entries.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "file_name": { "type": "string" },
+                                        "form_id": { "type": "string" },
+                                        "path": { "type": "string" }
+                                    },
+                                    "required": ["file_name", "form_id", "path"]
+                                }
+                            }),
+                        ),
+                        (
+                            "attachments",
+                            json!({
+                                "type": "array",
+                                "description": "Optional attachment entries.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "file_name": { "type": "string" },
+                                        "mime_type": { "type": "string" },
+                                        "description": { "type": "string" },
+                                        "path": { "type": "string" }
+                                    },
+                                    "required": ["file_name", "path"]
+                                }
+                            }),
+                        ),
+                        ("output_path", string("Destination .zip path.")),
+                    ],
+                    &["procedure_id", "procedure_name", "forms", "output_path"],
+                )
+            },
+            run: build_egov_package_tool,
         },
     ]
 }
