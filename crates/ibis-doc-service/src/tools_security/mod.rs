@@ -1372,7 +1372,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_extract_egov_skeleton_schema",
-            description: "Extract a dynamic form schema (editable XPaths, inferred field types, required flags) from an e-Gov skeleton XML.",
+            description: "Extract a dynamic form schema (editable XPaths, inferred field types, VC claims, repeatable groups, and optional XSD constraints/options) from an e-Gov skeleton XML.",
             access: Access::Read,
             returns_content: false,
             schema: &|| {
@@ -1380,6 +1380,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                     &[
                         ("path", string("Readable skeleton .xml file path.")),
                         ("xml", string("Inline UTF-8 skeleton XML string (alternative to 'path').")),
+                        ("xsd_path", string("Optional readable W3C .xsd schema file path to overlay enumerations and constraints.")),
                     ],
                     &[],
                 )
@@ -1388,7 +1389,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_fill_egov_skeleton_xml",
-            description: "Fill an e-Gov skeleton XML with XPath-keyed field values (e.g. from user input or VC claims) while preserving namespaces and structure.",
+            description: "Fill an e-Gov skeleton XML using XPath-keyed 'values' and/or canonical 'vc_claims' while preserving structure, expanding repeatable rows, and returning validation issues.",
             access: Access::File,
             returns_content: false,
             schema: &|| {
@@ -1396,17 +1397,26 @@ pub(crate) fn tools() -> Vec<Tool> {
                     &[
                         ("path", string("Readable skeleton .xml file path.")),
                         ("xml", string("Inline UTF-8 skeleton XML string (alternative to 'path').")),
+                        ("xsd_path", string("Optional readable W3C .xsd schema file path for validation.")),
+                        (
+                            "vc_claims",
+                            json!({
+                                "type": "object",
+                                "description": "Optional canonical VC/prefill claims (e.g. family_name, given_name, birth_date, my_number).",
+                                "additionalProperties": { "type": "string" }
+                            }),
+                        ),
                         (
                             "values",
                             json!({
                                 "type": "object",
-                                "description": "Map of XPath strings to field values.",
+                                "description": "Map of XPath strings to field values (overrides vc_claims).",
                                 "additionalProperties": { "type": "string" }
                             }),
                         ),
                         ("output_path", string("Destination .xml path for the filled form.")),
                     ],
-                    &["values", "output_path"],
+                    &["output_path"],
                 )
             },
             run: fill_egov_skeleton_xml_tool,

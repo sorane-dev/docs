@@ -15,13 +15,23 @@ pub(super) fn extract_egov_skeleton_schema(
     service: &mut Service,
     args: &Value,
 ) -> Result<Value, ToolError> {
-    crate::edit::only_known(args, &["path", "xml"])?;
+    crate::edit::only_known(args, &["path", "xml", "xsd_path"])?;
     let bytes = load_xml_input(service, args)?;
-    let schema = DynamicFormSchema::from_skeleton_xml(&bytes)
+    let mut schema = DynamicFormSchema::from_skeleton_xml(&bytes)
         .map_err(|e| ToolError::invalid(format!("failed to parse skeleton XML: {e}")))?;
+    if let Some(raw_xsd) = args.opt_str("xsd_path")? {
+        let resolved_xsd = paths::resolve(&service.allow_dirs, raw_xsd, &["xsd"], true)?;
+        let xsd_bytes = fs::read(&resolved_xsd).map_err(|e| {
+            ToolError::new("io", format!("failed to read {}: {e}", paths::shown(&resolved_xsd)))
+        })?;
+        schema
+            .apply_xsd_bytes(&xsd_bytes)
+            .map_err(|e| ToolError::invalid(format!("failed to parse XSD: {e}")))?;
+    }
     Ok(json!({
         "root_name": schema.root_name,
         "field_count": schema.fields.len(),
+        "repeatable_groups": schema.repeatable_groups,
         "fields": schema.fields,
     }))
 }
@@ -30,24 +40,48 @@ pub(super) fn fill_egov_skeleton_xml_tool(
     service: &mut Service,
     args: &Value,
 ) -> Result<Value, ToolError> {
-    crate::edit::only_known(args, &["path", "xml", "values", "output_path"])?;
+    crate::edit::only_known(args, &["path", "xml", "xsd_path", "vc_claims", "values", "output_path"])?;
     let bytes = load_xml_input(service, args)?;
-    let values_obj = args
-        .get("values")
-        .and_then(Value::as_object)
-        .ok_or_else(|| ToolError::new("invalid_params", "'values' must be an object mapping XPath to string"))?;
-
-    let mut values = BTreeMap::new();
-    for (k, v) in values_obj {
-        let s = v.as_str().ok_or_else(|| {
-            ToolError::new(
-                "invalid_params",
-                format!("value for XPath '{k}' must be a string"),
-            )
+    let mut schema = DynamicFormSchema::from_skeleton_xml(&bytes)
+        .map_err(|e| ToolError::invalid(format!("failed to parse skeleton XML: {e}")))?;
+    if let Some(raw_xsd) = args.opt_str("xsd_path")? {
+        let resolved_xsd = paths::resolve(&service.allow_dirs, raw_xsd, &["xsd"], true)?;
+        let xsd_bytes = fs::read(&resolved_xsd).map_err(|e| {
+            ToolError::new("io", format!("failed to read {}: {e}", paths::shown(&resolved_xsd)))
         })?;
-        values.insert(k.clone(), s.to_string());
+        schema
+            .apply_xsd_bytes(&xsd_bytes)
+            .map_err(|e| ToolError::invalid(format!("failed to parse XSD: {e}")))?;
     }
 
+    let mut values = BTreeMap::new();
+    if let Some(vc_obj) = args.get("vc_claims") {
+        let map = vc_obj.as_object().ok_or_else(|| {
+            ToolError::new("invalid_params", "'vc_claims' must be an object mapping claim_key to string")
+        })?;
+        let mut claims = BTreeMap::new();
+        for (k, v) in map {
+            let s = v.as_str().ok_or_else(|| {
+                ToolError::new("invalid_params", format!("vc_claims['{k}'] must be a string"))
+            })?;
+            claims.insert(k.clone(), s.to_string());
+        }
+        values.extend(schema.bind_vc_claims(&claims));
+    }
+
+    if let Some(val_obj) = args.get("values") {
+        let map = val_obj.as_object().ok_or_else(|| {
+            ToolError::new("invalid_params", "'values' must be an object mapping XPath to string")
+        })?;
+        for (k, v) in map {
+            let s = v.as_str().ok_or_else(|| {
+                ToolError::new("invalid_params", format!("value for XPath '{k}' must be a string"))
+            })?;
+            values.insert(k.clone(), s.to_string());
+        }
+    }
+
+    let validation_issues = schema.validate_values(&values);
     let filled = fill_skeleton_xml(&bytes, &values)
         .map_err(|e| ToolError::invalid(format!("failed to fill skeleton XML: {e}")))?;
     let out_path = paths::resolve(&service.allow_dirs, args.str_arg("output_path")?, &["xml"], false)?;
@@ -61,6 +95,7 @@ pub(super) fn fill_egov_skeleton_xml_tool(
     Ok(json!({
         "output_path": paths::shown(&out_path),
         "bytes": filled.len(),
+        "validation_issues": validation_issues,
     }))
 }
 

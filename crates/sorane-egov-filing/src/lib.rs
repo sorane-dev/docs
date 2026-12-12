@@ -7,6 +7,7 @@ pub mod mapping;
 pub mod package;
 pub mod skeleton_form;
 pub mod xmldsig_sign;
+pub mod xsd;
 
 pub use client::{
     ApplicationStatus, CorrectionNotice, DeliveryItem, EgovApiConfig, EgovAuthConfig,
@@ -24,3 +25,4 @@ pub use skeleton_form::{
     FormField, fill_skeleton_xml,
 };
 pub use xmldsig_sign::{XmlSigner, sign_enveloped_xml_sha256, sign_xml_sha256_with_target};
+pub use xsd::{ValidationIssue, extract_xsd_overrides};
