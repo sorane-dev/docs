@@ -10070,6 +10070,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sorane-egov-filing",
+ "sorane-etax",
  "sorane-vc",
  "tempfile",
 ]
@@ -10594,6 +10595,7 @@ dependencies = [
  "similar",
  "sorane-egov-filing",
  "sorane-egov-law",
+ "sorane-etax",
  "sorane-github",
  "sorane-http",
  "sorane-identity",

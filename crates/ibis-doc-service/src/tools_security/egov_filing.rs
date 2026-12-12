@@ -25,6 +25,141 @@ pub(super) fn list_egov_procedures_tool(
     }))
 }
 
+pub(super) fn inspect_etax_deduction_tool(
+    service: &mut Service,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    crate::edit::only_known(args, &["path", "paths"])?;
+    let mut raw_paths: Vec<String> = Vec::new();
+    if let Some(p) = args.opt_str("path")? {
+        raw_paths.push(p.to_string());
+    }
+    if let Some(arr) = args.get("paths") {
+        let items = arr
+            .as_array()
+            .ok_or_else(|| ToolError::new("invalid_params", "'paths' must be an array"))?;
+        for item in items {
+            let s = item
+                .as_str()
+                .ok_or_else(|| ToolError::new("invalid_params", "each path must be a string"))?;
+            raw_paths.push(s.to_string());
+        }
+    }
+    if raw_paths.is_empty() {
+        return Err(ToolError::new(
+            "invalid_params",
+            "provide 'path' or 'paths' with at least one deduction XML",
+        ));
+    }
+    let mut certificates = Vec::with_capacity(raw_paths.len());
+    let mut total_amount_yen: u64 = 0;
+    for raw in &raw_paths {
+        let resolved = paths::resolve(&service.allow_dirs, raw, &["xml"], true)?;
+        let bytes = fs::read(&resolved).map_err(|e| {
+            ToolError::new("io", format!("failed to read {}: {e}", paths::shown(&resolved)))
+        })?;
+        let summary = sorane_etax::parse_deduction_certificate(&bytes)
+            .map_err(|e| ToolError::invalid(format!("failed to parse deduction XML: {e}")))?;
+        total_amount_yen = total_amount_yen.saturating_add(summary.total_amount_yen);
+        certificates.push(summary);
+    }
+    Ok(json!({
+        "count": certificates.len(),
+        "total_amount_yen": total_amount_yen,
+        "certificates": certificates,
+    }))
+}
+
+pub(super) fn build_etax_xtx_tool(
+    service: &mut Service,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    crate::edit::only_known(args, &["domain", "header", "vc_claims", "forms", "output_path"])?;
+    let domain = match args.opt_str("domain")?.unwrap_or("shotoku") {
+        "shotoku" => sorane_etax::TaxDomain::Shotoku,
+        "hojin" => sorane_etax::TaxDomain::Hojin,
+        "shohi" => sorane_etax::TaxDomain::Shohi,
+        "shinsei" => sorane_etax::TaxDomain::Shinsei,
+        "kyotsu" => sorane_etax::TaxDomain::Kyotsu,
+        other => {
+            return Err(ToolError::new(
+                "invalid_params",
+                format!("invalid e-Tax domain '{other}'"),
+            ));
+        }
+    };
+
+    let header: sorane_etax::EtaxHeader = if let Some(h) = args.get("header") {
+        serde_json::from_value(h.clone())
+            .map_err(|e| ToolError::new("invalid_params", format!("invalid 'header': {e}")))?
+    } else if let Some(vc_obj) = args.get("vc_claims").and_then(Value::as_object) {
+        let mut claims = BTreeMap::new();
+        for (k, v) in vc_obj {
+            let s = v.as_str().ok_or_else(|| {
+                ToolError::new("invalid_params", format!("vc_claims['{k}'] must be a string"))
+            })?;
+            claims.insert(k.clone(), s.to_string());
+        }
+        sorane_etax::EtaxHeader::from_vc_claims(&claims)
+    } else {
+        return Err(ToolError::new(
+            "invalid_params",
+            "provide either 'header' or 'vc_claims'",
+        ));
+    };
+
+    let forms_arr = args
+        .get("forms")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ToolError::new("invalid_params", "'forms' must be an array"))?;
+    let mut forms = Vec::with_capacity(forms_arr.len());
+    for item in forms_arr {
+        let obj = item
+            .as_object()
+            .ok_or_else(|| ToolError::new("invalid_params", "each form must be an object"))?;
+        let form_id = obj
+            .get("form_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ToolError::new("invalid_params", "form missing 'form_id'"))?
+            .to_string();
+        let raw_path = obj
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ToolError::new("invalid_params", "form missing 'path'"))?;
+        let resolved = paths::resolve(&service.allow_dirs, raw_path, &["xml"], true)?;
+        let xml_fragment = fs::read_to_string(&resolved).map_err(|e| {
+            ToolError::new("io", format!("failed to read {}: {e}", paths::shown(&resolved)))
+        })?;
+        forms.push(sorane_etax::XtxContentForm {
+            form_id,
+            xml_fragment,
+        });
+    }
+
+    let pkg = sorane_etax::XtxPackage {
+        domain,
+        header,
+        forms,
+    };
+    let xtx_bytes = pkg
+        .build_unsigned_xml()
+        .map_err(|e| ToolError::invalid(format!("failed to build .xtx: {e}")))?;
+
+    let out_path =
+        paths::resolve(&service.allow_dirs, args.str_arg("output_path")?, &["xtx", "xml"], false)?;
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| ToolError::new("io", format!("failed to create parent dir: {e}")))?;
+    }
+    fs::write(&out_path, &xtx_bytes)
+        .map_err(|e| ToolError::new("io", format!("failed to write {}: {e}", paths::shown(&out_path))))?;
+
+    Ok(json!({
+        "output_path": paths::shown(&out_path),
+        "bytes": xtx_bytes.len(),
+    }))
+}
+
 pub(super) fn extract_egov_skeleton_schema(
     service: &mut Service,
     args: &Value,

@@ -13,6 +13,7 @@ report-profiling = ["ibis-doc-model/report-profiling"]
 ibis-doc-model.workspace = true
 sorane-vc.workspace = true
 sorane-egov-filing.workspace = true
+sorane-etax.workspace = true
 ibis-formats.workspace = true
 ibis-odf.workspace = true
 ibis-jtd.workspace = true
