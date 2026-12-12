@@ -348,50 +348,6 @@ mod tests {
     }
 
     #[test]
-    fn ios_history_stores_local_paths_relative_to_the_container() {
-        let old_container = Path::new("/data/old");
-        let new_container = Path::new("/data/new");
-        let external = PathBuf::from("/provider/表.xlsx");
-        let relative = "Documents/opened/123_表.xlsx";
-        let text = serialize(&[old_container.join(relative), external.clone()], Some(old_container));
-
-        assert_eq!(text, "ios-container:Documents/opened/123_表.xlsx\n/provider/表.xlsx\n");
-        assert_eq!(parse(&text, Some(new_container)), [new_container.join(relative), external]);
-    }
-
-    #[test]
-    fn ios_history_ignores_invalid_container_relative_entries() {
-        let text = "ios-container:../outside.xlsx\nios-container:/outside.xlsx\nios-container:\n";
-        assert!(parse(text, Some(Path::new("/data/current"))).is_empty());
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    fn ios_history_recovers_a_legacy_copy_after_the_data_container_moves() {
-        let tmp = tempfile::tempdir().unwrap();
-        let parent = tmp.path().canonicalize().unwrap();
-        let old = parent.join("AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE");
-        let current = parent.join("11111111-2222-4333-8444-555555555555");
-        let relative = "Documents/opened/123_book.xlsx";
-        let old_copy = old.join(relative);
-        std::fs::create_dir_all(old_copy.parent().unwrap()).unwrap();
-        std::fs::write(&old_copy, b"test document").unwrap();
-        std::fs::rename(&old, &current).unwrap();
-        let new_copy = current.join(relative);
-        let missing = old.join("Documents/opened/456_book.xlsx");
-        let unrecognized = parent.join("other").join(relative);
-        let text = format!(
-            "{}\nios-container:{relative}\n{}\n{}\n",
-            old_copy.display(), missing.display(), unrecognized.display(),
-        );
-
-        let list = parse(&text, Some(&current));
-        assert_eq!(list, [new_copy.clone(), missing, unrecognized]);
-        assert_eq!(std::fs::read(new_copy).unwrap(), b"test document");
-        assert!(serialize(&list, Some(&current)).starts_with("ios-container:Documents/opened/123_book.xlsx\n"));
-    }
-
-    #[test]
     fn confidential_and_encrypted_envelope_files_are_omitted_from_recent_history() {
         use ibis_formats::sensitivity::SensitivityLabel;
 

@@ -207,7 +207,8 @@ fn one_finger_scrolls_read_only_jtd() {
     let loaded = crate::shell::read_file::read_file(&path).expect("open synthetic JTD");
     s.size(1024., 768.);
     s.update(move |e, window, cx| {
-        e.load_jtd(loaded.presentation, "synthetic.jtd".into(), loaded.jtd_original.expect("JTD source"), loaded.jtd_gallery, window, cx);
+        let (format, bytes) = loaded.foreign_original.expect("JTD source");
+        e.load_foreign(format, loaded.presentation, "synthetic.jtd".into(), bytes, loaded.jtd_gallery, window, cx);
         e.set_zoom(Some(3.0), window, cx);
         e.touch_seen = true;
     });
@@ -217,7 +218,7 @@ fn one_finger_scrolls_read_only_jtd() {
         cx.notify();
     });
     s.settle();
-    assert!(s.with(|e, _| e.is_jtd_read_only() && !e.phone_view_only()));
+    assert!(s.with(|e, _| e.is_foreign_read_only() && !e.phone_view_only()));
     assert!(s.with(|e, _| e.workspace_scroll.max_offset().y > px(300.)));
     let start = s.with(|e, _| e.workspace_bounds.unwrap().center());
     let end = point(start.x, start.y - px(160.));

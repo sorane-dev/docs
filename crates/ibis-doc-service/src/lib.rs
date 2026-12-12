@@ -90,5 +90,5 @@ mod tools_sqlite;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub use tools_sqlite::{DATASET_EXTENSIONS, DESKTOP_TEXT_DATASET_LIMIT, JSON_LINES_RANGE_SQL, SqliteReportBatch, SqliteTableExport, is_sqlite, prepare_selected_datasets_export, prepare_selected_json_lines_preview, prepare_selected_query_refresh, prepare_selected_report_batch, prepare_selected_sqlite_export, run_selected_datasets_tool, run_selected_sqlite_tool, sqlite_tools, trial_selected_report_checks};
 pub use ibis_doc_model::comparison_view;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(not(target_arch = "wasm32"))]
 pub use tools_security::openpgp_keys;

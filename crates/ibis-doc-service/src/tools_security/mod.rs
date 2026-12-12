@@ -857,7 +857,7 @@ fn submission_preflight(service: &mut Service, args: &Value) -> Result<Value, To
 mod distribution;
 mod egov_filing;
 mod envelope;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(not(target_arch = "wasm32"))]
 pub mod openpgp_keys;
 
 use distribution::*;

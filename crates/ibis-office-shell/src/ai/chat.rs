@@ -644,7 +644,7 @@ pub fn start(target: &Target, messages: &[ChatMsg]) -> Result<Stream, TestError>
         wasm_bindgen_futures::spawn_local(async move {
             run_wasm(service, &asked, &key, plan, tx, flag, active_ctrl, learn).await;
         });
-        Ok(Stream::hosted(rx, cancel, abort))
+        Ok(Stream::hosted(rx, cancel, abort, (shortened, characters)))
     }
 }
 
@@ -1208,10 +1208,20 @@ async fn run_wasm(
 ) {
     let mut plan = plan;
     let mut busy = 0;
-    for _ in 0..3 + super::client::BUSY_RETRIES {
+    let mut pauses = 0;
+    for _ in 0..3 + super::client::BUSY_RETRIES + MAX_PAUSES {
         let responses = matches!(&plan, Plan::OpenAi(spec) if spec.options.responses);
         match run_once_wasm(service, model, key, &plan, responses, &tx, &cancel, &active_ctrl).await {
             Attempt::Done => return,
+            Attempt::Paused(next) => {
+                pauses += 1;
+                if pauses > MAX_PAUSES {
+                    let _ = tx.send(Item::Done(Vec::new()));
+                    return;
+                }
+                plan = Plan::Ready(next);
+                continue;
+            }
             Attempt::Answered => {
                 if let Some((id, asked)) = &learn
                     && !asked.is_empty()

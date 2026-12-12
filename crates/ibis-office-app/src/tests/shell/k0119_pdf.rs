@@ -165,7 +165,7 @@ fn pdf_options(out_dir: std::path::PathBuf, file_name: &str) -> crate::export::O
         notes_pages: false,
         outline_pages: false,
         notes_source: None,
-        pdfa: None, handout_marks: Default::default(),
+        pdfa: None, embed_source: None, handout_marks: Default::default(),
     }
 }
 

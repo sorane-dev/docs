@@ -325,8 +325,8 @@ impl BaseEditor {
         if self.is_csv_streaming {
             return Err(text("file.csv-loading-blocked").to_string());
         }
-        if self.is_jtd_read_only() {
-            return Err(text("jtd.read-only").to_string());
+        if self.is_foreign_read_only() {
+            return Err(self.foreign_read_only_message().to_string());
         }
         if let Some(why) = crate::format::with_format!(self, save_refused(self)) {
             return Err(why);

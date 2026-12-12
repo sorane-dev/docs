@@ -207,6 +207,7 @@ jobs:
         env:
           IBIS_WEB_BOM_DIR: ci-wasm
           IBIS_WEB_FONT_SUBSETS: '1'
+          NO_WASM_OPT: '1'
         run: |
           scripts/build-web.sh --release
           test -s www/loader-manifest.json

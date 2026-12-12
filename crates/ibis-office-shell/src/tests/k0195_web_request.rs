@@ -25,7 +25,7 @@ fn demo_tools() -> Vec<ToolDef> {
 }
 
 fn target(service: Service, url: &str, web_search: bool) -> Target {
-    Target { service, base_url: url.to_string(), model: "m".into(), key: "sk-test-K0195".into(), tools: demo_tools(), guide: String::new(), region: String::new(), openai: Default::default(), host: None, web_search }
+    Target { service, base_url: url.to_string(), model: "m".into(), key: "sk-test-K0195".into(), tools: demo_tools(), guide: String::new(), region: String::new(), aws_profile: String::new(), openai: Default::default(), host: None, web_search }
 }
 
 fn drain(stream: &Stream) -> (String, Vec<ToolCall>, Option<String>) {

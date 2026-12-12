@@ -85,7 +85,7 @@ pub(crate) fn export(
     window: &mut Window,
     cx: &mut Context<StructuredCodeView>,
 ) {
-    let selected_request = cx.prompt_for_paths(PathPromptOptions {
+    let selected_request = ibis_office_base::scenario_prompt::prompt_for_paths(cx, PathPromptOptions {
         files: true,
         directories: false,
         extensions: vec!["json".into()],
@@ -147,7 +147,7 @@ pub(crate) fn export(
             }
             let selected_folder = view
                 .update_in(cx, |_, _, cx| {
-                    cx.prompt_for_paths(PathPromptOptions {
+                    ibis_office_base::scenario_prompt::prompt_for_paths(cx, PathPromptOptions {
                         files: false,
                         directories: true,
                         extensions: Vec::new(),
@@ -217,7 +217,7 @@ pub(crate) fn export_cose_mdoc(
         DEFAULT_STORAGE_KEY_ALIAS, HardwareDeviceKey, load_hardware_storage_key,
     };
 
-    let selected_request = cx.prompt_for_paths(PathPromptOptions {
+    let selected_request = ibis_office_base::scenario_prompt::prompt_for_paths(cx, PathPromptOptions {
         files: true,
         directories: false,
         extensions: vec!["json".into()],
@@ -269,7 +269,7 @@ pub(crate) fn export_cose_mdoc(
             }
             let selected_folder = view
                 .update_in(cx, |_, _, cx| {
-                    cx.prompt_for_paths(PathPromptOptions {
+                    ibis_office_base::scenario_prompt::prompt_for_paths(cx, PathPromptOptions {
                         files: false,
                         directories: true,
                         extensions: Vec::new(),

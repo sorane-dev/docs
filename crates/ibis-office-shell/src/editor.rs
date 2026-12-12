@@ -2331,7 +2331,7 @@ impl BaseEditor {
     ) -> Task<Result<(), String>> {
         let initial = origin == WebDocumentOrigin::Startup;
         let device_file = origin == WebDocumentOrigin::DevicePicker;
-        self.jtd.gallery_generation = self.jtd.gallery_generation.wrapping_add(1);
+        self.jtd_gallery_generation = self.jtd_gallery_generation.wrapping_add(1);
         self.web.open_generation = self.web.open_generation.wrapping_add(1);
         let generation = self.web.open_generation;
         let closed = self.closed;
@@ -2504,7 +2504,7 @@ impl BaseEditor {
                     if this.closed != closed || this.web.open_generation != generation { return Err(cancelled()); }
                     match result {
                         Ok(opened) => {
-                            this.apply_opened(name, opened, window, cx);
+                            this.apply_opened(name, opened, None, window, cx);
                             if used_password.is_some() {
                                 this.protection_password = used_password;
                             }
@@ -2534,7 +2534,7 @@ impl BaseEditor {
                     if this.closed != closed || this.web.open_generation != generation { return Err(cancelled()); }
                     match result {
                         Ok((presentation, gallery)) => {
-                            this.load_jtd(presentation, name, data, gallery, window, cx);
+                            this.load_foreign(crate::foreign::ForeignFormat::Jtd, presentation, name, data, gallery, window, cx);
                             this.protection_password = used_password;
                             this.web.device_file = device_file;
                             Ok(())
@@ -2954,7 +2954,7 @@ impl BaseEditor {
             return None;
         }
         let can_save = !self.is_read_only()
-            && !self.is_jtd_read_only()
+            && !self.is_foreign_read_only()
             && !self.structured_preview
             && self.web.structured_view.is_none()
             && (self.source.is_some() || self.host_text_format(self.file_name.as_deref()).is_some())

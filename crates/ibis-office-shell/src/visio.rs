@@ -293,6 +293,7 @@ mod tests {
                 width: 1_371_600,
                 height: 914_400,
             },
+            &[ibis_doc_model::Rgb::BLACK; 10],
         );
         let line_id = ShapeId(3);
         let line = crate::shape_items::new_line(

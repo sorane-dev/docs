@@ -55,7 +55,7 @@ def crates(target, extra=(), mobile=False):
         m = re.match(r"(\S+) v(\S+)", line.strip())
         if m:
             names.add((m.group(1), m.group(2)))
-    meta = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1"))
+    meta = json.loads(run("cargo", "metadata", "--locked", "--filter-platform", target, "--format-version", "1"))
     by_id = {(p["name"], p["version"]): p for p in meta["packages"]}
     out = []
     for name, version in sorted(names):

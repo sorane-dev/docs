@@ -241,7 +241,7 @@ impl BaseEditor {
             Repository(Box<GitWorkspace>),
         }
 
-        let picked = cx.prompt_for_paths(PathPromptOptions {
+        let picked = ibis_office_base::scenario_prompt::prompt_for_paths(cx, PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,

@@ -153,6 +153,18 @@ pub fn seal(id: &str, plain: &str) -> Result<String, SealError> {
     Ok(seal_with(&master, id, plain, nonce))
 }
 
+#[cfg(test)]
+pub fn seal_in(dir: Option<std::path::PathBuf>, id: &str, plain: &str) -> Result<String, SealError> {
+    let master = match store::read_master_in(dir.clone()) {
+        Ok(key) => key,
+        Err(SealError::NoSeal | SealError::Damaged) => store::make_master_in(dir)?,
+        Err(error) => return Err(error),
+    };
+    let mut nonce = [0u8; NONCE];
+    getrandom::fill(&mut nonce).map_err(|error| SealError::Unavailable(error.to_string()))?;
+    Ok(seal_with(&master, id, plain, nonce))
+}
+
 /// Whether there is a seal that can be used (it is there and has the size of a key): looked at without opening any key.
 pub fn seal_file_ok() -> bool {
     store::read_master().is_ok()

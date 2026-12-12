@@ -2086,6 +2086,7 @@ mod tests {
                 transformation: None,
                 clip: bounds(0.0, 0.0, 100.0, 100.0),
                 emoji: false,
+                turned_clip: None,
             }],
             100.0,
             (100.0, 100.0),
@@ -2221,6 +2222,7 @@ mod pdfua1_tests {
             transformation: None,
             emoji: false,
             clip: page,
+            turned_clip: None,
         }
     }
 

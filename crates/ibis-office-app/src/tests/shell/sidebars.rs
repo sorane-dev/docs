@@ -492,6 +492,8 @@ fn variant_input_docx_pptx_roundtrip() {
         assert!(contains(&scene.reopen(), "中\u{e0102}"), "{kind:?}: redo restores the IVS");
         drop(probe);
     }
+}
+
 /// 2026-12-10 (the user: a panel without × is not made): every pane the Window menu can open on a screen (the right pane's, the left and the bottom ones) draws the shared × (`panel_close_button`,
 /// the id `PANEL_CLOSE_ID`), and pressing it closes the pane. The panes that need a selection (grey with their reason) are opened by the rule test's list instead (`tests/panel_close_rule.rs`).
 fn every_open_pane_has_the_close_button() {

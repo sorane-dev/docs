@@ -40,7 +40,7 @@ fn export_as(presentation: ibis_doc_model::Presentation, format: Format, width: 
         notes_pages: false,
         outline_pages: false,
         notes_source: None,
-        pdfa: None, handout_marks: Default::default(),
+        pdfa: None, embed_source: None, handout_marks: Default::default(),
     };
     export(presentation, &options).expect("the export");
     let mut files: Vec<_> = std::fs::read_dir(&out_dir).unwrap().filter_map(|e| e.ok().map(|e| e.path())).collect();

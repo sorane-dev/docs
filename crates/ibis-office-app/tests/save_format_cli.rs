@@ -27,7 +27,7 @@ fn export(case: &str, word: &str, file: &str) -> (PathBuf, Vec<u8>) {
 fn saved_as(file: &str, name: &str, law: bool) -> Vec<u8> {
     let path = root().join(file);
     let raw = std::fs::read(&path).unwrap();
-    let markdown = ibis_formats::lawtext::path_input_to_markdown(&path, &raw).unwrap();
+    let markdown = ibis_lawtext::path_input_to_markdown(&path, &raw).unwrap();
     let is_md = markdown.is_some() || file.ends_with(".md");
     // The model and the source the window holds (a package is written from its source).
     let opened = if is_md { ibis_formats::markdown::open_markdown_file(markdown.map(String::into_bytes).unwrap_or(raw), path.parent()).unwrap() } else { ibis_formats::open(raw).unwrap() };

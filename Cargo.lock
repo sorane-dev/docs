@@ -10398,6 +10398,7 @@ dependencies = [
 name = "ibis-office-base"
 version = "0.8.0"
 dependencies = [
+ "futures",
  "gpui-kit",
  "ibis-doc-model",
  "ibis-formats",

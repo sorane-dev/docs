@@ -774,7 +774,7 @@ mod stack_tests {
             .join()
             .unwrap()
             .unwrap();
-        assert!(loaded.jtd_original.is_some());
+        assert!(loaded.foreign_original.is_some());
         assert!(!loaded.jtd_gallery);
         assert!(loaded.jtd_omissions.is_some());
     }

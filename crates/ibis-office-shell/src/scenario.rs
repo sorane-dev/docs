@@ -492,7 +492,7 @@ impl Scenario {
         &mut self,
         select_paths: impl FnOnce(&PathPromptOptions) -> Option<Vec<std::path::PathBuf>>,
     ) {
-        self.cx.simulate_path_prompt_response(select_paths);
+        ibis_office_base::scenario_prompt::answer(select_paths);
         self.settle();
     }
 
@@ -1503,7 +1503,7 @@ impl Scenario {
     /// Open a folder through the desktop picker, supplying the selected path.
     pub fn open_folder(&mut self, path: PathBuf) {
         self.update(|editor, window, cx| editor.pick_folder(window, cx));
-        self.cx.simulate_path_prompt_response(move |_| Some(vec![path]));
+        ibis_office_base::scenario_prompt::answer(move |_| Some(vec![path]));
         for _ in 0..100 {
             self.wait(20);
             if self.with(|editor, _| editor.folder_pane.is_some()) {
