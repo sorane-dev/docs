@@ -170,24 +170,32 @@ pub fn decode_ascii_armor(input: &[u8]) -> Result<ArmorBlock, String> {
             in_headers = false;
         }
         if let Some(crc_b64) = trimmed.strip_prefix('=') {
-            if crc_b64.len() == 4 {
-                let bytes = STANDARD
-                    .decode(crc_b64)
-                    .map_err(|e| format!("invalid armor CRC-24 base64: {e}"))?;
-                if bytes.len() == 3 {
-                    expected_crc = Some(
-                        ((bytes[0] as u32) << 16)
-                            | ((bytes[1] as u32) << 8)
-                            | (bytes[2] as u32),
-                    );
-                }
+            if expected_crc.is_some() {
+                return Err("duplicate OpenPGP armor CRC-24 line".to_string());
             }
+            if crc_b64.len() != 4 {
+                return Err("invalid OpenPGP armor CRC-24 length".to_string());
+            }
+            let bytes = STANDARD
+                .decode(crc_b64)
+                .map_err(|e| format!("invalid armor CRC-24 base64: {e}"))?;
+            if bytes.len() != 3 {
+                return Err("invalid OpenPGP armor CRC-24 byte length".to_string());
+            }
+            expected_crc = Some(
+                ((bytes[0] as u32) << 16)
+                    | ((bytes[1] as u32) << 8)
+                    | (bytes[2] as u32),
+            );
             continue;
         }
         b64.push_str(trimmed);
     }
     if !found_end {
         return Err(format!("missing {end_marker}"));
+    }
+    if b64.is_empty() {
+        return Err("empty OpenPGP armor body".to_string());
     }
     let body = STANDARD
         .decode(b64.as_bytes())
