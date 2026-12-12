@@ -3545,8 +3545,7 @@ mod web {
         let _ = ibis_formats::register_pdf_banner_font("IBM Plex Sans", UI_FONT.to_vec(), 0);
         let app = Application::with_platform(platform)
             .with_http_client(http_client)
-            .with_assets(crate::shell::icons::Assets::new(asset_base.unwrap_or_default()))
-            .with_svg_fonts(font_data.clone());
+            .with_assets(crate::shell::icons::Assets::new(asset_base.unwrap_or_default()));
         app.text_system().add_fonts(font_data).map_err(|err| JsValue::from_str(&format!("Could not load the UI font: {err}")))?;
         let handle = app.run_embedded(|cx| {
             // The letters of hi, th, ar and he (K0129 Q3): the browser has no fonts of its own.
