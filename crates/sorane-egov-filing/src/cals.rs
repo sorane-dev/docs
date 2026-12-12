@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use ibis_ooxml::zip::{EntryMeta, Writer as ZipWriter};
@@ -6,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::FilingError;
 use crate::preflight::{
     FilePreflightResult, IssueSeverity, PreflightIssue, PreflightProfile, inspect_submission_file,
+    validate_relative_archive_path,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,18 +83,40 @@ impl CalsDeliveryPackage {
             });
         }
 
-        for d in &self.drawings {
-            let res = inspect_submission_file(&d.file_name, &d.bytes, PreflightProfile::CalsEc);
-            issues.extend(res.issues.clone());
-            files.push(res);
-        }
-        for p in &self.photos {
-            let res = inspect_submission_file(&p.file_name, &p.bytes, PreflightProfile::CalsEc);
-            issues.extend(res.issues.clone());
-            files.push(res);
-        }
-        for r in &self.reports {
-            let res = inspect_submission_file(&r.file_name, &r.bytes, PreflightProfile::CalsEc);
+        let mut seen_paths = BTreeSet::new();
+        for (dir, file_name, bytes) in self
+            .drawings
+            .iter()
+            .map(|d| ("DRAWINGS", d.file_name.as_str(), d.bytes.as_slice()))
+            .chain(
+                self.photos
+                    .iter()
+                    .map(|p| ("PHOTO", p.file_name.as_str(), p.bytes.as_slice())),
+            )
+            .chain(
+                self.reports
+                    .iter()
+                    .map(|r| ("REPORT", r.file_name.as_str(), r.bytes.as_slice())),
+            )
+        {
+            match validate_relative_archive_path(file_name) {
+                Err(msg) => issues.push(PreflightIssue {
+                    severity: IssueSeverity::Error,
+                    code: "CALS_INVALID_PATH".into(),
+                    message: msg,
+                }),
+                Ok(clean) => {
+                    let full = format!("{dir}/{clean}");
+                    if !seen_paths.insert(full.clone()) {
+                        issues.push(PreflightIssue {
+                            severity: IssueSeverity::Error,
+                            code: "CALS_DUPLICATE_PATH".into(),
+                            message: format!("重複した納品ファイルパスです: '{full}'"),
+                        });
+                    }
+                }
+            }
+            let res = inspect_submission_file(file_name, bytes, PreflightProfile::CalsEc);
             issues.extend(res.issues.clone());
             files.push(res);
         }
@@ -268,5 +292,21 @@ mod tests {
         assert_eq!(report.files.len(), 3);
         let zip = pkg.build_delivery_zip().unwrap();
         assert!(zip.starts_with(b"PK\x03\x04"));
+        let archive = ibis_ooxml::zip::Archive::new(std::sync::Arc::from(zip)).unwrap();
+        let names: Vec<&str> = archive.entries().iter().map(|e| e.name.as_str()).collect();
+        assert!(names.contains(&"INDEX_C.XML"));
+        assert!(names.contains(&"DRAWINGS/DRAWING.XML"));
+        assert!(names.contains(&"DRAWINGS/DWG001.P21"));
+        assert!(names.contains(&"PHOTO/PHOTO.XML"));
+        assert!(names.contains(&"PHOTO/P000001.JPG"));
+        assert!(names.contains(&"REPORT/REP001.PDF"));
+
+        let mut bad = pkg.clone();
+        bad.drawings[0].file_name = "../evil.p21".into();
+        assert!(bad.build_delivery_zip().is_err());
+
+        let mut dup = pkg;
+        dup.drawings.push(dup.drawings[0].clone());
+        assert!(dup.build_delivery_zip().is_err());
     }
 }

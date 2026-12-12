@@ -330,5 +330,16 @@ mod tests {
         assert!(val.valid, "issues: {:?}", val.issues);
         assert_eq!(val.domain.as_deref(), Some("eltax"));
         assert_eq!(val.form_tags, vec!["R0100"]);
+
+        let bad_ns = b"<DATA xmlns=\"http://example.com\"><IT><NOZEISHA_NM>A</NOZEISHA_NM></IT><CONTENTS><R0100/></CONTENTS></DATA>";
+        let bad_val = validate_eltax_xml(bad_ns).unwrap();
+        assert!(!bad_val.valid);
+        assert!(bad_val.issues.iter().any(|i| i.code == "ELTAX_NAMESPACE_MISSING"));
+
+        let missing_it = b"<DATA xmlns=\"http://www.eltax.jp/XSD/kyotsu\"><CONTENTS/></DATA>";
+        let missing_val = validate_eltax_xml(missing_it).unwrap();
+        assert!(!missing_val.valid);
+        assert!(missing_val.issues.iter().any(|i| i.code == "ELTAX_IT_MISSING"));
+        assert!(missing_val.issues.iter().any(|i| i.code == "ELTAX_CONTENTS_EMPTY"));
     }
 }

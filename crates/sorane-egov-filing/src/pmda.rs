@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use ibis_ooxml::zip::{EntryMeta, Writer as ZipWriter};
@@ -6,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::FilingError;
 use crate::preflight::{
     FilePreflightResult, IssueSeverity, PreflightIssue, PreflightProfile, inspect_submission_file,
+    validate_relative_archive_path,
 };
 
 /// MHLW FD Application XML draft (医薬品・医療機器製造販売承認/届出等).
@@ -162,12 +164,31 @@ impl EctdSequencePackage {
                 message: "eCTD リーフ文書が1件もありません".into(),
             });
         }
+        let mut seen_paths = BTreeSet::new();
         for leaf in &self.leaves {
+            let rel = leaf.relative_path.trim_start_matches('/');
+            match validate_relative_archive_path(rel) {
+                Err(msg) => issues.push(PreflightIssue {
+                    severity: IssueSeverity::Error,
+                    code: "ECTD_INVALID_PATH".into(),
+                    message: msg,
+                }),
+                Ok(clean) => {
+                    let full = format!("{}/{}/{}", self.sequence_number, leaf.module.dir_name(), clean);
+                    if !seen_paths.insert(full.clone()) {
+                        issues.push(PreflightIssue {
+                            severity: IssueSeverity::Error,
+                            code: "ECTD_DUPLICATE_PATH".into(),
+                            message: format!("重複した eCTD リーフパスです: '{full}'"),
+                        });
+                    }
+                }
+            }
             let full_path = format!(
                 "{}/{}/{}",
                 self.sequence_number,
                 leaf.module.dir_name(),
-                leaf.relative_path.trim_start_matches('/')
+                rel
             );
             let res = inspect_submission_file(
                 &full_path,
@@ -342,5 +363,19 @@ mod tests {
         assert!(jp_xml.contains("jp/12-application.pdf"));
         let zip = pkg.build_sequence_zip().unwrap();
         assert!(zip.starts_with(b"PK\x03\x04"));
+        let archive = ibis_ooxml::zip::Archive::new(std::sync::Arc::from(zip)).unwrap();
+        let names: Vec<&str> = archive.entries().iter().map(|e| e.name.as_str()).collect();
+        assert!(names.contains(&"0000/index.xml"));
+        assert!(names.contains(&"0000/m1/jp/jp-regional.xml"));
+        assert!(names.contains(&"0000/m1/jp/12-application.pdf"));
+        assert!(names.contains(&"0000/m2/22-intro/intro.pdf"));
+
+        let mut bad_seq = pkg.clone();
+        bad_seq.sequence_number = "12".into();
+        assert!(bad_seq.build_sequence_zip().is_err());
+
+        let mut bad_path = pkg;
+        bad_path.leaves[0].relative_path = "../../secret.pdf".into();
+        assert!(bad_path.build_sequence_zip().is_err());
     }
 }

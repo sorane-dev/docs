@@ -639,4 +639,34 @@ mod tests {
         assert!(hoz.contains("<HOJIN_NO>1234567890123</HOJIN_NO>"));
         assert!(hoz.contains("<HOJIN_ZEI>1500000</HOJIN_ZEI>"));
     }
+
+    #[test]
+    fn estimate_tax_handles_medical_threshold_high_income_and_refund_vs_due() {
+        // Medical expense below 100,000 JPY -> 0 medical deduction, over-withheld -> negative delta (refund)
+        let refund_draft = IncomeTaxDraft {
+            tax_year: 2026,
+            salary_income_yen: 3_000_000,
+            withheld_tax_yen: 200_000,
+            social_insurance_yen: 450_000,
+            medical_deduction_yen: 80_000u64.saturating_sub(100_000),
+            deductions: AggregatedDeductions::default(),
+        };
+        assert_eq!(refund_draft.medical_deduction_yen, 0);
+        let refund_est = refund_draft.estimate_tax();
+        assert_eq!(refund_est.basic_deduction_yen, 580_000);
+        assert!(refund_est.net_tax_delta_yen < 0);
+
+        // High income (> 25M after salary deduction) -> 0 basic deduction, under-withheld -> positive delta (due)
+        let high_draft = IncomeTaxDraft {
+            tax_year: 2026,
+            salary_income_yen: 30_000_000,
+            withheld_tax_yen: 1_000_000,
+            social_insurance_yen: 2_000_000,
+            medical_deduction_yen: 0,
+            deductions: AggregatedDeductions::default(),
+        };
+        let high_est = high_draft.estimate_tax();
+        assert_eq!(high_est.basic_deduction_yen, 0);
+        assert!(high_est.net_tax_delta_yen > 0);
+    }
 }
