@@ -511,6 +511,7 @@ impl BaseEditor {
             "pdf_redaction_dialog" => { self.pdf_redaction_dialog_discard(); return; }
             "sanitize_dialog" => { self.sanitize_dialog_discard(); return; }
             "tabular_anonymize_dialog" => { self.tabular_anonymize_dialog_discard(); return; }
+            "openpgp_keys_dialog" => { self.openpgp_keys_dialog_discard(); return; }
             "distribution_dialog" => { self.distribution_dialog_discard(); return; }
             "ocr_setup_dialog" => { self.ocr_setup_discard(); return; }
             "asr_setup_dialog" => { self.asr_setup_discard(); return; }

@@ -835,6 +835,50 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
+                name: "egov_inspect_form".into(),
+                description: "Extract a dynamic form schema (editable XPaths, inferred field types, VC claim bindings, repeatable groups, and optional XSD/procedure profile constraints) and Markdown summary from an e-Gov skeleton XML.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "xml": { "type": "string", "description": "UTF-8 e-Gov skeleton XML content." },
+                        "xsd": { "type": "string", "description": "Optional W3C XML Schema (.xsd) content to overlay enumerations and constraints." },
+                        "proc_id": { "type": "string", "description": "Optional e-Gov procedure ID (手続ID) to apply built-in procedure profile constraints." }
+                    },
+                    "required": ["xml"],
+                    "additionalProperties": false
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "egov_fill_form".into(),
+                description: "Fill an e-Gov skeleton XML using canonical VC/prefill claims and/or XPath-keyed values, expanding repeatable rows, validating against optional XSD/procedure profile constraints, and returning filled XML + Markdown summary.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "xml": { "type": "string", "description": "UTF-8 e-Gov skeleton XML content." },
+                        "xsd": { "type": "string", "description": "Optional W3C XML Schema (.xsd) content for validation." },
+                        "proc_id": { "type": "string", "description": "Optional e-Gov procedure ID (手続ID) to apply built-in procedure profile constraints." },
+                        "vc_claims": {
+                            "type": "object",
+                            "description": "Optional canonical VC/prefill claims (e.g. family_name, given_name, birth_date, my_number).",
+                            "additionalProperties": { "type": "string" }
+                        },
+                        "values": {
+                            "type": "object",
+                            "description": "Optional XPath -> value map (overrides vc_claims).",
+                            "additionalProperties": { "type": "string" }
+                        }
+                    },
+                    "required": ["xml"],
+                    "additionalProperties": false
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
                 name: "open_markdown_document".into(),
                 description: "Open a generated Markdown document (such as 新旧対照表, 改め文, 参照条文, 法律案要綱, or 理由) in ibisOffice as a DOCX document. Opens in a new tab by default; only use target='window' when the user explicitly requests a new window.".into(),
                 parameters: json!({
@@ -886,6 +930,22 @@ pub struct FetchEgovLawArgs {
     pub law_id: Option<String>,
     pub law_revision_id: Option<String>,
     pub set_as_baseline: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct EgovInspectFormArgs {
+    pub xml: String,
+    pub xsd: Option<String>,
+    pub proc_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct EgovFillFormArgs {
+    pub xml: String,
+    pub xsd: Option<String>,
+    pub proc_id: Option<String>,
+    pub vc_claims: Option<std::collections::BTreeMap<String, String>>,
+    pub values: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
@@ -1521,6 +1581,8 @@ A --> C
             "lint_lawtext",
             "search_egov_law",
             "fetch_egov_law",
+            "egov_inspect_form",
+            "egov_fill_form",
             "open_markdown_document",
         ] {
             assert!(

@@ -5566,6 +5566,8 @@ impl BaseEditor {
             Some(panel.modal_named("sanitize_dialog"))
         } else if let Some(panel) = self.tabular_anonymize_dialog(cx) {
             Some(panel.modal_named("tabular_anonymize_dialog"))
+        } else if let Some(panel) = self.openpgp_keys_dialog(cx) {
+            Some(panel.modal_named("openpgp_keys_dialog"))
         } else if let Some(panel) = self.distribution_dialog(cx) {
             Some(panel.modal_named("distribution_dialog"))
         } else if let Some(panel) = self.ocr_setup_dialog(cx) {
@@ -5606,7 +5608,7 @@ impl BaseEditor {
     }
 
     /// The shell's modal dialogs: the keys `choose_dialog_panel_without` gives its dialogs (the one list: a dialog of the shell leaves the open panel in view, `panel_kept_behind_dialog`; a test keeps this list whole).
-    pub(crate) const SHELL_DIALOG_KEYS: [&'static str; 22] = [
+    pub(crate) const SHELL_DIALOG_KEYS: [&'static str; 23] = [
         "host_file_dialog",
         crate::toolbar_customize::DIALOG_KEY,
         crate::ai::settings_page::DIALOG_KEY,
@@ -5619,6 +5621,7 @@ impl BaseEditor {
         "pdf_signing_dialog",
         "sanitize_dialog",
         "tabular_anonymize_dialog",
+        "openpgp_keys_dialog",
         "distribution_dialog",
         "ocr_setup_dialog",
         "asr_setup_dialog",

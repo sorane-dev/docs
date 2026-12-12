@@ -119,6 +119,7 @@ pub mod distribution;
 pub mod key_handoff;
 pub mod c2pa_inspect;
 pub use sorane_pki::{age_crypto, detached_sig, openpgp_sym};
+pub use sorane_vc;
 pub mod mail_merge;
 pub mod consolidate;
 pub mod doc_diff;
@@ -830,3 +831,6 @@ mod jtd_guard_tests {
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub use sorane_pki::openpgp_certificate;
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub use sorane_pki::openpgp_envelope;

@@ -7,6 +7,7 @@ import { serveBrotliWasm } from './wasm-delivery';
 import { serveServiceWorker } from './sw-headers';
 import { dispatchPublicPki } from './public-pki';
 import { dispatchEgovLaw } from './egov-law';
+import { dispatchEgovShinsei, type EgovShinseiEnv } from './egov-shinsei';
 import { dispatchOcrModels } from './ocr-models';
 import { dispatchAsrModels } from './asr-models';
 import { dispatchVcDirectPost } from './vc-direct-post';
@@ -32,6 +33,8 @@ export default {
     if (publicPkiResponse) return publicPkiResponse;
     const egovLawResponse = await dispatchEgovLaw(request);
     if (egovLawResponse) return egovLawResponse;
+    const egovShinseiResponse = await dispatchEgovShinsei(request, env as unknown as EgovShinseiEnv);
+    if (egovShinseiResponse) return egovShinseiResponse;
     const ocrModelsResponse = await dispatchOcrModels(request);
     if (ocrModelsResponse) return ocrModelsResponse;
     const asrModelsResponse = await dispatchAsrModels(request);

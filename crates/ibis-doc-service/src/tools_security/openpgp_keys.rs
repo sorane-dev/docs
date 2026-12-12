@@ -89,6 +89,144 @@ fn import_key(
     Ok((bytes, key))
 }
 
+pub fn inspect_openpgp_key_bytes(bytes: &[u8]) -> Result<OpenPgpPublicKeyInfo, String> {
+    inspect(bytes).map_err(|e| e.to_string())
+}
+
+pub fn add_key_bytes_to_dir(
+    directory: &Path,
+    bytes: &[u8],
+    expected_fp: Option<&str>,
+) -> Result<(bool, OpenPgpPublicKeyInfo), String> {
+    fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+    let key = inspect(bytes).map_err(|e| e.to_string())?;
+    if let Some(raw_fp) = expected_fp {
+        let expected = fingerprint(raw_fp).map_err(|e| e.to_string())?;
+        if key.primary.fingerprint != expected {
+            return Err("OpenPGP public key fingerprint does not match".to_string());
+        }
+    }
+    let id = &key.primary.fingerprint;
+    let destination = directory.join(format!("{id}.pgp"));
+    let mut staged = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
+    staged.write_all(bytes).map_err(|e| e.to_string())?;
+    match staged.persist_noclobber(&destination) {
+        Ok(_) => Ok((true, key)),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if read_key(&destination).map_err(|e| e.to_string())? != bytes {
+                return Err(
+                    "a different export is already registered; use app_update_openpgp_public_key"
+                        .to_string(),
+                );
+            }
+            Ok((false, key))
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub fn update_key_bytes_in_dir(
+    directory: &Path,
+    update: &[u8],
+    expected_fp: Option<&str>,
+) -> Result<(bool, OpenPgpPublicKeyInfo), String> {
+    let key = inspect(update).map_err(|e| e.to_string())?;
+    let id = match expected_fp {
+        Some(raw_fp) => {
+            let expected = fingerprint(raw_fp).map_err(|e| e.to_string())?;
+            if key.primary.fingerprint != expected {
+                return Err("OpenPGP public key fingerprint does not match".to_string());
+            }
+            expected
+        }
+        None => key.primary.fingerprint.clone(),
+    };
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join(format!("{id}.lock")))
+        .map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
+
+    let existing = read_key(&directory.join(format!("{id}.pgp"))).map_err(|e| e.to_string())?;
+    let canonical_existing = merge_openpgp_public_keys(&existing, &existing)?;
+    let merged = merge_openpgp_public_keys(&canonical_existing, update)?;
+    if merged.len() as u64 > MAX_KEY_BYTES {
+        return Err("merged OpenPGP public key exceeds 1 MiB".to_string());
+    }
+    let updated_key = inspect(&merged).map_err(|e| e.to_string())?;
+    if canonical_existing == merged {
+        return Ok((false, updated_key));
+    }
+
+    let mut staged = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
+    staged
+        .write_all(&merged)
+        .and_then(|()| staged.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    staged
+        .persist(directory.join(format!("{id}.pgp")))
+        .map_err(|e| e.to_string())?;
+    Ok((true, updated_key))
+}
+
+pub fn export_key_from_dir(directory: &Path, fp: &str) -> Result<(String, String), String> {
+    let id = fingerprint(fp).map_err(|e| e.to_string())?;
+    let path = directory.join(format!("{id}.pgp"));
+    let bytes = read_key(&path).map_err(|e| e.to_string())?;
+    let key = inspect(&bytes).map_err(|e| e.to_string())?;
+    if key.primary.fingerprint != id {
+        return Err("stored public key fingerprint does not match".to_string());
+    }
+    let raw = if bytes.starts_with(b"-----BEGIN") {
+        decode_ascii_armor(&bytes)?.body
+    } else {
+        bytes
+    };
+    Ok((id, encode_ascii_armor("PGP PUBLIC KEY BLOCK", &raw)))
+}
+
+pub fn list_keys_in_dir(directory: &Path) -> Result<Vec<OpenPgpPublicKeyInfo>, String> {
+    if !directory.exists() {
+        return Ok(Vec::new());
+    }
+    let mut keys = Vec::new();
+    for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("pgp") {
+            continue;
+        }
+        if let Some(id) = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|id| fingerprint(id).ok())
+        {
+            let bytes = read_key(&path).map_err(|e| e.to_string())?;
+            let key = inspect(&bytes).map_err(|e| e.to_string())?;
+            if key.primary.fingerprint != id {
+                return Err("stored public key fingerprint does not match".to_string());
+            }
+            keys.push(key);
+        }
+    }
+    keys.sort_unstable_by(|a, b| a.primary.fingerprint.cmp(&b.primary.fingerprint));
+    Ok(keys)
+}
+
+pub fn remove_key_from_dir(directory: &Path, fp: &str) -> Result<String, String> {
+    let id = fingerprint(fp).map_err(|e| e.to_string())?;
+    let path = directory.join(format!("{id}.pgp"));
+    if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+        return Err(format!("OpenPGP public key {id} is not registered"));
+    }
+    fs::remove_file(&path).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(directory.join(format!("{id}.lock")));
+    Ok(id)
+}
+
 pub(super) fn add_openpgp_public_key(
     service: &mut Service,
     args: &Value,
@@ -182,24 +320,18 @@ pub(super) fn list_openpgp_public_keys(
     _: &Value,
 ) -> Result<Value, ToolError> {
     let directory = store(service)?;
-    let mut keys = Vec::new();
-    for entry in fs::read_dir(directory).map_err(|error| ToolError::invalid(error.to_string()))? {
-        let entry = entry.map_err(|error| ToolError::invalid(error.to_string()))?;
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("pgp") {
-            continue;
-        }
-        if let Some(id) = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .and_then(|id| fingerprint(id).ok())
-        {
-            let (_, key) = load(service, &id)?;
-            keys.push(key);
-        }
-    }
-    keys.sort_unstable_by(|a, b| a.primary.fingerprint.cmp(&b.primary.fingerprint));
+    let keys = list_keys_in_dir(directory).map_err(ToolError::invalid)?;
     Ok(json!({"keys": keys}))
+}
+
+pub(super) fn remove_openpgp_public_key(
+    service: &mut Service,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let directory = store(service)?;
+    let id = remove_key_from_dir(directory, args.str_arg("fingerprint")?)
+        .map_err(ToolError::invalid)?;
+    Ok(json!({"removed": true, "fingerprint": id}))
 }
 
 fn load(service: &Service, id: &str) -> Result<(Vec<u8>, OpenPgpPublicKeyInfo), ToolError> {
@@ -212,6 +344,36 @@ fn load(service: &Service, id: &str) -> Result<(Vec<u8>, OpenPgpPublicKeyInfo), 
         ));
     }
     Ok((bytes, key))
+}
+
+pub(super) fn load_encryption_recipients(
+    service: &Service,
+    args: &Value,
+) -> Result<Vec<(String, Vec<u8>)>, ToolError> {
+    let ids = args
+        .get("registered_recipients")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            ToolError::invalid("registered_recipients must be an array of fingerprints")
+        })?;
+    if ids.is_empty() || ids.len() > 32 {
+        return Err(ToolError::invalid(
+            "OpenPGP encryption requires between 1 and 32 recipients",
+        ));
+    }
+    let mut recipients = Vec::new();
+    for value in ids {
+        let id = fingerprint(
+            value
+                .as_str()
+                .ok_or_else(|| ToolError::invalid("expected a fingerprint string"))?,
+        )?;
+        if !recipients.iter().any(|(known, _)| known == &id) {
+            let (key, _) = load(service, &id)?;
+            recipients.push((id, key));
+        }
+    }
+    Ok(recipients)
 }
 
 pub(super) fn verify_registered(

@@ -277,7 +277,9 @@ pub(super) fn export_encrypted_envelope(service: &mut Service, args: &Value) -> 
         .unwrap_or_default();
 
     let format = args.get("format").and_then(Value::as_str).unwrap_or_else(|| {
-        if !recipients_arg.is_empty()
+        if args.get("registered_recipients").is_some() {
+            "openpgp_recipients"
+        } else if !recipients_arg.is_empty()
             || out_path
                 .extension()
                 .and_then(|e| e.to_str())
@@ -288,6 +290,20 @@ pub(super) fn export_encrypted_envelope(service: &mut Service, args: &Value) -> 
             "openpgp_v6"
         }
     });
+
+    if args.get("registered_recipients").is_some() && format != "openpgp_recipients" {
+        return Err(ToolError::invalid("registered_recipients requires openpgp_recipients format"));
+    }
+    if format == "openpgp_recipients" {
+        if args.get("recipients").is_some() || args.get("password").is_some()
+            || args.get("preset").is_some()
+        {
+            return Err(ToolError::invalid("choose registered OpenPGP recipients without an age recipient or password"));
+        }
+        if out_path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("age")) {
+            return Err(ToolError::invalid("use .gpg, .pgp or .asc for OpenPGP encryption"));
+        }
+    }
 
     let plaintext = fs::read(&path)
         .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
@@ -347,6 +363,24 @@ pub(super) fn export_encrypted_envelope(service: &mut Service, args: &Value) -> 
             }
             Ok(out)
         }
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        "openpgp_recipients" => {
+            let keys = super::openpgp_keys::load_encryption_recipients(service, args)?;
+            let recipients: Vec<_> = keys.iter().map(|(id, key)| (id.as_str(), key.as_slice())).collect();
+            let (sealed, encryption_fingerprints) = ibis_formats::openpgp_envelope::encrypt_openpgp_recipients(
+                &plaintext, file_name, &recipients, armored,
+            ).map_err(ToolError::invalid)?;
+            write_new_copy(&out_path, &sealed)?;
+            Ok(json!({
+                "written": out_path.display().to_string(),
+                "format": "OpenPGP-SEIPD-v1",
+                "armored": armored,
+                "bytes": sealed.len(),
+                "sha256": sha256_hex(&sealed),
+                "registered_recipients": keys.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+                "encryption_fingerprints": encryption_fingerprints,
+            }))
+        }
         "openpgp_v6" => {
             let preset = parse_preset(args.get("preset").and_then(Value::as_str))?;
             let (password, generated_password) =
@@ -386,7 +420,7 @@ pub(super) fn export_encrypted_envelope(service: &mut Service, args: &Value) -> 
             Ok(out)
         }
         other => Err(ToolError::invalid(format!(
-            "unsupported envelope format {other:?}; expected age or openpgp_v6"
+            "unsupported envelope format {other:?}; expected age, openpgp_v6 or openpgp_recipients"
         ))),
     }
 }
@@ -465,14 +499,14 @@ pub(super) fn export_decrypted_envelope(service: &mut Service, args: &Value) -> 
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
-                    ToolError::invalid("decrypting an OpenPGP v6 envelope requires password")
+                    ToolError::invalid("decrypting an OpenPGP password envelope requires password")
                 })?;
-            let (pt, fname) = ibis_formats::openpgp_sym::decrypt_openpgp_v6_password(&bytes, pw)
+            let (pt, fname, format) = ibis_formats::openpgp_sym::decrypt_password_envelope(&bytes, pw)
                 .map_err(ToolError::invalid)?;
-            (pt, "OpenPGP-v6-AES-256-GCM", fname)
+            (pt, format, fname)
         } else {
             return Err(ToolError::invalid(
-                "unsupported encrypted envelope; expected age-encryption.org/v1 or OpenPGP v6 AES-256-GCM",
+                "unsupported encrypted envelope; expected an age or OpenPGP password envelope",
             ));
         };
 

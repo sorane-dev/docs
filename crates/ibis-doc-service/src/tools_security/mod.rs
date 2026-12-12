@@ -855,11 +855,13 @@ fn submission_preflight(service: &mut Service, args: &Value) -> Result<Value, To
 }
 
 mod distribution;
+mod egov_filing;
 mod envelope;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-mod openpgp_keys;
+pub mod openpgp_keys;
 
 use distribution::*;
+use egov_filing::*;
 use envelope::*;
 
 pub(crate) fn tools() -> Vec<Tool> {
@@ -1226,6 +1228,17 @@ pub(crate) fn tools() -> Vec<Tool> {
             schema: &|| object(&[], &[]),
             run: openpgp_keys::list_openpgp_public_keys,
         },
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        Tool {
+            name: "app_remove_openpgp_public_key",
+            description: "Remove a registered OpenPGP public key from the configured store by full fingerprint.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| object(&[
+                ("fingerprint", string("Full fingerprint of the registered primary key to remove.")),
+            ], &["fingerprint"]),
+            run: openpgp_keys::remove_openpgp_public_key,
+        },
         Tool {
             name: "app_get_detached_signature",
             description: "Inspect and cryptographically verify an OpenPGP detached signature (.asc/.sig), OpenPGP cleartext-signed Markdown/text, or OpenSSH SSHSIG (.sig) against a document and optional public key or allowed_signers file. Auto-discovers adjacent <path>.asc or <path>.sig sidecars when signature_path is omitted.",
@@ -1269,7 +1282,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_export_encrypted_envelope",
-            description: "Encrypt any supported file (.md, .txt, .csv, .json, .xml, .pdf, .docx, .xlsx, .pptx) into a standard age-encryption.org/v1 envelope (using age1... or ssh-ed25519 public keys, or auto-generated age identity) or an RFC 9580 OpenPGP v6 AES-256-GCM password envelope. The destination must not exist.",
+            description: "Encrypt any supported file (.md, .txt, .csv, .json, .xml, .pdf, .docx, .xlsx, .pptx) into a standard age-encryption.org/v1 envelope (using age1... or ssh-ed25519 public keys, or auto-generated age identity) or into an OpenPGP password or registered-recipient envelope. The destination must not exist.",
             access: Access::File,
             returns_content: false,
             schema: &|| {
@@ -1277,12 +1290,20 @@ pub(crate) fn tools() -> Vec<Tool> {
                     &[
                         ("path", string("Source document path to encrypt.")),
                         ("output_path", string("New encrypted destination path (.age, .gpg, .pgp, or .asc).")),
-                        ("format", string("age (public-key, default for .age or when recipients is set) or openpgp_v6 (AES-256-GCM password).")),
+                        ("format", string("age, openpgp_v6 (AES-256-GCM password), or openpgp_recipients (desktop MCP/CLI; inferred when registered_recipients is set).")),
                         (
                             "recipients",
                             json!({
                                 "type": "array",
                                 "description": "Optional list of age1... or ssh-ed25519 AAAA... recipient public keys (in age mode, auto-generates an identity pair if omitted).",
+                                "items": { "type": "string" }
+                            }),
+                        ),
+                        (
+                            "registered_recipients",
+                            json!({
+                                "type": "array",
+                                "description": "Full fingerprints from the configured OpenPGP public-key store. Selects OpenPGP recipient encryption.",
                                 "items": { "type": "string" }
                             }),
                         ),
@@ -1310,7 +1331,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_export_decrypted_envelope",
-            description: "Decrypt an age-encryption.org/v1 (.age) or RFC 9580 OpenPGP v6 AES-256-GCM (.gpg/.asc) envelope to a new destination path. The destination must not exist.",
+            description: "Decrypt an age-encryption.org/v1 (.age) or an integrity-protected OpenPGP password envelope (.gpg/.pgp/.asc) to a new destination path. The destination must not exist.",
             access: Access::File,
             returns_content: false,
             schema: &|| {
@@ -1319,7 +1340,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                         ("path", string("Encrypted .age, .gpg, .pgp, or .asc path.")),
                         ("output_path", string("New plaintext destination path (.md, .txt, .csv, .json, .pdf, .docx, .xlsx, .pptx, .xml).")),
                         ("age_secret_key", string("AGE-SECRET-KEY-1... secret key or 64-hex-char Ed25519 seed for age envelopes.")),
-                        ("password", string("Password for OpenPGP v6 envelopes (also accepted as fallback for age_secret_key).")),
+                        ("password", string("Password for OpenPGP envelopes (also accepted as fallback for age_secret_key).")),
                     ],
                     &["path", "output_path"],
                 )
@@ -1348,6 +1369,127 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: preflight_egov_submission,
+        },
+        Tool {
+            name: "app_list_egov_procedures",
+            description: "Search built-in e-Gov electronic filing procedure profiles (88 procedures across 6 labor/social insurance categories) by keyword and/or category.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("keyword", string("Optional keyword to filter by procedure name, ID, or category.")),
+                        ("category", string("Optional category filter (雇用保険, 社会保険, 労働基準, 労働保険適用徴収, 労災保険, 電子送達・共通).")),
+                    ],
+                    &[],
+                )
+            },
+            run: list_egov_procedures_tool,
+        },
+        Tool {
+            name: "app_extract_egov_skeleton_schema",
+            description: "Extract a dynamic form schema (editable XPaths, inferred field types, VC claims, repeatable groups, and optional XSD constraints/options) from an e-Gov skeleton XML.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable skeleton .xml file path.")),
+                        ("xml", string("Inline UTF-8 skeleton XML string (alternative to 'path').")),
+                        ("xsd_path", string("Optional readable W3C .xsd schema file path to overlay enumerations and constraints.")),
+                        ("proc_id", string("Optional e-Gov procedure ID (手続ID) to apply built-in procedure profile constraints.")),
+                    ],
+                    &[],
+                )
+            },
+            run: extract_egov_skeleton_schema,
+        },
+        Tool {
+            name: "app_fill_egov_skeleton_xml",
+            description: "Fill an e-Gov skeleton XML using XPath-keyed 'values' and/or canonical 'vc_claims' while preserving structure, expanding repeatable rows, and returning validation issues.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable skeleton .xml file path.")),
+                        ("xml", string("Inline UTF-8 skeleton XML string (alternative to 'path').")),
+                        ("xsd_path", string("Optional readable W3C .xsd schema file path for validation.")),
+                        ("proc_id", string("Optional e-Gov procedure ID (手続ID) to apply built-in procedure profile constraints.")),
+                        (
+                            "vc_claims",
+                            json!({
+                                "type": "object",
+                                "description": "Optional canonical VC/prefill claims (e.g. family_name, given_name, birth_date, my_number).",
+                                "additionalProperties": { "type": "string" }
+                            }),
+                        ),
+                        (
+                            "values",
+                            json!({
+                                "type": "object",
+                                "description": "Map of XPath strings to field values (overrides vc_claims).",
+                                "additionalProperties": { "type": "string" }
+                            }),
+                        ),
+                        ("output_path", string("Destination .xml path for the filled form.")),
+                    ],
+                    &["output_path"],
+                )
+            },
+            run: fill_egov_skeleton_xml_tool,
+        },
+        Tool {
+            name: "app_build_egov_package",
+            description: "Assemble an e-Gov submission ZIP package (DataRoot 構成管理情報 XML + forms + attachments, enforcing 100 MiB / 256-byte filename / 999-folder limits).",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("procedure_id", string("e-Gov procedure ID (手続ID).")),
+                        ("procedure_name", string("e-Gov procedure name (手続名).")),
+                        ("applicant_name", string("Optional applicant name.")),
+                        ("signature_mode", string("'standard' (default) or 'individual'.")),
+                        (
+                            "forms",
+                            json!({
+                                "type": "array",
+                                "description": "Application form XML entries.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "file_name": { "type": "string" },
+                                        "form_id": { "type": "string" },
+                                        "path": { "type": "string" }
+                                    },
+                                    "required": ["file_name", "form_id", "path"]
+                                }
+                            }),
+                        ),
+                        (
+                            "attachments",
+                            json!({
+                                "type": "array",
+                                "description": "Optional attachment entries.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "file_name": { "type": "string" },
+                                        "mime_type": { "type": "string" },
+                                        "description": { "type": "string" },
+                                        "path": { "type": "string" }
+                                    },
+                                    "required": ["file_name", "path"]
+                                }
+                            }),
+                        ),
+                        ("output_path", string("Destination .zip path.")),
+                    ],
+                    &["procedure_id", "procedure_name", "forms", "output_path"],
+                )
+            },
+            run: build_egov_package_tool,
         },
     ]
 }

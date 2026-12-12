@@ -631,26 +631,56 @@ fn decode_age_armor(bytes: &[u8]) -> Result<(Vec<u8>, bool), String> {
     if bytes.starts_with(AGE_HEADER_PREFIX.as_bytes()) {
         return Ok((bytes.to_vec(), false));
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| "not a valid age file".to_string())?;
-    let mut b64 = String::new();
-    let mut in_body = false;
-    let mut found_end = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed == AGE_ARMOR_BEGIN {
-            in_body = true;
-            continue;
-        }
-        if trimmed == AGE_ARMOR_END {
-            found_end = true;
-            break;
-        }
-        if in_body && !trimmed.is_empty() {
-            b64.push_str(trimmed);
-        }
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| "not a valid age file".to_string())?
+        .trim_matches(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n'));
+    // Normalize CRLF -> LF only if there are no bare CRs
+    if text.as_bytes().windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n')
+        || text.ends_with('\r')
+    {
+        return Err("bare CR in age armor".to_string());
     }
-    if !in_body || !found_end {
-        return Err("missing BEGIN/END AGE ENCRYPTED FILE armor markers".to_string());
+    let normalized;
+    let src = if text.contains("\r\n") {
+        normalized = text.replace("\r\n", "\n");
+        normalized.as_str()
+    } else {
+        text
+    };
+    let rest = src
+        .strip_prefix(AGE_ARMOR_BEGIN)
+        .and_then(|s| s.strip_prefix('\n'))
+        .ok_or_else(|| "missing BEGIN AGE ENCRYPTED FILE armor header".to_string())?;
+    let mut lines: Vec<&str> = rest.split('\n').collect();
+    if lines.last() == Some(&"") {
+        lines.pop();
+    }
+    let Some(end_idx) = lines.iter().position(|&l| l == AGE_ARMOR_END) else {
+        return Err("missing END AGE ENCRYPTED FILE armor footer".to_string());
+    };
+    if end_idx + 1 != lines.len() {
+        return Err("trailing data after END AGE ENCRYPTED FILE".to_string());
+    }
+    let body_lines = &lines[..end_idx];
+    if body_lines.is_empty() {
+        return Err("empty age armor body".to_string());
+    }
+    let mut b64 = String::new();
+    for (idx, &line) in body_lines.iter().enumerate() {
+        let is_last = idx + 1 == body_lines.len();
+        if line.is_empty() || line.len() > 64 || (!is_last && line.len() != 64) {
+            return Err("invalid age armor line length".to_string());
+        }
+        if !line
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        {
+            return Err("invalid character in age armor".to_string());
+        }
+        if !is_last && line.contains('=') {
+            return Err("padding before last age armor line".to_string());
+        }
+        b64.push_str(line);
     }
     let decoded = STANDARD
         .decode(b64.as_bytes())
@@ -709,6 +739,8 @@ fn parse_age_file(input: &[u8]) -> Result<ParsedAgeFile, String> {
         Ok(line)
     };
 
+    let valid_stanza_arg = |s: &str| !s.is_empty() && s.bytes().all(|b| (0x21..=0x7E).contains(&b));
+
     loop {
         let line_start = pos;
         let line = read_line(&raw, &mut pos)?;
@@ -726,13 +758,22 @@ fn parse_age_file(input: &[u8]) -> Result<ParsedAgeFile, String> {
         let mut parts = rest.split(' ');
         let kind = parts
             .next()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "empty age stanza type".to_string())?
+            .filter(|s| valid_stanza_arg(s))
+            .ok_or_else(|| "invalid age stanza type".to_string())?
             .to_string();
-        let args: Vec<String> = parts.map(str::to_string).collect();
+        let mut args = Vec::new();
+        for arg in parts {
+            if !valid_stanza_arg(arg) {
+                return Err("invalid age stanza argument".to_string());
+            }
+            args.push(arg.to_string());
+        }
         let mut body_b64 = String::new();
         loop {
             let bline = read_line(&raw, &mut pos)?;
+            if bline.len() > 64 {
+                return Err("age stanza body line exceeds 64 chars".to_string());
+            }
             body_b64.push_str(&bline);
             if bline.len() < 64 {
                 break;
@@ -1038,6 +1079,21 @@ fn chacha20poly1305_seal(key: &[u8; 32], nonce12: [u8; 12], plaintext: &[u8]) ->
 
 fn chacha20poly1305_open(key: &[u8; 32], nonce12: [u8; 12], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
     chacha20poly1305_open_aad(key, nonce12, b"", ciphertext)
+}
+
+#[doc(hidden)]
+pub fn wycheproof_x25519(scalar: &[u8; 32], u_coord: &[u8; 32]) -> [u8; 32] {
+    x25519(scalar, u_coord)
+}
+
+#[doc(hidden)]
+pub fn wycheproof_chacha20poly1305_open_aad(
+    key: &[u8; 32],
+    nonce12: [u8; 12],
+    aad: &[u8],
+    ciphertext_and_tag: &[u8],
+) -> Result<Vec<u8>, String> {
+    chacha20poly1305_open_aad(key, nonce12, aad, ciphertext_and_tag)
 }
 
 fn stream_nonce(counter: u64, is_final: bool) -> [u8; 12] {

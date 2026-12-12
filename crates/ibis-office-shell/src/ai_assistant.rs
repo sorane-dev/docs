@@ -52,7 +52,7 @@ use crate::ai_client::utf16_units;
 use crate::ai_tools::{
     ApplyVcTemplateArgs, BindVcClaimArgs,
     InferVcSchemaArgs, InsertTextBoxArgs, IssueVcPreviewArgs,
-    FetchEgovLawArgs, GetVcPublicKeysArgs, GenerateLawtext5SetArgs, LintLawtextArgs, MAX_READ_CELLS,
+    EgovFillFormArgs, EgovInspectFormArgs, FetchEgovLawArgs, GetVcPublicKeysArgs, GenerateLawtext5SetArgs, LintLawtextArgs, MAX_READ_CELLS,
     OpenMarkdownDocumentArgs, ParseVcTokenArgs, PrepareOid4vpArgs,
     VerifyLawtextAratameArgs, claim_value_to_json, docx_tool_definitions, pptx_tool_definitions,
     resolve_vc_holder_key, resolve_vc_issuer_key, spreadsheet_tool_definitions, vc_public_keys_json,
@@ -8521,6 +8521,50 @@ impl BaseEditor {
                             json!({ "error": e }).to_string(),
                             None,
                             format!("✗ fetch_egov_law: {e}"),
+                        ),
+                    },
+                }
+            }
+            "egov_inspect_form" => {
+                match serde_json::from_str::<EgovInspectFormArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ egov_inspect_form: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::inspect_egov_form(
+                        &a.xml,
+                        a.xsd.as_deref(),
+                        a.proc_id.as_deref(),
+                    ) {
+                        Ok(val) => (val.to_string(), None, "✓ egov_inspect_form".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ egov_inspect_form: {e}"),
+                        ),
+                    },
+                }
+            }
+            "egov_fill_form" => {
+                match serde_json::from_str::<EgovFillFormArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ egov_fill_form: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::fill_egov_form(
+                        &a.xml,
+                        a.xsd.as_deref(),
+                        a.proc_id.as_deref(),
+                        a.vc_claims.as_ref(),
+                        a.values.as_ref(),
+                    ) {
+                        Ok(val) => (val.to_string(), None, "✓ egov_fill_form".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ egov_fill_form: {e}"),
                         ),
                     },
                 }

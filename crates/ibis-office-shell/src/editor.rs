@@ -2397,10 +2397,7 @@ impl BaseEditor {
                         }).map_err(|_| cancelled())?;
                     }
                 }
-            } else if ibis_formats::openpgp_sym::is_openpgp_encrypted(&data)
-                && ibis_formats::detached_sig::inspect_openpgp_message(&data)
-                    .is_ok_and(|m| m.has_skesk_password && m.seipd_version == Some(2))
-            {
+            } else if ibis_formats::openpgp_sym::password_envelope_version(&data).is_some() {
                 let Some(ref pw) = password else {
                     return this.update_in(cx, |this, window, cx| {
                         if this.closed != closed || this.web.open_generation != generation { return Err(cancelled()); }
@@ -2409,8 +2406,8 @@ impl BaseEditor {
                         Ok(())
                     }).map_err(|_| cancelled())?;
                 };
-                match ibis_formats::openpgp_sym::decrypt_openpgp_v6_password(&data, pw) {
-                    Ok((plaintext, embedded_name)) => {
+                match ibis_formats::openpgp_sym::decrypt_password_envelope(&data, pw) {
+                    Ok((plaintext, embedded_name, _)) => {
                         data = plaintext;
                         used_password = Some(pw.clone());
                         if let Some(inner) = embedded_name.filter(|s| !s.is_empty() && !s.contains(['/', '\\'])) {
