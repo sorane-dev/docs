@@ -44,6 +44,24 @@ pub fn infer_vc_claim(element_name: &str, xpath: &str) -> Option<String> {
             _ => {}
         }
     }
+    if xpath.contains("災害発生年月日") || xpath.contains("負傷年月日") || xpath.contains("傷病年月日") {
+        match n {
+            "元号" => return Some("accident_date.era".into()),
+            "年" => return Some("accident_date.wareki_year".into()),
+            "月" => return Some("accident_date.month".into()),
+            "日" => return Some("accident_date.day".into()),
+            _ => {}
+        }
+    }
+    if xpath.contains("出産予定日") || xpath.contains("出産年月日") {
+        match n {
+            "元号" => return Some("delivery_date.era".into()),
+            "年" => return Some("delivery_date.wareki_year".into()),
+            "月" => return Some("delivery_date.month".into()),
+            "日" => return Some("delivery_date.day".into()),
+            _ => {}
+        }
+    }
     if n == "個人番号" || n == "マイナンバー" {
         return Some("my_number".into());
     }
@@ -135,6 +153,24 @@ pub fn infer_vc_claim(element_name: &str, xpath: &str) -> Option<String> {
     if n == "労働者数" || n == "常時使用労働者数" || n == "受診労働者数" {
         return Some("employee_count".into());
     }
+    if n == "医療機関名称" || n == "病院名称" {
+        return Some("medical_institution".into());
+    }
+    if n == "傷病名" || n == "傷病の部位" {
+        return Some("injury_name".into());
+    }
+    if n == "災害発生年月日" || n == "負傷年月日" || n == "傷病年月日" {
+        return Some("accident_date".into());
+    }
+    if n == "出産予定日" || n == "出産年月日" {
+        return Some("delivery_date".into());
+    }
+    if n == "メールアドレス" || n == "電子メールアドレス" {
+        return Some("email".into());
+    }
+    if n == "担当者氏名" || n == "事務担当者氏名" {
+        return Some("contact_name".into());
+    }
     if xpath.ends_with("/申請者/氏名") {
         return Some("full_name".into());
     }
@@ -199,7 +235,10 @@ pub fn resolve_claim_value(claims: &BTreeMap<String, String>, claim_key: &str) -
         return Some(direct.clone());
     }
     if let Some((base, part)) = claim_key.split_once('.')
-        && matches!(base, "birth_date" | "qualification_date" | "loss_date")
+        && matches!(
+            base,
+            "birth_date" | "qualification_date" | "loss_date" | "accident_date" | "delivery_date"
+        )
     {
         return resolve_wareki_part(claims, base, part);
     }

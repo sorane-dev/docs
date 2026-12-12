@@ -550,6 +550,134 @@ pub fn builtin_procedure_profiles() -> Vec<ProcedureProfile> {
                 ("/事業場所在地", preset_address()),
             ],
         ),
+        // --- 社会保険・健康保険組合追加 (4) ---
+        profile(
+            "0010001000000011",
+            "健康保険 出産手当金支給申請書",
+            "社会保険",
+            vec![
+                ("/被保険者氏名", preset_full_name()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        profile(
+            "0010001000000012",
+            "健康保険 出産育児一時金支給申請書",
+            "社会保険",
+            vec![
+                ("/被保険者氏名", preset_full_name()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        profile(
+            "0010001000000013",
+            "健康保険 任意継続被保険者資格取得申出書",
+            "社会保険",
+            vec![
+                ("/氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+                ("/住所", preset_address()),
+            ],
+        ),
+        profile(
+            "0010001000000014",
+            "健康保険・厚生年金保険 産前産後休業取得者申出書",
+            "社会保険",
+            vec![
+                ("/適用事業所番号", preset_establishment_number()),
+                ("/被保険者氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+            ],
+        ),
+        // --- 労働基準・安全衛生追加 (3) ---
+        profile(
+            "0010002000000007",
+            "労働者死傷病報告（休業4日以上）",
+            "労働基準",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010002000000008",
+            "心理的な負担の程度を把握するための検査結果等報告書（ストレスチェック）",
+            "労働基準",
+            vec![
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/常時使用労働者数", preset_employee_count()),
+                ("/産業医氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010002000000009",
+            "専門業務型裁量労働制に関する協定届",
+            "労働基準",
+            vec![
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/使用者職氏名", preset_full_name()),
+            ],
+        ),
+        // --- 労災保険 (5) ---
+        profile(
+            "0010004000000001",
+            "療養補償給付たる療養の給付請求書（様式第5号）",
+            "労災保険",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/氏名", preset_full_name()),
+                ("/住所", preset_address()),
+            ],
+        ),
+        profile(
+            "0010004000000002",
+            "療養補償給付たる療養の費用請求書（様式第7号）",
+            "労災保険",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/氏名", preset_full_name()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        profile(
+            "0010004000000003",
+            "休業補償給付支給請求書（様式第8号）",
+            "労災保険",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/氏名", preset_full_name()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        profile(
+            "0010004000000004",
+            "通勤災害 療養給付たる療養の給付請求書（様式第16号の3）",
+            "労災保険",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/氏名", preset_full_name()),
+                ("/住所", preset_address()),
+            ],
+        ),
+        profile(
+            "0010004000000005",
+            "通勤災害 休業給付支給請求書（様式第16号の6）",
+            "労災保険",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/氏名", preset_full_name()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
     ]
 }
 
@@ -606,24 +734,25 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn catalog_contains_32_unique_procedures_across_4_categories() {
+    fn catalog_contains_44_unique_procedures_across_5_categories() {
         let all = builtin_procedure_profiles();
-        assert_eq!(all.len(), 32);
+        assert_eq!(all.len(), 44);
 
         let ids: BTreeSet<&str> = all.iter().map(|p| p.proc_id.as_str()).collect();
-        assert_eq!(ids.len(), 32);
+        assert_eq!(ids.len(), 44);
 
         let cats: BTreeSet<&str> = all.iter().map(|p| p.category.as_str()).collect();
         assert_eq!(
             cats,
-            BTreeSet::from(["雇用保険", "社会保険", "労働基準", "労働保険適用徴収"])
+            BTreeSet::from(["雇用保険", "社会保険", "労働基準", "労働保険適用徴収", "労災保険"])
         );
 
         assert_eq!(search_procedure_profiles(Some("賞与"), None).len(), 1);
-        assert_eq!(search_procedure_profiles(None, Some("労働基準")).len(), 6);
+        assert_eq!(search_procedure_profiles(None, Some("労働基準")).len(), 9);
         assert_eq!(search_procedure_profiles(None, Some("雇用保険")).len(), 10);
-        assert_eq!(search_procedure_profiles(None, Some("社会保険")).len(), 10);
+        assert_eq!(search_procedure_profiles(None, Some("社会保険")).len(), 14);
         assert_eq!(search_procedure_profiles(None, Some("労働保険適用徴収")).len(), 6);
+        assert_eq!(search_procedure_profiles(None, Some("労災保険")).len(), 5);
     }
 
     #[test]
