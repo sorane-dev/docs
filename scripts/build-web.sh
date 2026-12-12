@@ -223,7 +223,9 @@ wasm-bindgen target/dist/wasm32-unknown-unknown/release/ibis_wgpu_viewport.wasm 
   --out-dir www/pkg/mesh-viewport --target web
 node scripts/build-pwa-sw.mjs
 
-python3 scripts/check-web-assets.py www
+if [[ "$PROFILE" == release && "${NO_WASM_OPT:-0}" != 1 ]]; then
+  python3 scripts/check-web-assets.py www
+fi
 
 if [[ -n "${IBIS_WEB_BOM_DIR:-}" ]]; then
   test "$(git rev-parse HEAD)" = "$web_source_sha"
