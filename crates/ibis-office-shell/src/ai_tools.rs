@@ -977,6 +977,36 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
+                name: "pmda_build_filing".into(),
+                description: "Generate MHLW FD Application XML and/or PMDA eCTD index.xml + jp-regional.xml with PDF preflight validation.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "fd": { "type": "object", "description": "Optional FdApplicationDraft JSON." },
+                        "ectd": { "type": "object", "description": "Optional EctdSequencePackage JSON." }
+                    },
+                    "additionalProperties": false
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "moj_build_registration".into(),
+                description: "Generate MOJ online registration XML (commercial or real estate) and preflight attachment PDFs.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "draft": { "type": "object", "description": "MojRegistrationDraft JSON." }
+                    },
+                    "required": ["draft"],
+                    "additionalProperties": false
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
                 name: "open_markdown_document".into(),
                 description: "Open a generated Markdown document (such as 新旧対照表, 改め文, 参照条文, 法律案要綱, or 理由) in ibisOffice as a DOCX document. Opens in a new tab by default; only use target='window' when the user explicitly requests a new window.".into(),
                 parameters: json!({
@@ -1085,6 +1115,17 @@ pub struct CalsBuildDeliveryArgs {
     pub photos: Vec<sorane_egov_filing::CalsPhotoEntry>,
     #[serde(default)]
     pub reports: Vec<sorane_egov_filing::CalsReportEntry>,
+}
+
+#[derive(Deserialize)]
+pub struct PmdaBuildFilingArgs {
+    pub fd: Option<sorane_egov_filing::FdApplicationDraft>,
+    pub ectd: Option<sorane_egov_filing::EctdSequencePackage>,
+}
+
+#[derive(Deserialize)]
+pub struct MojBuildRegistrationArgs {
+    pub draft: sorane_egov_filing::MojRegistrationDraft,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, serde::Serialize, PartialEq, Eq)]

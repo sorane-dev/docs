@@ -219,3 +219,47 @@ pub(crate) fn cals_build_delivery(
         "markdown_preview": markdown_preview,
     }))
 }
+
+pub(crate) fn pmda_build_filing(
+    fd: Option<sorane_egov_filing::FdApplicationDraft>,
+    ectd: Option<sorane_egov_filing::EctdSequencePackage>,
+) -> Result<Value, String> {
+    if fd.is_none() && ectd.is_none() {
+        return Err("provide at least one of 'fd' or 'ectd'".into());
+    }
+    let fd_result = if let Some(f) = fd {
+        let issues = f.validate();
+        let xml = String::from_utf8(f.build_fd_xml().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        Some(json!({ "xml": xml, "issues": issues }))
+    } else {
+        None
+    };
+    let ectd_result = ectd.map(|pkg| {
+        let preflight = pkg.preflight();
+        let index_xml = pkg.build_index_xml();
+        let jp_regional_xml = pkg.build_jp_regional_xml();
+        json!({
+            "preflight": preflight,
+            "index_xml": index_xml,
+            "jp_regional_xml": jp_regional_xml,
+        })
+    });
+    Ok(json!({
+        "fd": fd_result,
+        "ectd": ectd_result,
+    }))
+}
+
+pub(crate) fn moj_build_registration(
+    draft: sorane_egov_filing::MojRegistrationDraft,
+) -> Result<Value, String> {
+    let preflight = draft.preflight();
+    let xml = String::from_utf8(draft.build_registration_xml().map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    Ok(json!({
+        "preflight": preflight,
+        "registration_xml": xml,
+        "handoff": "法務局「登記・供託オンライン申請システム（申請用総合ソフト）」へ XML と署名済み添付 PDF を読み込んで提出できます。",
+    }))
+}

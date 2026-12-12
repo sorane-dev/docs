@@ -8657,6 +8657,40 @@ impl BaseEditor {
                     },
                 }
             }
+            "pmda_build_filing" => {
+                match serde_json::from_str::<crate::ai_tools::PmdaBuildFilingArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ pmda_build_filing: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::pmda_build_filing(a.fd, a.ectd) {
+                        Ok(val) => (val.to_string(), None, "✓ pmda_build_filing".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ pmda_build_filing: {e}"),
+                        ),
+                    },
+                }
+            }
+            "moj_build_registration" => {
+                match serde_json::from_str::<crate::ai_tools::MojBuildRegistrationArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ moj_build_registration: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::moj_build_registration(a.draft) {
+                        Ok(val) => (val.to_string(), None, "✓ moj_build_registration".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ moj_build_registration: {e}"),
+                        ),
+                    },
+                }
+            }
             other => (
                 json!({ "error": format!("unknown tool: {other}") }).to_string(),
                 None,

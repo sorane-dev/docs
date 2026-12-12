@@ -7,7 +7,9 @@ pub mod client;
 pub mod error;
 pub mod jpo;
 pub mod mapping;
+pub mod moj;
 pub mod package;
+pub mod pmda;
 pub mod preflight;
 pub mod skeleton_form;
 pub mod xmldsig_sign;
@@ -30,10 +32,12 @@ pub use client::{
 pub use error::FilingError;
 pub use jpo::{JpoFigure, JpoPatentDraft};
 pub use mapping::{ClaimMapping, infer_vc_claim, iso_to_wareki, resolve_claim_value, to_full_width};
+pub use moj::{MojAttachment, MojPreflightReport, MojRegistrationDraft, MojRegistrationKind};
 pub use package::{
     AttachmentEntry, BuiltPackage, FormEntry, MAX_FILENAME_WITH_EXT_BYTES, MAX_SUBDIRECTORIES,
     MAX_ZIP_BYTES, PackageManifest, SignatureMode,
 };
+pub use pmda::{EctdLeaf, EctdModule, EctdPreflightReport, EctdSequencePackage, FdApplicationDraft};
 pub use preflight::{
     DetectedFormat, FilePreflightResult, IssueSeverity, PdfInspection, PreflightIssue,
     PreflightProfile, inspect_submission_file,
