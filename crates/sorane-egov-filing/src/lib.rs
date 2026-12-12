@@ -1,6 +1,7 @@
 //! Sans-I/O e-Gov electronic filing (API v2) client, `DataRoot` ZIP packager,
 //! pure-Rust enveloped XML-DSig signer, and skeleton XML dynamic form IR.
 
+pub mod catalog;
 pub mod client;
 pub mod error;
 pub mod mapping;
@@ -8,6 +9,8 @@ pub mod package;
 pub mod skeleton_form;
 pub mod xmldsig_sign;
 pub mod xsd;
+
+pub use catalog::{ProcedureProfile, builtin_procedure_profiles, find_procedure_profile};
 
 pub use client::{
     ApplicationStatus, CorrectionNotice, DeliveryItem, EgovApiConfig, EgovAuthConfig,
