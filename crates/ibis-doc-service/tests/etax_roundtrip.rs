@@ -123,3 +123,140 @@ fn sorane_etax_shz010_and_hoz600_roundtrip_through_ibis_formats_etax_preview() {
         assert!(svg.contains(expected_form));
     }
 }
+
+#[test]
+fn signed_xtx_eltax_and_tax_estimate_roundtrip_with_binding_ir_crosswalk() {
+    use ibis_formats::binding_ir::{
+        Crosswalk, DocumentPayload, Provenance, TrustLevel, apply_crosswalk, json_get_path,
+    };
+    use sorane_egov_filing::{FilingError, XmlSigner};
+    use sorane_etax::{
+        EltaxHeader, EltaxPackage, SalaryPaymentReportDraft, XtxContentForm, parse_withholding_slip,
+        validate_eltax_xml,
+    };
+
+    const TEST_CERT_DER: &[u8] =
+        include_bytes!("../../ibis-pdf/tests/fixtures/signatures/synthetic-signing-cert.der");
+    struct MockCertSigner;
+    impl XmlSigner for MockCertSigner {
+        fn sign_rsa_sha256(&self, _signed_info_c14n: &[u8]) -> Result<Vec<u8>, FilingError> {
+            Ok(vec![0x01, 0x02, 0x03, 0x04])
+        }
+        fn certificate_der(&self) -> &[u8] {
+            TEST_CERT_DER
+        }
+    }
+
+    let life_xml =
+        include_bytes!("../../../test/fixtures/structured-preview/etax/life-insurance.xml");
+    let gen_xml = r#"<GENSEN>
+  <SHIHARAISHA_NM>空音株式会社</SHIHARAISHA_NM>
+  <SHIHARAI_KINGAKU>6000000</SHIHARAI_KINGAKU>
+  <GENSEN_CHOSHU>180000</GENSEN_CHOSHU>
+  <SHAKAI_HOKEN>850000</SHAKAI_HOKEN>
+</GENSEN>"#
+        .as_bytes();
+
+    let draft = IncomeTaxDraft::from_mixed_xmls(2026, &[life_xml, gen_xml]).unwrap();
+    let est = draft.estimate_tax();
+    assert_eq!(est.salary_deduction_yen, 1_640_000);
+    assert_eq!(est.salary_income_after_deduction_yen, 4_360_000);
+    assert!(est.taxable_income_yen > 0);
+    assert!(est.total_tax_yen > 0);
+
+    // Signed .xtx -> ibis_formats::etax signature inspection
+    let pkg = XtxPackage {
+        domain: TaxDomain::Shotoku,
+        header: EtaxHeader {
+            nozeisha_id: Some("1234567890123456".into()),
+            nozeisha_nm: "空音 太郎".into(),
+            nozeisha_kana: None,
+            nozeisha_adr: Some("東京都千代田区1-1-1".into()),
+            zeimusho_cd: Some("01101".into()),
+            zeimusho_nm: Some("麹町".into()),
+            teisyutsu_date: Some("2026-12-11".into()),
+            tetsuzuki_cd: None,
+            tetsuzuki_nm: None,
+        },
+        forms: vec![EtaxFormDraft::Koa110(draft).to_xtx_content_form()],
+    };
+    let signed_xtx = pkg.build_signed_xml(&MockCertSigner, Some("Sig1")).unwrap();
+    let val = validate_xtx_xml(&signed_xtx).unwrap();
+    assert!(val.valid && val.has_signature);
+
+    let parsed = ibis_formats::etax::inspect_etax(&signed_xtx).unwrap();
+    let sig = parsed.signature.expect("signature info should be extracted");
+    assert!(sig.has_x509);
+    let md = ibis_formats::etax::to_markdown(&signed_xtx).unwrap();
+    assert!(md.contains("電子署名 (XMLDSig)"));
+
+    // eLTAX R0100 round-trip
+    let slip = parse_withholding_slip(gen_xml).unwrap();
+    let r0100 = SalaryPaymentReportDraft::from_withholding_slip(2026, "空音 太郎", &slip);
+    let eltax_pkg = EltaxPackage {
+        header: EltaxHeader {
+            riyosha_id: Some("12345678901".into()),
+            name: "空音株式会社".into(),
+            address: Some("東京都千代田区1-1-1".into()),
+            municipality_code: Some("131016".into()),
+            municipality_name: Some("東京都千代田区".into()),
+            teisyutsu_date: Some("2026-01-31".into()),
+        },
+        forms: vec![XtxContentForm {
+            form_id: "R0100".into(),
+            xml_fragment: r0100.build_r0100_fragment(),
+        }],
+    };
+    let eltax_bytes = eltax_pkg.build_unsigned_xml().unwrap();
+    assert!(validate_eltax_xml(&eltax_bytes).unwrap().valid);
+    assert!(ibis_formats::etax::is_etax(&eltax_bytes));
+    let eltax_md = ibis_formats::etax::to_markdown(&eltax_bytes).unwrap();
+    assert!(eltax_md.contains("eLTAX"));
+    assert!(eltax_md.contains("空音株式会社"));
+
+    // Binding IR crosswalk from e-Tax report payload -> year-end adjustment target payload
+    let report = inspect_etax_certificates(&[life_xml, gen_xml]).unwrap();
+    let mut prov = BTreeMap::new();
+    prov.insert(
+        "deductions.life_insurance_yen".to_string(),
+        Provenance {
+            source_id: "life-insurance.xml".to_string(),
+            source_sha256: String::new(),
+            anchor: "TEG800".to_string(),
+            trust: TrustLevel::Extracted,
+        },
+    );
+    let src_payload = DocumentPayload {
+        spec_id: "etax.certificates.v1".to_string(),
+        data: serde_json::json!({
+            "income": { "salary_income_yen": report.salary_income_yen },
+            "deductions": { "life_insurance_yen": report.life_insurance_yen },
+        }),
+        provenance: prov,
+        diagnostics: Vec::new(),
+    };
+    let mut mappings = BTreeMap::new();
+    mappings.insert(
+        "salary.total_yen".to_string(),
+        "income.salary_income_yen".to_string(),
+    );
+    mappings.insert(
+        "life_insurance.total_yen".to_string(),
+        "deductions.life_insurance_yen".to_string(),
+    );
+    let crosswalk = Crosswalk {
+        id: "nta.insurance_deduction_sheet.v1".to_string(),
+        mappings,
+    };
+    let target = apply_crosswalk(&src_payload, &crosswalk);
+    assert_eq!(target.spec_id, "nta.insurance_deduction_sheet.v1");
+    assert_eq!(
+        json_get_path(&target.data, "salary.total_yen").and_then(|v| v.as_u64()),
+        Some(6_000_000)
+    );
+    assert_eq!(
+        json_get_path(&target.data, "life_insurance.total_yen").and_then(|v| v.as_u64()),
+        Some(report.life_insurance_yen)
+    );
+}
+

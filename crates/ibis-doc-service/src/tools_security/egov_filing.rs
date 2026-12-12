@@ -29,7 +29,11 @@ pub(super) fn inspect_etax_deduction_tool(
     service: &mut Service,
     args: &Value,
 ) -> Result<Value, ToolError> {
-    crate::edit::only_known(args, &["path", "paths"])?;
+    crate::edit::only_known(args, &["path", "paths", "include_binding_payload"])?;
+    let include_binding_payload = args
+        .get("include_binding_payload")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let mut raw_paths: Vec<String> = Vec::new();
     if let Some(p) = args.opt_str("path")? {
         raw_paths.push(p.to_string());
@@ -62,7 +66,69 @@ pub(super) fn inspect_etax_deduction_tool(
     let slices: Vec<&[u8]> = buffers.iter().map(Vec::as_slice).collect();
     let report = sorane_etax::inspect_etax_certificates(&slices)
         .map_err(|e| ToolError::invalid(format!("failed to parse deduction XML: {e}")))?;
-    serde_json::to_value(report).map_err(|e| ToolError::invalid(e.to_string()))
+    let mut val = serde_json::to_value(&report).map_err(|e| ToolError::invalid(e.to_string()))?;
+    if include_binding_payload
+        && let Some(obj) = val.as_object_mut()
+    {
+        let payload = etax_report_to_binding_payload(&report, &raw_paths.join(", "));
+        obj.insert(
+            "binding_payload".to_string(),
+            serde_json::to_value(payload).map_err(|e| ToolError::invalid(e.to_string()))?,
+        );
+    }
+    Ok(val)
+}
+
+pub fn etax_report_to_binding_payload(
+    report: &sorane_etax::CertificateInspectionReport,
+    source_id: &str,
+) -> ibis_formats::binding_ir::DocumentPayload {
+    use ibis_formats::binding_ir::{DocumentPayload, Provenance, TrustLevel};
+    let data = json!({
+        "income": {
+            "salary_income_yen": report.salary_income_yen,
+            "withheld_tax_yen": report.withheld_tax_yen,
+            "social_insurance_yen": report.social_insurance_yen,
+            "withholding_slips": report.withholding_slips,
+        },
+        "deductions": {
+            "life_insurance_yen": report.life_insurance_yen,
+            "earthquake_insurance_yen": report.earthquake_insurance_yen,
+            "donation_yen": report.donation_yen,
+            "medical_expense_yen": report.medical_expense_yen,
+            "medical_deduction_yen": report.medical_deduction_yen,
+            "other_yen": report.other_yen,
+        },
+        "certificates": report.certificates,
+        "medical_notices": report.medical_notices,
+    });
+    let mut provenance = BTreeMap::new();
+    for (path, anchor) in [
+        ("income.salary_income_yen", "withholding:SHIHARAI_KINGAKU"),
+        ("income.withheld_tax_yen", "withholding:GENSEN_CHOSHU"),
+        ("income.social_insurance_yen", "withholding:SHAKAI_HOKEN"),
+        ("deductions.life_insurance_yen", "TEG800"),
+        ("deductions.earthquake_insurance_yen", "TEG810"),
+        ("deductions.donation_yen", "TEG700"),
+        ("deductions.medical_expense_yen", "IRYO"),
+        ("deductions.medical_deduction_yen", "IRYO:net_minus_100k"),
+    ] {
+        provenance.insert(
+            path.to_string(),
+            Provenance {
+                source_id: source_id.to_string(),
+                source_sha256: String::new(),
+                anchor: anchor.to_string(),
+                trust: TrustLevel::Extracted,
+            },
+        );
+    }
+    DocumentPayload {
+        spec_id: "etax.certificates.v1".to_string(),
+        data,
+        provenance,
+        diagnostics: Vec::new(),
+    }
 }
 
 pub(super) fn build_etax_xtx_tool(

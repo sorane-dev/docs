@@ -195,6 +195,54 @@ impl IncomeTaxDraft {
         Self::from_certificates(tax_year, &withholding_xmls, &deduction_xmls, &medical_xmls)
     }
 
+    /// Estimate salary income, statutory deductions, taxable income, and net tax due/refund.
+    /// Note: This is a deterministic local draft estimate (概算試算) for pre-filing review.
+    pub fn estimate_tax(&self) -> IncomeTaxEstimate {
+        let salary_deduction_yen = calc_salary_income_deduction(self.salary_income_yen);
+        let salary_income_after_deduction_yen =
+            self.salary_income_yen.saturating_sub(salary_deduction_yen);
+        let basic_deduction_yen: u64 = if salary_income_after_deduction_yen <= 23_500_000 {
+            580_000
+        } else if salary_income_after_deduction_yen <= 24_000_000 {
+            480_000
+        } else if salary_income_after_deduction_yen <= 24_500_000 {
+            320_000
+        } else if salary_income_after_deduction_yen <= 25_000_000 {
+            160_000
+        } else {
+            0
+        };
+        let life_insurance_deduction_yen = self.deductions.life_insurance_yen.min(120_000);
+        let earthquake_deduction_yen = self.deductions.earthquake_insurance_yen.min(50_000);
+        let donation_deduction_yen = self.deductions.donation_yen.saturating_sub(2_000);
+        let total_deductions_yen = basic_deduction_yen
+            .saturating_add(self.social_insurance_yen)
+            .saturating_add(life_insurance_deduction_yen)
+            .saturating_add(earthquake_deduction_yen)
+            .saturating_add(donation_deduction_yen)
+            .saturating_add(self.medical_deduction_yen);
+
+        let raw_taxable = salary_income_after_deduction_yen.saturating_sub(total_deductions_yen);
+        let taxable_income_yen = (raw_taxable / 1_000) * 1_000;
+        let base_income_tax_yen = calc_progressive_income_tax(taxable_income_yen);
+        // 復興特別所得税 2.1% (102.1%)
+        let total_tax_yen = (base_income_tax_yen * 1021) / 1000;
+        let net_tax_delta_yen = total_tax_yen as i64 - self.withheld_tax_yen as i64;
+
+        IncomeTaxEstimate {
+            salary_deduction_yen,
+            salary_income_after_deduction_yen,
+            basic_deduction_yen,
+            life_insurance_deduction_yen,
+            earthquake_deduction_yen,
+            donation_deduction_yen,
+            total_deductions_yen,
+            taxable_income_yen,
+            total_tax_yen,
+            net_tax_delta_yen,
+        }
+    }
+
     /// Render `<KOA110>` XML fragment ready for embedding in [`crate::XtxPackage`].
     pub fn build_koa110_fragment(&self) -> String {
         let mut out = String::new();
@@ -233,6 +281,55 @@ impl IncomeTaxDraft {
         let _ = writeln!(out, "  <GENSEN_CHOSHU>{}</GENSEN_CHOSHU>", self.withheld_tax_yen);
         out.push_str("</KOA110>");
         out
+    }
+}
+
+/// Deterministic draft income-tax estimate (概算試算) derived from [`IncomeTaxDraft`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IncomeTaxEstimate {
+    pub salary_deduction_yen: u64,
+    pub salary_income_after_deduction_yen: u64,
+    pub basic_deduction_yen: u64,
+    pub life_insurance_deduction_yen: u64,
+    pub earthquake_deduction_yen: u64,
+    pub donation_deduction_yen: u64,
+    pub total_deductions_yen: u64,
+    pub taxable_income_yen: u64,
+    /// Income tax + 2.1% reconstruction surtax.
+    pub total_tax_yen: u64,
+    /// Positive = additional tax payable (納付見込), Negative = refund expected (還付見込).
+    pub net_tax_delta_yen: i64,
+}
+
+fn calc_salary_income_deduction(salary_yen: u64) -> u64 {
+    if salary_yen <= 1_900_000 {
+        650_000.min(salary_yen)
+    } else if salary_yen <= 3_600_000 {
+        (salary_yen * 30 / 100).saturating_add(80_000)
+    } else if salary_yen <= 6_600_000 {
+        (salary_yen * 20 / 100).saturating_add(440_000)
+    } else if salary_yen <= 8_500_000 {
+        (salary_yen * 10 / 100).saturating_add(1_100_000)
+    } else {
+        1_950_000
+    }
+}
+
+fn calc_progressive_income_tax(taxable_yen: u64) -> u64 {
+    if taxable_yen <= 1_949_000 {
+        taxable_yen * 5 / 100
+    } else if taxable_yen <= 3_299_000 {
+        (taxable_yen * 10 / 100).saturating_sub(97_500)
+    } else if taxable_yen <= 6_949_000 {
+        (taxable_yen * 20 / 100).saturating_sub(427_500)
+    } else if taxable_yen <= 8_999_000 {
+        (taxable_yen * 23 / 100).saturating_sub(636_000)
+    } else if taxable_yen <= 17_999_000 {
+        (taxable_yen * 33 / 100).saturating_sub(1_536_000)
+    } else if taxable_yen <= 39_999_000 {
+        (taxable_yen * 40 / 100).saturating_sub(2_796_000)
+    } else {
+        (taxable_yen * 45 / 100).saturating_sub(4_796_000)
     }
 }
 
