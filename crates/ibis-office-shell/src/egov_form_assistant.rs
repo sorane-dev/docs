@@ -75,3 +75,55 @@ pub(crate) fn fill_egov_form(
         "markdown_summary": markdown_summary,
     }))
 }
+
+pub(crate) fn inspect_etax_deduction(xml_docs: &[String]) -> Result<Value, String> {
+    if xml_docs.is_empty() {
+        return Err("provide at least one deduction XML string".into());
+    }
+    let slices: Vec<&[u8]> = xml_docs.iter().map(|s| s.as_bytes()).collect();
+    let agg =
+        sorane_etax::aggregate_deduction_certificates(&slices).map_err(|e| e.to_string())?;
+    serde_json::to_value(agg).map_err(|e| e.to_string())
+}
+
+pub(crate) fn build_etax_xtx(
+    domain: Option<&str>,
+    vc_claims: Option<&BTreeMap<String, String>>,
+    header: Option<sorane_etax::EtaxHeader>,
+    forms: Vec<(String, String)>,
+) -> Result<Value, String> {
+    let dom = match domain.unwrap_or("shotoku") {
+        "shotoku" => sorane_etax::TaxDomain::Shotoku,
+        "hojin" => sorane_etax::TaxDomain::Hojin,
+        "shohi" => sorane_etax::TaxDomain::Shohi,
+        "shinsei" => sorane_etax::TaxDomain::Shinsei,
+        "kyotsu" => sorane_etax::TaxDomain::Kyotsu,
+        other => return Err(format!("invalid e-Tax domain: {other}")),
+    };
+    let resolved_header = if let Some(h) = header {
+        h
+    } else if let Some(claims) = vc_claims {
+        sorane_etax::EtaxHeader::from_vc_claims(claims)
+    } else {
+        return Err("provide either 'header' or 'vc_claims'".into());
+    };
+    let content_forms = forms
+        .into_iter()
+        .map(|(form_id, xml_fragment)| sorane_etax::XtxContentForm {
+            form_id,
+            xml_fragment,
+        })
+        .collect();
+    let pkg = sorane_etax::XtxPackage {
+        domain: dom,
+        header: resolved_header,
+        forms: content_forms,
+    };
+    let xtx_bytes = pkg.build_unsigned_xml().map_err(|e| e.to_string())?;
+    let validation = sorane_etax::validate_xtx_xml(&xtx_bytes).map_err(|e| e.to_string())?;
+    let xtx_xml = String::from_utf8(xtx_bytes).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "xtx_xml": xtx_xml,
+        "validation": validation,
+    }))
+}
