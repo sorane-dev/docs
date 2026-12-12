@@ -147,6 +147,49 @@ impl DynamicFormSchema {
             }
         }
     }
+
+    /// Render a human-readable Markdown summary table of all extracted form fields,
+    /// their current/filled values, VC claim bindings, and any validation issues.
+    pub fn to_markdown_summary(&self, values: &BTreeMap<String, String>) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let _ = writeln!(out, "# e-Gov 様式フォーム確認: `{}`\n", self.root_name);
+        if !self.repeatable_groups.is_empty() {
+            let _ = writeln!(
+                out,
+                "- 繰り返し明細グループ: {}\n",
+                self.repeatable_groups.join(", ")
+            );
+        }
+        let _ = writeln!(out, "| XPath | ラベル | 型 | 必須 | VCマッピング | 入力値 |");
+        let _ = writeln!(out, "| :--- | :--- | :--- | :---: | :--- | :--- |");
+        for f in &self.fields {
+            let val = values
+                .get(&f.xpath)
+                .map(String::as_str)
+                .unwrap_or(f.current_value.as_str());
+            let req = if f.required { "○" } else { "-" };
+            let vc = f.vc_claim.as_deref().unwrap_or("-");
+            let _ = writeln!(
+                out,
+                "| `{}` | {} | {:?} | {} | `{}` | {} |",
+                f.xpath,
+                f.label.replace('|', "\\|"),
+                f.field_type,
+                req,
+                vc,
+                val.replace('|', "\\|"),
+            );
+        }
+        let issues = self.validate_values(values);
+        if !issues.is_empty() {
+            let _ = writeln!(out, "\n## バリデーション警告 ({} 件)\n", issues.len());
+            for issue in issues {
+                let _ = writeln!(out, "- **{}** (`{}`): {}", issue.label, issue.xpath, issue.message);
+            }
+        }
+        out
+    }
 }
 
 /// Inject user/VC field values (keyed by XPath) into a skeleton XML while preserving
