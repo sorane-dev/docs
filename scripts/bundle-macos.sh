@@ -248,7 +248,11 @@ fi
 touch "$APP"
 # GitHub #357: what is distributed (the .app and the .dSYMs kept for the release) has none of this machine's paths or names in it: the build fails if it has.
 if [[ "$PROFILE" == release && -z $QUICK ]]; then
-  scripts/check-symbol-paths.sh "$APP" "$DSYM_DIR"/ibisOffice.dSYM "$DSYM_DIR"/ibisOfficeUpdater.dSYM
+  DSYMS=("$DSYM_DIR/ibisOffice.dSYM")
+  if [[ -z $MAS ]]; then
+    DSYMS+=("$DSYM_DIR/ibisOfficeUpdater.dSYM")
+  fi
+  bash scripts/check-symbol-paths.sh "$APP" "${DSYMS[@]}"
 fi
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" || true
 
