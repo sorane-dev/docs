@@ -158,6 +158,22 @@ impl BaseEditor {
         crate::format::with_format!(self, model_for_save(self))
     }
 
+    /// Use the source editor's text for native source-format saves.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn source_bytes_to_save(
+        &self,
+        name: &str,
+        source: &ibis_formats::Source,
+    ) -> Option<Result<crate::format::FileBytes, String>> {
+        use ibis_formats::save_format::{SaveFormat, choose};
+        match choose(self.save_facts(), name).ok()? {
+            SaveFormat::Lawtext | SaveFormat::LawXml | SaveFormat::Markdown => {
+                crate::format::with_format!(self, source_bytes_for_name(self, name, source))
+            }
+            _ => None,
+        }
+    }
+
     /// The format refuses a save for now (a presentation's master view is closed first): told in the status bar, before any
     /// dialog asks where to save (the master view's page is a file of its own with no path, so ⌘S would ask a name first and
     /// refuse only after it). True when refused.
@@ -923,11 +939,15 @@ impl BaseEditor {
         let source = self.source.clone().ok_or(crate::i18n::text("_shell.saving-new-documents-is-not-yet-supported").to_string())?;
         // What is written under the name: the one choice of every save (`ibis_doc_service::save_bytes`, `ibis_formats::save_format`): the format's own package, or what
         // the name says (a workbook saved as .csv is the sheet shown, as Excel's 「CSV UTF-8」); a name of a format this document is not written as is refused.
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let (made, may_protect) = if self.visio_draft {
             (Made::Bytes(self.visio_bytes()?), false)
+        } else if let Some(source_bytes) = self.source_bytes_to_save(&name, &source) {
+            let source_bytes = source_bytes?;
+            self.save_note = source_bytes.note;
+            (Made::Bytes(source_bytes.bytes), source_bytes.protect)
         } else {
             let progress = self.progress.clone();
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let planned = {
                 let model = self.presentation_for_save();
                 let request = ibis_doc_service::save_bytes::SaveRequest { model: &model, source: Some(&source), name: &name, facts: self.save_facts(), sheet: self.save_sheet(), copy: false };
