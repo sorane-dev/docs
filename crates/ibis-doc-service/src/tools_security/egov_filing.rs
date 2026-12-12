@@ -144,6 +144,8 @@ pub(super) fn build_etax_xtx_tool(
     let xtx_bytes = pkg
         .build_unsigned_xml()
         .map_err(|e| ToolError::invalid(format!("failed to build .xtx: {e}")))?;
+    let validation = sorane_etax::validate_xtx_xml(&xtx_bytes)
+        .map_err(|e| ToolError::invalid(format!("failed to validate .xtx: {e}")))?;
 
     let out_path =
         paths::resolve(&service.allow_dirs, args.str_arg("output_path")?, &["xtx", "xml"], false)?;
@@ -157,6 +159,7 @@ pub(super) fn build_etax_xtx_tool(
     Ok(json!({
         "output_path": paths::shown(&out_path),
         "bytes": xtx_bytes.len(),
+        "validation": validation,
     }))
 }
 

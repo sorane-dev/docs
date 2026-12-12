@@ -52,7 +52,7 @@ use crate::ai_client::utf16_units;
 use crate::ai_tools::{
     ApplyVcTemplateArgs, BindVcClaimArgs,
     InferVcSchemaArgs, InsertTextBoxArgs, IssueVcPreviewArgs,
-    EgovFillFormArgs, EgovInspectFormArgs, FetchEgovLawArgs, GetVcPublicKeysArgs, GenerateLawtext5SetArgs, LintLawtextArgs, MAX_READ_CELLS,
+    EgovFillFormArgs, EgovInspectFormArgs, EtaxBuildXtxArgs, EtaxInspectDeductionArgs, FetchEgovLawArgs, GetVcPublicKeysArgs, GenerateLawtext5SetArgs, LintLawtextArgs, MAX_READ_CELLS,
     OpenMarkdownDocumentArgs, ParseVcTokenArgs, PrepareOid4vpArgs,
     VerifyLawtextAratameArgs, claim_value_to_json, docx_tool_definitions, pptx_tool_definitions,
     resolve_vc_holder_key, resolve_vc_issuer_key, spreadsheet_tool_definitions, vc_public_keys_json,
@@ -8567,6 +8567,48 @@ impl BaseEditor {
                             format!("✗ egov_fill_form: {e}"),
                         ),
                     },
+                }
+            }
+            "etax_inspect_deduction" => {
+                match serde_json::from_str::<EtaxInspectDeductionArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ etax_inspect_deduction: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::inspect_etax_deduction(&a.xml_docs) {
+                        Ok(val) => (val.to_string(), None, "✓ etax_inspect_deduction".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ etax_inspect_deduction: {e}"),
+                        ),
+                    },
+                }
+            }
+            "etax_build_xtx" => {
+                match serde_json::from_str::<EtaxBuildXtxArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ etax_build_xtx: {e}"),
+                    ),
+                    Ok(a) => {
+                        let forms = a.forms.into_iter().map(|f| (f.form_id, f.xml)).collect();
+                        match crate::egov_form_assistant::build_etax_xtx(
+                            a.domain.as_deref(),
+                            a.vc_claims.as_ref(),
+                            a.header,
+                            forms,
+                        ) {
+                            Ok(val) => (val.to_string(), None, "✓ etax_build_xtx".to_string()),
+                            Err(e) => (
+                                json!({ "error": e }).to_string(),
+                                None,
+                                format!("✗ etax_build_xtx: {e}"),
+                            ),
+                        }
+                    }
                 }
             }
             other => (

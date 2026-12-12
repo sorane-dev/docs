@@ -879,6 +879,59 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
+                name: "etax_inspect_deduction".into(),
+                description: "Parse NTA e-Tax deduction certificate XMLs (TEG800 life insurance, TEG810 earthquake insurance, TEG700 donation) and return aggregated totals by category.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "xml_docs": {
+                            "type": "array",
+                            "description": "List of UTF-8 deduction certificate XML strings.",
+                            "items": { "type": "string" }
+                        }
+                    },
+                    "required": ["xml_docs"],
+                    "additionalProperties": false
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "etax_build_xtx".into(),
+                description: "Assemble and validate an NTA e-Tax .xtx <DATA> XML envelope from domain, VC claims or header, and form XML fragments.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "domain": { "type": "string", "description": "'shotoku' (default), 'hojin', 'shohi', 'shinsei', or 'kyotsu'." },
+                        "vc_claims": {
+                            "type": "object",
+                            "description": "Optional canonical VC claims to populate <IT> taxpayer header.",
+                            "additionalProperties": { "type": "string" }
+                        },
+                        "header": { "type": "object", "description": "Optional EtaxHeader JSON (overrides vc_claims)." },
+                        "forms": {
+                            "type": "array",
+                            "description": "Form XML fragments to embed in <CONTENTS>.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "form_id": { "type": "string" },
+                                    "xml": { "type": "string" }
+                                },
+                                "required": ["form_id", "xml"],
+                                "additionalProperties": false
+                            }
+                        }
+                    },
+                    "required": ["forms"],
+                    "additionalProperties": false
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
                 name: "open_markdown_document".into(),
                 description: "Open a generated Markdown document (such as 新旧対照表, 改め文, 参照条文, 法律案要綱, or 理由) in ibisOffice as a DOCX document. Opens in a new tab by default; only use target='window' when the user explicitly requests a new window.".into(),
                 parameters: json!({
@@ -946,6 +999,25 @@ pub struct EgovFillFormArgs {
     pub proc_id: Option<String>,
     pub vc_claims: Option<std::collections::BTreeMap<String, String>>,
     pub values: Option<std::collections::BTreeMap<String, String>>,
+}
+
+#[derive(Deserialize)]
+pub struct EtaxInspectDeductionArgs {
+    pub xml_docs: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct EtaxBuildFormEntry {
+    pub form_id: String,
+    pub xml: String,
+}
+
+#[derive(Deserialize)]
+pub struct EtaxBuildXtxArgs {
+    pub domain: Option<String>,
+    pub vc_claims: Option<std::collections::BTreeMap<String, String>>,
+    pub header: Option<sorane_etax::EtaxHeader>,
+    pub forms: Vec<EtaxBuildFormEntry>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
@@ -1583,6 +1655,8 @@ A --> C
             "fetch_egov_law",
             "egov_inspect_form",
             "egov_fill_form",
+            "etax_inspect_deduction",
+            "etax_build_xtx",
             "open_markdown_document",
         ] {
             assert!(
