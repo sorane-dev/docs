@@ -277,8 +277,8 @@ def write(build):
           "",
           "```text", ecma_art, "```",
           "",
-          *(["### IBM Plex Sans", "", "```text", plex, "```", ""] if build == "web" else
-            ["### Carlito", "", "```text", carlito, "```", ""]),
+          *(["### IBM Plex Sans", "", "```text", plex, "```", ""] if build in ("web", "android", "ios") else []),
+          *(["### Carlito", "", "```text", carlito, "```", ""] if build != "web" else []),
           *(["### 画面切り替えの音（Kenney・OpenGameArt の作者の CC0 の音）", "",
              "Sounds of Kenney Vleugels (https://www.kenney.nl) and of qubodup and Cassie-OrbitGames on OpenGameArt, released as CC0 1.0 Universal (public domain dedication); changed only by "
              "cutting, fading, normalising and encoding as Ogg Vorbis. Sources, files and licence text: `crates/ibis-formats/sounds/`.", ""] if build != "web" else []),
