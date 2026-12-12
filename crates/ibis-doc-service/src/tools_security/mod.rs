@@ -1491,6 +1491,69 @@ pub(crate) fn tools() -> Vec<Tool> {
             },
             run: build_egov_package_tool,
         },
+        Tool {
+            name: "app_inspect_etax_deduction",
+            description: "Parse NTA e-Tax deduction certificate XMLs (TEG800 life insurance, TEG810 earthquake insurance, TEG700 donation) and return structured summaries and total yen.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable deduction certificate .xml path.")),
+                        (
+                            "paths",
+                            json!({
+                                "type": "array",
+                                "description": "List of readable deduction certificate .xml paths.",
+                                "items": { "type": "string" }
+                            }),
+                        ),
+                    ],
+                    &[],
+                )
+            },
+            run: inspect_etax_deduction_tool,
+        },
+        Tool {
+            name: "app_build_etax_xtx",
+            description: "Assemble an NTA e-Tax .xtx <DATA> XML envelope from domain, header/vc_claims, and form XML fragments.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("domain", string("'shotoku' (default), 'hojin', 'shohi', 'shinsei', or 'kyotsu'.")),
+                        ("header", json!({ "type": "object", "description": "EtaxHeader JSON (alternative to vc_claims)." })),
+                        (
+                            "vc_claims",
+                            json!({
+                                "type": "object",
+                                "description": "Canonical VC claims to populate EtaxHeader.",
+                                "additionalProperties": { "type": "string" }
+                            }),
+                        ),
+                        (
+                            "forms",
+                            json!({
+                                "type": "array",
+                                "description": "Form XML entries.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "form_id": { "type": "string" },
+                                        "path": { "type": "string" }
+                                    },
+                                    "required": ["form_id", "path"]
+                                }
+                            }),
+                        ),
+                        ("output_path", string("Destination .xtx or .xml path.")),
+                    ],
+                    &["forms", "output_path"],
+                )
+            },
+            run: build_etax_xtx_tool,
+        },
     ]
 }
 

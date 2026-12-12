@@ -287,6 +287,143 @@ pub(crate) fn egov_procedures(args: &[OsString]) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CliEtaxManifest {
+    #[serde(default = "default_tax_domain")]
+    domain: String,
+    header: sorane_etax::EtaxHeader,
+    forms: Vec<CliEtaxForm>,
+}
+
+fn default_tax_domain() -> String {
+    "shotoku".to_string()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CliEtaxForm {
+    form_id: String,
+    xml_path: PathBuf,
+}
+
+pub(crate) fn etax_deduction(
+    args: &[OsString],
+    read_file: fn(&Path, usize) -> Result<Vec<u8>, String>,
+) -> Result<(), String> {
+    if args.is_empty() {
+        return Err("Usage: sorane-card etax-deduction CERT.xml [CERT2.xml ...]".into());
+    }
+    let mut items = Vec::with_capacity(args.len());
+    let mut total_yen: u64 = 0;
+    for arg in args {
+        let bytes = read_file(Path::new(arg), 16 * 1024 * 1024)?;
+        let summary = sorane_etax::parse_deduction_certificate(&bytes).map_err(|e| e.to_string())?;
+        total_yen = total_yen.saturating_add(summary.total_amount_yen);
+        items.push(summary);
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "count": items.len(),
+            "total_amount_yen": total_yen,
+            "certificates": items,
+        }))
+        .map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+pub(crate) fn etax_build(
+    args: &[OsString],
+    read_file: fn(&Path, usize) -> Result<Vec<u8>, String>,
+    write_new: fn(&Path, &[u8]) -> Result<(), String>,
+    prompt_secret: fn(&str) -> Result<Zeroizing<String>, String>,
+) -> Result<(), String> {
+    let [manifest_arg, output_arg, rest @ ..] = args else {
+        return Err("Usage: sorane-card etax-build MANIFEST.json OUTPUT.xtx [--sign [READER]]".into());
+    };
+    let manifest_path = Path::new(manifest_arg);
+    let output_path = Path::new(output_arg);
+    if output_path.symlink_metadata().is_ok() {
+        return Err(format!("Output already exists: {}", output_path.display()));
+    }
+    let (sign, reader_name) = match rest {
+        [] => (false, None),
+        [flag] if flag == "--sign" => (true, None),
+        [flag, reader] if flag == "--sign" => {
+            let r = reader.to_str().ok_or("Reader name must be UTF-8")?;
+            (true, Some(r))
+        }
+        _ => {
+            return Err(
+                "Usage: sorane-card etax-build MANIFEST.json OUTPUT.xtx [--sign [READER]]".into(),
+            );
+        }
+    };
+
+    let manifest_bytes = read_file(manifest_path, 1024 * 1024)?;
+    let cli: CliEtaxManifest = serde_json::from_slice(&manifest_bytes)
+        .map_err(|e| format!("Invalid e-Tax manifest JSON in {}: {e}", manifest_path.display()))?;
+    let base_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+
+    let domain = match cli.domain.as_str() {
+        "shotoku" => sorane_etax::TaxDomain::Shotoku,
+        "hojin" => sorane_etax::TaxDomain::Hojin,
+        "shohi" => sorane_etax::TaxDomain::Shohi,
+        "shinsei" => sorane_etax::TaxDomain::Shinsei,
+        "kyotsu" => sorane_etax::TaxDomain::Kyotsu,
+        other => return Err(format!("Unsupported e-Tax domain: {other}")),
+    };
+
+    let mut forms = Vec::with_capacity(cli.forms.len());
+    for f in cli.forms {
+        let p = resolve_rel(base_dir, &f.xml_path);
+        let bytes = read_file(&p, 32 * 1024 * 1024)?;
+        let xml_fragment =
+            String::from_utf8(bytes).map_err(|e| format!("Form XML is not UTF-8: {e}"))?;
+        forms.push(sorane_etax::XtxContentForm {
+            form_id: f.form_id,
+            xml_fragment,
+        });
+    }
+
+    let pkg = sorane_etax::XtxPackage {
+        domain,
+        header: cli.header,
+        forms,
+    };
+
+    let out_bytes = if sign {
+        let mut card = PcscCardTransport::connect(reader_name)?;
+        let doc_signer = JpkiDocumentSigner::read(&mut card)?;
+        eprintln!(
+            "Sign e-Tax .xtx for {} as {:?}.",
+            pkg.header.nozeisha_nm, doc_signer.name
+        );
+        if prompt_secret("Type YES to confirm e-Tax XML-DSig signing: ")?.as_str() != "YES" {
+            return Err("Signing was cancelled".into());
+        }
+        let pin = prompt_secret("JPKI signature PIN: ")?;
+        let xml_signer = JpkiXmlSigner::new(&doc_signer, &mut card, pin);
+        pkg.build_signed_xml(&xml_signer, Some("EtaxSig1"))
+            .map_err(|e| e.to_string())?
+    } else {
+        pkg.build_unsigned_xml().map_err(|e| e.to_string())?
+    };
+
+    write_new(output_path, &out_bytes)?;
+    println!(
+        "{}",
+        serde_json::json!({
+            "xtx_file": output_path.display().to_string(),
+            "bytes": out_bytes.len(),
+            "signed": sign,
+        })
+    );
+    Ok(())
+}
+
 fn resolve_rel(base_dir: &Path, path: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_path_buf()
