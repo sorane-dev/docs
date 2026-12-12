@@ -33,11 +33,7 @@ pub(super) fn extract_egov_skeleton_schema(
     let bytes = load_xml_input(service, args)?;
     let mut schema = DynamicFormSchema::from_skeleton_xml(&bytes)
         .map_err(|e| ToolError::invalid(format!("failed to parse skeleton XML: {e}")))?;
-    if let Some(pid) = args.opt_str("proc_id")?
-        && !pid.trim().is_empty()
-    {
-        schema.apply_procedure_profile(pid);
-    }
+    let matched_proc_id = schema.apply_matching_procedure_profile(args.opt_str("proc_id")?);
     if let Some(raw_xsd) = args.opt_str("xsd_path")? {
         let resolved_xsd = paths::resolve(&service.allow_dirs, raw_xsd, &["xsd"], true)?;
         let xsd_bytes = fs::read(&resolved_xsd).map_err(|e| {
@@ -49,6 +45,7 @@ pub(super) fn extract_egov_skeleton_schema(
     }
     Ok(json!({
         "root_name": schema.root_name,
+        "matched_proc_id": matched_proc_id,
         "field_count": schema.fields.len(),
         "repeatable_groups": schema.repeatable_groups,
         "fields": schema.fields,
@@ -66,11 +63,7 @@ pub(super) fn fill_egov_skeleton_xml_tool(
     let bytes = load_xml_input(service, args)?;
     let mut schema = DynamicFormSchema::from_skeleton_xml(&bytes)
         .map_err(|e| ToolError::invalid(format!("failed to parse skeleton XML: {e}")))?;
-    if let Some(pid) = args.opt_str("proc_id")?
-        && !pid.trim().is_empty()
-    {
-        schema.apply_procedure_profile(pid);
-    }
+    schema.apply_matching_procedure_profile(args.opt_str("proc_id")?);
     if let Some(raw_xsd) = args.opt_str("xsd_path")? {
         let resolved_xsd = paths::resolve(&service.allow_dirs, raw_xsd, &["xsd"], true)?;
         let xsd_bytes = fs::read(&resolved_xsd).map_err(|e| {

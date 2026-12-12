@@ -1143,6 +1143,41 @@ pub fn find_procedure_profile(proc_id: &str) -> Option<ProcedureProfile> {
         .find(|p| p.proc_id == proc_id.trim())
 }
 
+fn normalize_proc_hint(s: &str) -> String {
+    s.chars()
+        .filter(|ch| !ch.is_whitespace() && !matches!(ch, '・' | '（' | '）' | '(' | ')' | '＿' | '_'))
+        .collect()
+}
+
+/// Find a built-in procedure profile by `proc_id`, procedure name, or XML root element name.
+pub fn find_procedure_profile_by_name_or_root(hint: &str) -> Option<ProcedureProfile> {
+    let trimmed = hint.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(exact) = find_procedure_profile(trimmed) {
+        return Some(exact);
+    }
+    let norm = normalize_proc_hint(trimmed);
+    if norm.is_empty() {
+        return None;
+    }
+    let all = builtin_procedure_profiles();
+    if let Some(found) = all
+        .iter()
+        .find(|p| normalize_proc_hint(&p.proc_name) == norm)
+    {
+        return Some(found.clone());
+    }
+    // Prefer the longest matching procedure name when matching substrings.
+    all.into_iter()
+        .filter(|p| {
+            let p_norm = normalize_proc_hint(&p.proc_name);
+            p_norm.contains(&norm) || norm.contains(&p_norm)
+        })
+        .max_by_key(|p| p.proc_name.len())
+}
+
 /// Search built-in procedure profiles by optional keyword and/or category.
 pub fn search_procedure_profiles(
     keyword: Option<&str>,
@@ -1164,12 +1199,7 @@ pub fn search_procedure_profiles(
 }
 
 impl DynamicFormSchema {
-    /// Apply a built-in procedure profile (matching field XPaths by exact path or suffix).
-    /// Returns `true` if a matching profile was found.
-    pub fn apply_procedure_profile(&mut self, proc_id: &str) -> bool {
-        let Some(profile) = find_procedure_profile(proc_id) else {
-            return false;
-        };
+    fn apply_profile_struct(&mut self, profile: &ProcedureProfile) {
         let mut expanded = BTreeMap::new();
         for field in &self.fields {
             for (suffix, ov) in &profile.field_overrides {
@@ -1179,7 +1209,30 @@ impl DynamicFormSchema {
             }
         }
         self.apply_metadata_overrides(&expanded);
+    }
+
+    /// Apply a built-in procedure profile (matching field XPaths by exact path or suffix).
+    /// Returns `true` if a matching profile was found.
+    pub fn apply_procedure_profile(&mut self, proc_id: &str) -> bool {
+        let Some(profile) = find_procedure_profile(proc_id) else {
+            return false;
+        };
+        self.apply_profile_struct(&profile);
         true
+    }
+
+    /// Apply a built-in procedure profile by `proc_id_or_name` if provided,
+    /// falling back to matching this schema's `root_name` when `proc_id` is unknown or omitted.
+    /// Returns the matched `proc_id` if a profile was applied.
+    pub fn apply_matching_procedure_profile(
+        &mut self,
+        proc_id_or_name: Option<&str>,
+    ) -> Option<String> {
+        let profile = proc_id_or_name
+            .and_then(find_procedure_profile_by_name_or_root)
+            .or_else(|| find_procedure_profile_by_name_or_root(&self.root_name))?;
+        self.apply_profile_struct(&profile);
+        Some(profile.proc_id)
     }
 }
 
@@ -1248,5 +1301,32 @@ mod tests {
         assert!(k_schema.apply_procedure_profile("0010002000000005"));
         assert_eq!(k_schema.fields[2].field_type, FieldType::Number);
         assert_eq!(k_schema.fields[2].vc_claim.as_deref(), Some("employee_count"));
+    }
+
+    #[test]
+    fn falls_back_to_root_name_or_procedure_name_when_proc_id_unknown() {
+        let santei_xml = r#"<算定基礎届>
+  <適用事業所番号/>
+  <事業所名称/>
+  <氏名/>
+</算定基礎届>"#
+            .as_bytes();
+        let mut schema = DynamicFormSchema::from_skeleton_xml(santei_xml).unwrap();
+        // Unknown official proc_id falls back to root_name "算定基礎届"
+        let matched = schema.apply_matching_procedure_profile(Some("9999999999999999"));
+        assert_eq!(matched.as_deref(), Some("0010001000000001"));
+        assert!(schema.fields.iter().all(|f| f.required));
+
+        // Matching by procedure name hint works without proc_id
+        let kyotei_xml = r#"<様式第9号>
+  <事業の名称/>
+  <事業場所在地/>
+  <使用者職氏名/>
+</様式第9号>"#
+            .as_bytes();
+        let mut k_schema = DynamicFormSchema::from_skeleton_xml(kyotei_xml).unwrap();
+        let matched_36 = k_schema.apply_matching_procedure_profile(Some("36協定届"));
+        assert_eq!(matched_36.as_deref(), Some("0010002000000001"));
+        assert!(k_schema.fields.iter().all(|f| f.required));
     }
 }

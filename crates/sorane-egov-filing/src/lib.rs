@@ -11,7 +11,8 @@ pub mod xmldsig_sign;
 pub mod xsd;
 
 pub use catalog::{
-    ProcedureProfile, builtin_procedure_profiles, find_procedure_profile, search_procedure_profiles,
+    ProcedureProfile, builtin_procedure_profiles, find_procedure_profile,
+    find_procedure_profile_by_name_or_root, search_procedure_profiles,
 };
 
 pub use client::{
