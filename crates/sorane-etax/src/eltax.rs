@@ -27,6 +27,19 @@ pub struct EltaxHeader {
     pub teisyutsu_date: Option<String>,
 }
 
+impl EltaxHeader {
+    pub fn from_etax_header(h: &crate::EtaxHeader) -> Self {
+        Self {
+            riyosha_id: h.nozeisha_id.clone(),
+            name: h.nozeisha_nm.clone(),
+            address: h.nozeisha_adr.clone(),
+            municipality_code: h.zeimusho_cd.clone(),
+            municipality_name: h.zeimusho_nm.clone(),
+            teisyutsu_date: h.teisyutsu_date.clone(),
+        }
+    }
+}
+
 /// Salary payment report draft (`R0100` 給与支払報告書).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SalaryPaymentReportDraft {

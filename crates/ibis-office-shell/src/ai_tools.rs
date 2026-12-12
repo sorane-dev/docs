@@ -899,11 +899,11 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
             kind: "function",
             function: ToolFunctionDef {
                 name: "etax_build_xtx".into(),
-                description: "Assemble and validate an NTA e-Tax .xtx <DATA> XML envelope from domain, VC claims or header, typed form drafts (KOA110/SHZ010/HOZ600/KOA210/KOA220), auto-aggregated certificates, or raw form XML fragments.".into(),
+                description: "Assemble and validate an NTA e-Tax .xtx or eLTAX XML <DATA> envelope from domain, VC claims or header, typed form drafts (KOA110/KOA210/KOA220/SHZ010/HOZ600/R0100/C2000), auto-aggregated certificates, or raw form XML fragments.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "domain": { "type": "string", "description": "'shotoku' (default), 'hojin', 'shohi', 'shinsei', or 'kyotsu'." },
+                        "domain": { "type": "string", "description": "'shotoku' (default), 'hojin', 'shohi', 'shinsei', 'kyotsu', or 'eltax'." },
                         "vc_claims": {
                             "type": "object",
                             "description": "Optional canonical VC claims to populate <IT> taxpayer header.",

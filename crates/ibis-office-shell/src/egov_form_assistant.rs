@@ -94,13 +94,15 @@ pub(crate) fn build_etax_xtx(
     auto_koa110_year: Option<u16>,
     certificate_xmls: Option<&[String]>,
 ) -> Result<Value, String> {
-    let dom = match domain.unwrap_or("shotoku") {
-        "shotoku" => sorane_etax::TaxDomain::Shotoku,
+    let domain_str = domain.unwrap_or("shotoku");
+    let is_eltax = domain_str == "eltax";
+    let dom = match domain_str {
+        "shotoku" | "eltax" => sorane_etax::TaxDomain::Shotoku,
         "hojin" => sorane_etax::TaxDomain::Hojin,
         "shohi" => sorane_etax::TaxDomain::Shohi,
         "shinsei" => sorane_etax::TaxDomain::Shinsei,
         "kyotsu" => sorane_etax::TaxDomain::Kyotsu,
-        other => return Err(format!("invalid e-Tax domain: {other}")),
+        other => return Err(format!("invalid e-Tax/eLTAX domain: {other}")),
     };
     let resolved_header = if let Some(h) = header {
         h
@@ -137,17 +139,36 @@ pub(crate) fn build_etax_xtx(
     if content_forms.is_empty() {
         return Err("provide at least one of 'forms', 'drafts', or 'auto_koa110_year'".into());
     }
-    let pkg = sorane_etax::XtxPackage {
-        domain: dom,
-        header: resolved_header,
-        forms: content_forms,
+    let (xtx_bytes, validation, handoff) = if is_eltax {
+        let pkg = sorane_etax::EltaxPackage {
+            header: sorane_etax::EltaxHeader::from_etax_header(&resolved_header),
+            forms: content_forms,
+        };
+        let bytes = pkg.build_unsigned_xml().map_err(|e| e.to_string())?;
+        let val = sorane_etax::validate_eltax_xml(&bytes).map_err(|e| e.to_string())?;
+        (
+            bytes,
+            val,
+            "PCdesk（WEB 版）の外部データ取り込みから生成した eLTAX XML を読み込んで提出できます。",
+        )
+    } else {
+        let pkg = sorane_etax::XtxPackage {
+            domain: dom,
+            header: resolved_header,
+            forms: content_forms,
+        };
+        let bytes = pkg.build_unsigned_xml().map_err(|e| e.to_string())?;
+        let val = sorane_etax::validate_xtx_xml(&bytes).map_err(|e| e.to_string())?;
+        (
+            bytes,
+            val,
+            "e-Tax ソフト（WEB 版）の「作成済みデータの送信」から生成した .xtx ファイルを読み込んで送信できます（未署名の場合は WEB 版上または sorane-card etax-build --sign で JPKI 署名を付与してください）。",
+        )
     };
-    let xtx_bytes = pkg.build_unsigned_xml().map_err(|e| e.to_string())?;
-    let validation = sorane_etax::validate_xtx_xml(&xtx_bytes).map_err(|e| e.to_string())?;
     let xtx_xml = String::from_utf8(xtx_bytes).map_err(|e| e.to_string())?;
     Ok(json!({
         "xtx_xml": xtx_xml,
         "validation": validation,
-        "handoff": "e-Tax ソフト（WEB 版）の「作成済みデータの送信」から生成した .xtx ファイルを読み込んで送信できます（未署名の場合は WEB 版上または sorane-card etax-build --sign で JPKI 署名を付与してください）。",
+        "handoff": handoff,
     }))
 }

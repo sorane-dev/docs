@@ -42,20 +42,20 @@
 
 | クレート | 役割 |
 | :--- | :--- |
-| `crates/ibis-formats` (`etax.rs`) | `.etax` / `.xtx` 判定、Markdown / SVG プレビュー（upstream 既存資産、`crates/ibis-doc-service/tests/etax_roundtrip.rs` で結合検証） |
+| `crates/ibis-formats` (`etax.rs`, `binding_ir`) | `.etax` / `.xtx` / eLTAX 判定、Markdown / SVG プレビュー、Binding IR 転記（`crates/ibis-doc-service/tests/etax_roundtrip.rs` で署名付き `.xtx`・eLTAX・Crosswalk を結合検証） |
 | `crates/sorane-egov-filing` | Pure-Rust XML-DSig (`XmlSigner`)、和暦変換 (`iso_to_wareki`)、XSD・動的フォーム IR |
-| `crates/sorane-etax` | `.xtx` `<DATA>`/`<IT>`/`<CATALOG>`/`<CONTENTS>` 構築、証明書 XML 集計（`TEG800`/`TEG810`/`TEG700`/源泉徴収票/医療費通知）、申告様式（`KOA110`/`KOA210`/`KOA220`/`SHZ010`/`HOZ600`）生成、構造検証 (`validate_xtx_xml`)、署名付き `.xtx` 出力 |
+| `crates/sorane-etax` | `.xtx`・eLTAX (`R0100`/`C2000`) `<DATA>` 構築、証明書 XML 集計（`TEG800`/`TEG810`/`TEG700`/源泉徴収票/医療費通知）、税額概算試算 (`estimate_tax`)、申告様式（`KOA110`/`KOA210`/`KOA220`/`SHZ010`/`HOZ600`）生成、構造検証 (`validate_xtx_xml`/`validate_eltax_xml`)、署名付き XML 出力 |
 
 ---
 
 ## 4. 実装済みの CLI / MCP / AI Assistant 導線
 
 - **`sorane-card` CLI**（`crates/ibis-office-shell/src/egov_filing_cli.rs`）:
-  - `sorane-card etax-deduction CERT.xml [CERT2.xml ...]`: 控除証明書・源泉徴収票・医療費通知の自動判別解析・合算
-  - `sorane-card etax-build MANIFEST.json OUTPUT.xtx [--sign [READER]]`: `forms`・型付き `drafts`・`auto_koa110_year` + `certificate_paths` からの `.xtx` 生成・JPKI XML-DSig 署名
+  - `sorane-card etax-deduction CERT.xml [CERT2.xml ...]`: 控除証明書・源泉徴収票・医療費通知の自動判別解析・合算・税額概算試算 (`tax_estimate`)
+  - `sorane-card etax-build MANIFEST.json OUTPUT.xtx [--sign [READER]]`: `forms`・型付き `drafts`・`auto_koa110_year` + `certificate_paths`・`domain: "eltax"` からの `.xtx`/eLTAX XML 生成・JPKI XML-DSig 署名
 - **`ibis-doc-service` MCP ツール**（`crates/ibis-doc-service/src/tools_security/egov_filing.rs`）:
-  - `app_inspect_etax_deduction`: 控除証明書・源泉徴収票・医療費通知 XML 解析・合算
-  - `app_build_etax_xtx`: `forms` / `drafts` / `auto_koa110` による `.xtx` `<DATA>` XML 生成・検証
+  - `app_inspect_etax_deduction`: 控除証明書・源泉徴収票・医療費通知 XML 解析・合算・`tax_estimate`・Binding IR `DocumentPayload` 生成（`include_binding_payload`）
+  - `app_build_etax_xtx`: `forms` / `drafts` / `auto_koa110` / `domain: "eltax"` による `.xtx`・eLTAX XML 生成・検証
 - **AI Assistant ツール**（`crates/ibis-office-shell/src/ai_tools.rs` / `egov_form_assistant.rs`）:
-  - `etax_inspect_deduction`: 証明書 XML 群の種別判別・合算（医療費控除 10 万円しきい値計算含む）
-  - `etax_build_xtx`: `.xtx` 生成・検証および e-Tax ソフト（WEB 版）へのハンドオフ案内
+  - `etax_inspect_deduction`: 証明書 XML 群の種別判別・合算・還付/納付見込額の概算試算
+  - `etax_build_xtx`: `.xtx` / eLTAX XML 生成・検証および e-Tax ソフト（WEB 版）/ PCdesk（WEB 版）へのハンドオフ案内

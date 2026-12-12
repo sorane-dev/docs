@@ -139,8 +139,10 @@ pub(super) fn build_etax_xtx_tool(
         args,
         &["domain", "header", "vc_claims", "forms", "drafts", "auto_koa110", "output_path"],
     )?;
-    let domain = match args.opt_str("domain")?.unwrap_or("shotoku") {
-        "shotoku" => sorane_etax::TaxDomain::Shotoku,
+    let domain_str = args.opt_str("domain")?.unwrap_or("shotoku");
+    let is_eltax = domain_str == "eltax";
+    let domain = match domain_str {
+        "shotoku" | "eltax" => sorane_etax::TaxDomain::Shotoku,
         "hojin" => sorane_etax::TaxDomain::Hojin,
         "shohi" => sorane_etax::TaxDomain::Shohi,
         "shinsei" => sorane_etax::TaxDomain::Shinsei,
@@ -148,7 +150,7 @@ pub(super) fn build_etax_xtx_tool(
         other => {
             return Err(ToolError::new(
                 "invalid_params",
-                format!("invalid e-Tax domain '{other}'"),
+                format!("invalid e-Tax/eLTAX domain '{other}'"),
             ));
         }
     };
@@ -249,16 +251,30 @@ pub(super) fn build_etax_xtx_tool(
         ));
     }
 
-    let pkg = sorane_etax::XtxPackage {
-        domain,
-        header,
-        forms,
+    let (xtx_bytes, validation) = if is_eltax {
+        let pkg = sorane_etax::EltaxPackage {
+            header: sorane_etax::EltaxHeader::from_etax_header(&header),
+            forms,
+        };
+        let bytes = pkg
+            .build_unsigned_xml()
+            .map_err(|e| ToolError::invalid(format!("failed to build eLTAX XML: {e}")))?;
+        let val = sorane_etax::validate_eltax_xml(&bytes)
+            .map_err(|e| ToolError::invalid(format!("failed to validate eLTAX XML: {e}")))?;
+        (bytes, val)
+    } else {
+        let pkg = sorane_etax::XtxPackage {
+            domain,
+            header,
+            forms,
+        };
+        let bytes = pkg
+            .build_unsigned_xml()
+            .map_err(|e| ToolError::invalid(format!("failed to build .xtx: {e}")))?;
+        let val = sorane_etax::validate_xtx_xml(&bytes)
+            .map_err(|e| ToolError::invalid(format!("failed to validate .xtx: {e}")))?;
+        (bytes, val)
     };
-    let xtx_bytes = pkg
-        .build_unsigned_xml()
-        .map_err(|e| ToolError::invalid(format!("failed to build .xtx: {e}")))?;
-    let validation = sorane_etax::validate_xtx_xml(&xtx_bytes)
-        .map_err(|e| ToolError::invalid(format!("failed to validate .xtx: {e}")))?;
 
     let out_path =
         paths::resolve(&service.allow_dirs, args.str_arg("output_path")?, &["xtx", "xml"], false)?;
