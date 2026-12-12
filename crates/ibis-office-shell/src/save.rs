@@ -343,7 +343,7 @@ impl BaseEditor {
         #[cfg(not(target_family = "wasm"))]
         self.confirm_signature_output(RefusedWay::Save, window, cx, |this, window, cx| {
             // A file opened read-only for its password to modify, or with the read-only attribute, is not written over: 名前を付けて保存 (as Office does).
-            match this.path.clone().filter(|_| this.can_overwrite_own_file()) {
+            match this.path.clone().filter(|path| this.can_overwrite_own_file() && !is_database_workbook_path(path)) {
                 Some(path) => this.after_save_loss_confirmed(path.clone(), window, cx, Box::new(move |this, window, cx| {
                     this.save_to_then(path, window, cx, |this, result, _, cx| this.report_save(result, cx));
                 })),

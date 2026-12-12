@@ -35,9 +35,14 @@ from pathlib import Path
 import re
 import stat
 import subprocess
-import tomllib
+from tempfile import TemporaryDirectory
+try:
+    import tomllib
+except ModuleNotFoundError:
+    tomllib = None
 import uuid
 from urllib.parse import quote
+import xml.etree.ElementTree as ET
 import zipfile
 
 # platform: (the line of crates/build-version.txt, Cargo target, the packages built, no default features, the build of the licence table)
@@ -48,6 +53,8 @@ PLATFORMS = {
     "macos-arm64": ("macOS", "aarch64-apple-darwin", ("ibis-office-app", "ibis-office-updater"), False, "macos"),
     "windows-x64": ("Windows", "x86_64-pc-windows-msvc", ("ibis-office-app", "ibis-office-updater", "ibis-mcp"), False, "windows"),
     "windows-arm64": ("Windows", "aarch64-pc-windows-msvc", ("ibis-office-app", "ibis-office-updater", "ibis-mcp"), False, "windows"),
+    "android-arm64": ("Android", "aarch64-linux-android", ("ibis-office-app",), True, "android"),
+    "ios-arm64": ("iOS", "aarch64-apple-ios", ("ibis-office-app",), True, "ios"),
     "wasm": ("wasm", "wasm32-unknown-unknown", ("ibis-office-app",), False, "web"),
 }
 PACKAGE = re.compile(r"(\d+)\s*(\S+) v(\S+)(?: \((.*)\))?")
@@ -98,8 +105,27 @@ def crate_licenses(package):
 
 def lock_checksums():
     """The SHA-256 of each crates.io crate, from Cargo.lock."""
-    lock = tomllib.loads(Path("Cargo.lock").read_text(encoding="utf-8"))
-    return {(p["name"], p["version"]): p["checksum"] for p in lock.get("package", ()) if "checksum" in p}
+    text = Path("Cargo.lock").read_text(encoding="utf-8")
+    if tomllib is not None:
+        lock = tomllib.loads(text)
+        return {(p["name"], p["version"]): p["checksum"] for p in lock.get("package", ()) if "checksum" in p}
+    checksums = {}
+    name = version = checksum = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line == "[[package]]":
+            if name and version and checksum:
+                checksums[(name, version)] = checksum
+            name = version = checksum = None
+        elif line.startswith("name = "):
+            name = line[7:].strip('"')
+        elif line.startswith("version = "):
+            version = line[10:].strip('"')
+        elif line.startswith("checksum = "):
+            checksum = line[11:].strip('"')
+    if name and version and checksum:
+        checksums[(name, version)] = checksum
+    return checksums
 
 
 def local_source(origin):
@@ -452,6 +478,21 @@ def check_bom(data, image_hash):
         raise ValueError("the hash of the application is not the file's")
 
 
+def verify_workbook(app, bom, crypto):
+    with TemporaryDirectory() as directory:
+        workbook = Path(directory) / "inventory.xlsx"
+        subprocess.run([str(app.resolve()), "--export", "sbom-table", str(bom.resolve()),
+                        "--out-file", str(workbook)], check=True)
+        with zipfile.ZipFile(workbook) as archive:
+            root = ET.fromstring(archive.read("xl/workbook.xml"))
+        sheets = {sheet.attrib["name"] for sheet in root.findall(".//{*}sheet")}
+        expected = {"Components"}
+        if crypto:
+            expected.update(("Cryptographic assets", "Crypto relationships"))
+        if not expected <= sheets:
+            raise ValueError(f"missing XLSX sheets: {sorted(expected - sheets)}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("platform", choices=PLATFORMS)
@@ -459,6 +500,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--appdir", type=Path, help="Linux package payload directory")
     parser.add_argument("--check", action="store_true", help="check the references and the file's hash in each BOM written")
+    parser.add_argument("--verify-with", type=Path, help="desktop ibisOffice CLI for XLSX smoke test")
     args = parser.parse_args()
     _, target, packages, no_default_features, build = PLATFORMS[args.platform]
     app_ref = f"ibisoffice:{args.platform}"
@@ -512,6 +554,9 @@ def main():
             out.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
         if args.check:
             check_bom(data, image_hash)
+        if args.verify_with:
+            crypto = any(c["type"] == "cryptographic-asset" for c in data["components"])
+            verify_workbook(args.verify_with, path, crypto)
 
 
 if __name__ == "__main__":
