@@ -922,25 +922,33 @@ impl BaseEditor {
         let (made, may_protect) = if self.visio_draft {
             (Made::Bytes(self.visio_bytes()?), false)
         } else {
-            let progress = self.progress.clone();
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let planned = {
-                let model = self.presentation_for_save();
-                let request = ibis_doc_service::save_bytes::SaveRequest { model: &model, source: Some(&source), name: &name, facts: self.save_facts(), sheet: self.save_sheet(), copy: false };
-                progress.run(|| ibis_doc_service::save_bytes::plan(&request))
-            };
-            match planned.map_err(save_error_text)? {
-                ibis_doc_service::save_bytes::Planned::Bytes(other) => {
-                    if let Some(report) = &other.xls_report {
-                        self.save_note = crate::xls_note::note(report);
-                    }
-                    (Made::Bytes(other.bytes), other.protect)
+            if let Some(result) = crate::format::with_format!(self, source_bytes_for_name(self, &name, &source)) {
+                let output = result?;
+                if let Some(note) = output.note {
+                    self.save_note = note;
                 }
-                ibis_doc_service::save_bytes::Planned::Package => {
-                    // A file read by position (#323 (d)) is saved by position too: what was not changed goes from the file to the new file as it is, and the saved file is never held in
-                    // memory. Not when a step of the save works on the whole file (signatures to strip, a password to protect it with, a theme that changed): those are saved as before.
-                    let streamed = source.is_file_backed() && !self.signature.present && self.protection_password.is_none();
-                    (Made::Package { source, model: self.presentation_for_save().into_owned(), streamed }, true)
+                (Made::Bytes(output.bytes), output.protect)
+            } else {
+                let progress = self.progress.clone();
+                let planned = {
+                    let model = self.presentation_for_save();
+                    let request = ibis_doc_service::save_bytes::SaveRequest { model: &model, source: Some(&source), name: &name, facts: self.save_facts(), sheet: self.save_sheet(), copy: false };
+                    progress.run(|| ibis_doc_service::save_bytes::plan(&request))
+                };
+                match planned.map_err(save_error_text)? {
+                    ibis_doc_service::save_bytes::Planned::Bytes(other) => {
+                        if let Some(report) = &other.xls_report {
+                            self.save_note = crate::xls_note::note(report);
+                        }
+                        (Made::Bytes(other.bytes), other.protect)
+                    }
+                    ibis_doc_service::save_bytes::Planned::Package => {
+                        // A file read by position (#323 (d)) is saved by position too: what was not changed goes from the file to the new file as it is, and the saved file is never held in
+                        // memory. Not when a step of the save works on the whole file (signatures to strip, a password to protect it with, a theme that changed): those are saved as before.
+                        let streamed = source.is_file_backed() && !self.signature.present && self.protection_password.is_none();
+                        (Made::Package { source, model: self.presentation_for_save().into_owned(), streamed }, true)
+                    }
                 }
             }
         };

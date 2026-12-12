@@ -47,7 +47,7 @@ import zipfile
 
 # platform: (the line of crates/build-version.txt, Cargo target, the packages built, no default features, the build of the licence table)
 PLATFORMS = {
-    "linux-x64-appimage": ("Linux", "x86_64-unknown-linux-gnu", ("ibis-office-app", "ibis-appimage"), False, "linux"),
+    "linux-x64-appimage": ("Linux", "x86_64-unknown-linux-gnu", ("ibis-office-app", "ibis-office-updater", "ibis-appimage"), False, "linux"),
     "flatpak-x64": ("Linux", "x86_64-unknown-linux-gnu", ("ibis-office-app",), False, "linux"),
     "flatpak-arm64": ("Linux", "aarch64-unknown-linux-gnu", ("ibis-office-app",), False, "linux"),
     "macos-arm64": ("macOS", "aarch64-apple-darwin", ("ibis-office-app", "ibis-office-updater"), False, "macos"),
@@ -372,6 +372,16 @@ CRYPTO_RECORDS = [
     ("ibis-pdf", ("aes", "cbc", "md-5", "sha2"), "crates/ibis-pdf/src/crypt.rs",
      "PDF Standard Security Handler decryption and password/key processing",
      {**aes("cbc", ["decrypt"], 128, 256), "RC4": algorithm("stream-cipher", ["decrypt"]), **hashes("MD5", "SHA-256", "SHA-384", "SHA-512")}, None),
+    ("ibis-pdf", ("fn-dsa", "ml-dsa", "p256", "p384", "rsa", "rustls-webpki", "sha1", "sha2", "slh-dsa"),
+     "crates/ibis-pdf/src/signature_cms.rs",
+     "PDF detached CMS signature verification (RSA-PKCS1-v1_5, RSA-PSS-SHA-256, ECDSA P-256/P-384, ML-DSA, SLH-DSA, FN-DSA)",
+     {"RSASSA-PKCS1-v1_5": algorithm("signature", ["verify"]),
+      "RSA-PSS-SHA-256": algorithm("signature", ["verify"]),
+      "ECDSA-P-256-SHA-256": algorithm("signature", ["verify"], parameters="P-256"),
+      "ECDSA-P-384-SHA-384": algorithm("signature", ["verify"], parameters="P-384"),
+      **{f"ML-DSA-{lvl}": algorithm("signature", ["verify"], parameters=lvl) for lvl in ("44", "65", "87")},
+      **{f"FN-DSA-{lvl}": algorithm("signature", ["verify"], parameters=lvl) for lvl in ("512", "1024")},
+      **hashes("SHA-1", "SHA-256", "SHA-384", "SHA-512")}, None),
     ("ibis-ofd", ("sm2", "sm3"), "crates/ibis-ofd/src/signature.rs",
      "OFD signature value and reference digest verification",
      {"SM2-with-SM3": algorithm("signature", ["verify"]), "SM3": algorithm("hash", ["digest"])}, None),

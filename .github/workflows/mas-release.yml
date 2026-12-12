@@ -42,7 +42,7 @@ jobs:
   mas-build:
     name: macOS App Store (arm64)
     runs-on: xcode-27
-    timeout-minutes: 90
+    timeout-minutes: 120
     outputs:
       marketing_version: ${{ steps.version.outputs.marketing_version }}
       build_number: ${{ steps.version.outputs.build_number }}
