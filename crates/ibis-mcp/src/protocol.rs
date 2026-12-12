@@ -27,7 +27,14 @@ const HEADER_MISMATCH: i64 = -32020;
 const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 
 /// 2026-07-28 (`CacheableResult`): the results that carry `ttlMs` and `cacheScope`, of the requests the server answers.
-const CACHEABLE: [&str; 2] = ["server/discover", "tools/list"];
+const CACHEABLE: [&str; 6] = [
+    "server/discover",
+    "tools/list",
+    "resources/list",
+    "resources/templates/list",
+    "resources/read",
+    "prompts/list",
+];
 /// `ttlMs` of a cacheable result: 0, "immediately stale" (the schema's words). The list is the one of this process, whose options (`--read-only`, the folders,
 /// `--running-app`) decide it, and the server cannot tell how long the process lives or with what options the next one starts; asking again costs nothing.
 const TTL_MS: u64 = 0;

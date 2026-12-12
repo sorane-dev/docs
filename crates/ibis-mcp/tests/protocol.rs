@@ -99,7 +99,7 @@ fn modern_mcp_results_follow_the_requested_version() {
     assert_eq!(answers[2]["result"]["resourceTemplates"], json!([]));
     assert!(answers[3]["result"]["contents"].is_array());
     assert!(answers[5]["result"]["messages"].is_array());
-    for answer in [&answers[5], &answers[6], &answers[7], &answers[9]] {
+    for answer in [&answers[5], &answers[6], &answers[7]] {
         let result = answer["result"].as_object().unwrap();
         assert_eq!(result["resultType"], "complete");
         assert!(!result.contains_key("cacheScope"));
@@ -109,6 +109,8 @@ fn modern_mcp_results_follow_the_requested_version() {
     assert_eq!(answers[7]["result"]["isError"], true);
     assert_eq!(answers[8]["error"]["code"], -32602);
     assert!(answers[8].get("result").is_none());
+    assert_eq!(answers[9]["error"]["code"], -32601);
+    assert!(answers[9].get("result").is_none());
     let legacy = answers[10]["result"].as_object().unwrap();
     assert!(legacy["tools"].is_array());
     assert_eq!(legacy.len(), 1);

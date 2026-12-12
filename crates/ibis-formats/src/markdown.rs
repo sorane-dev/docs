@@ -4163,7 +4163,7 @@ fn parse_blocks_at_quote_depth(
             let quote_lines = markdown_quote_lines(std::iter::once(&raw[start_column..])
                 .chain(lines[i + 1..next].iter().map(|line| strip_list_item_indent(line, indent))));
             let quote_lines = quote_lines.iter().map(|line| line.as_ref()).collect::<Vec<_>>();
-            if let Some(mut quoted) = parse_structured_quote(&quote_lines, ctx, quote_depth.max(1), None)? {
+            if let Some(mut quoted) = parse_structured_quote(&quote_lines, ctx, footnote_defs, quote_depth.max(1), None)? {
                 let list = if starts_item && let Some(item) = parse_list_marker(raw) {
                     if let Some(spec) = quoted_items.get(&i) {
                         let num_id = *quoted_numbering.entry(spec.offset).or_insert_with(|| ctx.new_quoted_list(*spec));
@@ -4575,7 +4575,7 @@ fn parse_blocks_at_quote_depth(
             match directive {
                 myst::Directive::Alert(alert, body) => {
                     let quote: Vec<_> = std::iter::once(alert).chain(body.iter().copied()).collect();
-                    blocks.extend(build_blockquote_blocks(&quote, ctx, quote_depth)?);
+                    blocks.extend(build_blockquote_blocks(&quote, ctx, footnote_defs, quote_depth)?);
                 }
                 myst::Directive::Equation { label, latex } => {
                     blocks.push(build_display_math_block(&latex, Some(label), ctx));
@@ -4618,7 +4618,7 @@ fn parse_blocks_at_quote_depth(
                 && let Some(alert) = myst::alert_kind(fence_info.trim())
             {
                 let quote: Vec<_> = std::iter::once(alert).chain(content_lines.iter().copied()).collect();
-                blocks.extend(build_blockquote_blocks(&quote, ctx, quote_depth)?);
+                blocks.extend(build_blockquote_blocks(&quote, ctx, footnote_defs, quote_depth)?);
                 continue;
             }
             if closed
@@ -4749,7 +4749,7 @@ fn parse_blocks_at_quote_depth(
             }
             let quote_lines = markdown_quote_lines(lines[first..i].iter().copied());
             let quote_lines = quote_lines.iter().map(|line| line.as_ref()).collect::<Vec<_>>();
-            blocks.extend(build_blockquote_blocks(&quote_lines, ctx, quote_depth)?);
+            blocks.extend(build_blockquote_blocks(&quote_lines, ctx, footnote_defs, quote_depth)?);
             continue;
         }
 
@@ -5492,6 +5492,7 @@ fn markdown_quote_style(style: Option<&str>) -> Option<(bool, Option<&str>)> {
 fn parse_structured_quote(
     lines: &[&str],
     ctx: &mut ParseContext<'_>,
+    footnote_defs: &mut HashMap<String, String>,
     quote_depth: usize,
     callout_style: Option<(Rgb, Rgb)>,
 ) -> Result<Option<Vec<Block>>, Error> {
@@ -5513,7 +5514,7 @@ fn parse_structured_quote(
                     count += 1;
                     match tag {
                         Tag::Paragraph => {}
-                        Tag::BlockQuote(_) | Tag::List(_) => {
+                        Tag::BlockQuote(_) | Tag::List(_) | Tag::FootnoteDefinition(_) => {
                             structured = true;
                             has_nested = true;
                         }
@@ -5534,7 +5535,7 @@ fn parse_structured_quote(
         return Ok(None);
     }
 
-    let mut blocks = parse_blocks_at_quote_depth(&source, ctx, &mut HashMap::new(), quote_depth + 1, None)?;
+    let mut blocks = parse_blocks_at_quote_depth(&source, ctx, footnote_defs, quote_depth + 1, None)?;
     if !has_nested && blocks.len() != count {
         return Ok(None);
     }
@@ -5637,12 +5638,13 @@ fn callout_colors(tone: &str) -> (Rgb, Rgb) {
 fn build_blockquote_blocks(
     lines: &[&str],
     ctx: &mut ParseContext<'_>,
+    footnote_defs: &mut HashMap<String, String>,
     quote_depth: usize,
 ) -> Result<Vec<Block>, Error> {
     let Some((authored_kind, fold, title)) = lines.first()
         .and_then(|line| obsidian::callout(line))
     else {
-        if let Some(blocks) = parse_structured_quote(lines, ctx, quote_depth, None)? {
+        if let Some(blocks) = parse_structured_quote(lines, ctx, footnote_defs, quote_depth, None)? {
             return Ok(blocks);
         }
         return Ok(vec![Block::Paragraph(plain_quote_paragraph(lines, ctx))]);
@@ -5691,7 +5693,7 @@ fn build_blockquote_blocks(
     heading.normalize();
     let mut blocks = vec![Block::Paragraph(heading)];
     if body.iter().any(|line| !line.trim().is_empty()) {
-        if let Some(body) = parse_structured_quote(body, ctx, quote_depth, Some((accent, background)))? {
+        if let Some(body) = parse_structured_quote(body, ctx, footnote_defs, quote_depth, Some((accent, background)))? {
             blocks.extend(body);
         } else {
             let mut paragraph = plain_quote_paragraph(body, ctx);

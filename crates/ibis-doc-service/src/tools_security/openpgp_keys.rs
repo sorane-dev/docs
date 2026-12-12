@@ -93,6 +93,46 @@ pub fn inspect_openpgp_key_bytes(bytes: &[u8]) -> Result<OpenPgpPublicKeyInfo, S
     inspect(bytes).map_err(|e| e.to_string())
 }
 
+fn write_noclobber(destination: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+    {
+        Ok(mut file) => {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn write_atomic_replace(
+    directory: &Path,
+    destination: &Path,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = directory.join(format!(".openpgp-tmp-{}-{seq}", std::process::id()));
+    let result = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, destination)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
 pub fn add_key_bytes_to_dir(
     directory: &Path,
     bytes: &[u8],
@@ -108,21 +148,16 @@ pub fn add_key_bytes_to_dir(
     }
     let id = &key.primary.fingerprint;
     let destination = directory.join(format!("{id}.pgp"));
-    let mut staged = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
-    staged.write_all(bytes).map_err(|e| e.to_string())?;
-    match staged.persist_noclobber(&destination) {
-        Ok(_) => Ok((true, key)),
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-            if read_key(&destination).map_err(|e| e.to_string())? != bytes {
-                return Err(
-                    "a different export is already registered; use app_update_openpgp_public_key"
-                        .to_string(),
-                );
-            }
-            Ok((false, key))
-        }
-        Err(error) => Err(error.to_string()),
+    if write_noclobber(&destination, bytes).map_err(|e| e.to_string())? {
+        return Ok((true, key));
     }
+    if read_key(&destination).map_err(|e| e.to_string())? != bytes {
+        return Err(
+            "a different export is already registered; use app_update_openpgp_public_key"
+                .to_string(),
+        );
+    }
+    Ok((false, key))
 }
 
 pub fn update_key_bytes_in_dir(
@@ -161,13 +196,7 @@ pub fn update_key_bytes_in_dir(
         return Ok((false, updated_key));
     }
 
-    let mut staged = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
-    staged
-        .write_all(&merged)
-        .and_then(|()| staged.as_file().sync_all())
-        .map_err(|e| e.to_string())?;
-    staged
-        .persist(directory.join(format!("{id}.pgp")))
+    write_atomic_replace(directory, &directory.join(format!("{id}.pgp")), &merged)
         .map_err(|e| e.to_string())?;
     Ok((true, updated_key))
 }
@@ -235,23 +264,17 @@ pub(super) fn add_openpgp_public_key(
     let (bytes, key) = import_key(service, args)?;
     let expected = &key.primary.fingerprint;
     let destination = directory.join(format!("{expected}.pgp"));
-    let mut staged = tempfile::NamedTempFile::new_in(directory)
-        .map_err(|error| ToolError::invalid(error.to_string()))?;
-    staged
-        .write_all(&bytes)
-        .map_err(|error| ToolError::invalid(error.to_string()))?;
-    match staged.persist_noclobber(&destination) {
-        Ok(_) => Ok(json!({"added": true, "key": key})),
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-            if read_key(&destination)? != bytes {
-                return Err(ToolError::invalid(
-                    "a different export is already registered; use app_update_openpgp_public_key",
-                ));
-            }
-            Ok(json!({"added": false, "key": key}))
-        }
-        Err(error) => Err(ToolError::invalid(error.to_string())),
+    if write_noclobber(&destination, &bytes)
+        .map_err(|error| ToolError::invalid(error.to_string()))?
+    {
+        return Ok(json!({"added": true, "key": key}));
     }
+    if read_key(&destination)? != bytes {
+        return Err(ToolError::invalid(
+            "a different export is already registered; use app_update_openpgp_public_key",
+        ));
+    }
+    Ok(json!({"added": false, "key": key}))
 }
 
 pub(super) fn update_openpgp_public_key(
@@ -286,14 +309,7 @@ pub(super) fn update_openpgp_public_key(
         return Ok(json!({"updated": false, "key": key}));
     }
 
-    let mut staged = tempfile::NamedTempFile::new_in(directory)
-        .map_err(|error| ToolError::invalid(error.to_string()))?;
-    staged
-        .write_all(&merged)
-        .and_then(|()| staged.as_file().sync_all())
-        .map_err(|error| ToolError::invalid(error.to_string()))?;
-    staged
-        .persist(directory.join(format!("{id}.pgp")))
+    write_atomic_replace(&directory, &directory.join(format!("{id}.pgp")), &merged)
         .map_err(|error| ToolError::invalid(error.to_string()))?;
     Ok(json!({"updated": true, "key": key}))
 }
@@ -392,6 +408,7 @@ pub(super) fn verify_registered(
         ));
     }
     let mut key_status = "unchecked";
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     if report.crypto_valid
         && let Some(signer) = report.key_fingerprint.as_deref()
     {

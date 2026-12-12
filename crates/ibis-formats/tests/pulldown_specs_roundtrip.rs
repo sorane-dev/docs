@@ -113,9 +113,11 @@ fn pulldown_cmark_extension_specs_baseline() {
     }
     let passed = examples.len() - failures.len();
     eprintln!("pulldown-cmark extension specs: {passed} / {} examples", examples.len());
+    // Upstream #397 allows spaces just inside inline `$math$` (MathJax-style),
+    // which intentionally differs from pulldown-cmark's pandoc-style math spec (120 -> 118).
     assert!(
-        passed >= 120,
-        "pulldown-cmark extension specs regressed below baseline 120/{} (got {passed}): see target/pulldown-specs/failures.tsv",
+        passed >= 118,
+        "pulldown-cmark extension specs regressed below baseline 118/{} (got {passed}): see target/pulldown-specs/failures.tsv",
         examples.len()
     );
 }
