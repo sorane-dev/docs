@@ -125,6 +125,7 @@ pub struct PdfWriter {
     tag_plan: Option<crate::pdf_tagging::DocumentTagPlan>,
     /// The PDF/A profile the document is written to (#378): krilla checks its conditions as it writes, and `finish` fails on what does not meet them.
     archival: Option<PdfAPart>,
+    ai_disclosure: Option<ibis_formats::ai_disclosure::AiDisclosure>,
 }
 
 thread_local! {
@@ -339,7 +340,11 @@ impl PdfWriter {
 
     fn with_document(text_system: Arc<TextSystem>, document: Document, archival: Option<PdfAPart>) -> Self {
         crate::render::glyph_text::set_recording(true);
-        Self { pages: Vec::new(), document, fonts: HashMap::new(), images: HashMap::new(), images_by_content: HashMap::new(), missing_glyphs: 0, text_system, given_fonts: HashMap::new(), print_color: crate::export_print::PrintColor::Color, round_lines: false, copy_fonts: COPY_FONTS.with(|c| c.get()), tag_plan: None, archival }
+        Self { pages: Vec::new(), document, fonts: HashMap::new(), images: HashMap::new(), images_by_content: HashMap::new(), missing_glyphs: 0, text_system, given_fonts: HashMap::new(), print_color: crate::export_print::PrintColor::Color, round_lines: false, copy_fonts: COPY_FONTS.with(|c| c.get()), tag_plan: None, archival, ai_disclosure: None }
+    }
+
+    pub(crate) fn set_ai_disclosure(&mut self, properties: &ibis_doc_model::DocProperties) {
+        self.ai_disclosure = ibis_formats::ai_disclosure::from_properties(properties);
     }
 
     /// Add a page `page_pt` points large from `records`, painted in a window
@@ -1035,25 +1040,43 @@ impl PdfWriter {
             (Some(part), krilla::error::KrillaError::Validation(errors)) => archival_errors(part, &errors, &fonts),
             (_, e) => crate::shell::i18n::format("_app.cannot-write-the-pdf-error", &[("error", &format!("{e:?}"))]),
         })?;
-        if let Some((title, lang)) = post_stamp {
+        if post_stamp.is_some() || self.ai_disclosure.is_some() {
             let mut container = ibis_pdf::PdfContainer::from_bytes(pdf)
-                .map_err(|e| format!("PDF/UA-1 container reopen failed: {e}"))?;
-            ibis_pdf::pdfua::stamp_metadata(
-                &mut container,
-                &ibis_pdf::pdfua::PdfUaStampOptions {
-                    title,
-                    lang,
-                    pdfua_part: "1".to_owned(),
-                    ensure_struct_tree: false,
-                },
-            )
-            .map_err(|e| format!("PDF/UA-1 metadata stamp failed: {e}"))?;
+                .map_err(|e| format!("PDF container reopen failed: {e}"))?;
+            if let Some((title, lang)) = post_stamp {
+                ibis_pdf::pdfua::stamp_metadata(
+                    &mut container,
+                    &ibis_pdf::pdfua::PdfUaStampOptions {
+                        title, lang, pdfua_part: "1".to_owned(), ensure_struct_tree: false,
+                    },
+                )
+                .map_err(|e| format!("PDF/UA-1 metadata stamp failed: {e}"))?;
+            }
+            if let Some(disclosure) = self.ai_disclosure {
+                stamp_ai_disclosure(&mut container, &disclosure, archival.is_some())?;
+            }
             pdf = container
                 .save(ibis_pdf::SaveMode::Incremental)
-                .map_err(|e| format!("PDF/UA-1 incremental save failed: {e}"))?;
+                .map_err(|e| format!("PDF metadata save failed: {e}"))?;
         }
         Ok((pdf, outlined, self.missing_glyphs))
     }
+}
+
+pub(crate) fn stamp_ai_disclosure(
+    pdf: &mut ibis_pdf::PdfContainer,
+    disclosure: &ibis_formats::ai_disclosure::AiDisclosure,
+    archival: bool,
+) -> Result<(), String> {
+    let systems = if disclosure.systems.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&disclosure.systems).map_err(|e| e.to_string())?)
+    };
+    ibis_pdf::xmp::add_ai_disclosure(
+        pdf, &disclosure.uri(), disclosure.note.as_deref(), systems.as_deref(),
+        disclosure.label.as_deref(), archival,
+    ).map_err(|e| format!("PDF AI disclosure stamp failed: {e}"))
 }
 
 /// A font as embedded: krilla's font, the characters of its glyphs, its

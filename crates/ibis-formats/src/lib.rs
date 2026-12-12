@@ -152,6 +152,7 @@ pub mod progress;
 mod bibliography;
 mod docx;
 pub mod docx_convert;
+pub mod ai_disclosure;
 pub mod design_system;
 pub mod design_system_lint;
 pub mod html_export;

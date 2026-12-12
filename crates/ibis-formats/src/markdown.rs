@@ -2191,6 +2191,7 @@ fn parse_markdown_into(
     let text_unmodified = std::ptr::eq(text.as_ptr(), original_text.as_ptr()) && text.len() == original_text.len();
     let trimmed_start = text.trim_start_matches(['\n', '\r']);
     let frontmatter = roundtrip::document_frontmatter(trimmed_start);
+    crate::ai_disclosure::clear_properties(&mut doc.properties);
     let mut body_text = frontmatter.as_ref().map_or(text, |frame| frame.body);
 
     let mut ctx = ParseContext {
@@ -2818,6 +2819,7 @@ fn is_document_frontmatter_key(key: &str) -> bool {
 }
 
 fn apply_frontmatter(fm: &str, doc: &mut FlowDocument, ctx: &mut ParseContext<'_>) {
+    crate::ai_disclosure::apply_frontmatter(fm, &mut doc.properties);
     ctx.callout_definitions = frontmatter_entries(fm)
         .find(|(key, _)| key.trim_matches(['"', '\'']) == "x-ibis-blocks")
         .and_then(|(_, source)| serde_saphyr::from_str::<serde_json::Value>(source).ok())
@@ -9261,6 +9263,7 @@ fn export_markdown_with_positions<'a>(
             && p.bookmarks.iter().any(|b| {
                 b == document_template::TOC_HEADING_BOOKMARK
                     || b == document_template::TOC_BREAK_BOOKMARK
+                    || b == document_template::AI_DISCLOSURE_BOOKMARK
             })
         {
             i += 1;
@@ -10263,7 +10266,15 @@ fn serialize_frontmatter(doc: &FlowDocument, diagnostics: &mut Vec<SourceDiagnos
     let props: &DocProperties = &doc.properties;
     if let Some(profile) = roundtrip::saved_profile(props) {
         if let Some((source, editable)) = roundtrip::decode_okf_source(profile) {
-            return if editable { okf_metadata::update(source, props, diagnostics) } else { source };
+            let extra = crate::ai_disclosure::missing_frontmatter(&source, props);
+            let mut output = if editable { okf_metadata::update(source, props, diagnostics) } else { source };
+            if !extra.is_empty() {
+                if !output.ends_with('\n') {
+                    output.push('\n');
+                }
+                output.push_str(&extra);
+            }
+            return output;
         }
         if is_law_profile(profile) {
             lines.extend(profile.lines().map(str::to_owned));
@@ -10461,6 +10472,11 @@ fn serialize_frontmatter(doc: &FlowDocument, diagnostics: &mut Vec<SourceDiagnos
     if let Some(source) = roundtrip::saved_unknown_frontmatter(props) {
         output.push_str(&source);
     }
+    let extra = crate::ai_disclosure::missing_frontmatter(&output, props);
+    if !extra.is_empty() && !output.is_empty() && !output.ends_with('\n') {
+        output.push('\n');
+    }
+    output.push_str(&extra);
     output
 }
 
@@ -10468,6 +10484,9 @@ fn serialize_header_footer(blocks: &[Block]) -> String {
     let mut s = String::new();
     for b in blocks {
         if let Block::Paragraph(p) = b {
+            if p.bookmarks.iter().any(|name| name == document_template::AI_DISCLOSURE_BOOKMARK) {
+                continue;
+            }
             for r in &p.runs {
                 match &r.kind {
                     FlowRunKind::Text(t) => s.push_str(t),

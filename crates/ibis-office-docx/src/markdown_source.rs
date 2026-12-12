@@ -1192,24 +1192,16 @@ impl BaseEditor {
                     return;
                 }
                 let text = ed.read(cx).value().to_string();
-                let chars = text.chars().filter(|c| !c.is_whitespace()).count();
-                let mut should_schedule = false;
-                if let Some(doc_state) = this.doc_state_mut() {
-                    doc_state.characters = chars;
-                    if let Some(ms) = doc_state.markdown_source.as_mut() {
-                        if ms.dialect != SourceDialect::Markdown {
-                            ms.law_sections = law_section_spans(&text, ms.dialect);
-                        }
-                        ms.current_text = text;
-                        ms.dirty = true;
-                        ms.visual_dirty = false;
-                        ms.authority = SyncAuthority::Source;
-                        ms.last_error = None;
-                        ms.sync_generation = ms.sync_generation.wrapping_add(1);
-                        should_schedule = ms.mode == MarkdownViewMode::Split;
+                if let Some(ms) = this.doc_state_mut().and_then(|s| s.markdown_source.as_mut()) {
+                    if ms.dialect != SourceDialect::Markdown {
+                        ms.law_sections = law_section_spans(&text, ms.dialect);
                     }
-                }
-                if should_schedule {
+                    ms.current_text = text;
+                    ms.dirty = true;
+                    ms.visual_dirty = false;
+                    ms.authority = SyncAuthority::Source;
+                    ms.last_error = None;
+                    ms.sync_generation = ms.sync_generation.wrapping_add(1);
                     this.schedule_source_to_visual_sync(cx);
                 }
                 this.schedule_text_content_auto_switch(ed.clone(), window, cx);
@@ -1262,10 +1254,10 @@ impl BaseEditor {
     }
 
     fn schedule_source_to_visual_sync(&mut self, cx: &mut Context<Self>) {
-        let Some(expected_gen) = self
+        let Some((expected_gen, source_editor)) = self
             .doc_state()
             .and_then(|s| s.markdown_source.as_ref())
-            .map(|ms| ms.sync_generation)
+            .map(|ms| (ms.sync_generation, ms.editor.entity_id()))
         else {
             return;
         };
@@ -1278,9 +1270,7 @@ impl BaseEditor {
                     .doc_state()
                     .and_then(|s| s.markdown_source.as_ref())
                     .is_some_and(|ms| {
-                        ms.mode == MarkdownViewMode::Split
-                            && ms.dirty
-                            && ms.sync_generation == expected_gen
+                        ms.dirty && ms.sync_generation == expected_gen && ms.editor.entity_id() == source_editor
                     });
                 if should_sync {
                     let _ = editor.sync_markdown_source_if_dirty(cx);

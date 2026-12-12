@@ -440,6 +440,11 @@ pub trait FormatEditor {
     fn mobile_cell_preview(_editor: &BaseEditor) -> Option<(SharedString, SharedString, Option<SharedString>)> {
         None
     }
+    /// Alternative to the default current / total page label in the status bar.
+    fn status_page_label(_editor: &BaseEditor, _total: usize) -> Option<SharedString> {
+        None
+    }
+
     /// Items the status bar shows after the page number.
     fn status_items(_editor: &BaseEditor) -> Vec<SharedString> {
         Vec::new()
@@ -1594,6 +1599,7 @@ pub trait FormatDriver: Sync {
     fn render_body(&self, editor: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>) -> AnyElement;
     fn render_bottom_row(&self, editor: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>) -> Option<AnyElement>;
     fn mobile_cell_preview(&self, editor: &BaseEditor) -> Option<(SharedString, SharedString, Option<SharedString>)>;
+    fn status_page_label(&self, editor: &BaseEditor, total: usize) -> Option<SharedString>;
     fn status_items(&self, _editor: &BaseEditor) -> Vec<SharedString>;
     fn status_items_at_right(&self) -> bool;
     fn status_hint(&self, _editor: &BaseEditor) -> Option<SharedString>;
@@ -1922,6 +1928,9 @@ impl<F: FormatEditor> FormatDriver for Driver<F> {
     }
     fn mobile_cell_preview(&self, editor: &BaseEditor) -> Option<(SharedString, SharedString, Option<SharedString>)> {
         F::mobile_cell_preview(editor)
+    }
+    fn status_page_label(&self, editor: &BaseEditor, total: usize) -> Option<SharedString> {
+        F::status_page_label(editor, total)
     }
     fn status_items(&self, _editor: &BaseEditor) -> Vec<SharedString> {
         F::status_items(_editor)

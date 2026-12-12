@@ -1383,6 +1383,10 @@ impl FormatEditor for Document {
         editor.relayout_if_changed();
     }
 
+    fn has_pending_edit(editor: &BaseEditor) -> bool {
+        editor.is_markdown_source_dirty()
+    }
+
     fn enter_pending_edit(editor: &mut BaseEditor, cx: &mut Context<BaseEditor>) {
         editor.sync_markdown_source_if_dirty(cx);
     }
@@ -2330,6 +2334,15 @@ impl FormatEditor for Document {
         }
     }
 
+    fn status_page_label(editor: &BaseEditor, total: usize) -> Option<SharedString> {
+        // Source has no current visual page. Use the same pagination as the
+        // split preview and the document when reporting the total.
+        editor.is_markdown_source_only().then(|| {
+            crate::shell::i18n::plural("docx.status.total-pages", Some(total as u64),
+                &[("n", &crate::shell::ribbon::thousands(total))]).into()
+        })
+    }
+
     fn status_items(editor: &BaseEditor) -> Vec<SharedString> {
         let characters = editor.doc_state().map_or(0, |s| s.characters);
         let mode = if editor.is_overtype() {
@@ -2341,6 +2354,15 @@ impl FormatEditor for Document {
             crate::shell::i18n::plural("docx.mod.n-characters", Some(characters as u64), &[("n", &crate::shell::ribbon::thousands(characters))]).into(),
             mode,
         ];
+        if let Some(disclosure) = editor.flow().and_then(|doc| ibis_formats::ai_disclosure::from_properties(&doc.properties)) {
+            let key = match (disclosure.label.as_deref(), disclosure.code) {
+                (Some("fully-generated"), _) | (None, "trainedAlgorithmicMedia") => "docx.status.ai-generated",
+                (Some("partially-modified"), _) | (None, "compositeWithTrainedAlgorithmicMedia" | "compositeSynthetic") => "docx.status.ai-assisted",
+                (Some("basic"), _) | (None, "algorithmicMedia") => "docx.status.ai-disclosed",
+                _ => "docx.status.source-disclosed",
+            };
+            items.push(crate::shell::i18n::text(key));
+        }
         match editor.interaction_mode() {
             ibis_doc_model::DocumentInteractionMode::Reviewing => {
                 items.push(crate::shell::i18n::text("docx.status.interaction-reviewing"));

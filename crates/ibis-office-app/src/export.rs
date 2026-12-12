@@ -2212,6 +2212,7 @@ pub(crate) fn render(
     };
     if let Some(writer) = vector.as_mut() {
         writer.set_print_color(options.color);
+        writer.set_ai_disclosure(document_properties(&presentation));
     }
     // 配布資料, ノート ページ and アウトライン of a presentation (and N-up pages of a flow document) in the vector PDF: the slides' records are kept to be put on those pages.
     let pages_asked = vector.is_some()
@@ -2564,7 +2565,8 @@ pub(crate) fn render(
             let images: Vec<image::RgbaImage> = pages.into_iter().map(|(image, _)| image).collect();
             pages = crate::export_print::handouts(&images, per_page, options.frame, options.handout_landscape, &marks_with_numbers(options, &presentation, &numbers), &mut SlideTextLayer { cx: &mut cx, resources: resources.clone(), density, vector: false, last_baseline: None });
         }
-        write_pdf(&path, &pages, options.paper.filter(|_| handout_paper(options).is_none()).map(|p| (p, options.fit_paper)))?;
+        write_pdf(&path, &pages, options.paper.filter(|_| handout_paper(options).is_none()).map(|p| (p, options.fit_paper)),
+            document_properties(&presentation))?;
         println!("{}", path.display());
     }
     #[cfg(not(target_family = "wasm"))]
@@ -3175,7 +3177,8 @@ pub(crate) fn pixel_density(cx: &mut HeadlessAppContext) -> Result<f32, String> 
 
 /// A PDF with one full-page picture per page, each page's size (in points)
 /// given with its picture.
-fn write_pdf(path: &Path, pages: &[(image::RgbaImage, (f32, f32))], paper: Option<(crate::export_print::Paper, bool)>) -> Result<(), String> {
+fn write_pdf(path: &Path, pages: &[(image::RgbaImage, (f32, f32))], paper: Option<(crate::export_print::Paper, bool)>,
+    properties: &ibis_doc_model::DocProperties) -> Result<(), String> {
     let mut pdf: Vec<u8> = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
     let mut offsets: Vec<usize> = Vec::new();
     // Objects: 1 catalog, 2 page tree, then per page: page, contents, image.
@@ -3231,6 +3234,11 @@ fn write_pdf(path: &Path, pages: &[(image::RgbaImage, (f32, f32))], paper: Optio
         pdf.extend(format!("{offset:010} 00000 n \n").as_bytes());
     }
     pdf.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len() + 1).as_bytes());
+    if let Some(disclosure) = ibis_formats::ai_disclosure::from_properties(properties) {
+        let mut container = ibis_pdf::PdfContainer::from_bytes(pdf).map_err(|e| e.to_string())?;
+        crate::pdf_vector::stamp_ai_disclosure(&mut container, &disclosure, false)?;
+        pdf = container.save(ibis_pdf::SaveMode::Incremental).map_err(|e| e.to_string())?;
+    }
     write_whole(path, &pdf).map_err(|e| format!("{}: {e}", path.display()))
 }
 

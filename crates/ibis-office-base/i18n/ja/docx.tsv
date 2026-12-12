@@ -2466,3 +2466,8 @@ docx.borders-shading.table	表
 docx.borders-shading.paragraph	段落
 docx.ruby-panel.help-mouse	プレビューで親文字列を選択し右クリックで結合できます。赤い縦線が表示されているときに右クリックで分割できます。
 docx.ruby-panel.help-touch	プレビューで親文字列を選択し長押しで結合できます。赤い縦線が表示されているときに長押しで分割できます。
+docx.status.total-pages#other	ページ数 {n}
+docx.status.ai-generated	AI生成
+docx.status.ai-assisted	一部にAIを使用
+docx.status.ai-disclosed	AI利用を開示
+docx.status.source-disclosed	作成方法を開示

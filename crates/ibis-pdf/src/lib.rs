@@ -33,6 +33,7 @@ mod signature_evidence;
 mod signature_timestamp;
 pub mod signing;
 pub mod xref;
+pub mod xmp;
 
 pub use container::{Encryption, PdfContainer, SaveMode};
 pub use crypt::Permissions;

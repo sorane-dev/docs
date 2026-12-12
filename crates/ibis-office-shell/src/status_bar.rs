@@ -33,7 +33,9 @@ impl BaseEditor {
         };
         // In the UI's language (the tables' texts by the Japanese one).
         let tr = |t: &str| crate::i18n::text(t);
-        let mut texts = vec![SharedString::from(format!("{} {} / {}", tr(with_format!(self, page_noun())), index + 1, slides.len()))];
+        let page = with_format!(self, status_page_label(self, slides.len()))
+            .unwrap_or_else(|| format!("{} {} / {}", tr(with_format!(self, page_noun())), index + 1, slides.len()).into());
+        let mut texts = vec![page];
         texts.extend(with_format!(self, status_items(self)).into_iter().map(|t| tr(&t)));
         texts.push(tr(&hint));
         texts

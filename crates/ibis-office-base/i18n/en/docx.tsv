@@ -2498,3 +2498,9 @@ docx.borders-shading.table	Table
 docx.borders-shading.paragraph	Paragraph
 docx.ruby-panel.help-mouse	Select the base text in the preview and right-click to merge. While the red vertical line is shown, right-click to split.
 docx.ruby-panel.help-touch	Select the base text in the preview and long-press to merge. While the red vertical line is shown, long-press to split.
+docx.status.total-pages#one	{n} page
+docx.status.total-pages#other	{n} pages
+docx.status.ai-generated	AI-generated
+docx.status.ai-assisted	AI-assisted
+docx.status.ai-disclosed	AI use disclosed
+docx.status.source-disclosed	Source type disclosed

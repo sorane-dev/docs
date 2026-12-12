@@ -21,6 +21,7 @@ mod k0120_dedicated;
 
 pub(crate) fn all() -> Vec<(&'static str, fn())> {
     let mut all: Vec<(&'static str, fn())> = vec![
+        ("docx::markdown_disclosure_and_status_counts", markdown_disclosure_and_status_counts),
         ("docx::screenshot_docx_comments_panel", screenshot_docx_comments_panel),
         ("docx::spelling_check", spelling_check),
         ("docx::form_preflight_pane", crate::student_record::scenario_form_preflight_pane),
@@ -480,6 +481,37 @@ pub(crate) fn all() -> Vec<(&'static str, fn())> {
 /// The paragraphs directly in the body.
 fn body(doc: &FlowDocument) -> Vec<&FlowParagraph> {
     doc.body.iter().filter_map(|b| if let Block::Paragraph(p) = b { Some(p) } else { None }).collect()
+}
+
+fn markdown_disclosure_and_status_counts() {
+    use crate::MarkdownViewMode;
+    use crate::shell::i18n;
+    use gpui_kit::ClipboardItem;
+
+    let mut s = Scenario::new_document(ibis_formats::Kind::Document);
+    s.update(|editor, window, cx| editor.set_markdown_view_mode(MarkdownViewMode::Source, window, cx));
+    let text = "---\ndigitalSourceType: trainedAlgorithmicMedia\n---\n\n# 日本語\n\n\\newpage\n\n**AB** [C](https://example.test/)\n";
+    s.key("cmd-a");
+    s.update(|_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned())));
+    s.key("cmd-v");
+    s.wait(750);
+    let characters = |n: u64| i18n::plural("docx.mod.n-characters", Some(n), &[("n", &n.to_string())]);
+    let ai_label = i18n::text("docx.status.ai-generated").to_string();
+    let status = s.status_texts();
+    assert_eq!(status[0], i18n::plural("docx.status.total-pages", Some(2), &[("n", &2)]));
+    assert!(status.iter().any(|item| item == &characters(6)), "{status:?}");
+    assert!(status.contains(&ai_label), "{status:?}");
+    assert_eq!(s.with(|editor, _| editor.presentation().slides.len()), 2);
+
+    s.update(|editor, window, cx| editor.set_markdown_view_mode(MarkdownViewMode::Split, window, cx));
+    s.key("cmd-a");
+    s.update(|_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string("# 新\n".into())));
+    s.key("cmd-v");
+    s.wait(750);
+    let status = s.status_texts();
+    assert!(status.iter().any(|item| item == &characters(1)), "{status:?}");
+    assert!(!status.contains(&ai_label), "{status:?}");
+    assert_eq!(s.with(|editor, _| editor.presentation().slides.len()), 1);
 }
 
 fn flow(p: &Presentation) -> &FlowDocument {
