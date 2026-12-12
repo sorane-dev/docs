@@ -944,7 +944,9 @@ impl BaseEditor {
             (Made::Bytes(self.visio_bytes()?), false)
         } else if let Some(source_bytes) = self.source_bytes_to_save(&name, &source) {
             let source_bytes = source_bytes?;
-            self.save_note = source_bytes.note;
+            if let Some(note) = source_bytes.note {
+                self.save_note = note;
+            }
             (Made::Bytes(source_bytes.bytes), source_bytes.protect)
         } else {
             let progress = self.progress.clone();
