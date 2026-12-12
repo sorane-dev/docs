@@ -678,6 +678,461 @@ pub fn builtin_procedure_profiles() -> Vec<ProcedureProfile> {
                 ("/口座番号", preset_account_number()),
             ],
         ),
+        // --- 雇用保険追加 (8) ---
+        profile(
+            "4950086801080000",
+            "雇用保険被保険者離職証明書（離職票交付）",
+            "雇用保険",
+            vec![
+                ("/事業所番号", preset_establishment_number()),
+                ("/被保険者番号", preset_insured_person_number()),
+                ("/被保険者氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "4950086801090000",
+            "雇用保険適用事業所廃止届",
+            "雇用保険",
+            vec![
+                ("/事業所番号", preset_establishment_number()),
+                ("/事業所名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+            ],
+        ),
+        profile(
+            "4950086802050000",
+            "出生時育児休業給付金（産後パパ育休）支給申請書",
+            "雇用保険",
+            vec![
+                ("/事業所番号", preset_establishment_number()),
+                ("/被保険者番号", preset_insured_person_number()),
+                ("/被保険者氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        profile(
+            "4950086802060000",
+            "出生後休業支援給付金支給申請書",
+            "雇用保険",
+            vec![
+                ("/事業所番号", preset_establishment_number()),
+                ("/被保険者番号", preset_insured_person_number()),
+                ("/被保険者氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+            ],
+        ),
+        profile(
+            "4950086802070000",
+            "育児時短就業給付金支給申請書",
+            "雇用保険",
+            vec![
+                ("/事業所番号", preset_establishment_number()),
+                ("/被保険者番号", preset_insured_person_number()),
+                ("/被保険者氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+            ],
+        ),
+        profile(
+            "4950086802080000",
+            "教育訓練給付金支給申請書（一般教育訓練）",
+            "雇用保険",
+            vec![
+                ("/被保険者番号", preset_insured_person_number()),
+                ("/氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        profile(
+            "4950086802090000",
+            "教育訓練給付金支給申請書（専門実践教育訓練）",
+            "雇用保険",
+            vec![
+                ("/被保険者番号", preset_insured_person_number()),
+                ("/氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        profile(
+            "4950086802100000",
+            "再就職手当・就業促進定着手当支給申請書",
+            "雇用保険",
+            vec![
+                ("/被保険者番号", preset_insured_person_number()),
+                ("/氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        // --- 社会保険・健康保険組合追加 (10) ---
+        profile(
+            "0010001000000015",
+            "健康保険・厚生年金保険 被保険者氏名変更（訂正）届",
+            "社会保険",
+            vec![
+                ("/適用事業所番号", preset_establishment_number()),
+                ("/氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+            ],
+        ),
+        profile(
+            "0010001000000016",
+            "健康保険・厚生年金保険 被保険者住所変更届",
+            "社会保険",
+            vec![
+                ("/適用事業所番号", preset_establishment_number()),
+                ("/氏名", preset_full_name()),
+                ("/住所", preset_address()),
+            ],
+        ),
+        profile(
+            "0010001000000017",
+            "健康保険・厚生年金保険 育児休業等終了時報酬月額変更届",
+            "社会保険",
+            vec![
+                ("/適用事業所番号", preset_establishment_number()),
+                ("/被保険者氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010001000000018",
+            "健康保険・厚生年金保険 産前産後休業終了時報酬月額変更届",
+            "社会保険",
+            vec![
+                ("/適用事業所番号", preset_establishment_number()),
+                ("/被保険者氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010001000000019",
+            "厚生年金保険 養育期間標準報酬月額特例申出書",
+            "社会保険",
+            vec![
+                ("/適用事業所番号", preset_establishment_number()),
+                ("/氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+            ],
+        ),
+        profile(
+            "0010001000000020",
+            "健康保険・厚生年金保険 賞与不支給報告書",
+            "社会保険",
+            vec![
+                ("/適用事業所番号", preset_establishment_number()),
+                ("/事業所名称", preset_org_name()),
+            ],
+        ),
+        profile(
+            "0010001000000021",
+            "健康保険・厚生年金保険 適用事業所全喪届",
+            "社会保険",
+            vec![
+                ("/適用事業所番号", preset_establishment_number()),
+                ("/事業所名称", preset_org_name()),
+                ("/所在地", preset_address()),
+            ],
+        ),
+        profile(
+            "0010001000000022",
+            "健康保険 資格確認書交付・再交付申請書",
+            "社会保険",
+            vec![
+                ("/適用事業所番号", preset_establishment_number()),
+                ("/被保険者氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+            ],
+        ),
+        profile(
+            "0010001000000023",
+            "健康保険 限度額適用認定申請書",
+            "社会保険",
+            vec![
+                ("/被保険者氏名", preset_full_name()),
+                ("/個人番号", preset_my_number()),
+                ("/住所", preset_address()),
+            ],
+        ),
+        profile(
+            "0010001000000024",
+            "健康保険 埋葬料（費）・高額療養費支給申請書",
+            "社会保険",
+            vec![
+                ("/被保険者氏名", preset_full_name()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        // --- 労働基準・安全衛生追加 (9) ---
+        profile(
+            "0010002000000010",
+            "労働者死傷病報告（休業4日未満）",
+            "労働基準",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+            ],
+        ),
+        profile(
+            "0010002000000011",
+            "事業場外労働に関するみなし労働時間制に関する協定届",
+            "労働基準",
+            vec![
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/使用者職氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010002000000012",
+            "企画業務型裁量労働制に関する決議届",
+            "労働基準",
+            vec![
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/使用者職氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010002000000013",
+            "賃金控除に関する協定届（労使協定）",
+            "労働基準",
+            vec![
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/使用者職氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010002000000014",
+            "一斉休憩の適用除外に関する協定届",
+            "労働基準",
+            vec![
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/使用者職氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010002000000015",
+            "預金管理状況報告（貯蓄金管理）",
+            "労働基準",
+            vec![
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/使用者職氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010002000000016",
+            "適用事業報告",
+            "労働基準",
+            vec![
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/常時使用労働者数", preset_employee_count()),
+            ],
+        ),
+        profile(
+            "0010002000000017",
+            "解雇予告除外認定申請書",
+            "労働基準",
+            vec![
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010002000000018",
+            "特定機械等設置・変更・廃止届（ボイラー・クレーン等）",
+            "労働基準",
+            vec![
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/事業主氏名", preset_full_name()),
+            ],
+        ),
+        // --- 労働保険適用徴収追加 (6) ---
+        profile(
+            "0010003000000007",
+            "労働保険 保険関係消滅申請書",
+            "労働保険適用徴収",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+            ],
+        ),
+        profile(
+            "0010003000000008",
+            "労働保険 確定保険料・一般拠出金申告書",
+            "労働保険適用徴収",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/事業の名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+            ],
+        ),
+        profile(
+            "0010003000000009",
+            "労働保険 概算保険料延納申請書",
+            "労働保険適用徴収",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/事業の名称", preset_org_name()),
+            ],
+        ),
+        profile(
+            "0010003000000010",
+            "労働保険 口座振替納付申出書",
+            "労働保険適用徴収",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        profile(
+            "0010003000000011",
+            "労働保険 特別加入申請書（中小事業主等・一人親方等）",
+            "労働保険適用徴収",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/事業の名称", preset_org_name()),
+                ("/氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010003000000012",
+            "労働保険 特別加入変更・脱退届",
+            "労働保険適用徴収",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/事業の名称", preset_org_name()),
+                ("/氏名", preset_full_name()),
+            ],
+        ),
+        // --- 労災保険追加 (7) ---
+        profile(
+            "0010004000000006",
+            "障害補償給付支給請求書（様式第10号）",
+            "労災保険",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/氏名", preset_full_name()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        profile(
+            "0010004000000007",
+            "遺族補償年金支給請求書（様式第12号）",
+            "労災保険",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/氏名", preset_full_name()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        profile(
+            "0010004000000008",
+            "遺族補償一時金支給請求書（様式第15号）",
+            "労災保険",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/氏名", preset_full_name()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        profile(
+            "0010004000000009",
+            "葬祭料請求書（様式第16号）",
+            "労災保険",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/氏名", preset_full_name()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        profile(
+            "0010004000000010",
+            "傷病補償年金関連届・変更届",
+            "労災保険",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/氏名", preset_full_name()),
+            ],
+        ),
+        profile(
+            "0010004000000011",
+            "通勤災害 障害給付支給請求書（様式第16号の7）",
+            "労災保険",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/氏名", preset_full_name()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        profile(
+            "0010004000000012",
+            "通勤災害 遺族給付・葬祭給付請求書（様式第16号の8・10）",
+            "労災保険",
+            vec![
+                ("/労働保険番号", preset_establishment_number()),
+                ("/氏名", preset_full_name()),
+                ("/金融機関名", preset_bank_name()),
+                ("/口座番号", preset_account_number()),
+            ],
+        ),
+        // --- 電子送達・共通手続 (4) ---
+        profile(
+            "0000000000000001",
+            "電子送達 受領確認・公文書取得",
+            "電子送達・共通",
+            vec![
+                ("/申請者氏名", preset_full_name()),
+                ("/事業所名称", preset_org_name()),
+            ],
+        ),
+        profile(
+            "0000000000000002",
+            "補正書・補正再提出届",
+            "電子送達・共通",
+            vec![
+                ("/申請者氏名", preset_full_name()),
+                ("/事業所名称", preset_org_name()),
+            ],
+        ),
+        profile(
+            "0000000000000003",
+            "電子申請 取下げ願",
+            "電子送達・共通",
+            vec![
+                ("/申請者氏名", preset_full_name()),
+                ("/事業所名称", preset_org_name()),
+            ],
+        ),
+        profile(
+            "0000000000000004",
+            "委任状（社会保険労務士・提出代行）",
+            "電子送達・共通",
+            vec![
+                ("/事業所名称", preset_org_name()),
+                ("/事業場所在地", preset_address()),
+                ("/事業主氏名", preset_full_name()),
+            ],
+        ),
     ]
 }
 
@@ -734,25 +1189,33 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn catalog_contains_44_unique_procedures_across_5_categories() {
+    fn catalog_contains_88_unique_procedures_across_6_categories() {
         let all = builtin_procedure_profiles();
-        assert_eq!(all.len(), 44);
+        assert_eq!(all.len(), 88);
 
         let ids: BTreeSet<&str> = all.iter().map(|p| p.proc_id.as_str()).collect();
-        assert_eq!(ids.len(), 44);
+        assert_eq!(ids.len(), 88);
 
         let cats: BTreeSet<&str> = all.iter().map(|p| p.category.as_str()).collect();
         assert_eq!(
             cats,
-            BTreeSet::from(["雇用保険", "社会保険", "労働基準", "労働保険適用徴収", "労災保険"])
+            BTreeSet::from([
+                "雇用保険",
+                "社会保険",
+                "労働基準",
+                "労働保険適用徴収",
+                "労災保険",
+                "電子送達・共通",
+            ])
         );
 
-        assert_eq!(search_procedure_profiles(Some("賞与"), None).len(), 1);
-        assert_eq!(search_procedure_profiles(None, Some("労働基準")).len(), 9);
-        assert_eq!(search_procedure_profiles(None, Some("雇用保険")).len(), 10);
-        assert_eq!(search_procedure_profiles(None, Some("社会保険")).len(), 14);
-        assert_eq!(search_procedure_profiles(None, Some("労働保険適用徴収")).len(), 6);
-        assert_eq!(search_procedure_profiles(None, Some("労災保険")).len(), 5);
+        assert_eq!(search_procedure_profiles(Some("賞与"), None).len(), 2);
+        assert_eq!(search_procedure_profiles(None, Some("雇用保険")).len(), 18);
+        assert_eq!(search_procedure_profiles(None, Some("社会保険")).len(), 24);
+        assert_eq!(search_procedure_profiles(None, Some("労働基準")).len(), 18);
+        assert_eq!(search_procedure_profiles(None, Some("労働保険適用徴収")).len(), 12);
+        assert_eq!(search_procedure_profiles(None, Some("労災保険")).len(), 12);
+        assert_eq!(search_procedure_profiles(None, Some("電子送達・共通")).len(), 4);
     }
 
     #[test]

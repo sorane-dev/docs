@@ -274,6 +274,19 @@ pub(crate) fn egov_status(
     Ok(())
 }
 
+pub(crate) fn egov_procedures(args: &[OsString]) -> Result<(), String> {
+    let keyword = match args {
+        [] => None,
+        [kw] => Some(kw.to_str().ok_or("keyword must be UTF-8")?),
+        _ => return Err("Usage: sorane-card egov-procedures [KEYWORD]".into()),
+    };
+    let list = sorane_egov_filing::search_procedure_profiles(keyword, None);
+    for p in list {
+        println!("{}\t[{}]\t{}", p.proc_id, p.category, p.proc_name);
+    }
+    Ok(())
+}
+
 fn resolve_rel(base_dir: &Path, path: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_path_buf()

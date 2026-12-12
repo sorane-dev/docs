@@ -4,12 +4,26 @@ use std::fs;
 use serde_json::{Value, json};
 use sorane_egov_filing::{
     AttachmentEntry, DynamicFormSchema, FormEntry, PackageManifest, SignatureMode,
-    fill_skeleton_xml,
+    fill_skeleton_xml, search_procedure_profiles,
 };
 
 use crate::paths;
 use crate::service::Args;
 use crate::{Service, ToolError};
+
+pub(super) fn list_egov_procedures_tool(
+    _service: &mut Service,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    crate::edit::only_known(args, &["keyword", "category"])?;
+    let keyword = args.opt_str("keyword")?;
+    let category = args.opt_str("category")?;
+    let results = search_procedure_profiles(keyword, category);
+    Ok(json!({
+        "count": results.len(),
+        "procedures": results,
+    }))
+}
 
 pub(super) fn extract_egov_skeleton_schema(
     service: &mut Service,

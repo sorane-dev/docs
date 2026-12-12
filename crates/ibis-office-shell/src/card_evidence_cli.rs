@@ -22,6 +22,7 @@ sorane-card append-dss INPUT.pdf OUTPUT.pdf CERT.der [--crl CRL.der ...] [--ocsp
 sorane-card egov-pack MANIFEST.json OUTPUT.zip [--sign [READER]]
 sorane-card egov-submit PACKAGE.zip [--base-url URL] [--token-env VAR]
 sorane-card egov-status ARRIVE_ID [--base-url URL] [--token-env VAR]
+sorane-card egov-procedures [KEYWORD]
 
 Card PINs, passport MRZ fields and evidence passphrases are prompted privately.
 The presentation command writes a vp_token JSON value for the named verifier.
@@ -430,6 +431,7 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), Str
             crate::egov_filing_cli::egov_submit(rest, read, secret)?
         }
         (Some("egov-status"), rest) => crate::egov_filing_cli::egov_status(rest, secret)?,
+        (Some("egov-procedures"), rest) => crate::egov_filing_cli::egov_procedures(rest)?,
         _ => return Err(HELP.into()),
     }
     Ok(())

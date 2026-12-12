@@ -1371,6 +1371,22 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: preflight_egov_submission,
         },
         Tool {
+            name: "app_list_egov_procedures",
+            description: "Search built-in e-Gov electronic filing procedure profiles (88 procedures across 6 labor/social insurance categories) by keyword and/or category.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("keyword", string("Optional keyword to filter by procedure name, ID, or category.")),
+                        ("category", string("Optional category filter (雇用保険, 社会保険, 労働基準, 労働保険適用徴収, 労災保険, 電子送達・共通).")),
+                    ],
+                    &[],
+                )
+            },
+            run: list_egov_procedures_tool,
+        },
+        Tool {
             name: "app_extract_egov_skeleton_schema",
             description: "Extract a dynamic form schema (editable XPaths, inferred field types, VC claims, repeatable groups, and optional XSD constraints/options) from an e-Gov skeleton XML.",
             access: Access::Read,

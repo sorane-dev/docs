@@ -62,6 +62,15 @@ pub fn infer_vc_claim(element_name: &str, xpath: &str) -> Option<String> {
             _ => {}
         }
     }
+    if xpath.contains("死亡年月日") {
+        match n {
+            "元号" => return Some("death_date.era".into()),
+            "年" => return Some("death_date.wareki_year".into()),
+            "月" => return Some("death_date.month".into()),
+            "日" => return Some("death_date.day".into()),
+            _ => {}
+        }
+    }
     if n == "個人番号" || n == "マイナンバー" {
         return Some("my_number".into());
     }
@@ -171,6 +180,27 @@ pub fn infer_vc_claim(element_name: &str, xpath: &str) -> Option<String> {
     if n == "担当者氏名" || n == "事務担当者氏名" {
         return Some("contact_name".into());
     }
+    if n == "死亡年月日" {
+        return Some("death_date".into());
+    }
+    if n == "社労士登録番号" || n == "提出代行者番号" {
+        return Some("agent_registration_number".into());
+    }
+    if n == "委任者氏名" {
+        return Some("delegator_name".into());
+    }
+    if n == "到達番号" {
+        return Some("arrive_id".into());
+    }
+    if n == "補正通知番号" {
+        return Some("correction_id".into());
+    }
+    if n == "休業日数" {
+        return Some("leave_days".into());
+    }
+    if n == "障害等級" {
+        return Some("disability_grade".into());
+    }
     if xpath.ends_with("/申請者/氏名") {
         return Some("full_name".into());
     }
@@ -237,7 +267,12 @@ pub fn resolve_claim_value(claims: &BTreeMap<String, String>, claim_key: &str) -
     if let Some((base, part)) = claim_key.split_once('.')
         && matches!(
             base,
-            "birth_date" | "qualification_date" | "loss_date" | "accident_date" | "delivery_date"
+            "birth_date"
+                | "qualification_date"
+                | "loss_date"
+                | "accident_date"
+                | "delivery_date"
+                | "death_date"
         )
     {
         return resolve_wareki_part(claims, base, part);
