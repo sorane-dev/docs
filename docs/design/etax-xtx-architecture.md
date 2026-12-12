@@ -6,10 +6,10 @@
 
 そのため `sorane-etax` は **受付システムへの直接送信を行わず**、以下のローカル完結ワークフローに特化する（upstream との差分を最小限に抑えるため独立クレート `crates/sorane-etax` として分離）。
 
-1. **控除証明書 XML 解析**（`TEG800` 生命保険料 / `TEG810` 地震保険料 / `TEG700` 寄附金）
-2. **VC クレーム・申告書フォーム連携**（`sorane-egov-filing` の `DynamicFormSchema` / `iso_to_wareki` / XSD パーサを再利用）
-3. **`.xtx` `<DATA>` エンベロープ生成 & JPKI XML-DSig 署名**（`<IT>` / `<CATALOG>` / `<CONTENTS>` 構築 + Pure-Rust XML-DSig 署名）
-4. **既存 `ibis_formats::etax` との連携**（SVG 様式プレビュー・Markdown サマリ出力、および e-Tax ソフト WEB 版へのハンドオフ）
+1. **控除証明書・源泉徴収票・医療費通知 XML 解析**（`TEG800` 生命保険料 / `TEG810` 地震保険料 / `TEG700` 寄附金 / `GENSEN` 源泉徴収票 / `IRYO` 医療費通知、`inspect_etax_certificates` による種別自動判別・一括集計）
+2. **VC クレーム・申告書フォーム連携**（`sorane-egov-filing` の `DynamicFormSchema` / `iso_to_wareki` / XSD パーサを再利用し、`KOA110` 確定申告書 / `KOA210` 青色申告決算書 / `KOA220` 収支内訳書 / `SHZ010` 消費税 / `HOZ600` 法人税を生成）
+3. **`.xtx` `<DATA>` エンベロープ生成・検証 & JPKI XML-DSig 署名**（`<IT>` / `<CATALOG>` / `<CONTENTS>` 構築、`validate_xtx_xml` による `<CATALOG>` 参照整合性・様式検証、Pure-Rust XML-DSig 署名）
+4. **既存 `ibis_formats::etax` との連携**（SVG 様式プレビュー・Markdown サマリ出力の往復結合検証、および e-Tax ソフト WEB 版へのハンドオフ）
 
 ---
 
@@ -30,7 +30,7 @@
     <RDF:RDF xmlns:RDF="http://www.w3.org/1999/02/22-rdf-syntax-ns#">...</RDF:RDF>
   </CATALOG>
   <CONTENTS Id="CONTENTS">
-    <!-- 申告様式 XML（KOA110 等）および添付控除証明書 XML（TEG800 等） -->
+    <!-- 申告様式 XML（KOA110 / KOA210 / KOA220 / SHZ010 / HOZ600 等）および添付控除証明書 XML -->
   </CONTENTS>
   <Signature xmlns="http://www.w3.org/2000/09/xmldsig#">...</Signature>
 </DATA>
@@ -42,17 +42,20 @@
 
 | クレート | 役割 |
 | :--- | :--- |
-| `crates/ibis-formats` (`etax.rs`) | `.etax` / `.xtx` 判定、Markdown / SVG プレビュー（upstream 既存資産） |
+| `crates/ibis-formats` (`etax.rs`) | `.etax` / `.xtx` 判定、Markdown / SVG プレビュー（upstream 既存資産、`crates/ibis-doc-service/tests/etax_roundtrip.rs` で結合検証） |
 | `crates/sorane-egov-filing` | Pure-Rust XML-DSig (`XmlSigner`)、和暦変換 (`iso_to_wareki`)、XSD・動的フォーム IR |
-| `crates/sorane-etax` | `.xtx` `<DATA>`/`<IT>`/`<CATALOG>`/`<CONTENTS>` 構築、控除証明書 XML 集計（`TEG800`/`TEG810`/`TEG700`）、確定申告様式（`KOA110`/`SHZ010`/`HOZ600`）生成、署名付き `.xtx` 出力 |
+| `crates/sorane-etax` | `.xtx` `<DATA>`/`<IT>`/`<CATALOG>`/`<CONTENTS>` 構築、証明書 XML 集計（`TEG800`/`TEG810`/`TEG700`/源泉徴収票/医療費通知）、申告様式（`KOA110`/`KOA210`/`KOA220`/`SHZ010`/`HOZ600`）生成、構造検証 (`validate_xtx_xml`)、署名付き `.xtx` 出力 |
 
 ---
 
-## 4. 実装済みの CLI / MCP 導線
+## 4. 実装済みの CLI / MCP / AI Assistant 導線
 
 - **`sorane-card` CLI**（`crates/ibis-office-shell/src/egov_filing_cli.rs`）:
-  - `sorane-card etax-deduction CERT.xml [CERT2.xml ...]`: 控除証明書の解析・合算
-  - `sorane-card etax-build MANIFEST.json OUTPUT.xtx [--sign [READER]]`: `.xtx` 生成・JPKI XML-DSig 署名
+  - `sorane-card etax-deduction CERT.xml [CERT2.xml ...]`: 控除証明書・源泉徴収票・医療費通知の自動判別解析・合算
+  - `sorane-card etax-build MANIFEST.json OUTPUT.xtx [--sign [READER]]`: `forms`・型付き `drafts`・`auto_koa110_year` + `certificate_paths` からの `.xtx` 生成・JPKI XML-DSig 署名
 - **`ibis-doc-service` MCP ツール**（`crates/ibis-doc-service/src/tools_security/egov_filing.rs`）:
-  - `app_inspect_etax_deduction`: 控除証明書 XML 解析・合算
-  - `app_build_etax_xtx`: `.xtx` `<DATA>` XML 生成
+  - `app_inspect_etax_deduction`: 控除証明書・源泉徴収票・医療費通知 XML 解析・合算
+  - `app_build_etax_xtx`: `forms` / `drafts` / `auto_koa110` による `.xtx` `<DATA>` XML 生成・検証
+- **AI Assistant ツール**（`crates/ibis-office-shell/src/ai_tools.rs` / `egov_form_assistant.rs`）:
+  - `etax_inspect_deduction`: 証明書 XML 群の種別判別・合算（医療費控除 10 万円しきい値計算含む）
+  - `etax_build_xtx`: `.xtx` 生成・検証および e-Tax ソフト（WEB 版）へのハンドオフ案内

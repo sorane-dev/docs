@@ -11,8 +11,9 @@ pub use deduction::{
     parse_deduction_certificate, parse_medical_notice, parse_withholding_slip,
 };
 pub use forms::{
-    AggregatedDeductions, ConsumptionTaxDraft, CorporateTaxDraft, IncomeTaxDraft,
-    aggregate_deduction_certificates,
+    AggregatedDeductions, BlueReturnFinancialDraft, CertificateInspectionReport, ConsumptionTaxDraft,
+    CorporateTaxDraft, EtaxFormDraft, IncomeExpenseStatementDraft, IncomeTaxDraft,
+    aggregate_deduction_certificates, inspect_etax_certificates,
 };
 pub use validate::{IssueSeverity, XtxValidationIssue, XtxValidationReport, validate_xtx_xml};
 pub use xtx::{EtaxHeader, TaxDomain, XtxContentForm, XtxPackage};

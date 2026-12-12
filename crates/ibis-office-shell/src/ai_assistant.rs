@@ -8600,6 +8600,9 @@ impl BaseEditor {
                             a.vc_claims.as_ref(),
                             a.header,
                             forms,
+                            a.drafts,
+                            a.auto_koa110_year,
+                            a.certificate_xmls.as_deref(),
                         ) {
                             Ok(val) => (val.to_string(), None, "✓ etax_build_xtx".to_string()),
                             Err(e) => (

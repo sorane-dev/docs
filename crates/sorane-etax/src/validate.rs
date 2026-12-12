@@ -117,10 +117,23 @@ pub fn validate_xtx_xml(xml: &[u8]) -> Result<XtxValidationReport, FilingError> 
         }
     }
 
-    if !root
+    let catalog_node = root
         .children()
-        .any(|n| n.is_element() && n.tag_name().name() == "CATALOG")
-    {
+        .find(|n| n.is_element() && n.tag_name().name() == "CATALOG");
+    let mut catalog_refs = Vec::new();
+    if let Some(cat) = catalog_node {
+        for desc in cat.descendants().filter(|n| n.is_element()) {
+            if desc.tag_name().name() == "Description"
+                && let Some(about) = desc
+                    .attributes()
+                    .find(|a| a.name() == "about")
+                    .map(|a| a.value().trim_start_matches('#'))
+                && !about.is_empty()
+            {
+                catalog_refs.push(about.to_string());
+            }
+        }
+    } else {
         issues.push(XtxValidationIssue {
             severity: IssueSeverity::Warning,
             code: "ETAX_CATALOG_MISSING".into(),
@@ -129,6 +142,7 @@ pub fn validate_xtx_xml(xml: &[u8]) -> Result<XtxValidationReport, FilingError> 
     }
 
     let mut form_tags = Vec::new();
+    let mut content_ids = Vec::new();
     match root
         .children()
         .find(|n| n.is_element() && n.tag_name().name() == "CONTENTS")
@@ -140,13 +154,39 @@ pub fn validate_xtx_xml(xml: &[u8]) -> Result<XtxValidationReport, FilingError> 
         }),
         Some(contents) => {
             for child in contents.children().filter(|n| n.is_element()) {
-                form_tags.push(child.tag_name().name().to_string());
+                let tag = child.tag_name().name().to_string();
+                content_ids.push(tag.clone());
+                if let Some(id_attr) = child.attribute("Id").or_else(|| child.attribute("id")) {
+                    content_ids.push(id_attr.to_string());
+                }
+                form_tags.push(tag);
             }
             if form_tags.is_empty() {
                 issues.push(XtxValidationIssue {
                     severity: IssueSeverity::Error,
                     code: "ETAX_CONTENTS_EMPTY".into(),
                     message: "<CONTENTS> 内に申告様式が含まれていません".into(),
+                });
+            }
+        }
+    }
+
+    for ref_id in &catalog_refs {
+        if !content_ids.iter().any(|c| c == ref_id) {
+            issues.push(XtxValidationIssue {
+                severity: IssueSeverity::Error,
+                code: "ETAX_CATALOG_ORPHAN_REF".into(),
+                message: format!("<CATALOG> が参照する様式 '#{ref_id}' が <CONTENTS> 内に存在しません"),
+            });
+        }
+    }
+    if !catalog_refs.is_empty() {
+        for tag in &form_tags {
+            if !catalog_refs.iter().any(|r| r == tag) {
+                issues.push(XtxValidationIssue {
+                    severity: IssueSeverity::Warning,
+                    code: "ETAX_CATALOG_UNLISTED_FORM".into(),
+                    message: format!("<CONTENTS> 内の様式 <{tag}> が <CATALOG> に記載されていません"),
                 });
             }
         }
@@ -215,5 +255,15 @@ mod tests {
         assert!(bad_report.issues.iter().any(|i| i.code == "ETAX_NOZEISHA_ID_INVALID"));
         assert!(bad_report.issues.iter().any(|i| i.code == "ETAX_NOZEISHA_NM_EMPTY"));
         assert!(bad_report.issues.iter().any(|i| i.code == "ETAX_CONTENTS_MISSING"));
+
+        let mismatch_xml = r##"<DATA xmlns="http://xml.e-tax.nta.go.jp/XSD/shotoku">
+          <IT><NOZEISHA_NM>空音 太郎</NOZEISHA_NM></IT>
+          <CATALOG><RDF:RDF xmlns:RDF="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><RDF:Description RDF:about="#MISSING"/></RDF:RDF></CATALOG>
+          <CONTENTS><KOA110 VR="1.0"/></CONTENTS>
+        </DATA>"##.as_bytes();
+        let mismatch_report = validate_xtx_xml(mismatch_xml).unwrap();
+        assert!(!mismatch_report.valid);
+        assert!(mismatch_report.issues.iter().any(|i| i.code == "ETAX_CATALOG_ORPHAN_REF"));
+        assert!(mismatch_report.issues.iter().any(|i| i.code == "ETAX_CATALOG_UNLISTED_FORM"));
     }
 }

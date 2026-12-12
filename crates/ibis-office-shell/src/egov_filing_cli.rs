@@ -293,7 +293,14 @@ struct CliEtaxManifest {
     #[serde(default = "default_tax_domain")]
     domain: String,
     header: sorane_etax::EtaxHeader,
+    #[serde(default)]
     forms: Vec<CliEtaxForm>,
+    #[serde(default)]
+    drafts: Vec<sorane_etax::EtaxFormDraft>,
+    #[serde(default)]
+    auto_koa110_year: Option<u16>,
+    #[serde(default)]
+    certificate_paths: Vec<PathBuf>,
 }
 
 fn default_tax_domain() -> String {
@@ -314,22 +321,15 @@ pub(crate) fn etax_deduction(
     if args.is_empty() {
         return Err("Usage: sorane-card etax-deduction CERT.xml [CERT2.xml ...]".into());
     }
-    let mut items = Vec::with_capacity(args.len());
-    let mut total_yen: u64 = 0;
+    let mut buffers = Vec::with_capacity(args.len());
     for arg in args {
-        let bytes = read_file(Path::new(arg), 16 * 1024 * 1024)?;
-        let summary = sorane_etax::parse_deduction_certificate(&bytes).map_err(|e| e.to_string())?;
-        total_yen = total_yen.saturating_add(summary.total_amount_yen);
-        items.push(summary);
+        buffers.push(read_file(Path::new(arg), 16 * 1024 * 1024)?);
     }
+    let slices: Vec<&[u8]> = buffers.iter().map(Vec::as_slice).collect();
+    let report = sorane_etax::inspect_etax_certificates(&slices).map_err(|e| e.to_string())?;
     println!(
         "{}",
-        serde_json::to_string_pretty(&serde_json::json!({
-            "count": items.len(),
-            "total_amount_yen": total_yen,
-            "certificates": items,
-        }))
-        .map_err(|e| e.to_string())?
+        serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
     );
     Ok(())
 }
@@ -376,7 +376,24 @@ pub(crate) fn etax_build(
         other => return Err(format!("Unsupported e-Tax domain: {other}")),
     };
 
-    let mut forms = Vec::with_capacity(cli.forms.len());
+    let mut forms = Vec::with_capacity(cli.forms.len() + cli.drafts.len() + 1);
+    if let Some(tax_year) = cli.auto_koa110_year {
+        let mut cert_bufs = Vec::with_capacity(cli.certificate_paths.len());
+        for cert_path in &cli.certificate_paths {
+            let p = resolve_rel(base_dir, cert_path);
+            cert_bufs.push(read_file(&p, 16 * 1024 * 1024)?);
+        }
+        let cert_slices: Vec<&[u8]> = cert_bufs.iter().map(Vec::as_slice).collect();
+        let draft = sorane_etax::IncomeTaxDraft::from_mixed_xmls(tax_year, &cert_slices)
+            .map_err(|e| e.to_string())?;
+        forms.push(sorane_etax::XtxContentForm {
+            form_id: "KOA110".to_string(),
+            xml_fragment: draft.build_koa110_fragment(),
+        });
+    }
+    for draft in cli.drafts {
+        forms.push(draft.to_xtx_content_form());
+    }
     for f in cli.forms {
         let p = resolve_rel(base_dir, &f.xml_path);
         let bytes = read_file(&p, 32 * 1024 * 1024)?;

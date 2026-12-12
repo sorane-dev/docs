@@ -880,13 +880,13 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
             kind: "function",
             function: ToolFunctionDef {
                 name: "etax_inspect_deduction".into(),
-                description: "Parse NTA e-Tax deduction certificate XMLs (TEG800 life insurance, TEG810 earthquake insurance, TEG700 donation) and return aggregated totals by category.".into(),
+                description: "Parse NTA e-Tax certificates (TEG800 life insurance, TEG810 earthquake insurance, TEG700 donation, withholding slip GENSEN, medical notice IRYO) and return aggregated totals including medical deduction threshold.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
                         "xml_docs": {
                             "type": "array",
-                            "description": "List of UTF-8 deduction certificate XML strings.",
+                            "description": "List of UTF-8 deduction, withholding slip, or medical notice XML strings.",
                             "items": { "type": "string" }
                         }
                     },
@@ -899,7 +899,7 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
             kind: "function",
             function: ToolFunctionDef {
                 name: "etax_build_xtx".into(),
-                description: "Assemble and validate an NTA e-Tax .xtx <DATA> XML envelope from domain, VC claims or header, and form XML fragments.".into(),
+                description: "Assemble and validate an NTA e-Tax .xtx <DATA> XML envelope from domain, VC claims or header, typed form drafts (KOA110/SHZ010/HOZ600/KOA210/KOA220), auto-aggregated certificates, or raw form XML fragments.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -910,9 +910,20 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
                             "additionalProperties": { "type": "string" }
                         },
                         "header": { "type": "object", "description": "Optional EtaxHeader JSON (overrides vc_claims)." },
+                        "auto_koa110_year": { "type": "integer", "description": "Optional tax year to auto-build KOA110 from certificate_xmls." },
+                        "certificate_xmls": {
+                            "type": "array",
+                            "description": "Optional withholding/deduction/medical XML strings for auto_koa110_year.",
+                            "items": { "type": "string" }
+                        },
+                        "drafts": {
+                            "type": "array",
+                            "description": "Optional typed form drafts (EtaxFormDraft JSON objects).",
+                            "items": { "type": "object" }
+                        },
                         "forms": {
                             "type": "array",
-                            "description": "Form XML fragments to embed in <CONTENTS>.",
+                            "description": "Optional raw form XML fragments to embed in <CONTENTS>.",
                             "items": {
                                 "type": "object",
                                 "properties": {
@@ -924,7 +935,6 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
                             }
                         }
                     },
-                    "required": ["forms"],
                     "additionalProperties": false
                 }),
             },
@@ -1017,7 +1027,11 @@ pub struct EtaxBuildXtxArgs {
     pub domain: Option<String>,
     pub vc_claims: Option<std::collections::BTreeMap<String, String>>,
     pub header: Option<sorane_etax::EtaxHeader>,
+    #[serde(default)]
     pub forms: Vec<EtaxBuildFormEntry>,
+    pub drafts: Option<Vec<sorane_etax::EtaxFormDraft>>,
+    pub auto_koa110_year: Option<u16>,
+    pub certificate_xmls: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, serde::Serialize, PartialEq, Eq)]

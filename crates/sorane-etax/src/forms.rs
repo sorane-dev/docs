@@ -19,6 +19,76 @@ pub struct AggregatedDeductions {
     pub certificates: Vec<DeductionSummary>,
 }
 
+/// Unified inspection report across deduction certificates, withholding slips, and medical notices.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CertificateInspectionReport {
+    pub count: usize,
+    pub salary_income_yen: u64,
+    pub withheld_tax_yen: u64,
+    pub social_insurance_yen: u64,
+    pub life_insurance_yen: u64,
+    pub earthquake_insurance_yen: u64,
+    pub donation_yen: u64,
+    pub medical_expense_yen: u64,
+    pub medical_deduction_yen: u64,
+    pub other_yen: u64,
+    pub certificates: Vec<DeductionSummary>,
+    pub withholding_slips: Vec<crate::deduction::WithholdingSummary>,
+    pub medical_notices: Vec<crate::deduction::MedicalExpenseSummary>,
+}
+
+/// Inspect mixed e-Tax XML documents (TEG800/810/700, withholding slips, medical notices)
+/// and return both per-document summaries and aggregated totals.
+pub fn inspect_etax_certificates(
+    xml_docs: &[&[u8]],
+) -> Result<CertificateInspectionReport, FilingError> {
+    let mut report = CertificateInspectionReport {
+        count: xml_docs.len(),
+        ..Default::default()
+    };
+    for bytes in xml_docs {
+        let summary = parse_deduction_certificate(bytes)?;
+        match summary.kind {
+            DeductionKind::LifeInsurance => {
+                report.life_insurance_yen = report
+                    .life_insurance_yen
+                    .saturating_add(summary.total_amount_yen);
+            }
+            DeductionKind::EarthquakeInsurance => {
+                report.earthquake_insurance_yen = report
+                    .earthquake_insurance_yen
+                    .saturating_add(summary.total_amount_yen);
+            }
+            DeductionKind::Donation => {
+                report.donation_yen = report.donation_yen.saturating_add(summary.total_amount_yen);
+            }
+            DeductionKind::WithholdingSlip => {
+                let w = parse_withholding_slip(bytes)?;
+                report.salary_income_yen =
+                    report.salary_income_yen.saturating_add(w.payment_amount_yen);
+                report.withheld_tax_yen =
+                    report.withheld_tax_yen.saturating_add(w.withheld_tax_yen);
+                report.social_insurance_yen = report
+                    .social_insurance_yen
+                    .saturating_add(w.social_insurance_yen);
+                report.withholding_slips.push(w);
+            }
+            DeductionKind::MedicalExpense => {
+                let m = parse_medical_notice(bytes)?;
+                report.medical_expense_yen =
+                    report.medical_expense_yen.saturating_add(m.net_medical_yen);
+                report.medical_notices.push(m);
+            }
+            DeductionKind::Other => {
+                report.other_yen = report.other_yen.saturating_add(summary.total_amount_yen);
+            }
+        }
+        report.certificates.push(summary);
+    }
+    report.medical_deduction_yen = report.medical_expense_yen.saturating_sub(100_000);
+    Ok(report)
+}
+
 /// Parse and aggregate multiple deduction certificate XMLs (`TEG800`, `TEG810`, `TEG700`).
 pub fn aggregate_deduction_certificates(
     xml_docs: &[&[u8]],
@@ -64,6 +134,7 @@ pub struct IncomeTaxDraft {
     pub social_insurance_yen: u64,
     #[serde(default)]
     pub medical_deduction_yen: u64,
+    #[serde(default)]
     pub deductions: AggregatedDeductions,
 }
 
@@ -105,6 +176,23 @@ impl IncomeTaxDraft {
             medical_deduction_yen,
             deductions,
         })
+    }
+
+    /// Build an [`IncomeTaxDraft`] from a mixed slice of certificate XMLs
+    /// (withholding slips, deduction certificates, and medical notices).
+    pub fn from_mixed_xmls(tax_year: u16, xml_docs: &[&[u8]]) -> Result<Self, FilingError> {
+        let mut withholding_xmls = Vec::new();
+        let mut deduction_xmls = Vec::new();
+        let mut medical_xmls = Vec::new();
+        for &bytes in xml_docs {
+            let summary = parse_deduction_certificate(bytes)?;
+            match summary.kind {
+                DeductionKind::WithholdingSlip => withholding_xmls.push(bytes),
+                DeductionKind::MedicalExpense => medical_xmls.push(bytes),
+                _ => deduction_xmls.push(bytes),
+            }
+        }
+        Self::from_certificates(tax_year, &withholding_xmls, &deduction_xmls, &medical_xmls)
     }
 
     /// Render `<KOA110>` XML fragment ready for embedding in [`crate::XtxPackage`].
@@ -197,6 +285,119 @@ impl CorporateTaxDraft {
         let _ = writeln!(out, "  <HOJIN_ZEI>{}</HOJIN_ZEI>", self.corporate_tax_yen);
         out.push_str("</HOZ600>");
         out
+    }
+}
+
+/// Blue return financial statement draft (`KOA210` 青色申告決算書).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlueReturnFinancialDraft {
+    pub tax_year: u16,
+    pub business_revenue_yen: u64,
+    #[serde(default)]
+    pub cost_of_sales_yen: u64,
+    #[serde(default)]
+    pub expenses_yen: u64,
+    #[serde(default)]
+    pub blue_return_deduction_yen: u64,
+}
+
+impl BlueReturnFinancialDraft {
+    pub fn net_business_income_yen(&self) -> u64 {
+        self.business_revenue_yen
+            .saturating_sub(self.cost_of_sales_yen)
+            .saturating_sub(self.expenses_yen)
+            .saturating_sub(self.blue_return_deduction_yen)
+    }
+
+    /// Render `<KOA210>` XML fragment ready for embedding in [`crate::XtxPackage`].
+    pub fn build_koa210_fragment(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(out, "<KOA210 VR=\"1.0\">");
+        let _ = writeln!(out, "  <NENDO>{}</NENDO>", self.tax_year);
+        let _ = writeln!(out, "  <URIAGE_KINGAKU>{}</URIAGE_KINGAKU>", self.business_revenue_yen);
+        let _ = writeln!(out, "  <SHIIRE_KINGAKU>{}</SHIIRE_KINGAKU>", self.cost_of_sales_yen);
+        let _ = writeln!(out, "  <KEIHI_KEI>{}</KEIHI_KEI>", self.expenses_yen);
+        let _ = writeln!(out, "  <AOIRO_KOUJO>{}</AOIRO_KOUJO>", self.blue_return_deduction_yen);
+        let _ = writeln!(
+            out,
+            "  <SHOTOKU_KINGAKU>{}</SHOTOKU_KINGAKU>",
+            self.net_business_income_yen()
+        );
+        out.push_str("</KOA210>");
+        out
+    }
+}
+
+/// Income and expense statement draft (`KOA220` 収支内訳書・白色申告).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IncomeExpenseStatementDraft {
+    pub tax_year: u16,
+    pub business_revenue_yen: u64,
+    #[serde(default)]
+    pub cost_of_sales_yen: u64,
+    #[serde(default)]
+    pub expenses_yen: u64,
+}
+
+impl IncomeExpenseStatementDraft {
+    pub fn net_business_income_yen(&self) -> u64 {
+        self.business_revenue_yen
+            .saturating_sub(self.cost_of_sales_yen)
+            .saturating_sub(self.expenses_yen)
+    }
+
+    /// Render `<KOA220>` XML fragment ready for embedding in [`crate::XtxPackage`].
+    pub fn build_koa220_fragment(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(out, "<KOA220 VR=\"1.0\">");
+        let _ = writeln!(out, "  <NENDO>{}</NENDO>", self.tax_year);
+        let _ = writeln!(out, "  <URIAGE_KINGAKU>{}</URIAGE_KINGAKU>", self.business_revenue_yen);
+        let _ = writeln!(out, "  <SHIIRE_KINGAKU>{}</SHIIRE_KINGAKU>", self.cost_of_sales_yen);
+        let _ = writeln!(out, "  <KEIHI_KEI>{}</KEIHI_KEI>", self.expenses_yen);
+        let _ = writeln!(
+            out,
+            "  <SHOTOKU_KINGAKU>{}</SHOTOKU_KINGAKU>",
+            self.net_business_income_yen()
+        );
+        out.push_str("</KOA220>");
+        out
+    }
+}
+
+/// Typed e-Tax form draft that renders into an [`crate::XtxContentForm`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EtaxFormDraft {
+    Koa110(IncomeTaxDraft),
+    Koa210(BlueReturnFinancialDraft),
+    Koa220(IncomeExpenseStatementDraft),
+    Shz010(ConsumptionTaxDraft),
+    Hoz600(CorporateTaxDraft),
+}
+
+impl EtaxFormDraft {
+    pub fn form_id(&self) -> &'static str {
+        match self {
+            Self::Koa110(_) => "KOA110",
+            Self::Koa210(_) => "KOA210",
+            Self::Koa220(_) => "KOA220",
+            Self::Shz010(_) => "SHZ010",
+            Self::Hoz600(_) => "HOZ600",
+        }
+    }
+
+    pub fn to_xtx_content_form(&self) -> crate::XtxContentForm {
+        let xml_fragment = match self {
+            Self::Koa110(d) => d.build_koa110_fragment(),
+            Self::Koa210(d) => d.build_koa210_fragment(),
+            Self::Koa220(d) => d.build_koa220_fragment(),
+            Self::Shz010(d) => d.build_shz010_fragment(),
+            Self::Hoz600(d) => d.build_hoz600_fragment(),
+        };
+        crate::XtxContentForm {
+            form_id: self.form_id().to_string(),
+            xml_fragment,
+        }
     }
 }
 

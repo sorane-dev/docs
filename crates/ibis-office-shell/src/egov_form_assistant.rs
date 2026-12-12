@@ -81,9 +81,8 @@ pub(crate) fn inspect_etax_deduction(xml_docs: &[String]) -> Result<Value, Strin
         return Err("provide at least one deduction XML string".into());
     }
     let slices: Vec<&[u8]> = xml_docs.iter().map(|s| s.as_bytes()).collect();
-    let agg =
-        sorane_etax::aggregate_deduction_certificates(&slices).map_err(|e| e.to_string())?;
-    serde_json::to_value(agg).map_err(|e| e.to_string())
+    let report = sorane_etax::inspect_etax_certificates(&slices).map_err(|e| e.to_string())?;
+    serde_json::to_value(report).map_err(|e| e.to_string())
 }
 
 pub(crate) fn build_etax_xtx(
@@ -91,6 +90,9 @@ pub(crate) fn build_etax_xtx(
     vc_claims: Option<&BTreeMap<String, String>>,
     header: Option<sorane_etax::EtaxHeader>,
     forms: Vec<(String, String)>,
+    drafts: Option<Vec<sorane_etax::EtaxFormDraft>>,
+    auto_koa110_year: Option<u16>,
+    certificate_xmls: Option<&[String]>,
 ) -> Result<Value, String> {
     let dom = match domain.unwrap_or("shotoku") {
         "shotoku" => sorane_etax::TaxDomain::Shotoku,
@@ -107,13 +109,34 @@ pub(crate) fn build_etax_xtx(
     } else {
         return Err("provide either 'header' or 'vc_claims'".into());
     };
-    let content_forms = forms
-        .into_iter()
-        .map(|(form_id, xml_fragment)| sorane_etax::XtxContentForm {
+    let mut content_forms = Vec::new();
+    if let Some(tax_year) = auto_koa110_year {
+        let cert_slices: Vec<&[u8]> = certificate_xmls
+            .unwrap_or(&[])
+            .iter()
+            .map(String::as_bytes)
+            .collect();
+        let draft = sorane_etax::IncomeTaxDraft::from_mixed_xmls(tax_year, &cert_slices)
+            .map_err(|e| e.to_string())?;
+        content_forms.push(sorane_etax::XtxContentForm {
+            form_id: "KOA110".to_string(),
+            xml_fragment: draft.build_koa110_fragment(),
+        });
+    }
+    if let Some(draft_list) = drafts {
+        for d in draft_list {
+            content_forms.push(d.to_xtx_content_form());
+        }
+    }
+    for (form_id, xml_fragment) in forms {
+        content_forms.push(sorane_etax::XtxContentForm {
             form_id,
             xml_fragment,
-        })
-        .collect();
+        });
+    }
+    if content_forms.is_empty() {
+        return Err("provide at least one of 'forms', 'drafts', or 'auto_koa110_year'".into());
+    }
     let pkg = sorane_etax::XtxPackage {
         domain: dom,
         header: resolved_header,
@@ -125,5 +148,6 @@ pub(crate) fn build_etax_xtx(
     Ok(json!({
         "xtx_xml": xtx_xml,
         "validation": validation,
+        "handoff": "e-Tax ソフト（WEB 版）の「作成済みデータの送信」から生成した .xtx ファイルを読み込んで送信できます（未署名の場合は WEB 版上または sorane-card etax-build --sign で JPKI 署名を付与してください）。",
     }))
 }

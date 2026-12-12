@@ -51,30 +51,28 @@ pub(super) fn inspect_etax_deduction_tool(
             "provide 'path' or 'paths' with at least one deduction XML",
         ));
     }
-    let mut certificates = Vec::with_capacity(raw_paths.len());
-    let mut total_amount_yen: u64 = 0;
+    let mut buffers = Vec::with_capacity(raw_paths.len());
     for raw in &raw_paths {
         let resolved = paths::resolve(&service.allow_dirs, raw, &["xml"], true)?;
         let bytes = fs::read(&resolved).map_err(|e| {
             ToolError::new("io", format!("failed to read {}: {e}", paths::shown(&resolved)))
         })?;
-        let summary = sorane_etax::parse_deduction_certificate(&bytes)
-            .map_err(|e| ToolError::invalid(format!("failed to parse deduction XML: {e}")))?;
-        total_amount_yen = total_amount_yen.saturating_add(summary.total_amount_yen);
-        certificates.push(summary);
+        buffers.push(bytes);
     }
-    Ok(json!({
-        "count": certificates.len(),
-        "total_amount_yen": total_amount_yen,
-        "certificates": certificates,
-    }))
+    let slices: Vec<&[u8]> = buffers.iter().map(Vec::as_slice).collect();
+    let report = sorane_etax::inspect_etax_certificates(&slices)
+        .map_err(|e| ToolError::invalid(format!("failed to parse deduction XML: {e}")))?;
+    serde_json::to_value(report).map_err(|e| ToolError::invalid(e.to_string()))
 }
 
 pub(super) fn build_etax_xtx_tool(
     service: &mut Service,
     args: &Value,
 ) -> Result<Value, ToolError> {
-    crate::edit::only_known(args, &["domain", "header", "vc_claims", "forms", "output_path"])?;
+    crate::edit::only_known(
+        args,
+        &["domain", "header", "vc_claims", "forms", "drafts", "auto_koa110", "output_path"],
+    )?;
     let domain = match args.opt_str("domain")?.unwrap_or("shotoku") {
         "shotoku" => sorane_etax::TaxDomain::Shotoku,
         "hojin" => sorane_etax::TaxDomain::Hojin,
@@ -108,32 +106,81 @@ pub(super) fn build_etax_xtx_tool(
         ));
     };
 
-    let forms_arr = args
-        .get("forms")
-        .and_then(Value::as_array)
-        .ok_or_else(|| ToolError::new("invalid_params", "'forms' must be an array"))?;
-    let mut forms = Vec::with_capacity(forms_arr.len());
-    for item in forms_arr {
-        let obj = item
+    let mut forms = Vec::new();
+    if let Some(auto) = args.get("auto_koa110") {
+        let obj = auto
             .as_object()
-            .ok_or_else(|| ToolError::new("invalid_params", "each form must be an object"))?;
-        let form_id = obj
-            .get("form_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ToolError::new("invalid_params", "form missing 'form_id'"))?
-            .to_string();
-        let raw_path = obj
-            .get("path")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ToolError::new("invalid_params", "form missing 'path'"))?;
-        let resolved = paths::resolve(&service.allow_dirs, raw_path, &["xml"], true)?;
-        let xml_fragment = fs::read_to_string(&resolved).map_err(|e| {
-            ToolError::new("io", format!("failed to read {}: {e}", paths::shown(&resolved)))
-        })?;
+            .ok_or_else(|| ToolError::new("invalid_params", "'auto_koa110' must be an object"))?;
+        let tax_year = obj
+            .get("tax_year")
+            .and_then(Value::as_u64)
+            .and_then(|y| u16::try_from(y).ok())
+            .ok_or_else(|| ToolError::new("invalid_params", "auto_koa110 missing valid 'tax_year'"))?;
+        let cert_paths = obj
+            .get("certificate_paths")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ToolError::new("invalid_params", "auto_koa110 missing 'certificate_paths'"))?;
+        let mut cert_bufs = Vec::with_capacity(cert_paths.len());
+        for item in cert_paths {
+            let raw = item
+                .as_str()
+                .ok_or_else(|| ToolError::new("invalid_params", "certificate_path must be a string"))?;
+            let resolved = paths::resolve(&service.allow_dirs, raw, &["xml"], true)?;
+            let bytes = fs::read(&resolved).map_err(|e| {
+                ToolError::new("io", format!("failed to read {}: {e}", paths::shown(&resolved)))
+            })?;
+            cert_bufs.push(bytes);
+        }
+        let cert_slices: Vec<&[u8]> = cert_bufs.iter().map(Vec::as_slice).collect();
+        let draft = sorane_etax::IncomeTaxDraft::from_mixed_xmls(tax_year, &cert_slices)
+            .map_err(|e| ToolError::invalid(format!("failed to build KOA110 draft: {e}")))?;
         forms.push(sorane_etax::XtxContentForm {
-            form_id,
-            xml_fragment,
+            form_id: "KOA110".to_string(),
+            xml_fragment: draft.build_koa110_fragment(),
         });
+    }
+
+    if let Some(drafts_val) = args.get("drafts") {
+        let drafts: Vec<sorane_etax::EtaxFormDraft> = serde_json::from_value(drafts_val.clone())
+            .map_err(|e| ToolError::new("invalid_params", format!("invalid 'drafts': {e}")))?;
+        for draft in drafts {
+            forms.push(draft.to_xtx_content_form());
+        }
+    }
+
+    if let Some(forms_val) = args.get("forms") {
+        let forms_arr = forms_val
+            .as_array()
+            .ok_or_else(|| ToolError::new("invalid_params", "'forms' must be an array"))?;
+        for item in forms_arr {
+            let obj = item
+                .as_object()
+                .ok_or_else(|| ToolError::new("invalid_params", "each form must be an object"))?;
+            let form_id = obj
+                .get("form_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::new("invalid_params", "form missing 'form_id'"))?
+                .to_string();
+            let raw_path = obj
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::new("invalid_params", "form missing 'path'"))?;
+            let resolved = paths::resolve(&service.allow_dirs, raw_path, &["xml"], true)?;
+            let xml_fragment = fs::read_to_string(&resolved).map_err(|e| {
+                ToolError::new("io", format!("failed to read {}: {e}", paths::shown(&resolved)))
+            })?;
+            forms.push(sorane_etax::XtxContentForm {
+                form_id,
+                xml_fragment,
+            });
+        }
+    }
+
+    if forms.is_empty() {
+        return Err(ToolError::new(
+            "invalid_params",
+            "provide 'forms', 'drafts', or 'auto_koa110'",
+        ));
     }
 
     let pkg = sorane_etax::XtxPackage {
