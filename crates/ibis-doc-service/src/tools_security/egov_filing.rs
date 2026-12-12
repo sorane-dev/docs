@@ -29,11 +29,15 @@ pub(super) fn inspect_etax_deduction_tool(
     service: &mut Service,
     args: &Value,
 ) -> Result<Value, ToolError> {
-    crate::edit::only_known(args, &["path", "paths", "include_binding_payload"])?;
+    crate::edit::only_known(
+        args,
+        &["path", "paths", "include_binding_payload", "crosswalk_preset"],
+    )?;
     let include_binding_payload = args
         .get("include_binding_payload")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let crosswalk_preset = args.opt_str("crosswalk_preset")?;
     let mut raw_paths: Vec<String> = Vec::new();
     if let Some(p) = args.opt_str("path")? {
         raw_paths.push(p.to_string());
@@ -67,16 +71,73 @@ pub(super) fn inspect_etax_deduction_tool(
     let report = sorane_etax::inspect_etax_certificates(&slices)
         .map_err(|e| ToolError::invalid(format!("failed to parse deduction XML: {e}")))?;
     let mut val = serde_json::to_value(&report).map_err(|e| ToolError::invalid(e.to_string()))?;
-    if include_binding_payload
+    if (include_binding_payload || crosswalk_preset.is_some())
         && let Some(obj) = val.as_object_mut()
     {
         let payload = etax_report_to_binding_payload(&report, &raw_paths.join(", "));
-        obj.insert(
-            "binding_payload".to_string(),
-            serde_json::to_value(payload).map_err(|e| ToolError::invalid(e.to_string()))?,
-        );
+        if include_binding_payload {
+            obj.insert(
+                "binding_payload".to_string(),
+                serde_json::to_value(&payload).map_err(|e| ToolError::invalid(e.to_string()))?,
+            );
+        }
+        if let Some(preset) = crosswalk_preset {
+            let cw = match preset {
+                "nta_insurance" => nta_insurance_deduction_crosswalk(),
+                "nta_medical" => nta_medical_expense_crosswalk(),
+                other => {
+                    return Err(ToolError::new(
+                        "invalid_params",
+                        format!("unknown crosswalk_preset '{other}' (expected 'nta_insurance' or 'nta_medical')"),
+                    ));
+                }
+            };
+            let mapped = ibis_formats::binding_ir::apply_crosswalk(&payload, &cw);
+            obj.insert(
+                "crosswalk_payload".to_string(),
+                serde_json::to_value(mapped).map_err(|e| ToolError::invalid(e.to_string()))?,
+            );
+        }
     }
     Ok(val)
+}
+
+pub fn nta_insurance_deduction_crosswalk() -> ibis_formats::binding_ir::Crosswalk {
+    let mut mappings = BTreeMap::new();
+    mappings.insert("salary.total_yen".to_string(), "income.salary_income_yen".to_string());
+    mappings.insert(
+        "social_insurance.total_yen".to_string(),
+        "income.social_insurance_yen".to_string(),
+    );
+    mappings.insert(
+        "life_insurance.total_yen".to_string(),
+        "deductions.life_insurance_yen".to_string(),
+    );
+    mappings.insert(
+        "earthquake_insurance.total_yen".to_string(),
+        "deductions.earthquake_insurance_yen".to_string(),
+    );
+    ibis_formats::binding_ir::Crosswalk {
+        id: "nta.insurance_deduction_sheet.v1".to_string(),
+        mappings,
+    }
+}
+
+pub fn nta_medical_expense_crosswalk() -> ibis_formats::binding_ir::Crosswalk {
+    let mut mappings = BTreeMap::new();
+    mappings.insert(
+        "medical.total_paid_yen".to_string(),
+        "deductions.medical_expense_yen".to_string(),
+    );
+    mappings.insert(
+        "medical.deduction_yen".to_string(),
+        "deductions.medical_deduction_yen".to_string(),
+    );
+    mappings.insert("medical.notices".to_string(), "medical_notices".to_string());
+    ibis_formats::binding_ir::Crosswalk {
+        id: "nta.medical_expense_sheet.v1".to_string(),
+        mappings,
+    }
 }
 
 pub fn etax_report_to_binding_payload(
@@ -99,6 +160,7 @@ pub fn etax_report_to_binding_payload(
             "medical_deduction_yen": report.medical_deduction_yen,
             "other_yen": report.other_yen,
         },
+        "tax_estimate": report.tax_estimate,
         "certificates": report.certificates,
         "medical_notices": report.medical_notices,
     });

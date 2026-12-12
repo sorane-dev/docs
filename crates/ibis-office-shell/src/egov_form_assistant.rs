@@ -165,10 +165,12 @@ pub(crate) fn build_etax_xtx(
             "e-Tax ソフト（WEB 版）の「作成済みデータの送信」から生成した .xtx ファイルを読み込んで送信できます（未署名の場合は WEB 版上または sorane-card etax-build --sign で JPKI 署名を付与してください）。",
         )
     };
+    let markdown_preview = ibis_formats::etax::to_markdown(&xtx_bytes).ok();
     let xtx_xml = String::from_utf8(xtx_bytes).map_err(|e| e.to_string())?;
     Ok(json!({
         "xtx_xml": xtx_xml,
         "validation": validation,
+        "markdown_preview": markdown_preview,
         "handoff": handoff,
     }))
 }
