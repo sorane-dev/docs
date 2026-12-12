@@ -36,8 +36,13 @@ BUILDS = {
     "windows": (os.path.join(ROOT, "crates", "ibis-office-app", "windows", "license.md"), "x86_64-pc-windows-msvc", "Windows 版"),
 }
 # What each build ships besides the app: the AppImage's runtime is in the Linux one.
-EXTRA_PACKAGES = {"linux": ["ibis-appimage"]}
-OWN = {"ibis-office-app", "ibis-office-shell", "ibis-office-pptx", "ibis-office-docx", "ibis-office-xlsx", "ibis-office-render", "ibis-office-base", "ibis-doc-model", "ibis-formats", "ibis-emf", "ibis-eot", "ibis-imgdiff", "ibis-appimage"}
+EXTRA_PACKAGES = {
+    "web": ["ibis-heic-web", "ibis-ocr-web", "ibis-codec-web", "ibis-c2pa-web", "ibis-asr-web", "ibis-spelling-web"],
+    "macos": ["ibis-office-updater"],
+    "windows": ["ibis-office-updater"],
+    "linux": ["ibis-appimage", "ibis-office-updater"],
+}
+OWN = {"ibis-heic-web", "ibis-ocr", "ibis-ocr-web", "ibis-codec-web", "ibis-c2pa-web", "ibis-asr", "ibis-asr-web", "ibis-spelling-web", "ibis-office-app", "ibis-office-shell", "ibis-office-pptx", "ibis-office-docx", "ibis-office-xlsx", "ibis-office-render", "ibis-office-base", "ibis-office-macros", "ibis-doc-model", "ibis-formats", "ibis-emf", "ibis-eot", "ibis-imgdiff", "ibis-appimage"}
 
 
 def run(*args):
@@ -116,18 +121,17 @@ def main():
         write(build)
 
 
-# The data, fonts and icons bundled (name, use, the licence as the disclosure writes it, its SPDX expression or None), for a build: web,
-# macos, linux, or windows (no license.md of its own; scripts/build-bom.py reads this table for the BOM of each release file, GitHub issue
-# #285). IBM Plex Sans is the web version's UI font; Carlito stands in for Calibri in the desktop app.
+# The data, fonts and icons bundled for each build. scripts/build-bom.py also reads
+# this table for the inventory of each release file (GitHub issue #285).
 def bundled_parts(build):
     ecma = "Ecma テキスト著作権ポリシー"
     parts = [("ECMA-376 presetShapeDefinitions.xml", "図形（プリセット図形）の輪郭の定義", ecma, None),
              ("ECMA-376 presetTableStyles.xml", "Excel の組み込みテーブル スタイルの定義", ecma, None),
              ("ECMA-376 presetCellStyles.xml", "Excel の組み込みセルのスタイルの定義", ecma, None)]
     parts.append(("ECMA-376 OfficeOpenXML-WordprocessingMLArtBorders.zip", "Word のページの絵柄罫線の絵" + ("（`assets/artborders/` に PNG を 1 枚ずつ、改変せずに）" if build == "web" else ""), ecma, None))
-    if build == "web":
-        parts.append(("IBM Plex Sans", "UI の文字（Web 版）", "SIL Open Font License 1.1", "OFL-1.1"))
-    else:
+    if build in ("web", "android", "ios"):
+        parts.append(("IBM Plex Sans", "UI の文字", "SIL Open Font License 1.1", "OFL-1.1"))
+    if build != "web":
         parts.append(("Carlito", "Calibri が入っていないときの代わりの文字", "SIL Open Font License 1.1", "OFL-1.1"))
     if build != "web":
         # The transition sounds (crates/ibis-formats/sounds/): CC0 sounds of Kenney and of OpenGameArt's authors, and five of ibis inc.'s own; the web version carries none (it fetches them).
@@ -230,6 +234,40 @@ def write(build):
                 own_texts.append((f"{p['name']} {p['version']}（{lic}）", open(path, encoding="utf-8", errors="replace").read().strip()))
                 break
 
+    # Preserve the upstream wording, including attribution that is not a copyright line.
+    upstream_notices = {}
+    for package in packages:
+        name = package["name"]
+        folder = os.path.dirname(package["manifest_path"])
+        filenames = []
+        if name == "apache-avro" or name == "subsetter":
+            filenames = ["NOTICE"]
+        elif re.fullmatch(r"(arrow-.+|parquet)", name) and os.path.isfile(os.path.join(folder, "NOTICE.txt")):
+            filenames = ["NOTICE.txt"]
+        elif name == "ring":
+            filenames = ["LICENSE", "LICENSE-BoringSSL", "LICENSE-other-bits"]
+        elif name == "turbo-dom-layout":
+            # The browser HTML renderer links these fonts as bytes into the app.
+            filenames = ["assets/fonts/" + path for path in (
+                "NOTICE.md",
+                "inter/LICENSE.txt",
+                "roboto/OFL.txt",
+                "liberation-serif/LICENSE",
+                "pt-serif/OFL.txt",
+                "fira-code/OFL.txt",
+                "ibm-plex-mono/OFL.txt",
+            )]
+        for filename in filenames:
+            with open(os.path.join(folder, filename), encoding="utf-8") as source:
+                notice = source.read().strip()
+            if name == "subsetter":
+                # The font fixtures are development inputs, not part of the crate's library.
+                notice, separator, _ = notice.partition("\n# Fonts\n")
+                if not separator:
+                    raise ValueError("subsetter NOTICE changed; review the font attribution boundary")
+                notice = notice.rstrip()
+            upstream_notices.setdefault(notice, []).append(f"{name} {package['version']} / {filename}")
+
     ecma = open(os.path.join(ROOT, "crates", "ibis-formats", "data", "ECMA-NOTICE.txt"), encoding="utf-8").read().strip()
     # The art page borders' pictures: the desktop app reads them from the zip
     # in its Resources; the web version serves its PNG files one by one.
@@ -317,6 +355,9 @@ def write(build):
     md += ["", "## 単一のライセンス（MIT・Apache-2.0 以外）の部品のライセンス本文", ""]
     for name, text in own_texts:
         md += [f"### {name}", "", "```text", text, "```", ""]
+    md += ["", "## 依存元の帰属表示と個別ライセンス", ""]
+    for notice, sources in upstream_notices.items():
+        md += ["### " + ", ".join(sources), "", "```text", notice, "```", ""]
     md += ["", "## ライセンス本文", "", "複数のライセンスから選べる部品は、MIT または Apache-2.0 を選んでいます。", ""]
     for ident, text in texts:
         md += [f"### {ident}", "", "```text", text, "```", ""]

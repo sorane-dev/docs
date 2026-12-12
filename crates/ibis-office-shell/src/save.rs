@@ -158,6 +158,22 @@ impl BaseEditor {
         crate::format::with_format!(self, model_for_save(self))
     }
 
+    /// Use the source editor's text for native source-format saves.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn source_bytes_to_save(
+        &self,
+        name: &str,
+        source: &ibis_formats::Source,
+    ) -> Option<Result<crate::format::FileBytes, String>> {
+        use ibis_formats::save_format::{SaveFormat, choose};
+        match choose(self.save_facts(), name).ok()? {
+            SaveFormat::Lawtext | SaveFormat::LawXml | SaveFormat::Markdown => {
+                crate::format::with_format!(self, source_bytes_for_name(self, name, source))
+            }
+            _ => None,
+        }
+    }
+
     /// The format refuses a save for now (a presentation's master view is closed first): told in the status bar, before any
     /// dialog asks where to save (the master view's page is a file of its own with no path, so ⌘S would ask a name first and
     /// refuse only after it). True when refused.
@@ -342,6 +358,10 @@ impl BaseEditor {
         }
         #[cfg(not(target_family = "wasm"))]
         self.confirm_signature_output(RefusedWay::Save, window, cx, |this, window, cx| {
+            if this.path.as_deref().is_some_and(is_database_workbook_path) {
+                this.save_as_then_confirmed(window, cx, |_, _, _| {});
+                return;
+            }
             // A file opened read-only for its password to modify, or with the read-only attribute, is not written over: 名前を付けて保存 (as Office does).
             match this.path.clone().filter(|_| this.can_overwrite_own_file()) {
                 Some(path) => this.after_save_loss_confirmed(path.clone(), window, cx, Box::new(move |this, window, cx| {
@@ -919,11 +939,17 @@ impl BaseEditor {
         let source = self.source.clone().ok_or(crate::i18n::text("_shell.saving-new-documents-is-not-yet-supported").to_string())?;
         // What is written under the name: the one choice of every save (`ibis_doc_service::save_bytes`, `ibis_formats::save_format`): the format's own package, or what
         // the name says (a workbook saved as .csv is the sheet shown, as Excel's 「CSV UTF-8」); a name of a format this document is not written as is refused.
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let (made, may_protect) = if self.visio_draft {
             (Made::Bytes(self.visio_bytes()?), false)
+        } else if let Some(source_bytes) = self.source_bytes_to_save(&name, &source) {
+            let source_bytes = source_bytes?;
+            if let Some(note) = source_bytes.note {
+                self.save_note = note;
+            }
+            (Made::Bytes(source_bytes.bytes), source_bytes.protect)
         } else {
             let progress = self.progress.clone();
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let planned = {
                 let model = self.presentation_for_save();
                 let request = ibis_doc_service::save_bytes::SaveRequest { model: &model, source: Some(&source), name: &name, facts: self.save_facts(), sheet: self.save_sheet(), copy: false };

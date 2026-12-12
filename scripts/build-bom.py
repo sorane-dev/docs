@@ -18,7 +18,7 @@
 #   the absolute path of the machine that wrote the BOM;
 # - the data, fonts and icons bundled (scripts/gen-web-licenses.py's bundled_parts, the table of the licence disclosure);
 # - the files in the payload with their SHA-256, and the shared libraries an ELF names;
-# - for the Web file, the npm packages of package-lock.json with the scope "excluded" (they build or test www/, none is in the file);
+# - for the Web file, the npm packages of package-lock.json with the scope "excluded" (they build, test or ship outside www/pkg);
 # - (CBOM) the cryptographic algorithms and protocols the code linked in uses, reviewed in the source (CRYPTO_RECORDS). A crate that uses a
 #   cryptographic crate directly and has no record stops the run: its use is to be reviewed and recorded first.
 # The inventory is marked incomplete (what the OS or the runtime provides is outside it). The same file gives the same BOM, byte for byte.
@@ -33,22 +33,24 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import subprocess
-import tomllib
 import uuid
 from urllib.parse import quote
-import zipfile
+
+from bom_payload import zip_components
 
 # platform: (the line of crates/build-version.txt, Cargo target, the packages built, no default features, the build of the licence table)
 PLATFORMS = {
-    "linux-x64-appimage": ("Linux", "x86_64-unknown-linux-gnu", ("ibis-office-app", "ibis-appimage"), False, "linux"),
+    "linux-x64-appimage": ("Linux", "x86_64-unknown-linux-gnu", ("ibis-office-app", "ibis-office-updater", "ibis-appimage"), False, "linux"),
     "flatpak-x64": ("Linux", "x86_64-unknown-linux-gnu", ("ibis-office-app",), False, "linux"),
     "flatpak-arm64": ("Linux", "aarch64-unknown-linux-gnu", ("ibis-office-app",), False, "linux"),
     "macos-arm64": ("macOS", "aarch64-apple-darwin", ("ibis-office-app", "ibis-office-updater"), False, "macos"),
     "windows-x64": ("Windows", "x86_64-pc-windows-msvc", ("ibis-office-app", "ibis-office-updater", "ibis-mcp"), False, "windows"),
     "windows-arm64": ("Windows", "aarch64-pc-windows-msvc", ("ibis-office-app", "ibis-office-updater", "ibis-mcp"), False, "windows"),
-    "wasm": ("wasm", "wasm32-unknown-unknown", ("ibis-office-app",), False, "web"),
+    "android-arm64": ("Android", "aarch64-linux-android", ("ibis-office-app",), True, "android"),
+    "ios-arm64": ("iOS", "aarch64-apple-ios", ("ibis-office-app",), True, "ios"),
+    "wasm": ("wasm", "wasm32-unknown-unknown", ("ibis-office-app", "ibis-heic-web", "ibis-ocr-web", "ibis-codec-web",
+                                             "ibis-c2pa-web", "ibis-asr-web", "ibis-spelling-web", "ibis-wgpu-viewport"), False, "web"),
 }
 PACKAGE = re.compile(r"(\d+)\s*(\S+) v(\S+)(?: \((.*)\))?")
 # The GPUI forks published on GitHub (scripts/publishForks.sh's FORKS).
@@ -58,7 +60,8 @@ FORKS = ("gpui-component", "gpui-base", "gpui-pre", "gpui-pre-apple", "gpui-pre-
 # is the implementation, not a use).
 CRYPTO_CRATES = {"aead", "aegis", "aes", "aes-gcm", "blake2", "blake3", "cbc", "chacha20", "chacha20poly1305", "ctr", "des", "ecb", "ecdsa",
                  "ed25519-dalek", "hkdf", "hmac", "md-5", "md5", "native-tls", "openssl", "p256", "p384", "pbkdf2", "rc4", "rfc6979", "ring",
-                 "rsa", "rustls", "sha1", "sha2", "sha3", "sm2", "sm3", "sm4"}
+                 "rsa", "rustls", "sha1", "sha2", "sha3", "sm2", "sm3", "sm4", "aes-kw", "argon2", "c2pa_raw_crypto", "cx448", "dsa", "eax",
+                 "elliptic-curve", "fn-dsa", "k256", "ml-dsa", "ml-kem", "ocb3", "p521", "pgp", "primeorder", "sha1-checked", "slh-dsa"}
 
 
 def bundled_parts(build):
@@ -97,9 +100,23 @@ def crate_licenses(package):
 
 
 def lock_checksums():
-    """The SHA-256 of each crates.io crate, from Cargo.lock."""
-    lock = tomllib.loads(Path("Cargo.lock").read_text(encoding="utf-8"))
-    return {(p["name"], p["version"]): p["checksum"] for p in lock.get("package", ()) if "checksum" in p}
+    """Read the scalar fields that Cargo writes in each generated lockfile entry."""
+    lock = Path("Cargo.lock").read_text(encoding="utf-8")
+    entries = re.split(r"^\[\[package\]\][ \t]*$", lock, flags=re.MULTILINE)[1:]
+    if not entries:
+        raise ValueError("no package entries in Cargo.lock")
+    checksums = {}
+    for entry in entries:
+        fields = dict(re.findall(r'^([a-z]+) = "([^"\n]*)"$', entry, flags=re.MULTILINE))
+        if not fields.get("source", "").startswith("registry+"):
+            continue
+        identity = fields["name"], fields["version"]
+        checksum = fields.get("checksum", "")
+        if not re.fullmatch(r"[0-9a-f]{64}", checksum):
+            raise ValueError(f"missing or invalid Cargo checksum for {identity}")
+        if checksums.setdefault(identity, checksum) != checksum:
+            raise ValueError(f"conflicting Cargo checksums for {identity}")
+    return checksums
 
 
 def local_source(origin):
@@ -249,26 +266,6 @@ def add_payload(appdir, components, edges, namespace):
         components[ref] = component
 
 
-def add_zip_payload(archive, components):
-    with zipfile.ZipFile(archive) as payload:
-        for entry in payload.infolist():
-            if entry.is_dir():
-                continue
-            name = entry.filename
-            ref = f"ibisoffice:archive:file:{quote(name, safe='/')}"
-            if ref in components:
-                raise ValueError(f"duplicate ZIP entry: {name}")
-            component = {"type": "file", "bom-ref": ref, "name": name}
-            with payload.open(entry) as stream:
-                if stat.S_ISLNK(entry.external_attr >> 16):
-                    component["properties"] = [
-                        {"name": "ibisOffice:archive:symlinkTarget", "value": stream.read().decode("utf-8")},
-                    ]
-                else:
-                    component["hashes"] = [{"alg": "SHA-256", "content": stream_sha256(stream)}]
-            components[ref] = component
-
-
 def add_bundled(build, components, edges, app_ref):
     """The data, fonts and icons of the licence disclosure's table, each with its licence."""
     material = Path("crates/ibis-office-shell/icons/material/README.md")
@@ -285,18 +282,28 @@ def add_bundled(build, components, edges, app_ref):
 
 
 def add_npm(components):
-    """The npm packages of package-lock.json: they build (tsc) or test www/, and none of them is shipped, so their scope is "excluded"."""
+    """Inventory dependencies outside the generated www/pkg archive."""
     lock = json.loads(Path("package-lock.json").read_text(encoding="utf-8"))
+    site_packages = {
+        "@sqlite.org/sqlite-wasm": "www/access-app/generated/",
+        "fflate": "www/access-app/generated/",
+        "three": "www/mesh-preview/vendor/",
+        "web-ifc": "www/mesh-preview/vendor/ifc/",
+    }
     for where, package in sorted(lock.get("packages", {}).items()):
         if not where.startswith("node_modules/"):
             continue
-        if not package.get("dev"):
-            raise ValueError(f"{where} is not a dev dependency: review whether it is in the Web file")
         name = where.split("node_modules/")[-1]
+        if package.get("dev"):
+            use = "Builds or tests www/; not in the archive"
+        elif name in site_packages:
+            use = f"Published under {site_packages[name]}, outside the www/pkg archive"
+        else:
+            raise ValueError(f"{where} is not a dev dependency: review whether it is in the Web file")
         version = package["version"]
         purl = f"pkg:npm/{quote(name, safe='/')}@{version}"
         component = {"type": "library", "bom-ref": purl, "name": name, "version": version, "purl": purl, "scope": "excluded",
-                     "properties": [{"name": "ibisOffice:npm", "value": "dev: builds or tests www/, not in the file"}]}
+                     "properties": [{"name": "ibisOffice:npm", "value": use}]}
         if package.get("license"):
             component["licenses"] = [{"expression": package["license"]}]
         algorithm, _, digest = package.get("integrity", "").partition("-")
@@ -341,9 +348,19 @@ CRYPTO_RECORDS = [
     ("ibis-ooxml", ("sha1", "sha2"), "crates/ibis-ooxml/src/signature/x509.rs",
      "verification of the digital signatures of an OPC package (XML-DSig, RSASSA-PKCS1-v1_5; the certificate is not judged)",
      {"RSASSA-PKCS1-v1_5": algorithm("signature", ["verify"]), **hashes("SHA-1", "SHA-256", "SHA-384", "SHA-512")}, None),
+    ("ibis-ooxml", ("rsa", "sha2"), "crates/ibis-ooxml/src/signatures.rs", "Verify RSA-PSS signatures in OOXML SignedInfo",
+     {"RSA-PSS-SHA-256": algorithm("signature", ["verify"], parameters="SHA-256/MGF1-SHA-256/salt-length-32")}, None),
     ("ibis-pdf", ("aes", "cbc", "md-5", "sha2"), "crates/ibis-pdf/src/crypt.rs",
      "PDF Standard Security Handler decryption and password/key processing",
      {**aes("cbc", ["decrypt"], 128, 256), "RC4": algorithm("stream-cipher", ["decrypt"]), **hashes("MD5", "SHA-256", "SHA-384", "SHA-512")}, None),
+    ("ibis-pdf", ("rsa", "p256", "p384", "ml-dsa", "slh-dsa", "fn-dsa"), "crates/ibis-pdf/src/signature_cms.rs",
+     "Verify detached CMS signatures in PDF documents",
+     {"RSASSA-PKCS1-v1_5": algorithm("signature", ["verify"]),
+      **{f"ECDSA-P-{bits}-SHA-{bits}": algorithm("signature", ["verify"], parameters=f"P-{bits}") for bits in (256, 384)},
+      **{f"ML-DSA-{level}": algorithm("signature", ["verify"], parameters=level) for level in ("44", "65", "87")},
+      **{f"SLH-DSA-{hash_name}-{variant}": algorithm("signature", ["verify"], parameters=variant)
+         for hash_name in ("SHA2", "SHAKE") for variant in ("128s", "128f", "192s", "192f", "256s", "256f")},
+      **{f"FN-DSA-{level}": algorithm("signature", ["verify"], parameters=level) for level in ("512", "1024")}}, None),
     ("ibis-ofd", ("sm2", "sm3"), "crates/ibis-ofd/src/signature.rs",
      "OFD signature value and reference digest verification",
      {"SM2-with-SM3": algorithm("signature", ["verify"]), "SM3": algorithm("hash", ["digest"])}, None),
@@ -381,6 +398,42 @@ CRYPTO_RECORDS = [
      "random numbers of rand's ChaCha-based generator (not for keys of ibisOffice)", {"ChaCha": algorithm("drbg", ["generate"])}, None),
     ("rust-embed-utils", ("sha2",), "crate:rust-embed-utils src/lib.rs",
      "SHA-256 of the files embedded in the binary (metadata)", hashes("SHA-256"), None),
+    ("ibis-asr", ("sha2",), "crates/ibis-asr/src/models.rs", "Speech model file integrity", hashes("SHA-256"), None),
+    ("ibis-ocr", ("sha2",), "crates/ibis-ocr/src/models.rs", "OCR model file integrity", hashes("SHA-256"), None),
+    ("ibis-doc-model", ("sha2",), "crates/ibis-doc-model/src/external_reconcile.rs", "Fingerprint external data for reconciliation", hashes("SHA-256"), None),
+    ("ibis-lawtext", ("sha2",), "crates/ibis-lawtext/src/lib.rs", "Fingerprint source law XML", hashes("SHA-256"), None),
+    ("sorane-egov-filing", ("sha2",), "crates/sorane-egov-filing/src/xmldsig_sign.rs", "Digest the canonical XML for XMLDSig", hashes("SHA-256"), None),
+    ("sorane-egov-filing", ("sha2",), "crates/sorane-egov-filing/src/client.rs", "PKCE S256 challenge", hashes("SHA-256"), None),
+    ("sorane-vc", ("p256", "sha2"), "crates/sorane-vc/src/sd_jwt.rs", "SD-JWT VC ECDSA P-256 signatures and disclosure digests",
+     {"ECDSA-P-256-SHA-256": algorithm("signature", ["sign", "verify"], parameters="P-256"), **hashes("SHA-256")}, None),
+    ("sorane-identity", ("rsa", "sha1", "sha2"), "crates/sorane-identity/src/passport_signature.rs",
+     "ICAO 9303 passport Passive Authentication",
+     {"RSASSA-PKCS1-v1_5": algorithm("signature", ["verify"]), **hashes("SHA-1", "SHA-256")}, None),
+    ("sorane-identity", ("aes",), "crates/sorane-identity/src/passport_card.rs",
+     "ICAO 9303 passport PACE secure messaging", aes("cbc", ["encrypt", "decrypt"], 128, 256), None),
+    ("sorane-pki", ("aes-gcm", "hkdf", "ml-kem", "sha2", "sha3"), "crates/sorane-pki/src/age_crypto.rs",
+     "age v1 file encryption and X25519/ML-KEM-768 hybrid key agreement",
+     {"X25519": algorithm("key-agree", ["keyderive"]), "HKDF-SHA-256": algorithm("kdf", ["keyderive"]),
+      "ML-KEM-768": algorithm("kem", ["encapsulate", "decapsulate"], parameters="768"),
+      "ChaCha20-Poly1305": algorithm("ae", ["encrypt", "decrypt"]), **hashes("SHA3-256")}, None),
+    ("sorane-pki", ("ed25519-dalek", "ml-dsa", "slh-dsa", "fn-dsa"), "crates/sorane-pki/src/detached_sig.rs",
+     "Detached signatures in OpenPGP and SSH signature containers",
+     {"Ed25519": algorithm("signature", ["sign", "verify"]), "ML-DSA-65": algorithm("signature", ["sign", "verify"], parameters="65"),
+      "SLH-DSA-SHA2-128f": algorithm("signature", ["sign", "verify"], parameters="128f"),
+      "FN-DSA-512": algorithm("signature", ["sign", "verify"], parameters="512")}, None),
+    ("ibis-office-updater", ("ring", "ml-dsa", "slh-dsa", "fn-dsa"), "crates/ibis-office-updater/src/signed_manifest.rs",
+     "Verify signed update manifests and digest downloaded artifacts",
+     {"Ed25519": algorithm("signature", ["verify"]), "ML-DSA-65": algorithm("signature", ["verify"], parameters="65"),
+      "SLH-DSA-SHA2-128f": algorithm("signature", ["verify"], parameters="128f"),
+      "SLH-DSA-SHA2-256f": algorithm("signature", ["verify"], parameters="256f"),
+      "FN-DSA-512": algorithm("signature", ["verify"], parameters="512"), **hashes("SHA-256")}, None),
+    ("c2pa", ("sha2",), "crate:c2pa src/crypto/time_stamp/verify.rs", "Digest C2PA timestamp input and verify its message imprint",
+     hashes("SHA-256", "SHA-384", "SHA-512"), None),
+    ("rustls-webpki", ("ring",), "crate:rustls-webpki src/ring_algs.rs", "Verify X.509 certificate signatures for TLS",
+     {"RSASSA-PKCS1-v1_5": algorithm("signature", ["verify"]), "ECDSA-P-256-SHA-256": algorithm("signature", ["verify"], parameters="P-256")}, None),
+    ("rmcp", ("sha2",), "crate:rmcp src/model/skill.rs", "Fingerprint skill contents", hashes("SHA-256"), None),
+    *((package, ("rustls",), f"crate:{package}", "HTTPS or TLS stream transport through rustls", {"TLS": TLS}, None)
+      for package in ("hyper-rustls", "reqwest", "tokio-rustls", "ureq")),
 ]
 # What the browser does for the Web version (no crypto crate shows it).
 WEB_RECORDS = [
@@ -486,20 +539,22 @@ def main():
         add_payload(args.appdir, components, edges, "flatpak")
         payload_scope = "Flatpak application files and ELF DT_NEEDED; Freedesktop runtime inventory is outside scope."
     else:
-        add_zip_payload(args.image, components)
-        payload_scope = "ZIP payload entries and symlinks; native system linkage (Windows DLLs, macOS frameworks) is outside scope."
+        payload = zip_components(args.image)
+        components.update(payload)
+        edges[app_ref].update(payload)
+        payload_scope = "ZIP payload entries and symlinks; native system linkage is outside scope."
         if args.platform == "wasm":
             add_npm(components)
             payload_scope = ("Generated www/pkg WASM and glue files; the browser, deployed Worker and site assets are outside scope. "
-                             "No npm package is in the file: those of package-lock.json (scope excluded) build or test www/.")
+                             "npm packages build, test or ship separately from www/pkg (scope excluded).")
     scope = ("Target Cargo normal dependencies, excluding build/dev dependencies and proc macros; the bundled data, fonts and icons of "
              "the licence disclosure. " + payload_scope)
     image_hash = sha256(args.image)
     sbom = inventory(args.platform, image_hash, components, edges, scope, app_ref)
     add_crypto(args.platform, components, edges, app_ref)
     cbom = inventory(args.platform, image_hash, components, edges, scope +
-                     " Cryptography: the uses reviewed in the source of every crate that uses a cryptographic crate directly, the "
-                     "updater's and downloads' HTTPS and SHA-256 (the OS's tools), and the browser's for the Web file.", app_ref)
+                     " Cryptography: reviewed source records for target dependencies and relevant platform services. "
+                     "Runtime-selected implementations, negotiated parameters and host tool versions are outside scope.", app_ref)
     args.output.mkdir(parents=True, exist_ok=True)
     for kind, data in (("sbom", sbom), ("cbom", cbom)):
         # actions/attest-sbom takes a CycloneDX BOM only with a serialNumber ("Unsupported SBOM format", 0.8.11). The same

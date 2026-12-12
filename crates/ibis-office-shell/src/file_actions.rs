@@ -1048,14 +1048,16 @@ impl BaseEditor {
         }
         // What is written under the copy's name: the one choice of every save (`ibis_doc_service::save_bytes`), as a save under that name.
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let planned = {
+        let (made, may_protect) = if let Some(source_bytes) = self.source_bytes_to_save(&name, &source) {
+            let source_bytes = source_bytes?;
+            (Made::Bytes(source_bytes.bytes), source_bytes.protect)
+        } else {
             let model = self.presentation_for_save();
             let request = ibis_doc_service::save_bytes::SaveRequest { model: &model, source: Some(&source), name: &name, facts: self.save_facts(), sheet: self.save_sheet(), copy: true };
-            ibis_doc_service::save_bytes::plan(&request)
-        };
-        let (made, may_protect) = match planned.map_err(crate::save::save_error_text)? {
-            ibis_doc_service::save_bytes::Planned::Bytes(other) => (Made::Bytes(other.bytes), other.protect),
-            ibis_doc_service::save_bytes::Planned::Package => (Made::Package(self.presentation_for_save().into_owned()), true),
+            match ibis_doc_service::save_bytes::plan(&request).map_err(crate::save::save_error_text)? {
+                ibis_doc_service::save_bytes::Planned::Bytes(other) => (Made::Bytes(other.bytes), other.protect),
+                ibis_doc_service::save_bytes::Planned::Package => (Made::Package(model.into_owned()), true),
+            }
         };
         // A signed file that was edited: the copy is written without the signatures (as a save is).
         let other_kind = self.path.as_deref().and_then(|own| own.extension()).map(|e| e.to_ascii_lowercase()) != path.extension().map(|e| e.to_ascii_lowercase());
