@@ -906,7 +906,6 @@ impl<'a> Importer<'a> {
                     |picture, original, frame, matrix| {
                         shared::warp_group_picture(
                             self.presentation,
-                            &mut self.remaining_warp,
                             picture,
                             original,
                             frame,
@@ -1543,6 +1542,8 @@ fn read_borders(bytes: &[u8]) -> Result<[Option<FlowBorder>; 4], Error> {
             },
             space: 0,
             art: None,
+            auto: false,
+            theme: None,
         });
     }
     Ok(borders)

@@ -1,10 +1,10 @@
 # soraneDocs と upstream ibisOffice（main）の差分
 
-2026-12-09 時点。比較対象は upstream [`ibisjp/ibis-office`](https://github.com/ibisjp/ibis-office)（`v0.8.11` 配布物および本リポジトリ `main` 追跡コミット [`a82e96c3`](https://github.com/ibisjp/ibis-office/commit/a82e96c3)）と [`sorane-dev/docs` (`sorane`)](https://github.com/sorane-dev/docs)。
+2026-12-12 時点。比較対象は upstream [`ibisjp/ibis-office`](https://github.com/ibisjp/ibis-office)（`v0.8.12` 配布物および本リポジトリ `main` 追跡コミット [`97a79042`](https://github.com/ibisjp/ibis-office/commit/97a79042)）と [`sorane-dev/docs` (`sorane`)](https://github.com/sorane-dev/docs)。
 
 ## 配布物・コード規模の目安
 
-| 対象 | ibisOffice (`v0.8.11`) | soraneDocs (`sorane` CI) | 差分目安 |
+| 対象 | ibisOffice (`v0.8.12`) | soraneDocs (`sorane` CI) | 差分目安 |
 | --- | ---: | ---: | ---: |
 | macOS | 66.64 MiB (`.zip`) | 80.28 MiB (`desktop-ci-macos-arm64`※) | +13.6 MiB (+20%) |
 | Linux AppImage | 74.56 MiB (`.AppImage`) | 95.79 MiB (`desktop-ci-linux-x64`※) | +21.2 MiB (+28%) |

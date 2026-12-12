@@ -36,13 +36,8 @@ BUILDS = {
     "windows": (os.path.join(ROOT, "crates", "ibis-office-app", "windows", "license.md"), "x86_64-pc-windows-msvc", "Windows 版"),
 }
 # What each build ships besides the app: the AppImage's runtime is in the Linux one.
-EXTRA_PACKAGES = {
-    "web": ["ibis-heic-web", "ibis-ocr-web", "ibis-codec-web", "ibis-c2pa-web", "ibis-asr-web", "ibis-spelling-web"],
-    "macos": ["ibis-office-updater"],
-    "windows": ["ibis-office-updater"],
-    "linux": ["ibis-appimage", "ibis-office-updater"],
-}
-OWN = {"ibis-heic-web", "ibis-ocr", "ibis-ocr-web", "ibis-codec-web", "ibis-c2pa-web", "ibis-asr", "ibis-asr-web", "ibis-spelling-web", "ibis-office-app", "ibis-office-shell", "ibis-office-pptx", "ibis-office-docx", "ibis-office-xlsx", "ibis-office-render", "ibis-office-base", "ibis-office-macros", "ibis-doc-model", "ibis-formats", "ibis-emf", "ibis-eot", "ibis-imgdiff", "ibis-appimage"}
+EXTRA_PACKAGES = {"linux": ["ibis-appimage"]}
+OWN = {"ibis-office-app", "ibis-office-shell", "ibis-office-pptx", "ibis-office-docx", "ibis-office-xlsx", "ibis-office-render", "ibis-office-base", "ibis-doc-model", "ibis-formats", "ibis-emf", "ibis-eot", "ibis-imgdiff", "ibis-appimage"}
 
 
 def run(*args):
@@ -60,7 +55,7 @@ def crates(target, extra=(), mobile=False):
         m = re.match(r"(\S+) v(\S+)", line.strip())
         if m:
             names.add((m.group(1), m.group(2)))
-    meta = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", target))
+    meta = json.loads(run("cargo", "metadata", "--locked", "--filter-platform", target, "--format-version", "1"))
     by_id = {(p["name"], p["version"]): p for p in meta["packages"]}
     out = []
     for name, version in sorted(names):
@@ -121,12 +116,41 @@ def main():
         write(build)
 
 
+# The data, fonts and icons bundled (name, use, the licence as the disclosure writes it, its SPDX expression or None), for a build: web,
+# macos, linux, or windows (no license.md of its own; scripts/build-bom.py reads this table for the BOM of each release file, GitHub issue
+# #285). IBM Plex Sans is the web version's UI font; Carlito stands in for Calibri in the desktop app.
+def bundled_parts(build):
+    ecma = "Ecma テキスト著作権ポリシー"
+    parts = [("ECMA-376 presetShapeDefinitions.xml", "図形（プリセット図形）の輪郭の定義", ecma, None),
+             ("ECMA-376 presetTableStyles.xml", "Excel の組み込みテーブル スタイルの定義", ecma, None),
+             ("ECMA-376 presetCellStyles.xml", "Excel の組み込みセルのスタイルの定義", ecma, None)]
+    parts.append(("ECMA-376 OfficeOpenXML-WordprocessingMLArtBorders.zip", "Word のページの絵柄罫線の絵" + ("（`assets/artborders/` に PNG を 1 枚ずつ、改変せずに）" if build == "web" else ""), ecma, None))
+    if build == "web":
+        parts.append(("IBM Plex Sans", "UI の文字（Web 版）", "SIL Open Font License 1.1", "OFL-1.1"))
+    else:
+        parts.append(("Carlito", "Calibri が入っていないときの代わりの文字", "SIL Open Font License 1.1", "OFL-1.1"))
+    if build != "web":
+        # The transition sounds (crates/ibis-formats/sounds/): CC0 sounds of Kenney and of OpenGameArt's authors, and five of ibis inc.'s own; the web version carries none (it fetches them).
+        parts.append(("画面切り替えの音 18 種（Kenney・OpenGameArt の作者の音と ibis inc. の音）", "プレゼンテーションの画面切り替えの音（実行ファイルに埋め込み）", "CC0-1.0（ibis inc. 自作の 5 種は本体と同じ）", "CC0-1.0"))
+    if build in ("web", "linux"):
+        # K0129 Q3: the UI fonts of Hindi, Thai, Arabic and Hebrew (crates/ibis-office-app/fonts/noto/), for the web and Linux builds (Windows and macOS use the system's).
+        parts.append(("Noto Sans Devanagari・Thai・Arabic・Hebrew", "UI の言語が hi・th・ar・he のときの文字（OS に書体が無いとき。実行ファイルに埋め込み）" if build != "web" else "UI の言語が hi・th・ar・he のときの文字（wasm に埋め込み）", "SIL Open Font License 1.1", "OFL-1.1"))
+    parts.append(("Hancom の HWP 5.0・HWPX 公開仕様", "HWP・HWPX の取り込み（仕様書を参考にした実装。部品は含まない）", "Hancom の公開文書の利用条件（表示：본 제품은 한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.）", None))
+    gjs = "Unicode-3.0 AND BSD-3-Clause AND Apache-2.0 AND MIT AND CC0-1.0"
+    parts.append(("GJS 異体字クラスタ 基本版（dict20261129d）", "氏名の名寄せで確認が必要な異体字の候補（`IBIS.FIELDMATCH`。実行ファイルに埋め込み）", gjs, gjs))
+    # GitHub issue #378: the sRGB ICC profile a PDF/A's OutputIntent carries is krilla's own (krilla-0.8.2/icc/sRGB-v4.icc, from saucecontrol's Compact-ICC-Profiles, CC0), compiled into
+    # krilla in every build; not a file of this repository.
+    parts.append(("Compact ICC Profiles の sRGB-v4.icc（krilla に同梱）", "PDF/A の書き出しの出力の意図（OutputIntent）の色のプロファイル（krilla が実行ファイルに埋め込む）", "CC0-1.0", "CC0-1.0"))
+    parts.append(("Lucide", "アイコン（`assets/icons/`）" if build == "web" else "アイコン（実行ファイルに埋め込み）", "ISC", "ISC"))
+    # Material Symbols: the chrome's icons (crates/ibis-office-shell/icons/material/), embedded in the binary on both builds.
+    parts.append(("Material Symbols（Google）", "タイトル行・メニュー・ツールバー・サイドバーのアイコン（実行ファイルに埋め込み）", "Apache-2.0", "Apache-2.0"))
+    return parts
+
+
 def write(build):
     out_path, target, label = BUILDS[build]
-    out_path = os.environ.get("IBIS_THIRD_PARTY_NOTICES", out_path)
-    mobile = build in ("android", "ios")
-    plex_bundled = build == "web" or mobile
-    packages = crates(target, EXTRA_PACKAGES.get(build, ()), mobile)
+    out_path = os.environ.get("IBIS_THIRD_PARTY_NOTICES") or out_path
+    packages = crates(target, EXTRA_PACKAGES.get(build, ()), mobile=build in ("android", "ios"))
     licences = {}
     rows = []
     notices = []
@@ -206,78 +230,19 @@ def write(build):
                 own_texts.append((f"{p['name']} {p['version']}（{lic}）", open(path, encoding="utf-8", errors="replace").read().strip()))
                 break
 
-    # Preserve the upstream wording, including attribution that is not a copyright line.
-    upstream_notices = {}
-    for package in packages:
-        name = package["name"]
-        folder = os.path.dirname(package["manifest_path"])
-        filenames = []
-        if name == "apache-avro" or name == "subsetter":
-            filenames = ["NOTICE"]
-        elif re.fullmatch(r"(arrow-.+|parquet)", name) and os.path.isfile(os.path.join(folder, "NOTICE.txt")):
-            filenames = ["NOTICE.txt"]
-        elif name == "ring":
-            filenames = ["LICENSE", "LICENSE-BoringSSL", "LICENSE-other-bits"]
-        elif name == "turbo-dom-layout":
-            # The browser HTML renderer links these fonts as bytes into the app.
-            filenames = ["assets/fonts/" + path for path in (
-                "NOTICE.md",
-                "inter/LICENSE.txt",
-                "roboto/OFL.txt",
-                "liberation-serif/LICENSE",
-                "pt-serif/OFL.txt",
-                "fira-code/OFL.txt",
-                "ibm-plex-mono/OFL.txt",
-            )]
-        for filename in filenames:
-            with open(os.path.join(folder, filename), encoding="utf-8") as source:
-                notice = source.read().strip()
-            if name == "subsetter":
-                # The font fixtures are development inputs, not part of the crate's library.
-                notice, separator, _ = notice.partition("\n# Fonts\n")
-                if not separator:
-                    raise ValueError("subsetter NOTICE changed; review the font attribution boundary")
-                notice = notice.rstrip()
-            upstream_notices.setdefault(notice, []).append(f"{name} {package['version']} / {filename}")
-
     ecma = open(os.path.join(ROOT, "crates", "ibis-formats", "data", "ECMA-NOTICE.txt"), encoding="utf-8").read().strip()
     # The art page borders' pictures: the desktop app reads them from the zip
     # in its Resources; the web version serves its PNG files one by one.
     ecma_art = open(os.path.join(ROOT, "crates", "ibis-formats", "data", "artborders", "ECMA-NOTICE.txt"), encoding="utf-8").read().strip()
-    harunobu = open(os.path.join(ROOT, "crates", "ibis-doc-model", "HARUNOBU-MIT.txt"), encoding="utf-8").read().strip()
-    unicode_notice = open(os.path.join(ROOT, "crates", "ibis-doc-model", "UNICODE-LICENSE.txt"), encoding="utf-8").read().strip()
-    gjs = open(os.path.join(ROOT, "crates", "ibis-doc-model", "GJS-MIT.txt"), encoding="utf-8").read().strip()
     plex = open(os.path.join(ROOT, "crates", "ibis-office-app", "fonts", "OFL.txt"), encoding="utf-8").read().strip()
     carlito = open(os.path.join(ROOT, "crates", "ibis-office-render", "fonts", "carlito", "OFL.txt"), encoding="utf-8").read().strip()
-    assets = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", target))
+    assets = json.loads(run("cargo", "metadata", "--locked", "--filter-platform", target, "--format-version", "1"))
     lucide_dir = next(os.path.dirname(p["manifest_path"]) for p in assets["packages"] if p["name"] == "gpui-kit-assets")
     lucide = open(os.path.join(lucide_dir, "LICENSE-LUCIDE"), encoding="utf-8").read().strip()
 
-    # The data, fonts and icons bundled: IBM Plex Sans is the web version's
-    # UI font; Carlito stands in for Calibri in the desktop app.
-    bundled = [("ECMA-376 presetShapeDefinitions.xml", "図形（プリセット図形）の輪郭の定義", "Ecma テキスト著作権ポリシー"),
-               ("ECMA-376 presetTableStyles.xml", "Excel の組み込みテーブル スタイルの定義", "Ecma テキスト著作権ポリシー"),
-               ("ECMA-376 presetCellStyles.xml", "Excel の組み込みセルのスタイルの定義", "Ecma テキスト著作権ポリシー")]
-    bundled.append(("ECMA-376 OfficeOpenXML-WordprocessingMLArtBorders.zip", "Word のページの絵柄罫線の絵" + ("（`assets/artborders/` に PNG を 1 枚ずつ、改変せずに）" if build == "web" else ""), "Ecma テキスト著作権ポリシー"))
-    if plex_bundled:
-        bundled.append(("IBM Plex Sans", "UI の文字", "SIL Open Font License 1.1"))
-    if build != "web":
-        bundled.append(("Carlito", "Calibri が入っていないときの代わりの文字", "SIL Open Font License 1.1"))
-    if build != "web":
-        # The transition sounds (crates/ibis-formats/sounds/): CC0 sounds of Kenney and of OpenGameArt's authors, and five of ibis inc.'s own; the web version carries none (it fetches them).
-        bundled.append(("画面切り替えの音 18 種（Kenney・OpenGameArt の作者の音と ibis inc. の音）", "プレゼンテーションの画面切り替えの音（実行ファイルに埋め込み）", "CC0-1.0（ibis inc. 自作の 5 種は本体と同じ）"))
+    bundled = [(name, use, lic) for name, use, lic, _ in bundled_parts(build)]
     if build != "macos":
-        # K0129 Q3: the UI fonts of Hindi, Thai, Arabic and Hebrew (crates/ibis-office-app/fonts/noto/), for the web and Linux builds (Windows and macOS use the system's).
-        bundled.append(("Noto Sans Devanagari・Thai・Arabic・Hebrew", "UI の言語が hi・th・ar・he のときの文字（OS に書体が無いとき。実行ファイルに埋め込み）" if build != "web" else "UI の言語が hi・th・ar・he のときの文字（wasm に埋め込み）", "SIL Open Font License 1.1"))
         noto = {name: open(os.path.join(ROOT, "crates", "ibis-office-app", "fonts", "noto", name.lower(), "OFL.txt"), encoding="utf-8").read().strip() for name in ("Devanagari", "Thai", "Arabic", "Hebrew")}
-    bundled.append(("Hancom の HWP 5.0・HWPX 公開仕様", "HWP・HWPX の取り込み（仕様書を参考にした実装。部品は含まない）", "Hancom の公開文書の利用条件（表示：본 제품은 한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.）"))
-    bundled.append(("GJS 異体字クラスタ 基本版（dict20261129d）", "氏名の名寄せで確認が必要な異体字の候補（`IBIS.FIELDMATCH`。実行ファイルに埋め込み）", "Unicode-3.0 AND BSD-3-Clause AND Apache-2.0 AND MIT AND CC0-1.0"))
-    bundled.append(("Lucide", "アイコン（`assets/icons/`）" if build == "web" else "アイコン（実行ファイルに埋め込み）", "ISC"))
-    # Material Symbols: the chrome's icons (crates/ibis-office-shell/icons/material/),
-    # embedded in the binary on both builds.
-    bundled.append(("Material Symbols（Google）", "タイトル行・メニュー・ツールバー・サイドバーのアイコン（実行ファイルに埋め込み）", "Apache-2.0"))
-    bundled.append(("Unicode 15.0", "文字の表示可否データ", "Unicode-3.0"))
-    bundled.append(("異体字クラスターマップ", "異体字照合", "調製・提供 楠 正憲"))
     material_readme = open(os.path.join(ROOT, "crates", "ibis-office-shell", "icons", "material", "README.md"), encoding="utf-8").read()
     material_source = next((l[2:] for l in material_readme.splitlines() if l.startswith("- 出典")), "")
     vc_dir = os.path.join(ROOT, "crates", "ibis-doc-model", "data", "variant-clusters", "basic")
@@ -312,20 +277,8 @@ def write(build):
           "",
           "```text", ecma_art, "```",
           "",
-          *(["### IBM Plex Sans", "", "```text", plex, "```", ""] if plex_bundled else []),
-          *(["### Carlito", "", "```text", carlito, "```", ""] if build != "web" else []),
-          "### Harunobu",
-          "",
-          "```text", harunobu, "```",
-          "",
-          "### Unicode data",
-          "",
-          "```text", unicode_notice, "```",
-          "",
-          "### gjs character classification",
-          "",
-          "```text", gjs, "```",
-          "",
+          *(["### IBM Plex Sans", "", "```text", plex, "```", ""] if build == "web" else
+            ["### Carlito", "", "```text", carlito, "```", ""]),
           *(["### 画面切り替えの音（Kenney・OpenGameArt の作者の CC0 の音）", "",
              "Sounds of Kenney Vleugels (https://www.kenney.nl) and of qubodup and Cassie-OrbitGames on OpenGameArt, released as CC0 1.0 Universal (public domain dedication); changed only by "
              "cutting, fading, normalising and encoding as Ogg Vorbis. Sources, files and licence text: `crates/ibis-formats/sounds/`.", ""] if build != "web" else []),
@@ -342,6 +295,10 @@ def write(build):
           "```text", vc_notice, "```",
           "",
           *[line for name, text in vc_licenses for line in (f"#### {name}", "", "```text", text, "```", "")],
+          "### Compact ICC Profiles（sRGB-v4.icc）",
+          "",
+          "PDF/A の出力の意図の sRGB のプロファイルは、krilla 0.8.2 が同梱する https://github.com/saucecontrol/Compact-ICC-Profiles の sRGB-v4.icc を改変せずに使っています。CC0 1.0 Universal（著作権を放棄したもの）。",
+          "",
           "### Lucide",
           "",
           "```text", lucide, "```",
@@ -360,11 +317,7 @@ def write(build):
     md += ["", "## 単一のライセンス（MIT・Apache-2.0 以外）の部品のライセンス本文", ""]
     for name, text in own_texts:
         md += [f"### {name}", "", "```text", text, "```", ""]
-    md += ["", "## 依存元の帰属表示と個別ライセンス", ""]
-    for notice, sources in upstream_notices.items():
-        md += ["### " + ", ".join(sources), "", "```text", notice, "```", ""]
-    md += ["", "## ライセンス本文", "",
-           "選択可能な場合は MIT または Apache-2.0 を使用します。AND で結ばれた条件は併せて適用します。", ""]
+    md += ["", "## ライセンス本文", "", "複数のライセンスから選べる部品は、MIT または Apache-2.0 を選んでいます。", ""]
     for ident, text in texts:
         md += [f"### {ident}", "", "```text", text, "```", ""]
     os.makedirs(os.path.dirname(out_path), exist_ok=True)

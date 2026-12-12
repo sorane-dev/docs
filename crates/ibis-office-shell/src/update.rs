@@ -851,9 +851,17 @@ async fn offer(cx: &mut AsyncApp, version: String, zip: PathBuf, artifact: Optio
     while !asked_by_user && cx.update(|cx| any_unsaved(cx)) {
         cx.background_executor().timer(Duration::from_secs(30)).await;
     }
-    let buttons = vec![PromptButton::ok(i18n::text("fix.update.yes")), PromptButton::cancel(i18n::text("fix.update.no"))];
-    let detail = i18n::format("fix.update.found.detail", &[("version", &version), ("current", &CURRENT)]);
-    let answer = prompt(cx, PromptLevel::Info, i18n::text("fix.update.found").to_string(), detail, buttons).await;
+    let answer = if env("IBIS_UPDATE_AUTO_YES").as_deref() == Some("1") {
+        Some(0)
+    } else {
+        let buttons = vec![PromptButton::ok(i18n::text("fix.update.yes")), PromptButton::cancel(i18n::text("fix.update.no"))];
+        let mut detail = i18n::format("fix.update.found.detail", &[("version", &version), ("current", &CURRENT)]).to_string();
+        // Windows: files of the user's in the install folder stay, but they are better elsewhere (GitHub issue #136).
+        if let Some(count) = user_files_in_install_folder().filter(|n| *n > 0) {
+            detail = format!("{detail}\n\n{}", i18n::plural("fix.update.user-files", Some(count as u64), &[("count", &count.to_string())]));
+        }
+        prompt(cx, PromptLevel::Info, i18n::text("fix.update.found").to_string(), detail, buttons).await
+    };
     if answer != Some(0) {
         if let Some(log) = log_for(&version) {
             log.info("offer", "the user chose not to update now");

@@ -32,12 +32,12 @@ ibis-m-lang.workspace = true
 ruzstd = "0.9"
 csv = "1.4"
 flate2 = "1.1"
-unicode-segmentation = "1"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "arbitrary_precision"] }
 sha2 = "0.10"
 unicode-normalization = "0.1.26"
+unicode-segmentation = "1.13"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))'.dependencies]
 arrow-array = { version = "60", optional = true }

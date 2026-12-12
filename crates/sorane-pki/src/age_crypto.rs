@@ -1081,6 +1081,21 @@ fn chacha20poly1305_open(key: &[u8; 32], nonce12: [u8; 12], ciphertext: &[u8]) -
     chacha20poly1305_open_aad(key, nonce12, b"", ciphertext)
 }
 
+#[doc(hidden)]
+pub fn wycheproof_x25519(scalar: &[u8; 32], u_coord: &[u8; 32]) -> [u8; 32] {
+    x25519(scalar, u_coord)
+}
+
+#[doc(hidden)]
+pub fn wycheproof_chacha20poly1305_open_aad(
+    key: &[u8; 32],
+    nonce12: [u8; 12],
+    aad: &[u8],
+    ciphertext_and_tag: &[u8],
+) -> Result<Vec<u8>, String> {
+    chacha20poly1305_open_aad(key, nonce12, aad, ciphertext_and_tag)
+}
+
 fn stream_nonce(counter: u64, is_final: bool) -> [u8; 12] {
     let mut n = [0u8; 12];
     n[3..11].copy_from_slice(&counter.to_be_bytes());

@@ -13,6 +13,8 @@ sdk: org.freedesktop.Sdk
 command: ibisOffice
 
 finish-args:
+  # The network: the update check, the fonts' download, AI (a local server on 127.0.0.1 too) and IMAGE() run `curl` (GitHub issue #391).
+  - --share=network
   - --share=ipc
   - --socket=wayland
   - --socket=fallback-x11

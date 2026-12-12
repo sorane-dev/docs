@@ -124,18 +124,24 @@ ZIP 書き込みにはワークスペース既存の `ibis_ooxml::zip::Writer` �
 - 要素名・親要素名・`label` / `name` / `type` / `required` 等の属性や既存テキスト値から `FieldType`（`Text`, `Number`, `Date`, `Code`, `Boolean`）と表示ラベルを推定する。
 - `Signature` 要素配下や固定ヘッダ属性（`xmlns` 等）は編集対象から自動除外する。
 
-### 5.2 値注入・XML 再構築（`fill_skeleton_xml`）
+### 5.2 値注入・XML 再構築・シンタックスギャップ吸収（`fill_skeleton_xml` / `mapping.rs` / `xsd.rs`）
 
 - ユーザー入力値または VC（Verifiable Credentials）からマッピングされた `BTreeMap<String, String>`（キー: XPath、値: 文字列）を受け取る。
 - スケルトン XML の元の構造・名前空間・属性・未変更要素・コメント・整形を保ったまま、一致するパスに XML エスケープ済みテキスト値を注入して完成 XML を生成する。
+- 以下の実務上のシンタックスギャップを `sorane-egov-filing` 内で吸収する。
+  - **分割/結合クレーム**: `family_name` + `given_name` → `氏名`、`address.region` + `locality` + `street_address` → `住所`、および記入済みフォームからの VC クレーム逆抽出（双方向マッピング）。
+  - **和暦分割・全角正規化**: ISO 日付（`YYYY-MM-DD`）から `<元号>`（令和=`5`/平成=`4`/昭和=`3`）・`<年>`・`<月>`・`<日>` への自動分解（`iso_to_wareki`）と、`CharWidth::FullWidth` 制約に対する自動全角化（`to_full_width`）。
+  - **繰り返し行の動的複製**: テンプレート 1 行のみのスケルトンに対し、`[2]` 以降の XPath が指定された場合は要素を自動クローンして値を注入。
+  - **XSD オーバーレイ & バリデーション**: `xsd.rs` により W3C XML Schema（`.xsd`）から `xs:enumeration`・`xs:maxLength`・`xs:pattern`・`minOccurs="1"` を抽出し、`validate_values` で項目単位の検証を実施。
+  - **代表手続カタログ**: `catalog.rs` に雇用保険・社会保険・36協定届の標準プロファイルを内蔵。
 
 ---
 
 ## 6. Upstream との分離方針とロードマップ
 
-- **新規コードの配置**: `crates/sorane-egov-filing` のみに実装し、`Cargo.toml` のワークスペースメンバーとして登録する。
-- **既存クレートへの影響**: ゼロ（`ibis-formats` / `ibis-office-shell` / `ibis-ooxml` は変更不要）。
-- **今後の UI / CLI 接続**:
-  1. `sorane-card` CLI への JPKI `XmlSigner` アダプタ追加と `egov-submit` サブコマンド化
-  2. `ibis-office-shell` のフォーム画面・MCP ツールからの `DynamicFormSchema` 呼び出し（薄いアダプタのみ）
-  3. `worker/egov-shinsei.ts` の Cloudflare Worker ルーティング追加
+- **新規コードの配置**: `crates/sorane-egov-filing` にコアロジックを集約し、既存クレート（`ibis-formats` / `ibis-ooxml`）のコアには手を加えない。
+- **実装済みの UI / CLI / Worker / Assistant 接続**:
+  1. `sorane-card` CLI（`crates/ibis-office-shell/src/egov_filing_cli.rs`）への JPKI `JpkiXmlSigner` アダプタ追加と `egov-pack` / `egov-submit` / `egov-status` サブコマンド化
+  2. `ibis-doc-service` MCP ツール（`crates/ibis-doc-service/src/tools_security/egov_filing.rs`）の `app_extract_egov_skeleton_schema` / `app_fill_egov_skeleton_xml` / `app_build_egov_package` 追加（XSD・`vc_claims`・バリデーション対応）
+  3. AI アシスタントツール（`crates/ibis-office-shell/src/egov_form_assistant.rs`・`ai_tools.rs`・`ai_assistant.rs`）の `egov_inspect_form` / `egov_fill_form` 追加（Desktop / WASM 両対応）
+  4. `worker/egov-shinsei.ts`（`worker/index.ts`・`wrangler.jsonc`）の Cloudflare Worker プロキシ追加

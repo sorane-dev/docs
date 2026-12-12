@@ -95,6 +95,13 @@ impl BaseEditor {
         if self.sheet_state().is_some_and(|s| s.header_select.is_some()) && event.pressed_button == Some(MouseButton::Left) {
             self.drag_pointer_moved(event.position, false, cx);
         }
+        // A shape held: where the pointer is now (this runs before the shared move takes it), and past the edge the sheet scrolls under it.
+        if let Some(crate::shell::editor::Drag::Shape(held)) = self.drag.as_mut()
+            && event.pressed_button == Some(MouseButton::Left)
+        {
+            held.current = event.position;
+            self.drag_pointer_moved(event.position, false, cx);
+        }
         if self.drag_ruler_margin(event.position, event.pressed_button == Some(MouseButton::Left), cx) {
             return true;
         }
@@ -333,7 +340,6 @@ impl BaseEditor {
         }
         None
     }
-
     /// What the PDF of the workbook is made from: the active sheet, the whole workbook or the selection (印刷する対象).
     pub(crate) fn xlsx_pdf_job(&self) -> Result<crate::shell::format::PdfJob, String> {
         let print_what = self.wb().print_what;
@@ -361,6 +367,7 @@ impl BaseEditor {
                     }
                 }
                 let source = self.source.clone().ok_or(crate::shell::i18n::text("_shell.this-file-cannot-be-saved-yet").to_string())?;
+                // save-bytes-ok: the workbook given to the PDF (no file of a name).
                 let b = source.save(&p, ibis_formats::SaveOptions::default()).map_err(|e| e.to_string())?;
                 (b, Some(vec![current_idx + 1]), None)
             }

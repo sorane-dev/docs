@@ -439,7 +439,7 @@ pub(crate) fn render_connection_points(editor: &BaseEditor, scale: f32, cx: &mut
 }
 
 fn make_diagram_shape(id: ShapeId, preset: &str, frame: EmuRect, fill_hex: u32, label: &str) -> Shape {
-    let mut shape = new_shape(id, preset, frame);
+    let mut shape = new_shape(id, preset, frame, &ibis_formats::workbook_theme_colors_from_slice(&[]));
     if let ShapeKind::Auto(auto) = &mut shape.kind {
         auto.fill = Fill::Solid(Color::opaque(Rgb(fill_hex)));
         auto.stroke = Some(Stroke::solid(Color::opaque(darker_outline(fill_hex)), 12_700));

@@ -305,6 +305,8 @@ mod tests {
             model: "qwen2.5".to_string(),
             key: String::new(),
             tools: Vec::new(),
+            guide: String::new(),
+            web_search: false,
             region: String::new(),
             aws_profile: String::new(),
             openai: Default::default(),

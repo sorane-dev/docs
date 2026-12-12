@@ -471,6 +471,7 @@ pub fn open_presentation(data: &[u8]) -> Result<Opened, Error> {
                 soft_edge: None,
                 reflection: None,
                 bevel: None,
+                text_box: false,
             }),
             floating: None,
         });

@@ -343,6 +343,11 @@ pub fn sign_cbom_sshsig(cbom_bytes: &[u8], seed32: &[u8; 32]) -> Result<(String,
     sorane_pki::detached_sig::sign_sshsig_ed25519(cbom_bytes, seed32, "cbom")
 }
 
+/// Format the OpenSSH public key line (`ssh-ed25519 <base64>`) for a CBOM SSHSIG seed.
+pub fn cbom_sshsig_public_key(seed32: &[u8; 32]) -> String {
+    sorane_pki::detached_sig::ed25519_ssh_public_key(seed32)
+}
+
 /// Verify a CBOM SSHSIG detached signature (`namespace = "cbom"`) via `sorane-pki`.
 pub fn verify_cbom_sshsig(
     cbom_bytes: &[u8],

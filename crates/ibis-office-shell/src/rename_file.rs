@@ -442,7 +442,8 @@ impl BaseEditor {
         if let Ok(absolute) = crate::plain_path::canonical(old) {
             crate::recent_files::remove(&absolute);
         }
-        self.record_recent_file(new);
+        // K0170 (recent_files_rule): the file renamed is at its new path.
+        self.recent_files = crate::recent_files::add(new);
         crate::app::set_app_menus(cx);
         self.follow_renamed_path(new, window, cx);
         let me = cx.entity_id();

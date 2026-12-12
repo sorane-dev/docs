@@ -40,10 +40,11 @@ pub struct MachineReadabilityPanel {
 
 /// The settings key of リアルタイム検査 (`1` / `0`; ON when it is not set).
 pub const REALTIME_KEY: &str = "xlsx.machine-readability.realtime-check";
+const LIVE_UPDATE: crate::shell::chrome::LiveUpdate = crate::shell::chrome::LiveUpdate::new(REALTIME_KEY);
 
-/// Whether リアルタイム検査 is on in the settings.
+/// Whether リアルタイム更新 is on in the settings.
 pub fn realtime_setting() -> bool {
-    crate::shell::settings::get(REALTIME_KEY).is_none_or(|v| v != "0")
+    LIVE_UPDATE.is_on()
 }
 
 /// A number that changes when something in the workbook changes: its sheets (their order, names and contents; an edit makes a new sheet value).
@@ -189,7 +190,7 @@ impl BaseEditor {
 
     /// リアルタイム検査: the box is pressed (kept in the settings); turned on, the check is made now.
     pub fn set_machine_readability_realtime(&mut self, on: bool, cx: &mut Context<Self>) {
-        crate::shell::settings::set(REALTIME_KEY, if on { "1" } else { "0" });
+        LIVE_UPDATE.set(on);
         let issues = on.then(|| check_workbook(self.presentation()));
         let stamp = workbook_stamp(self.presentation());
         if let Some(p) = self.wb_mut().panels.machine_readability.as_mut() {
@@ -376,7 +377,10 @@ impl BaseEditor {
         let can_auto_fix = auto_fix_summary.total() > 0;
 
         let header = div().text_sm().text_color(cx.theme().muted_foreground).child(description_text()).child(
-            div().pt_2().child(crate::shell::chrome::checkbox_row("", [crate::shell::chrome::checkbox_button("machine-realtime", text("xlsx.machine.realtime"), realtime, false, cx.listener(move |this, _, _, cx| this.set_machine_readability_realtime(!realtime, cx)))])),
+            div().pt_2().child({
+                let weak = cx.weak_entity();
+                LIVE_UPDATE.row("machine-realtime", realtime, move |on, _, cx| { let _ = weak.update(cx, |this, cx| this.set_machine_readability_realtime(on, cx)); })
+            }),
         );
         let clean_box = issues.is_empty().then(|| {
             v_flex()
@@ -443,7 +447,6 @@ impl BaseEditor {
                     .label(text("xlsx.machine.export-public-csv"))
                     .on_click(cx.listener(|this, _, window, cx| this.export_public_csv(window, cx))),
             );
-
         let content = v_flex()
             .gap_3()
             .p_0()

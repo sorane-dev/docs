@@ -266,7 +266,7 @@ impl BaseEditor {
             return;
         };
         #[cfg(not(target_family = "wasm"))]
-        let picked = cx.prompt_for_paths(PathPromptOptions {
+        let picked = ibis_office_base::scenario_prompt::prompt_for_paths(cx, PathPromptOptions {
             files: true,
             directories: false,
             extensions: vec!["json".into()],

@@ -93,6 +93,7 @@ pub(super) fn run() {
             notes_pages: false,
             outline_pages: false,
             notes_source: None,
+            pdfa: None,
             embed_source: None,
             handout_marks: Default::default(),
         },

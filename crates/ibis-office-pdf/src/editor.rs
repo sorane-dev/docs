@@ -43,6 +43,8 @@ pub struct State {
     pub page_open: bool,
     label_edit: Option<LabelEdit>,
     geometry_edit: Option<GeometryEditor>,
+    /// Whether the PC has no font for a CJK font the file does not embed (`cjk_fallback::missing_font`), as of the fonts' generation it was looked at in (#362).
+    cjk_missing: std::cell::Cell<Option<(u64, bool)>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -355,7 +357,7 @@ impl FormatEditor for PdfDocument {
         search_history_key: "menu-search.history.pdf",
         px_per_inch_at_100: 96.0,
         #[cfg(not(target_family = "wasm"))]
-        // A file that is looked at is not saved as another kind (a copy of it is the file as it is: `bytes_for_path`).
+        // A file that is looked at is not saved as another kind (a copy of it is the file as it is: `ibis_formats::save_format::SaveFormat::PdfOriginal`).
         save_formats: &[],
     };
 
@@ -502,25 +504,14 @@ impl FormatEditor for PdfDocument {
             page_open: false,
             label_edit: None,
             geometry_edit: None,
+            cjk_missing: std::cell::Cell::new(None),
             _subscriptions: subscriptions,
         })
     }
 
-    /// A copy of the file, or the file saved, is the file as it was opened (it is looked at, not changed): the bytes of the original, whatever the
-    /// extension of the name.
-    #[cfg(not(target_family = "wasm"))]
-    fn bytes_for_path(
-        editor: &BaseEditor,
-        _path: &std::path::Path,
-        _source: &ibis_formats::Source,
-        _copy: bool,
-    ) -> Option<Result<ibis_office_shell::format::FileBytes, String>> {
-        // A PDF opened with its password is copied as it was: encrypted, with the same password (GitHub issue #352).
-        let original = match editor.presentation().pdf_protection.as_ref() {
-            Some(protection) => &protection.original,
-            None => editor.presentation().pdf_bytes.as_ref()?,
-        };
-        Some(Ok(ibis_office_shell::format::FileBytes { bytes: original.to_vec(), protect: false, note: None }))
+    /// A Visio drawing opened from its file is looked at in this screen: its bar is the drawing's four menus (K0202 V9); a PDF keeps the screen's menus.
+    fn bar_slots(editor: &BaseEditor) -> Option<&'static [ibis_office_shell::menu_layout::BarSlot]> {
+        viewer_of(editor).is_some_and(|v| v.lock().expect("pdf viewer lock").is_vsdx()).then_some(ibis_office_shell::menu_layout::DRAWING_BAR)
     }
 
     /// What a PDF that is looked at cannot do is grey: the document's own commands (which have no handler here), and the shared ones that write the
@@ -837,7 +828,10 @@ impl FormatEditor for PdfDocument {
     fn infobar_kind(editor: &BaseEditor) -> Option<ibis_office_shell::infobar::InfoBarKind> {
         let state = editor.format_state::<State>()?;
         let guard = state.viewer.lock().expect("pdf viewer lock");
-        guard.signature_status_text().map(|_| ibis_office_shell::infobar::InfoBarKind::DigitalSignature)
+        guard
+            .signature_status_text()
+            .map(|_| ibis_office_shell::infobar::InfoBarKind::DigitalSignature)
+            .or_else(|| state.cjk_missing.get().is_some_and(|(_, missing)| missing).then_some(ibis_office_shell::infobar::InfoBarKind::MissingCjkFont))
     }
 
     fn infobar_spec(kind: ibis_office_shell::infobar::InfoBarKind) -> Option<ibis_office_shell::infobar::InfoBarSpec> {
@@ -907,12 +901,23 @@ impl FormatEditor for PdfDocument {
 
     fn render_body(
         editor: &mut BaseEditor,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<BaseEditor>,
     ) -> AnyElement {
         let Some(state) = editor.format_state::<State>() else {
             return div().size_full().into_any_element();
         };
+        // The CJK fonts the file does not embed: looked for once, and again when the app has downloaded fonts (the bar's button); found then, the pages are drawn
+        // again with them (#362).
+        let generation = ibis_office_render::shape_view::fonts_generation();
+        if state.cjk_missing.get().is_none_or(|(seen, _)| seen != generation) {
+            let was = state.cjk_missing.get().is_some_and(|(_, missing)| missing);
+            let missing = editor.presentation().pdf_bytes.as_ref().is_some_and(|bytes| crate::cjk_fallback::missing_font(bytes));
+            state.cjk_missing.set(Some((generation, missing)));
+            if was && !missing {
+                state.viewer.lock().expect("pdf viewer lock").release_pictures(window);
+            }
+        }
         let viewer = state.viewer.clone();
         let ui = state.ui.clone();
         let (find_open, page_open) = (state.find_open, state.page_open);
@@ -938,8 +943,10 @@ impl FormatEditor for PdfDocument {
         let redaction_boxes = editor.pdf_redaction_overlay_boxes();
         let redaction_drag = editor.pdf_redaction_drag_preview();
         let redaction_bar = editor.pdf_redaction_draw_mode().then(|| redaction_draw_bar(editor, cx));
+        // The information bar (a signed file, the CJK fonts missing #362) over the pages, as the other screens have it.
+        let infobar = editor.render_infobar(cx);
 
-        let pages = div()
+        let body = div()
             .relative()
             .flex_1()
             .min_w_0()
@@ -1100,19 +1107,7 @@ impl FormatEditor for PdfDocument {
             .children(page_bar)
             .children(label_bar)
             .children(redaction_bar);
-        if let Some(bar) = editor.render_infobar(cx) {
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .child(bar)
-                .child(pages)
-                .into_any_element()
-        } else {
-            pages.into_any_element()
-        }
+        div().flex().flex_col().flex_1().min_w_0().min_h_0().children(infobar).child(body).into_any_element()
     }
 }
 
@@ -1272,7 +1267,7 @@ fn find_bar(editor: &BaseEditor, input: &Entity<InputState>, cx: &mut Context<Ba
     let (n, current) = find_status(editor).unwrap_or((0, None));
     let status: SharedString = match current {
         Some(i) => format("_pptx.n-of-total", &[("n", &(i + 1)), ("total", &n)]).into(),
-        None => format("docx.find.n-results", &[("n", &n)]).into(),
+        None => ibis_office_shell::i18n::plural("docx.find.n-results", Some(n as u64), &[]).into(),
     };
     bar_style()
         .id("pdf-find-bar")

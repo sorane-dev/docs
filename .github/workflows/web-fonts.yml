@@ -80,6 +80,8 @@ jobs:
       - run: cargo test --locked -p ibis-doc-service --test service mcp_catalog_names_follow_the_naming_rule -- --exact
       - run: cargo test --locked -p ibis-formats --lib csv::original_encoding_tests
       - name: Test refactored Sorane format and service modules
+        env:
+          RUST_MIN_STACK: '16777216'
         run: |
           cargo test --locked -p ibis-formats --lib -- binary_inspect:: form_assist:: cad::tests
           cargo test --locked -p ibis-doc-service --lib -- tools_sqlite::
@@ -207,6 +209,7 @@ jobs:
         env:
           IBIS_WEB_BOM_DIR: ci-wasm
           IBIS_WEB_FONT_SUBSETS: '1'
+          NO_WASM_OPT: '1'
         run: |
           scripts/build-web.sh --release
           test -s www/loader-manifest.json

@@ -835,6 +835,178 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
+                name: "egov_inspect_form".into(),
+                description: "Extract a dynamic form schema (editable XPaths, inferred field types, VC claim bindings, repeatable groups, and optional XSD/procedure profile constraints) and Markdown summary from an e-Gov skeleton XML.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "xml": { "type": "string", "description": "UTF-8 e-Gov skeleton XML content." },
+                        "xsd": { "type": "string", "description": "Optional W3C XML Schema (.xsd) content to overlay enumerations and constraints." },
+                        "proc_id": { "type": "string", "description": "Optional e-Gov procedure ID (手続ID) to apply built-in procedure profile constraints." }
+                    },
+                    "required": ["xml"],
+                    "additionalProperties": false
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "egov_fill_form".into(),
+                description: "Fill an e-Gov skeleton XML using canonical VC/prefill claims and/or XPath-keyed values, expanding repeatable rows, validating against optional XSD/procedure profile constraints, and returning filled XML + Markdown summary.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "xml": { "type": "string", "description": "UTF-8 e-Gov skeleton XML content." },
+                        "xsd": { "type": "string", "description": "Optional W3C XML Schema (.xsd) content for validation." },
+                        "proc_id": { "type": "string", "description": "Optional e-Gov procedure ID (手続ID) to apply built-in procedure profile constraints." },
+                        "vc_claims": {
+                            "type": "object",
+                            "description": "Optional canonical VC/prefill claims (e.g. family_name, given_name, birth_date, my_number).",
+                            "additionalProperties": { "type": "string" }
+                        },
+                        "values": {
+                            "type": "object",
+                            "description": "Optional XPath -> value map (overrides vc_claims).",
+                            "additionalProperties": { "type": "string" }
+                        }
+                    },
+                    "required": ["xml"],
+                    "additionalProperties": false
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "etax_inspect_deduction".into(),
+                description: "Parse NTA e-Tax certificates (TEG800 life insurance, TEG810 earthquake insurance, TEG700 donation, withholding slip GENSEN, medical notice IRYO) and return aggregated totals including medical deduction threshold.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "xml_docs": {
+                            "type": "array",
+                            "description": "List of UTF-8 deduction, withholding slip, or medical notice XML strings.",
+                            "items": { "type": "string" }
+                        }
+                    },
+                    "required": ["xml_docs"],
+                    "additionalProperties": false
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "etax_build_xtx".into(),
+                description: "Assemble and validate an NTA e-Tax .xtx or eLTAX XML <DATA> envelope from domain, VC claims or header, typed form drafts (KOA110/KOA210/KOA220/SHZ010/HOZ600/R0100/C2000), auto-aggregated certificates, or raw form XML fragments.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "domain": { "type": "string", "description": "'shotoku' (default), 'hojin', 'shohi', 'shinsei', 'kyotsu', or 'eltax'." },
+                        "vc_claims": {
+                            "type": "object",
+                            "description": "Optional canonical VC claims to populate <IT> taxpayer header.",
+                            "additionalProperties": { "type": "string" }
+                        },
+                        "header": { "type": "object", "description": "Optional EtaxHeader JSON (overrides vc_claims)." },
+                        "auto_koa110_year": { "type": "integer", "description": "Optional tax year to auto-build KOA110 from certificate_xmls." },
+                        "certificate_xmls": {
+                            "type": "array",
+                            "description": "Optional withholding/deduction/medical XML strings for auto_koa110_year.",
+                            "items": { "type": "string" }
+                        },
+                        "drafts": {
+                            "type": "array",
+                            "description": "Optional typed form drafts (EtaxFormDraft JSON objects).",
+                            "items": { "type": "object" }
+                        },
+                        "forms": {
+                            "type": "array",
+                            "description": "Optional raw form XML fragments to embed in <CONTENTS>.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "form_id": { "type": "string" },
+                                    "xml": { "type": "string" }
+                                },
+                                "required": ["form_id", "xml"],
+                                "additionalProperties": false
+                            }
+                        }
+                    },
+                    "additionalProperties": false
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "jpo_build_patent".into(),
+                description: "Convert a Markdown patent specification into JPO ST.96 XML and Internet Shutsugan HTML with filing validation.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "title": { "type": "string", "description": "Invention title (発明の名称)." },
+                        "applicant_name": { "type": "string", "description": "Applicant name (出願人氏名/名称)." },
+                        "markdown": { "type": "string", "description": "Markdown specification with headings (# 技術分野, # 実施形態, # 特許請求の範囲, # 要約)." }
+                    },
+                    "required": ["title", "applicant_name", "markdown"],
+                    "additionalProperties": false
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "cals_build_delivery".into(),
+                description: "Generate MLIT/municipal CALS/EC electronic delivery XMLs (INDEX_C.XML, DRAWING.XML, PHOTO.XML) and run filename/format preflight.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "meta": { "type": "object", "description": "CalsProjectMeta JSON." },
+                        "drawings": { "type": "array", "items": { "type": "object" } },
+                        "photos": { "type": "array", "items": { "type": "object" } },
+                        "reports": { "type": "array", "items": { "type": "object" } }
+                    },
+                    "required": ["meta"],
+                    "additionalProperties": false
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "pmda_build_filing".into(),
+                description: "Generate MHLW FD Application XML and/or PMDA eCTD index.xml + jp-regional.xml with PDF preflight validation.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "fd": { "type": "object", "description": "Optional FdApplicationDraft JSON." },
+                        "ectd": { "type": "object", "description": "Optional EctdSequencePackage JSON." }
+                    },
+                    "additionalProperties": false
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "moj_build_registration".into(),
+                description: "Generate MOJ online registration XML (commercial or real estate) and preflight attachment PDFs.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "draft": { "type": "object", "description": "MojRegistrationDraft JSON." }
+                    },
+                    "required": ["draft"],
+                    "additionalProperties": false
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
                 name: "open_markdown_document".into(),
                 description: "Open a generated Markdown document (such as 新旧対照表, 改め文, 参照条文, 法律案要綱, or 理由) in ibisOffice as a DOCX document. Opens in a new tab by default; only use target='window' when the user explicitly requests a new window.".into(),
                 parameters: json!({
@@ -886,6 +1058,74 @@ pub struct FetchEgovLawArgs {
     pub law_id: Option<String>,
     pub law_revision_id: Option<String>,
     pub set_as_baseline: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct EgovInspectFormArgs {
+    pub xml: String,
+    pub xsd: Option<String>,
+    pub proc_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct EgovFillFormArgs {
+    pub xml: String,
+    pub xsd: Option<String>,
+    pub proc_id: Option<String>,
+    pub vc_claims: Option<std::collections::BTreeMap<String, String>>,
+    pub values: Option<std::collections::BTreeMap<String, String>>,
+}
+
+#[derive(Deserialize)]
+pub struct EtaxInspectDeductionArgs {
+    pub xml_docs: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct EtaxBuildFormEntry {
+    pub form_id: String,
+    pub xml: String,
+}
+
+#[derive(Deserialize)]
+pub struct EtaxBuildXtxArgs {
+    pub domain: Option<String>,
+    pub vc_claims: Option<std::collections::BTreeMap<String, String>>,
+    pub header: Option<sorane_etax::EtaxHeader>,
+    #[serde(default)]
+    pub forms: Vec<EtaxBuildFormEntry>,
+    pub drafts: Option<Vec<sorane_etax::EtaxFormDraft>>,
+    pub auto_koa110_year: Option<u16>,
+    pub certificate_xmls: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+pub struct JpoBuildPatentArgs {
+    pub title: String,
+    pub applicant_name: String,
+    pub markdown: String,
+}
+
+#[derive(Deserialize)]
+pub struct CalsBuildDeliveryArgs {
+    pub meta: sorane_egov_filing::CalsProjectMeta,
+    #[serde(default)]
+    pub drawings: Vec<sorane_egov_filing::CalsDrawingEntry>,
+    #[serde(default)]
+    pub photos: Vec<sorane_egov_filing::CalsPhotoEntry>,
+    #[serde(default)]
+    pub reports: Vec<sorane_egov_filing::CalsReportEntry>,
+}
+
+#[derive(Deserialize)]
+pub struct PmdaBuildFilingArgs {
+    pub fd: Option<sorane_egov_filing::FdApplicationDraft>,
+    pub ectd: Option<sorane_egov_filing::EctdSequencePackage>,
+}
+
+#[derive(Deserialize)]
+pub struct MojBuildRegistrationArgs {
+    pub draft: sorane_egov_filing::MojRegistrationDraft,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
@@ -1521,6 +1761,10 @@ A --> C
             "lint_lawtext",
             "search_egov_law",
             "fetch_egov_law",
+            "egov_inspect_form",
+            "egov_fill_form",
+            "etax_inspect_deduction",
+            "etax_build_xtx",
             "open_markdown_document",
         ] {
             assert!(

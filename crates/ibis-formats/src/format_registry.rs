@@ -273,7 +273,8 @@ fn extract_oasys(ext: Option<&str>, data: &[u8]) -> Result<Option<ExtractedMarkd
     if ext_matches(ext, &["oas", "oa2"])
         || (ext == Some("bin") && crate::oasys::has_online_signature(data))
     {
-        let opened = crate::oasys::open(data, "OASYS text preview").map_err(Error::new)?;
+        let text = crate::oasys::read(data).map_err(|e| Error::new(format!("{e:?}")))?;
+        let opened = crate::oasys::open(&text).map_err(Error::new)?;
         let markdown = crate::markdown::export_presentation_to_markdown(&opened.presentation)?;
         Ok(Some(extracted("oasys", markdown)))
     } else {

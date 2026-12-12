@@ -61,7 +61,7 @@ pub(crate) fn from_presentation(presentation: &Presentation) -> Result<Vec<u8>, 
                 let Fill::Solid(fill) = auto.fill else {
                     return Err(unsupported());
                 };
-                if fill.alpha != 255 {
+                if !fill.alpha.is_opaque() {
                     return Err(unsupported());
                 }
                 let label = auto
@@ -181,7 +181,7 @@ pub(crate) fn editable_presentation(drawing: &Drawing) -> Result<ibis_formats::O
     slide.shapes.clear();
     slide.placeholders.clear();
     slide.backdrop.clear();
-    for (index, (kind, frame, [r, g, b], label)) in drawing.shapes().enumerate() {
+    for (index, (kind, frame, [r, g, b], _text_color, label)) in drawing.shapes().enumerate() {
         let frame = EmuRect::from_corners(
             EmuPoint {
                 x: emu(frame.x0.into()),
@@ -199,7 +199,7 @@ pub(crate) fn editable_presentation(drawing: &Drawing) -> Result<ibis_formats::O
             DiagramShape::Diamond => "diamond",
             DiagramShape::Parallelogram => "parallelogram",
         };
-        let mut shape = crate::shape_items::new_shape(ShapeId(index as u64 + 1), preset, frame);
+        let mut shape = crate::shape_items::new_shape(ShapeId(index as u64 + 1), preset, frame, &ibis_formats::workbook_theme_colors_from_slice(&opened.presentation.theme_colors));
         if let ShapeKind::Auto(auto) = &mut shape.kind {
             auto.fill = Fill::Solid(Color::opaque(Rgb(u32::from_be_bytes([0, r, g, b]))));
             if let Some(text) = auto.text.as_mut() {
@@ -293,6 +293,7 @@ mod tests {
                 width: 1_371_600,
                 height: 914_400,
             },
+            &[ibis_doc_model::Rgb::BLACK; 10],
         );
         let line_id = ShapeId(3);
         let line = crate::shape_items::new_line(

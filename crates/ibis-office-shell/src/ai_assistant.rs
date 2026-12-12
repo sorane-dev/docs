@@ -52,7 +52,7 @@ use crate::ai_client::utf16_units;
 use crate::ai_tools::{
     ApplyVcTemplateArgs, BindVcClaimArgs,
     InferVcSchemaArgs, InsertTextBoxArgs, IssueVcPreviewArgs,
-    FetchEgovLawArgs, GetVcPublicKeysArgs, GenerateLawtext5SetArgs, LintLawtextArgs, MAX_READ_CELLS,
+    EgovFillFormArgs, EgovInspectFormArgs, EtaxBuildXtxArgs, EtaxInspectDeductionArgs, FetchEgovLawArgs, GetVcPublicKeysArgs, GenerateLawtext5SetArgs, LintLawtextArgs, MAX_READ_CELLS,
     OpenMarkdownDocumentArgs, ParseVcTokenArgs, PrepareOid4vpArgs,
     VerifyLawtextAratameArgs, claim_value_to_json, docx_tool_definitions, pptx_tool_definitions,
     resolve_vc_holder_key, resolve_vc_issuer_key, spreadsheet_tool_definitions, vc_public_keys_json,
@@ -8521,6 +8521,172 @@ impl BaseEditor {
                             json!({ "error": e }).to_string(),
                             None,
                             format!("✗ fetch_egov_law: {e}"),
+                        ),
+                    },
+                }
+            }
+            "egov_inspect_form" => {
+                match serde_json::from_str::<EgovInspectFormArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ egov_inspect_form: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::inspect_egov_form(
+                        &a.xml,
+                        a.xsd.as_deref(),
+                        a.proc_id.as_deref(),
+                    ) {
+                        Ok(val) => (val.to_string(), None, "✓ egov_inspect_form".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ egov_inspect_form: {e}"),
+                        ),
+                    },
+                }
+            }
+            "egov_fill_form" => {
+                match serde_json::from_str::<EgovFillFormArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ egov_fill_form: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::fill_egov_form(
+                        &a.xml,
+                        a.xsd.as_deref(),
+                        a.proc_id.as_deref(),
+                        a.vc_claims.as_ref(),
+                        a.values.as_ref(),
+                    ) {
+                        Ok(val) => (val.to_string(), None, "✓ egov_fill_form".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ egov_fill_form: {e}"),
+                        ),
+                    },
+                }
+            }
+            "etax_inspect_deduction" => {
+                match serde_json::from_str::<EtaxInspectDeductionArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ etax_inspect_deduction: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::inspect_etax_deduction(&a.xml_docs) {
+                        Ok(val) => (val.to_string(), None, "✓ etax_inspect_deduction".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ etax_inspect_deduction: {e}"),
+                        ),
+                    },
+                }
+            }
+            "etax_build_xtx" => {
+                match serde_json::from_str::<EtaxBuildXtxArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ etax_build_xtx: {e}"),
+                    ),
+                    Ok(a) => {
+                        let forms = a.forms.into_iter().map(|f| (f.form_id, f.xml)).collect();
+                        match crate::egov_form_assistant::build_etax_xtx(
+                            a.domain.as_deref(),
+                            a.vc_claims.as_ref(),
+                            a.header,
+                            forms,
+                            a.drafts,
+                            a.auto_koa110_year,
+                            a.certificate_xmls.as_deref(),
+                        ) {
+                            Ok(val) => (val.to_string(), None, "✓ etax_build_xtx".to_string()),
+                            Err(e) => (
+                                json!({ "error": e }).to_string(),
+                                None,
+                                format!("✗ etax_build_xtx: {e}"),
+                            ),
+                        }
+                    }
+                }
+            }
+            "jpo_build_patent" => {
+                match serde_json::from_str::<crate::ai_tools::JpoBuildPatentArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ jpo_build_patent: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::jpo_build_patent(
+                        &a.title,
+                        &a.applicant_name,
+                        &a.markdown,
+                    ) {
+                        Ok(val) => (val.to_string(), None, "✓ jpo_build_patent".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ jpo_build_patent: {e}"),
+                        ),
+                    },
+                }
+            }
+            "cals_build_delivery" => {
+                match serde_json::from_str::<crate::ai_tools::CalsBuildDeliveryArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ cals_build_delivery: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::cals_build_delivery(
+                        a.meta,
+                        a.drawings,
+                        a.photos,
+                        a.reports,
+                    ) {
+                        Ok(val) => (val.to_string(), None, "✓ cals_build_delivery".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ cals_build_delivery: {e}"),
+                        ),
+                    },
+                }
+            }
+            "pmda_build_filing" => {
+                match serde_json::from_str::<crate::ai_tools::PmdaBuildFilingArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ pmda_build_filing: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::pmda_build_filing(a.fd, a.ectd) {
+                        Ok(val) => (val.to_string(), None, "✓ pmda_build_filing".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ pmda_build_filing: {e}"),
+                        ),
+                    },
+                }
+            }
+            "moj_build_registration" => {
+                match serde_json::from_str::<crate::ai_tools::MojBuildRegistrationArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ moj_build_registration: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::moj_build_registration(a.draft) {
+                        Ok(val) => (val.to_string(), None, "✓ moj_build_registration".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ moj_build_registration: {e}"),
                         ),
                     },
                 }

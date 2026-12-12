@@ -18,6 +18,8 @@
 //! No UI or document model here: the formats' readers and writers build on it.
 
 pub mod canon;
+pub mod image_limit;
+pub mod memory_guard;
 pub mod base64;
 pub mod cfb;
 pub mod encryption;
@@ -27,6 +29,7 @@ pub mod nesting;
 pub mod ocsp;
 pub mod package;
 pub mod password_policy;
+pub mod progress;
 pub mod signatures;
 pub mod signing;
 pub mod signature;

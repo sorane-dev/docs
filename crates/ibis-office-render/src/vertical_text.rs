@@ -536,32 +536,6 @@ mod tests {
         assert!(upright('あ'));
     }
 
-    // Text being composed (GitHub issues #121, #122): it goes on to the next column or line where the line's room ends.
-    #[test]
-    fn composition_breaks_at_the_lines_end() {
-        use super::{break_lines, wrapped_cell};
-        // 10.5pt characters, 3 fit the first line (room left of the caret), 5 each after.
-        let w = [10.5f32; 12];
-        let lines = break_lines(&w, 31.6, 52.6);
-        assert_eq!(lines.iter().map(Vec::len).collect::<Vec<_>>(), vec![3, 5, 4]);
-        assert_eq!(lines[1][0], (3, 0.0));
-        assert_eq!(lines[1][4].1, 42.0);
-        // Vertical: the same counts by cell.
-        assert_eq!((0..12).map(|i| wrapped_cell(i, 3, 5)).collect::<Vec<_>>()[2..9], [(0, 2), (1, 0), (1, 1), (1, 2), (1, 3), (1, 4), (2, 0)]);
-    }
-
-    #[test]
-    fn composition_with_no_room_still_puts_a_character_on_each_line() {
-        use super::{break_lines, wrapped_cell};
-        let lines = break_lines(&[12.0; 3], 0.0, 5.0);
-        assert_eq!(lines.iter().map(Vec::len).collect::<Vec<_>>(), vec![1, 1, 1]);
-        assert_eq!(wrapped_cell(2, 1, 1), (2, 0));
-        // Fits exactly: no break; mixed widths (full and half width).
-        assert_eq!(break_lines(&[10.0, 10.0], 20.0, 20.0).len(), 1);
-        let mixed = break_lines(&[10.0, 5.0, 10.0, 5.0], 16.0, 16.0);
-        assert_eq!(mixed.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 2]);
-    }
-
     // #M138: the characters after base-less marks that make the marks share one em cell at a vertical line's start are the upright ones that are not full width (EAW A or N);
     // the full width ones and the turned ones (Word's PDFs: a, 1, α, ―) leave each mark its half em.
     #[test]

@@ -39,6 +39,7 @@ c2pa-provenance = ["dep:c2pa"]
 
 [dependencies]
 glam = "0.30"
+log = "0.4"
 base64 = "0.22"
 chrono = "0.4"
 bpmnkit-bpmn = "0.9.1"
@@ -57,7 +58,7 @@ sorane-vc.workspace = true
 sorane-format-kit.workspace = true
 sorane-pki.workspace = true
 j2k-rs = { workspace = true, features = ["color-managed-preview"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga", "tiff", "webp"] }
 png = "0.18"
 tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
 turbo-dom-layout = { version = "=0.8.9", default-features = false }
@@ -138,3 +139,7 @@ path = "src/bin/calc_check.rs"
 name = "docx_form"
 path = "src/bin/docx_form.rs"
 required-features = ["form-pdf"]
+
+[[bin]]
+name = "ibis-document-types"
+path = "src/bin/document_types.rs"

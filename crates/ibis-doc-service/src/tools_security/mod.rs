@@ -855,11 +855,13 @@ fn submission_preflight(service: &mut Service, args: &Value) -> Result<Value, To
 }
 
 mod distribution;
+mod egov_filing;
 mod envelope;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(not(target_arch = "wasm32"))]
 pub mod openpgp_keys;
 
 use distribution::*;
+use egov_filing::*;
 use envelope::*;
 
 pub(crate) fn tools() -> Vec<Tool> {
@@ -1367,6 +1369,190 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: preflight_egov_submission,
+        },
+        Tool {
+            name: "app_list_egov_procedures",
+            description: "Search built-in e-Gov electronic filing procedure profiles (88 procedures across 6 labor/social insurance categories) by keyword and/or category.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("keyword", string("Optional keyword to filter by procedure name, ID, or category.")),
+                        ("category", string("Optional category filter (雇用保険, 社会保険, 労働基準, 労働保険適用徴収, 労災保険, 電子送達・共通).")),
+                    ],
+                    &[],
+                )
+            },
+            run: list_egov_procedures_tool,
+        },
+        Tool {
+            name: "app_extract_egov_skeleton_schema",
+            description: "Extract a dynamic form schema (editable XPaths, inferred field types, VC claims, repeatable groups, and optional XSD constraints/options) from an e-Gov skeleton XML.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable skeleton .xml file path.")),
+                        ("xml", string("Inline UTF-8 skeleton XML string (alternative to 'path').")),
+                        ("xsd_path", string("Optional readable W3C .xsd schema file path to overlay enumerations and constraints.")),
+                        ("proc_id", string("Optional e-Gov procedure ID (手続ID) to apply built-in procedure profile constraints.")),
+                    ],
+                    &[],
+                )
+            },
+            run: extract_egov_skeleton_schema,
+        },
+        Tool {
+            name: "app_fill_egov_skeleton_xml",
+            description: "Fill an e-Gov skeleton XML using XPath-keyed 'values' and/or canonical 'vc_claims' while preserving structure, expanding repeatable rows, and returning validation issues.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable skeleton .xml file path.")),
+                        ("xml", string("Inline UTF-8 skeleton XML string (alternative to 'path').")),
+                        ("xsd_path", string("Optional readable W3C .xsd schema file path for validation.")),
+                        ("proc_id", string("Optional e-Gov procedure ID (手続ID) to apply built-in procedure profile constraints.")),
+                        (
+                            "vc_claims",
+                            json!({
+                                "type": "object",
+                                "description": "Optional canonical VC/prefill claims (e.g. family_name, given_name, birth_date, my_number).",
+                                "additionalProperties": { "type": "string" }
+                            }),
+                        ),
+                        (
+                            "values",
+                            json!({
+                                "type": "object",
+                                "description": "Map of XPath strings to field values (overrides vc_claims).",
+                                "additionalProperties": { "type": "string" }
+                            }),
+                        ),
+                        ("output_path", string("Destination .xml path for the filled form.")),
+                    ],
+                    &["output_path"],
+                )
+            },
+            run: fill_egov_skeleton_xml_tool,
+        },
+        Tool {
+            name: "app_build_egov_package",
+            description: "Assemble an e-Gov submission ZIP package (DataRoot 構成管理情報 XML + forms + attachments, enforcing 100 MiB / 256-byte filename / 999-folder limits).",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("procedure_id", string("e-Gov procedure ID (手続ID).")),
+                        ("procedure_name", string("e-Gov procedure name (手続名).")),
+                        ("applicant_name", string("Optional applicant name.")),
+                        ("signature_mode", string("'standard' (default) or 'individual'.")),
+                        (
+                            "forms",
+                            json!({
+                                "type": "array",
+                                "description": "Application form XML entries.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "file_name": { "type": "string" },
+                                        "form_id": { "type": "string" },
+                                        "path": { "type": "string" }
+                                    },
+                                    "required": ["file_name", "form_id", "path"]
+                                }
+                            }),
+                        ),
+                        (
+                            "attachments",
+                            json!({
+                                "type": "array",
+                                "description": "Optional attachment entries.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "file_name": { "type": "string" },
+                                        "mime_type": { "type": "string" },
+                                        "description": { "type": "string" },
+                                        "path": { "type": "string" }
+                                    },
+                                    "required": ["file_name", "path"]
+                                }
+                            }),
+                        ),
+                        ("output_path", string("Destination .zip path.")),
+                    ],
+                    &["procedure_id", "procedure_name", "forms", "output_path"],
+                )
+            },
+            run: build_egov_package_tool,
+        },
+        Tool {
+            name: "app_inspect_etax_deduction",
+            description: "Parse NTA e-Tax deduction certificate XMLs (TEG800 life insurance, TEG810 earthquake insurance, TEG700 donation) and return structured summaries and total yen.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable deduction certificate .xml path.")),
+                        (
+                            "paths",
+                            json!({
+                                "type": "array",
+                                "description": "List of readable deduction certificate .xml paths.",
+                                "items": { "type": "string" }
+                            }),
+                        ),
+                    ],
+                    &[],
+                )
+            },
+            run: inspect_etax_deduction_tool,
+        },
+        Tool {
+            name: "app_build_etax_xtx",
+            description: "Assemble an NTA e-Tax .xtx <DATA> XML envelope from domain, header/vc_claims, and form XML fragments.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("domain", string("'shotoku' (default), 'hojin', 'shohi', 'shinsei', or 'kyotsu'.")),
+                        ("header", json!({ "type": "object", "description": "EtaxHeader JSON (alternative to vc_claims)." })),
+                        (
+                            "vc_claims",
+                            json!({
+                                "type": "object",
+                                "description": "Canonical VC claims to populate EtaxHeader.",
+                                "additionalProperties": { "type": "string" }
+                            }),
+                        ),
+                        (
+                            "forms",
+                            json!({
+                                "type": "array",
+                                "description": "Form XML entries.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "form_id": { "type": "string" },
+                                        "path": { "type": "string" }
+                                    },
+                                    "required": ["form_id", "path"]
+                                }
+                            }),
+                        ),
+                        ("output_path", string("Destination .xtx or .xml path.")),
+                    ],
+                    &["forms", "output_path"],
+                )
+            },
+            run: build_etax_xtx_tool,
         },
     ]
 }

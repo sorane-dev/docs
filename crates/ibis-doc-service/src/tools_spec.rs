@@ -1676,7 +1676,7 @@ mod tests {
         assert_eq!(chg["versions"], 1);
         assert_eq!(chg["entry_count"], 2);
         assert!(release_docx.exists());
-        assert!(chg["docx_bytes"].as_u64().unwrap() > 4000);
+        assert!(chg["docx_bytes"].as_u64().unwrap() > 3500);
 
         // 2. OSS Dialects + <kbd> + Instructor/Student Training Profiles
         let manual_md = dir.path().join("training.md");

@@ -148,6 +148,8 @@ impl BaseEditor {
         self.commit_composition(window, cx);
         crate::format::with_format!(self, enter_pending_edit(self, cx));
         self.commit_edit(window, cx);
+        // Every page is as it is shown (a workbook's sheets whose rows opening left for later, #418).
+        self.confirm_rows(None);
     }
 
     /// The model the file is written from: the open one, or the screen's copy of it with what it keeps outside the
@@ -165,10 +167,17 @@ impl BaseEditor {
 
     /// `refuse_save`, told in the words of what was asked for (saving, exporting, saving a copy, printing).
     pub fn refuse_as(&mut self, way: RefusedWay, cx: &mut Context<Self>) -> bool {
+        // The file is being written (K0200): one save at a time; this one goes on, and nothing more is asked.
+        if self.saving.is_some() {
+            return true;
+        }
         let refusal = if self.structured_preview {
             Some(crate::i18n::text("structured-preview.read-only").to_string())
-        } else if self.is_csv_streaming { Some(crate::i18n::text("file.csv-loading-blocked").to_string()) }
-            else { crate::format::with_format!(self, save_refused(self)) };
+        } else if self.is_csv_streaming {
+            Some(crate::i18n::text("file.csv-loading-blocked").to_string())
+        } else {
+            crate::format::with_format!(self, save_refused(self))
+        };
         match refusal {
             Some(why) => {
                 let key = match way {
@@ -197,7 +206,86 @@ impl BaseEditor {
         (older || (host && opendocument)).then_some(extension)
     }
 
-    /// Goes on to `go` (the save under `path`) at once; or, when the file written under `path` does not keep something the document has (`FormatEditor::save_loss`: a document saved as .odt), asks
+    /// What is known of this document for the choice of what is written under a name (`ibis_formats::save_format::choose`, the one choice of every save).
+    pub fn save_facts(&self) -> ibis_formats::save_format::SaveFacts {
+        ibis_formats::save_format::SaveFacts {
+            kind: ibis_formats::Kind::of(self.presentation()),
+            marp: self.presentation().marp.is_some()
+                || self.source.as_ref().is_some_and(|s| s.is_generated_from_markdown()),
+            law: self.has_law_source(),
+        }
+    }
+
+    /// The sheet shown (what a workbook written as .csv or .tsv is).
+    pub fn save_sheet(&self) -> usize {
+        self.presentation().slide_index(self.current_slide).unwrap_or(0)
+    }
+
+    /// A document opened as a statute (法令: .lawtext, .law.txt, the 法令標準 XML, or a body that begins with 法令番号): it can be saved as Lawtext and as 法令標準 XML.
+    pub(crate) fn has_law_source(&self) -> bool {
+        if self.loading {
+            return false;
+        }
+        let path = self.file_path();
+        // The file's name: its path on the desktop, the name the host gave it in the browser.
+        let name = path.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).or_else(|| self.file_name.as_ref().map(|n| n.to_string()));
+        ibis_formats::save_format::is_law_document(self.presentation(), name.as_deref())
+    }
+}
+
+impl BaseEditor {
+    /// The bytes of this document under `name`, as every save makes them (`ibis_doc_service::save_bytes`): an export of the window that writes a named file (the sheet as
+    /// .csv, the workbook as .ods or .xls) writes what its name says.
+    pub fn bytes_named(&self, name: &str) -> Result<ibis_doc_service::save_bytes::SavedBytes, String> {
+        let source = self.source.clone();
+        let model = self.presentation_for_save();
+        let request = ibis_doc_service::save_bytes::SaveRequest { model: &model, source: source.as_deref(), name, facts: self.save_facts(), sheet: self.save_sheet(), copy: false };
+        ibis_doc_service::save_bytes::bytes(&request).map_err(save_error_text)
+    }
+
+    /// What a write on another thread (K0200) makes under the name of `path`: a copy of what the bytes are made from.
+    pub(crate) fn named_save_job(&self, path: &std::path::Path) -> NamedSaveJob {
+        NamedSaveJob {
+            model: self.presentation_for_save().into_owned(),
+            source: self.source.clone(),
+            name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            facts: self.save_facts(),
+            sheet: self.save_sheet(),
+        }
+    }
+}
+
+/// The bytes of a named file made on another thread (`BaseEditor::named_save_job`).
+pub(crate) struct NamedSaveJob {
+    model: Presentation,
+    source: Option<std::sync::Arc<ibis_formats::Source>>,
+    name: String,
+    facts: ibis_formats::save_format::SaveFacts,
+    sheet: usize,
+}
+
+impl NamedSaveJob {
+    pub(crate) fn bytes(&self) -> Result<Vec<u8>, String> {
+        let request = ibis_doc_service::save_bytes::SaveRequest { model: &self.model, source: self.source.as_deref(), name: &self.name, facts: self.facts, sheet: self.sheet, copy: false };
+        ibis_doc_service::save_bytes::bytes(&request).map(|saved| saved.bytes).map_err(save_error_text)
+    }
+}
+
+/// The words of a save that made nothing (`ibis_doc_service::save_bytes::SaveError`): the name says a format this document is not written as, or the writer failed.
+pub(crate) fn save_error_text(error: ibis_doc_service::save_bytes::SaveError) -> String {
+    use ibis_doc_service::save_bytes::SaveError;
+    match error {
+        SaveError::Refused(refusal) => match refusal.message_key() {
+            (key, Some(ext)) => crate::i18n::format(key, &[("ext", &ext)]),
+            (key, None) => crate::i18n::text(key).to_string(),
+        },
+        SaveError::Failed(why) => why,
+    }
+}
+
+impl BaseEditor {
+
+/// Goes on to `go` (the save under `path`) at once; or, when the file written under `path` does not keep something the document has (`FormatEditor::save_loss`: a document saved as .odt), asks
     /// first, once for the document, and goes on to `go` after 続ける (キャンセル drops the save), as Office's compatibility check does.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn after_save_loss_confirmed(&mut self, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>, go: Box<dyn FnOnce(&mut Self, &mut Window, &mut Context<Self>)>) {
@@ -236,8 +324,8 @@ impl BaseEditor {
     /// that has no path yet).
     // limit-ok: not recursion: the match is the word in a comment
     pub fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_jtd_read_only() {
-            self.set_status(crate::i18n::text("jtd.read-only").to_string(), cx);
+        if self.is_foreign_read_only() {
+            self.set_status(self.foreign_read_only_message().to_string(), cx);
             return;
         }
         self.commit_pending_edit(window, cx);
@@ -254,7 +342,13 @@ impl BaseEditor {
         }
         #[cfg(not(target_family = "wasm"))]
         self.confirm_signature_output(RefusedWay::Save, window, cx, |this, window, cx| {
-            this.save_then_confirmed(window, cx, |_, _, _| {});
+            // A file opened read-only for its password to modify, or with the read-only attribute, is not written over: 名前を付けて保存 (as Office does).
+            match this.path.clone().filter(|_| this.can_overwrite_own_file()) {
+                Some(path) => this.after_save_loss_confirmed(path.clone(), window, cx, Box::new(move |this, window, cx| {
+                    this.save_to_then(path, window, cx, |this, result, _, cx| this.report_save(result, cx));
+                })),
+                None => this.save_as(&SaveAs, window, cx),
+            }
         });
         #[cfg(target_family = "wasm")]
         self.save_web(false, window, cx, Box::new(|_, _, _| {}));
@@ -267,8 +361,8 @@ impl BaseEditor {
 
     /// ⌘⇧S, and then, once the file is written, `then`. A cancelled or failed save does not go on to `then`.
     pub(crate) fn save_as_then(&mut self, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
-        if self.is_jtd_read_only() {
-            self.set_status(crate::i18n::text("jtd.read-only").to_string(), cx);
+        if self.is_foreign_read_only() {
+            self.set_status(self.foreign_read_only_message().to_string(), cx);
             return;
         }
         self.commit_pending_edit(window, cx);
@@ -442,15 +536,16 @@ impl BaseEditor {
                 this.update_in(cx, |this, window, cx| {
                     let remembered = path.clone();
                     this.after_save_loss_confirmed(path.clone(), window, cx, Box::new(move |this, window, cx| {
-                        let result = this.save_to(path, window);
-                        let saved = result.is_ok();
-                        if saved {
-                            crate::save_location::remember_save_folder(&remembered);
-                        }
-                        this.report_save(result, cx);
-                        if saved {
-                            then(this, window, cx);
-                        }
+                        this.save_to_then(path, window, cx, move |this, result, window, cx| {
+                            let saved = result.is_ok();
+                            if saved {
+                                crate::save_location::remember_save_folder(&remembered);
+                            }
+                            this.report_save(result, cx);
+                            if saved {
+                                then(this, window, cx);
+                            }
+                        });
                     }));
                 })
                 .ok();
@@ -463,8 +558,8 @@ impl BaseEditor {
     /// save confirmation's 保存: close afterwards). A cancelled or failed save does not go on to `then`. What is being
     /// typed in a cell is put in first, so it is saved too.
     pub fn save_then(&mut self, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
-        if self.is_jtd_read_only() {
-            self.set_status(crate::i18n::text("jtd.read-only").to_string(), cx);
+        if self.is_foreign_read_only() {
+            self.set_status(self.foreign_read_only_message().to_string(), cx);
             return;
         }
         self.commit_pending_edit(window, cx);
@@ -503,12 +598,13 @@ impl BaseEditor {
         {
             if let Some(path) = self.path.clone().filter(|_| self.can_overwrite_own_file() && !self.standard_read_only) {
                 self.after_save_loss_confirmed(path.clone(), window, cx, Box::new(move |this, window, cx| {
-                    let result = this.save_to(path, window);
-                    let saved = result.is_ok();
-                    this.report_save(result, cx);
-                    if saved {
-                        then(this, window, cx);
-                    }
+                    this.save_to_then(path, window, cx, move |this, result, window, cx| {
+                        let saved = result.is_ok();
+                        this.report_save(result, cx);
+                        if saved {
+                            then(this, window, cx);
+                        }
+                    });
                 }));
                 return;
             }
@@ -532,15 +628,16 @@ impl BaseEditor {
                 this.update_in(cx, |this, window, cx| {
                     let remembered = path.clone();
                     this.after_save_loss_confirmed(path.clone(), window, cx, Box::new(move |this, window, cx| {
-                        let result = this.save_to(path, window);
-                        let saved = result.is_ok();
-                        if saved {
-                            crate::save_location::remember_save_folder(&remembered);
-                        }
-                        this.report_save(result, cx);
-                        if saved {
-                            then(this, window, cx);
-                        }
+                        this.save_to_then(path, window, cx, move |this, result, window, cx| {
+                            let saved = result.is_ok();
+                            if saved {
+                                crate::save_location::remember_save_folder(&remembered);
+                            }
+                            this.report_save(result, cx);
+                            if saved {
+                                then(this, window, cx);
+                            }
+                        });
                     }));
                 })
                 .ok();
@@ -591,47 +688,92 @@ impl BaseEditor {
             let markdown = formats.remove(index);
             formats.insert(0, markdown);
         }
+        // A document opened as a statute (法令: .lawtext, .law.txt, .xml in the 法令標準 XML, or a body that begins with 法令番号) can also be saved as Lawtext and as
+        // 法令標準 XML (`ibis_doc_service::save_bytes` writes both by their extensions).
         if self.has_law_source() {
             formats.push(SaveFormat { label: text("file.save-format.lawtext"), extensions: vec!["lawtext".to_string()] });
             formats.push(SaveFormat { label: text("file.save-format.lawxml"), extensions: vec!["xml".to_string()] });
         }
+        // A Marp deck can be saved as its Markdown again (GitHub #404).
+        if self.presentation().marp.is_some() {
+            formats.push(SaveFormat { label: text("file.save-format.md"), extensions: vec!["md".to_string()] });
+        }
         formats
     }
 
-    /// Save to `path`, and make it the file's path.
+    /// Save to `path`, and make it the file's path. All on this thread (the tests, the command line): the windows' saves are
+    /// `save_to_then`, which writes on another thread and shows the box meanwhile.
     #[cfg(not(target_family = "wasm"))]
     pub fn save_to(&mut self, path: std::path::PathBuf, window: &mut Window) -> Result<(), String> {
-        if self.structured_preview { return Err(crate::i18n::text("structured-preview.read-only").to_string()); }
-        if self.is_csv_streaming { return Err(crate::i18n::text("file.csv-loading-blocked").to_string()); }
-        if path.extension().and_then(|ext| ext.to_str()).is_some_and(ibis_formats::production_image::supports_extension) {
-            return Err("Choose a document extension to save the imported image".into());
+        // Every sheet is fitted before the file is made, and before the step the saved file is marked at (#418).
+        self.confirm_rows(None);
+        let serial = self.document.change_serial();
+        // Reported to this window's progress as a window's save is (nothing shows it: no box).
+        self.progress.begin_save();
+        if let Some(res) = self.try_save_database(&path, window) {
+            self.progress.end();
+            return res;
         }
-        let visio_path = crate::visio::is_visio_path(&path);
-        if self.visio_draft && !visio_path {
-            return Err(crate::i18n::text("vsdx.export-extension").to_string());
+        let written = self.prepare_save(&path).and_then(|job| self.progress.clone().run(|| job.run()));
+        self.progress.end();
+        self.finish_save(path, written?, serial, window);
+        Ok(())
+    }
+
+    /// Save to `path` as `save_to` does, the file made and written on another thread while the window shows the box of the
+    /// opening with this window's progress (K0200 R1, R10, R12); then `then` with the result, on the window's thread.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn save_to_then(&mut self, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Result<(), String>, &mut Window, &mut Context<Self>) + 'static) {
+        self.confirm_rows(None);
+        let serial = self.document.change_serial();
+        // What is made on this thread (a format's own bytes) is the first half of the save too.
+        self.progress.begin_save();
+        if let Some(res) = self.try_save_database(&path, window) {
+            self.progress.end();
+            return then(self, res, window, cx);
         }
-        if visio_path && !self.visio_draft && self.kind() != ibis_formats::Kind::Diagram {
-            return Err(crate::i18n::text("vsdx.export-use-command").to_string());
-        }
-        self.check_standard_copy_format(&path)?;
-        if self.standard_source_path.as_deref().is_some_and(|original| same_file(original, &path)) {
-            return Err(crate::i18n::text("file.standard-source-protected").to_string());
-        }
-        if self.is_jtd_read_only() { return Err(crate::i18n::text("jtd.read-only").to_string()); }
-        if self.jtd.source_path.as_deref().is_some_and(|original| same_file(original, &path) || path.extension().and_then(|ext| ext.to_str()).is_some_and(ibis_jtd::is_native_extension)) {
-            return Err(crate::i18n::text("jtd.source-protected").to_string());
-        }
-        // The format may refuse for now (a presentation's master view is closed first: what is saved is the file, with what was made in it).
-        if let Some(why) = crate::format::with_format!(self, save_refused(self)) {
-            return Err(why);
-        }
-        // The password to modify not given: the file itself is not written over (another name is).
-        if !self.can_overwrite_own_file() && self.path.as_deref().is_some_and(|own| same_file(own, &path)) {
-            return Err(crate::i18n::text("file.modify-locked-no-overwrite").to_string());
-        }
-        // An imported sheet is a bounded snapshot, not an authoritative list of
-        // database rows. In particular, absence from the sheet is not a deletion.
-        let saving_original = self.path.as_deref().is_some_and(|old| same_file(old, &path));
+        let job = match self.prepare_save(&path) {
+            Ok(job) => job,
+            Err(error) => {
+                self.progress.end();
+                return then(self, Err(error), window, cx);
+            }
+        };
+        let label = busy_label("file.saving-progress", &path);
+        self.write_in_background(label, move || job.run(), window, cx, move |this, result, window, cx| {
+            let result = result.map(|written| this.finish_save(path, written, serial, window));
+            then(this, result, window, cx);
+        });
+    }
+
+    /// Run `work` (the making and writing of a file, with nothing of the window in it) on another thread, the box saying `label`
+    /// over the window with this window's progress meanwhile (K0200: every save and export of a window goes this way), then `then`
+    /// with what it gave, on the window's thread, the box gone.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn write_in_background<T: Send + 'static>(
+        &mut self,
+        label: SharedString,
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.begin_busy(label, window, cx);
+        let progress = self.progress.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { progress.run(work) }).await;
+            this.update_in(cx, |this, window, cx| {
+                this.end_busy(cx);
+                then(this, result, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn try_save_database(&mut self, path: &std::path::Path, window: &mut Window) -> Option<Result<(), String>> {
+        let saving_original = self.path.as_deref().is_some_and(|old| same_file(old, path));
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         let access_export = self.path.as_deref().filter(|source| {
             !saving_original
@@ -639,7 +781,7 @@ impl BaseEditor {
                 && path.extension().and_then(|ext| ext.to_str())
                     .is_some_and(|ext| ibis_doc_model::query::is_sqlite_extension(ext)
                         || (ibis_formats::mdbx::is_mdbx_extension(ext)
-                            && std::fs::symlink_metadata(&path).is_err()))
+                            && std::fs::symlink_metadata(path).is_err()))
         });
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         let access_export: Option<&std::path::Path> = None;
@@ -653,20 +795,20 @@ impl BaseEditor {
         });
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         let mdbx_export: Option<&std::path::Path> = None;
-        if access_export.is_none() && mdbx_export.is_none() {
-            check_database_workbook_output(self.path.as_deref(), &path)
-                .map_err(|key| crate::i18n::text(key).to_string())?;
-        }
+
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         if let Some(ext) = path.extension().and_then(|e| e.to_str())
             && ibis_formats::mdbx::is_mdbx_extension(ext)
         {
             let access_src = access_export;
-            let report = ibis_formats::mdbx::save_workbook_to_mdbx(
-                &path,
+            let report = match ibis_formats::mdbx::save_workbook_to_mdbx(
+                path,
                 &self.presentation_for_save(),
                 access_src,
-            )?;
+            ) {
+                Ok(r) => r,
+                Err(e) => return Some(Err(e)),
+            };
             let note = if let Some(sync) = report.get("sync") {
                 let ins = sync.get("total_inserted").and_then(|v| v.as_u64()).unwrap_or(0);
                 let upd = sync.get("total_updated").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -681,124 +823,147 @@ impl BaseEditor {
                 window.set_window_title(&format!("{name} - Docs"));
             }
             self.file_name = Some(name);
-            self.record_recent_file(&path);
-            self.set_file_path(Some(path.clone()));
-            self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&path);
+            self.record_recent_file(path);
+            self.set_file_path(Some(path.to_path_buf()));
+            self.watch.known = crate::file_watch::DiskStamp::after_disk_write(path);
             self.watch.asked = None;
             self.document.mark_clean();
             self.cleanup_active_autorecover_file();
             self.is_recovered = false;
             self.is_repaired = false;
-            return Ok(());
+            return Some(Ok(()));
         }
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         if path.extension().and_then(|ext| ext.to_str())
             .is_some_and(ibis_doc_model::query::is_sqlite_extension)
         {
-            // New outputs only; the exporters preserve unseen source rows.
-            if std::fs::symlink_metadata(&path).is_ok() {
-                return Err(crate::i18n::text("file.sqlite-export-existing").to_string());
+            if std::fs::symlink_metadata(path).is_ok() {
+                return Some(Err(crate::i18n::text("file.sqlite-export-existing").to_string()));
             }
-            if let Some(source) = mdbx_export {
-                ibis_formats::mdbx::save_mdbx_as_sqlite(source, &path, &self.presentation_for_save())?;
-                self.save_note = Some(".mdbx から SQLite データベースとして保存しました".into());
+            let res = if let Some(source) = mdbx_export {
+                let r = ibis_formats::mdbx::save_mdbx_as_sqlite(source, path, &self.presentation_for_save()).map(|_| ());
+                if r.is_ok() {
+                    self.save_note = Some(".mdbx から SQLite データベースとして保存しました".into());
+                }
+                r
             } else if let Some(source) = access_export {
-                ibis_doc_model::query::save_access_workbook_as_sqlite(source, &path, &self.presentation_for_save())?;
-                self.save_note = Some("Access から SQLite へ変換して保存しました".into());
+                let r = ibis_doc_model::query::save_access_workbook_as_sqlite(source, path, &self.presentation_for_save()).map(|_| ());
+                if r.is_ok() {
+                    self.save_note = Some("Access から SQLite へ変換して保存しました".into());
+                }
+                r
             } else {
-                ibis_doc_model::query::workbook_to_sqlite_file(&path, &self.presentation_for_save())?;
-                self.save_note = Some("SQLite データベースとして保存しました".into());
+                let r = ibis_doc_model::query::workbook_to_sqlite_file(path, &self.presentation_for_save()).map(|_| ());
+                if r.is_ok() {
+                    self.save_note = Some("SQLite データベースとして保存しました".into());
+                }
+                r
+            };
+            if let Err(e) = res {
+                return Some(Err(e));
             }
             let name: SharedString = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into();
             if self.manages_window_title() {
                 window.set_window_title(&format!("{name} - Docs"));
             }
             self.file_name = Some(name);
-            self.record_recent_file(&path);
-            self.set_file_path(Some(path.clone()));
-            self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&path);
+            self.record_recent_file(path);
+            self.set_file_path(Some(path.to_path_buf()));
+            self.watch.known = crate::file_watch::DiskStamp::after_disk_write(path);
             self.watch.asked = None;
             self.document.mark_clean();
             self.cleanup_active_autorecover_file();
             self.is_recovered = false;
             self.is_repaired = false;
-            return Ok(());
+            return Some(Ok(()));
         }
+        None
+    }
+
+    /// What the save writes, made on the window's thread (the checks, a format's own bytes for another extension, the backup:
+    /// K0200 D5, the first half); the package itself is made by `SaveJob::run` from a copy of the model as it is now.
+    #[cfg(not(target_family = "wasm"))]
+    fn prepare_save(&mut self, path: &std::path::Path) -> Result<SaveJob, String> {
+        if self.structured_preview { return Err(crate::i18n::text("structured-preview.read-only").to_string()); }
+        if self.is_csv_streaming { return Err(crate::i18n::text("file.csv-loading-blocked").to_string()); }
+        if path.extension().and_then(|ext| ext.to_str()).is_some_and(ibis_formats::production_image::supports_extension) {
+            return Err("Choose a document extension to save the imported image".into());
+        }
+        let visio_path = crate::visio::is_visio_path(path);
+        if self.visio_draft && !visio_path {
+            return Err(crate::i18n::text("vsdx.export-extension").to_string());
+        }
+        if visio_path && !self.visio_draft && self.kind() != ibis_formats::Kind::Diagram {
+            return Err(crate::i18n::text("vsdx.export-use-command").to_string());
+        }
+        self.check_standard_copy_format(path)?;
+        if self.standard_source_path.as_deref().is_some_and(|original| same_file(original, path)) {
+            return Err(crate::i18n::text("file.standard-source-protected").to_string());
+        }
+        if self.is_foreign_read_only() { return Err(self.foreign_read_only_message().to_string()); }
+        if self.foreign_source_path.as_deref().is_some_and(|original| same_file(original, path) || path.extension().and_then(|ext| ext.to_str()).is_some_and(ibis_jtd::is_native_extension)) {
+            return Err(crate::i18n::text("file.jtd-source-protected").to_string());
+        }
+        // The format may refuse for now (a presentation's master view is closed first: what is saved is the file, with what was made in it).
+        if let Some(why) = crate::format::with_format!(self, save_refused(self)) {
+            return Err(why);
+        }
+        // The password to modify not given: the file itself is not written over (another name is).
+        if self.is_modify_locked() && self.path.as_deref().is_some_and(|own| same_file(own, path)) {
+            return Err(crate::i18n::text("file.modify-locked-no-overwrite").to_string());
+        }
+        // An imported sheet is a bounded snapshot, not an authoritative list of
+        // database rows. In particular, absence from the sheet is not a deletion.
+        check_database_workbook_output(self.path.as_deref(), path)
+            .map_err(|key| crate::i18n::text(key).to_string())?;
         let source = self.source.clone().ok_or(crate::i18n::text("_shell.saving-new-documents-is-not-yet-supported").to_string())?;
-        // The format's own package, or what the format writes under this extension (a workbook saved as .csv is the sheet shown, as
-        // Excel's 「CSV UTF-8」).
-        let mut streamed_hash = None;
-        let mut backed_up = false;
-        let (bytes, may_protect) = if self.visio_draft {
-            (self.visio_bytes()?, false)
-        } else if saving_original && self.current_csv_format.is_some() {
-            (self.tracked_csv_bytes(&path)?, false)
+        // What is written under the name: the one choice of every save (`ibis_doc_service::save_bytes`, `ibis_formats::save_format`): the format's own package, or what
+        // the name says (a workbook saved as .csv is the sheet shown, as Excel's 「CSV UTF-8」); a name of a format this document is not written as is refused.
+        let (made, may_protect) = if self.visio_draft {
+            (Made::Bytes(self.visio_bytes()?), false)
         } else {
-            match crate::format::with_format!(self, bytes_for_path(self, &path, &source, false)) {
-                Some(other) => {
-                    let other = other?;
-                    if let Some(note) = other.note {
-                        self.save_note = note;
+            let progress = self.progress.clone();
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let planned = {
+                let model = self.presentation_for_save();
+                let request = ibis_doc_service::save_bytes::SaveRequest { model: &model, source: Some(&source), name: &name, facts: self.save_facts(), sheet: self.save_sheet(), copy: false };
+                progress.run(|| ibis_doc_service::save_bytes::plan(&request))
+            };
+            match planned.map_err(save_error_text)? {
+                ibis_doc_service::save_bytes::Planned::Bytes(other) => {
+                    if let Some(report) = &other.xls_report {
+                        self.save_note = crate::xls_note::note(report);
                     }
-                    (other.bytes, other.protect)
+                    (Made::Bytes(other.bytes), other.protect)
                 }
-                None => {
-                    if let Some(ext) = path.extension().and_then(|e| e.to_str()).and_then(|e| Self::unwritten_extension(e, false)) {
-                        return Err(crate::i18n::format("file.save-extension-not-written", &[("ext", &ext)]));
-                    }
-                    // Write file-backed documents to disk directly when no step needs their full bytes.
-                    if source.is_file_backed() && !self.signature.present && self.protection_password.is_none() {
-                        if !crate::autorecover::should_skip_autorecover(
-                            Some(&path),
-                            self.sensitivity_label.as_ref(),
-                            self.opened_from_encrypted_envelope,
-                        ) {
-                            crate::format::with_format!(self, backup_before_write(self, &path));
-                        }
-                        backed_up = true;
-                        streamed_hash = stream_save(&source, &self.presentation_for_save(), &path)?;
-                    }
-                    if streamed_hash.is_some() {
-                        (Vec::new(), false)
-                    } else {
-                        (source.save(&self.presentation_for_save(), ibis_formats::SaveOptions::default()).map_err(|e| e.to_string())?, true)
-                    }
+                ibis_doc_service::save_bytes::Planned::Package => {
+                    // A file read by position (#323 (d)) is saved by position too: what was not changed goes from the file to the new file as it is, and the saved file is never held in
+                    // memory. Not when a step of the save works on the whole file (signatures to strip, a password to protect it with, a theme that changed): those are saved as before.
+                    let streamed = source.is_file_backed() && !self.signature.present && self.protection_password.is_none();
+                    (Made::Package { source, model: self.presentation_for_save().into_owned(), streamed }, true)
                 }
             }
         };
         // A signed file that was edited (or is written as another kind of file): written without the signatures, as Office does.
         let other_kind = self.path.as_deref().and_then(|own| own.extension()).map(|e| e.to_ascii_lowercase()) != path.extension().map(|e| e.to_ascii_lowercase());
-        let (bytes, signatures_removed) = self.without_signatures(bytes, other_kind);
+        let strip_signatures = self.signature.present && (other_kind || self.is_dirty());
         // 常にバックアップ コピーを作成する: what the file is now is kept, where the format has the option.
-        if !backed_up
-            && !crate::autorecover::should_skip_autorecover(
-                Some(&path),
-                self.sensitivity_label.as_ref(),
-                self.opened_from_encrypted_envelope,
-            )
-        {
-            crate::format::with_format!(self, backup_before_write(self, &path));
+        if !crate::autorecover::should_skip_autorecover(
+            Some(path),
+            self.sensitivity_label.as_ref(),
+            self.opened_from_encrypted_envelope,
+        ) {
+            crate::format::with_format!(self, backup_before_write(self, path));
         }
         // Protected with the password the file has (パスワードを使用して暗号化).
-        let bytes = if let (Some(password), true) = (&self.protection_password, may_protect) { protect(&bytes, password)? } else { bytes };
-        let written = if saving_original && self.current_csv_format.is_some() {
-            let original = self.current_csv_original.as_deref().ok_or_else(|| crate::i18n::text("file.csv-error.missing-data").to_string())?;
-            write_checked_csv(&path, original, &bytes)
-        } else if streamed_hash.is_none() { write_replacing(&path, &bytes) } else { Ok(()) };
-        written.map_err(|e| crate::i18n::format("file.cannot-write", &[("path", &path.display()), ("error", &e)]))?;
-        // A different output path is a new export, whose current serializer is
-        // UTF-8 BOM. A later in-place save must remember that new format.
-        if !saving_original {
-            self.current_csv_format = path.extension().and_then(|x| x.to_str()).and_then(|ext| {
-                let delimiter = if ext.eq_ignore_ascii_case("csv") { ',' }
-                    else if ["tsv", "tab", "txt"].iter().any(|x| ext.eq_ignore_ascii_case(x)) { '\t' }
-                    else { return None };
-                Some(ibis_formats::csv::OriginalCsvFormat { encoding: ibis_formats::csv::OriginalEncoding::Utf8Bom, delimiter, record_ending: ibis_formats::csv::RecordEnding::CrLf, final_record_ending: true })
-            });
-        }
-        self.current_csv_original = self.current_csv_format.map(|_| std::sync::Arc::from(bytes.as_slice()));
-        self.current_csv_slide = self.current_csv_original.as_ref().map(|_| self.current_slide);
-        if self.current_csv_original.is_some() { self.document.begin_csv_edit_tracking(); }
+        let password = self.protection_password.clone().filter(|_| may_protect);
+        Ok(SaveJob { path: path.to_path_buf(), made, strip_signatures, password })
+    }
+
+    /// The file is written: it is the window's file now, clean as far as it was when the save began (`serial`: what was changed
+    /// while it was written stays unsaved).
+    #[cfg(not(target_family = "wasm"))]
+    fn finish_save(&mut self, path: std::path::PathBuf, written: Written, serial: u64, window: &mut Window) {
         if self.standard_read_only {
             self.standard_read_only = false;
             self.document.set_read_only(self.read_only || self.phone_view_only());
@@ -807,7 +972,8 @@ impl BaseEditor {
         let name: SharedString = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into();
         self.file_name = Some(name);
         // A newly created file becomes recent as soon as its first save succeeds.
-        self.record_recent_file(&path);
+        // K0170 (recent_files_rule): the file saved (Save As, the first save) is a file to come back to.
+        self.recent_files = crate::recent_files::add(&path);
         self.set_file_path(Some(path.clone()));
         self.image_provenance = None;
         if self.manages_window_title() {
@@ -816,19 +982,20 @@ impl BaseEditor {
         // Saved in a current format: still Compatibility Mode, as Word keeps it (measured, `tasks/doc/reports/2026-11-29-k0122-word-saveas.md`: SaveAs2 of a .doc as .docx leaves CompatibilityMode
         // and the title's 互換モード). Only the bar's 最新の形式に変換 ends it (`run_infobar_action`), as Word's 変換 does.
         // The file as written here: the watching for other apps' changes (shell/file_watch.rs) does not take it for one.
-        self.watch.known = match streamed_hash {
-            Some(hash) => crate::file_watch::DiskStamp::after_write_hash(&path, hash),
-            None => crate::file_watch::DiskStamp::after_write(&path, &bytes),
+        self.watch.known = match &written.stamp {
+            Stamp::Hash(hash) => crate::file_watch::DiskStamp::after_write_hash(&path, *hash),
+            Stamp::Bytes(bytes) => crate::file_watch::DiskStamp::after_write(&path, bytes),
         };
         self.watch.asked = None;
-        if signatures_removed {
+        if written.signatures_removed {
             self.signatures_removed();
         }
-        self.document.mark_clean();
+        if self.document.change_serial() == serial {
+            self.document.mark_clean();
+        }
         self.cleanup_active_autorecover_file();
         self.is_recovered = false;
         self.is_repaired = false;
-        Ok(())
     }
 
     /// Update tracked file metadata after an in-place rename (e.g., H1 auto-rename)
@@ -849,7 +1016,7 @@ impl BaseEditor {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn report_save(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+    pub fn report_save(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
         // A file saved for the first time is among the recent files: the system's menu lists them (macOS).
         if result.is_ok() {
             crate::app::set_app_menus(cx);
@@ -951,6 +1118,80 @@ pub(crate) fn protect(package: &[u8], password: &str) -> Result<Vec<u8>, String>
     Ok(encrypted)
 }
 
+/// The words of the box while the file `path` is written (K0200 D1): `key` is `file.saving-progress` or `file.exporting-progress`.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn busy_label(key: &str, path: &std::path::Path) -> SharedString {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    crate::i18n::format(key, &[("name", &name)]).into()
+}
+
+/// `bytes` without the signatures of the package when `strip` (a signed file written as another kind of file, as Office does); as
+/// they are when they are not a package or have none.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn without_signatures_if(bytes: Vec<u8>, strip: bool) -> (Vec<u8>, bool) {
+    if !strip {
+        return (bytes, false);
+    }
+    match ibis_formats::ibis_ooxml::signature::strip_bytes(&bytes) {
+        Ok(Some(stripped)) => (stripped, true),
+        // Not a package, or none inside: as it is. A package that cannot be rewritten is written as it is, not lost.
+        Ok(None) | Err(_) => (bytes, false),
+    }
+}
+
+/// What a save makes the file from (`BaseEditor::prepare_save`).
+#[cfg(not(target_family = "wasm"))]
+enum Made {
+    /// The format's own package from `model` (a copy of the model as the save began), by position when `streamed` (#323 (d)).
+    Package { source: std::sync::Arc<ibis_formats::Source>, model: Presentation, streamed: bool },
+    /// What the format wrote under the file's extension.
+    Bytes(Vec<u8>),
+}
+
+/// A save, ready to be made and written on any thread (K0200 R10): nothing of the window is in it.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct SaveJob {
+    path: std::path::PathBuf,
+    made: Made,
+    strip_signatures: bool,
+    password: Option<String>,
+}
+
+/// What a save wrote, for the window to know its file again (`file_watch`).
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct Written {
+    stamp: Stamp,
+    signatures_removed: bool,
+}
+
+#[cfg(not(target_family = "wasm"))]
+enum Stamp {
+    Bytes(Vec<u8>),
+    Hash(u64),
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl SaveJob {
+    /// Make the file and write it: the parts made are the first half of the progress of this thread, the bytes written the
+    /// second (K0200 R2, R3).
+    fn run(self) -> Result<Written, String> {
+        let path = &self.path;
+        let bytes = match self.made {
+            Made::Package { source, model, streamed } => {
+                if streamed && let Some(hash) = stream_save(&source, &model, path)? {
+                    return Ok(Written { stamp: Stamp::Hash(hash), signatures_removed: false });
+                }
+                ibis_doc_service::save_bytes::package(&source, &model)?
+            }
+            Made::Bytes(bytes) => bytes,
+        };
+        let (bytes, signatures_removed) = without_signatures_if(bytes, self.strip_signatures);
+        let bytes = match &self.password { Some(password) => protect(&bytes, password)?, None => bytes };
+        write_replacing(path, &bytes).map_err(|e| crate::i18n::format("file.cannot-write", &[("path", &path.display()), ("error", &e)]))?;
+        Ok(Written { stamp: Stamp::Bytes(bytes), signatures_removed })
+    }
+}
+
 /// A writer that gives what it is written to a file and keeps the content hash of it (`file_watch::content_hash`) in `hash`.
 #[cfg(not(target_family = "wasm"))]
 struct HashingFile {
@@ -981,24 +1222,28 @@ fn stream_save(source: &ibis_formats::Source, current: &ibis_doc_model::Presenta
     let cannot = |e: &dyn std::fmt::Display| crate::i18n::format("file.cannot-write", &[("path", &path.display()), ("error", e)]);
     let file = std::fs::File::create(&temporary).map_err(|e| cannot(&e))?;
     let hash = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0xcbf2_9ce4_8422_2325));
+    // save-bytes-ok: the package `save_bytes::plan` chose (Planned::Package), written part by part (#323 (d)).
     let written = source.save_streaming(current, ibis_formats::SaveOptions::default(), HashingFile { file, hash: hash.clone() });
-    let done = match written {
-        Ok(Some(_)) => true,
-        Ok(None) => false,
+    let size = match written {
+        Ok(Some(size)) => size,
+        Ok(None) => {
+            let _ = std::fs::remove_file(&temporary);
+            return Ok(None);
+        }
         Err(e) => {
             let _ = std::fs::remove_file(&temporary);
             return Err(e.to_string());
         }
     };
-    if !done {
-        let _ = std::fs::remove_file(&temporary);
-        return Ok(None);
-    }
     if let Err(error) = std::fs::rename(&temporary, path) {
         let _ = std::fs::remove_file(&temporary);
         // As `write_replacing`: only "not found" is met by the other way (writing in place); any other error is the save's.
         return if falls_back_to_writing_in_place(&error) { Ok(None) } else { Err(cannot(&error)) };
     }
+    // Streamed, each part is written as it is made: the parts are the first half, and the bytes (all written by now, the size known only now) the second (K0200 T3).
+    let progress = ibis_formats::progress::of_this_thread();
+    progress.bytes_begin(size);
+    progress.bytes_written(size);
     #[cfg(target_os = "android")]
     gpui_android::sync_saved_file(path);
     #[cfg(target_os = "ios")]
@@ -1030,7 +1275,7 @@ pub(crate) fn write_new(path: &std::path::Path, bytes: &[u8]) -> Result<(), Stri
 pub fn write_replacing(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let temporary = path.with_file_name(format!(".{name}.ibis-saving"));
-    let moved = std::fs::write(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, path));
+    let moved = write_reporting(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, path));
     let Err(error) = moved else {
         #[cfg(target_os = "android")]
         gpui_android::sync_saved_file(path);
@@ -1051,6 +1296,48 @@ pub fn write_replacing(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<
     #[cfg(target_os = "ios")]
     gpui_ios::sync_saved_file(path);
     Ok(())
+}
+
+/// Write `bytes` as the file `path` a piece at a time, each piece reported as written to the progress of this thread (the second
+/// half of a save, K0200 R3; nothing is shown when no save is reported).
+#[cfg(not(target_family = "wasm"))]
+fn write_reporting(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    // A piece of 1 MiB: a few hundred pieces for the largest files, and one for most.
+    const PIECE: usize = 1 << 20;
+    let progress = ibis_formats::progress::of_this_thread();
+    progress.bytes_begin(bytes.len() as u64);
+    let mut file = std::fs::File::create(path)?;
+    if bytes.is_empty() {
+        progress.bytes_written(1);
+    }
+    for piece in bytes.chunks(PIECE) {
+        file.write_all(piece)?;
+        progress.bytes_written(piece.len() as u64);
+    }
+    file.flush()
+}
+
+/// Run `command`, this program's `--export` that makes the file of an export (K0200 T5): while a window's save is reported on this thread, the program writes how far it has got
+/// (`ibis_formats::progress::CHILD_VARIABLE`) and that is the first half of the save; its other lines go to this program's error output as they would.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn run_export_program(command: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+    use std::io::BufRead as _;
+    let progress = ibis_formats::progress::of_this_thread();
+    if !progress.is_saving() {
+        return command.status();
+    }
+    let mut child = command.env(ibis_formats::progress::CHILD_VARIABLE, "1").stderr(std::process::Stdio::piped()).spawn()?;
+    if let Some(output) = child.stderr.take() {
+        for line in std::io::BufReader::new(output).split(b'\n').map_while(Result::ok) {
+            let line = String::from_utf8_lossy(&line);
+            match ibis_formats::progress::child_line(&line) {
+                Some(thousandths) => progress.from_child(thousandths),
+                None => eprintln!("{}", line.trim_end_matches('\r')),
+            }
+        }
+    }
+    child.wait()
 }
 
 /// Whether a failed save by a new file beside the target is tried again by writing the target itself.

@@ -60,7 +60,7 @@ impl BaseEditor {
         if total_issues == 0 {
             return (text("pii.clean").to_string(), 0);
         }
-        let mut lines = vec![format("pii.found", &[("count", &total_issues)]).to_string(), String::new()];
+        let mut lines = vec![crate::i18n::plural("pii.found", Some(total_issues as u64), &[("count", &total_issues)]).to_string(), String::new()];
         lines.extend(
             report
                 .findings

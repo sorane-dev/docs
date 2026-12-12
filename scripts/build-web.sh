@@ -5,7 +5,7 @@
 # Build the browser version into www/.
 #
 #   scripts/build-web.sh            debug build
-#   scripts/build-web.sh --release  release build (plus wasm-opt when installed)
+#   scripts/build-web.sh --release  release build (with wasm-opt, which must be there; NO_WASM_OPT=1 for a test build)
 #   IBIS_WEB_BOM_DIR=path scripts/build-web.sh --release  also save the built pkg/ and its BOMs
 #
 # Needs: rustup, wasm-bindgen-cli whose version matches the wasm-bindgen crate
@@ -17,7 +17,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # The distribution keeps the release defaults (no incremental, default LTO); Cargo.toml's release profile is for development.
 source scripts/dist-profile.sh
-# Preserve wasm-bindgen custom sections during rustc/wasm-ld; wasm-opt handles stripping later.
+# Preserve wasm-bindgen custom sections during rustc/wasm-ld; wasm-opt handles stripping later (GitHub #357).
 unset CARGO_PROFILE_RELEASE_STRIP
 
 WEB_TOOLCHAIN=nightly-2026-09-17
@@ -74,12 +74,20 @@ if [[ "$PROFILE" == debug ]]; then
   export CARGO_PROFILE_DEV_PANIC="${CARGO_PROFILE_DEV_PANIC:-abort}"
   export CARGO_PROFILE_DEV_LTO="${CARGO_PROFILE_DEV_LTO:-false}"
 fi
+# wasm-opt: the PATH's, or the one kept in work/tools. NO_WASM_OPT=1 leaves it out on purpose (a build for a test, not one to give out).
+command -v wasm-opt >/dev/null || PATH="$PATH:$(pwd)/work/tools/binaryen/bin"
+if [[ "$PROFILE" == release && "${NO_WASM_OPT:-0}" != 1 ]] && ! command -v wasm-opt >/dev/null; then
+  echo "wasm-opt (binaryen) is not installed: the wasm would be about 45 MB larger, too large for npm's jsDelivr. Install it, or set NO_WASM_OPT=1 for a build that is not given out." >&2
+  exit 1
+fi
 
 # A deep UI tree needs more than wasm-ld's default 1 MiB stack in debug builds
 # (gpui-component's own web gallery does the same).
 # The paths of this machine are not to go into the wasm (see bundle-macos.sh):
 # rewritten, in a target directory of its own.
-REMAP="--remap-path-prefix=$HOME/.cargo/registry/src=crates.io --remap-path-prefix=$HOME/.cargo/git/checkouts=git --remap-path-prefix=$HOME/.rustup=rustup --remap-path-prefix=$(pwd)=."
+REPO=$(pwd); HOMEDIR=$HOME
+if command -v cygpath >/dev/null; then REPO=$(cygpath -m "$REPO"); HOMEDIR=$(cygpath -m "$HOMEDIR"); fi
+REMAP="--remap-path-prefix=$HOMEDIR/.cargo/registry/src=crates.io --remap-path-prefix=$HOMEDIR/.cargo/git/checkouts=git --remap-path-prefix=$HOMEDIR/.rustup=rustup --remap-path-prefix=$REPO=."
 export IBIS_THIRD_PARTY_NOTICES="$PWD/target/third-party-web.md"
 python3 scripts/gen-web-licenses.py web
 RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo rustc --locked -p ibis-office-app --lib --crate-type cdylib --target wasm32-unknown-unknown ${FLAGS[@]+"${FLAGS[@]}"} ${FEATURES[@]+"${FEATURES[@]}"} -- \
@@ -115,23 +123,21 @@ RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo build --locked -p ibis-spell
 wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_spelling_web.wasm" \
   --out-dir "$PKG/spelling" --target web
 
-if [[ "$PROFILE" == release ]]; then
-  if command -v wasm-opt >/dev/null; then
-    wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int \
-      "$PKG/ibis_office_app_bg.wasm" -o "$PKG/ibis_office_app_bg.wasm"
-    wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int \
-      "$PKG/ocr/ibis_ocr_web_bg.wasm" -o "$PKG/ocr/ibis_ocr_web_bg.wasm"
-    wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int \
-      "$PKG/codec/ibis_codec_web_bg.wasm" -o "$PKG/codec/ibis_codec_web_bg.wasm"
-    wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int \
-      "$PKG/c2pa/ibis_c2pa_web_bg.wasm" -o "$PKG/c2pa/ibis_c2pa_web_bg.wasm"
-    wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int \
-      "$PKG/asr/ibis_asr_web_bg.wasm" -o "$PKG/asr/ibis_asr_web_bg.wasm"
-    wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int \
-      "$PKG/spelling/ibis_spelling_web_bg.wasm" -o "$PKG/spelling/ibis_spelling_web_bg.wasm"
-  else
-    echo "wasm-opt is not installed; the release module skips wasm-opt -O3" >&2
-  fi
+# -O2, not -Oz (tasks/doc/reports/2026-12-05-wasm-opt-speed.md): the gzip parts are within 1 % of -Oz's (29.7 MB against 29.5 MB, 32.8 MB without wasm-opt), the app runs
+# no slower in that measure, and wasm-opt takes 118 s where -Oz takes 613 s (-O3 723 s).
+if [[ "$PROFILE" == release && "${NO_WASM_OPT:-0}" != 1 ]]; then
+  wasm-opt -O2 --enable-bulk-memory --enable-nontrapping-float-to-int \
+    "$PKG/ibis_office_app_bg.wasm" -o "$PKG/ibis_office_app_bg.wasm"
+  wasm-opt -O2 --enable-bulk-memory --enable-nontrapping-float-to-int \
+    "$PKG/ocr/ibis_ocr_web_bg.wasm" -o "$PKG/ocr/ibis_ocr_web_bg.wasm"
+  wasm-opt -O2 --enable-bulk-memory --enable-nontrapping-float-to-int \
+    "$PKG/codec/ibis_codec_web_bg.wasm" -o "$PKG/codec/ibis_codec_web_bg.wasm"
+  wasm-opt -O2 --enable-bulk-memory --enable-nontrapping-float-to-int \
+    "$PKG/c2pa/ibis_c2pa_web_bg.wasm" -o "$PKG/c2pa/ibis_c2pa_web_bg.wasm"
+  wasm-opt -O2 --enable-bulk-memory --enable-nontrapping-float-to-int \
+    "$PKG/asr/ibis_asr_web_bg.wasm" -o "$PKG/asr/ibis_asr_web_bg.wasm"
+  wasm-opt -O2 --enable-bulk-memory --enable-nontrapping-float-to-int \
+    "$PKG/spelling/ibis_spelling_web_bg.wasm" -o "$PKG/spelling/ibis_spelling_web_bg.wasm"
 fi
 
 # Split the optimized module for static hosts with per-file limits.
@@ -226,4 +232,4 @@ if [[ -n "${IBIS_WEB_BOM_DIR:-}" ]]; then
   python3 scripts/desktop-ci-info.py artifacts "$IBIS_WEB_BOM_DIR"
 fi
 
-echo "Built www/ ($PROFILE). Serve it, e.g.: python3 -m http.server -d www 8080"
+echo "Built www/ ($PROFILE). Serve it, e.g.: python3 -m http.server -d www --bind 127.0.0.1 8080, or node scripts/serve-web.mjs www (--lan for a phone on the network)"

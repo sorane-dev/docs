@@ -18,6 +18,9 @@ pub enum Access {
     Edit,
     /// Writes a file.
     File,
+    /// Makes a new document (K0196: `app_add_document`). It changes no document that is open and writes no file, so a change proposal does not wait for it; but it is not a read: a read-only
+    /// server does not have it.
+    Create,
 }
 
 #[derive(Clone, Copy)]
@@ -63,6 +66,11 @@ pub fn catalog() -> &'static [Tool] {
     ALL.get_or_init(|| {
         let mut all = Vec::new();
         all.extend(tools_app::tools());
+        all.extend(crate::categories::tools());
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        all.extend(crate::tools_xlsx_sql::file_tools());
+        all.extend(crate::tools_pptx_table::tools());
+        all.extend(crate::tools_transparency::tools());
         all.extend(tools_extract::tools());
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         all.extend(crate::sqlite_tools());
@@ -88,8 +96,6 @@ pub fn catalog() -> &'static [Tool] {
         all.extend(crate::tools_a11y::tools());
         all.extend(document_tools(ibis_formats::Kind::Document).copied());
         all.extend(document_tools(ibis_formats::Kind::Workbook).copied());
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        all.extend(crate::tools_xlsx_sql::file_tools());
         all.push(crate::tools_delivery::validate_tool());
         all.push(crate::tools_delivery::card_tool());
         all.extend(document_tools(ibis_formats::Kind::Presentation).copied());
@@ -100,7 +106,7 @@ pub fn catalog() -> &'static [Tool] {
         );
         // Design 159, 3.3: every tool that changes an open document or a file (but not an export, which writes a copy) takes `expected_revision`.
         for tool in &mut all {
-            if tool.access != Access::Read && tool.name != "app_export_document" {
+            if !matches!(tool.access, Access::Read | Access::Create) && tool.name != "app_export_document" {
                 let inner = tool.schema;
                 let note = if tool.name == "app_save_document" {
                     "The file_sha256 of the file you read: the save is refused (revision_mismatch) when the file on disk is not that."

@@ -22,7 +22,7 @@ use ibis_doc_model::{
 };
 
 use crate::design_system::{
-    ChapterHeadingStyle, CoverAccentStyle, DesignSystemTheme, DocumentTemplateProfile,
+    AiDisclosurePlacement, ChapterHeadingStyle, CoverAccentStyle, DesignSystemTheme, DocumentTemplateProfile,
     SectionRuleStyle, TableVisualStyle,
 };
 use crate::design_system_lint::wcag_contrast_ratio;
@@ -43,6 +43,7 @@ pub(super) const DRAFT_TEXT: Rgb = Rgb(0x9A3412);
 /// round-trip export cleanly omits synthetic template blocks without duplicating them.
 pub(super) const COVER_START_BOOKMARK: &str = "_sorane_cover_start";
 pub(super) const COVER_END_BOOKMARK: &str = "_sorane_cover_end";
+pub(super) const AI_DISCLOSURE_BOOKMARK: &str = "_sorane_ai_disclosure";
 pub(super) const TOC_HEADING_BOOKMARK: &str = "_sorane_toc_heading";
 pub(super) const TOC_BREAK_BOOKMARK: &str = "_sorane_toc_break";
 
@@ -502,6 +503,10 @@ pub(super) fn apply_page_and_styles(
                 style: BorderStyle::Single,
                 space: 6 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }),
             None,
         ),
@@ -513,6 +518,10 @@ pub(super) fn apply_page_and_styles(
                 style: BorderStyle::Single,
                 space: 8 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }),
         ),
         ChapterHeadingStyle::OversizedNumeralStack | ChapterHeadingStyle::Plain => (None, None),
@@ -526,6 +535,10 @@ pub(super) fn apply_page_and_styles(
                 style: BorderStyle::Dotted,
                 space: 8 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }),
             None,
         ),
@@ -536,6 +549,10 @@ pub(super) fn apply_page_and_styles(
                 style: BorderStyle::Single,
                 space: 8 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }),
             None,
         ),
@@ -547,6 +564,10 @@ pub(super) fn apply_page_and_styles(
                 style: BorderStyle::Single,
                 space: 4 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }),
         ),
         SectionRuleStyle::None => (None, None),
@@ -705,6 +726,50 @@ pub(super) fn apply_postprocess(
         doc.footer = vec![Block::Paragraph(footer_p)];
         doc.linked[1] = false;
     }
+    match profile.ai_disclosure_placement {
+        Some(AiDisclosurePlacement::Colophon) => {
+            if let Some(notice) = disclosure_paragraph(meta, doc, &rs, fresh_id(), true) {
+                doc.body.push(notice);
+            }
+        }
+        Some(AiDisclosurePlacement::Footer) => {
+            if let Some(notice) = disclosure_paragraph(meta, doc, &rs, fresh_id(), false) {
+                doc.footer.push(notice);
+                doc.linked[1] = false;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn disclosure_paragraph(meta: &DocumentMeta, doc: &FlowDocument, rs: &ResolvedStyle<'_>, id: u32, include_note: bool) -> Option<Block> {
+    let disclosure = crate::ai_disclosure::from_properties(&doc.properties)?;
+    let japanese = meta.lang.as_deref().unwrap_or("ja").starts_with("ja");
+    let label = match (disclosure.code, japanese) {
+        ("trainedAlgorithmicMedia", true) => "AI生成",
+        ("trainedAlgorithmicMedia", false) => "AI-generated",
+        ("compositeWithTrainedAlgorithmicMedia" | "compositeSynthetic", true) => "一部にAIを使用",
+        ("compositeWithTrainedAlgorithmicMedia" | "compositeSynthetic", false) => "AI-assisted",
+        ("algorithmicMedia", true) => "アルゴリズムによる生成",
+        ("algorithmicMedia", false) => "Algorithmically generated",
+        ("humanEdits", true) => "人による編集",
+        ("humanEdits", false) => "Human-edited",
+        (_, true) => "デジタル制作",
+        (_, false) => "Digitally created",
+    };
+    let text = match disclosure.note.as_deref().filter(|_| include_note) {
+        Some(note) => format!("{label} — {note}"),
+        None => label.into(),
+    };
+    let mut paragraph = FlowParagraph {
+        id,
+        style: doc.styles.default_paragraph.clone(),
+        runs: vec![styled_run(&text, 900, false, rs.muted, rs, false)],
+        bookmarks: vec![AI_DISCLOSURE_BOOKMARK.into()],
+        ..FlowParagraph::default()
+    };
+    paragraph.resolve(&doc.styles);
+    Some(Block::Paragraph(paragraph))
 }
 
 fn style_table(
@@ -719,6 +784,10 @@ fn style_table(
         style: BorderStyle::Single,
         space: 0,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
     let header_bottom = FlowBorder {
         width: (1.5 * EMU_PER_PT as f64) as Emu,
@@ -726,6 +795,10 @@ fn style_table(
         style: BorderStyle::Single,
         space: 0,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
     let header_edge = FlowBorder {
         width: (0.5 * EMU_PER_PT as f64) as Emu,
@@ -733,6 +806,10 @@ fn style_table(
         style: BorderStyle::Single,
         space: 0,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
     let booktabs_top = FlowBorder {
         width: (1.25 * EMU_PER_PT as f64) as Emu,
@@ -740,6 +817,10 @@ fn style_table(
         style: BorderStyle::Single,
         space: 0,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
     let booktabs_mid = FlowBorder {
         width: (0.75 * EMU_PER_PT as f64) as Emu,
@@ -747,6 +828,10 @@ fn style_table(
         style: BorderStyle::Single,
         space: 0,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
 
     if update_table_borders {
@@ -933,6 +1018,10 @@ fn style_toc_section(
                 style: BorderStyle::Single,
                 space: 6 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }));
         } else {
             p.direct.before = Some(0);
@@ -1309,6 +1398,10 @@ fn build_cover_blocks(
             style: BorderStyle::Single,
             space: 10 * EMU_PER_PT,
             art: None,
+
+            auto: false,
+
+            theme: None,
         };
         let last_idx = header_blocks.len() - 1;
         for (idx, blk) in header_blocks.iter_mut().enumerate() {
@@ -1334,6 +1427,10 @@ fn build_cover_blocks(
             style: BorderStyle::Single,
             space: 14 * EMU_PER_PT,
             art: None,
+
+            auto: false,
+
+            theme: None,
         };
         if let Some(Block::Paragraph(first_p)) = blocks.first_mut() {
             first_p.direct.borders[0] = Some(Some(top_bar));
@@ -1379,6 +1476,11 @@ fn build_cover_blocks(
     if !badges.is_empty() {
         let badge_table = build_cover_badge_table(&badges, rs, styles, fresh_id);
         blocks.push(Block::Table(badge_table));
+    }
+    if rs.profile.ai_disclosure_placement == Some(AiDisclosurePlacement::Cover)
+        && let Some(notice) = disclosure_paragraph(meta, doc, rs, fresh_id(), true)
+    {
+        blocks.push(notice);
     }
 
     // Handling / classification notice card (bordered/shaded paragraphs — no 1x1 layout table)
@@ -1446,6 +1548,10 @@ fn build_cover_blocks(
                                 style: BorderStyle::Single,
                                 space: 4 * EMU_PER_PT,
                                 art: None,
+
+                                auto: false,
+
+                                theme: None,
                             })),
                             None,
                             None,
@@ -1559,6 +1665,10 @@ fn build_cover_badge_table(
             style: BorderStyle::Single,
             space: 0,
             art: None,
+
+            auto: false,
+
+            theme: None,
         };
         let mut p = FlowParagraph {
             id: fresh_id(),
@@ -1623,6 +1733,10 @@ fn build_handling_notice_card(
         style: BorderStyle::Single,
         space: 8 * EMU_PER_PT,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
     let subtle_edge = FlowBorder {
         width: (0.5 * EMU_PER_PT as f64) as Emu,
@@ -1630,6 +1744,10 @@ fn build_handling_notice_card(
         style: BorderStyle::Single,
         space: 6 * EMU_PER_PT,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
 
     let mut entries: Vec<(&str, String)> = Vec::new();

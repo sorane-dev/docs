@@ -506,6 +506,8 @@ fn ruled_grid(list: &[DisplayCmd], chars: &[CharBox]) -> Option<Grid> {
                     style: BorderStyle::Single,
                     space: 0,
                     art: None,
+                    auto: false,
+                    theme: None,
                 });
             }
             prev = next;

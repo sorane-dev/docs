@@ -18,6 +18,7 @@ on:
       - 'scripts/test-data/fetch-csvw-tests.sh'
       - 'scripts/test-data/fetch-rdf-tests.sh'
       - 'scripts/test-data/fetch-age-cctv.sh'
+      - 'scripts/test-data/fetch-wycheproof.sh'
       - '.github/workflows/commonmark-compat.yml'
   pull_request:
     paths:
@@ -36,6 +37,7 @@ on:
       - 'scripts/test-data/fetch-csvw-tests.sh'
       - 'scripts/test-data/fetch-rdf-tests.sh'
       - 'scripts/test-data/fetch-age-cctv.sh'
+      - 'scripts/test-data/fetch-wycheproof.sh'
       - '.github/workflows/commonmark-compat.yml'
   workflow_dispatch:
   schedule:
@@ -110,6 +112,10 @@ jobs:
           bash scripts/test-data/fetch-age-cctv.sh
           cargo test --locked -p sorane-pki --lib age_crypto
           cargo test --locked -p sorane-pki --test age_cctv -- --ignored --nocapture
+      - name: Fetch & run C2SP/wycheproof crypto test vectors
+        run: |
+          bash scripts/test-data/fetch-wycheproof.sh
+          cargo test --locked -p sorane-pki --test wycheproof -- --ignored --nocapture
       - name: Run docs Markdown corpus & Office reverse roundtrip (nightly / manual)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |

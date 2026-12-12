@@ -71,12 +71,13 @@ impl WorkspaceWindowFactory for SoraneWindowFactory {
                 let closing = weak
                     .update(cx, |ws, cx| ws.window_should_close(window, cx))
                     .unwrap_or(true);
+                #[cfg(not(target_family = "wasm"))]
                 if closing && remember && weak.update(cx, |ws, cx| ws.has_any_document(cx)).unwrap_or(false) {
                     match window.window_bounds() {
                         WindowBounds::Windowed(bounds)
                         | WindowBounds::Maximized(bounds)
                         | WindowBounds::Fullscreen(bounds) => {
-                            ibis_office_shell::app::keep_bounds(bounds);
+                            ibis_office_shell::app::keep_bounds(bounds, None);
                         }
                     }
                 }

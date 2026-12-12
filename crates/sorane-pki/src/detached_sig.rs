@@ -170,24 +170,32 @@ pub fn decode_ascii_armor(input: &[u8]) -> Result<ArmorBlock, String> {
             in_headers = false;
         }
         if let Some(crc_b64) = trimmed.strip_prefix('=') {
-            if crc_b64.len() == 4 {
-                let bytes = STANDARD
-                    .decode(crc_b64)
-                    .map_err(|e| format!("invalid armor CRC-24 base64: {e}"))?;
-                if bytes.len() == 3 {
-                    expected_crc = Some(
-                        ((bytes[0] as u32) << 16)
-                            | ((bytes[1] as u32) << 8)
-                            | (bytes[2] as u32),
-                    );
-                }
+            if expected_crc.is_some() {
+                return Err("duplicate OpenPGP armor CRC-24 line".to_string());
             }
+            if crc_b64.len() != 4 {
+                return Err("invalid OpenPGP armor CRC-24 length".to_string());
+            }
+            let bytes = STANDARD
+                .decode(crc_b64)
+                .map_err(|e| format!("invalid armor CRC-24 base64: {e}"))?;
+            if bytes.len() != 3 {
+                return Err("invalid OpenPGP armor CRC-24 byte length".to_string());
+            }
+            expected_crc = Some(
+                ((bytes[0] as u32) << 16)
+                    | ((bytes[1] as u32) << 8)
+                    | (bytes[2] as u32),
+            );
             continue;
         }
         b64.push_str(trimmed);
     }
     if !found_end {
         return Err(format!("missing {end_marker}"));
+    }
+    if b64.is_empty() {
+        return Err("empty OpenPGP armor body".to_string());
     }
     let body = STANDARD
         .decode(b64.as_bytes())
@@ -1619,6 +1627,16 @@ pub fn export_ssh_ed25519_public_key(
 
 /// Create an armored OpenSSH `SSHSIG` detached signature (`-----BEGIN SSH SIGNATURE-----`)
 /// interoperable with `ssh-keygen -Y verify`.
+/// Format the OpenSSH public key line (`ssh-ed25519 <base64>`) for an Ed25519 seed.
+pub fn ed25519_ssh_public_key(seed32: &[u8; 32]) -> String {
+    let sk = ed25519_dalek::SigningKey::from_bytes(seed32);
+    let pk_bytes = sk.verifying_key().to_bytes();
+    let mut pub_blob = Vec::new();
+    write_ssh_string(&mut pub_blob, b"ssh-ed25519");
+    write_ssh_string(&mut pub_blob, &pk_bytes);
+    format!("ssh-ed25519 {}", STANDARD.encode(&pub_blob))
+}
+
 pub fn sign_sshsig_ed25519(
     message: &[u8],
     seed32: &[u8; 32],
