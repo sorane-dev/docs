@@ -116,18 +116,17 @@ def main():
         write(build)
 
 
-# The data, fonts and icons bundled (name, use, the licence as the disclosure writes it, its SPDX expression or None), for a build: web,
-# macos, linux, or windows (no license.md of its own; scripts/build-bom.py reads this table for the BOM of each release file, GitHub issue
-# #285). IBM Plex Sans is the web version's UI font; Carlito stands in for Calibri in the desktop app.
+# The data, fonts and icons bundled for each build. scripts/build-bom.py also reads
+# this table for the inventory of each release file (GitHub issue #285).
 def bundled_parts(build):
     ecma = "Ecma テキスト著作権ポリシー"
     parts = [("ECMA-376 presetShapeDefinitions.xml", "図形（プリセット図形）の輪郭の定義", ecma, None),
              ("ECMA-376 presetTableStyles.xml", "Excel の組み込みテーブル スタイルの定義", ecma, None),
              ("ECMA-376 presetCellStyles.xml", "Excel の組み込みセルのスタイルの定義", ecma, None)]
     parts.append(("ECMA-376 OfficeOpenXML-WordprocessingMLArtBorders.zip", "Word のページの絵柄罫線の絵" + ("（`assets/artborders/` に PNG を 1 枚ずつ、改変せずに）" if build == "web" else ""), ecma, None))
-    if build == "web":
-        parts.append(("IBM Plex Sans", "UI の文字（Web 版）", "SIL Open Font License 1.1", "OFL-1.1"))
-    else:
+    if build in ("web", "android", "ios"):
+        parts.append(("IBM Plex Sans", "UI の文字", "SIL Open Font License 1.1", "OFL-1.1"))
+    if build != "web":
         parts.append(("Carlito", "Calibri が入っていないときの代わりの文字", "SIL Open Font License 1.1", "OFL-1.1"))
     if build != "web":
         # The transition sounds (crates/ibis-formats/sounds/): CC0 sounds of Kenney and of OpenGameArt's authors, and five of ibis inc.'s own; the web version carries none (it fetches them).
@@ -277,8 +276,8 @@ def write(build):
           "",
           "```text", ecma_art, "```",
           "",
-          *(["### IBM Plex Sans", "", "```text", plex, "```", ""] if build == "web" else
-            ["### Carlito", "", "```text", carlito, "```", ""]),
+          *(["### IBM Plex Sans", "", "```text", plex, "```", ""] if build in ("web", "android", "ios") else []),
+          *(["### Carlito", "", "```text", carlito, "```", ""] if build != "web" else []),
           *(["### 画面切り替えの音（Kenney・OpenGameArt の作者の CC0 の音）", "",
              "Sounds of Kenney Vleugels (https://www.kenney.nl) and of qubodup and Cassie-OrbitGames on OpenGameArt, released as CC0 1.0 Universal (public domain dedication); changed only by "
              "cutting, fading, normalising and encoding as Ogg Vorbis. Sources, files and licence text: `crates/ibis-formats/sounds/`.", ""] if build != "web" else []),
