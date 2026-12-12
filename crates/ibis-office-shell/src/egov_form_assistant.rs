@@ -174,3 +174,48 @@ pub(crate) fn build_etax_xtx(
         "handoff": handoff,
     }))
 }
+
+pub(crate) fn jpo_build_patent(
+    title: &str,
+    applicant_name: &str,
+    markdown: &str,
+) -> Result<Value, String> {
+    let draft = sorane_egov_filing::JpoPatentDraft::from_markdown(title, applicant_name, markdown);
+    let issues = draft.validate();
+    let st96_bytes = draft.build_st96_xml().map_err(|e| e.to_string())?;
+    let markdown_preview = ibis_formats::jpo_xml::to_markdown(&st96_bytes).ok();
+    let st96_xml = String::from_utf8(st96_bytes).map_err(|e| e.to_string())?;
+    let internet_shutsugan_html = draft.build_internet_shutsugan_html();
+    Ok(json!({
+        "st96_xml": st96_xml,
+        "internet_shutsugan_html": internet_shutsugan_html,
+        "issues": issues,
+        "markdown_preview": markdown_preview,
+    }))
+}
+
+pub(crate) fn cals_build_delivery(
+    meta: sorane_egov_filing::CalsProjectMeta,
+    drawings: Vec<sorane_egov_filing::CalsDrawingEntry>,
+    photos: Vec<sorane_egov_filing::CalsPhotoEntry>,
+    reports: Vec<sorane_egov_filing::CalsReportEntry>,
+) -> Result<Value, String> {
+    let pkg = sorane_egov_filing::CalsDeliveryPackage {
+        meta,
+        drawings,
+        photos,
+        reports,
+    };
+    let preflight = pkg.preflight();
+    let index_c_xml = pkg.build_index_c_xml();
+    let drawing_xml = pkg.build_drawing_xml();
+    let photo_xml = pkg.build_photo_xml();
+    let markdown_preview = ibis_formats::cals_xml::to_markdown(index_c_xml.as_bytes()).ok();
+    Ok(json!({
+        "preflight": preflight,
+        "index_c_xml": index_c_xml,
+        "drawing_xml": drawing_xml,
+        "photo_xml": photo_xml,
+        "markdown_preview": markdown_preview,
+    }))
+}

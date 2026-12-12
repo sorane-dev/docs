@@ -8614,6 +8614,49 @@ impl BaseEditor {
                     }
                 }
             }
+            "jpo_build_patent" => {
+                match serde_json::from_str::<crate::ai_tools::JpoBuildPatentArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ jpo_build_patent: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::jpo_build_patent(
+                        &a.title,
+                        &a.applicant_name,
+                        &a.markdown,
+                    ) {
+                        Ok(val) => (val.to_string(), None, "✓ jpo_build_patent".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ jpo_build_patent: {e}"),
+                        ),
+                    },
+                }
+            }
+            "cals_build_delivery" => {
+                match serde_json::from_str::<crate::ai_tools::CalsBuildDeliveryArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ cals_build_delivery: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::cals_build_delivery(
+                        a.meta,
+                        a.drawings,
+                        a.photos,
+                        a.reports,
+                    ) {
+                        Ok(val) => (val.to_string(), None, "✓ cals_build_delivery".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ cals_build_delivery: {e}"),
+                        ),
+                    },
+                }
+            }
             other => (
                 json!({ "error": format!("unknown tool: {other}") }).to_string(),
                 None,
