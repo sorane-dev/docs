@@ -18,7 +18,7 @@
 #   the absolute path of the machine that wrote the BOM;
 # - the data, fonts and icons bundled (scripts/gen-web-licenses.py's bundled_parts, the table of the licence disclosure);
 # - the files in the payload with their SHA-256, and the shared libraries an ELF names;
-# - for the Web file, the npm packages of package-lock.json with the scope "excluded" (they build or test www/, none is in the file);
+# - for the Web file, the npm packages of package-lock.json with the scope "excluded" (they build, test or ship outside www/pkg);
 # - (CBOM) the cryptographic algorithms and protocols the code linked in uses, reviewed in the source (CRYPTO_RECORDS). A crate that uses a
 #   cryptographic crate directly and has no record stops the run: its use is to be reviewed and recorded first.
 # The inventory is marked incomplete (what the OS or the runtime provides is outside it). The same file gives the same BOM, byte for byte.
@@ -34,7 +34,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import tomllib
 import uuid
 from urllib.parse import quote
 
@@ -101,9 +100,23 @@ def crate_licenses(package):
 
 
 def lock_checksums():
-    """The SHA-256 of each crates.io crate, from Cargo.lock."""
-    lock = tomllib.loads(Path("Cargo.lock").read_text(encoding="utf-8"))
-    return {(p["name"], p["version"]): p["checksum"] for p in lock.get("package", ()) if "checksum" in p}
+    """Read the scalar fields that Cargo writes in each generated lockfile entry."""
+    lock = Path("Cargo.lock").read_text(encoding="utf-8")
+    entries = re.split(r"^\[\[package\]\][ \t]*$", lock, flags=re.MULTILINE)[1:]
+    if not entries:
+        raise ValueError("no package entries in Cargo.lock")
+    checksums = {}
+    for entry in entries:
+        fields = dict(re.findall(r'^([a-z]+) = "([^"\n]*)"$', entry, flags=re.MULTILINE))
+        if not fields.get("source", "").startswith("registry+"):
+            continue
+        identity = fields["name"], fields["version"]
+        checksum = fields.get("checksum", "")
+        if not re.fullmatch(r"[0-9a-f]{64}", checksum):
+            raise ValueError(f"missing or invalid Cargo checksum for {identity}")
+        if checksums.setdefault(identity, checksum) != checksum:
+            raise ValueError(f"conflicting Cargo checksums for {identity}")
+    return checksums
 
 
 def local_source(origin):
@@ -335,6 +348,8 @@ CRYPTO_RECORDS = [
     ("ibis-ooxml", ("sha1", "sha2"), "crates/ibis-ooxml/src/signature/x509.rs",
      "verification of the digital signatures of an OPC package (XML-DSig, RSASSA-PKCS1-v1_5; the certificate is not judged)",
      {"RSASSA-PKCS1-v1_5": algorithm("signature", ["verify"]), **hashes("SHA-1", "SHA-256", "SHA-384", "SHA-512")}, None),
+    ("ibis-ooxml", ("rsa", "sha2"), "crates/ibis-ooxml/src/signatures.rs", "Verify RSA-PSS signatures in OOXML SignedInfo",
+     {"RSA-PSS-SHA-256": algorithm("signature", ["verify"], parameters="SHA-256/MGF1-SHA-256/salt-length-32")}, None),
     ("ibis-pdf", ("aes", "cbc", "md-5", "sha2"), "crates/ibis-pdf/src/crypt.rs",
      "PDF Standard Security Handler decryption and password/key processing",
      {**aes("cbc", ["decrypt"], 128, 256), "RC4": algorithm("stream-cipher", ["decrypt"]), **hashes("MD5", "SHA-256", "SHA-384", "SHA-512")}, None),
