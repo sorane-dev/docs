@@ -1765,6 +1765,10 @@ A --> C
             "egov_fill_form",
             "etax_inspect_deduction",
             "etax_build_xtx",
+            "jpo_build_patent",
+            "cals_build_delivery",
+            "pmda_build_filing",
+            "moj_build_registration",
             "open_markdown_document",
         ] {
             assert!(

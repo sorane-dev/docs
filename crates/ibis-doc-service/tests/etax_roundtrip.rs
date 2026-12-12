@@ -260,3 +260,82 @@ fn signed_xtx_eltax_and_tax_estimate_roundtrip_with_binding_ir_crosswalk() {
     );
 }
 
+#[test]
+fn mcp_inspect_etax_crosswalk_and_build_eltax_xtx() {
+    use ibis_doc_service::{Limits, Service};
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let life_path = dir.join("life.xml");
+    let gen_path = dir.join("gensen.xml");
+    let out_eltax = dir.join("eltax_r0100.xml");
+
+    std::fs::write(
+        &life_path,
+        include_bytes!("../../../test/fixtures/structured-preview/etax/life-insurance.xml"),
+    )
+    .unwrap();
+    std::fs::write(
+        &gen_path,
+        r#"<GENSEN>
+  <SHIHARAISHA_NM>空音株式会社</SHIHARAISHA_NM>
+  <SHIHARAI_KINGAKU>5000000</SHIHARAI_KINGAKU>
+  <GENSEN_CHOSHU>150000</GENSEN_CHOSHU>
+  <SHAKAI_HOKEN>700000</SHAKAI_HOKEN>
+</GENSEN>"#,
+    )
+    .unwrap();
+
+    let mut service = Service::new(&[dir], false, Limits::default());
+    let inspected = service
+        .call(
+            "app_inspect_etax_deduction",
+            &json!({
+                "paths": [life_path, gen_path],
+                "include_binding_payload": true,
+                "crosswalk_preset": "nta_insurance",
+            }),
+        )
+        .unwrap();
+    assert_eq!(inspected["salary_income_yen"], 5_000_000);
+    assert!(inspected["tax_estimate"]["taxable_income_yen"].as_u64().unwrap() > 0);
+    assert_eq!(
+        inspected["crosswalk_payload"]["spec_id"],
+        "nta.insurance_deduction_sheet.v1"
+    );
+    assert_eq!(
+        inspected["crosswalk_payload"]["data"]["salary"]["total_yen"],
+        5_000_000
+    );
+
+    let built = service
+        .call(
+            "app_build_etax_xtx",
+            &json!({
+                "domain": "eltax",
+                "vc_claims": {
+                    "full_name": "空音株式会社",
+                    "address": "東京都千代田区1-1-1",
+                    "etax_user_id": "12345678901"
+                },
+                "drafts": [{
+                    "type": "r0100",
+                    "tax_year": 2026,
+                    "payer_name": "空音株式会社",
+                    "recipient_name": "空音 太郎",
+                    "payment_amount_yen": 5000000,
+                    "withheld_tax_yen": 150000,
+                    "social_insurance_yen": 700000
+                }],
+                "output_path": out_eltax
+            }),
+        )
+        .unwrap();
+    assert_eq!(built["validation"]["valid"], true);
+    assert_eq!(built["validation"]["domain"], "eltax");
+    let written = std::fs::read(&out_eltax).unwrap();
+    assert!(ibis_formats::etax::is_etax(&written));
+}
+

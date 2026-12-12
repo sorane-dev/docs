@@ -63,7 +63,6 @@ impl JpoPatentDraft {
 
         #[derive(Clone, Copy)]
         enum Section {
-            None,
             TechField,
             Background,
             Summary,
@@ -81,7 +80,6 @@ impl JpoPatentDraft {
                 return;
             }
             match sec {
-                Section::None => {}
                 Section::TechField => d.technical_field = text,
                 Section::Background => d.background_art = text,
                 Section::Summary => d.summary = text,
@@ -366,5 +364,18 @@ mod tests {
         assert!(html.contains("【書類名】明細書"));
         assert!(html.contains("【0001】"));
         assert!(html.contains("【請求項1】"));
+    }
+
+    #[test]
+    fn rejects_empty_claims_and_escapes_xml_special_chars() {
+        let bad = JpoPatentDraft::from_markdown("タイトル", "出願人", "# 要約\n概要のみ");
+        assert!(bad.build_st96_xml().is_err());
+
+        let md = "# 背景技術\nA & B < C > D\n# 発明の概要\n課題を解決する。\n# 請求項\n- A < B を満たす装置。";
+        let draft = JpoPatentDraft::from_markdown("装置 & 方法", "空音<株>", md);
+        let xml = String::from_utf8(draft.build_st96_xml().unwrap()).unwrap();
+        assert!(xml.contains("装置 &amp; 方法"));
+        assert!(xml.contains("A &amp; B &lt; C &gt; D"));
+        assert!(xml.contains("空音&lt;株&gt;"));
     }
 }

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use ibis_ooxml::zip::{EntryMeta, Writer as ZipWriter};
@@ -6,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::FilingError;
 use crate::preflight::{
     FilePreflightResult, IssueSeverity, PreflightIssue, PreflightProfile, inspect_submission_file,
+    validate_relative_archive_path,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,7 +80,24 @@ impl MojRegistrationDraft {
                 message: "管轄法務局が空です".into(),
             });
         }
+        let mut seen_paths = BTreeSet::new();
         for att in &self.attachments {
+            match validate_relative_archive_path(&att.file_name) {
+                Err(msg) => issues.push(PreflightIssue {
+                    severity: IssueSeverity::Error,
+                    code: "MOJ_INVALID_PATH".into(),
+                    message: msg,
+                }),
+                Ok(clean) => {
+                    if !seen_paths.insert(clean.clone()) {
+                        issues.push(PreflightIssue {
+                            severity: IssueSeverity::Error,
+                            code: "MOJ_DUPLICATE_PATH".into(),
+                            message: format!("重複した添付ファイルパスです: '{clean}'"),
+                        });
+                    }
+                }
+            }
             let res = inspect_submission_file(
                 &att.file_name,
                 &att.bytes,
@@ -207,5 +226,17 @@ mod tests {
         assert!(xml.contains("取締役変更登記"));
         let zip = draft.build_submission_zip().unwrap();
         assert!(zip.starts_with(b"PK\x03\x04"));
+        let archive = ibis_ooxml::zip::Archive::new(std::sync::Arc::from(zip)).unwrap();
+        let names: Vec<&str> = archive.entries().iter().map(|e| e.name.as_str()).collect();
+        assert!(names.contains(&"registration.xml"));
+        assert!(names.contains(&"attachments/gijiroku.pdf"));
+
+        let mut bad_path = draft.clone();
+        bad_path.attachments[0].file_name = "../escape.pdf".into();
+        assert!(bad_path.build_submission_zip().is_err());
+
+        let mut empty_att = draft;
+        empty_att.attachments[0].bytes.clear();
+        assert!(empty_att.build_submission_zip().is_err());
     }
 }
