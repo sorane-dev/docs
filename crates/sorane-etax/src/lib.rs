@@ -6,7 +6,10 @@ pub mod forms;
 pub mod validate;
 pub mod xtx;
 
-pub use deduction::{DeductionKind, DeductionSummary, parse_deduction_certificate};
+pub use deduction::{
+    DeductionKind, DeductionSummary, MedicalExpenseSummary, WithholdingSummary,
+    parse_deduction_certificate, parse_medical_notice, parse_withholding_slip,
+};
 pub use forms::{
     AggregatedDeductions, ConsumptionTaxDraft, CorporateTaxDraft, IncomeTaxDraft,
     aggregate_deduction_certificates,

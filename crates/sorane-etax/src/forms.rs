@@ -3,7 +3,10 @@ use std::fmt::Write as _;
 use serde::{Deserialize, Serialize};
 use sorane_egov_filing::FilingError;
 
-use crate::deduction::{DeductionKind, DeductionSummary, parse_deduction_certificate};
+use crate::deduction::{
+    DeductionKind, DeductionSummary, parse_deduction_certificate, parse_medical_notice,
+    parse_withholding_slip,
+};
 
 /// Aggregated NTA deduction totals grouped by certificate category.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -11,6 +14,7 @@ pub struct AggregatedDeductions {
     pub life_insurance_yen: u64,
     pub earthquake_insurance_yen: u64,
     pub donation_yen: u64,
+    pub medical_expense_yen: u64,
     pub other_yen: u64,
     pub certificates: Vec<DeductionSummary>,
 }
@@ -36,7 +40,12 @@ pub fn aggregate_deduction_certificates(
             DeductionKind::Donation => {
                 agg.donation_yen = agg.donation_yen.saturating_add(summary.total_amount_yen);
             }
-            DeductionKind::Other => {
+            DeductionKind::MedicalExpense => {
+                agg.medical_expense_yen = agg
+                    .medical_expense_yen
+                    .saturating_add(summary.total_amount_yen);
+            }
+            DeductionKind::WithholdingSlip | DeductionKind::Other => {
                 agg.other_yen = agg.other_yen.saturating_add(summary.total_amount_yen);
             }
         }
@@ -51,16 +60,66 @@ pub struct IncomeTaxDraft {
     pub tax_year: u16,
     pub salary_income_yen: u64,
     pub withheld_tax_yen: u64,
+    #[serde(default)]
+    pub social_insurance_yen: u64,
+    #[serde(default)]
+    pub medical_deduction_yen: u64,
     pub deductions: AggregatedDeductions,
 }
 
 impl IncomeTaxDraft {
+    /// Build an [`IncomeTaxDraft`] automatically from withholding slips, deduction certificates,
+    /// and medical expense notices (applying the 100,000 JPY medical deduction threshold).
+    pub fn from_certificates(
+        tax_year: u16,
+        withholding_xmls: &[&[u8]],
+        deduction_xmls: &[&[u8]],
+        medical_xmls: &[&[u8]],
+    ) -> Result<Self, FilingError> {
+        let mut salary_income_yen: u64 = 0;
+        let mut withheld_tax_yen: u64 = 0;
+        let mut social_insurance_yen: u64 = 0;
+        for w_xml in withholding_xmls {
+            let w = parse_withholding_slip(w_xml)?;
+            salary_income_yen = salary_income_yen.saturating_add(w.payment_amount_yen);
+            withheld_tax_yen = withheld_tax_yen.saturating_add(w.withheld_tax_yen);
+            social_insurance_yen = social_insurance_yen.saturating_add(w.social_insurance_yen);
+        }
+
+        let mut deductions = aggregate_deduction_certificates(deduction_xmls)?;
+        let mut total_net_medical: u64 = 0;
+        for m_xml in medical_xmls {
+            let m = parse_medical_notice(m_xml)?;
+            total_net_medical = total_net_medical.saturating_add(m.net_medical_yen);
+        }
+        deductions.medical_expense_yen = deductions
+            .medical_expense_yen
+            .saturating_add(total_net_medical);
+        let medical_deduction_yen = deductions.medical_expense_yen.saturating_sub(100_000);
+
+        Ok(Self {
+            tax_year,
+            salary_income_yen,
+            withheld_tax_yen,
+            social_insurance_yen,
+            medical_deduction_yen,
+            deductions,
+        })
+    }
+
     /// Render `<KOA110>` XML fragment ready for embedding in [`crate::XtxPackage`].
     pub fn build_koa110_fragment(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "<KOA110 VR=\"1.0\">");
         let _ = writeln!(out, "  <NENDO>{}</NENDO>", self.tax_year);
         let _ = writeln!(out, "  <KYUYO_SYUNYU>{}</KYUYO_SYUNYU>", self.salary_income_yen);
+        if self.social_insurance_yen > 0 {
+            let _ = writeln!(
+                out,
+                "  <SHAKAI_HOKEN_KOJO>{}</SHAKAI_HOKEN_KOJO>",
+                self.social_insurance_yen
+            );
+        }
         let _ = writeln!(
             out,
             "  <SEIMEI_HOKEN_KOJO>{}</SEIMEI_HOKEN_KOJO>",
@@ -76,6 +135,13 @@ impl IncomeTaxDraft {
             "  <KIFUKIN_KOJO>{}</KIFUKIN_KOJO>",
             self.deductions.donation_yen
         );
+        if self.medical_deduction_yen > 0 {
+            let _ = writeln!(
+                out,
+                "  <IRYO_HI_KOJO>{}</IRYO_HI_KOJO>",
+                self.medical_deduction_yen
+            );
+        }
         let _ = writeln!(out, "  <GENSEN_CHOSHU>{}</GENSEN_CHOSHU>", self.withheld_tax_yen);
         out.push_str("</KOA110>");
         out
@@ -137,7 +203,7 @@ impl CorporateTaxDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EtaxHeader, TaxDomain, XtxContentForm, XtxPackage};
+    use crate::{EtaxHeader, TaxDomain, XtxContentForm, XtxPackage, validate_xtx_xml};
     use ibis_ooxml::signature::{Check, verify_standalone_xml_signatures};
     use rsa::Pkcs1v15Sign;
     use rsa::pkcs8::DecodePrivateKey;
@@ -162,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn aggregates_teg800_and_teg810_into_signed_koa110_xtx() {
+    fn aggregates_withholding_medical_and_deductions_into_signed_koa110_xtx() {
         let life_xml =
             include_bytes!("../../../test/fixtures/structured-preview/etax/life-insurance.xml");
         let quake_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -171,21 +237,34 @@ mod tests {
   <WCF00350>32000</WCF00350>
 </TEG810>"#
             .as_bytes();
+        let gen_xml = r#"<GENSEN>
+  <SHIHARAI_KINGAKU>6500000</SHIHARAI_KINGAKU>
+  <GENSEN_CHOSHU>210000</GENSEN_CHOSHU>
+  <SHAKAI_HOKEN>920000</SHAKAI_HOKEN>
+</GENSEN>"#
+            .as_bytes();
+        let iryo_xml = r#"<IRYO>
+  <MEISAI><IRYO_HI>150000</IRYO_HI><HOTEN_GAKU>10000</HOTEN_GAKU></MEISAI>
+</IRYO>"#
+            .as_bytes();
 
-        let agg = aggregate_deduction_certificates(&[life_xml, quake_xml]).unwrap();
-        assert_eq!(agg.certificates.len(), 2);
-        assert_eq!(agg.life_insurance_yen, 172_500);
-        assert_eq!(agg.earthquake_insurance_yen, 32_000);
+        let draft = IncomeTaxDraft::from_certificates(
+            2026,
+            &[gen_xml],
+            &[life_xml, quake_xml],
+            &[iryo_xml],
+        )
+        .unwrap();
+        assert_eq!(draft.salary_income_yen, 6_500_000);
+        assert_eq!(draft.withheld_tax_yen, 210_000);
+        assert_eq!(draft.social_insurance_yen, 920_000);
+        assert_eq!(draft.medical_deduction_yen, 40_000); // 140,000 - 100,000
+        assert_eq!(draft.deductions.life_insurance_yen, 172_500);
+        assert_eq!(draft.deductions.earthquake_insurance_yen, 32_000);
 
-        let draft = IncomeTaxDraft {
-            tax_year: 2026,
-            salary_income_yen: 6_500_000,
-            withheld_tax_yen: 210_000,
-            deductions: agg,
-        };
         let koa110 = draft.build_koa110_fragment();
-        assert!(koa110.contains("<SEIMEI_HOKEN_KOJO>172500</SEIMEI_HOKEN_KOJO>"));
-        assert!(koa110.contains("<JISHIN_HOKEN_KOJO>32000</JISHIN_HOKEN_KOJO>"));
+        assert!(koa110.contains("<SHAKAI_HOKEN_KOJO>920000</SHAKAI_HOKEN_KOJO>"));
+        assert!(koa110.contains("<IRYO_HI_KOJO>40000</IRYO_HI_KOJO>"));
 
         let pkg = XtxPackage {
             domain: TaxDomain::Shotoku,
@@ -208,6 +287,11 @@ mod tests {
 
         let key = rsa::RsaPrivateKey::from_pkcs8_der(TEST_KEY_DER).unwrap();
         let signed = pkg.build_signed_xml(&TestSigner(key), Some("SigKOA")).unwrap();
+
+        let report = validate_xtx_xml(&signed).unwrap();
+        assert!(report.valid);
+        assert!(report.has_signature);
+
         let checks = verify_standalone_xml_signatures(&signed);
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].signature_check, Check::Match);
