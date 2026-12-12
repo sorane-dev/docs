@@ -50,7 +50,10 @@ fn mcp_every_request_answered_in_2026_has_result_type() {
         assert!(names.iter().any(|n| n == expected), "the source reader finds {expected}: {names:?}");
     }
     let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28" });
-    let lines: Vec<String> = names.iter().enumerate().map(|(i, m)| json!({ "jsonrpc": "2.0", "id": i, "method": m, "params": { "_meta": meta, "name": "app_get_version" } }).to_string()).collect();
+    let lines: Vec<String> = names.iter().enumerate().map(|(i, m)| {
+        let name = if m == "prompts/get" { "japanese-documents" } else { "app_get_version" };
+        json!({ "jsonrpc": "2.0", "id": i, "method": m, "params": { "_meta": meta, "name": name, "uri": "sorane://harness/overview" } }).to_string()
+    }).collect();
     let mut output = Vec::new();
     ibis_mcp::serve(Service::new(&[], false, Limits::default()), Cursor::new((lines.join("\n") + "\n").into_bytes()), &mut output).unwrap();
     let answers: Vec<Value> = String::from_utf8(output).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();

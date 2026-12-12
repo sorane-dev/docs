@@ -139,6 +139,11 @@ impl AndroidPlatform {
         (density / 160.0).max(1.0)
     }
 
+    /// Map a system font file into `CosmicTextSystem` without copying its full bytes into RAM.
+    pub fn add_font_file(&self, path: &Path) -> Result<()> {
+        self.text_system.add_font_file(path)
+    }
+
     fn update_display_from_window(&self) {
         if let Some(win) = self.app.native_window() {
             let w = (win.width().max(1)) as u32;

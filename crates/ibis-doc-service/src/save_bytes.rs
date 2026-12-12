@@ -98,7 +98,23 @@ pub fn plan(request: &SaveRequest) -> Result<Planned, SaveError> {
             };
             made(bytes.map_err(failed)?, false)
         }
-        SaveFormat::Markdown => made(ibis_formats::docx_convert::export_docx_format(model, ibis_formats::docx_convert::DocxConvertFormat::Markdown).map_err(failed)?, false),
+        SaveFormat::Markdown => {
+            let bytes = if let Some(flow) = model.flow.as_deref()
+                && let Some((orig_text, orig_map, orig_doc)) = request.source.and_then(|s| s.original_markdown())
+                && let Some((patched, _)) = ibis_formats::markdown::try_patch_markdown_from_visual_edit(
+                    orig_text,
+                    orig_doc,
+                    orig_map,
+                    flow,
+                    &model.media,
+                )
+            {
+                patched.into_bytes()
+            } else {
+                ibis_formats::docx_convert::export_docx_format(model, ibis_formats::docx_convert::DocxConvertFormat::Markdown).map_err(failed)?
+            };
+            made(bytes, false)
+        }
         SaveFormat::MarpMarkdown => made(ibis_formats::marp::write::write(model).into_bytes(), false),
         SaveFormat::LawXml => made(ibis_lawtext::export_presentation_to_law_xml(model).map_err(failed)?.into_bytes(), false),
         SaveFormat::Lawtext => made(ibis_lawtext::export_presentation_to_lawtext(model).map_err(failed)?.into_bytes(), false),

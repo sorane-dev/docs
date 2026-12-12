@@ -51,7 +51,7 @@ async function handleTokenExchange(
   if (request.method !== 'POST') {
     return new Response(null, { status: 405, headers: { Allow: 'POST' } });
   }
-  let rawBytes: Uint8Array;
+  let rawBytes: ArrayBuffer;
   try {
     rawBytes = await readBody(request, MAX_TOKEN_BODY_BYTES);
   } catch (error) {
