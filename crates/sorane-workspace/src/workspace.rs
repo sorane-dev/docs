@@ -491,7 +491,7 @@ impl SoraneWorkspace {
         if editor.has_git_workspace() {
             policy.show_left_pane = true;
         }
-        if editor.is_ai_assistant_open() || editor.ai_panel_is_open() {
+        if editor.is_ai_assistant_open() || (editor.ai_panel_is_open() && editor.sidebar_open) {
             policy.show_right_sidebar = true;
         }
         policy
@@ -503,11 +503,7 @@ impl SoraneWorkspace {
         let kind = e.format.kind();
         let is_law = e.is_law_document();
         let title = if !e.has_document {
-            if e.is_start_history_mode() {
-                "履歴".to_owned()
-            } else {
-                "AI チャット".to_owned()
-            }
+            ibis_office_shell::i18n::text("file.start-window").to_string()
         } else {
             e.file_name
                 .as_ref()
@@ -758,21 +754,51 @@ impl SoraneWorkspace {
         let Some(editor) = self.active_editor(cx) else {
             return;
         };
-        let vault = self.vault.clone();
-        let currently_open = editor.read(cx).is_ai_assistant_open();
-        if currently_open {
-            editor.update(cx, |e, cx| e.hide_ai_assistant_panel(cx));
-            if let Some(tab) = self.pane_mut(self.active_pane).and_then(|p| p.active_mut()) {
-                tab.right_sidebar_override = None;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let currently_open = {
+                let e = editor.read(cx);
+                (e.ai_panel_is_open() && e.sidebar_open) || e.is_ai_assistant_open()
+            };
+            if currently_open {
+                editor.update(cx, |e, cx| {
+                    if e.ai_panel_is_open() && e.sidebar_open {
+                        e.toggle_ai_panel(window, cx);
+                    }
+                    if e.is_ai_assistant_open() {
+                        e.hide_ai_assistant_panel(cx);
+                    }
+                });
+                if let Some(tab) = self.pane_mut(self.active_pane).and_then(|p| p.active_mut()) {
+                    tab.right_sidebar_override = None;
+                }
+            } else {
+                if let Some(tab) = self.pane_mut(self.active_pane).and_then(|p| p.active_mut()) {
+                    tab.right_sidebar_override = Some(true);
+                }
+                editor.update(cx, |e, cx| {
+                    e.toggle_ai_panel(window, cx);
+                });
             }
-        } else {
-            if let Some(tab) = self.pane_mut(self.active_pane).and_then(|p| p.active_mut()) {
-                tab.right_sidebar_override = Some(true);
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let vault = self.vault.clone();
+            let currently_open = editor.read(cx).is_ai_assistant_open();
+            if currently_open {
+                editor.update(cx, |e, cx| e.hide_ai_assistant_panel(cx));
+                if let Some(tab) = self.pane_mut(self.active_pane).and_then(|p| p.active_mut()) {
+                    tab.right_sidebar_override = None;
+                }
+            } else {
+                if let Some(tab) = self.pane_mut(self.active_pane).and_then(|p| p.active_mut()) {
+                    tab.right_sidebar_override = Some(true);
+                }
+                editor.update(cx, |e, cx| {
+                    e.attach_vault_folder(vault, window, cx);
+                    e.open_ai_assistant_panel(window, cx);
+                });
             }
-            editor.update(cx, |e, cx| {
-                e.attach_vault_folder(vault, window, cx);
-                e.open_ai_assistant_panel(window, cx);
-            });
         }
         cx.notify();
     }
@@ -801,7 +827,7 @@ impl SoraneWorkspace {
         let (ai_open, currently_shown) = {
             let e = editor.read(cx);
             (
-                e.is_ai_assistant_open() || e.ai_panel_is_open(),
+                e.is_ai_assistant_open() || (e.ai_panel_is_open() && e.sidebar_open),
                 e.embedded_chrome.is_none_or(|p| p.show_right_sidebar) && e.sidebar_open,
             )
         };
@@ -4976,10 +5002,6 @@ impl SoraneWorkspace {
             && !self.right_sidebar_open
             && !self.base_view.open
             && self.vault.is_none()
-            && !self.panes[0].tabs[0]
-                .state
-                .resident()
-                .is_some_and(|e| e.read(cx).is_start_history_mode())
     }
     #[cfg(not(target_family = "wasm"))]
     fn save_active_file_to_google_drive(

@@ -7,9 +7,10 @@ impl SoraneWorkspace {
     pub(super) fn render_activity_ribbon(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let top_pad = if cfg!(target_os = "macos") { px(32.) } else { px(8.) };
-        let ai_active = self
-            .active_editor(cx)
-            .is_some_and(|e| e.read(cx).is_ai_assistant_open());
+        let ai_active = self.active_editor(cx).is_some_and(|e| {
+            let ed = e.read(cx);
+            (ed.ai_panel_is_open() && ed.sidebar_open) || ed.is_ai_assistant_open()
+        });
 
         let ribbon_btn_inner = |id: &'static str,
                                 label: &'static str,

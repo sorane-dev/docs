@@ -7106,7 +7106,9 @@ impl BaseEditor {
             self.apply_edge_colors(show_start_title, if show_start_menu && at_bottom { crate::safe_area::BottomRow::Bars } else { crate::safe_area::BottomRow::Plain }, window, cx);
             #[cfg(target_os = "android")]
             self.poll_android_live_voice_events(cx);
-            self.ensure_start_ai_assistant(window, cx);
+            if Self::is_native_mobile_ui() || narrow_phone {
+                self.ensure_start_ai_assistant(window, cx);
+            }
             self.sync_soft_keyboard();
             let start_kb_height = if self.is_touch_device() && self.soft_keyboard.height > 0.0 {
                 self.soft_keyboard.height
@@ -7122,13 +7124,13 @@ impl BaseEditor {
             {
                 return d
                     .child(div().flex().flex_1().min_h_0().child(pane).child(
-                        div().flex_1().min_w_0().min_h_0().child(self.render_start_view(narrow_phone, cx)),
+                        div().flex_1().min_w_0().min_h_0().child(self.render_start_view(narrow_phone, window, cx)),
                     ))
                     .when(start_kb_height > 0.0, |d| d.child(div().w_full().h(px(start_kb_height)).flex_none()));
             }
             let mobile_sheet = self.render_mobile_menu_sheet(window, cx);
             return d
-                .child(self.render_start_view(narrow_phone, cx))
+                .child(self.render_start_view(narrow_phone, window, cx))
                 .when(show_start_menu && at_bottom, |d| d.child(self.render_menu_bar(window, cx)))
                 .when(start_kb_height > 0.0, |d| d.child(div().w_full().h(px(start_kb_height)).flex_none()))
                 .children(mobile_sheet);

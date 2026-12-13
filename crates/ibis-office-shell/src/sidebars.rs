@@ -188,7 +188,7 @@ impl SidebarDef {
         }
         if self.id == "sidebar.ai-assistant" {
             item.shortcut = Some(crate::ai::panel::shortcut());
-            item.checked = editor.ai_panel_is_open() || editor.is_ai_assistant_open();
+            item.checked = (editor.ai_panel_is_open() && editor.sidebar_open) || editor.is_ai_assistant_open();
         } else if let Some(inner) = item.handler.clone() {
             // Another sidebar chosen: the AIアシスタント, which takes the right pane while it is open, gives it up.
             let handler: Handler = std::rc::Rc::new(move |this, window, cx| {

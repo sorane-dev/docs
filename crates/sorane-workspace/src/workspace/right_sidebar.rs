@@ -18,12 +18,14 @@ impl SoraneWorkspace {
         };
         let active_rel = self.active_vault_relative(cx);
         let active_editor = self.active_editor(cx);
-        let ai_active = active_editor
-            .as_ref()
-            .is_some_and(|e| e.read(cx).is_ai_assistant_open());
+        let ai_active = active_editor.as_ref().is_some_and(|e| {
+            let ed = e.read(cx);
+            (ed.ai_panel_is_open() && ed.sidebar_open) || ed.is_ai_assistant_open()
+        });
         let inspector_active = active_editor.as_ref().is_some_and(|e| {
             let ed = e.read(cx);
-            !ed.is_ai_assistant_open()
+            !(ed.ai_panel_is_open() && ed.sidebar_open)
+                && !ed.is_ai_assistant_open()
                 && ed.embedded_chrome.is_none_or(|p| p.show_right_sidebar)
                 && ed.sidebar_open
         });

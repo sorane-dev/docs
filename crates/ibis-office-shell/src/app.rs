@@ -361,13 +361,6 @@ pub fn open_tab_or_window_with(cx: &mut App, setup: impl FnOnce(&mut BaseEditor,
     open_window_sized(true, false, cx, setup);
 }
 
-/// Open a History tab in the active workspace window (or a new window).
-pub fn open_history_tab(cx: &mut App) {
-    open_tab_or_window_with(cx, |editor, _window, cx| {
-        editor.set_start_history_mode(true, cx);
-    });
-}
-
 /// The key of the size and place of the last window that showed a file in the app's settings: `x,y,width,height` in logical pixels.
 pub const WINDOW_BOUNDS_KEY: &str = "app.window-bounds";
 /// The key of the display that window was on (`PlatformDisplay::uuid`: on Windows made from the display's name, `\\.\DISPLAY2`). It is kept beside the four numbers and not in them: the numbers alone do not say the

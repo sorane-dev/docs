@@ -186,7 +186,6 @@ thread_local! {
     // editor struct so a layout-only change does not touch its field list.
     static MOBILE_NEW_SHEET_OPEN: Cell<bool> = const { Cell::new(false) };
     static MOBILE_SAMPLES_OPEN: Cell<Option<bool>> = const { Cell::new(None) };
-    static START_HISTORY_EDITORS: RefCell<std::collections::HashSet<u64>> = RefCell::new(std::collections::HashSet::new());
 }
 
 fn mobile_new_sheet_open() -> bool {
@@ -328,7 +327,7 @@ pub const START_WINDOW_WIDTH: f32 = COLUMN_WIDTH + REQUEST_WIDTH + COLUMN_PADDIN
 /// The start window's height (K0190 D1: as before; the request is about the width): the first-run height of a window, as far as the work area holds.
 pub const START_WINDOW_HEIGHT: f32 = 800.;
 /// Where 協力のお願い asks for reports.
-const ISSUES_URL: &str = "https://github.com/masanork/ibis-office/issues";
+const ISSUES_URL: &str = "https://github.com/sorane-dev/docs/issues";
 
 /// The window's title while no file is open: the app and its version.
 pub fn start_title() -> String {
@@ -438,51 +437,103 @@ fn request_panel(muted: Hsla) -> Div {
         .child(div().text_color(muted).child(report))
 }
 
+/// The start view of a narrow window (batch 2 item 1), in pixels: the space above the logo, the logo's greatest height, the open row's and the space between the parts.
+const NARROW_TOP: f32 = 12.0;
+const NARROW_LOGO_MAX: f32 = 90.0;
+const NARROW_OPEN_ROW: f32 = 44.0;
+const NARROW_GAP: f32 = 8.0;
+
 impl BaseEditor {
-    pub fn is_start_history_mode(&self) -> bool {
-        START_HISTORY_EDITORS.with(|set| set.borrow().contains(&self.file_id))
-    }
-
-    pub fn set_start_history_mode(&mut self, history: bool, cx: &mut Context<Self>) {
-        START_HISTORY_EDITORS.with(|set| {
-            let mut set = set.borrow_mut();
-            if history {
-                set.insert(self.file_id);
-            } else {
-                set.remove(&self.file_id);
-            }
-        });
-        cx.notify();
-    }
-
     /// The white page under the title bar while no file is open.
-    pub(crate) fn render_start_view(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_start_view(&self, narrow_phone: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if Self::is_native_mobile_ui() || narrow_phone {
+            return self.render_mobile_start_view(cx);
+        }
         set_mobile_new_sheet_open(false);
-        let muted = cx.theme().muted_foreground;
-        #[cfg(target_os = "macos")]
-        let restore_notice = self.restore_access_notice.clone().map(|notice| {
-            use gpui_kit::component::button::Button;
-            use gpui_kit::component::Sizable as _;
+        if crate::narrow_layout::is_narrow(window) {
+            return self.render_start_view_narrow(window, cx);
+        }
+        self.render_start_view_wide(narrow_phone, cx).into_any_element()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn start_restore_notice(&self, muted: Hsla, cx: &mut Context<Self>) -> Option<Div> {
+        use gpui_kit::component::button::Button;
+        use gpui_kit::component::Sizable as _;
+        self.restore_access_notice.clone().map(|notice| {
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap_3()
-                .px_6()
-                .pb_3()
+                .pt_2()
                 .text_sm()
                 .text_color(muted)
                 .child(notice)
-                .child(Button::new("restore-reselect-file")
-                    .small()
-                    .outline()
-                    .label(crate::i18n::text("file.open-reselect.action"))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_file_local(window, cx))))
-        });
-        if self.is_start_history_mode() {
-            return self.render_start_history_view(narrow, cx);
-        }
-        let view = div()
+                .child(
+                    Button::new("restore-reselect-file")
+                        .small()
+                        .outline()
+                        .label(crate::i18n::text("file.open-reselect.action"))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_file_local(window, cx))),
+                )
+        })
+    }
+
+    /// The start view of a window under 720 px (batch 2 item 1), from the top: the logo (at most 90 px high, and whole in the width) and the version, the recent files (they take the height
+    /// that is left), 選択 (開く…) and, last, 新規作成 (the pages in a row that scrolls sideways when they do not fit). There is no 協力のお願い and no menu bar, and the view does not scroll.
+    fn render_start_view_narrow(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let width = f32::from(window.viewport_size().width);
+        let open = div()
+            .id("start-open")
+            .h(px(NARROW_OPEN_ROW))
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_color(rgb(LINK_COLOR))
+            .text_base()
+            .line_height(px(20.))
+            .cursor_pointer()
+            .hover(|s| s.underline())
+            .child(Icon::new(Material("folder_open")).size(px(20.)).text_color(rgb(LINK_COLOR)))
+            .child(crate::i18n::text("start.open"))
+            .on_click(cx.listener(|this, _, window, cx| this.open_file(&Open, window, cx)));
+        #[cfg(any(all(feature = "scenarios", any(target_os = "macos", target_os = "linux", windows)), all(feature = "web-test", target_family = "wasm")))]
+        let open = crate::scenario::button_probe::observe_control(open, "start-open".into());
+        let new_files = div()
+            .id("start-new-row")
+            .flex()
+            .gap_4()
+            .ml(px(BADGE_OVERHANG - TILE_PADDING))
+            .overflow_x_scroll()
+            .track_scroll(&self.start_new_scroll)
+            .children(crate::format::creatable_infos().into_iter().map(|(kind, info)| self.new_file_tile(kind, info.extension, info.new_badge_color, cx)))
+            .child(self.new_markdown_tile(cx));
+        #[cfg(any(all(feature = "scenarios", any(target_os = "macos", target_os = "linux", windows)), all(feature = "web-test", target_family = "wasm")))]
+        let new_files = new_files.child(crate::scenario::button_probe::probe_child("start-new-row"));
+        // The logo: as high as the width lets it be (it is not cut at the sides, its proportions stay), and 90 at the most.
+        let logo_height = ((width - 2.0 * COLUMN_PADDING) / crate::chrome::LOGO_ASPECT).clamp(0.0, NARROW_LOGO_MAX);
+        let logo = div().relative().flex_none().child(crate::chrome::brand_logo("start-app-logo", logo_height, false));
+        let version = Self::version_line(muted);
+        #[cfg(any(all(feature = "scenarios", any(target_os = "macos", target_os = "linux", windows)), all(feature = "web-test", target_family = "wasm")))]
+        let version = div().relative().child(version).child(crate::scenario::button_probe::probe_child("start-version"));
+        let top = v_flex()
+            .w_full()
+            .flex_none()
+            .px(px(COLUMN_PADDING))
+            .pt(px(NARROW_TOP))
+            .pb(px(NARROW_GAP))
+            .children(self.render_crash_report_banner(cx))
+            .children(Self::update_button())
+            .child(logo)
+            .child(version);
+        // The recent files take what the rest leaves (the list scrolls inside itself when the files are more than the room).
+        let recent = self.recent_files_list(v_flex().relative().w_full().flex_1().min_h_0().px_8(), cx);
+        #[cfg(any(all(feature = "scenarios", any(target_os = "macos", target_os = "linux", windows)), all(feature = "web-test", target_family = "wasm")))]
+        let recent = recent.child(crate::scenario::button_probe::probe_child("start-recent"));
+        div()
             .id("start-view")
             .key_context(crate::editor::WORKSPACE_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -490,57 +541,68 @@ impl BaseEditor {
             .min_h_0()
             .w_full()
             .bg(rgb(0xffffff))
-            .overflow_hidden()
             .flex()
             .flex_col()
-            .children(self.render_crash_report_banner(cx))
-            .child(self.render_start_chat_card(narrow, cx))
-            .when_some(self.status.clone(), |d, status| {
-                d.child(div().px_6().pb_2().text_xs().text_color(muted).child(status))
-            });
-        #[cfg(target_os = "macos")]
-        let view = view.children(restore_notice);
-        view.into_any_element()
+            .items_stretch()
+            .overflow_hidden()
+            .child(top)
+            .child(recent)
+            .child(v_flex().w_full().flex_none().px_8().child(section_title("start.select", NARROW_GAP, 0.0)).child(div().flex().child(open)))
+            .child(
+                v_flex()
+                    .w_full()
+                    .flex_none()
+                    .px_8()
+                    .pb(px(NARROW_GAP))
+                    .child(section_title("start.new", NARROW_GAP, 0.0))
+                    .child(new_files)
+                    .when_some(self.status.clone(), |d, status| d.child(div().mt_3().text_sm().text_color(muted).child(status))),
+            )
+            .into_any_element()
     }
 
-    fn render_start_history_view(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
-        use gpui_kit::component::Sizable as _;
-        use gpui_kit::component::button::ButtonVariants as _;
+    /// The start view of a wide window (the columns: 新規作成, 選択, the recent files; the logo, the version and 協力のお願い beside them).
+    fn render_start_view_wide(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let in_workspace = self.embedded_chrome.is_some();
         let open = div()
             .id("start-open")
+            .mt(px(-ICON_EDGE))
             .flex()
             .items_center()
-            .gap_1p5()
+            .gap_2()
             .text_color(rgb(LINK_COLOR))
-            .text_sm()
+            .text_base()
+            .line_height(px(20.))
             .cursor_pointer()
             .hover(|s| s.underline())
-            .child(Icon::new(Material("folder_open")).size(px(18.)).text_color(rgb(LINK_COLOR)))
+            .child(Icon::new(Material("folder_open")).size(px(20.)).text_color(rgb(LINK_COLOR)))
             .child(crate::i18n::text("start.open"))
             .on_click(cx.listener(|this, _, window, cx| this.open_file(&Open, window, cx)));
         #[cfg(any(all(feature = "scenarios", any(target_os = "macos", target_os = "linux", windows)), all(feature = "web-test", target_family = "wasm")))]
         let open = crate::scenario::button_probe::observe_control(open, "start-open".into());
-        #[cfg(target_os = "macos")]
-        let scan_card = Some(crate::chrome::action_button("start-card-scan")
-            .label(crate::i18n::text("card-scan.title"))
-            .on_click(cx.listener(|editor, _, window, cx| editor.open_card_scan(window, cx))));
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        let scan_card = Some(crate::chrome::action_button("start-card-scan")
-            .label(crate::i18n::text("card-scan.title"))
-            .on_click(cx.listener(|editor, _, window, cx| editor.open_mobile_card_scan(window, cx))));
-        #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
-        let scan_card = None::<gpui_kit::component::button::Button>;
-        let sign_zip = (!crate::host::is_connected()).then(|| crate::chrome::action_button("start-zip-sign")
-            .label(crate::i18n::text("file.zip-sign"))
-            .on_click(cx.listener(|editor, _, window, cx| editor.pick_zip_for_signing(window, cx))));
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let open_folder = div()
+            .id("start-open-folder")
+            .mt(px(-ICON_EDGE))
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_color(rgb(LINK_COLOR))
+            .text_base()
+            .line_height(px(20.))
+            .cursor_pointer()
+            .hover(|s| s.underline())
+            .child(Icon::new(Material("folder_open")).size(px(20.)).text_color(rgb(LINK_COLOR)))
+            .child(crate::i18n::text("file.open-folder"))
+            .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx)));
+        #[cfg(target_family = "wasm")]
         let select_action = start_view_config().and_then(|c| c.select_action).map(|sa| {
             let action = sa.action.clone();
             let url = sa.url.clone();
             div()
                 .id("start-select-action")
+                .mt(px(-ICON_EDGE))
                 .px_3()
                 .py_1()
                 .rounded(px(999.))
@@ -559,60 +621,72 @@ impl BaseEditor {
                 .child(sa.label)
                 .on_click(move |_, _, cx| {
                     if let Some(act) = &action {
-                        #[cfg(target_family = "wasm")]
                         crate::web::trigger_start_action(act);
-                        let _ = act;
                     } else if let Some(target_url) = &url {
                         crate::external::open_url(target_url, cx);
                     }
                 })
         });
 
-        let header = div()
-            .w_full()
+        let select_row = div()
+            .ml_4()
             .flex()
             .flex_wrap()
             .items_center()
-            .justify_between()
-            .gap_3()
-            .pb_3()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when(!in_workspace, |row| {
-                        row.child(
-                            gpui_kit::component::button::Button::new("start-history-back")
-                                .ghost()
-                                .xsmall()
-                                .label("← チャットに戻る")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.set_start_history_mode(false, cx);
-                                })),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .child("履歴"),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_3()
-                    .child(open)
-                    .children(scan_card)
-                    .children(sign_zip)
-                    .when_some(select_action, |row, btn| row.child(btn)),
-            );
+            .gap_4()
+            .child(open);
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let select_row = select_row.child(open_folder);
+        #[cfg(target_family = "wasm")]
+        let select_row = select_row.when_some(select_action, |row, btn| row.child(btn));
+
+        // The first badge's left edge under 新規作成's.
+        let new_files = div()
+            .flex()
+            .flex_wrap()
+            .gap_4()
+            .ml(px(BADGE_OVERHANG - TILE_PADDING))
+            .children(crate::format::creatable_infos().into_iter().map(|(kind, info)| self.new_file_tile(kind, info.extension, info.new_badge_color, cx)))
+            .child(self.new_markdown_tile(cx));
+
+        let custom_right_panel = start_view_config()
+            .and_then(|c| c.panel)
+            .map(|panel| custom_panel(&panel, muted).w_full().mt_0().mr_0());
+        let has_custom_panel = custom_right_panel.is_some();
+        let right_body = match custom_right_panel {
+            Some(panel) => panel,
+            None => request_panel(muted).w_full().mt_0().mr_0(),
+        };
+        let right_col = v_flex()
+            .id("start-right-scroll")
+            .when(!narrow, |d| d.w(px(REQUEST_WIDTH)).min_w(px(REQUEST_MIN_WIDTH)).flex_shrink(1.).mr(px(COLUMN_PADDING)))
+            .when(!narrow && has_custom_panel, |d| d.max_h_full().pb(px(BOTTOM_MARGIN)).overflow_y_scroll())
+            .when(narrow, |d| d.w_full().flex_none().px(px(COLUMN_PADDING)).pb(px(BOTTOM_MARGIN)))
+            .mt(px(BOTTOM_MARGIN))
+            .gap_4()
+            .children(pane_probe("start-right-pane"))
+            .children(Self::update_button())
+            .child(crate::chrome::brand_logo("start-app-logo", REQUEST_WIDTH / crate::chrome::LOGO_ASPECT, true))
+            .child(Self::version_line(muted))
+            .child(right_body);
+
+        let left_col = v_flex()
+            .when(!narrow, |d| d.w(px(COLUMN_WIDTH)).min_w(px(COLUMN_MIN_WIDTH)).flex_shrink(1.0).h_full())
+            .when(narrow, |d| d.w_full().flex_none().min_h(px(400.)))
+            .px_8()
+            .pb(px(BOTTOM_MARGIN))
+            .children(pane_probe("start-left-pane"))
+            .children(self.render_crash_report_banner(cx))
+            .child(section_title("start.new", BOTTOM_MARGIN, 0.0))
+            .child(new_files)
+            // The pages' padding (their hover) is part of the space above 選択.
+            .child(section_title("start.select", BOTTOM_MARGIN - TILE_PADDING, TITLE_GAP))
+            .child(select_row);
+        #[cfg(target_os = "macos")]
+        let left_col = left_col.children(self.start_restore_notice(muted, cx));
+        let left_col = left_col
+            .map(|d| self.recent_files_list(d, cx))
+            .when_some(self.status.clone(), |d, status| d.child(div().mt_3().text_sm().text_color(muted).child(status)));
 
         div()
             .id("start-view")
@@ -622,24 +696,13 @@ impl BaseEditor {
             .min_h_0()
             .w_full()
             .bg(rgb(0xffffff))
-            .overflow_hidden()
             .flex()
-            .flex_col()
-            .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(760.))
-                    .mx_auto()
-                    .flex_1()
-                    .min_h_0()
-                    .px(px(if narrow { 16. } else { 24. }))
-                    .py(px(if narrow { 12. } else { 20. }))
-                    .child(header)
-                    .map(|d| self.recent_files_list(d, cx))
-                    .when_some(self.status.clone(), |d, status| d.child(div().mt_3().text_sm().text_color(muted).child(status))),
-            )
-            .into_any_element()
+            .when(narrow, |d| d.flex_col().overflow_y_scroll().items_stretch())
+            .when(!narrow, |d| d.overflow_hidden().items_start())
+            .child(left_col)
+            .child(right_col)
     }
+
 
     fn render_crash_report_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         #[cfg(target_family = "wasm")]

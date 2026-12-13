@@ -1746,21 +1746,19 @@ impl BaseEditor {
     }
 
     /// Unified AI Assistant toggle used by the Window > Sidebar menu, keyboard shortcut, and titlebar button.
-    /// In embedded workspaces (`SoraneWorkspace`), Web/Mobile builds, or when the Sorane assistant panel is active,
-    /// toggles `sorane_assistant_panel` while keeping conversation history; in standalone `BaseEditor`, delegates
-    /// to `toggle_ai_panel`.
+    /// Desktop and Web builds use upstream `toggle_ai_panel`; mobile builds preserve `sorane_assistant_panel`.
     pub fn toggle_unified_ai_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let use_sorane_panel = self.embedded_chrome.is_some()
-            || cfg!(any(target_family = "wasm", target_os = "android", target_os = "ios"))
-            || self.is_ai_assistant_open();
-        if use_sorane_panel {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
             if self.is_ai_assistant_open() {
                 self.hide_ai_assistant_panel(cx);
             } else {
                 self.open_ai_assistant_panel(window, cx);
             }
             window.refresh();
-        } else {
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
             self.toggle_ai_panel(window, cx);
         }
     }
@@ -1845,16 +1843,6 @@ impl BaseEditor {
         self.open_ai_assistant_panel(window, cx);
         self.sidebar_open = was_open;
         self.assistant_sidebar_suspended = was_suspended;
-    }
-
-    pub(crate) fn open_start_history(&mut self, cx: &mut Context<Self>) {
-        if crate::window_editors::has_window_factory(cx) {
-            cx.defer(|cx| {
-                crate::app::open_history_tab(cx);
-            });
-        } else {
-            self.set_start_history_mode(true, cx);
-        }
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -10896,15 +10884,6 @@ impl BaseEditor {
                                 })),
                         )
                     })
-                    .child(
-                        Button::new("start-chat-history")
-                            .ghost()
-                            .xsmall()
-                            .label("履歴")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_start_history(cx);
-                            })),
-                    )
                     .when(!cfg!(target_os = "android"), |row| row.child(
                         Button::new("start-chat-settings")
                             .ghost()
