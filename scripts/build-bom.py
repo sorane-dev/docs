@@ -313,18 +313,24 @@ def add_bundled(build, components, edges, app_ref):
 
 
 def add_npm(components):
-    """The npm packages of package-lock.json: they build (tsc) or test www/, and none of them is shipped, so their scope is "excluded"."""
+    """The npm packages of package-lock.json: dev dependencies build or test www/ (excluded); runtime dependencies are shipped in www/."""
     lock = json.loads(Path("package-lock.json").read_text(encoding="utf-8"))
     for where, package in sorted(lock.get("packages", {}).items()):
         if not where.startswith("node_modules/"):
             continue
-        if not package.get("dev"):
-            raise ValueError(f"{where} is not a dev dependency: review whether it is in the Web file")
+        is_dev = bool(package.get("dev"))
         name = where.split("node_modules/")[-1]
         version = package["version"]
         purl = f"pkg:npm/{quote(name, safe='/')}@{version}"
-        component = {"type": "library", "bom-ref": purl, "name": name, "version": version, "purl": purl, "scope": "excluded",
-                     "properties": [{"name": "ibisOffice:npm", "value": "dev: builds or tests www/, not in the file"}]}
+        component = {
+            "type": "library",
+            "bom-ref": purl,
+            "name": name,
+            "version": version,
+            "purl": purl,
+            "scope": "excluded" if is_dev else "required",
+            "properties": [{"name": "ibisOffice:npm", "value": "dev: builds or tests www/, not in the file" if is_dev else "runtime: bundled in www/"}],
+        }
         if package.get("license"):
             component["licenses"] = [{"expression": package["license"]}]
         algorithm, _, digest = package.get("integrity", "").partition("-")
