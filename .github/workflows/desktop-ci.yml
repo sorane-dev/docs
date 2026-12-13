@@ -118,7 +118,7 @@ jobs:
             runner: xcode-27
             platform: macos-arm64
             python: python3
-            timeout_minutes: 150
+            timeout_minutes: 210
           - name: Windows x64
             runner: windows-2022
             platform: windows-x64

@@ -32,7 +32,7 @@ async function openImport(page) {
   await page.locator(`${modal} [data-qr-box] svg`).waitFor();
   const uri = new URL(await page.locator(`${modal} input[readonly]`).inputValue());
   assert.equal(uri.origin, new URL(page.url()).origin);
-  assert.equal(uri.pathname, '/spot/');
+  assert.equal(uri.pathname, '/');
   assert.equal(uri.searchParams.get('relay'), uri.origin);
   assert.ok(uri.searchParams.get('nonce'));
   assert.match(uri.searchParams.get('tenant_id'), /^k1\./);
