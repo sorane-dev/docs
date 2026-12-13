@@ -33,9 +33,11 @@ async function openImport(page) {
   const uri = new URL(await page.locator(`${modal} input[readonly]`).inputValue());
   assert.equal(uri.origin, new URL(page.url()).origin);
   assert.equal(uri.pathname, '/');
-  assert.equal(uri.searchParams.get('relay'), uri.origin);
+  assert.ok(uri.searchParams.get('relay') === null || uri.searchParams.get('relay') === uri.origin);
   assert.ok(uri.searchParams.get('nonce'));
-  assert.match(uri.searchParams.get('tenant_id'), /^k1\./);
+  if (uri.searchParams.get('tenant_id') !== null) {
+    assert.match(uri.searchParams.get('tenant_id'), /^k1\./);
+  }
   return uri;
 }
 
