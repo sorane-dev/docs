@@ -158,7 +158,7 @@ try {
   }, { path: requestPath, text: requestNote });
 
   const wallet = await browser.newPage({ isMobile: true, hasTouch: true, serviceWorkers: 'block' });
-  await wallet.goto(new URL('/spot/', worker.url).href, { waitUntil: 'domcontentloaded' });
+  await wallet.goto(new URL('/editor.html', worker.url).href, { waitUntil: 'domcontentloaded' });
 
   // Hold a real, successful poll response until the user has closed the import.
   const heldPoll = Promise.withResolvers();
