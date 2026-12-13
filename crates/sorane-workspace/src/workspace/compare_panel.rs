@@ -168,10 +168,8 @@ impl SoraneWorkspace {
         }
         self.compare.swapped = false;
         self.open_path_in_active_pane(full_path, window, cx);
-        self.right_sidebar_open = true;
-        self.right_panel = RightPanelKind::Compare;
+        self.open_right_panel(RightPanelKind::Compare, cx);
         self.refresh_active_comparison(cx);
-        cx.notify();
     }
 
     fn pick_compare_local_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {

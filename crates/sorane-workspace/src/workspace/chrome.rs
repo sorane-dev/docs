@@ -781,8 +781,7 @@ impl SoraneWorkspace {
                             .icon(Icon::new(Material("dock_to_left")).size(px(13.)))
                             .tooltip("右サイドバーを開閉")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.right_sidebar_open = !this.right_sidebar_open;
-                                cx.notify();
+                                this.toggle_right_sidebar(cx);
                             })),
                     ),
             )

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
-//! Obsidian-style Quick Switcher (`Cmd/Ctrl+O`) + Command Palette (`Cmd/Ctrl+P` or `>`).
+//! Obsidian-style Quick Switcher (`Alt+Cmd/Ctrl+O`) + Command Palette (`Shift+Cmd/Ctrl+P` or `>`).
 //!
-//! - In File mode (`⌘O`): fuzzy-searches open tabs and Vault files, supports `⌘Enter` to open
+//! - In File mode (`⌥⌘O`): fuzzy-searches open tabs and Vault files, supports `⌘Enter` to open
 //!   in a split pane, and offers instant creation of a new Markdown note when the typed name
 //!   doesn't exist yet.
-//! - Typing `>` (or invoking `⌘P`) switches seamlessly to Command Palette mode for keyboard-first
+//! - Typing `>` (or invoking `⇧⌘P`) switches seamlessly to Command Palette mode for keyboard-first
 //!   workspace control.
 
 use std::path::PathBuf;
@@ -52,7 +52,9 @@ pub(crate) enum WorkspaceCommand {
     ToggleRightSidebar,
     ShowBacklinksPanel,
     ShowOutlinePanel,
+    ShowProofreadPanel,
     ShowComparePanel,
+    ShowBinaryPanel,
     ShowGraphPanel,
     ShowFormAssistPanel,
     OpenAiAssistant,
@@ -106,7 +108,7 @@ const ALL_COMMANDS: &[(WorkspaceCommand, &str, &str, Option<&str>)] = &[
         WorkspaceCommand::ToggleSplitPane,
         "左右ペイン分割を切替 (Split Pane)",
         "ペインを左右分割または統合",
-        Some("⌘\\"),
+        Some("⌥⌘\\"),
     ),
     (
         WorkspaceCommand::MoveTabToOtherPane,
@@ -172,7 +174,7 @@ const ALL_COMMANDS: &[(WorkspaceCommand, &str, &str, Option<&str>)] = &[
         WorkspaceCommand::ToggleLeftSidebar,
         "左サイドバーを開閉 (Toggle Left Sidebar)",
         "Vault / 検索 / タグ / Git ドックを表示または隠す",
-        Some("⌘B"),
+        Some("⌥⌘B"),
     ),
     (
         WorkspaceCommand::ShowVaultPanel,
@@ -217,9 +219,21 @@ const ALL_COMMANDS: &[(WorkspaceCommand, &str, &str, Option<&str>)] = &[
         Some("⇧⌘U"),
     ),
     (
+        WorkspaceCommand::ShowProofreadPanel,
+        "右ドック: 校正パネルを表示 (Proofread)",
+        "日本語・英語の校正候補を一覧表示",
+        None,
+    ),
+    (
         WorkspaceCommand::ShowComparePanel,
         "右ドック: 新旧比較ビューを表示 (Compare / Shinkyu)",
         "法令の新旧対照条文やテキスト差分を比較・出力",
+        None,
+    ),
+    (
+        WorkspaceCommand::ShowBinaryPanel,
+        "右ドック: バイナリ・信頼解析を表示 (Binary / Trust)",
+        "コンテナ構造・署名・拡張子整合性を解析",
         None,
     ),
     (
@@ -238,7 +252,7 @@ const ALL_COMMANDS: &[(WorkspaceCommand, &str, &str, Option<&str>)] = &[
         WorkspaceCommand::OpenAiAssistant,
         "AIアシスタントを開閉 (AI Assistant)",
         "Vault コンテキスト付き AI パネルを起動",
-        Some("⇧⌘L"),
+        None,
     ),
     (
         WorkspaceCommand::ToggleInspectorPanel,
@@ -642,35 +656,28 @@ impl SoraneWorkspace {
                 self.set_left_panel(LeftPanelKind::Git, window, cx);
                 self.refresh_git_snapshot(window, cx);
             }
-            WorkspaceCommand::ToggleRightSidebar => {
-                self.right_sidebar_open = !self.right_sidebar_open;
-                cx.notify();
-            }
+            WorkspaceCommand::ToggleRightSidebar => self.toggle_right_sidebar(cx),
             WorkspaceCommand::ShowBacklinksPanel => {
-                self.right_sidebar_open = true;
-                self.right_panel = RightPanelKind::Backlinks;
-                cx.notify();
+                self.open_right_panel(RightPanelKind::Backlinks, cx);
             }
             WorkspaceCommand::ShowOutlinePanel => {
-                self.right_sidebar_open = true;
-                self.right_panel = RightPanelKind::Outline;
-                cx.notify();
+                self.open_right_panel(RightPanelKind::Outline, cx);
+            }
+            WorkspaceCommand::ShowProofreadPanel => {
+                self.open_right_panel(RightPanelKind::Proofread, cx);
             }
             WorkspaceCommand::ShowComparePanel => {
-                self.right_sidebar_open = true;
-                self.right_panel = RightPanelKind::Compare;
+                self.open_right_panel(RightPanelKind::Compare, cx);
                 self.refresh_active_comparison(cx);
-                cx.notify();
+            }
+            WorkspaceCommand::ShowBinaryPanel => {
+                self.open_right_panel(RightPanelKind::Binary, cx);
             }
             WorkspaceCommand::ShowGraphPanel => {
-                self.right_sidebar_open = true;
-                self.right_panel = RightPanelKind::Graph;
-                cx.notify();
+                self.open_right_panel(RightPanelKind::Graph, cx);
             }
             WorkspaceCommand::ShowFormAssistPanel => {
-                self.right_sidebar_open = true;
-                self.right_panel = RightPanelKind::FormAssist;
-                cx.notify();
+                self.open_right_panel(RightPanelKind::FormAssist, cx);
             }
             WorkspaceCommand::OpenAiAssistant => self.open_ai_assistant_for_active_pane(window, cx),
             WorkspaceCommand::ToggleInspectorPanel => self.toggle_inspector_for_active_pane(cx),

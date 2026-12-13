@@ -195,6 +195,7 @@ pub struct SoraneWorkspace {
     // Last OS window title applied
     last_window_title: String,
     last_active_document: Option<gpui_kit::EntityId>,
+    last_editor_right_open: bool,
 }
 
 impl SoraneWorkspace {
@@ -417,6 +418,7 @@ impl SoraneWorkspace {
             github_auth_generation: 0,
             last_window_title: String::new(),
             last_active_document: None,
+            last_editor_right_open: false,
         };
 
         // Restore the last workspace session automatically only on the very first launch window
@@ -731,6 +733,13 @@ impl SoraneWorkspace {
                 });
             }
         }
+        let editor_right_open = self.active_editor_right_sidebar_open(cx);
+        self.right_sidebar_open = resolve_workspace_right_sidebar_on_editor_change(
+            editor_right_open,
+            self.last_editor_right_open,
+            self.right_sidebar_open,
+        );
+        self.last_editor_right_open = editor_right_open;
     }
 
     fn sync_vault_to_all_editors(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -764,6 +773,58 @@ impl SoraneWorkspace {
         .detach();
     }
 
+    fn active_editor_right_sidebar_open(&self, cx: &App) -> bool {
+        self.active_editor(cx).is_some_and(|editor| {
+            let e = editor.read(cx);
+            (e.embedded_chrome.is_none_or(|p| p.show_right_sidebar) && e.sidebar_open)
+                || (e.ai_panel_is_open() && e.sidebar_open)
+                || e.is_ai_assistant_open()
+        })
+    }
+
+    fn close_active_editor_right_sidebar(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.pane_mut(self.active_pane).and_then(|p| p.active_mut())
+            && tab.right_sidebar_override == Some(true)
+        {
+            tab.right_sidebar_override = None;
+        }
+        if let Some(editor) = self.active_editor(cx)
+            && self.active_editor_right_sidebar_open(cx)
+        {
+            editor.update(cx, |e, cx| {
+                if e.ai_panel_is_open() {
+                    e.show_document_sidebar();
+                }
+                e.sidebar_open = false;
+                if e.is_ai_assistant_open() {
+                    e.hide_ai_assistant_panel(cx);
+                }
+                cx.notify();
+            });
+        }
+        self.last_editor_right_open = false;
+    }
+
+    pub(crate) fn open_right_panel(
+        &mut self,
+        panel: RightPanelKind,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_active_editor_right_sidebar(cx);
+        self.right_sidebar_open = true;
+        self.right_panel = panel;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_right_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.right_sidebar_open {
+            self.right_sidebar_open = false;
+            cx.notify();
+        } else {
+            self.open_right_panel(self.right_panel, cx);
+        }
+    }
+
     pub(crate) fn open_ai_assistant_for_active_pane(
         &mut self,
         window: &mut Window,
@@ -790,6 +851,7 @@ impl SoraneWorkspace {
                 if let Some(tab) = self.pane_mut(self.active_pane).and_then(|p| p.active_mut()) {
                     tab.right_sidebar_override = None;
                 }
+                self.last_editor_right_open = false;
             } else {
                 if let Some(tab) = self.pane_mut(self.active_pane).and_then(|p| p.active_mut()) {
                     tab.right_sidebar_override = Some(true);
@@ -797,6 +859,8 @@ impl SoraneWorkspace {
                 editor.update(cx, |e, cx| {
                     e.toggle_ai_panel(window, cx);
                 });
+                self.right_sidebar_open = false;
+                self.last_editor_right_open = true;
             }
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -808,6 +872,7 @@ impl SoraneWorkspace {
                 if let Some(tab) = self.pane_mut(self.active_pane).and_then(|p| p.active_mut()) {
                     tab.right_sidebar_override = None;
                 }
+                self.last_editor_right_open = false;
             } else {
                 if let Some(tab) = self.pane_mut(self.active_pane).and_then(|p| p.active_mut()) {
                     tab.right_sidebar_override = Some(true);
@@ -816,6 +881,8 @@ impl SoraneWorkspace {
                     e.attach_vault_folder(vault, window, cx);
                     e.open_ai_assistant_panel(window, cx);
                 });
+                self.right_sidebar_open = false;
+                self.last_editor_right_open = true;
             }
         }
         cx.notify();
@@ -857,6 +924,8 @@ impl SoraneWorkspace {
                 e.show_document_sidebar();
                 cx.notify();
             });
+            self.right_sidebar_open = false;
+            self.last_editor_right_open = true;
             cx.notify();
             return;
         }
@@ -868,17 +937,20 @@ impl SoraneWorkspace {
             e.sidebar_open = next;
             cx.notify();
         });
+        if next {
+            self.right_sidebar_open = false;
+        }
+        self.last_editor_right_open = next;
         cx.notify();
     }
 
     pub(crate) fn toggle_outline_panel(&mut self, cx: &mut Context<Self>) {
         if self.right_sidebar_open && self.right_panel == RightPanelKind::Outline {
             self.right_sidebar_open = false;
+            cx.notify();
         } else {
-            self.right_sidebar_open = true;
-            self.right_panel = RightPanelKind::Outline;
+            self.open_right_panel(RightPanelKind::Outline, cx);
         }
-        cx.notify();
     }
 
     pub(crate) fn jump_to_outline_target(
@@ -3636,8 +3708,7 @@ impl Render for SoraneWorkspace {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleRightSidebar, _, cx| {
-                this.right_sidebar_open = !this.right_sidebar_open;
-                cx.notify();
+                this.toggle_right_sidebar(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleOutline, _, cx| {
                 this.toggle_outline_panel(cx);
@@ -5214,11 +5285,38 @@ fn workspace_chrome_policy(
     policy
 }
 
+fn resolve_workspace_right_sidebar_on_editor_change(
+    editor_right_open: bool,
+    last_editor_right_open: bool,
+    workspace_right_open: bool,
+) -> bool {
+    if editor_right_open && !last_editor_right_open {
+        false
+    } else {
+        workspace_right_open
+    }
+}
+
 #[cfg(test)]
 mod progressive_chrome_tests {
-    use super::{should_show_tab_strip, should_show_workspace_status_bar, workspace_chrome_policy};
+    use super::{
+        resolve_workspace_right_sidebar_on_editor_change, should_show_tab_strip,
+        should_show_workspace_status_bar, workspace_chrome_policy,
+    };
     use ibis_formats::Kind;
     use std::path::Path;
+
+    #[test]
+    fn editor_right_sidebar_open_transition_closes_workspace_right_dock() {
+        // Opening editor AI/inspector from closed closes Sorane right dock.
+        assert!(!resolve_workspace_right_sidebar_on_editor_change(true, false, true));
+        // Steady-state open editor sidebar keeps whatever workspace state is set explicitly.
+        assert!(resolve_workspace_right_sidebar_on_editor_change(true, true, true));
+        // Closing or keeping editor sidebar closed leaves workspace right dock unchanged.
+        assert!(resolve_workspace_right_sidebar_on_editor_change(false, true, true));
+        assert!(resolve_workspace_right_sidebar_on_editor_change(false, false, true));
+        assert!(!resolve_workspace_right_sidebar_on_editor_change(true, false, false));
+    }
 
     #[test]
     fn single_tab_unsplit_hides_tab_strip_and_workspace_status_bar() {

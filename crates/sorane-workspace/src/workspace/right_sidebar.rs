@@ -18,18 +18,6 @@ impl SoraneWorkspace {
         };
         let active_rel = self.active_vault_relative(cx);
         let active_editor = self.active_editor(cx);
-        let ai_active = active_editor.as_ref().is_some_and(|e| {
-            let ed = e.read(cx);
-            (ed.ai_panel_is_open() && ed.sidebar_open) || ed.is_ai_assistant_open()
-        });
-        let inspector_active = active_editor.as_ref().is_some_and(|e| {
-            let ed = e.read(cx);
-            !(ed.ai_panel_is_open() && ed.sidebar_open)
-                && !ed.is_ai_assistant_open()
-                && ed.embedded_chrome.is_none_or(|p| p.show_right_sidebar)
-                && ed.sidebar_open
-        });
-
         let mut content = v_flex()
             .id("sorane-right-sidebar-list")
             .role(Role::Region)
@@ -2432,16 +2420,22 @@ impl SoraneWorkspace {
                                 .items_center()
                                 .border_b_1()
                                 .border_color(theme.border)
-                                .child(
-                                    dock_tab(
-                                        "ws-right-tab-backlinks",
-                                        "リンク",
-                                        self.right_panel == RightPanelKind::Backlinks,
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.right_panel = RightPanelKind::Backlinks;
-                                        cx.notify();
-                                    })),
+                                .when(
+                                    self.vault.is_some()
+                                        || self.right_panel == RightPanelKind::Backlinks,
+                                    |row| {
+                                        row.child(
+                                            dock_tab(
+                                                "ws-right-tab-backlinks",
+                                                "リンク",
+                                                self.right_panel == RightPanelKind::Backlinks,
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.right_panel = RightPanelKind::Backlinks;
+                                                cx.notify();
+                                            })),
+                                        )
+                                    },
                                 )
                                 .child(
                                     dock_tab(
@@ -2454,77 +2448,57 @@ impl SoraneWorkspace {
                                         cx.notify();
                                     })),
                                 )
-                                .child(
-                                    dock_tab(
-                                        "ws-right-tab-proofread",
-                                        "校正",
-                                        self.right_panel == RightPanelKind::Proofread,
+                                .when(self.right_panel == RightPanelKind::Proofread, |row| {
+                                    row.child(
+                                        dock_tab("ws-right-tab-proofread", "校正", true).on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.right_panel = RightPanelKind::Proofread;
+                                                cx.notify();
+                                            }),
+                                        ),
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.right_panel = RightPanelKind::Proofread;
-                                        cx.notify();
-                                    })),
-                                )
-                                .child(
-                                    dock_tab(
-                                        "ws-right-tab-compare",
-                                        "比較",
-                                        self.right_panel == RightPanelKind::Compare,
+                                })
+                                .when(self.right_panel == RightPanelKind::Compare, |row| {
+                                    row.child(
+                                        dock_tab("ws-right-tab-compare", "比較", true).on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.right_panel = RightPanelKind::Compare;
+                                                this.refresh_active_comparison(cx);
+                                                cx.notify();
+                                            }),
+                                        ),
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.right_panel = RightPanelKind::Compare;
-                                        this.refresh_active_comparison(cx);
-                                        cx.notify();
-                                    })),
-                                )
-                                .child(
-                                    dock_tab(
-                                        "ws-right-tab-binary",
-                                        "解析",
-                                        self.right_panel == RightPanelKind::Binary,
+                                })
+                                .when(self.right_panel == RightPanelKind::Binary, |row| {
+                                    row.child(
+                                        dock_tab("ws-right-tab-binary", "解析", true).on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.right_panel = RightPanelKind::Binary;
+                                                cx.notify();
+                                            }),
+                                        ),
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.right_panel = RightPanelKind::Binary;
-                                        cx.notify();
-                                    })),
-                                )
-                                .child(
-                                    dock_tab(
-                                        "ws-right-tab-graph",
-                                        "グラフ",
-                                        self.right_panel == RightPanelKind::Graph,
+                                })
+                                .when(self.right_panel == RightPanelKind::Graph, |row| {
+                                    row.child(
+                                        dock_tab("ws-right-tab-graph", "グラフ", true).on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.right_panel = RightPanelKind::Graph;
+                                                cx.notify();
+                                            }),
+                                        ),
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.right_panel = RightPanelKind::Graph;
-                                        cx.notify();
-                                    })),
-                                )
-                                .child(
-                                    dock_tab(
-                                        "ws-right-tab-form-assist",
-                                        "フォーム",
-                                        self.right_panel == RightPanelKind::FormAssist,
+                                })
+                                .when(self.right_panel == RightPanelKind::FormAssist, |row| {
+                                    row.child(
+                                        dock_tab("ws-right-tab-form-assist", "フォーム", true)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.right_panel = RightPanelKind::FormAssist;
+                                                cx.notify();
+                                            })),
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.right_panel = RightPanelKind::FormAssist;
-                                        cx.notify();
-                                    })),
-                                )
+                                })
                                 .child(div().flex_1())
-                                .child(
-                                    dock_tab("ws-right-open-ai", "✨", ai_active)
-                                        .aria_label("AI アシスタント")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_ai_assistant_for_active_pane(window, cx);
-                                        })),
-                                )
-                                .child(
-                                    dock_tab("ws-right-toggle-inspector", "書式", inspector_active)
-                                        .aria_label("書式インスペクター")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_inspector_for_active_pane(cx);
-                                        })),
-                                )
                                 .child(
                                     Button::new("ws-right-close")
                                         .ghost()
