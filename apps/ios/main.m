@@ -4,6 +4,7 @@
 #import <CoreNFC/CoreNFC.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <Security/Security.h>
+#import <CommonCrypto/CommonDigest.h>
 #include <TargetConditionals.h>
 #include <stdlib.h>
 #include <string.h>
@@ -511,14 +512,30 @@ static const char *IbisSpecialKeyName(UIKeyboardHIDUsage code) {
 @property (nonatomic, assign) BOOL pickingForSave;
 @end
 
+static NSString *IbisKey(NSString *path) {
+    if (!path) return @"";
+    return [[path stringByStandardizingPath] stringByResolvingSymlinksInPath];
+}
+
+static NSString *IbisOriginalHash(NSURL *url) {
+    NSData *bytes = [url.absoluteString dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char digest[CC_SHA1_DIGEST_LENGTH];
+    CC_SHA1(bytes.bytes, (CC_LONG)bytes.length, digest);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA1_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA1_DIGEST_LENGTH; i++) {
+        [hex appendFormat:@"%02x", digest[i]];
+    }
+    return hex;
+}
+
 static NSString *CopyUrlToOpenedStorage(NSURL *url) {
     BOOL scoped = [url startAccessingSecurityScopedResource];
     NSString *name = url.lastPathComponent ?: @"document";
     NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
     NSString *docs = paths.firstObject ?: NSTemporaryDirectory();
-    NSString *dir = [docs stringByAppendingPathComponent:@"opened"];
+    NSString *dir = [[docs stringByAppendingPathComponent:@"opened"] stringByAppendingPathComponent:IbisOriginalHash(url)];
     [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    NSString *dest = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%lld_%@", (long long)([[NSDate date] timeIntervalSince1970] * 1000), name]];
+    NSString *dest = [dir stringByAppendingPathComponent:name];
     NSError *err = nil;
     [[NSFileManager defaultManager] removeItemAtPath:dest error:nil];
     BOOL ok = [[NSFileManager defaultManager] copyItemAtURL:url toURL:[NSURL fileURLWithPath:dest] error:&err];
@@ -527,8 +544,19 @@ static NSString *CopyUrlToOpenedStorage(NSURL *url) {
         NSLog(@"Failed to copy picked document: %@", err);
         return nil;
     }
+    NSString *key = IbisKey(dest);
     if (!g_exportUrlByTempPath) g_exportUrlByTempPath = [NSMutableDictionary new];
-    g_exportUrlByTempPath[dest] = url;
+    g_exportUrlByTempPath[key] = url;
+    NSData *bookmark = [url bookmarkDataWithOptions:NSURLBookmarkCreationMinimalBookmark
+                     includingResourceValuesForKeys:nil
+                                      relativeToURL:nil
+                                              error:nil];
+    if (bookmark) {
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        NSMutableDictionary *saved = [[defaults dictionaryForKey:@"ibis_ios_originals"] mutableCopy] ?: [NSMutableDictionary new];
+        saved[key] = bookmark;
+        [defaults setObject:saved forKey:@"ibis_ios_originals"];
+    }
     return dest;
 }
 
@@ -673,6 +701,12 @@ static void DispatchSceneUrl(NSURL *url) {
         return;
     }
     UIWindowScene *windowScene = (UIWindowScene *)scene;
+    static BOOL workingCopiesSwept = NO;
+    if (!workingCopiesSwept) {
+        workingCopiesSwept = YES;
+        NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: NSTemporaryDirectory();
+        [[NSFileManager defaultManager] removeItemAtPath:[docs stringByAppendingPathComponent:@"opened"] error:nil];
+    }
     self.window = [[UIWindow alloc] initWithWindowScene:windowScene];
     self.window.rootViewController = [[IbisViewController alloc] init];
     [self.window makeKeyAndVisible];
@@ -897,10 +931,30 @@ void ibis_ios_pick_path_for_save(int64_t request_id, const char *suggested_name)
     ibis_ios_on_save_path_picked(request_id, [dest UTF8String]);
 }
 
+static NSURL *IbisOriginalOf(NSString *localPath) {
+    NSString *key = IbisKey(localPath);
+    NSURL *url = g_exportUrlByTempPath[key] ?: g_exportUrlByTempPath[localPath];
+    if (url) return url;
+    NSDictionary *saved = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"ibis_ios_originals"];
+    NSData *bookmark = saved[key] ?: saved[localPath];
+    if (![bookmark isKindOfClass:[NSData class]]) return nil;
+    BOOL stale = NO;
+    url = [NSURL URLByResolvingBookmarkData:bookmark
+                                    options:0
+                              relativeToURL:nil
+                        bookmarkDataIsStale:&stale
+                                      error:nil];
+    if (url) {
+        if (!g_exportUrlByTempPath) g_exportUrlByTempPath = [NSMutableDictionary new];
+        g_exportUrlByTempPath[key] = url;
+    }
+    return url;
+}
+
 bool ibis_ios_sync_saved_file(const char *path) {
     if (!path) return false;
     NSString *localPath = [NSString stringWithUTF8String:path];
-    NSURL *url = g_exportUrlByTempPath[localPath];
+    NSURL *url = IbisOriginalOf(localPath);
     if (!url) return false;
     BOOL scoped = [url startAccessingSecurityScopedResource];
     NSData *data = [NSData dataWithContentsOfFile:localPath];
@@ -915,19 +969,21 @@ bool ibis_ios_sync_saved_file(const char *path) {
 bool ibis_ios_has_original(const char *path) {
     if (!path) return false;
     NSString *localPath = [NSString stringWithUTF8String:path];
-    return g_exportUrlByTempPath[localPath] != nil;
+    return IbisOriginalOf(localPath) != nil;
 }
 
-int32_t ibis_ios_refresh_from_original(const char *path) {
+int ibis_ios_refresh_from_original(const char *path) {
     if (!path) return 1;
     NSString *localPath = [NSString stringWithUTF8String:path];
-    NSURL *url = g_exportUrlByTempPath[localPath];
+    NSURL *url = IbisOriginalOf(localPath);
     if (!url) return 1;
     BOOL scoped = [url startAccessingSecurityScopedResource];
     NSData *data = [NSData dataWithContentsOfURL:url];
     BOOL ok = NO;
     if (data) {
         ok = [data writeToFile:localPath atomically:YES];
+    } else {
+        [[NSFileManager defaultManager] removeItemAtPath:localPath error:nil];
     }
     if (scoped) [url stopAccessingSecurityScopedResource];
     return ok ? 0 : -1;
@@ -936,6 +992,7 @@ int32_t ibis_ios_refresh_from_original(const char *path) {
 void ibis_ios_release_working_copy(const char *path) {
     if (!path) return;
     NSString *localPath = [NSString stringWithUTF8String:path];
+    [[NSFileManager defaultManager] removeItemAtPath:localPath error:nil];
     [g_exportUrlByTempPath removeObjectForKey:localPath];
 }
 

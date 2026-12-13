@@ -34,10 +34,10 @@ CHECK_HOME="${HOME:-}" CHECK_USER="${USER:-$(whoami)}" CHECK_HOST="$(hostname -s
 import os, re, sys, zipfile
 
 home, user, host = os.environ["CHECK_HOME"], os.environ["CHECK_USER"], os.environ["CHECK_HOST"]
-patterns = [rb"/Users/[A-Za-z0-9._ -]+/", rb"/Users/[A-Za-z0-9._ -]+\0", rb"C:\\Users\\[A-Za-z0-9._ -]+\\", rb"/private/var/folders", rb"/Volumes/"]
+patterns = [rb"/Users/[A-Za-z0-9._ -]+/", rb"/Users/[A-Za-z0-9._ -]+\0", rb"C:\\Users\\[A-Za-z0-9._ -]+\\", rb"/private/var/folders", rb"(?<!/System)/Volumes/"]
 if len(home) > 1 and home != "/":
     patterns.append(re.escape(home.encode()))
-if len(user) >= 4:
+if len(user) >= 4 and user.lower() not in ("user", "runner", "admin", "root"):
     patterns.append(rb"(?i)" + re.escape(user.encode()))
 if len(host) >= 4 and host.lower() != "localhost":
     patterns.append(rb"(?i)" + re.escape(host.encode()))

@@ -312,7 +312,7 @@ mod tests {
     /// The save goes to the original resolved from that record when the in-memory map is empty (a restarted app).
     #[test]
     fn p08_p09_the_originals_are_kept_across_restarts() {
-        let java = app_source("apps/android/src/jp/ne/ibis/ibisOffice/IbisActivity.java");
+        let java = app_source("apps/android/src/dev/sorane/docs/IbisActivity.java");
         assert!(java.contains("takePersistableUriPermission") && java.contains("getSharedPreferences(ORIGINALS_PREFS") && java.contains("Uri uri = originalOf(localPath);"));
         let ios = app_source("apps/ios/main.m");
         assert!(ios.contains("bookmarkDataWithOptions") && ios.contains("URLByResolvingBookmarkData") && ios.contains("NSURL *url = IbisOriginalOf(localPath);"));
@@ -322,7 +322,7 @@ mod tests {
     /// it again from the original (the recent list too: the old copy is never opened), a copy that cannot be made says why, and the copy is deleted when the document is closed.
     #[test]
     fn p07_the_copy_is_temporary_and_made_from_the_original_at_each_open() {
-        let java = app_source("apps/android/src/jp/ne/ibis/ibisOffice/IbisActivity.java");
+        let java = app_source("apps/android/src/dev/sorane/docs/IbisActivity.java");
         assert!(java.contains("public String refreshFromOriginal") && java.contains("public void releaseWorkingCopy") && java.contains("getContentResolver().openInputStream(uri)"));
         let ios = app_source("apps/ios/main.m");
         assert!(ios.contains("int ibis_ios_refresh_from_original") && ios.contains("void ibis_ios_release_working_copy") && ios.contains("dataWithContentsOfURL:url"));
