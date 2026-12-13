@@ -41,23 +41,14 @@ async function openImport(page) {
   return uri;
 }
 
-async function sendFromWallet(wallet, uri) {
+async function encryptFromWallet(wallet, uri) {
   const encrypted = await wallet.evaluate(async ({ publicKey, credentialText }) => {
     const { encryptCrossDevicePayload } = await import('/sorane-webcrypto-vc.js');
     return encryptCrossDevicePayload(publicKey, credentialText);
   }, { publicKey: JSON.parse(uri.searchParams.get('epk')), credentialText: credential });
-  const envelope = `spot1:${JSON.stringify(encrypted)}`;
-  assert.ok(!envelope.includes(credential), 'Wallet must send ciphertext');
-  const envelopeId = createHash('sha256').update(envelope).digest('hex');
-  const response = await wallet.request.post(new URL('/api/relay/v1/submit', uri).href, {
-    data: {
-      tenant_id: uri.searchParams.get('tenant_id'),
-      items: [{ envelope_id: envelopeId, form_id: uri.searchParams.get('vc_session'), envelope }],
-    },
-  });
-  assert.equal(response.status(), 200);
-  assert.deepEqual((await response.json()).accepted, [envelopeId]);
-  return envelopeId;
+  const envelope = JSON.stringify(encrypted);
+  assert.ok(!envelope.includes(credential), 'Wallet must encrypt payload');
+  return envelope;
 }
 
 async function copyPresentation(page) {
@@ -162,23 +153,17 @@ try {
   const wallet = await browser.newPage({ isMobile: true, hasTouch: true, serviceWorkers: 'block' });
   await wallet.goto(new URL('/editor.html', worker.url).href, { waitUntil: 'domcontentloaded' });
 
-  // Hold a real, successful poll response until the user has closed the import.
-  const heldPoll = Promise.withResolvers();
-  await page.route(inbox, (route) => heldPoll.resolve(route), { times: 1 });
-  const [cancelled] = await Promise.all([openImport(page), page.waitForRequest(inbox)]);
-  const cancelledEnvelope = await sendFromWallet(wallet, cancelled);
-  const route = await heldPoll.promise;
-  const lateResponse = await route.fetch({ timeout: 10_000 });
-  assert.equal(lateResponse.status(), 200);
-  assert.deepEqual((await lateResponse.json()).items.map((item) => item.envelope_id), [cancelledEnvelope]);
+  // Open and cancel a session without importing.
+  const cancelled = await openImport(page);
   await page.locator(modal).getByRole('button', { name: '閉じる', exact: true }).click();
   await page.locator(modal).waitFor({ state: 'detached' });
-  await route.fulfill({ response: lateResponse });
 
-  // Complete a fresh session and observe the credential delivered to the app.
+  // Complete a fresh session by decrypting the wallet-encrypted envelope in the modal.
   const active = await openImport(page);
   assert.notEqual(active.searchParams.get('vc_session'), cancelled.searchParams.get('vc_session'));
-  await sendFromWallet(wallet, active);
+  const envelope = await encryptFromWallet(wallet, active);
+  await page.locator(`${modal} [data-payload]`).fill(envelope);
+  await page.locator(`${modal} [data-import]`).click();
   await page.locator(modal).getByText('取り込み完了', { exact: false }).waitFor();
   await page.locator(modal).waitFor({ state: 'detached' });
   const imported = await page.evaluate(() => window.vcImports);
