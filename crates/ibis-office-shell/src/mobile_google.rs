@@ -119,12 +119,7 @@ pub(crate) fn begin_login() -> Result<Login, String> {
     url.query_pairs_mut()
         .append_pair("code_challenge", &challenge);
 
-    #[cfg(target_os = "macos")]
-    {
-        url.query_pairs_mut().append_pair("include_drive", "1");
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")
             .map_err(|e| format!("Google ログイン用ループバック待受の起動に失敗しました: {e}"))?;
@@ -549,5 +544,38 @@ mod tests {
         assert!(!complete_callback_url("http://127.0.0.1/callback?challenge=abc"));
         assert!(complete_callback_url("http://127.0.0.1:43210/callback?challenge=nope"));
         assert!(receive_callback("dev.sorane.docs://google-oauth/callback?challenge=nope"));
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn begin_login_desktop_uses_loopback_and_receives_callback() {
+        use std::io::{Read as _, Write as _};
+
+        let mut login = begin_login().expect("begin_login should succeed");
+        let port: u16 = login
+            .url
+            .query_pairs()
+            .find_map(|(k, v)| (k == "loopback_port").then(|| v.parse().ok()).flatten())
+            .expect("desktop login URL should include loopback_port");
+
+        let ticket = "0123456789abcdef.sealed_payload";
+        let mut stream =
+            std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect loopback");
+        let req = format!(
+            "GET /callback?challenge={}&ticket={} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+            login.challenge, ticket, port
+        );
+        stream.write_all(req.as_bytes()).expect("write request");
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).expect("read response");
+        assert!(resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(resp.contains("Google ログインが完了しました"));
+
+        let received = login
+            .callback
+            .try_recv()
+            .expect("callback channel should not be closed")
+            .expect("callback result should arrive");
+        assert_eq!(received.as_deref(), Ok(ticket));
     }
 }
