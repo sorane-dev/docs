@@ -60,10 +60,10 @@ async function copyPresentation(page) {
   for (const [x, y] of [
     [19, 816],   // Form Assist
     [1128, 185], // Submit
-    [1090, 422], // Imported credential
-    [1060, 548], // Browser verifier request
-    [1115, 660], // Match disclosures to the request
-    [1070, 754], // Copy vp_token
+    [1090, 398], // Imported credential
+    [1060, 531], // Browser verifier request
+    [1115, 639], // Match disclosures to the request
+    [1070, 737], // Copy vp_token
   ]) {
     await page.mouse.click(x, y);
     await page.evaluate(() => new Promise((resolve) => {
