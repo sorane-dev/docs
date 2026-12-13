@@ -7119,8 +7119,8 @@ impl BaseEditor {
                 .when(show_start_title, |d| d.child(self.render_title_row(window, cx)))
                 .when(show_start_menu && !at_bottom, |d| d.child(self.render_menu_bar(window, cx)));
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-            if !narrow_phone && embedded.is_none_or(|p| p.show_left_pane)
-                && let Some(pane) = self.render_folder_pane(cx).or_else(|| self.render_git_workspace(cx))
+            if !narrow_phone && embedded.is_none()
+                && let Some(pane) = self.render_git_workspace(cx)
             {
                 return d
                     .child(div().flex().flex_1().min_h_0().child(pane).child(
@@ -7202,12 +7202,10 @@ impl BaseEditor {
             self.render_sidebar(window, cx)
         };
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        let left_pane = if focus || !show_left_pane {
+        let left_pane = if focus || !show_left_pane || embedded.is_some() {
             None
-        } else if embedded.is_some() {
-            self.render_git_workspace(cx)
         } else {
-            self.render_folder_pane(cx).or_else(|| self.render_git_workspace(cx))
+            self.render_git_workspace(cx)
         };
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         let left_pane: Option<AnyElement> = {

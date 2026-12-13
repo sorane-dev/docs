@@ -57,6 +57,7 @@ pub(crate) enum WorkspaceCommand {
     ShowFormAssistPanel,
     OpenAiAssistant,
     ToggleInspectorPanel,
+    TogglePropertiesBar,
     ToggleMarkdownSource,
     SaveWorkspaceSession,
     NewWindow,
@@ -243,6 +244,12 @@ const ALL_COMMANDS: &[(WorkspaceCommand, &str, &str, Option<&str>)] = &[
         WorkspaceCommand::ToggleInspectorPanel,
         "書式・校閲パネルを開閉 (Office Inspector)",
         "埋め込みエディタの書式サイドバーを切替",
+        None,
+    ),
+    (
+        WorkspaceCommand::TogglePropertiesBar,
+        "プロパティバーを開閉 (Toggle Properties)",
+        "ノートのプロパティ・ブックマークバーを表示または隠す",
         None,
     ),
     (
@@ -667,6 +674,10 @@ impl SoraneWorkspace {
             }
             WorkspaceCommand::OpenAiAssistant => self.open_ai_assistant_for_active_pane(window, cx),
             WorkspaceCommand::ToggleInspectorPanel => self.toggle_inspector_for_active_pane(cx),
+            WorkspaceCommand::TogglePropertiesBar => {
+                self.properties_bar_expanded = !self.properties_bar_expanded;
+                cx.notify();
+            }
             WorkspaceCommand::ToggleMarkdownSource => {
                 self.toggle_markdown_source_for_active_pane(window, cx)
             }

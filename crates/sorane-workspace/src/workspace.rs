@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ibis_formats::Kind;
@@ -21,6 +21,7 @@ use ibis_office_shell::editor::BaseEditor;
 use ibis_office_shell::folder_context::{ContentSearchHit, Folder};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use ibis_office_shell::git_workspace::{GitSnapshot, inspect_git_snapshot};
+use ibis_office_shell::icons::Material;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use ibis_office_shell::open_guard::same_file as same_workspace_file;
 use ibis_office_shell::window_editors::{WindowSetup, WorkspaceEditorHost};
@@ -56,7 +57,6 @@ use crate::session::{
 };
 
 const WORKSPACE_CONTEXT: &str = "SoraneWorkspace";
-const RIBBON_WIDTH: f32 = 40.0;
 const DIVIDER_WIDTH: f32 = 5.0;
 const SEARCH_HIT_LIMIT: usize = 80;
 const TREE_ROW_LIMIT: usize = 200;
@@ -202,7 +202,7 @@ impl SoraneWorkspace {
         let initial_editor = cx.new(|cx| {
             let mut editor = BaseEditor::new(ibis_doc_model::Presentation::new(), window, cx);
             setup(&mut editor, window, cx);
-            let policy = Self::policy_for_editor(&editor, None, None);
+            let policy = Self::policy_for_editor(&editor, None, None, false, false);
             editor.embedded_chrome = Some(policy);
             editor
         });
@@ -396,7 +396,7 @@ impl SoraneWorkspace {
             _base_search_sub: base_search_sub,
             quick_switcher: None,
             last_key_open_bracket: false,
-            properties_bar_expanded: true,
+            properties_bar_expanded: false,
             properties_adding: false,
             properties_key_input,
             properties_val_input,
@@ -466,35 +466,49 @@ impl SoraneWorkspace {
         id
     }
 
+    pub(crate) fn total_tabs(&self) -> usize {
+        self.panes.iter().map(|p| p.tabs.len()).sum()
+    }
+
+    pub(crate) fn show_tab_strip(&self) -> bool {
+        should_show_tab_strip(self.layout.is_split(), self.total_tabs())
+    }
+
+    pub(crate) fn show_workspace_status_bar(&self) -> bool {
+        should_show_workspace_status_bar(
+            self.vault.is_some(),
+            self.left_sidebar_open,
+            self.right_sidebar_open,
+            self.base_view.open,
+            self.show_tab_strip(),
+        )
+    }
+
     fn policy_for_editor(
         editor: &BaseEditor,
         toolbar_override: Option<bool>,
         right_sidebar_override: Option<bool>,
+        show_tab_strip: bool,
+        show_workspace_status_bar: bool,
     ) -> ibis_office_shell::window_editors::EmbeddedChromePolicy {
         let path = editor.file_path();
         let file_name = editor.file_name.as_deref();
         let kind = editor.format.kind();
         let read_only = editor.read_only || editor.is_read_only();
-        let mut policy = chrome_policy_for(
+        let ai_active =
+            editor.is_ai_assistant_open() || (editor.ai_panel_is_open() && editor.sidebar_open);
+        workspace_chrome_policy(
             path.as_deref(),
             file_name,
             kind,
             read_only,
+            editor.has_document,
+            ai_active,
             toolbar_override,
             right_sidebar_override,
-        );
-        if !editor.has_document {
-            policy.show_title_row = false;
-            policy.show_menu_bar = false;
-            policy.show_toolbar = false;
-        }
-        if editor.has_git_workspace() {
-            policy.show_left_pane = true;
-        }
-        if editor.is_ai_assistant_open() || (editor.ai_panel_is_open() && editor.sidebar_open) {
-            policy.show_right_sidebar = true;
-        }
-        policy
+            show_tab_strip,
+            show_workspace_status_bar,
+        )
     }
 
     fn editor_metadata(editor: &Entity<BaseEditor>, cx: &App) -> (Option<PathBuf>, String, Kind, bool) {
@@ -647,6 +661,8 @@ impl SoraneWorkspace {
 
     fn sync_tab_metadata_and_chrome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.maybe_auto_rename_pending_tabs(window, cx);
+        let show_tabs = self.show_tab_strip();
+        let show_ws_bar = self.show_workspace_status_bar();
 
         for pane in &mut self.panes {
             for tab in &mut pane.tabs {
@@ -662,6 +678,8 @@ impl SoraneWorkspace {
                         editor.read(cx),
                         tab.toolbar_override,
                         tab.right_sidebar_override,
+                        show_tabs,
+                        show_ws_bar,
                     );
                     if editor.read(cx).embedded_chrome != Some(desired) {
                         editor.update(cx, |e, cx| e.set_embedded_chrome(Some(desired), cx));
@@ -910,6 +928,8 @@ impl SoraneWorkspace {
         if !needs_spawn {
             return None;
         }
+        let show_tabs = self.show_tab_strip();
+        let show_ws_bar = self.show_workspace_status_bar();
         let vault = self.vault.clone();
         #[cfg(target_family = "wasm")]
         let mut pending_fetch: Option<(String, String, String)> = None;
@@ -957,6 +977,8 @@ impl SoraneWorkspace {
                 &e,
                 toolbar_override,
                 right_sidebar_override,
+                show_tabs,
+                show_ws_bar,
             ));
             e
         });
@@ -967,6 +989,8 @@ impl SoraneWorkspace {
                 if let Ok((_fetched_name, bytes)) = ibis_office_shell::web::fetch_url(&url).await {
                     ibis_office_shell::web::notify_github_file_opened(&rel, &file_name);
                     let _ = this.update_in(cx, |ws, window, cx| {
+                        let show_tabs = ws.show_tab_strip();
+                        let show_ws_bar = ws.show_workspace_status_bar();
                         ws.hydrate_web_vault_bytes(rel, bytes.clone(), cx);
                         editor_for_fetch.update(cx, |e, cx| {
                             e.open_web_bytes(file_name, bytes, false, window, cx);
@@ -974,6 +998,8 @@ impl SoraneWorkspace {
                                 e,
                                 toolbar_override,
                                 right_sidebar_override,
+                                show_tabs,
+                                show_ws_bar,
                             ));
                         });
                         cx.notify();
@@ -1271,11 +1297,14 @@ impl SoraneWorkspace {
             editor.read(cx).replaceable_by_open().then_some((p.active_tab, editor.clone()))
         });
         if let Some((tab_idx, editor)) = reuse_active {
+            let show_tabs = self.show_tab_strip();
+            let show_ws_bar = self.show_workspace_status_bar();
             let vault = self.vault.clone();
             editor.update(cx, |e, cx| {
                 open(e, path.clone(), window, cx);
                 e.attach_vault_folder(vault, window, cx);
-                e.embedded_chrome = Some(Self::policy_for_editor(e, None, None));
+                e.embedded_chrome =
+                    Some(Self::policy_for_editor(e, None, None, show_tabs, show_ws_bar));
             });
             let (p, title, kind, is_law) = Self::editor_metadata(&editor, cx);
             let resolved_path = p.unwrap_or(path);
@@ -1301,6 +1330,14 @@ impl SoraneWorkspace {
         }
 
         // Otherwise create a new tab in `pane_id`.
+        let show_tabs = should_show_tab_strip(self.layout.is_split(), self.total_tabs() + 1);
+        let show_ws_bar = should_show_workspace_status_bar(
+            self.vault.is_some(),
+            self.left_sidebar_open,
+            self.right_sidebar_open,
+            self.base_view.open,
+            show_tabs,
+        );
         let tab_id = self.alloc_tab_id();
         let seq = self.next_seq();
         let path_for_open = path.clone();
@@ -1309,7 +1346,13 @@ impl SoraneWorkspace {
             let mut e = BaseEditor::new(ibis_doc_model::Presentation::new(), window, cx);
             open(&mut e, path_for_open, window, cx);
             e.attach_vault_folder(vault, window, cx);
-            e.embedded_chrome = Some(Self::policy_for_editor(&e, None, None));
+            e.embedded_chrome = Some(Self::policy_for_editor(
+                &e,
+                None,
+                None,
+                show_tabs,
+                show_ws_bar,
+            ));
             e
         });
         let (p, title, kind, is_law) = Self::editor_metadata(&editor, cx);
@@ -2115,6 +2158,8 @@ impl SoraneWorkspace {
                 }
             }
         }
+        let show_tabs = self.show_tab_strip();
+        let show_ws_bar = self.show_workspace_status_bar();
         for (pane_id, idx) in to_close.into_iter().rev() {
             if let Some(pane) = self.pane_mut(pane_id) {
                 pane.remove_tab(idx);
@@ -2124,7 +2169,13 @@ impl SoraneWorkspace {
                     let editor = cx.new(|cx| {
                         let mut e =
                             BaseEditor::new(ibis_doc_model::Presentation::new(), window, cx);
-                        e.embedded_chrome = Some(Self::policy_for_editor(&e, None, None));
+                        e.embedded_chrome = Some(Self::policy_for_editor(
+                            &e,
+                            None,
+                            None,
+                            show_tabs,
+                            show_ws_bar,
+                        ));
                         e
                     });
                     let (p, title, kind, is_law) = Self::editor_metadata(&editor, cx);
@@ -2492,6 +2543,14 @@ impl SoraneWorkspace {
         cx: &mut Context<Self>,
     ) {
         let tab_id = self.alloc_tab_id();
+        let show_tabs = should_show_tab_strip(self.layout.is_split(), self.total_tabs() + 1);
+        let show_ws_bar = should_show_workspace_status_bar(
+            self.vault.is_some(),
+            self.left_sidebar_open,
+            self.right_sidebar_open,
+            self.base_view.open,
+            show_tabs,
+        );
         let seq = self.next_seq();
         let vault = self.vault.clone();
         let editor = cx.new(|cx| {
@@ -2500,7 +2559,8 @@ impl SoraneWorkspace {
                 e.new_file(k, window, cx);
             }
             e.attach_vault_folder(vault, window, cx);
-            e.embedded_chrome = Some(Self::policy_for_editor(&e, None, None));
+            e.embedded_chrome =
+                Some(Self::policy_for_editor(&e, None, None, show_tabs, show_ws_bar));
             e
         });
         let (path, title, resolved_kind, is_law) = Self::editor_metadata(&editor, cx);
@@ -2533,6 +2593,14 @@ impl SoraneWorkspace {
         cx: &mut Context<Self>,
     ) {
         let pane_id = self.active_pane;
+        let show_tabs = should_show_tab_strip(self.layout.is_split(), self.total_tabs() + 1);
+        let show_ws_bar = should_show_workspace_status_bar(
+            self.vault.is_some(),
+            self.left_sidebar_open,
+            self.right_sidebar_open,
+            self.base_view.open,
+            show_tabs,
+        );
         let tab_id = self.alloc_tab_id();
         let seq = self.next_seq();
         let vault = self.vault.clone();
@@ -2540,7 +2608,8 @@ impl SoraneWorkspace {
             let mut e = BaseEditor::new(ibis_doc_model::Presentation::new(), window, cx);
             setup(&mut e, window, cx);
             e.attach_vault_folder(vault, window, cx);
-            e.embedded_chrome = Some(Self::policy_for_editor(&e, None, None));
+            e.embedded_chrome =
+                Some(Self::policy_for_editor(&e, None, None, show_tabs, show_ws_bar));
             e
         });
         let (path, title, resolved_kind, is_law) = Self::editor_metadata(&editor, cx);
@@ -2803,21 +2872,33 @@ impl SoraneWorkspace {
                 .as_ref()
                 .is_some_and(|ed| !ed.read(cx).has_document);
         let editor = if reuse_active {
+            let show_tabs = self.show_tab_strip();
+            let show_ws_bar = self.show_workspace_status_bar();
             let Some(ed) = pane_active_editor else {
                 return;
             };
             ed.update(cx, |e, cx| {
                 e.open_web_local_bytes(name.clone(), data, false, handle, window, cx);
-                e.embedded_chrome = Some(Self::policy_for_editor(e, None, None));
+                e.embedded_chrome =
+                    Some(Self::policy_for_editor(e, None, None, show_tabs, show_ws_bar));
             });
             ed
         } else {
+            let show_tabs = should_show_tab_strip(self.layout.is_split(), self.total_tabs() + 1);
+            let show_ws_bar = should_show_workspace_status_bar(
+                self.vault.is_some(),
+                self.left_sidebar_open,
+                self.right_sidebar_open,
+                self.base_view.open,
+                show_tabs,
+            );
             let tab_id = self.alloc_tab_id();
             let seq = self.next_seq();
             let editor = cx.new(|cx| {
                 let mut e = BaseEditor::new(ibis_doc_model::Presentation::new(), window, cx);
                 e.open_web_local_bytes(name.clone(), data, false, handle, window, cx);
-                e.embedded_chrome = Some(Self::policy_for_editor(&e, None, None));
+                e.embedded_chrome =
+                    Some(Self::policy_for_editor(&e, None, None, show_tabs, show_ws_bar));
                 e
             });
             let (path, title, resolved_kind, is_law) = Self::editor_metadata(&editor, cx);
@@ -3052,7 +3133,7 @@ impl SoraneWorkspace {
         let editor = cx.new(|cx| {
             let mut e = BaseEditor::new(ibis_doc_model::Presentation::new(), window, cx);
             e.attach_vault_folder(vault, window, cx);
-            e.embedded_chrome = Some(Self::policy_for_editor(&e, None, None));
+            e.embedded_chrome = Some(Self::policy_for_editor(&e, None, None, true, true));
             e
         });
         let (path, title, kind, is_law) = Self::editor_metadata(&editor, cx);
@@ -3493,7 +3574,6 @@ impl Render for SoraneWorkspace {
         });
         let theme = cx.theme().clone();
 
-        let chat_launch_mode = self.is_chat_launch_mode(cx);
         v_flex()
             .id("sorane-workspace-root")
             .key_context(WORKSPACE_CONTEXT)
@@ -3643,7 +3723,6 @@ impl Render for SoraneWorkspace {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(self.render_activity_ribbon(cx))
                     .children(self.render_left_sidebar(cx))
                     .when(self.base_view.open, |row| {
                         row.child(crate::base_view::render_live_base_view(self, cx))
@@ -3653,7 +3732,9 @@ impl Render for SoraneWorkspace {
                     })
                     .children(self.render_right_sidebar(cx)),
             )
-            .when(!chat_launch_mode, |root| root.child(self.render_status_bar(cx)))
+            .when(self.show_workspace_status_bar(), |root| {
+                root.child(self.render_status_bar(cx))
+            })
             .children(self.render_quick_switcher(cx))
     }
 }
@@ -4993,16 +5074,6 @@ impl SoraneWorkspace {
         }
         cx.notify();
     }
-
-    fn is_chat_launch_mode(&self, cx: &App) -> bool {
-        self.panes.len() == 1
-            && self.panes[0].tabs.len() == 1
-            && !self.has_any_document(cx)
-            && !self.left_sidebar_open
-            && !self.right_sidebar_open
-            && !self.base_view.open
-            && self.vault.is_none()
-    }
     #[cfg(not(target_family = "wasm"))]
     fn save_active_file_to_google_drive(
         &mut self,
@@ -5094,6 +5165,150 @@ fn should_restore_session_on_launch(
 ) -> bool {
     let already_done = flag.swap(true, std::sync::atomic::Ordering::AcqRel);
     !already_done && launched_empty && window_count <= 1
+}
+
+fn should_show_tab_strip(is_split: bool, total_tabs: usize) -> bool {
+    is_split || total_tabs > 1
+}
+
+fn should_show_workspace_status_bar(
+    has_vault: bool,
+    left_sidebar_open: bool,
+    right_sidebar_open: bool,
+    base_view_open: bool,
+    show_tab_strip: bool,
+) -> bool {
+    has_vault || left_sidebar_open || right_sidebar_open || base_view_open || show_tab_strip
+}
+
+#[allow(clippy::too_many_arguments)]
+fn workspace_chrome_policy(
+    path: Option<&Path>,
+    file_name: Option<&str>,
+    kind: Kind,
+    read_only: bool,
+    has_document: bool,
+    ai_active: bool,
+    toolbar_override: Option<bool>,
+    right_sidebar_override: Option<bool>,
+    show_tab_strip: bool,
+    show_workspace_status_bar: bool,
+) -> ibis_office_shell::window_editors::EmbeddedChromePolicy {
+    let mut policy = chrome_policy_for(
+        path,
+        file_name,
+        kind,
+        read_only,
+        toolbar_override,
+        right_sidebar_override,
+    );
+    policy.show_title_row = !show_tab_strip;
+    if !has_document {
+        policy.show_menu_bar = !show_tab_strip;
+        policy.show_toolbar = false;
+    }
+    policy.show_status_bar = has_document && !show_workspace_status_bar;
+    if ai_active {
+        policy.show_right_sidebar = true;
+    }
+    policy
+}
+
+#[cfg(test)]
+mod progressive_chrome_tests {
+    use super::{should_show_tab_strip, should_show_workspace_status_bar, workspace_chrome_policy};
+    use ibis_formats::Kind;
+    use std::path::Path;
+
+    #[test]
+    fn single_tab_unsplit_hides_tab_strip_and_workspace_status_bar() {
+        let tabs = should_show_tab_strip(false, 1);
+        assert!(!tabs);
+        assert!(!should_show_workspace_status_bar(false, false, false, false, tabs));
+        assert!(should_show_workspace_status_bar(true, false, false, false, tabs));
+        assert!(should_show_workspace_status_bar(false, true, false, false, tabs));
+        assert!(should_show_workspace_status_bar(false, false, true, false, tabs));
+        assert!(should_show_workspace_status_bar(false, false, false, true, tabs));
+    }
+
+    #[test]
+    fn multiple_tabs_or_split_enable_tab_strip_and_workspace_status_bar() {
+        assert!(should_show_tab_strip(false, 2));
+        assert!(should_show_tab_strip(true, 1));
+        assert!(should_show_workspace_status_bar(false, false, false, false, true));
+    }
+
+    #[test]
+    fn policy_switches_cleanly_between_single_file_and_workspace_chrome() {
+        // Single start tab: native title row + menu bar, no toolbar or status bars.
+        let start = workspace_chrome_policy(
+            None,
+            None,
+            Kind::Document,
+            false,
+            false,
+            false,
+            None,
+            None,
+            false,
+            false,
+        );
+        assert!(start.show_title_row);
+        assert!(start.show_menu_bar);
+        assert!(!start.show_toolbar);
+        assert!(!start.show_status_bar);
+
+        // Single open DOCX without vault/sidebars: native title row + menu + toolbar + native status bar.
+        let single_doc = workspace_chrome_policy(
+            Some(Path::new("/tmp/report.docx")),
+            Some("report.docx"),
+            Kind::Document,
+            false,
+            true,
+            false,
+            None,
+            None,
+            false,
+            false,
+        );
+        assert!(single_doc.show_title_row);
+        assert!(single_doc.show_menu_bar);
+        assert!(single_doc.show_toolbar);
+        assert!(single_doc.show_status_bar);
+
+        // Multi-tab or vault mode: workspace owns tab strip & bottom status bar (no duplicate status bar).
+        let multi = workspace_chrome_policy(
+            Some(Path::new("/tmp/report.docx")),
+            Some("report.docx"),
+            Kind::Document,
+            false,
+            true,
+            false,
+            None,
+            None,
+            true,
+            true,
+        );
+        assert!(!multi.show_title_row);
+        assert!(multi.show_menu_bar);
+        assert!(!multi.show_status_bar);
+
+        // Vault single tab: keeps BaseEditor title row (for file actions), hands bottom status bar to workspace.
+        let vault_single = workspace_chrome_policy(
+            Some(Path::new("/tmp/note.md")),
+            Some("note.md"),
+            Kind::Document,
+            false,
+            true,
+            false,
+            None,
+            None,
+            false,
+            true,
+        );
+        assert!(vault_single.show_title_row);
+        assert!(!vault_single.show_status_bar);
+    }
 }
 
 #[cfg(test)]

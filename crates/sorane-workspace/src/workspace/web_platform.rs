@@ -1179,12 +1179,6 @@ pub trait SlideEditorWebExt {
         _window: &mut Window,
         _cx: &mut Context<BaseEditor>,
     );
-    fn open_git_workspace_for_root(
-        &mut self,
-        _root: PathBuf,
-        _window: &mut Window,
-        _cx: &mut Context<BaseEditor>,
-    );
     #[cfg(target_family = "wasm")]
     fn shows_path(&self, _path: &Path) -> bool;
 }
@@ -1207,14 +1201,6 @@ impl SlideEditorWebExt for BaseEditor {
         &mut self,
         _path: PathBuf,
         _line: Option<usize>,
-        _window: &mut Window,
-        _cx: &mut Context<BaseEditor>,
-    ) {
-    }
-
-    fn open_git_workspace_for_root(
-        &mut self,
-        _root: PathBuf,
         _window: &mut Window,
         _cx: &mut Context<BaseEditor>,
     ) {

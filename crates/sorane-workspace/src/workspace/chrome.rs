@@ -4,298 +4,6 @@
 use super::*;
 
 impl SoraneWorkspace {
-    pub(super) fn render_activity_ribbon(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let top_pad = if cfg!(target_os = "macos") { px(32.) } else { px(8.) };
-        let ai_active = self.active_editor(cx).is_some_and(|e| {
-            let ed = e.read(cx);
-            (ed.ai_panel_is_open() && ed.sidebar_open) || ed.is_ai_assistant_open()
-        });
-
-        let ribbon_btn_inner = |id: &'static str,
-                                label: &'static str,
-                                tip: &'static str,
-                                pressed: Option<bool>| {
-            let active = pressed.unwrap_or(false);
-            div()
-                .id(id)
-                .w(px(30.))
-                .h(px(30.))
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_size(px(14.))
-                .role(Role::Button)
-                .aria_label(tip)
-                .when_some(pressed, |d, state| {
-                    d.aria_toggled(if state { Toggled::True } else { Toggled::False })
-                })
-                .when(active, |d| {
-                    d.bg(theme.accent)
-                        .text_color(theme.accent_foreground)
-                        .font_weight(FontWeight::SEMIBOLD)
-                })
-                .when(!active, |d| {
-                    d.text_color(theme.muted_foreground)
-                        .hover(|h| h.bg(theme.secondary).text_color(theme.foreground))
-                })
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
-                .child(label)
-        };
-        let ribbon_toggle_btn = |id: &'static str, label: &'static str, tip: &'static str, active: bool| {
-            ribbon_btn_inner(id, label, tip, Some(active))
-        };
-        let ribbon_btn = |id: &'static str, label: &'static str, tip: &'static str| {
-            ribbon_btn_inner(id, label, tip, None)
-        };
-
-        v_flex()
-            .id("sorane-activity-ribbon")
-            .role(Role::Toolbar)
-            .aria_label("アクティビティリボン")
-            .w(px(RIBBON_WIDTH))
-            .flex_shrink_0()
-            .h_full()
-            .pt(top_pad)
-            .pb_2()
-            .items_center()
-            .justify_between()
-            .bg(theme.title_bar)
-            .border_r_1()
-            .border_color(theme.border)
-            .child(
-                v_flex()
-                    .gap(px(6.))
-                    .items_center()
-                    .child(
-                        ribbon_toggle_btn(
-                            "ribbon-vault",
-                            "📁",
-                            "Vault ファイルツリー (⌘B)",
-                            self.left_sidebar_open && self.left_panel == LeftPanelKind::Vault,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.left_sidebar_open && this.left_panel == LeftPanelKind::Vault {
-                                this.left_sidebar_open = false;
-                                cx.notify();
-                            } else {
-                                this.set_left_panel(LeftPanelKind::Vault, window, cx);
-                            }
-                        })),
-                    )
-                    .child(
-                        ribbon_toggle_btn(
-                            "ribbon-search",
-                            "🔍",
-                            "Vault 全文検索",
-                            self.left_sidebar_open && self.left_panel == LeftPanelKind::Search,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.left_sidebar_open && this.left_panel == LeftPanelKind::Search {
-                                this.left_sidebar_open = false;
-                                cx.notify();
-                            } else {
-                                this.set_left_panel(LeftPanelKind::Search, window, cx);
-                                this.vault_filter.update(cx, |s, cx| s.focus(window, cx));
-                            }
-                        })),
-                    )
-                    .child(
-                        ribbon_toggle_btn(
-                            "ribbon-tags",
-                            "#",
-                            "タグブラウザ",
-                            self.left_sidebar_open && self.left_panel == LeftPanelKind::Tags,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.left_sidebar_open && this.left_panel == LeftPanelKind::Tags {
-                                this.left_sidebar_open = false;
-                                cx.notify();
-                            } else {
-                                this.set_left_panel(LeftPanelKind::Tags, window, cx);
-                            }
-                        })),
-                    )
-                    .child(
-                        ribbon_toggle_btn(
-                            "ribbon-git",
-                            "🌿",
-                            "Git 変更・履歴",
-                            self.left_sidebar_open && self.left_panel == LeftPanelKind::Git,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.left_sidebar_open && this.left_panel == LeftPanelKind::Git {
-                                this.left_sidebar_open = false;
-                                cx.notify();
-                            } else {
-                                this.set_left_panel(LeftPanelKind::Git, window, cx);
-                                this.refresh_git_snapshot(window, cx);
-                            }
-                        })),
-                    )
-                    .child(
-                        ribbon_toggle_btn(
-                            "ribbon-base-view",
-                            "📊",
-                            "Live Base View (PDF / MD / XLSX / CSV 横断一覧)",
-                            self.base_view.open,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.vault.is_none() {
-                                this.pick_vault_folder(window, cx);
-                            }
-                            this.base_view.open = !this.base_view.open;
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        ribbon_toggle_btn(
-                            "ribbon-quick-switcher",
-                            "⌘",
-                            "クイックスイッチャー (⌘O)",
-                            self.quick_switcher.is_some(),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_quick_switcher(window, cx);
-                        })),
-                    )
-                    .child(
-                        ribbon_toggle_btn(
-                            "ribbon-split",
-                            "◫",
-                            "左右ペイン分割 (⌘\\)",
-                            self.layout.is_split(),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_split_pane(window, cx);
-                        })),
-                    )
-                    .child(
-                        ribbon_btn(
-                            "ribbon-new-md",
-                            "✎",
-                            "新規 Markdown ノート (⌥⌘N)",
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.new_markdown_note(window, cx);
-                        })),
-                    )
-                    .child(
-                        ribbon_btn(
-                            "ribbon-daily-note",
-                            "📅",
-                            "デイリーノートを開く (⌥⌘D)",
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_daily_note(window, cx);
-                        })),
-                    )
-                    .child(
-                        ribbon_btn(
-                            "ribbon-command-palette",
-                            "⚡",
-                            "コマンドパレット (⌘P)",
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_command_palette(window, cx);
-                        })),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap(px(6.))
-                    .items_center()
-                    .child(
-                        ribbon_btn(
-                            "ribbon-open-folder",
-                            "📂",
-                            "フォルダ（Vault）を開く (⇧⌘O)",
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.pick_vault_folder(window, cx);
-                        })),
-                    )
-                    .child(
-                        ribbon_toggle_btn(
-                            "ribbon-outline",
-                            "☰",
-                            "アウトライン (⇧⌘U)",
-                            self.right_sidebar_open && self.right_panel == RightPanelKind::Outline,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_outline_panel(cx);
-                        })),
-                    )
-                    .child(
-                        ribbon_toggle_btn(
-                            "ribbon-backlinks",
-                            "⇄",
-                            "リンク: 被リンク・発リンク (⇧⌘B)",
-                            self.right_sidebar_open && self.right_panel == RightPanelKind::Backlinks,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.right_sidebar_open && this.right_panel == RightPanelKind::Backlinks {
-                                this.right_sidebar_open = false;
-                            } else {
-                                this.right_sidebar_open = true;
-                                this.right_panel = RightPanelKind::Backlinks;
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        ribbon_toggle_btn(
-                            "ribbon-graph",
-                            "◎",
-                            "ローカルリンクグラフ",
-                            self.right_sidebar_open && self.right_panel == RightPanelKind::Graph,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.right_sidebar_open && this.right_panel == RightPanelKind::Graph {
-                                this.right_sidebar_open = false;
-                            } else {
-                                this.right_sidebar_open = true;
-                                this.right_panel = RightPanelKind::Graph;
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        ribbon_toggle_btn(
-                            "ribbon-form-assist",
-                            "📝",
-                            "フォーム入力支援 (Form Assist)",
-                            self.right_sidebar_open
-                                && self.right_panel == RightPanelKind::FormAssist,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.right_sidebar_open
-                                && this.right_panel == RightPanelKind::FormAssist
-                            {
-                                this.right_sidebar_open = false;
-                            } else {
-                                this.right_sidebar_open = true;
-                                this.right_panel = RightPanelKind::FormAssist;
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        ribbon_toggle_btn(
-                            "ribbon-ai",
-                            "✨",
-                            "AIアシスタント (⇧⌘L)",
-                            ai_active,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_ai_assistant_for_active_pane(window, cx);
-                        })),
-                    ),
-            )
-    }
-
     pub(super) fn render_pane(&self, pane_id: PaneId, cx: &mut Context<Self>) -> AnyElement {
         let Some(pane) = self.pane(pane_id) else {
             return div().into_any_element();
@@ -305,6 +13,8 @@ impl SoraneWorkspace {
 
         let can_back = pane.can_go_back();
         let can_forward = pane.can_go_forward();
+        let is_leftmost = self.panes.first().is_some_and(|p| p.id == pane_id);
+        let macos_tab_left_pad = cfg!(target_os = "macos") && !self.left_sidebar_open && is_leftmost;
 
         let mut tab_strip = h_flex()
             .id(SharedString::from(format!("pane-tabs-{}", pane_id.0)))
@@ -313,6 +23,7 @@ impl SoraneWorkspace {
             .h(px(34.))
             .flex_shrink_0()
             .px_2()
+            .when(macos_tab_left_pad, |bar| bar.pl(px(76.)))
             .gap(px(3.))
             .items_center()
             .bg(theme.title_bar)
@@ -476,6 +187,28 @@ impl SoraneWorkspace {
                     })),
             )
             .child(
+                Button::new(SharedString::from(format!("pane-split-{}", pane_id.0)))
+                    .ghost()
+                    .xsmall()
+                    .accessibility_label("左右分割を切替")
+                    .icon(Icon::new(Material("vertical_split")).size(px(14.)))
+                    .tooltip("左右分割を切替")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_split_pane(window, cx);
+                    })),
+            )
+            .child(
+                Button::new(SharedString::from(format!("pane-ai-{}", pane_id.0)))
+                    .ghost()
+                    .xsmall()
+                    .accessibility_label("AIアシスタント")
+                    .icon(Icon::new(Material("auto_awesome")).size(px(14.)))
+                    .tooltip("AIアシスタント")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_ai_assistant_for_active_pane(window, cx);
+                    })),
+            )
+            .child(
                 Button::new(SharedString::from(format!("pane-add-tab-{}", pane_id.0)))
                     .ghost()
                     .xsmall()
@@ -508,7 +241,7 @@ impl SoraneWorkspace {
             editor_view
         };
 
-        let hide_tabs = self.is_chat_launch_mode(cx);
+        let show_tabs = self.show_tab_strip();
         v_flex()
             .id(SharedString::from(format!("sorane-pane-{}", pane_id.0)))
             .flex_1()
@@ -525,8 +258,8 @@ impl SoraneWorkspace {
                     }
                 }),
             )
-            .when(!hide_tabs, |pane_el| pane_el.child(tab_strip))
-            .when(!hide_tabs && pane_id == self.active_pane, |pane_el| {
+            .when(show_tabs, |pane_el| pane_el.child(tab_strip))
+            .when(pane_id == self.active_pane, |pane_el| {
                 pane_el.children(self.render_inline_properties_bar(cx))
             })
             .child(div().flex_1().min_w_0().min_h_0().w_full().child(editor_view))
@@ -624,6 +357,9 @@ impl SoraneWorkspace {
     }
 
     fn render_inline_properties_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.properties_bar_expanded {
+            return None;
+        }
         let rel = self.active_vault_relative(cx)?;
         let vault = self.vault.as_ref()?;
         let theme = cx.theme().clone();
@@ -878,12 +614,12 @@ impl SoraneWorkspace {
 
     pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let vault_label = self.vault.as_ref().map(|v| format!("📁 {}", v.display_name()));
+        let vault_label = self.vault.as_ref().map(|v| v.display_name());
         let git_label = self.git_snapshot.as_ref().map(|snap| {
             if snap.changes.is_empty() {
-                format!("🌿 {}", snap.branch)
+                snap.branch.clone()
             } else {
-                format!("🌿 {} · {} changes", snap.branch, snap.changes.len())
+                format!("{} · {} changes", snap.branch, snap.changes.len())
             }
         });
         let active_info = self.pane(self.active_pane).and_then(|p| p.active()).map(|t| {
@@ -894,7 +630,7 @@ impl SoraneWorkspace {
                 format!("{} · {}", t.display_badge(), t.title)
             }
         });
-        let total_tabs: usize = self.panes.iter().map(|p| p.tabs.len()).sum();
+        let total_tabs = self.total_tabs();
 
         h_flex()
             .id("sorane-status-bar")
@@ -902,7 +638,7 @@ impl SoraneWorkspace {
             .aria_label("ステータスバー")
             .h(px(24.))
             .flex_shrink_0()
-            .px_3()
+            .px_2()
             .items_center()
             .justify_between()
             .bg(theme.title_bar)
@@ -912,17 +648,31 @@ impl SoraneWorkspace {
             .text_color(theme.muted_foreground)
             .child(
                 h_flex()
-                    .gap_3()
+                    .gap_2()
                     .items_center()
+                    .child(
+                        Button::new("ws-status-toggle-left")
+                            .ghost()
+                            .xsmall()
+                            .accessibility_label("左サイドバーを開閉")
+                            .icon(Icon::new(Material("dock_to_right")).size(px(13.)))
+                            .tooltip("左サイドバーを開閉")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.left_sidebar_open = !this.left_sidebar_open;
+                                cx.notify();
+                            })),
+                    )
                     .when_some(vault_label, |row, label| {
                         let vault_aria = format!("Vault: {label}");
                         row.child(
-                            div()
+                            h_flex()
                                 .id("ws-status-vault")
                                 .role(Role::Button)
                                 .aria_label(vault_aria)
                                 .cursor_pointer()
                                 .px_1()
+                                .gap_1()
+                                .items_center()
                                 .rounded(px(3.))
                                 .hover(|h| h.bg(theme.secondary).text_color(theme.foreground))
                                 .tooltip(|window, cx| {
@@ -931,6 +681,7 @@ impl SoraneWorkspace {
                                     )
                                     .build(window, cx)
                                 })
+                                .child(Icon::new(Material("folder_open")).size(px(12.)))
                                 .child(label)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if this.left_sidebar_open && this.left_panel == LeftPanelKind::Vault {
@@ -948,14 +699,17 @@ impl SoraneWorkspace {
                     .when_some(git_label, |row, label| {
                         let git_aria = format!("Git: {label}");
                         row.child(
-                            div()
+                            h_flex()
                                 .id("ws-status-git")
                                 .role(Role::Button)
                                 .aria_label(git_aria)
                                 .cursor_pointer()
                                 .px_1()
+                                .gap_1()
+                                .items_center()
                                 .rounded(px(3.))
                                 .hover(|h| h.bg(theme.secondary).text_color(theme.foreground))
+                                .child(Icon::new(Material("code")).size(px(12.)))
                                 .child(label)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.set_left_panel(LeftPanelKind::Git, window, cx);
@@ -994,10 +748,43 @@ impl SoraneWorkspace {
             )
             .child(
                 h_flex()
-                    .gap_3()
+                    .gap_2()
                     .items_center()
                     .when_some(active_info, |row, info| row.child(info))
-                    .child("⌘O 開く · ⌘P コマンド · ⌘\\ 分割"),
+                    .child(
+                        Button::new("ws-status-toggle-split")
+                            .ghost()
+                            .xsmall()
+                            .accessibility_label("左右分割を切替")
+                            .icon(Icon::new(Material("vertical_split")).size(px(13.)))
+                            .tooltip("左右分割を切替")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_split_pane(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("ws-status-toggle-ai")
+                            .ghost()
+                            .xsmall()
+                            .accessibility_label("AIアシスタント")
+                            .icon(Icon::new(Material("auto_awesome")).size(px(13.)))
+                            .tooltip("AIアシスタント")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_ai_assistant_for_active_pane(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("ws-status-toggle-right")
+                            .ghost()
+                            .xsmall()
+                            .accessibility_label("右サイドバーを開閉")
+                            .icon(Icon::new(Material("dock_to_left")).size(px(13.)))
+                            .tooltip("右サイドバーを開閉")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.right_sidebar_open = !this.right_sidebar_open;
+                                cx.notify();
+                            })),
+                    ),
             )
     }
 }

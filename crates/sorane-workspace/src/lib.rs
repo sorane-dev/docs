@@ -149,6 +149,35 @@ impl WorkspaceWindowFactory for SoraneWindowFactory {
             Err(setup.expect("setup should remain if window update failed"))
         }
     }
+
+    fn pick_folder_in_existing(&self, cx: &mut App) -> bool {
+        let target_window = cx
+            .active_window()
+            .into_iter()
+            .chain(cx.windows())
+            .find_map(|handle| {
+                let root = handle.downcast::<Root>()?;
+                let ws = root
+                    .update(cx, |root, _, _| root.view().clone().downcast::<SoraneWorkspace>().ok())
+                    .ok()
+                    .flatten()?;
+                Some((handle, ws))
+            });
+        let Some((handle, ws)) = target_window else {
+            return false;
+        };
+        let ok = handle
+            .update(cx, |_, window, cx| {
+                ws.update(cx, |ws, cx| {
+                    ws.pick_vault_folder(window, cx);
+                });
+            })
+            .is_ok();
+        if ok {
+            ibis_office_shell::front::bring_to_front(cx, Some(handle));
+        }
+        ok
+    }
 }
 
 /// Register `SoraneWorkspace` as the desktop window host and factory, plus its keyboard shortcuts.
