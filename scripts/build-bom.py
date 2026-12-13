@@ -277,7 +277,7 @@ def add_payload(appdir, components, edges, namespace):
         components[ref] = component
 
 
-def add_zip_payload(archive, components):
+def add_zip_payload(archive, components, edges, app_ref):
     with zipfile.ZipFile(archive) as payload:
         for entry in payload.infolist():
             if entry.is_dir():
@@ -295,6 +295,7 @@ def add_zip_payload(archive, components):
                 else:
                     component["hashes"] = [{"alg": "SHA-256", "content": stream_sha256(stream)}]
             components[ref] = component
+            edges[app_ref].add(ref)
 
 
 def add_bundled(build, components, edges, app_ref):
@@ -602,7 +603,7 @@ def main():
         add_payload(args.appdir, components, edges, "flatpak")
         payload_scope = "Flatpak application files and ELF DT_NEEDED; Freedesktop runtime inventory is outside scope."
     else:
-        add_zip_payload(args.image, components)
+        add_zip_payload(args.image, components, edges, app_ref)
         payload_scope = "ZIP payload entries and symlinks; native system linkage (Windows DLLs, macOS frameworks) is outside scope."
         if args.platform == "wasm":
             add_npm(components)
