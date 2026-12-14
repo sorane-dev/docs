@@ -2233,6 +2233,22 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 let out_dir = args.out_dir.clone().unwrap_or_else(|| ".".into());
                 std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
                 let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "page".into());
+                let is_plain_markdown = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"));
+                if is_plain_markdown
+                    && let Ok(bytes) = std::fs::read(path)
+                    && !ibis_formats::markdown::is_presentation_markdown(&bytes)
+                    && !ibis_formats::markdown::is_workbook_markdown(&bytes)
+                    && let Ok(source) = std::str::from_utf8(&bytes)
+                    && let Ok(html) = ibis_formats::markdown::export_markdown_to_html(source, path.parent(), Some(&name))
+                {
+                    let out_path = out_dir.join(format!("{name}.html"));
+                    std::fs::write(&out_path, html).map_err(|e| format!("{}: {e}", out_path.display()))?;
+                    println!("{}", out_path.display());
+                    return Ok(());
+                }
                 // Read as the window reads it (a .csv, .tsv or .tab text table opens as a sheet too).
                 let presentation = read_file_for_export(path)?.presentation;
                 if presentation.pdf_protection.as_ref().is_some_and(|p| !p.copy) {
