@@ -1251,7 +1251,6 @@ impl BaseEditor {
             .on_action(cx.listener(|this, _: &ed::OutlineDemote, _, cx| { this.change_heading_level(1, cx); }))
             .on_action(cx.listener(|this, _: &ed::OutlineMoveUp, _, cx| { this.move_heading(true, cx); }))
             .on_action(cx.listener(|this, _: &ed::OutlineMoveDown, _, cx| { this.move_heading(false, cx); }))
-            .on_action(cx.listener(|this, _: &ed::ToggleMarkdownSource, window, cx| { this.toggle_markdown_source_mode(window, cx); }))
     }
 
     /// The horizontal ruler's text area, left and right (EMU from the page's left): the first page's text area, the corners of its text
