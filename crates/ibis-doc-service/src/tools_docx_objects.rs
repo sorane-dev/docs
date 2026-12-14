@@ -348,7 +348,8 @@ fn set_watermark(service: &mut Service, args: &Value) -> Result<Value, ToolError
     if watermark == flow.watermark {
         return Ok(edited(id, open, json!({ "changed": false }), Vec::new()));
     }
-    execute(open, vec![Command::Flow(FlowCommand::SetWatermark { watermark, sections: Vec::new() })])?;
+    let commands = ibis_formats::markdown::watermark_commands(flow, watermark);
+    execute(open, commands.into_iter().map(Command::Flow).collect())?;
     Ok(edited(id, open, json!({ "changed": true }), Vec::new()))
 }
 

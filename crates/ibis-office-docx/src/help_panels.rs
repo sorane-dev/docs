@@ -570,14 +570,16 @@ impl BaseEditor {
         if doc.header.is_empty() && ibis_doc_model::flow_command::resolved_part(doc, 0, ibis_doc_model::PartKind::Header).is_empty() {
             commands.extend(self.add_header_commands(false));
         }
-        commands.push(ibis_doc_model::FlowCommand::SetWatermark { watermark: Some(watermark), sections: Vec::new() });
+        commands.extend(ibis_formats::markdown::watermark_commands(doc, Some(watermark)));
         self.run_flow(commands, cx);
     }
 
     /// 透かしの削除 (Word's 透かしなし).
     pub(crate) fn remove_watermark(&mut self, cx: &mut Context<Self>) {
-        if self.flow().is_some_and(|d| d.watermark.is_some() || d.section_watermarks.iter().any(|(_, w)| w.is_some())) {
-            self.run_flow(vec![ibis_doc_model::FlowCommand::SetWatermark { watermark: None, sections: Vec::new() }], cx);
+        if let Some(doc) = self.flow()
+            && (doc.watermark.is_some() || doc.section_watermarks.iter().any(|(_, w)| w.is_some()))
+        {
+            self.run_flow(ibis_formats::markdown::watermark_commands(doc, None), cx);
         }
     }
 

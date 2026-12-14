@@ -9198,9 +9198,9 @@ pub fn genko_xml(g: &ibis_doc_model::GenkoPaper, page: &ibis_doc_model::PageSetu
 /// The watermark in header `part`: Word's own (a run of a `v:shape`
 /// `PowerPlusWaterMarkObject…`) taken out, `watermark` (if any) put at the
 /// end of the header's first paragraph, as Word writes one (a WordArt
-/// text path, centred on the margins, behind the text). Its type is Word's
-/// own `#_x0000_t136`, which Word draws by its built-in definition (no
-/// `v:shapetype` written; the test owner checked in Word).
+/// text path, centred on the margins, behind the text). Also specify the
+/// WordArt shape number inline: LibreOffice otherwise skips the mark when
+/// the header has no local definition for Word's built-in `#_x0000_t136`.
 fn write_watermark(package: &mut Package, part: &str, watermark: Option<&ibis_doc_model::Watermark>, area: (f32, f32), index: usize) -> Result<(), Error> {
     let doc = package.xml_mut(part)?;
     let root = doc.root_element().ok_or_else(|| unsupported("空のヘッダーのパーツ"))?;
@@ -9247,7 +9247,7 @@ pub fn watermark_xml(w: &ibis_doc_model::Watermark, area: (f32, f32), index: usi
     let rotation = if w.rotation.rem_euclid(360) != 0 { format!("rotation:{};", w.rotation.rem_euclid(360)) } else { String::new() };
     let fill = if w.semitransparent { r#"<v:fill opacity=".5"/>"# } else { "" };
     format!(
-        r##"<w:r xmlns:w="{W_NS}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w10="urn:schemas-microsoft-com:office:word"><w:rPr><w:noProof/></w:rPr><w:pict><v:shape id="PowerPlusWaterMarkObject{id}" o:spid="_x0000_s{spid}" type="#_x0000_t136" style="position:absolute;margin-left:0;margin-top:0;width:{width:.2}pt;height:{height:.2}pt;{rotation}z-index:-251657216;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin" o:allowincell="f" fillcolor="{color}" stroked="f">{fill}<v:path textpathok="t"/><v:textpath on="t" fitshape="t" style="font-family:&quot;{font}&quot;;font-size:1pt" string="{text}"/><w10:wrap anchorx="margin" anchory="margin"/></v:shape></w:pict></w:r>"##,
+        r##"<w:r xmlns:w="{W_NS}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w10="urn:schemas-microsoft-com:office:word"><w:rPr><w:noProof/></w:rPr><w:pict><v:shape id="PowerPlusWaterMarkObject{id}" o:spid="_x0000_s{spid}" type="#_x0000_t136" o:spt="136" style="position:absolute;margin-left:0;margin-top:0;width:{width:.2}pt;height:{height:.2}pt;{rotation}z-index:-251657216;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin" o:allowincell="f" fillcolor="{color}" stroked="f">{fill}<v:path textpathok="t"/><v:textpath on="t" fitshape="t" style="font-family:&quot;{font}&quot;;font-size:1pt" string="{text}"/><w10:wrap anchorx="margin" anchory="margin"/></v:shape></w:pict></w:r>"##,
         id = 357_831 + index,
         spid = 2_049 + index,
         font = xml_escape(&w.font),

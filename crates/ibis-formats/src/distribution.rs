@@ -293,15 +293,17 @@ fn stamp_docx_watermark(docx_bytes: &[u8], text: &str) -> Result<Vec<u8>, String
         flow.header.push(ibis_doc_model::Block::Paragraph(p));
         flow.linked[0] = false;
     }
-    flow.watermark = Some(Watermark {
+    let watermark = Watermark {
         text: text.to_string(),
         font: "BIZ UDPGothic".to_string(),
         color: Rgb(0xC0C0C0),
         semitransparent: true,
         rotation: 315,
         size: None,
-    });
-    flow.section_watermarks.clear();
+    };
+    for command in crate::markdown::watermark_commands(flow, Some(watermark)) {
+        ibis_doc_model::flow_command::apply_to(flow, command).map_err(|e| e.to_string())?;
+    }
     opened
         .source
         .save(&opened.presentation, crate::SaveOptions::default())
