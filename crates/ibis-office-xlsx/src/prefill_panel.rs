@@ -136,7 +136,7 @@ impl BaseEditor {
                     }
                     let signed = package
                         .as_ref()
-                        .is_some_and(|source| source.has_package_signatures().unwrap_or(true));
+                        .is_some_and(|source| source.has_signature());
                     let report = ibis_doc_service::review_prefill(
                         &presentation,
                         slide,
@@ -217,7 +217,7 @@ impl BaseEditor {
                 }
                 let signed = package
                     .as_ref()
-                    .is_some_and(|source| source.has_package_signatures().unwrap_or(true));
+                    .is_some_and(|source| source.has_signature());
                 let report = ibis_doc_service::review_prefill(
                     &presentation,
                     slide,
@@ -315,7 +315,7 @@ impl BaseEditor {
         let signed = self
             .source
             .as_ref()
-            .is_some_and(|source| source.has_package_signatures().unwrap_or(true));
+            .is_some_and(|source| source.has_signature());
         let current = match ibis_doc_service::review_prefill(
             self.presentation(),
             slide,

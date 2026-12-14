@@ -8,12 +8,14 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
-use ua_cryptography_xml_c14n::{Algorithm, DocumentText, canonicalize};
 
 use crate::base64::encode;
 use crate::package::{CONTENT_TYPES, SaveOptions, relationships_part};
-use crate::signatures::{ContentTypeCheck, ManifestDigest, ObjectDigest, SignatureValueCheck};
-use crate::{Error, Package, signatures};
+use crate::signature::{
+    Check, ContentTypeCheck, Status, c14n, canonicalize_relationship_transform, has_signature, inspect_part,
+    pki::extract_single_embedded_certificate, signature_parts,
+};
+use crate::{Error, Package};
 
 const DS: &str = "http://www.w3.org/2000/09/xmldsig#";
 const C14N: &str = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315";
@@ -37,7 +39,7 @@ pub struct PreparedPackageSignature {
 }
 
 impl PreparedPackageSignature {
-    /// SHA-256 of canonical SignedInfo, for RSA PKCS#1 v1.5.
+    /// SHA-256 of canonical `SignedInfo`, for RSA PKCS#1 v1.5.
     pub fn digest(&self) -> [u8; 32] {
         self.digest
     }
@@ -56,16 +58,14 @@ impl PreparedPackageSignature {
             self.objects,
         ));
         self.package.set_bytes(SIGNATURE, xml.into_bytes());
-        let verification = signatures::inspect_signature(&self.package, SIGNATURE)?;
-        if verification.signature_value != SignatureValueCheck::MatchesUntrustedCertificate
-            || verification.package_object != ObjectDigest::Matches
-            || verification
-                .additional_signed_info_references
-                .iter()
-                .any(|reference| reference.digest != ObjectDigest::Matches)
-            || verification.manifest.iter().any(|reference| {
-                reference.digest != ManifestDigest::Matches
-                    || reference.content_type != ContentTypeCheck::Matches
+        let report = inspect_part(&self.package, SIGNATURE).map_err(|e| Error::new(e.to_string()))?;
+        if report.status != Status::Consistent
+            || report.signature_value != Some(Check::Match)
+            || report.references.iter().any(|reference| {
+                reference.check != Check::Match
+                    || reference
+                        .content_type
+                        .is_some_and(|ct| ct != ContentTypeCheck::Matches)
             })
         {
             return Err(Error::new(
@@ -87,7 +87,7 @@ pub fn prepare_package_signature(
             "Expected a UTC timestamp such as 2026-12-11T00:00:00Z",
         ));
     }
-    if crate::signature::has_signature(&package)
+    if has_signature(&package)
         || package.names().any(|name| {
             name.split('/')
                 .next()
@@ -224,7 +224,7 @@ fn relationship_manifest_part(package: &Package, part: &str) -> Result<(String, 
             r#"<RelationshipReference xmlns="{OPC}" SourceId=""#
         )
         .expect("writing into String");
-        signatures::escape_c14n_attr(&mut selectors, id);
+        c14n::escape_attribute(id, &mut selectors);
         selectors.push_str("\"/>");
     }
     if selectors.is_empty() {
@@ -245,9 +245,9 @@ fn relationship_manifest_part(package: &Package, part: &str) -> Result<(String, 
     let root = doc
         .root_element()
         .ok_or_else(|| Error::new("Missing relationship transform"))?;
-    let transformed = signatures::relationship_transform(package, part, &doc, root)?
+    let (transformed, _, _) = canonicalize_relationship_transform(package, part, &doc, root)?
         .ok_or_else(|| Error::new("Unsupported package relationship markup"))?;
-    Ok((transforms, transformed.bytes))
+    Ok((transforms, transformed))
 }
 
 /// Verify that a returned signed package is the approval copy of the original.
@@ -261,41 +261,36 @@ pub fn verify_package_signature_copy(
     if returned.part_size("_rels/.rels")? > max_xml_bytes
         || returned.part_size(&relationships_part(ORIGIN))? > max_xml_bytes
         || returned.part_size(SIGNATURE)? > max_xml_bytes
-        || signatures::signature_parts(&returned)? != [SIGNATURE]
+        || signature_parts(&returned).ok().as_deref() != Some(&[SIGNATURE.to_string()][..])
     {
         return Err(mismatch());
     }
     let signature_xml = returned.read(SIGNATURE)?;
-    let source = DocumentText::decode(&signature_xml).map_err(|_| mismatch())?;
-    let doc = source.parse().map_err(|_| mismatch())?;
-    let root = doc.root_element();
-    let mut times = root.descendants().filter(|node| {
-        node.is_element()
-            && node.tag_name().namespace() == Some(OPC)
-            && node.tag_name().name() == "Value"
-    });
-    let time = times
-        .next()
-        .and_then(|node| node.text())
-        .ok_or_else(mismatch)?;
-    if times.next().is_some() {
+    let doc = crate::XmlDocument::parse(&signature_xml).map_err(|_| mismatch())?;
+    let root = doc.root_element().ok_or_else(mismatch)?;
+    let times: Vec<_> = doc
+        .descendants(root)
+        .into_iter()
+        .filter(|&node| {
+            doc.is_element(node)
+                && doc.namespace(node) == Some(OPC)
+                && doc.local_name(node) == "Value"
+        })
+        .collect();
+    if times.len() != 1 || doc.elements(times[0]).next().is_some() {
         return Err(mismatch());
     }
-    let mut values = root.children().filter(|node| {
-        node.is_element()
-            && node.tag_name().namespace() == Some(DS)
-            && node.tag_name().name() == "SignatureValue"
-    });
-    let signature = values
-        .next()
-        .and_then(|node| node.text())
-        .and_then(crate::base64::decode)
-        .ok_or_else(mismatch)?;
-    if values.next().is_some() {
+    let time = doc.text(times[0]);
+    let values: Vec<_> = doc
+        .elements(root)
+        .filter(|&node| doc.namespace(node) == Some(DS) && doc.local_name(node) == "SignatureValue")
+        .collect();
+    if values.len() != 1 || doc.elements(values[0]).next().is_some() {
         return Err(mismatch());
     }
-    let certificate = signatures::extract_single_embedded_certificate(&returned, SIGNATURE)?;
-    let canonical = prepare_package_signature(original, time)?.finish(&certificate, &signature)?;
+    let signature = crate::base64::decode(&doc.text(values[0])).ok_or_else(mismatch)?;
+    let certificate = extract_single_embedded_certificate(&returned, SIGNATURE)?;
+    let canonical = prepare_package_signature(original, &time)?.finish(&certificate, &signature)?;
     let canonical_package = Package::open(canonical.as_slice())?;
     if returned.names().count() != canonical_package.names().count() {
         return Err(mismatch());
@@ -317,16 +312,16 @@ fn signature_xml(body: &str) -> String {
 fn canonical_digest(body: &str) -> Result<[u8; 32], Error> {
     // Canonicalize in the same namespace context used by the final Signature.
     let xml = signature_xml(body);
-    let source = DocumentText::decode(xml.as_bytes())
-        .map_err(|_| Error::new("Invalid signature XML encoding"))?;
-    let doc = source
-        .parse()
+    let doc = crate::XmlDocument::parse(xml.as_bytes())
         .map_err(|_| Error::new("Invalid signature XML"))?;
-    let element = doc
+    let root = doc
         .root_element()
-        .first_element_child()
+        .ok_or_else(|| Error::new("Missing signature root"))?;
+    let element = doc
+        .elements(root)
+        .next()
         .ok_or_else(|| Error::new("Missing signature element"))?;
-    Ok(Sha256::digest(canonicalize(element, Algorithm::Inclusive, &[], None)).into())
+    Ok(Sha256::digest(c14n::canonicalize_subtree(&doc, element, false)).into())
 }
 
 fn valid_utc_time(time: &str) -> bool {

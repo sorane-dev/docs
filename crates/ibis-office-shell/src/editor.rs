@@ -3590,7 +3590,7 @@ impl BaseEditor {
                         }
                         return;
                     }
-                    let signature_presence = loaded.source.has_package_signatures();
+                    let signature_presence = loaded.source.signature_presence();
                     let production_image = path.extension().and_then(|ext| ext.to_str())
                         .is_some_and(ibis_formats::production_image::supports_extension);
                     let is_tmpl = path.extension().and_then(|e| e.to_str()).is_some_and(ibis_formats::is_template);

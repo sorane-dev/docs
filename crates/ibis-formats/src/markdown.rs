@@ -9766,7 +9766,7 @@ fn prepare_ai_edits(data: &[u8], proposal: &serde_json::Value) -> Result<(Opened
     }
     let export = export_ai_source(data)?;
     let opened = crate::open(data.to_vec())?;
-    if opened.source.has_package_signatures().map_err(|error| Error::new(error.to_string()))? {
+    if opened.source.signature_presence().map_err(|error| Error::new(error.to_string()))? {
         return Err(Error::new("AI editing does not support signed documents"));
     }
     let doc = opened.presentation.flow.as_ref().ok_or_else(|| Error::new("AI editing requires a DOCX document"))?;

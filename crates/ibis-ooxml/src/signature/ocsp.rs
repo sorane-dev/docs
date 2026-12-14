@@ -3,10 +3,10 @@
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 //! Offline OCSP observations. Nothing here establishes revocation or trust.
 
-use crate::{
-    Error,
-    signatures::{
-        CertificateLinkFacts, CertificateSignature, inspect_certificate_link,
+use crate::Error;
+use super::{
+    pki::{CertificateLinkFacts, CertificateSignature, inspect_certificate_link},
+    x509::{
         inspect_ecdsa_x509_signature, inspect_rsa_pss_x509_signature, rsa_x509_hash,
         verify_rsa_sha2,
     },
@@ -691,13 +691,13 @@ mod tests {
     use x509_cert::der::asn1::{Any, BitString, GeneralizedTime, ObjectIdentifier, OctetString};
     use x509_ocsp::{OcspGeneralizedTime, OcspResponse};
 
-    const LEAF: &[u8] = include_bytes!("../tests/fixtures/signatures/ocsp-leaf.der");
-    const ISSUER: &[u8] = include_bytes!("../tests/fixtures/signatures/ocsp-issuer.der");
-    const OTHER: &[u8] = include_bytes!("../tests/fixtures/signatures/ocsp-other-issuer.der");
-    const RESPONDER: &[u8] = include_bytes!("../tests/fixtures/signatures/ocsp-responder.der");
-    const GOOD: &[u8] = include_bytes!("../tests/fixtures/signatures/ocsp-good.der");
-    const REVOKED: &[u8] = include_bytes!("../tests/fixtures/signatures/ocsp-revoked.der");
-    const UNKNOWN: &[u8] = include_bytes!("../tests/fixtures/signatures/ocsp-unknown.der");
+    const LEAF: &[u8] = include_bytes!("../../tests/fixtures/signatures/ocsp-leaf.der");
+    const ISSUER: &[u8] = include_bytes!("../../tests/fixtures/signatures/ocsp-issuer.der");
+    const OTHER: &[u8] = include_bytes!("../../tests/fixtures/signatures/ocsp-other-issuer.der");
+    const RESPONDER: &[u8] = include_bytes!("../../tests/fixtures/signatures/ocsp-responder.der");
+    const GOOD: &[u8] = include_bytes!("../../tests/fixtures/signatures/ocsp-good.der");
+    const REVOKED: &[u8] = include_bytes!("../../tests/fixtures/signatures/ocsp-revoked.der");
+    const UNKNOWN: &[u8] = include_bytes!("../../tests/fixtures/signatures/ocsp-unknown.der");
 
     fn modify(response: &[u8], edit: impl FnOnce(&mut BasicOcspResponse)) -> Vec<u8> {
         let mut outer = OcspResponse::from_der(response).unwrap();
@@ -799,7 +799,7 @@ mod tests {
             OcspTimeWindow::NoNextUpdate
         );
         let unsuccessful = inspect_ocsp(
-            include_bytes!("../tests/fixtures/signatures/ocsp-unauthorized.der"),
+            include_bytes!("../../tests/fixtures/signatures/ocsp-unauthorized.der"),
             LEAF,
             ISSUER,
             RESPONDER,
@@ -930,7 +930,7 @@ mod tests {
 
     #[test]
     fn extension_inventories_report_scope_critical_duplicates_and_bounds() {
-        let request_der = include_bytes!("../tests/fixtures/signatures/ocsp-request.der");
+        let request_der = include_bytes!("../../tests/fixtures/signatures/ocsp-request.der");
         let mut request = OcspRequest::from_der(request_der).unwrap();
         let mut ext = request.tbs_request.request_extensions.as_ref().unwrap()[0].clone();
         ext.extn_id = ObjectIdentifier::new_unwrap("1.2.3.4");
@@ -988,7 +988,7 @@ mod tests {
         assert!(extension_inventory(Some(&Vec::new())).present);
         let unsuccessful = inspect_ocsp_request(
             &request.to_der().unwrap(),
-            include_bytes!("../tests/fixtures/signatures/ocsp-unauthorized.der"),
+            include_bytes!("../../tests/fixtures/signatures/ocsp-unauthorized.der"),
         )
         .unwrap();
         assert!(unsuccessful.response.is_none());
@@ -1000,7 +1000,7 @@ mod tests {
 
     #[test]
     fn request_response_comparison_is_bounded_and_untrusted() {
-        let request = include_bytes!("../tests/fixtures/signatures/ocsp-request.der");
+        let request = include_bytes!("../../tests/fixtures/signatures/ocsp-request.der");
         let facts = inspect_ocsp_request(request, REVOKED).unwrap();
         assert!(!facts.signature_present);
         assert_eq!(facts.total_requests, 1);
@@ -1034,7 +1034,7 @@ mod tests {
         assert!(inspect_ocsp_request(&vec![0; 1024 * 1024 + 1], REVOKED).is_err());
         let unsigned_status = inspect_ocsp_request(
             request,
-            include_bytes!("../tests/fixtures/signatures/ocsp-unauthorized.der"),
+            include_bytes!("../../tests/fixtures/signatures/ocsp-unauthorized.der"),
         )
         .unwrap();
         assert_eq!(
@@ -1266,11 +1266,11 @@ mod tests {
 
         for (der, expected) in [
             (
-                include_bytes!("../tests/fixtures/signatures/digital-signature.der").as_slice(),
+                include_bytes!("../../tests/fixtures/signatures/digital-signature.der").as_slice(),
                 true,
             ),
             (
-                include_bytes!("../tests/fixtures/signatures/encipherment-only.der").as_slice(),
+                include_bytes!("../../tests/fixtures/signatures/encipherment-only.der").as_slice(),
                 false,
             ),
         ] {

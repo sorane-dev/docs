@@ -12,17 +12,25 @@ pub fn all() -> Vec<(&'static str, fn())> {
 }
 
 fn signature_open_warning() {
-    use ibis_formats::ibis_ooxml::signatures::{inspect_signatures, ManifestDigest, ObjectDigest, SignatureValueCheck};
+    use ibis_formats::ibis_ooxml::signature::{self, Check, Inspection};
     let fixture = repo_root().join("crates/ibis-ooxml/tests/fixtures/signatures/signed-editable.docx");
     let dir = repo_root().join("target/scenario/signature-open-warning");
     std::fs::create_dir_all(&dir).unwrap();
     let signed = dir.join("signed.docx");
     std::fs::copy(fixture, &signed).unwrap();
     let package = Package::open(std::fs::read(&signed).unwrap()).unwrap();
-    let before = inspect_signatures(&package).unwrap();
-    assert_eq!(before[0].signature_value, SignatureValueCheck::MatchesUntrustedCertificate);
-    assert_eq!(before[0].package_object, ObjectDigest::Matches);
-    assert_eq!(before[0].manifest[0].digest, ManifestDigest::Matches);
+    let Inspection::Signed(before) = signature::inspect(&package) else {
+        panic!("expected signed package")
+    };
+    assert_eq!(before[0].signature_value, Some(Check::Match));
+    assert_eq!(
+        before[0].references.iter().find(|r| !r.in_manifest && r.is_package_object).map(|r| &r.check),
+        Some(&Check::Match)
+    );
+    assert_eq!(
+        before[0].references.iter().find(|r| r.in_manifest).map(|r| &r.check),
+        Some(&Check::Match)
+    );
     let mut scenario = Scenario::start_view();
     scenario.update(|e, w, cx| e.open_path(signed.clone(), None, w, cx));
     for _ in 0..200 {
@@ -48,8 +56,17 @@ fn signature_open_warning() {
     scenario.update(|e, w, _| e.save_to(copy.clone(), w)).unwrap();
     let copy_before = std::fs::read(&copy).unwrap();
     let copied = Package::open(copy_before.clone()).unwrap();
-    assert_eq!(ibis_formats::ibis_ooxml::signatures::signature_parts(&copied).unwrap().len(), 1);
-    assert_eq!(inspect_signatures(&copied).unwrap()[0].manifest[0].digest, ManifestDigest::Matches);
+    assert_eq!(signature::signature_parts(&copied).unwrap().len(), 1);
+    let Inspection::Signed(copied_reports) = signature::inspect(&copied) else {
+        panic!("expected signed copy")
+    };
+    assert_eq!(
+        copied_reports[0].references.iter().find(|r| r.in_manifest).map(|r| &r.check),
+        Some(&Check::Match)
+    );
+    scenario.update(|e, w, cx| e.save_copy(w, cx));
+    assert!(scenario.with(|e, _| e.ask.is_some()), "copy asks even without unsaved changes");
+    scenario.key("escape");
     scenario.key("cmd-down");
     scenario.type_text("edited");
     assert!(scenario.with(|e, _| e.is_dirty()), "document was edited");
@@ -58,20 +75,6 @@ fn signature_open_warning() {
     scenario.key("escape");
     assert!(scenario.with(|e, _| e.is_dirty()));
     assert_eq!(std::fs::read(&copy).unwrap(), copy_before, "cancel leaves the file unchanged");
-    scenario.update(|e, w, cx| e.save(&crate::actions::Save, w, cx));
-    assert!(scenario.with(|e, _| e.ask.is_some()));
-    scenario.key("enter");
-    assert!(!scenario.with(|e, _| e.is_dirty()), "confirm finishes saving");
-    let after = Package::open(std::fs::read(&copy).unwrap()).unwrap();
-    let report = inspect_signatures(&after).unwrap();
-    assert_eq!(report[0].signature_value, SignatureValueCheck::MatchesUntrustedCertificate);
-    assert_eq!(report[0].manifest[0].digest, ManifestDigest::Differs);
-    scenario.update(|e, w, cx| e.save_copy(w, cx));
-    assert!(scenario.with(|e, _| e.ask.is_some()), "copy asks even without unsaved changes");
-    scenario.key("escape");
-    scenario.type_text("again");
-    assert!(scenario.with(|e, _| e.is_dirty()));
-    let saved_before_cancel = std::fs::read(&copy).unwrap();
     scenario.update(|e, w, cx| e.save_copy(w, cx));
     assert!(scenario.with(|e, _| e.ask.as_ref().is_some_and(|a| a.message.contains("コピーや書き出し先"))), "copy asks about signatures");
     scenario.key("escape");
@@ -82,7 +85,7 @@ fn signature_open_warning() {
     assert!(scenario.with(|e, _| e.ask.is_some()), "password save asks about signatures");
     scenario.key("escape");
     assert!(scenario.with(|e, _| e.protection_password.is_none()), "cancelling leaves password unchanged");
-    assert_eq!(std::fs::read(&copy).unwrap(), saved_before_cancel, "cancelled output actions do not change source");
+    assert_eq!(std::fs::read(&copy).unwrap(), copy_before, "cancelled output actions do not change source");
     scenario.update(|e, w, cx| e.save_as(&crate::actions::SaveAs, w, cx));
     assert!(scenario.with(|e, _| e.ask.is_some()), "Save As also asks before showing a path dialog");
     scenario.key("escape");
@@ -96,9 +99,17 @@ fn signature_open_warning() {
     assert!(scenario.with(|e, _| e.is_dirty()));
     let marker = completed.clone();
     scenario.update(|e, w, cx| e.save_then(w, cx, move |_, _, _| marker.set(true)));
+    assert!(scenario.with(|e, _| e.ask.is_some()));
     scenario.key("enter");
     assert!(completed.get(), "confirmed save runs the continuation");
-    assert!(!scenario.with(|e, _| e.is_dirty()));
+    assert!(!scenario.with(|e, _| e.is_dirty()), "confirm finishes saving");
+    let after = Package::open(std::fs::read(&copy).unwrap()).unwrap();
+    assert_eq!(signature::inspect(&after), Inspection::Unsigned);
+    assert!(!signature::has_signature(&after));
+    scenario.type_text("again");
+    assert!(scenario.with(|e, _| e.is_dirty()));
+    scenario.update(|e, w, cx| e.save(&crate::actions::Save, w, cx));
+    assert!(scenario.with(|e, _| e.ask.is_none() && !e.is_dirty()), "subsequent edits save without re-prompting");
 }
 
 fn signature_relationship_selection() {
@@ -151,7 +162,7 @@ fn signature_certificate_locations() {
 }
 
 fn signature_certificate_policies() {
-    use ibis_formats::ibis_ooxml::{base64, signatures::extract_single_embedded_certificate, SaveOptions};
+    use ibis_formats::ibis_ooxml::{base64, signature::pki::extract_single_embedded_certificate, SaveOptions};
     let fixtures = repo_root().join("crates/ibis-ooxml/tests/fixtures/signatures");
     let mut package = Package::open(std::fs::read(fixtures.join("signed-editable.docx")).unwrap()).unwrap();
     let part = "_xmlsignatures/sig1.xml";

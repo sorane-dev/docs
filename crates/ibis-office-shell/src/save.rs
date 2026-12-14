@@ -84,13 +84,16 @@ impl BaseEditor {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn confirm_signature_output(&mut self, way: RefusedWay, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
         let is_output = matches!(way, RefusedWay::Copy | RefusedWay::Export);
-        let signature_state = (self.is_dirty() || is_output).then(|| self.source.as_ref().map(|source| source.has_package_signatures())).flatten();
-        let message = match (signature_state, is_output) {
-            (Some(Ok(true)), false) => "file.signature-save.message",
-            (Some(Err(_)), false) => "file.signature-save.unknown",
-            (Some(Ok(true)), true) => "file.signature-output.message",
-            (Some(Err(_)), true) => "file.signature-output.unknown",
-            _ => { then(self, window, cx); return; }
+        let message = if self.signature.present && (self.is_dirty() || is_output) {
+            match (self.signature.malformed, is_output) {
+                (false, false) => "file.signature-save.message",
+                (true, false) => "file.signature-save.unknown",
+                (false, true) => "file.signature-output.message",
+                (true, true) => "file.signature-output.unknown",
+            }
+        } else {
+            then(self, window, cx);
+            return;
         };
         let handle = window.window_handle();
         let editor = cx.entity().downgrade();

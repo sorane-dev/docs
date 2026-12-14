@@ -438,8 +438,9 @@ fn a_changed_content_type_is_a_mismatch_for_a_presentation_only() {
 fn the_parts_no_signature_lists_are_the_ones_every_signature_leaves_out() {
     use ibis_ooxml::signature::{Scope, SignatureReport, Status, uncovered_by_every_signature};
     let report = |uncovered: &[&str], unchecked: bool| SignatureReport {
-        part: "_xmlsignatures/sig.xml".into(), status: Status::Consistent, malformed: None, signer: None, certificates: Vec::new(), signing_time: None, signature_value: None, references: Vec::new(),
+        part: "_xmlsignatures/sig.xml".into(), status: Status::Consistent, malformed: None, signer: None, certificates: Vec::new(), signing_time: None, signature_value: None, signature_algorithm: None, references: Vec::new(),
         scope: Some(Scope { uncovered_parts: uncovered.iter().map(|s| s.to_string()).collect(), unchecked, ..Scope::default() }),
+        manifest_inventory: None, certificate_policies: None, certificate_locations: None,
     };
     assert_eq!(uncovered_by_every_signature(&[report(&["a", "b"], false), report(&["b", "c"], false)]), vec!["b".to_string()]);
     assert_eq!(uncovered_by_every_signature(&[report(&["a"], false), report(&[], false)]), Vec::<String>::new(), "a signature that lists everything leaves none");

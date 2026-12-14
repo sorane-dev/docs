@@ -26,6 +26,8 @@ pub type PkiInspectionJob = Box<dyn FnOnce() -> ibis_formats::pki::Inspection + 
 pub struct SignatureState {
     /// The file as opened has digital signatures.
     pub present: bool,
+    /// Signature discovery failed or structural relationships are malformed.
+    pub malformed: bool,
     /// The user answered OK to "saving makes the signatures invalid": not asked again for this file.
     pub save_acknowledged: bool,
     /// The same for an export (a PDF, an image, a copy in another format), which never carries the signatures.
@@ -94,7 +96,12 @@ impl BaseEditor {
 
     /// The file just opened: remember whether it is signed (a cheap look at the two relationship parts; the check is made when asked).
     pub(crate) fn note_loaded_signatures(&mut self, source: &ibis_formats::Source) {
-        self.signature = SignatureState { present: source.has_signature(), ..SignatureState::default() };
+        let presence = source.signature_presence();
+        self.signature = SignatureState {
+            present: !matches!(presence, Ok(false)),
+            malformed: presence.is_err(),
+            ..SignatureState::default()
+        };
     }
 
     /// Before writing the file: if it is signed and what is written would not carry valid signatures, ask (OK or キャンセル) and
