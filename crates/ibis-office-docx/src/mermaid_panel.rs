@@ -4,17 +4,20 @@
 
 use std::sync::Arc;
 
-use gpui_kit::component::{input::TextareaState, v_flex};
+use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
 use ibis_doc_model::{
     EmuSize, FlowCommand, FlowPos, FlowRunKind, MediaFormat, MediaId, PictureLook,
 };
-use ibis_formats::mermaid::{MermaidOutput, render_mermaid};
 
 use crate::ext::*;
-use crate::shell::{chrome, editor::BaseEditor, i18n::text};
-
-const MARKER: &str = "__mermaid__";
+use crate::shell::{
+    chrome,
+    editor::BaseEditor,
+    mermaid_dialog::{
+        MERMAID_MARKER, mermaid_source_dialog, new_mermaid_textarea, render_mermaid_svg,
+    },
+};
 
 pub(crate) struct MermaidEdit {
     at: FlowPos,
@@ -32,7 +35,7 @@ impl BaseEditor {
         for run in &paragraph.runs {
             if offset == at.offset
                 && let FlowRunKind::Picture { media, size, look } = &run.kind
-                && look.alt_text.title == MARKER
+                && look.alt_text.title == MERMAID_MARKER
                 && self
                     .presentation()
                     .media(*media)
@@ -66,12 +69,7 @@ impl BaseEditor {
             return;
         };
         let original = look.alt_text.description.clone();
-        let input = cx.new(|cx| {
-            let mut input = TextareaState::new(window, cx).auto_grow(8, 16);
-            input.set_value(original.clone(), window, cx);
-            input.focus(window, cx);
-            input
-        });
+        let input = new_mermaid_textarea(&original, window, cx);
         if let Some(state) = self.doc_state_mut() {
             state.mermaid_edit = Some(MermaidEdit {
                 at,
@@ -132,11 +130,7 @@ impl BaseEditor {
         if source == look.alt_text.description {
             return Ok(());
         }
-        let Some(MermaidOutput::Svg { bytes, width_px, height_px }) = render_mermaid(&source)
-            .filter(|output| matches!(output, MermaidOutput::Svg { width_px, height_px, .. } if *width_px > 0 && *height_px > 0))
-        else {
-            return Err("docx.picture.mermaid-source.invalid");
-        };
+        let (bytes, width_px, height_px) = render_mermaid_svg(&source)?;
         let mut look = look.clone();
         look.alt_text.description = source;
         let height = size.width.saturating_mul(i64::from(height_px)) / i64::from(width_px);
@@ -155,27 +149,11 @@ impl BaseEditor {
 
     pub(crate) fn mermaid_dialog(&self, cx: &mut Context<Self>) -> Option<chrome::SidebarPanel> {
         let edit = self.doc_state()?.mermaid_edit.as_ref()?;
-        let body = v_flex()
-            .gap_2()
-            .p_3()
-            .child(chrome::text_area_field(&edit.input))
-            .children(edit.error.map(|key| div().child(text(key))));
-        let footer = chrome::action_bar()
-            .action(
-                chrome::ActionDefinition::new(
-                    "mermaid-apply",
-                    text("_shell.apply"),
-                    chrome::ActionButtonKind::Primary,
-                )
-                .on_click(
-                    cx.listener(|editor, _, window, cx| editor.apply_mermaid_source(window, cx)),
-                ),
-            )
-            .action(chrome::dialog_cancel_definition(cx));
-        Some(chrome::SidebarPanel::with_footer(
-            text("docx.picture.mermaid-source"),
-            body.into_any_element(),
-            footer,
+        Some(mermaid_source_dialog(
+            &edit.input,
+            edit.error,
+            |editor, window, cx| editor.apply_mermaid_source(window, cx),
+            cx,
         ))
     }
 }

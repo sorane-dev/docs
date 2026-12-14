@@ -138,6 +138,7 @@ mod assistant_document_links;
 pub mod busy_mark;
 pub mod scroll_glide;
 pub mod dialog;
+pub mod mermaid_dialog;
 pub mod count_question;
 pub mod color_palette;
 mod design_tokens;
