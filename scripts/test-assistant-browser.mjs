@@ -19,9 +19,8 @@ const sse = (delta, finishReason, done = true) =>
   `data: ${JSON.stringify({ choices: [{ delta, finish_reason: finishReason }] })}\n\n${done ? 'data: [DONE]\n\n' : ''}`;
 
 async function assertBubbleCopies(page, text, yPositions) {
-  // The launcher and the document workspace give the chat slightly different
-  // horizontal origins. Try the center of both copy buttons first.
-  const xPositions = [860, 880, 850, 870, 890, 840, 900];
+  // Compact mobile start launcher viewport places bubble copy buttons near x=365.
+  const xPositions = [365, 350, 380, 335];
   await page.bringToFront();
   await page.evaluate(() => navigator.clipboard.writeText('clipboard before clicking copy'));
   for (const y of yPositions) {
@@ -47,7 +46,7 @@ const browser = await chromium.launch({
 try {
   for (const scenario of ['success', 'fetch-failure', 'parse-failure', 'direct', 'interrupted']) {
     const page = await browser.newPage({
-      viewport: { width: 1260, height: 850 },
+      viewport: { width: 430, height: 850 },
       permissions: ['clipboard-read', 'clipboard-write'],
       serviceWorkers: 'block',
     });
@@ -152,8 +151,12 @@ try {
         window.ibisOfficeOptions.startView = config;
         window.ibisOfficeSetStartView(config);
       });
-      await page.mouse.click(490, 801);
-      await page.keyboard.insertText(prompt);
+      for (const y of [332, 314, 350, 296, 368]) {
+        await page.mouse.click(215, y);
+        await page.keyboard.insertText(prompt);
+        await page.waitForTimeout(100);
+        if ((await page.locator('textarea').inputValue()).includes(prompt)) break;
+      }
       const first = page.waitForResponse(response =>
         response.url().endsWith(direct ? '/mock-gemini/chat/completions' : '/api/google/gemini/stream'),
       );
@@ -165,7 +168,7 @@ try {
         // This is the only left-side message. A terminal failure must show a copyable error.
         await firstResponse.finished();
         await page.waitForTimeout(500);
-        await assertBubbleCopies(page, interruptedText, [378, 390, 366, 402, 354, 414]);
+        await assertBubbleCopies(page, interruptedText, [412, 400, 424, 388, 436, 376, 448, 364, 460]);
         assert.equal(fetches, 0, 'an incomplete tool call must never open a document');
         assert.equal(requests, 1);
       } else {
@@ -184,9 +187,9 @@ try {
         assert.equal(requests, 2);
         if (scenario === 'success') {
           // Return to the launcher's chat tab after the JTD opens in its own tab.
-          await page.mouse.click(155, 16);
+          await page.mouse.click(110, 16);
           await page.waitForTimeout(700);
-          await assertBubbleCopies(page, '一太郎のサンプルを開きました。', [483, 495, 471, 507, 459, 519, 447]);
+          await assertBubbleCopies(page, '一太郎のサンプルを開きました。', [504, 492, 516, 480, 528, 468, 540, 456, 552, 444, 564]);
         }
 
       }

@@ -405,23 +405,25 @@ impl BaseEditor {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_sm().child(text("docx.repair.file-label")))
                     .child(
-                        crate::shell::chrome::text_field(&file_input)
-                            .full_width()
-                            .path_picker("docx-repair-browse-btn", crate::shell::chrome::PathMode::File, &["docx", "docm", "dotx", "dotm"], cx, |this, path, _, _| {
-                                if let Some(p) = this.doc_state_mut().and_then(|s| s.repair.as_mut()) {
-                                    p.file_path = Some(path);
-                                    p.file_bytes = None;
-                                }
-                            })
-                            .web_bytes_picker(|this, name, bytes, window, cx| {
-                                if let Some(p) = this.doc_state_mut().and_then(|s| s.repair.as_mut()) {
-                                    p.file_path_input.update(cx, |input, cx| input.set_value(name.clone(), window, cx));
-                                    p.file_path = None;
-                                    p.file_bytes = Some((name, bytes));
-                                }
-                            })
+                        crate::shell::chrome::text_field_row(
+                            text("docx.repair.file-label"),
+                            crate::shell::chrome::text_field(&file_input)
+                                .full_width()
+                                .path_picker("docx-repair-browse-btn", crate::shell::chrome::PathMode::File, &["docx", "docm", "dotx", "dotm"], cx, |this, path, _, _| {
+                                    if let Some(p) = this.doc_state_mut().and_then(|s| s.repair.as_mut()) {
+                                        p.file_path = Some(path);
+                                        p.file_bytes = None;
+                                    }
+                                })
+                                .web_bytes_picker(|this, name, bytes, window, cx| {
+                                    if let Some(p) = this.doc_state_mut().and_then(|s| s.repair.as_mut()) {
+                                        p.file_path_input.update(cx, |input, cx| input.set_value(name.clone(), window, cx));
+                                        p.file_path = None;
+                                        p.file_bytes = Some((name, bytes));
+                                    }
+                                }),
+                        )
                     ),
             )
             .child(

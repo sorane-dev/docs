@@ -236,11 +236,11 @@ fn rfc7515_es256_jwk_and_signature_verification() {
 
 #[test]
 fn issues_rfc9901_sd_jwt_with_nested_digests_and_selective_presentation() {
-    use sorane_vc::{Es256KeyPair, SdJwtOptions, base64url_decode, issue_sd_jwt, issue_sheet_sd_jwt, verify_es256};
+    use sorane_vc::{SdJwtOptions, base64url_decode, issue_sd_jwt, issue_sheet_sd_jwt, verify_es256};
 
     let (pres, slide_id, _chk_id) = sample_presentation();
-    let issuer_key = Es256KeyPair::demo_issuer_key();
-    let holder_key = Es256KeyPair::demo_holder_key();
+    let issuer_key = sorane_vc::demo_issuer_key();
+    let holder_key = sorane_vc::demo_holder_key();
 
     let mut opts = SdJwtOptions::default();
     opts.holder_public_jwk = Some(holder_key.to_public_jwk());
@@ -303,7 +303,7 @@ fn issues_rfc9901_sd_jwt_with_nested_digests_and_selective_presentation() {
 
 #[test]
 fn oid4vp_request_synchronizes_sheet_checkboxes_and_issues_kb_jwt() {
-    use sorane_vc::{Es256KeyPair, Oid4vpRequest, SdJwtOptions, base64url_decode, base64url_encode, issue_sheet_sd_jwt, sha256, verify_es256};
+    use sorane_vc::{Oid4vpRequest, SdJwtOptions, base64url_decode, base64url_encode, issue_sheet_sd_jwt, sha256, verify_es256};
 
     // 1. Parse OID4VP URI with URL-encoded DCQL query
     let dcql_uri = "openid4vp://?client_id=https%3A%2F%2Fverifier.example.org%2Fcb&nonce=nonce-xyz-987&dcql_query=%7B%22credentials%22%3A%5B%7B%22id%22%3A%22pid%22%2C%22claims%22%3A%5B%7B%22path%22%3A%5B%22given_name%22%5D%7D%2C%7B%22path%22%3A%5B%22address%22%2C%22region%22%5D%7D%5D%7D%5D%7D";
@@ -353,8 +353,8 @@ fn oid4vp_request_synchronizes_sheet_checkboxes_and_issues_kb_jwt() {
     };
     assert_eq!(c.checked, 1);
 
-    let issuer_key = Es256KeyPair::demo_issuer_key();
-    let holder_key = Es256KeyPair::demo_holder_key();
+    let issuer_key = sorane_vc::demo_issuer_key();
+    let holder_key = sorane_vc::demo_holder_key();
     let mut opts = SdJwtOptions::default();
     opts.holder_public_jwk = Some(holder_key.to_public_jwk());
 
@@ -398,7 +398,7 @@ fn oid4vp_request_synchronizes_sheet_checkboxes_and_issues_kb_jwt() {
 #[test]
 fn pid_and_iso18013_mdl_templates_and_range_bindings_roundtrip() {
     use ibis_doc_model::CellRange;
-    use sorane_vc::{Es256KeyPair, SdJwtOptions, SdJwtTemplateKind, bind_range_as_sd_claim_commands, build_sd_jwt_template_commands, issue_sheet_sd_jwt};
+    use sorane_vc::{SdJwtOptions, SdJwtTemplateKind, bind_range_as_sd_claim_commands, build_sd_jwt_template_commands, issue_sheet_sd_jwt};
 
     let (pres, slide_id, _) = sample_presentation();
     let mut doc = Document::new(pres);
@@ -471,7 +471,7 @@ fn pid_and_iso18013_mdl_templates_and_range_bindings_roundtrip() {
         first_priv
             .get("vehicle_category_code")
             .and_then(ClaimValue::as_str),
-        Some("普通")
+        Some("B")
     );
     assert_eq!(
         first_priv.get("issue_date").and_then(ClaimValue::as_str),
@@ -487,7 +487,7 @@ fn pid_and_iso18013_mdl_templates_and_range_bindings_roundtrip() {
         doc.presentation(),
         slide_id,
         &SdJwtOptions::default(),
-        &Es256KeyPair::demo_issuer_key(),
+        &sorane_vc::demo_issuer_key(),
     )
     .unwrap();
     assert!(
@@ -524,7 +524,7 @@ fn pid_and_iso18013_mdl_templates_and_range_bindings_roundtrip() {
 
 #[test]
 fn japanese_business_presets_roundtrip() {
-    use sorane_vc::{Es256KeyPair, SdJwtOptions, SdJwtTemplateKind, build_sd_jwt_template_commands, issue_sheet_sd_jwt};
+    use sorane_vc::{SdJwtOptions, SdJwtTemplateKind, build_sd_jwt_template_commands, issue_sheet_sd_jwt};
 
     let (pres, slide_id, _) = sample_presentation();
     let mut doc = Document::new(pres);
@@ -568,7 +568,7 @@ fn japanese_business_presets_roundtrip() {
             doc.presentation(),
             slide_id,
             &SdJwtOptions::default(),
-            &Es256KeyPair::demo_issuer_key(),
+            &sorane_vc::demo_issuer_key(),
         )
         .unwrap();
         assert!(!sd_out.disclosures.is_empty());
@@ -580,14 +580,13 @@ fn present_existing_sd_jwt_and_direct_post_body_roundtrip() {
     use sorane_vc::{Es256KeyPair, Oid4vpRequest, SdJwtOptions, issue_sheet_sd_jwt, list_sd_jwt_disclosure_paths, parse_sd_jwt, present_existing_sd_jwt};
 
     let (pres, slide_id, _) = sample_presentation();
-    let issuer_key = Es256KeyPair::demo_issuer_key();
-    let holder_key = Es256KeyPair::demo_holder_key();
+    let issuer_key = sorane_vc::demo_issuer_key();
+    let holder_key = sorane_vc::demo_holder_key();
     assert_eq!(holder_key.thumbprint_short().len(), 12);
     assert_eq!(
         Es256KeyPair::from_jwk_json(&holder_key.to_private_jwk_json()),
         Some(holder_key.clone())
     );
-
     let mut opts = SdJwtOptions::default();
     opts.holder_public_jwk = Some(holder_key.to_public_jwk());
     let (_bindings, issued) = issue_sheet_sd_jwt(&pres, slide_id, &opts, &issuer_key).unwrap();
@@ -637,11 +636,11 @@ fn present_existing_sd_jwt_and_direct_post_body_roundtrip() {
 
 #[test]
 fn external_signer_kb_jwt_matches_issue_kb_jwt() {
-    use sorane_vc::{Es256KeyPair, SdJwtOptions, assemble_kb_jwt_from_raw_sig, build_kb_jwt_signing_input, issue_kb_jwt, issue_sheet_sd_jwt, parse_sd_jwt};
+    use sorane_vc::{SdJwtOptions, assemble_kb_jwt_from_raw_sig, build_kb_jwt_signing_input, issue_kb_jwt, issue_sheet_sd_jwt, parse_sd_jwt};
 
     let (pres, slide_id, _) = sample_presentation();
-    let issuer = Es256KeyPair::demo_issuer_key();
-    let holder = Es256KeyPair::demo_holder_key();
+    let issuer = sorane_vc::demo_issuer_key();
+    let holder = sorane_vc::demo_holder_key();
 
     let mut opts = SdJwtOptions::default();
     opts.holder_public_jwk = Some(holder.to_public_jwk());
@@ -673,11 +672,11 @@ fn external_signer_kb_jwt_matches_issue_kb_jwt() {
 
 #[test]
 fn external_signer_re_presents_existing_sd_jwt() {
-    use sorane_vc::{Es256KeyPair, SdJwtOptions, assemble_kb_jwt_from_raw_sig, build_kb_jwt_signing_input, issue_sheet_sd_jwt, parse_sd_jwt, prepare_existing_sd_jwt_for_external_signer, present_existing_sd_jwt};
+    use sorane_vc::{SdJwtOptions, assemble_kb_jwt_from_raw_sig, build_kb_jwt_signing_input, issue_sheet_sd_jwt, parse_sd_jwt, prepare_existing_sd_jwt_for_external_signer, present_existing_sd_jwt};
 
     let (pres, slide_id, _) = sample_presentation();
-    let issuer = Es256KeyPair::demo_issuer_key();
-    let holder = Es256KeyPair::demo_holder_key();
+    let issuer = sorane_vc::demo_issuer_key();
+    let holder = sorane_vc::demo_holder_key();
 
     let mut opts = SdJwtOptions::default();
     opts.holder_public_jwk = Some(holder.to_public_jwk());

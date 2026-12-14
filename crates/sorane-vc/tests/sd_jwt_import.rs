@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use ibis_doc_model::{Document, EmuRect, Presentation, Shape, ShapeId, ShapeKind, Sheet, SheetState, Slide, SlideId, Workbook, WorkbookSheet};
-use sorane_vc::{CborValue, Es256KeyPair, ParsedCredentialFormat, SdJwtOptions, SdJwtTemplateKind, base64url_encode, build_sd_jwt_template_commands, encode_cbor, extract_sheet_claims, issue_sheet_sd_jwt, parse_mdoc_text, parse_sd_jwt, sha256};
+use sorane_vc::{CborValue, ParsedCredentialFormat, SdJwtOptions, SdJwtTemplateKind, base64url_encode, build_sd_jwt_template_commands, demo_holder_key, demo_issuer_key, encode_cbor, extract_sheet_claims, issue_sheet_sd_jwt, parse_mdoc_text, parse_sd_jwt, sha256};
 
 fn blank_worksheet() -> (Presentation, SlideId) {
     let slide_id = SlideId(1);
@@ -40,8 +40,8 @@ fn parse_sd_jwt_verifies_signature_digests_kb_hash_and_imports_to_sheet() {
     );
     doc.execute(pid_cmds).unwrap();
 
-    let issuer_key = Es256KeyPair::demo_issuer_key();
-    let holder_key = Es256KeyPair::demo_holder_key();
+    let issuer_key = demo_issuer_key();
+    let holder_key = demo_holder_key();
     let mut opts = SdJwtOptions::default();
     opts.holder_public_jwk = Some(holder_key.to_public_jwk());
 
@@ -79,7 +79,7 @@ fn parse_sd_jwt_verifies_signature_digests_kb_hash_and_imports_to_sheet() {
 
 #[test]
 fn parse_mdoc_device_response_verifies_cose_mso_and_imports_to_sheet() {
-    let issuer_key = Es256KeyPair::demo_issuer_key();
+    let issuer_key = demo_issuer_key();
     let ns = "org.iso.18013.5.1";
 
     let make_item = |digest_id: u64, id: &str, val: CborValue| -> (CborValue, Vec<u8>) {

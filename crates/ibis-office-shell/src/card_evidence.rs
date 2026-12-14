@@ -80,7 +80,7 @@ impl Issuer {
         }
         let key =
             Es256KeyPair::from_jwk_json(private_jwk).ok_or("Invalid issuer P-256 private JWK")?;
-        if key == Es256KeyPair::demo_issuer_key() || key == Es256KeyPair::demo_holder_key() {
+        if key == sorane_vc::demo_issuer_key() || key == sorane_vc::demo_holder_key() {
             return Err("A provisioned issuer key is required".into());
         }
         let mut spki = vec![4];
@@ -189,6 +189,7 @@ impl DocumentKind {
         MdocOptions {
             doc_type: identifier.into(),
             name_space: identifier.into(),
+            ..MdocOptions::default()
         }
     }
 
@@ -528,7 +529,7 @@ fn issue_record(
     Ok(Record {
         kind,
         expires: expires.unix_timestamp(),
-        holder: holder.d,
+        holder: *holder.secret_bytes(),
         sd_jwt,
         issuer_signed,
     })

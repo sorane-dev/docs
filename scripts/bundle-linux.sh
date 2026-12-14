@@ -50,6 +50,8 @@ ln -s usr/bin/ibisOffice "$APPDIR/AppRun"
 
 cp crates/ibis-office-app/linux/ibisoffice.desktop "$APPDIR/dev.sorane.Docs.desktop"
 cp crates/ibis-office-app/linux/ibisoffice.desktop "$APPDIR/usr/share/applications/dev.sorane.Docs.desktop"
+mkdir -p "$APPDIR/usr/share/mime/packages"
+cp crates/ibis-office-app/linux/jp.ne.ibis.ibisOffice.mime.xml "$APPDIR/usr/share/mime/packages/dev.sorane.Docs.xml"
 ICONS=crates/ibis-office-app/branding/png
 for size in 16 24 32 48 256; do
 	mkdir -p "$APPDIR/usr/share/icons/hicolor/${size}x${size}/apps"

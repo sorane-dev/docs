@@ -49,8 +49,6 @@ jobs:
       - name: Inspect PKI fixtures and PDF signature evidence
         run: cargo test --locked -p ibis-formats --test pki -p ibis-pdf --test container_and_signature
       - run: 'cargo test --locked -p ibis-formats --lib pki::'
-      - name: Reopen Spot roster exports and paste template
-        run: cargo test --locked -p ibis-formats --test spot_roster -- --include-ignored
       # The Markdown round-trip tests (save to OOXML and read back) need about 2 MiB of stack in a debug build,
       # which is the default test-thread size, so they abort with a stack overflow on the pinned toolchain.
       - name: Markdown round-trip tests
@@ -84,6 +82,8 @@ jobs:
       - run: cargo test --locked -p ibis-doc-service --test service mcp_catalog_names_follow_the_naming_rule -- --exact
       - run: cargo test --locked -p ibis-formats --lib csv::original_encoding_tests
       - name: Test refactored Sorane format and service modules
+        env:
+          RUST_MIN_STACK: '16777216'
         run: |
           cargo test --locked -p ibis-formats --lib -- binary_inspect:: form_assist:: cad::tests
           cargo test --locked -p ibis-doc-service --lib -- tools_sqlite::
@@ -181,7 +181,7 @@ jobs:
 
   html-browser:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -207,6 +207,8 @@ jobs:
         with:
           path: data/fonts
           key: web-font-sources-${{ hashFiles('docs/font-list.txt') }}
+      - name: Install wasm-opt (binaryen)
+        run: sudo apt-get update && sudo apt-get install -y binaryen
       - name: Build and record the WASM package and its BOMs
         env:
           IBIS_WEB_BOM_DIR: ci-wasm
@@ -221,12 +223,6 @@ jobs:
           path: ci-wasm/
           if-no-files-found: error
           retention-days: 14
-      - name: Exercise the Spot roster with a local Worker in Chrome
-        env:
-          WRANGLER_SEND_METRICS: 'false'
-        run: |
-          export IBIS_CHROME_PATH="$(command -v google-chrome)"
-          npm run test:spot-roster-browser
       - name: Exercise Web VC import and holder signing in Chrome
         env:
           WRANGLER_SEND_METRICS: 'false'

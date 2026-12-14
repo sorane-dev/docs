@@ -20,4 +20,5 @@ pub mod picture_cache;
 pub mod text_direction;
 pub mod touch_mode;
 pub mod i18n;
+pub mod scenario_prompt;
 pub mod settings;

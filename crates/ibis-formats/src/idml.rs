@@ -645,6 +645,7 @@ fn build_native_spread_shapes(
                 soft_edge: None,
                 reflection: None,
                 bevel: None,
+                text_box: false,
             }),
             floating: None,
         });
@@ -687,6 +688,7 @@ fn build_native_spread_shapes(
                 soft_edge: None,
                 reflection: None,
                 bevel: None,
+                text_box: is_text,
             }),
             floating: None,
         });

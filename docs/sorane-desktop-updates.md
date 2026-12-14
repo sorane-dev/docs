@@ -1,10 +1,40 @@
 # Docs desktop updates
 
-The fork does not yet ship an enabled update channel. The code now has an
+The built-in stable update channel is disabled. The application has an
 Ed25519 verifier for a stable-channel manifest and checks the exact signed
 artifact length and SHA-256. A fixed GitHub Releases origin supplies both
 metadata and artifacts; the signed manifest contains only filenames, never
 arbitrary download URLs. No key is learned from the network or environment.
+
+## Linux x64 preview updates
+
+The opt-in command uses the published `sorane-linux-v…-buildN` prereleases in
+`sorane-dev/docs`. It requires Python 3, an authenticated GitHub CLI with
+`gh attestation verify` and its signer and source flags, and a user-owned
+AppImage on a writable filesystem with hard links and user extended attributes.
+Close soraneDocs before applying the update.
+
+On first use, read your installed build number in **Help → About**. For example,
+with build 1872 installed at `~/Applications/soraneDocs.AppImage`:
+
+```sh
+scripts/update-linux-preview.py ~/Applications/soraneDocs.AppImage --current-build 1872
+scripts/update-linux-preview.py ~/Applications/soraneDocs.AppImage --current-build 1872 --apply
+```
+
+The first command only checks for an update. The second downloads the ZIP and
+attestation bundle if a newer build is available. It checks the extracted
+AppImage against the pinned CI builder and the preview tag's source commit on
+`refs/heads/sorane` before replacing the installed file. Coordinate changes to
+the pinned builder in `desktop-ci.yml` and the updater script.
+
+Subsequent runs can omit `--current-build` because the script records the new
+build in an extended attribute on the AppImage. If the attribute is lost when
+copying the file, use the build number from About again. Each update keeps the
+immediately preceding AppImage beside the installed file as
+`soraneDocs.AppImage.previous`. To restore it, close Docs and move that file
+over the installed AppImage. The command downloads the full ZIP and leaves
+launching Docs to the user.
 
 ## Preparing metadata
 

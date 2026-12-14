@@ -323,6 +323,75 @@ fn render_pmtiles(data: &[u8]) -> Result<(String, Option<String>), Error> {
     Ok((md, svg))
 }
 
+fn walk_3d_tiles(
+    node: &Value,
+    depth: usize,
+    total: &mut usize,
+    max_depth: &mut usize,
+    refine_modes: &mut std::collections::BTreeSet<String>,
+    content_exts: &mut std::collections::BTreeSet<String>,
+    min_err: &mut Option<f64>,
+    max_err: &mut Option<f64>,
+) {
+    if depth > 16 || *total >= 4096 {
+        return;
+    }
+    *total += 1;
+    *max_depth = (*max_depth).max(depth);
+    if let Some(ref_mode) = node.get("refine").and_then(|v| v.as_str()) {
+        refine_modes.insert(ref_mode.to_string());
+    }
+    if let Some(err) = node.get("geometricError").and_then(|v| v.as_f64())
+        && err.is_finite()
+    {
+        *min_err = Some(min_err.map_or(err, |m| m.min(err)));
+        *max_err = Some(max_err.map_or(err, |m| m.max(err)));
+    }
+    if let Some(uri) = node
+        .get("content")
+        .and_then(|c| c.get("uri").or_else(|| c.get("url")))
+        .and_then(|v| v.as_str())
+    {
+        let clean = uri.split('?').next().unwrap_or(uri);
+        if let Some((_, ext)) = clean.rsplit_once('.') {
+            content_exts.insert(ext.to_ascii_lowercase());
+        }
+    }
+    if let Some(children) = node.get("children").and_then(|c| c.as_array()) {
+        for child in children.iter().take(512) {
+            walk_3d_tiles(
+                child,
+                depth + 1,
+                total,
+                max_depth,
+                refine_modes,
+                content_exts,
+                min_err,
+                max_err,
+            );
+        }
+    }
+}
+
+fn extract_3d_tiles_region_deg(root: &Value) -> Option<[f64; 4]> {
+    let reg = root
+        .get("boundingVolume")
+        .and_then(|bv| bv.get("region"))
+        .and_then(|r| r.as_array())?;
+    if reg.len() < 4 {
+        return None;
+    }
+    let west = reg[0].as_f64()?.to_degrees();
+    let south = reg[1].as_f64()?.to_degrees();
+    let east = reg[2].as_f64()?.to_degrees();
+    let north = reg[3].as_f64()?.to_degrees();
+    if [west, south, east, north].iter().all(|v| v.is_finite()) {
+        Some([west, south, east, north])
+    } else {
+        None
+    }
+}
+
 fn render_3d_tileset(data: &[u8]) -> Result<(String, Option<String>), Error> {
     let val: Value = serde_json::from_slice(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data))
         .map_err(|e| Error::new(format!("Invalid 3D Tiles tileset.json: {e}")))?;
@@ -335,19 +404,53 @@ fn render_3d_tileset(data: &[u8]) -> Result<(String, Option<String>), Error> {
         .get("geometricError")
         .map(|v| v.to_string())
         .unwrap_or_else(|| "-".to_string());
-    let children_cnt = val
-        .get("root")
+    let root = val.get("root");
+    let children_cnt = root
         .and_then(|r| r.get("children"))
         .and_then(|c| c.as_array())
         .map(|a| a.len())
         .unwrap_or(0);
+
+    let mut total_tiles = 0usize;
+    let mut max_depth = 0usize;
+    let mut refine_modes = std::collections::BTreeSet::new();
+    let mut content_exts = std::collections::BTreeSet::new();
+    let mut min_err = None;
+    let mut max_err = None;
+    if let Some(r) = root {
+        walk_3d_tiles(
+            r,
+            0,
+            &mut total_tiles,
+            &mut max_depth,
+            &mut refine_modes,
+            &mut content_exts,
+            &mut min_err,
+            &mut max_err,
+        );
+    }
 
     let mut md = String::from("# OGC 3D Tiles (`tileset.json`)\n\n");
     md.push_str("| 項目 | 値 |\n| --- | --- |\n");
     let _ = writeln!(md, "| 3D Tiles バージョン | `{}` |", escape_md_cell(ver));
     let _ = writeln!(md, "| 幾何誤差 (geometricError) | `{}` |", escape_md_cell(&err));
     let _ = writeln!(md, "| ルート子タイル数 | {} |", children_cnt);
-    Ok((md, None))
+    let _ = writeln!(md, "| 走査タイル総数 / 最大深度 | {} / {} |", total_tiles, max_depth);
+    if !refine_modes.is_empty() {
+        let modes: Vec<&str> = refine_modes.iter().map(String::as_str).collect();
+        let _ = writeln!(md, "| Refine 方式 | `{}` |", modes.join(", "));
+    }
+    if !content_exts.is_empty() {
+        let exts: Vec<&str> = content_exts.iter().map(String::as_str).collect();
+        let _ = writeln!(md, "| コンテンツ形式 | `{}` |", exts.join(", "));
+    }
+    if let (Some(lo), Some(hi)) = (min_err, max_err) {
+        let _ = writeln!(md, "| タイル geometricError 範囲 | `{lo}` 〜 `{hi}` |");
+    }
+    let svg = root
+        .and_then(extract_3d_tiles_region_deg)
+        .map(|env| render_bbox_svg("3D Tiles Region", env));
+    Ok((md, svg))
 }
 
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {
@@ -358,6 +461,10 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         Ok(render_bbox_svg(title, env))
     } else if is_pmtiles(data) {
         Ok(render_pmtiles(data)?.1.unwrap_or_default())
+    } else if is_3d_tileset(data) {
+        render_3d_tileset(data)?
+            .1
+            .ok_or_else(|| Error::new("3D Tiles tileset.json has no boundingVolume.region"))
     } else {
         Err(Error::new("SVG preview is not available for this cloud GIS file"))
     }
@@ -441,9 +548,15 @@ mod tests {
         assert!(md.contains("z0"));
         assert!(md.contains("z14"));
 
-        let tileset = r#"{"asset":{"version":"1.1"},"geometricError":500,"root":{"boundingVolume":{"region":[2.4,0.6,2.41,0.61,0,100]},"geometricError":100,"children":[]}}"#.as_bytes();
+        let tileset = r#"{"asset":{"version":"1.1"},"geometricError":500,"root":{"refine":"REPLACE","boundingVolume":{"region":[2.4,0.6,2.41,0.61,0,100]},"geometricError":100,"content":{"uri":"root.b3dm"},"children":[{"geometricError":25,"content":{"uri":"child.glb"}}]}} "#.trim().as_bytes();
         assert!(is_3d_tileset(tileset));
-        assert!(to_markdown(tileset).unwrap().contains("OGC 3D Tiles"));
+        let md = to_markdown(tileset).unwrap();
+        assert!(md.contains("OGC 3D Tiles"));
+        assert!(md.contains("2 / 1"));
+        assert!(md.contains("REPLACE"));
+        assert!(md.contains("b3dm, glb"));
+        let svg = to_svg(tileset).unwrap();
+        assert!(svg.contains("3D Tiles Region"));
     }
 
     #[test]

@@ -1,0 +1,17 @@
+[package]
+name = "sorane-etax"
+description = "NTA e-Tax (.xtx) envelope builder, deduction certificate XML parser, and pure-Rust XML-DSig signer."
+version.workspace = true
+edition.workspace = true
+license = "AGPL-3.0-only"
+publish.workspace = true
+
+[dependencies]
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+sorane-egov-filing.workspace = true
+
+[dev-dependencies]
+ibis-ooxml.workspace = true
+rsa = { version = "0.9.8", default-features = false, features = ["std", "sha2", "u64_digit"] }
+sha2 = { version = "0.10", features = ["oid"] }

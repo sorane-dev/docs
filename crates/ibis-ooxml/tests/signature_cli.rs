@@ -43,7 +43,7 @@ fn missing_file_is_an_error() {
 fn explicit_time_and_anchor_produce_only_candidate_observations() {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signatures/synthetic-signed.docx");
     let package = Package::open(std::fs::read(&fixture).unwrap()).unwrap();
-    let cert = ibis_ooxml::signatures::extract_single_embedded_certificate(&package, "_xmlsignatures/sig1.xml").unwrap();
+    let cert = ibis_ooxml::signature::pki::extract_single_embedded_certificate(&package, "_xmlsignatures/sig1.xml").unwrap();
     let path = std::env::temp_dir().join(format!("ibis-signature-cli-anchor-{}.der", std::process::id()));
     std::fs::write(&path, cert).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_ibis-signature-inspect"))
@@ -64,7 +64,7 @@ fn supplied_crl_is_reported_without_a_revocation_verdict() {
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signatures");
     let mut package = Package::open(std::fs::read(fixtures.join("synthetic-signed.docx")).unwrap()).unwrap();
     let signature = "_xmlsignatures/sig1.xml";
-    let previous = ibis_ooxml::signatures::extract_single_embedded_certificate(&package, signature).unwrap();
+    let previous = ibis_ooxml::signature::pki::extract_single_embedded_certificate(&package, signature).unwrap();
     let leaf = std::fs::read(fixtures.join("crl-leaf.der")).unwrap();
     let xml = String::from_utf8(package.read(signature).unwrap()).unwrap();
     let changed = xml.replace(&ibis_ooxml::base64::encode(&previous), &ibis_ooxml::base64::encode(&leaf));
@@ -217,7 +217,7 @@ fn xades_certificate_digest_is_reported_as_unauthenticated() {
     assert!(text.contains("XAdES SigningCertificateV2 digest: matches embedded certificate; NOT AUTHENTICATED"));
     let mut package = Package::open(std::fs::read(fixture).unwrap()).unwrap();
     let part = "_xmlsignatures/sig1.xml";
-    let cert = ibis_ooxml::signatures::extract_single_embedded_certificate(&package, part).unwrap();
+    let cert = ibis_ooxml::signature::pki::extract_single_embedded_certificate(&package, part).unwrap();
     let expected = ibis_ooxml::base64::encode(&Sha256::digest(&cert));
     let xml = String::from_utf8(package.read(part).unwrap()).unwrap();
     let changed = xml.replace(&expected, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
@@ -266,7 +266,7 @@ fn ec_chain_and_crl_are_reported_without_trust_verdicts() {
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signatures");
     let mut package = Package::open(std::fs::read(fixtures.join("ecdsa-p256-signed.docx")).unwrap()).unwrap();
     let signature = "_xmlsignatures/sig1.xml";
-    let previous = ibis_ooxml::signatures::extract_single_embedded_certificate(&package, signature).unwrap();
+    let previous = ibis_ooxml::signature::pki::extract_single_embedded_certificate(&package, signature).unwrap();
     let leaf = std::fs::read(fixtures.join("ec-leaf.der")).unwrap();
     let xml = String::from_utf8(package.read(signature).unwrap()).unwrap();
     let changed = xml.replace(&ibis_ooxml::base64::encode(&previous), &ibis_ooxml::base64::encode(&leaf));
@@ -329,7 +329,7 @@ fn rsa_sha384_and_sha512_signature_and_crl_are_reported_without_trust() {
         assert!(text.contains("Certificate trust: NOT EVALUATED"));
         let mut package = Package::open(std::fs::read(fixture).unwrap()).unwrap();
         let part = "_xmlsignatures/sig1.xml";
-        let old = ibis_ooxml::signatures::extract_single_embedded_certificate(&package, part).unwrap();
+        let old = ibis_ooxml::signature::pki::extract_single_embedded_certificate(&package, part).unwrap();
         let leaf = std::fs::read(fixtures.join(format!("rsa-sha{bits}-leaf.der"))).unwrap();
         let xml = String::from_utf8(package.read(part).unwrap()).unwrap();
         let changed = xml.replace(&ibis_ooxml::base64::encode(&old), &ibis_ooxml::base64::encode(&leaf));
@@ -383,7 +383,7 @@ fn rsa_pss_certificate_and_crl_candidates_are_not_trust_verdicts() {
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signatures");
     let mut package = Package::open(std::fs::read(fixtures.join("rsa-pss-sha256-signed.docx")).unwrap()).unwrap();
     let part = "_xmlsignatures/sig1.xml";
-    let old = ibis_ooxml::signatures::extract_single_embedded_certificate(&package, part).unwrap();
+    let old = ibis_ooxml::signature::pki::extract_single_embedded_certificate(&package, part).unwrap();
     let leaf = std::fs::read(fixtures.join("pss-normal-leaf.der")).unwrap();
     let xml = String::from_utf8(package.read(part).unwrap()).unwrap();
     let changed = xml.replace(&ibis_ooxml::base64::encode(&old), &ibis_ooxml::base64::encode(&leaf));
@@ -441,7 +441,7 @@ fn p384_document_chain_and_crl_are_reported_without_trust() {
     assert!(text.contains("ECDSA P-384 SHA-384: matches; certificate is untrusted"));
     let mut package = Package::open(std::fs::read(fixture).unwrap()).unwrap();
     let part = "_xmlsignatures/sig1.xml";
-    let old = ibis_ooxml::signatures::extract_single_embedded_certificate(&package, part).unwrap();
+    let old = ibis_ooxml::signature::pki::extract_single_embedded_certificate(&package, part).unwrap();
     let leaf = std::fs::read(fixtures.join("p384-normal-leaf.der")).unwrap();
     let xml = String::from_utf8(package.read(part).unwrap()).unwrap();
     let changed = xml.replace(&ibis_ooxml::base64::encode(&old), &ibis_ooxml::base64::encode(&leaf));
@@ -538,7 +538,7 @@ fn certificate_location_hints_do_not_trigger_loopback_fetches() {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signatures/location-hints-signed.docx");
     let mut package = Package::open(std::fs::read(fixture).unwrap()).unwrap();
     let part = "_xmlsignatures/sig1.xml";
-    let old = ibis_ooxml::signatures::extract_single_embedded_certificate(&package, part).unwrap();
+    let old = ibis_ooxml::signature::pki::extract_single_embedded_certificate(&package, part).unwrap();
     let mut cert = Certificate::from_der(&old).unwrap();
     let (_, mut aia) = cert.tbs_certificate.get::<AuthorityInfoAccessSyntax>().unwrap().unwrap();
     aia.0[0].access_location = GeneralName::UniformResourceIdentifier(Ia5String::new(&uri).unwrap());
@@ -565,7 +565,7 @@ fn supplied_ocsp_is_reported_without_a_revocation_verdict() {
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signatures");
     let mut package = Package::open(std::fs::read(fixtures.join("synthetic-signed.docx")).unwrap()).unwrap();
     let signature = "_xmlsignatures/sig1.xml";
-    let previous = ibis_ooxml::signatures::extract_single_embedded_certificate(&package, signature).unwrap();
+    let previous = ibis_ooxml::signature::pki::extract_single_embedded_certificate(&package, signature).unwrap();
     let leaf = std::fs::read(fixtures.join("ocsp-leaf.der")).unwrap();
     let xml = String::from_utf8(package.read(signature).unwrap()).unwrap();
     let changed = xml.replace(&ibis_ooxml::base64::encode(&previous), &ibis_ooxml::base64::encode(&leaf));
@@ -641,7 +641,7 @@ fn certificate_policy_claims_are_not_policy_validation() {
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signatures");
     let mut package = Package::open(std::fs::read(fixtures.join("synthetic-signed.docx")).unwrap()).unwrap();
     let part = "_xmlsignatures/sig1.xml";
-    let old = ibis_ooxml::signatures::extract_single_embedded_certificate(&package, part).unwrap();
+    let old = ibis_ooxml::signature::pki::extract_single_embedded_certificate(&package, part).unwrap();
     let cert = std::fs::read(fixtures.join("certificate-policies.der")).unwrap();
     let xml = String::from_utf8(package.read(part).unwrap()).unwrap();
     let changed = xml.replace(&ibis_ooxml::base64::encode(&old), &ibis_ooxml::base64::encode(&cert));

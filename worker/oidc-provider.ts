@@ -89,51 +89,106 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
+export interface OidcJwtVerifierEntry {
+  matchesJwk: (jwk: JwkKeyEntry) => boolean;
+  verify: (jwk: JwkKeyEntry, signingInput: Uint8Array, signature: Uint8Array) => Promise<boolean>;
+}
+
+const DEFAULT_OIDC_JWT_VERIFIERS: Record<string, OidcJwtVerifierEntry> = {
+  RS256: {
+    matchesJwk: (k) => k.kty === 'RSA',
+    verify: async (jwk, data, sig) => {
+      const key = await crypto.subtle.importKey(
+        'jwk',
+        jwk,
+        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+        false,
+        ['verify'],
+      );
+      return crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, key, toArrayBuffer(sig), toArrayBuffer(data));
+    },
+  },
+  PS256: {
+    matchesJwk: (k) => k.kty === 'RSA',
+    verify: async (jwk, data, sig) => {
+      const key = await crypto.subtle.importKey(
+        'jwk',
+        jwk,
+        { name: 'RSA-PSS', hash: 'SHA-256' },
+        false,
+        ['verify'],
+      );
+      return crypto.subtle.verify({ name: 'RSA-PSS', saltLength: 32 }, key, toArrayBuffer(sig), toArrayBuffer(data));
+    },
+  },
+  ES256: {
+    matchesJwk: (k) => k.kty === 'EC' && k.crv === 'P-256',
+    verify: async (jwk, data, sig) => {
+      const key = await crypto.subtle.importKey(
+        'jwk',
+        jwk,
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        false,
+        ['verify'],
+      );
+      return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, toArrayBuffer(sig), toArrayBuffer(data));
+    },
+  },
+  ES384: {
+    matchesJwk: (k) => k.kty === 'EC' && k.crv === 'P-384',
+    verify: async (jwk, data, sig) => {
+      const key = await crypto.subtle.importKey(
+        'jwk',
+        jwk,
+        { name: 'ECDSA', namedCurve: 'P-384' },
+        false,
+        ['verify'],
+      );
+      return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-384' }, key, toArrayBuffer(sig), toArrayBuffer(data));
+    },
+  },
+  EdDSA: {
+    matchesJwk: (k) => k.kty === 'OKP' && k.crv === 'Ed25519',
+    verify: async (jwk, data, sig) => {
+      const key = await crypto.subtle.importKey(
+        'jwk',
+        jwk,
+        { name: 'Ed25519' },
+        false,
+        ['verify'],
+      );
+      return crypto.subtle.verify({ name: 'Ed25519' }, key, toArrayBuffer(sig), toArrayBuffer(data));
+    },
+  },
+};
+
 async function verifyJwtSignature(
   signingInput: string,
   signatureB64: string,
   header: { alg?: string; kid?: string },
   jwks: OidcJwks,
+  customVerifiers?: Record<string, OidcJwtVerifierEntry>,
 ): Promise<void> {
   const alg = header.alg;
-  if (alg !== 'RS256' && alg !== 'ES256') {
+  const verifier = (alg && customVerifiers?.[alg]) || (alg && DEFAULT_OIDC_JWT_VERIFIERS[alg]);
+  if (!alg || !verifier) {
     throw new Error(`Unsupported OIDC ID Token alg: ${String(alg)}`);
   }
 
   const candidates = jwks.keys.filter((k) => {
     if (header.kid && k.kid && k.kid !== header.kid) return false;
-    if (alg === 'RS256') return k.kty === 'RSA';
-    return k.kty === 'EC' && k.crv === 'P-256';
+    return verifier.matchesJwk(k);
   });
   if (candidates.length === 0) {
     throw new Error(`No matching JWKS key found for kid=${header.kid ?? 'none'} alg=${alg}`);
   }
 
-  const dataBytes = toArrayBuffer(new TextEncoder().encode(signingInput));
-  const sigBytes = toArrayBuffer(base64UrlDecodeBytes(signatureB64));
+  const dataBytes = new TextEncoder().encode(signingInput);
+  const sigBytes = base64UrlDecodeBytes(signatureB64);
 
   for (const jwk of candidates) {
     try {
-      const key = alg === 'RS256'
-        ? await crypto.subtle.importKey(
-          'jwk',
-          jwk,
-          { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-          false,
-          ['verify'],
-        )
-        : await crypto.subtle.importKey(
-          'jwk',
-          jwk,
-          { name: 'ECDSA', namedCurve: 'P-256' },
-          false,
-          ['verify'],
-        );
-
-      const ok = alg === 'RS256'
-        ? await crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, key, sigBytes, dataBytes)
-        : await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, sigBytes, dataBytes);
-
+      const ok = await verifier.verify(jwk, dataBytes, sigBytes);
       if (ok) return;
     } catch {
       // Try next candidate key
@@ -154,6 +209,7 @@ export async function verifyOidcIdToken(
     jwksUri?: string;
     fetchImpl?: FetchLike;
     nowSec?: number;
+    customVerifiers?: Record<string, OidcJwtVerifierEntry>;
   },
 ): Promise<VerifiedOidcIdentity> {
   const parts = idToken.split('.');
@@ -206,7 +262,7 @@ export async function verifyOidcIdToken(
     jwks = (await res.json()) as OidcJwks;
   }
 
-  await verifyJwtSignature(`${headerPart}.${payloadPart}`, sigPart, header, jwks);
+  await verifyJwtSignature(`${headerPart}.${payloadPart}`, sigPart, header, jwks, options.customVerifiers);
 
   const sub = typeof claims.sub === 'string' ? claims.sub : '';
   if (!sub) {

@@ -39,6 +39,7 @@ pub(crate) const SIDEBARS: &[SidebarDef] = &[
     sidebar_def!("sidebar.variant-input", "sidebar.variant-input", Right, G::Review, Pane, panels: &["variant_input_panel"], cmd: None, open: Some(open_variant_input), start: false, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.thesaurus", "sidebar.thesaurus", Right, G::Review, Pane, panels: &["sheet_thesaurus_panel"], cmd: Some("xlsx.thesaurus"), open: Some(by_format), start: true, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.accessibility", "sidebar.accessibility", Right, G::Review, Pane, panels: &["xlsx_accessibility_panel"], cmd: Some("review.accessibility-check"), open: None, start: true, available: always, key: None, toolbar: None),
+    sidebar_def!("sidebar.verifiable-credentials", "sidebar.verifiable-credentials", Right, G::Document, Pane, panels: &["verifiable_credentials_sidebar_panel"], cmd: Some("xlsx.show-verifiable-credentials"), open: None, start: true, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.machine-readability", "sidebar.machine-readability", Right, G::Review, Pane, panels: &["machine_readability_panel"], cmd: Some("xlsx.machine-readability-check"), open: None, start: true, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.data-cleanse", "sidebar.data-cleanse", Right, G::Review, Pane, panels: &["data_cleanse_panel"], cmd: Some("xlsx.data-cleanse.title"), open: None, start: true, available: always, key: None, toolbar: None),
     // Right pane: drawing and settings.

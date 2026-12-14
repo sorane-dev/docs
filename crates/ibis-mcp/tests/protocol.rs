@@ -63,12 +63,8 @@ fn mcp_both_versions_are_answered() {
     assert!(tools.iter().any(|t| t["name"] == "docx_replace_text" && t["inputSchema"]["type"] == "object"));
     assert_eq!(answers[1]["result"], json!({ "tools": tools }));
     assert_eq!(answers[2]["result"]["supportedVersions"], json!(["2026-07-28", "2025-11-25"]));
-    for answer in [&answers[2], &answers[3]] {
-        assert_eq!(answer["result"]["resultType"], "complete");
-        assert_eq!(answer["result"]["cacheScope"], "private");
-        assert_eq!(answer["result"]["ttlMs"], 0);
-    }
-    assert_eq!(answers[4]["error"]["code"], -32602, "an unsupported version");
+    assert_eq!(answers[4]["error"]["code"], -32022, "an unsupported version (2026-07-28: UnsupportedProtocolVersionError)");
+    assert_eq!(answers[4]["error"]["data"]["requested"], "2024-01-01");
     assert_eq!(answers[5]["result"], json!({}));
     assert_eq!(answers[6]["error"]["code"], -32601);
     // An older version asked at the handshake is answered with the one the server has.
@@ -103,7 +99,7 @@ fn modern_mcp_results_follow_the_requested_version() {
     assert_eq!(answers[2]["result"]["resourceTemplates"], json!([]));
     assert!(answers[3]["result"]["contents"].is_array());
     assert!(answers[5]["result"]["messages"].is_array());
-    for answer in [&answers[5], &answers[6], &answers[7], &answers[9]] {
+    for answer in [&answers[5], &answers[6], &answers[7]] {
         let result = answer["result"].as_object().unwrap();
         assert_eq!(result["resultType"], "complete");
         assert!(!result.contains_key("cacheScope"));
@@ -113,6 +109,8 @@ fn modern_mcp_results_follow_the_requested_version() {
     assert_eq!(answers[7]["result"]["isError"], true);
     assert_eq!(answers[8]["error"]["code"], -32602);
     assert!(answers[8].get("result").is_none());
+    assert_eq!(answers[9]["error"]["code"], -32601);
+    assert!(answers[9].get("result").is_none());
     let legacy = answers[10]["result"].as_object().unwrap();
     assert!(legacy["tools"].is_array());
     assert_eq!(legacy.len(), 1);

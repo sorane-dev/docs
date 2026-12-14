@@ -2,129 +2,25 @@
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Root, Sizable as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::Root;
 use gpui_kit::*;
 use ibis_doc_model::ai_sheet::{parse_cell_range, resolve_sheet_slide};
 
-use super::{ContentSearchHit, Folder, FolderReference, ReferencePosition, extension, read_text};
+use super::{Folder, FolderReference, ReferencePosition, extension, read_text};
 use crate::editor::BaseEditor;
 use crate::file_actions::resolve_builtin_help_link;
 use crate::i18n::text;
 use crate::with_format;
 
 const MAX_HISTORY: usize = 64;
-const MAX_CONTENT_HITS: usize = 80;
-
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum SearchMode {
-    #[default]
-    Files,
-    Content,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum TreeRow {
-    Dir {
-        path: String,
-        name: String,
-        depth: usize,
-        collapsed: bool,
-    },
-    File {
-        path: String,
-        name: String,
-        depth: usize,
-    },
-}
-
-#[derive(Default)]
-struct DirNode {
-    dirs: BTreeMap<String, DirNode>,
-    files: Vec<(String, String)>,
-}
-
-pub(super) fn build_folder_tree_rows(files: &[String], collapsed: &BTreeSet<String>) -> Vec<TreeRow> {
-    let mut root = DirNode::default();
-    let mut has_root_index = false;
-    for path in files {
-        if path == "index.md" {
-            has_root_index = true;
-            continue;
-        }
-        let parts: Vec<&str> = path.split('/').collect();
-        let Some((file_name, dirs)) = parts.split_last() else {
-            continue;
-        };
-        let mut node = &mut root;
-        for dir in dirs {
-            node = node.dirs.entry((*dir).to_owned()).or_default();
-        }
-        node.files.push(((*file_name).to_owned(), path.clone()));
-    }
-
-    fn emit(
-        node: &DirNode,
-        prefix: &str,
-        depth: usize,
-        collapsed: &BTreeSet<String>,
-        out: &mut Vec<TreeRow>,
-    ) {
-        for (name, child) in &node.dirs {
-            let dir_path = if prefix.is_empty() {
-                name.clone()
-            } else {
-                format!("{prefix}/{name}")
-            };
-            let is_collapsed = collapsed.contains(&dir_path);
-            out.push(TreeRow::Dir {
-                path: dir_path.clone(),
-                name: name.clone(),
-                depth,
-                collapsed: is_collapsed,
-            });
-            if !is_collapsed {
-                emit(child, &dir_path, depth + 1, collapsed, out);
-            }
-        }
-        for (name, full_path) in &node.files {
-            out.push(TreeRow::File {
-                path: full_path.clone(),
-                name: name.clone(),
-                depth,
-            });
-        }
-    }
-
-    let mut rows = Vec::new();
-    if has_root_index {
-        rows.push(TreeRow::File {
-            path: "index.md".into(),
-            name: "index.md".into(),
-            depth: 0,
-        });
-    }
-    emit(&root, "", 0, collapsed, &mut rows);
-    rows
-}
 
 pub(crate) struct FolderPane {
     pub(crate) folder: Arc<Folder>,
     pub(crate) use_agent_instructions: bool,
     pub(crate) use_agent_memory: bool,
-    filter: Entity<InputState>,
-    _subscription: Subscription,
-    limit: usize,
-    search_mode: SearchMode,
-    collapsed_dirs: BTreeSet<String>,
-    cached_content_query: String,
-    cached_content_hits: Vec<ContentSearchHit>,
     history: Vec<String>,
     history_index: Option<usize>,
 }
@@ -152,10 +48,12 @@ impl FolderPane {
         self.history_index = Some(self.history.len() - 1);
     }
 
+    #[allow(dead_code)]
     fn can_go_back(&self) -> bool {
         self.history_index.is_some_and(|idx| idx > 0)
     }
 
+    #[allow(dead_code)]
     fn can_go_forward(&self) -> bool {
         self.history_index
             .is_some_and(|idx| idx + 1 < self.history.len())
@@ -166,82 +64,24 @@ impl BaseEditor {
     fn set_folder_pane(
         &mut self,
         folder: Arc<Folder>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(text("folder.filter")));
-        let subscription = cx.subscribe(&filter, |editor, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                if let Some(pane) = editor.folder_pane.as_mut() {
-                    pane.limit = 100;
-                    if pane.search_mode == SearchMode::Content {
-                        let query = pane.filter.read(cx).value().trim().to_owned();
-                        if query != pane.cached_content_query {
-                            pane.cached_content_hits =
-                                pane.folder.search_markdown_content(&query, MAX_CONTENT_HITS);
-                            pane.cached_content_query = query;
-                        }
-                    }
-                }
-                cx.notify();
-            }
-        });
         self.folder_pane = Some(FolderPane {
             folder,
             use_agent_instructions: false,
             use_agent_memory: false,
-            filter,
-            _subscription: subscription,
-            limit: 100,
-            search_mode: SearchMode::Files,
-            collapsed_dirs: BTreeSet::new(),
-            cached_content_query: String::new(),
-            cached_content_hits: Vec::new(),
             history: Vec::new(),
             history_index: None,
         });
         cx.notify();
     }
 
-    fn set_folder_search_mode(
-        &mut self,
-        mode: SearchMode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(pane) = self.folder_pane.as_mut() else {
-            return;
-        };
-        if pane.search_mode == mode {
-            return;
-        }
-        pane.search_mode = mode;
-        pane.limit = 100;
-        let placeholder = match mode {
-            SearchMode::Files => text("folder.filter"),
-            SearchMode::Content => text("folder.filter-content"),
-        };
-        pane.filter.update(cx, |input, cx| {
-            input.set_placeholder(placeholder, window, cx);
-        });
-        if mode == SearchMode::Content {
-            let query = pane.filter.read(cx).value().trim().to_owned();
-            pane.cached_content_hits =
-                pane.folder.search_markdown_content(&query, MAX_CONTENT_HITS);
-            pane.cached_content_query = query;
-        }
-        cx.notify();
-    }
-
     pub(crate) fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::git_workspace::GitWorkspace;
-
-        enum OpenedFolder {
-            Files(Folder),
-            Repository(Box<GitWorkspace>),
+        if crate::window_editors::try_pick_folder_via_factory(cx) {
+            return;
         }
-
-        let picked = cx.prompt_for_paths(PathPromptOptions {
+        let picked = ibis_office_base::scenario_prompt::prompt_for_paths(cx, PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
@@ -257,26 +97,12 @@ impl BaseEditor {
             };
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    if !super::is_obsidian_vault(&path)
-                        && let Some(workspace) = GitWorkspace::for_selected_folder(&path)
-                    {
-                        Ok(OpenedFolder::Repository(Box::new(workspace)))
-                    } else {
-                        Folder::scan(&path).map(OpenedFolder::Files)
-                    }
-                })
+                .spawn(async move { Folder::scan(&path) })
                 .await;
             let _ = this.update_in(cx, |editor, window, cx| match result {
-                Ok(OpenedFolder::Files(folder)) => {
+                Ok(folder) => {
                     editor.reset_ai_folder_context(cx);
                     editor.set_folder_pane(Arc::new(folder), window, cx);
-                }
-                Ok(OpenedFolder::Repository(workspace)) => {
-                    crate::app::open_tab_or_window_with(cx, move |editor, _, cx| {
-                        editor.git_workspace = Some(*workspace);
-                        cx.notify();
-                    })
                 }
                 Err(error) => editor.show_alert(text("folder.error"), error.into(), cx),
             });
@@ -284,29 +110,7 @@ impl BaseEditor {
         .detach();
     }
 
-    fn open_folder_git_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::git_workspace::GitWorkspace;
-
-        let Some(pane) = &self.folder_pane else {
-            return;
-        };
-        let root = pane.folder.root.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let workspace = cx
-                .background_executor()
-                .spawn(async move { GitWorkspace::for_selected_folder(&root) })
-                .await;
-            let _ = this.update(cx, |editor, cx| match workspace {
-                Some(workspace) => crate::app::open_tab_or_window_with(cx, move |editor, _, cx| {
-                    editor.git_workspace = Some(workspace);
-                    cx.notify();
-                }),
-                None => editor.show_alert(text("folder.error"), text("folder.moved"), cx),
-            });
-        })
-        .detach();
-    }
-
+    #[allow(dead_code)]
     fn refresh_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = &self.folder_pane else {
             return;
@@ -329,13 +133,6 @@ impl BaseEditor {
                 match result {
                     Ok(folder) if folder.root == previous.root => {
                         pane.folder = Arc::new(folder);
-                        if pane.search_mode == SearchMode::Content
-                            && !pane.cached_content_query.is_empty()
-                        {
-                            pane.cached_content_hits = pane
-                                .folder
-                                .search_markdown_content(&pane.cached_content_query, MAX_CONTENT_HITS);
-                        }
                         editor.clear_assistant_skill();
                     }
                     Ok(_) => editor.show_alert(text("folder.error"), text("folder.moved"), cx),
@@ -365,6 +162,7 @@ impl BaseEditor {
         !self.loading && !self.is_dirty() && self.current_folder_relative().is_some()
     }
 
+    #[allow(dead_code)]
     fn navigate_folder_history(
         &mut self,
         delta: isize,
@@ -708,339 +506,4 @@ impl BaseEditor {
             }
         }
     }
-
-    pub(crate) fn render_folder_pane(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let pane = self.folder_pane.as_ref()?;
-        let query = pane.filter.read(cx).value().trim().to_lowercase();
-        let active_relative = self.current_folder_relative();
-        let mut rows = div()
-            .id("folder-files")
-            .min_h_0()
-            .flex_1()
-            .overflow_y_scroll();
-
-        if let Some(relative) = active_relative
-            .as_deref()
-            .filter(|path| pane.folder.files.binary_search_by(|file| file.as_str().cmp(path)).is_ok())
-        {
-            let backlinks = pane.folder.markdown_index.backlinks(relative);
-            rows = rows
-                .child(div().px_1().text_sm().child(text("folder.backlinks")))
-                .when(pane.folder.markdown_index.partial, |rows| {
-                    rows.child(div().px_1().text_xs().child(text("folder.backlinks-partial")))
-                })
-                .when(backlinks.is_empty(), |rows| {
-                    rows.child(div().px_1().text_xs().child(text("folder.backlinks-empty")))
-                });
-            for backlink in backlinks {
-                let source = backlink.source.clone();
-                rows = rows.child(
-                    div()
-                        .id(SharedString::from(format!("folder-backlink:{}", source.path)))
-                        .cursor_pointer()
-                        .px_1()
-                        .py_1()
-                        .hover(|row| row.bg(cx.theme().accent))
-                        .child(
-                            div()
-                                .text_sm()
-                                .truncate()
-                                .child(format!("{} · {}", source.path, backlink.line)),
-                        )
-                        .child(div().text_xs().truncate().child(backlink.excerpt.clone()))
-                        .on_click(cx.listener(move |editor, _, window, cx| {
-                            editor.open_folder_reference(&source, window, cx)
-                        })),
-                );
-            }
-            rows = rows.child(div().my_1().h(px(1.)).bg(cx.theme().border));
-        }
-
-        match pane.search_mode {
-            SearchMode::Content => {
-                if query.is_empty() {
-                    rows = rows.child(div().px_1().py_1().text_xs().child(text("folder.search-hint")));
-                } else if pane.cached_content_hits.is_empty() {
-                    rows = rows.child(div().px_1().py_1().text_xs().child(text("folder.search-empty")));
-                } else {
-                    for (index, hit) in pane.cached_content_hits.iter().take(pane.limit).enumerate() {
-                        let path = hit.path.clone();
-                        rows = rows.child(
-                            div()
-                                .id(SharedString::from(format!("folder-hit:{index}:{}", hit.path)))
-                                .cursor_pointer()
-                                .px_1()
-                                .py_1()
-                                .hover(|row| row.bg(cx.theme().accent))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .truncate()
-                                        .child(format!("{} · {}", hit.path, hit.line)),
-                                )
-                                .child(div().text_xs().truncate().child(hit.excerpt.clone()))
-                                .on_click(cx.listener(move |editor, _, window, cx| {
-                                    editor.open_folder_file(&path, window, cx)
-                                })),
-                        );
-                    }
-                }
-            }
-            SearchMode::Files if query.is_empty() => {
-                let tree = build_folder_tree_rows(&pane.folder.files, &pane.collapsed_dirs);
-                let total = tree.len();
-                for row in tree.into_iter().take(pane.limit) {
-                    match row {
-                        TreeRow::Dir {
-                            path,
-                            name,
-                            depth,
-                            collapsed,
-                        } => {
-                            let marker = if collapsed { "▸" } else { "▾" };
-                            let dir_key = path.clone();
-                            rows = rows.child(
-                                div()
-                                    .id(SharedString::from(format!("folder-dir:{path}")))
-                                    .cursor_pointer()
-                                    .pl(px(4. + (depth as f32) * 12.))
-                                    .pr_1()
-                                    .py_1()
-                                    .text_sm()
-                                    .hover(|row| row.bg(cx.theme().accent))
-                                    .child(div().truncate().child(format!("{marker} {name}")))
-                                    .on_click(cx.listener(move |editor, _, _, cx| {
-                                        if let Some(pane) = editor.folder_pane.as_mut() {
-                                            if !pane.collapsed_dirs.remove(&dir_key) {
-                                                pane.collapsed_dirs.insert(dir_key.clone());
-                                            }
-                                            cx.notify();
-                                        }
-                                    })),
-                            );
-                        }
-                        TreeRow::File { path, name, depth } => {
-                            let is_active = active_relative.as_deref() == Some(path.as_str());
-                            rows = rows.child(folder_row(
-                                &path,
-                                &name,
-                                depth,
-                                is_active,
-                                pane.folder.concepts.get(&path).map(|item| &item.review),
-                                cx,
-                            ));
-                        }
-                    }
-                }
-                if total > pane.limit {
-                    rows = rows.child(
-                        Button::new("folder-more")
-                            .ghost()
-                            .small()
-                            .label(text("folder.more"))
-                            .on_click(cx.listener(|editor, _, _, cx| {
-                                if let Some(pane) = editor.folder_pane.as_mut() {
-                                    pane.limit += 100;
-                                }
-                                cx.notify();
-                            })),
-                    );
-                }
-            }
-            SearchMode::Files => {
-                let mut matches = pane
-                    .folder
-                    .files
-                    .iter()
-                    .filter(|path| pane.folder.matches(path, &query));
-                for path in matches.by_ref().take(pane.limit) {
-                    let is_active = active_relative.as_deref() == Some(path.as_str());
-                    rows = rows.child(folder_row(
-                        path,
-                        path,
-                        0,
-                        is_active,
-                        pane.folder.concepts.get(path).map(|item| &item.review),
-                        cx,
-                    ));
-                }
-                if matches.next().is_some() {
-                    rows = rows.child(
-                        Button::new("folder-more")
-                            .ghost()
-                            .small()
-                            .label(text("folder.more"))
-                            .on_click(cx.listener(|editor, _, _, cx| {
-                                if let Some(pane) = editor.folder_pane.as_mut() {
-                                    pane.limit += 100;
-                                }
-                                cx.notify();
-                            })),
-                    );
-                }
-            }
-        }
-
-        let name = pane.folder.name();
-        let can_back = pane.can_go_back();
-        let can_forward = pane.can_go_forward();
-        let mode = pane.search_mode;
-        Some(
-            v_flex()
-                .w(px(240.))
-                .flex_shrink_0()
-                .min_h_0()
-                .border_r_1()
-                .border_color(cx.theme().border)
-                .p_2()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
-                        .child(
-                            Button::new("folder-back")
-                                .ghost()
-                                .xsmall()
-                                .disabled(!can_back)
-                                .label("←")
-                                .tooltip(text("folder.nav-back"))
-                                .on_click(cx.listener(|editor, _, window, cx| {
-                                    editor.navigate_folder_history(-1, window, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("folder-forward")
-                                .ghost()
-                                .xsmall()
-                                .disabled(!can_forward)
-                                .label("→")
-                                .tooltip(text("folder.nav-forward"))
-                                .on_click(cx.listener(|editor, _, window, cx| {
-                                    editor.navigate_folder_history(1, window, cx)
-                                })),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .child(
-                            Button::new("folder-refresh")
-                                .ghost()
-                                .xsmall()
-                                .label(text("folder.refresh"))
-                                .on_click(cx.listener(|editor, _, window, cx| {
-                                    editor.refresh_folder(window, cx)
-                                })),
-                        )
-                        .when(pane.folder.has_git, |bar| {
-                            bar.child(
-                                Button::new("folder-git")
-                                    .ghost()
-                                    .xsmall()
-                                    .label(text("folder.git"))
-                                    .on_click(cx.listener(|editor, _, window, cx| {
-                                        editor.open_folder_git_workspace(window, cx)
-                                    })),
-                            )
-                        })
-                        .child(
-                            Button::new("folder-close")
-                                .ghost()
-                                .xsmall()
-                                .label(text("folder.close"))
-                                .on_click(cx.listener(|editor, _, _, cx| {
-                                    editor.reset_ai_folder_context(cx);
-                                    editor.folder_pane = None;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .child(
-                            Button::new("folder-mode-files")
-                                .xsmall()
-                                .when(mode != SearchMode::Files, |btn| btn.ghost())
-                                .label(text("folder.mode-files"))
-                                .on_click(cx.listener(|editor, _, window, cx| {
-                                    editor.set_folder_search_mode(SearchMode::Files, window, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("folder-mode-content")
-                                .xsmall()
-                                .when(mode != SearchMode::Content, |btn| btn.ghost())
-                                .label(text("folder.mode-content"))
-                                .on_click(cx.listener(|editor, _, window, cx| {
-                                    editor.set_folder_search_mode(SearchMode::Content, window, cx)
-                                })),
-                        ),
-                )
-                .child(Input::new(&pane.filter).small())
-                .when(pane.folder.truncated || pane.folder.skipped > 0, |pane| {
-                    pane.child(div().text_xs().child(text("folder.partial")))
-                })
-                .child(rows)
-                .into_any_element(),
-        )
-    }
-}
-
-fn folder_row(
-    path: &str,
-    label: &str,
-    depth: usize,
-    active: bool,
-    review: Option<&ibis_formats::okf::Review>,
-    cx: &mut Context<BaseEditor>,
-) -> impl IntoElement {
-    use ibis_formats::okf::{Freshness, Trust};
-
-    let path = path.to_owned();
-    let label = label.to_owned();
-    div()
-        .id(SharedString::from(path.clone()))
-        .cursor_pointer()
-        .pl(px(4. + (depth as f32) * 12.))
-        .pr_1()
-        .py_1()
-        .text_sm()
-        .when(active, |row| row.bg(cx.theme().secondary))
-        .hover(|row| row.bg(cx.theme().accent))
-        .child(div().truncate().child(label))
-        .when_some(review, |row, review| {
-            let trust = text(match review.trust {
-                Trust::Unverified => "folder.okf.unverified",
-                Trust::MachineConfirmed => "folder.okf.machine-confirmed",
-                Trust::HumanReviewed => "folder.okf.human-reviewed",
-            });
-            let freshness = text(match review.freshness() {
-                Freshness::Unspecified => "folder.okf.unspecified",
-                Freshness::Fresh => "folder.okf.fresh",
-                Freshness::Stale => "folder.okf.stale",
-                Freshness::Malformed => "folder.okf.malformed",
-            });
-            let mut details = format!("{trust} · {freshness}");
-            if let Some((by, at)) = &review.verifier {
-                details.push_str(&format!("\n{by} · {at}"));
-            }
-            if let Some(deadline) = review.stale_after.as_ref().and_then(|value| value.as_str()) {
-                details.push_str(&format!("\n{} {deadline}", text("folder.okf.deadline")));
-            }
-            row.tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(details.clone()).build(window, cx)
-            })
-            .child(div().text_xs().child(format!("{trust} · {freshness}")))
-            .when(review.malformed_generation, |row| {
-                row.child(div().text_xs().child(text("folder.okf.malformed-generation")))
-            })
-            .when_some(review.verifier.as_ref(), |row, (by, at)| {
-                row.child(div().text_xs().truncate().child(format!("{by} · {at}")))
-            })
-        })
-        .on_click(
-            cx.listener(move |editor, _, window, cx| editor.open_folder_file(&path, window, cx)),
-        )
 }

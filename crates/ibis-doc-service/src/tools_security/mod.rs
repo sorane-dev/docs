@@ -719,10 +719,149 @@ fn get_dlp_policy(service: &mut Service, args: &Value) -> Result<Value, ToolErro
     }))
 }
 
+fn preflight_egov_submission(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    crate::edit::only_known(args, &["path", "paths"])?;
+    let mut raw_paths: Vec<String> = Vec::new();
+    if let Some(single) = args.opt_str("path")? {
+        raw_paths.push(single.to_string());
+    }
+    if let Some(arr) = args.get("paths") {
+        let items = arr.as_array().ok_or_else(|| {
+            ToolError::new("invalid_params", "'paths' must be an array of file paths")
+        })?;
+        for item in items {
+            let p = item.as_str().ok_or_else(|| {
+                ToolError::new("invalid_params", "each entry in 'paths' must be a string")
+            })?;
+            raw_paths.push(p.to_string());
+        }
+    }
+    if raw_paths.is_empty() {
+        return Err(ToolError::new(
+            "invalid_params",
+            "provide 'path' or 'paths' with at least one file to check",
+        ));
+    }
+    if raw_paths.len() > 256 {
+        return Err(ToolError::new(
+            "invalid_params",
+            "too many files for e-Gov preflight (max 256)",
+        ));
+    }
+
+    const MAX_PREFLIGHT_READ_BYTES: u64 = 128 * 1024 * 1024;
+    let mut loaded: Vec<(String, Vec<u8>)> = Vec::with_capacity(raw_paths.len());
+    for raw in &raw_paths {
+        let resolved = paths::resolve(&service.allow_dirs, raw, &[], true)?;
+        let meta = fs::metadata(&resolved).map_err(|e| {
+            ToolError::new("io", format!("failed to stat {}: {e}", paths::shown(&resolved)))
+        })?;
+        if meta.len() > MAX_PREFLIGHT_READ_BYTES {
+            return Err(ToolError::new(
+                "limit_exceeded",
+                format!(
+                    "{} exceeds 128 MiB preflight read limit",
+                    paths::shown(&resolved)
+                ),
+            ));
+        }
+        let bytes = fs::read(&resolved).map_err(|e| {
+            ToolError::new("io", format!("failed to read {}: {e}", paths::shown(&resolved)))
+        })?;
+        let filename = resolved
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(raw)
+            .to_string();
+        loaded.push((filename, bytes));
+    }
+
+    let inputs: Vec<ibis_formats::egov_preflight::EgovPreflightInput<'_>> = loaded
+        .iter()
+        .map(|(name, bytes)| ibis_formats::egov_preflight::EgovPreflightInput {
+            filename: name.as_str(),
+            bytes: bytes.as_slice(),
+        })
+        .collect();
+    let report = ibis_formats::egov_preflight::preflight_egov_package(&inputs);
+    serde_json::to_value(&report)
+        .map_err(|e| ToolError::new("internal", format!("failed to serialize report: {e}")))
+}
+
+fn submission_preflight(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["docx", "xlsx", "pptx"],
+        true,
+    )?;
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    if ibis_formats::is_encrypted(&bytes) {
+        return Err(ToolError::invalid("Encrypted document cannot be inspected without decryption"));
+    }
+    let byte_size = bytes.len();
+    let max_bytes = args
+        .get("max_bytes")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(10 * 1024 * 1024);
+    let has_signature_or_vc = args
+        .get("has_signature_or_vc")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let opened = ibis_formats::open(std::sync::Arc::<[u8]>::from(bytes))
+        .map_err(|e| ToolError::invalid(e.to_string()))?;
+    let report = ibis_formats::pii_preflight::inspect_presentation_pii(&opened.presentation);
+    let checklist = ibis_formats::pii_preflight::build_submission_preflight_checklist(
+        &opened.presentation,
+        &file_name,
+        byte_size,
+        max_bytes,
+        has_signature_or_vc,
+    );
+    let all_passed = checklist.iter().all(|item| item.passed);
+    let checklist_json: Vec<Value> = checklist
+        .into_iter()
+        .map(|item| {
+            json!({
+                "category": item.category,
+                "passed": item.passed,
+                "detail": item.detail,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "path": path.to_string_lossy(),
+        "file_name": file_name,
+        "byte_size": byte_size,
+        "max_bytes": max_bytes,
+        "all_passed": all_passed,
+        "pii_report": {
+            "hidden_slides": report.hidden_slides,
+            "notes_count": report.notes_count,
+            "comments_count": report.comments_count,
+            "hidden_sheets": report.hidden_sheets,
+            "sensitive_pattern_hits": report.sensitive_pattern_hits,
+            "cloud_identifier_hits": report.cloud_identifier_hits,
+            "finding_count": report.findings.len(),
+        },
+        "checklist": checklist_json,
+    }))
+}
+
 mod distribution;
+mod egov_filing;
 mod envelope;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod openpgp_keys;
 
 use distribution::*;
+use egov_filing::*;
 use envelope::*;
 
 pub(crate) fn tools() -> Vec<Tool> {
@@ -734,6 +873,32 @@ pub(crate) fn tools() -> Vec<Tool> {
             returns_content: false,
             schema: &|| object(&[], &[]),
             run: get_dlp_policy,
+        },
+        Tool {
+            name: "app_submission_preflight",
+            description: "Run a unified administrative and cloud pre-submission checklist on a .docx, .xlsx, or .pptx document: inspects hidden slides/sheets/notes/comments, PII patterns, cloud identifiers (AWS ARN, OCI OCID, AKIA, Azure Subscription), e-Gov filename/size limits, embedded fonts, and signature/VC state.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable .docx, .xlsx, or .pptx file path.")),
+                        (
+                            "max_bytes",
+                            json!({
+                                "type": "integer",
+                                "description": "Maximum allowed submission byte size (default 10485760 = 10 MiB)."
+                            }),
+                        ),
+                        (
+                            "has_signature_or_vc",
+                            boolean("Whether a signature or verifiable credential (VC) is attached (default false)."),
+                        ),
+                    ],
+                    &["path"],
+                )
+            },
+            run: submission_preflight,
         },
         Tool {
             name: "app_get_password_strength",
@@ -1019,6 +1184,61 @@ pub(crate) fn tools() -> Vec<Tool> {
             },
             run: get_document_provenance,
         },
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        Tool {
+            name: "app_add_openpgp_public_key",
+            description: "Register one OpenPGP public key in the configured store after matching its full primary fingerprint. Registration records the key without authenticating its User IDs.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| object(&[
+                ("path", string("Public key file within an allowed directory.")),
+                ("fingerprint", string("Expected full primary fingerprint obtained independently.")),
+            ], &["path", "fingerprint"]),
+            run: openpgp_keys::add_openpgp_public_key,
+        },
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        Tool {
+            name: "app_update_openpgp_public_key",
+            description: "Merge another export of a registered OpenPGP public key, retaining previous signatures including revocations.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| object(&[
+                ("path", string("Updated public key file within an allowed directory.")),
+                ("fingerprint", string("Full fingerprint of the registered primary key.")),
+            ], &["path", "fingerprint"]),
+            run: openpgp_keys::update_openpgp_public_key,
+        },
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        Tool {
+            name: "app_export_openpgp_public_key",
+            description: "Export a registered OpenPGP public key as ASCII armor.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| object(&[
+                ("fingerprint", string("Full fingerprint of the registered primary key.")),
+            ], &["fingerprint"]),
+            run: openpgp_keys::export_openpgp_public_key,
+        },
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        Tool {
+            name: "app_list_openpgp_public_keys",
+            description: "List registered public keys and their unverified User IDs and subkey metadata.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| object(&[], &[]),
+            run: openpgp_keys::list_openpgp_public_keys,
+        },
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        Tool {
+            name: "app_remove_openpgp_public_key",
+            description: "Remove a registered OpenPGP public key from the configured store by full fingerprint.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| object(&[
+                ("fingerprint", string("Full fingerprint of the registered primary key to remove.")),
+            ], &["fingerprint"]),
+            run: openpgp_keys::remove_openpgp_public_key,
+        },
         Tool {
             name: "app_get_detached_signature",
             description: "Inspect and cryptographically verify an OpenPGP detached signature (.asc/.sig), OpenPGP cleartext-signed Markdown/text, or OpenSSH SSHSIG (.sig) against a document and optional public key or allowed_signers file. Auto-discovers adjacent <path>.asc or <path>.sig sidecars when signature_path is omitted.",
@@ -1031,6 +1251,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                         ("signature_path", string("Optional detached signature path (.asc/.sig). Auto-discovers adjacent sidecar or inline PGP cleartext if omitted.")),
                         ("public_key_path", string("Optional OpenPGP public key (.asc/.pgp) or OpenSSH .pub/allowed_signers file path.")),
                         ("public_key", string("Optional inline OpenPGP armored public key or OpenSSH .pub/allowed_signers text.")),
+                        ("registered_fingerprint", string("Full registered OpenPGP primary fingerprint. Mutually exclusive with public_key and public_key_path.")),
                         ("namespace", string("Optional expected SSHSIG namespace (e.g. 'file').")),
                     ],
                     &["path"],
@@ -1061,7 +1282,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_export_encrypted_envelope",
-            description: "Encrypt any supported file (.md, .txt, .csv, .json, .xml, .pdf, .docx, .xlsx, .pptx) into a standard age-encryption.org/v1 envelope (using age1... or ssh-ed25519 public keys, or auto-generated age identity) or an RFC 9580 OpenPGP v6 AES-256-GCM password envelope. The destination must not exist.",
+            description: "Encrypt any supported file (.md, .txt, .csv, .json, .xml, .pdf, .docx, .xlsx, .pptx) into a standard age-encryption.org/v1 envelope (using age1... or ssh-ed25519 public keys, or auto-generated age identity) or into an OpenPGP password or registered-recipient envelope. The destination must not exist.",
             access: Access::File,
             returns_content: false,
             schema: &|| {
@@ -1069,12 +1290,20 @@ pub(crate) fn tools() -> Vec<Tool> {
                     &[
                         ("path", string("Source document path to encrypt.")),
                         ("output_path", string("New encrypted destination path (.age, .gpg, .pgp, or .asc).")),
-                        ("format", string("age (public-key, default for .age or when recipients is set) or openpgp_v6 (AES-256-GCM password).")),
+                        ("format", string("age, openpgp_v6 (AES-256-GCM password), or openpgp_recipients (desktop MCP/CLI; inferred when registered_recipients is set).")),
                         (
                             "recipients",
                             json!({
                                 "type": "array",
                                 "description": "Optional list of age1... or ssh-ed25519 AAAA... recipient public keys (in age mode, auto-generates an identity pair if omitted).",
+                                "items": { "type": "string" }
+                            }),
+                        ),
+                        (
+                            "registered_recipients",
+                            json!({
+                                "type": "array",
+                                "description": "Full fingerprints from the configured OpenPGP public-key store. Selects OpenPGP recipient encryption.",
                                 "items": { "type": "string" }
                             }),
                         ),
@@ -1102,7 +1331,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_export_decrypted_envelope",
-            description: "Decrypt an age-encryption.org/v1 (.age) or RFC 9580 OpenPGP v6 AES-256-GCM (.gpg/.asc) envelope to a new destination path. The destination must not exist.",
+            description: "Decrypt an age-encryption.org/v1 (.age) or an integrity-protected OpenPGP password envelope (.gpg/.pgp/.asc) to a new destination path. The destination must not exist.",
             access: Access::File,
             returns_content: false,
             schema: &|| {
@@ -1111,12 +1340,219 @@ pub(crate) fn tools() -> Vec<Tool> {
                         ("path", string("Encrypted .age, .gpg, .pgp, or .asc path.")),
                         ("output_path", string("New plaintext destination path (.md, .txt, .csv, .json, .pdf, .docx, .xlsx, .pptx, .xml).")),
                         ("age_secret_key", string("AGE-SECRET-KEY-1... secret key or 64-hex-char Ed25519 seed for age envelopes.")),
-                        ("password", string("Password for OpenPGP v6 envelopes (also accepted as fallback for age_secret_key).")),
+                        ("password", string("Password for OpenPGP envelopes (also accepted as fallback for age_secret_key).")),
                     ],
                     &["path", "output_path"],
                 )
             },
             run: export_decrypted_envelope,
+        },
+        Tool {
+            name: "app_preflight_egov_submission",
+            description: "Run local pre-submission preflight checks for Japanese e-Gov electronic filing attachments and packages (file size <= 100 MiB, filename rules, password/encryption detection on PDF/ZIP/Office, magic-byte consistency, digital signature presence/XMLDSig verification, and My Number 12-digit hint).",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Single readable file path to check.")),
+                        (
+                            "paths",
+                            json!({
+                                "type": "array",
+                                "description": "List of readable file paths in the submission package.",
+                                "items": { "type": "string" }
+                            }),
+                        ),
+                    ],
+                    &[],
+                )
+            },
+            run: preflight_egov_submission,
+        },
+        Tool {
+            name: "app_list_egov_procedures",
+            description: "Search built-in e-Gov electronic filing procedure profiles (88 procedures across 6 labor/social insurance categories) by keyword and/or category.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("keyword", string("Optional keyword to filter by procedure name, ID, or category.")),
+                        ("category", string("Optional category filter (雇用保険, 社会保険, 労働基準, 労働保険適用徴収, 労災保険, 電子送達・共通).")),
+                    ],
+                    &[],
+                )
+            },
+            run: list_egov_procedures_tool,
+        },
+        Tool {
+            name: "app_extract_egov_skeleton_schema",
+            description: "Extract a dynamic form schema (editable XPaths, inferred field types, VC claims, repeatable groups, and optional XSD constraints/options) from an e-Gov skeleton XML.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable skeleton .xml file path.")),
+                        ("xml", string("Inline UTF-8 skeleton XML string (alternative to 'path').")),
+                        ("xsd_path", string("Optional readable W3C .xsd schema file path to overlay enumerations and constraints.")),
+                        ("proc_id", string("Optional e-Gov procedure ID (手続ID) to apply built-in procedure profile constraints.")),
+                    ],
+                    &[],
+                )
+            },
+            run: extract_egov_skeleton_schema,
+        },
+        Tool {
+            name: "app_fill_egov_skeleton_xml",
+            description: "Fill an e-Gov skeleton XML using XPath-keyed 'values' and/or canonical 'vc_claims' while preserving structure, expanding repeatable rows, and returning validation issues.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable skeleton .xml file path.")),
+                        ("xml", string("Inline UTF-8 skeleton XML string (alternative to 'path').")),
+                        ("xsd_path", string("Optional readable W3C .xsd schema file path for validation.")),
+                        ("proc_id", string("Optional e-Gov procedure ID (手続ID) to apply built-in procedure profile constraints.")),
+                        (
+                            "vc_claims",
+                            json!({
+                                "type": "object",
+                                "description": "Optional canonical VC/prefill claims (e.g. family_name, given_name, birth_date, my_number).",
+                                "additionalProperties": { "type": "string" }
+                            }),
+                        ),
+                        (
+                            "values",
+                            json!({
+                                "type": "object",
+                                "description": "Map of XPath strings to field values (overrides vc_claims).",
+                                "additionalProperties": { "type": "string" }
+                            }),
+                        ),
+                        ("output_path", string("Destination .xml path for the filled form.")),
+                    ],
+                    &["output_path"],
+                )
+            },
+            run: fill_egov_skeleton_xml_tool,
+        },
+        Tool {
+            name: "app_build_egov_package",
+            description: "Assemble an e-Gov submission ZIP package (DataRoot 構成管理情報 XML + forms + attachments, enforcing 100 MiB / 256-byte filename / 999-folder limits).",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("procedure_id", string("e-Gov procedure ID (手続ID).")),
+                        ("procedure_name", string("e-Gov procedure name (手続名).")),
+                        ("applicant_name", string("Optional applicant name.")),
+                        ("signature_mode", string("'standard' (default) or 'individual'.")),
+                        (
+                            "forms",
+                            json!({
+                                "type": "array",
+                                "description": "Application form XML entries.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "file_name": { "type": "string" },
+                                        "form_id": { "type": "string" },
+                                        "path": { "type": "string" }
+                                    },
+                                    "required": ["file_name", "form_id", "path"]
+                                }
+                            }),
+                        ),
+                        (
+                            "attachments",
+                            json!({
+                                "type": "array",
+                                "description": "Optional attachment entries.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "file_name": { "type": "string" },
+                                        "mime_type": { "type": "string" },
+                                        "description": { "type": "string" },
+                                        "path": { "type": "string" }
+                                    },
+                                    "required": ["file_name", "path"]
+                                }
+                            }),
+                        ),
+                        ("output_path", string("Destination .zip path.")),
+                    ],
+                    &["procedure_id", "procedure_name", "forms", "output_path"],
+                )
+            },
+            run: build_egov_package_tool,
+        },
+        Tool {
+            name: "app_inspect_etax_deduction",
+            description: "Parse NTA e-Tax deduction certificate XMLs (TEG800 life insurance, TEG810 earthquake insurance, TEG700 donation) and return structured summaries and total yen.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable deduction certificate .xml path.")),
+                        (
+                            "paths",
+                            json!({
+                                "type": "array",
+                                "description": "List of readable deduction certificate .xml paths.",
+                                "items": { "type": "string" }
+                            }),
+                        ),
+                    ],
+                    &[],
+                )
+            },
+            run: inspect_etax_deduction_tool,
+        },
+        Tool {
+            name: "app_build_etax_xtx",
+            description: "Assemble an NTA e-Tax .xtx <DATA> XML envelope from domain, header/vc_claims, and form XML fragments.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("domain", string("'shotoku' (default), 'hojin', 'shohi', 'shinsei', or 'kyotsu'.")),
+                        ("header", json!({ "type": "object", "description": "EtaxHeader JSON (alternative to vc_claims)." })),
+                        (
+                            "vc_claims",
+                            json!({
+                                "type": "object",
+                                "description": "Canonical VC claims to populate EtaxHeader.",
+                                "additionalProperties": { "type": "string" }
+                            }),
+                        ),
+                        (
+                            "forms",
+                            json!({
+                                "type": "array",
+                                "description": "Form XML entries.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "form_id": { "type": "string" },
+                                        "path": { "type": "string" }
+                                    },
+                                    "required": ["form_id", "path"]
+                                }
+                            }),
+                        ),
+                        ("output_path", string("Destination .xtx or .xml path.")),
+                    ],
+                    &["forms", "output_path"],
+                )
+            },
+            run: build_etax_xtx_tool,
         },
     ]
 }
@@ -2044,5 +2480,83 @@ tags:
         assert!(rendered_raw.contains(email));
         assert!(rendered_raw.contains(mynum));
         assert!(rendered_raw.contains(&api_key));
+    }
+
+    #[test]
+    fn mcp_egov_submission_preflight_checks_files_and_encryption() {
+        let dir = tempfile::tempdir().unwrap();
+        let clean_pdf = dir.path().join("attachment.pdf");
+        fs::write(&clean_pdf, minimal_pdf()).unwrap();
+
+        let enc_pdf = dir.path().join("locked.pdf");
+        fs::write(&enc_pdf, b"%PDF-1.7\n1 0 obj<</Encrypt 2 0 R>>endobj\n%%EOF").unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        let ok_res = svc
+            .call(
+                "app_preflight_egov_submission",
+                &json!({ "path": clean_pdf.to_string_lossy() }),
+            )
+            .unwrap();
+        assert_eq!(ok_res["ready_for_submission"], true);
+        assert_eq!(ok_res["error_count"], 0);
+
+        let ng_res = svc
+            .call(
+                "app_preflight_egov_submission",
+                &json!({
+                    "paths": [
+                        clean_pdf.to_string_lossy(),
+                        enc_pdf.to_string_lossy()
+                    ]
+                }),
+            )
+            .unwrap();
+        assert_eq!(ng_res["ready_for_submission"], false);
+        assert_eq!(ng_res["error_count"], 1);
+        assert!(
+            ng_res["markdown_summary"]
+                .as_str()
+                .unwrap()
+                .contains("要修正")
+        );
+    }
+
+    #[test]
+    fn submission_preflight_tool_reports_checklist_and_egov_constraints() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc_path = dir.path().join("application_2026.docx");
+        let blank = ibis_formats::blank_file(ibis_formats::Kind::Document).unwrap();
+        std::fs::write(&doc_path, &*blank).unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], true, Limits::default());
+        let ok_res = svc
+            .call(
+                "app_submission_preflight",
+                &json!({
+                    "path": doc_path.to_string_lossy(),
+                    "has_signature_or_vc": true,
+                }),
+            )
+            .unwrap();
+        assert_eq!(ok_res["file_name"], "application_2026.docx");
+        let checklist = ok_res["checklist"].as_array().unwrap();
+        assert_eq!(checklist.len(), 5);
+        assert_eq!(checklist[0]["passed"], true); // PII / 隠しデータ
+        assert_eq!(checklist[1]["passed"], true); // クラウド識別子
+        assert_eq!(checklist[2]["passed"], true); // e-Gov / 電子申請制約
+        assert_eq!(checklist[4]["passed"], true); // 電子署名 / VC
+
+        let over_limit = svc
+            .call(
+                "app_submission_preflight",
+                &json!({
+                    "path": doc_path.to_string_lossy(),
+                    "max_bytes": 10,
+                }),
+            )
+            .unwrap();
+        assert_eq!(over_limit["all_passed"], false);
+        assert_eq!(over_limit["checklist"][2]["passed"], false);
     }
 }

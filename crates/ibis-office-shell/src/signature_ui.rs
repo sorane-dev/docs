@@ -4,7 +4,12 @@
 //! Display bounded observations about the package that was opened.
 
 use gpui_kit::*;
-use ibis_formats::ibis_ooxml::signatures::{ContentTypeCheck, ManifestDigest, ObjectDigest, SignatureInspection, SignatureValueCheck, XadesIssuerSerial, RelationshipReference, LocationExtension, CertificatePolicyObservations};
+use ibis_formats::ibis_ooxml::signature::{
+    Check, ContentTypeCheck, DigestAlgorithm, Inspection, RelationshipReference,
+    SignatureAlgorithm, SignatureReport, Status,
+    pki::{CertificatePolicyObservations, LocationExtension},
+    xades::{XadesDigest, XadesIssuerSerial},
+};
 use crate::editor::BaseEditor;
 
 impl BaseEditor {
@@ -13,13 +18,20 @@ impl BaseEditor {
         self.set_status(crate::i18n::text("file.signature-inspect.checking").to_string(), cx);
         cx.spawn_in(window, async move |this, cx| {
             let worker_source = source.clone();
-            let result = cx.background_executor().spawn(async move { worker_source.inspect_package_signatures() }).await;
+            let result = cx.background_executor().spawn(async move { worker_source.inspect_signatures() }).await;
             this.update(cx, |this, cx| {
                 // A result for a previous document must not appear in a new one.
                 if !this.has_document || !this.source.as_ref().is_some_and(|current| std::sync::Arc::ptr_eq(current, &source)) { return; }
                 let message = match result {
-                    Ok(reports) => format_report(&reports),
-                    Err(_) => crate::i18n::text("file.signature-inspect.failed").to_string(),
+                    Inspection::Malformed(_) => crate::i18n::text("file.signature-inspect.failed").to_string(),
+                    Inspection::Unsigned => format_report(&[]),
+                    Inspection::Signed(reports) => {
+                        if reports.iter().any(|r| r.status == Status::Malformed) {
+                            crate::i18n::text("file.signature-inspect.failed").to_string()
+                        } else {
+                            format_report(&reports)
+                        }
+                    }
                 };
                 this.show_alert(crate::i18n::text("file.signature-inspect.title"), message.into(), cx);
             }).ok();
@@ -27,7 +39,7 @@ impl BaseEditor {
     }
 }
 
-fn format_report(reports: &[SignatureInspection]) -> String {
+fn format_report(reports: &[SignatureReport]) -> String {
     let mut message = crate::i18n::text("file.signature-inspect.boundary").to_string();
     if reports.is_empty() {
         message.push_str("\n\n");
@@ -35,35 +47,57 @@ fn format_report(reports: &[SignatureInspection]) -> String {
         return message;
     }
     for (index, report) in reports.iter().take(8).enumerate() {
-        let value = match report.signature_value {
-            SignatureValueCheck::LegacySha1 { key_bits, matches } => crate::i18n::format(
-                if matches { "file.signature-inspect.legacy-signature-match" } else { "file.signature-inspect.legacy-signature-differs" },
-                &[("bits", &key_bits.to_string())]),
-            SignatureValueCheck::RsaPssSha256 { matches } => crate::i18n::text(if matches { "file.signature-inspect.pss-match" } else { "file.signature-inspect.pss-differs" }).to_string(),
-            SignatureValueCheck::EcdsaP384 { matches } => crate::i18n::text(if matches { "file.signature-inspect.ecdsa384-match" } else { "file.signature-inspect.ecdsa384-differs" }).to_string(),
-            SignatureValueCheck::EcdsaP256 { matches } => crate::i18n::text(if matches { "file.signature-inspect.ecdsa-match" } else { "file.signature-inspect.ecdsa-differs" }).to_string(),
-            SignatureValueCheck::MatchesUntrustedCertificate => crate::i18n::text("file.signature-inspect.matches").to_string(),
-            SignatureValueCheck::Differs => crate::i18n::text("file.signature-inspect.differs").to_string(),
-            SignatureValueCheck::Unsupported => crate::i18n::text("file.signature-inspect.unknown").to_string(),
+        let value = match (&report.signature_algorithm, &report.signature_value) {
+            (Some(SignatureAlgorithm::RsaSha1 { key_bits }), Some(Check::Match)) => crate::i18n::format(
+                "file.signature-inspect.legacy-signature-match",
+                &[("bits", &key_bits.to_string())],
+            ),
+            (Some(SignatureAlgorithm::RsaSha1 { key_bits }), Some(Check::Mismatch)) => crate::i18n::format(
+                "file.signature-inspect.legacy-signature-differs",
+                &[("bits", &key_bits.to_string())],
+            ),
+            (Some(SignatureAlgorithm::RsaPssSha256), Some(Check::Match)) => {
+                crate::i18n::text("file.signature-inspect.pss-match").to_string()
+            }
+            (Some(SignatureAlgorithm::RsaPssSha256), Some(Check::Mismatch)) => {
+                crate::i18n::text("file.signature-inspect.pss-differs").to_string()
+            }
+            (Some(SignatureAlgorithm::EcdsaP384), Some(Check::Match)) => {
+                crate::i18n::text("file.signature-inspect.ecdsa384-match").to_string()
+            }
+            (Some(SignatureAlgorithm::EcdsaP384), Some(Check::Mismatch)) => {
+                crate::i18n::text("file.signature-inspect.ecdsa384-differs").to_string()
+            }
+            (Some(SignatureAlgorithm::EcdsaP256), Some(Check::Match)) => {
+                crate::i18n::text("file.signature-inspect.ecdsa-match").to_string()
+            }
+            (Some(SignatureAlgorithm::EcdsaP256), Some(Check::Mismatch)) => {
+                crate::i18n::text("file.signature-inspect.ecdsa-differs").to_string()
+            }
+            (_, Some(Check::Match)) => crate::i18n::text("file.signature-inspect.matches").to_string(),
+            (_, Some(Check::Mismatch)) => crate::i18n::text("file.signature-inspect.differs").to_string(),
+            _ => crate::i18n::text("file.signature-inspect.unknown").to_string(),
         };
-        let object = match report.package_object {
-            ObjectDigest::LegacySha1 { matches: true } => "file.signature-inspect.legacy-match",
-            ObjectDigest::LegacySha1 { matches: false } => "file.signature-inspect.legacy-differs",
-            ObjectDigest::Matches => "file.signature-inspect.matches",
-            ObjectDigest::Differs => "file.signature-inspect.differs",
-            ObjectDigest::Unsupported => "file.signature-inspect.unknown",
+        let object_ref = report.references.iter().find(|r| !r.in_manifest && r.is_package_object);
+        let object = match object_ref.map(|r| (&r.digest_algorithm, &r.check)) {
+            Some((Some(DigestAlgorithm::Sha1), Check::Match)) => "file.signature-inspect.legacy-match",
+            Some((Some(DigestAlgorithm::Sha1), Check::Mismatch)) => "file.signature-inspect.legacy-differs",
+            Some((_, Check::Match)) => "file.signature-inspect.matches",
+            Some((_, Check::Mismatch)) => "file.signature-inspect.differs",
+            _ => "file.signature-inspect.unknown",
         };
         let mut matching = 0usize;
         let mut legacy = 0usize;
         let mut legacy_differing = 0usize;
         let mut differing = 0usize;
         let mut unknown = 0usize;
-        for reference in &report.manifest {
-            match (&reference.digest, &reference.content_type) {
-                (ManifestDigest::Matches, ContentTypeCheck::Matches) => matching += 1,
-                (ManifestDigest::LegacySha1 { matches: true }, ContentTypeCheck::Matches) => legacy += 1,
-                (ManifestDigest::LegacySha1 { matches: false }, _) => legacy_differing += 1,
-                (ManifestDigest::Differs | ManifestDigest::MissingPart, _) | (_, ContentTypeCheck::Differs | ContentTypeCheck::Missing) => differing += 1,
+        for reference in report.references.iter().filter(|r| r.in_manifest) {
+            match (&reference.digest_algorithm, &reference.check, reference.content_type) {
+                (Some(DigestAlgorithm::Sha1), Check::Match, Some(ContentTypeCheck::Matches)) => legacy += 1,
+                (Some(DigestAlgorithm::Sha1), Check::Mismatch, _) => legacy_differing += 1,
+                (_, Check::Match, Some(ContentTypeCheck::Matches)) => matching += 1,
+                (_, Check::Mismatch | Check::PartMissing, _)
+                | (_, _, Some(ContentTypeCheck::Differs | ContentTypeCheck::Missing)) => differing += 1,
                 _ => unknown += 1,
             }
         }
@@ -104,14 +138,15 @@ fn format_report(reports: &[SignatureInspection]) -> String {
             message.push_str("\n");
             message.push_str(&crate::i18n::text("file.signature-inspect.locations-unavailable"));
         }
-        let inventory = &report.manifest_inventory;
-        let entries = inventory.entries.to_string(); let unlisted = inventory.unlisted.to_string();
-        let ambiguous = inventory.ambiguous_entries.to_string(); let unresolved = inventory.unresolved_references.to_string();
-        message.push_str("\n");
-        message.push_str(&crate::i18n::format("file.signature-inspect.inventory", &[("entries", &entries), ("unlisted", &unlisted), ("ambiguous", &ambiguous), ("unresolved", &unresolved)]));
+        if let Some(inventory) = &report.manifest_inventory {
+            let entries = inventory.entries.to_string(); let unlisted = inventory.unlisted.to_string();
+            let ambiguous = inventory.ambiguous_entries.to_string(); let unresolved = inventory.unresolved_references.to_string();
+            message.push_str("\n");
+            message.push_str(&crate::i18n::format("file.signature-inspect.inventory", &[("entries", &entries), ("unlisted", &unlisted), ("ambiguous", &ambiguous), ("unresolved", &unresolved)]));
+        }
         let mut selected = 0usize; let mut unselected = 0usize; let mut unmatched = 0usize; let mut whole = 0usize; let mut unavailable = 0usize; let mut filtered = 0usize;
-        for reference in &report.manifest {
-            match &reference.relationships {
+        for reference in report.references.iter().filter(|r| r.in_manifest) {
+            match &reference.relationship_reference {
                 Some(RelationshipReference::Filtered(selection)) => {
                     filtered += 1;
                     selected = selected.saturating_add(selection.selected);
@@ -128,19 +163,20 @@ fn format_report(reports: &[SignatureInspection]) -> String {
             message.push_str("\n");
             message.push_str(&crate::i18n::format("file.signature-inspect.relationships", &[("filtered", &filtered), ("selected", &selected), ("unselected", &unselected), ("unmatched", &unmatched), ("whole", &whole), ("unavailable", &unavailable)]));
         }
-        if !report.additional_signed_info_references.is_empty() {
+        let additional: Vec<_> = report.references.iter().filter(|r| !r.in_manifest && !r.is_package_object).collect();
+        if !additional.is_empty() {
             let mut matching = 0usize;
             let mut legacy = 0usize;
             let mut differing = 0usize;
             let mut legacy_differing = 0usize;
             let mut unknown = 0usize;
-            for reference in &report.additional_signed_info_references {
-                match reference.digest {
-                    ObjectDigest::Matches => matching += 1,
-                    ObjectDigest::Differs => differing += 1,
-                    ObjectDigest::LegacySha1 { matches: true } => legacy += 1,
-                    ObjectDigest::LegacySha1 { matches: false } => legacy_differing += 1,
-                    ObjectDigest::Unsupported => unknown += 1,
+            for reference in &additional {
+                match (&reference.digest_algorithm, &reference.check) {
+                    (Some(DigestAlgorithm::Sha1), Check::Match) => legacy += 1,
+                    (Some(DigestAlgorithm::Sha1), Check::Mismatch) => legacy_differing += 1,
+                    (_, Check::Match) => matching += 1,
+                    (_, Check::Mismatch | Check::PartMissing) => differing += 1,
+                    _ => unknown += 1,
                 }
             }
             let matching = matching.to_string(); let legacy = legacy.to_string(); let differing = differing.to_string();
@@ -148,13 +184,13 @@ fn format_report(reports: &[SignatureInspection]) -> String {
             message.push_str("\n");
             message.push_str(&crate::i18n::format("file.signature-inspect.additional-refs", &[("matching", &matching), ("legacy", &legacy), ("differing", &differing), ("legacy_differing", &legacy_differing), ("unknown", &unknown)]));
             let mut cert_matching = 0usize; let mut cert_differing = 0usize; let mut cert_weak = 0usize; let mut cert_weak_differing = 0usize; let mut cert_unknown = 0usize;
-            for reference in &report.additional_signed_info_references {
-                match reference.xades_certificate_digest {
-                    Some(ObjectDigest::Matches) => cert_matching += 1,
-                    Some(ObjectDigest::Differs) => cert_differing += 1,
-                    Some(ObjectDigest::LegacySha1 { matches: true }) => cert_weak += 1,
-                    Some(ObjectDigest::LegacySha1 { matches: false }) => cert_weak_differing += 1,
-                    Some(ObjectDigest::Unsupported) => cert_unknown += 1,
+            for reference in &additional {
+                match reference.xades.as_ref().map(|x| &x.certificate_digest) {
+                    Some(XadesDigest::Matches) => cert_matching += 1,
+                    Some(XadesDigest::Differs) => cert_differing += 1,
+                    Some(XadesDigest::LegacySha1 { matches: true }) => cert_weak += 1,
+                    Some(XadesDigest::LegacySha1 { matches: false }) => cert_weak_differing += 1,
+                    Some(XadesDigest::Unsupported) => cert_unknown += 1,
                     None => (),
                 }
             }
@@ -164,8 +200,8 @@ fn format_report(reports: &[SignatureInspection]) -> String {
                 message.push_str(&crate::i18n::format("file.signature-inspect.xades-cert", &[("matching", &matching), ("differing", &differing), ("weak", &weak), ("weak_differing", &weak_differing), ("unknown", &unknown)]));
             }
             let mut exact = 0usize; let mut name_diff = 0usize; let mut serial_diff = 0usize; let mut absent = 0usize; let mut unsupported = 0usize;
-            for reference in &report.additional_signed_info_references {
-                match &reference.xades_issuer_serial {
+            for reference in &additional {
+                match reference.xades.as_ref().map(|x| &x.issuer_serial) {
                     Some(XadesIssuerSerial::Compared { issuer_der_equal: true, serial_equal: true }) => exact += 1,
                     Some(XadesIssuerSerial::Compared { issuer_der_equal: false, .. }) => name_diff += 1,
                     Some(XadesIssuerSerial::Compared { issuer_der_equal: true, serial_equal: false }) => serial_diff += 1,

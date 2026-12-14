@@ -25,6 +25,9 @@ const SSH_PREFIXES: &[&str] = &[
     "ecdsa-sha2-nistp521 ",
     "sk-ssh-ed25519@openssh.com ",
     "sk-ecdsa-sha2-nistp256@openssh.com ",
+    "ssh-ml-dsa-44 ",
+    "ssh-ml-dsa-65 ",
+    "ssh-ml-dsa-87 ",
     "ssh-rsa-cert-v01@openssh.com ",
     "ssh-dss-cert-v01@openssh.com ",
     "ssh-ed25519-cert-v01@openssh.com ",
@@ -33,6 +36,9 @@ const SSH_PREFIXES: &[&str] = &[
     "ecdsa-sha2-nistp521-cert-v01@openssh.com ",
     "sk-ssh-ed25519-cert-v01@openssh.com ",
     "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com ",
+    "ssh-ml-dsa-44-cert-v01@openssh.com ",
+    "ssh-ml-dsa-65-cert-v01@openssh.com ",
+    "ssh-ml-dsa-87-cert-v01@openssh.com ",
 ];
 
 pub(super) fn candidate(trimmed: &[u8]) -> bool {

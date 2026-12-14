@@ -372,6 +372,38 @@ pub fn pick_file_for_open() -> oneshot::Receiver<anyhow::Result<Option<Vec<PathB
     rx
 }
 
+/// K0163: the system photo picker. The answer comes through `nativeOnFilePicked`, like the file pick.
+pub fn pick_photo_for_open() -> oneshot::Receiver<anyhow::Result<Option<Vec<PathBuf>>>> {
+    let (tx, rx) = oneshot::channel();
+    let Some(state) = BRIDGE.get() else {
+        let _ = tx.send(Ok(None));
+        return rx;
+    };
+    let req_id = state.next_request_id.fetch_add(1, Ordering::Relaxed);
+    state.open_waiters.lock().insert(req_id, tx);
+    with_env(|env, activity| {
+        env.call_method(activity, "pickPhotoForOpen", "(J)V", &[JValue::Long(req_id)])?;
+        Ok(())
+    });
+    rx
+}
+
+/// K0163: the file picker limited to pictures (HEIC / HEIF come back as JPEG).
+pub fn pick_image_file_for_open() -> oneshot::Receiver<anyhow::Result<Option<Vec<PathBuf>>>> {
+    let (tx, rx) = oneshot::channel();
+    let Some(state) = BRIDGE.get() else {
+        let _ = tx.send(Ok(None));
+        return rx;
+    };
+    let req_id = state.next_request_id.fetch_add(1, Ordering::Relaxed);
+    state.open_waiters.lock().insert(req_id, tx);
+    with_env(|env, activity| {
+        env.call_method(activity, "pickImageFileForOpen", "(J)V", &[JValue::Long(req_id)])?;
+        Ok(())
+    });
+    rx
+}
+
 pub fn pick_path_for_save(
     suggested_name: Option<&str>,
 ) -> oneshot::Receiver<anyhow::Result<Option<PathBuf>>> {
@@ -423,6 +455,16 @@ pub fn nfc_is_available() -> bool {
     .unwrap_or(false)
 }
 
+/// K0170: whether an original (a content URI) is known for the working copy at `path`.
+pub fn has_original(path: &std::path::Path) -> bool {
+    let Some(path_str) = path.to_str() else { return false };
+    with_env(|env, activity| {
+        let jpath = env.new_string(path_str)?;
+        Ok(env.call_method(activity, "hasOriginal", "(Ljava/lang/String;)Z", &[JValue::Object(&jpath)])?.z()?)
+    })
+    .unwrap_or(false)
+}
+
 pub fn nfc_wait_for_tag(timeout_ms: i32) -> Result<(), String> {
     let ok = with_env(|env, activity| {
         let res = env
@@ -470,6 +512,32 @@ pub fn nfc_transceive(apdu: &[u8]) -> Result<Vec<u8>, String> {
 pub fn nfc_close() {
     let _ = with_env(|env, activity| {
         env.call_method(activity, "nfcClose", "()V", &[])?;
+        Ok(())
+    });
+}
+
+/// K0170: make the working copy again from the original. `Ok(false)`: no original for this path; `Ok(true)`: made; `Err(())`: the original cannot be read (the old copy is gone).
+pub fn refresh_from_original(path: &std::path::Path) -> Result<bool, ()> {
+    let Some(path_str) = path.to_str() else { return Ok(false) };
+    let answer = with_env(|env, activity| {
+        let jpath = env.new_string(path_str)?;
+        let value = env.call_method(activity, "refreshFromOriginal", "(Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&jpath)])?.l()?;
+        let text: String = env.get_string(&jni::objects::JString::from(value))?.into();
+        Ok(text)
+    });
+    match answer.as_deref() {
+        Some("") => Ok(true),
+        Some("none") => Ok(false),
+        _ => Err(()),
+    }
+}
+
+/// K0170: the document is closed: delete the working copy.
+pub fn release_working_copy(path: &std::path::Path) {
+    let Some(path_str) = path.to_str() else { return };
+    let _ = with_env(|env, activity| {
+        let jpath = env.new_string(path_str)?;
+        env.call_method(activity, "releaseWorkingCopy", "(Ljava/lang/String;)V", &[JValue::Object(&jpath)])?;
         Ok(())
     });
 }
@@ -547,7 +615,6 @@ pub fn hw_storage_key(alias: &str) -> Result<[u8; 32], String> {
         _ => Err("AndroidKeyStore storage key unavailable".into()),
     }
 }
-
 pub fn drain_ime_events() -> Vec<ImeBridgeEvent> {
     let Some(state) = BRIDGE.get() else {
         return Vec::new();

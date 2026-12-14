@@ -11,7 +11,7 @@
 use std::sync::OnceLock;
 
 use sorane_vc::sha256;
-use ibis_ooxml::signatures::inspect_certificate_link;
+use ibis_ooxml::signature::pki::inspect_certificate_link;
 
 use crate::passport_signature::{valid_at, verify_certificate};
 use x509_cert::Certificate;

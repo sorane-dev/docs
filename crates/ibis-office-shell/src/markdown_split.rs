@@ -226,6 +226,46 @@ pub struct MarkdownSplitHost {
     pub _subscription: Subscription,
 }
 
+/// Read-only view of a format's Markdown Split host required by shared UI renderers.
+#[derive(Clone, Copy)]
+pub struct MarkdownSplitHostRef<'a> {
+    pub mode: MarkdownViewMode,
+    pub editor: &'a Entity<EditorState>,
+    pub dirty: bool,
+    pub visual_dirty: bool,
+    pub sync_scroll_enabled: bool,
+    pub split_ratio: f32,
+    pub dragging: bool,
+    pub split_container_width: &'a Rc<Cell<f32>>,
+    pub last_error: Option<&'a SharedString>,
+}
+
+impl MarkdownSplitHost {
+    pub fn as_ui_ref(&self) -> MarkdownSplitHostRef<'_> {
+        MarkdownSplitHostRef {
+            mode: self.mode,
+            editor: &self.editor,
+            dirty: self.dirty,
+            visual_dirty: self.visual_dirty,
+            sync_scroll_enabled: self.sync_scroll_enabled,
+            split_ratio: self.split_ratio,
+            dragging: self.split_drag.is_some(),
+            split_container_width: &self.split_container_width,
+            last_error: self.last_error.as_ref(),
+        }
+    }
+}
+
+/// Format-specific labels and optional extension slots for [`BaseEditor::render_shared_markdown_mode_bar`].
+pub struct MarkdownModeBarOptions {
+    pub format_badge: Option<&'static str>,
+    pub section_badge: Option<String>,
+    pub readonly: bool,
+    pub sync_scroll_tooltip: &'static str,
+    pub extra_left: Option<AnyElement>,
+    pub extra_right: Option<AnyElement>,
+}
+
 /// State for AI-powered Markdown inline completion (ghost text in EditorState).
 #[derive(Clone, Debug, Default)]
 pub struct InlineCompletionState {
@@ -2042,13 +2082,20 @@ impl BaseEditor {
     pub fn render_shared_markdown_mode_bar(
         &self,
         id_prefix: &'static str,
-        format_badge: &'static str,
         mode: MarkdownViewMode,
-        host: Option<&MarkdownSplitHost>,
-        section_badge: Option<String>,
+        host: Option<MarkdownSplitHostRef<'_>>,
+        options: MarkdownModeBarOptions,
         callbacks: &SplitViewCallbacks,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let MarkdownModeBarOptions {
+            format_badge,
+            section_badge,
+            readonly,
+            sync_scroll_tooltip,
+            extra_left,
+            extra_right,
+        } = options;
         let theme = cx.theme().clone();
         let status_label = match host {
             Some(ms) if ms.mode == MarkdownViewMode::Split && (ms.dirty || ms.visual_dirty) => {
@@ -2101,7 +2148,7 @@ impl BaseEditor {
             .unwrap_or_else(|| crate::i18n::text("docx.view.markdown-source"));
 
         let sync_active = mode == MarkdownViewMode::Split;
-        let copilot_readonly = self.is_read_only() || mode == MarkdownViewMode::Visual;
+        let copilot_readonly = readonly || mode == MarkdownViewMode::Visual;
         let copilot_editor = host.map(|ms| ms.editor.clone());
 
         div()
@@ -2124,17 +2171,19 @@ impl BaseEditor {
                     .gap(px(8.))
                     .min_w_0()
                     .children(self.render_structured_mode_segmented(cx))
-                    .child(
-                        div()
-                            .px(px(5.))
-                            .py(px(1.))
-                            .rounded(px(4.))
-                            .bg(theme.secondary)
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .child(format_badge),
-                    )
+                    .when_some(format_badge, |row, badge| {
+                        row.child(
+                            div()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(theme.secondary)
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(badge),
+                        )
+                    })
                     .when(!compact_mobile, |row| {
                         row.child(
                             div()
@@ -2164,7 +2213,8 @@ impl BaseEditor {
                                 .text_color(theme.muted_foreground)
                                 .child(badge),
                         )
-                    }),
+                    })
+                    .when_some(extra_left, |row, el| row.child(el)),
             )
             .child(
                 div()
@@ -2172,6 +2222,7 @@ impl BaseEditor {
                     .flex_row()
                     .items_center()
                     .gap(px(6.))
+                    .when_some(extra_right, |row, el| row.child(el))
                     .child(self.render_inline_completion_toggle(
                         id_prefix,
                         copilot_editor,
@@ -2198,9 +2249,9 @@ impl BaseEditor {
                                                 h.bg(theme.secondary).text_color(theme.foreground)
                                             })
                                         })
-                                        .tooltip(|window, cx| {
+                                        .tooltip(move |window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                "スライド／シート連動 (スクロール・カーソル同期)",
+                                                sync_scroll_tooltip,
                                             )
                                             .build(window, cx)
                                         })
@@ -2252,12 +2303,12 @@ impl BaseEditor {
     pub fn render_shared_markdown_source_pane(
         &self,
         id_prefix: &'static str,
-        host: &MarkdownSplitHost,
+        host: MarkdownSplitHostRef<'_>,
         readonly: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let last_error = host.last_error.clone();
+        let last_error = host.last_error.cloned();
         let editor_entity = host.editor.clone();
 
         let editor_bg = theme
@@ -2692,7 +2743,7 @@ impl BaseEditor {
     pub fn render_shared_markdown_split_container(
         &self,
         id_prefix: &'static str,
-        host: &MarkdownSplitHost,
+        host: MarkdownSplitHostRef<'_>,
         source_pane: AnyElement,
         visual_pane: AnyElement,
         callbacks: &SplitViewCallbacks,
@@ -2700,7 +2751,7 @@ impl BaseEditor {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let ratio = clamp_split_ratio(host.split_ratio);
-        let dragging = host.split_drag.is_some();
+        let dragging = host.dragging;
         let width_cell = host.split_container_width.clone();
         let measured_width = width_cell.get();
         let divider_w = 5.0_f32;
@@ -2772,17 +2823,12 @@ impl BaseEditor {
             });
 
         let measure_cell = width_cell.clone();
-        let measure_canvas = canvas(
-            move |bounds, _, _| {
-                let w = f32::from(bounds.size.width);
-                if w > 0.0 {
-                    measure_cell.set(w);
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .size_full()
-        .absolute();
+        let measure_observer = crate::editor::bounds_observer(move |bounds, _, _| {
+            let w = f32::from(bounds.size.width);
+            if w > 0.0 {
+                measure_cell.set(w);
+            }
+        });
 
         div()
             .id(SharedString::from(format!("{id_prefix}-split-container")))
@@ -2792,7 +2838,7 @@ impl BaseEditor {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(measure_canvas)
+            .child(measure_observer)
             .child(
                 left_wrapper
                     .flex()
@@ -2800,6 +2846,7 @@ impl BaseEditor {
                     .min_w_0()
                     .min_h_0()
                     .h_full()
+                    .overflow_hidden()
                     .child(source_pane),
             )
             .child(divider)
@@ -2811,6 +2858,7 @@ impl BaseEditor {
                     .min_w_0()
                     .min_h_0()
                     .h_full()
+                    .overflow_hidden()
                     .child(visual_pane),
             )
             .into_any_element()
@@ -2939,11 +2987,93 @@ not_a_slide: true
     }
 
     #[::core::prelude::v1::test]
+    fn highlighter_identifies_frontmatter_headings_fences_and_inline() {
+        let md = "\
+---
+title: Demo
+---
+
+# Heading 1
+
+Normal **bold** and *italic* and `code` and ~~strike~~ and [link](https://example.com).
+
+```mermaid
+graph TD
+  A --> B
+```
+
+> Quoted line
+
+- [x] Done item
+";
+        let mut h = PureRustMarkdownHighlighter::new();
+        h.reparse(md);
+
+        assert!(h.spans.iter().any(|s| s.kind == TokenKind::FrontmatterDelimiter));
+        assert!(h.spans.iter().any(|s| s.kind == TokenKind::FrontmatterKey));
+        assert!(h.spans.iter().any(|s| s.kind == TokenKind::Heading));
+        assert!(h.spans.iter().any(|s| s.kind == TokenKind::Strong));
+        assert!(h.spans.iter().any(|s| s.kind == TokenKind::Emphasis));
+        assert!(h.spans.iter().any(|s| s.kind == TokenKind::Code));
+        assert!(h.spans.iter().any(|s| s.kind == TokenKind::Strike));
+        assert!(h.spans.iter().any(|s| s.kind == TokenKind::LinkText));
+        assert!(h.spans.iter().any(|s| s.kind == TokenKind::LinkUri));
+        assert!(h.spans.iter().any(|s| s.kind == TokenKind::CodeFence));
+        assert!(h.spans.iter().any(|s| s.kind == TokenKind::Quote));
+        assert!(h.spans.iter().any(|s| s.kind == TokenKind::ListMarker));
+
+        // Frontmatter (0..2), fenced code block (8..11), heading section (4..last)
+        assert!(h.folds.iter().any(|f| f.start_line == 0 && f.end_line == 2));
+        assert!(h.folds.iter().any(|f| f.start_line == 8 && f.end_line == 11));
+        assert!(h.folds.iter().any(|f| f.start_line == 4));
+
+        // Standalone + inline HTML comments and UTF-8 BOM-prefixed frontmatter
+        let bom_and_comments = "\u{feff}---\ntitle: BOM\n---\n\n<!-- standalone comment -->\n\nText with <!-- inline comment --> here.\n";
+        h.reparse(bom_and_comments);
+        assert!(h.spans.iter().any(|s| s.kind == TokenKind::FrontmatterDelimiter));
+        assert!(h.spans.iter().any(|s| s.kind == TokenKind::FrontmatterKey));
+        assert_eq!(
+            h.spans
+                .iter()
+                .filter(|s| s.kind == TokenKind::HtmlComment)
+                .count(),
+            2
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn highlighter_styles_cover_entire_requested_range_without_overlap() {
+        struct DummyResolver;
+        impl HighlightStyleResolver for DummyResolver {
+            fn style(&self, _: &str) -> Option<HighlightStyle> {
+                Some(HighlightStyle {
+                    font_weight: Some(FontWeight::BOLD),
+                    ..HighlightStyle::default()
+                })
+            }
+        }
+
+        let md = "# Title\n\nHello **world** `ok`!\n";
+        let mut h = PureRustMarkdownHighlighter::new();
+        h.reparse(md);
+
+        let full = 0..md.len();
+        let runs = h.styles(&full, &DummyResolver);
+        assert!(!runs.is_empty());
+        assert_eq!(runs.first().unwrap().0.start, 0);
+        assert_eq!(runs.last().unwrap().0.end, md.len());
+        for w in runs.windows(2) {
+            assert_eq!(w[0].0.end, w[1].0.start);
+        }
+    }
+
+    #[::core::prelude::v1::test]
     fn clamp_split_ratio_guards_bounds_and_nan() {
         assert_eq!(clamp_split_ratio(0.05), MIN_SPLIT_RATIO);
         assert_eq!(clamp_split_ratio(0.95), MAX_SPLIT_RATIO);
         assert_eq!(clamp_split_ratio(f32::NAN), DEFAULT_SPLIT_RATIO);
         assert_eq!(clamp_split_ratio(0.5), 0.5);
+        assert_eq!(MarkdownViewMode::default(), MarkdownViewMode::Visual);
     }
 
     #[::core::prelude::v1::test]

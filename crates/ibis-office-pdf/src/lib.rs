@@ -22,6 +22,7 @@ pub mod render;
 pub mod markdown;
 pub mod docx;
 mod docx_tags;
+pub mod svg;
 pub mod text;
 pub mod ocr;
 pub use editor::PdfDocument;
@@ -272,7 +273,7 @@ impl PdfViewerState {
                     let result = match &record.status {
                         ibis_pdf::signature::ByteRangeStatus::CoversWholeFile => text("shell.signature.result.pdf-whole").to_string(),
                         ibis_pdf::signature::ByteRangeStatus::CoversRevisionWithSubsequentUpdates { revision, changed_objects } => {
-                            format("shell.signature.result.pdf-later", &[("revision", revision), ("count", &changed_objects.len())])
+                            ibis_office_shell::i18n::plural("shell.signature.result.pdf-later", Some(changed_objects.len() as u64), &[("revision", revision), ("count", &changed_objects.len())])
                         }
                         ibis_pdf::signature::ByteRangeStatus::InvalidOrUnaligned => text("shell.signature.result.pdf-invalid").to_string(),
                     };
@@ -370,7 +371,7 @@ impl PdfViewerState {
                 lines.push(text("shell.signature.report.notice").to_string());
             }
             ViewerSource::Xps(xps) if xps.signature_count() > 0 => {
-                lines.push(format("shell.signature.report.xps-count", &[("count", &xps.signature_count())]));
+                lines.push(ibis_office_shell::i18n::plural("shell.signature.report.xps-count", Some(xps.signature_count() as u64), &[("count", &xps.signature_count())]));
                 lines.push(String::new());
                 lines.push(text("shell.signature.report.notice").to_string());
             }
@@ -472,6 +473,7 @@ impl PdfViewerState {
     /// it (#323 E07). The pictures are still dropped and handed back between pages.
     pub fn unlimit_cache(&mut self) {
         self.cache.set_limit_exact(usize::MAX / 4);
+        self.cache.set_release_pixels(true);
     }
 
     /// How many pages' scenes are kept (the others are made again when they are asked for).
@@ -511,8 +513,7 @@ impl PdfViewerState {
         if !scene.text_index.chars.is_empty() {
             self.text_found = Some(true);
         }
-        self.cache.insert_scene(page_index, scene.clone());
-        Ok(scene)
+        Ok(self.cache.insert_scene(page_index, scene))
     }
 
     /// The scene a page gave, an error as it was, and a panic of the interpreter as a page that says it cannot be shown (the other pages are as they were).

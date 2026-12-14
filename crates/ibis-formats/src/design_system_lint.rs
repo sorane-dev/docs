@@ -556,6 +556,21 @@ pub fn lint_markdown_document(
         .ok_or_else(|| Error::new("Markdown 文書の解析に失敗しました"))?;
 
     let mut report = lint_flow_document(flow, &theme, &resolved_name);
+    let disclosure_metadata = fm.or_else(|| {
+        crate::markdown::roundtrip::frontmatter_frame(trimmed)
+            .map(|(metadata, _)| metadata)
+            .filter(|metadata| crate::ai_disclosure::has_disclosure_declaration(metadata))
+    });
+    if let Some(metadata) = disclosure_metadata
+        && let Err(issue) = crate::ai_disclosure::parse_frontmatter(metadata)
+    {
+        report.diagnostics.push(DesignSystemDiagnostic {
+            code: "DS-GOV-AI-DISCLOSURE".into(),
+            severity: LintSeverity::Error,
+            message: format!("{} {}", issue.field, issue.message),
+            suggestion: None,
+        });
+    }
 
     // Governance & WCAG document metadata rules on frontmatter
     if has_doc_template_or_number && !has_title {

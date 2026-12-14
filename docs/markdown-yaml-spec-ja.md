@@ -35,6 +35,21 @@
 
 通常文書の `lang`、`class`、`vfm`、`x-ibis-blocks` など、文書設定で消費しないトップレベルのキーは、対応する値や入れ子の行を原稿の表記で DOCX のカスタムプロパティに保存する。Markdown 出力では、編集モデルから書き出した文書設定の後に保存した行を続ける。
 
+### AI 利用の開示
+
+```yaml
+digitalSourceType: compositeWithTrainedAlgorithmicMedia
+aiDisclosureNote: 文案作成に生成 AI を使用。引用と事実関係は著者が照合した。
+aiSystems:
+  - name: 使用したツールまたはモデル
+    provider: 提供元
+euAiLabel: partially-modified
+```
+
+文書全体を AI で生成した場合は `trainedAlgorithmicMedia`、本文の一部の生成や改変に使った場合は `compositeWithTrainedAlgorithmicMedia` を指定できる。注記、モデル一覧、`euAiLabel` は任意。デザインシステムの lint は未知のソース種別、不正な値、ソース種別を伴わない開示を報告する。
+
+開示はステータスバーと文書情報のカスタムプロパティで確認できる。DOCX では同名のカスタムプロパティに保存し、PDF では文書の XMP に書き込む。Markdown に戻す際は元の開示キーを保持する。テンプレートの `styles.yaml` に `document.ai_disclosure_placement` を設定すると、開示がある文書に `cover`、`colophon`、`footer` のいずれかで表示する。
+
 ## 本文の拡張と競合回避
 
 | 構文の出所 | 入力と書き出し |

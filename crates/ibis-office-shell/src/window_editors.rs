@@ -277,6 +277,12 @@ pub trait WorkspaceWindowFactory: 'static {
     /// Open a new tab inside an existing workspace window, initialized via `setup`.
     /// Returns `Ok(())` if handled, or `Err(setup)` if no existing workspace window is available.
     fn open_tab_in_existing(&self, setup: WindowSetup, cx: &mut App) -> Result<(), WindowSetup>;
+
+    /// Open a folder picker inside an existing workspace window (e.g. Vault left sidebar).
+    /// Returns `true` if handled.
+    fn pick_folder_in_existing(&self, _cx: &mut App) -> bool {
+        false
+    }
 }
 
 struct RegisteredWindowFactory {
@@ -339,6 +345,17 @@ pub(crate) fn try_open_tab_via_factory(
         return Err(setup);
     };
     factory.open_tab_in_existing(setup, cx)
+}
+
+/// Dispatch folder picking to an existing workspace window via the registered factory.
+pub(crate) fn try_pick_folder_via_factory(cx: &mut App) -> bool {
+    let Some(factory) = cx
+        .try_global::<RegisteredWindowFactory>()
+        .map(|g| g.factory.clone())
+    else {
+        return false;
+    };
+    factory.pick_folder_in_existing(cx)
 }
 
 #[cfg(test)]

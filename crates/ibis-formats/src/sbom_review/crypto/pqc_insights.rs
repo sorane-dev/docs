@@ -550,6 +550,310 @@ pub fn pqc_milestone_progress_markdown(cbom_bytes: &[u8]) -> Result<String, Stri
     Ok(out)
 }
 
+/// Parse `sshd_config`, `nginx.conf`, or `openssl.cnf` into a CycloneDX 1.6 CBOM JSON.
+pub fn parse_crypto_config_to_cbom(filename: &str, text: &str) -> Result<Vec<u8>, String> {
+    let lower_name = filename.to_ascii_lowercase();
+    let kind = if lower_name.contains("sshd") {
+        "sshd_config"
+    } else if lower_name.contains("nginx") {
+        "nginx.conf"
+    } else if lower_name.contains("openssl") {
+        "openssl.cnf"
+    } else if text.contains("KexAlgorithms") || text.contains("HostKeyAlgorithms") {
+        "sshd_config"
+    } else if text.contains("ssl_protocols") || text.contains("ssl_ciphers") {
+        "nginx.conf"
+    } else {
+        "openssl.cnf"
+    };
+
+    let mut components = Vec::<Value>::new();
+    let mut push_algo = |directive: &str, token: &str, primitive: &str| {
+        let clean = token.trim().trim_end_matches(';').trim_matches('"').trim_matches('\'');
+        if clean.is_empty() || clean.starts_with('#') {
+            return;
+        }
+        let idx = components.len() + 1;
+        components.push(json!({
+            "type": "cryptographic-asset",
+            "bom-ref": format!("cfg-{idx}"),
+            "name": clean,
+            "cryptoProperties": {
+                "assetType": "algorithm",
+                "algorithmProperties": {
+                    "primitive": primitive,
+                }
+            },
+            "properties": [
+                { "name": "sorane:config:source", "value": filename },
+                { "name": "sorane:config:kind", "value": kind },
+                { "name": "sorane:config:directive", "value": directive }
+            ]
+        }));
+    };
+
+    for raw_line in text.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if kind == "sshd_config" {
+            let mut parts = line.split_whitespace();
+            let key = parts.next().unwrap_or("");
+            let rest = parts.collect::<Vec<_>>().join(" ");
+            let prim = match key.to_ascii_lowercase().as_str() {
+                "kexalgorithms" => Some("key-agree"),
+                "ciphers" => Some("ae"),
+                "macs" => Some("mac"),
+                "hostkeyalgorithms" | "pubkeyacceptedalgorithms" | "pubkeyacceptedkeytypes" => {
+                    Some("signature")
+                }
+                _ => None,
+            };
+            if let Some(p) = prim {
+                for tok in rest.split(',') {
+                    push_algo(key, tok.trim_start_matches('+').trim_start_matches('-'), p);
+                }
+            }
+        } else if kind == "nginx.conf" {
+            let trimmed = line.trim_end_matches(';').trim();
+            let mut parts = trimmed.split_whitespace();
+            let key = parts.next().unwrap_or("");
+            match key.to_ascii_lowercase().as_str() {
+                "ssl_protocols" => {
+                    for tok in parts {
+                        push_algo("ssl_protocols", tok, "protocol");
+                    }
+                }
+                "ssl_ciphers" => {
+                    for tok in parts.collect::<Vec<_>>().join("").split(':') {
+                        push_algo("ssl_ciphers", tok, "ae");
+                    }
+                }
+                "ssl_ecdh_curve" => {
+                    for tok in parts.collect::<Vec<_>>().join("").split(':') {
+                        push_algo("ssl_ecdh_curve", tok, "key-agree");
+                    }
+                }
+                _ => {}
+            }
+        } else if let Some((k, v)) = line.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            match key.to_ascii_lowercase().as_str() {
+                "minprotocol" | "maxprotocol" => push_algo(key, val, "protocol"),
+                "cipherstring" | "ciphersuites" => {
+                    for tok in val.split(':') {
+                        push_algo(key, tok, "ae");
+                    }
+                }
+                "groups" => {
+                    for tok in val.split(':') {
+                        push_algo(key, tok, "key-agree");
+                    }
+                }
+                "signaturealgorithms" => {
+                    for tok in val.split(':') {
+                        push_algo(key, tok, "signature");
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let doc = json!({
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "version": 1,
+        "metadata": {
+            "component": {
+                "type": "application",
+                "name": filename,
+                "bom-ref": format!("config:{filename}")
+            }
+        },
+        "components": components
+    });
+    serde_json::to_vec_pretty(&doc).map_err(|e| format!("serialize CBOM JSON: {e}"))
+}
+
+fn parse_ymd_days(date_str: &str) -> Option<i64> {
+    let date_part = date_str.get(0..10)?;
+    let mut parts = date_part.split('-');
+    let y: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = parts.next()?.parse().ok()?;
+    let d: i64 = parts.next()?.parse().ok()?;
+    // Howard Hinnant civil-from-days / days-from-civil
+    let y_adj = y - if m <= 2 { 1 } else { 0 };
+    let era = y_adj.div_euclid(400);
+    let yoe = y_adj.rem_euclid(400);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146097 + doe - 719468)
+}
+
+/// Generate a Certificate Expiry & PQC Renewal Timeline XLSX workbook from a CycloneDX CBOM.
+pub fn certificate_expiry_alerts_xlsx(cbom_bytes: &[u8], as_of_date: &str) -> Result<Vec<u8>, String> {
+    let doc: Value = serde_json::from_slice(cbom_bytes).map_err(|e| format!("CBOM JSON: {e}"))?;
+    let as_of_days = parse_ymd_days(as_of_date);
+    let mut rows = Vec::new();
+    let mut expired = 0usize;
+    let mut soon_30 = 0usize;
+    let mut soon_90 = 0usize;
+
+    if let Some(comps) = doc["components"].as_array() {
+        for c in comps {
+            let asset_type = c["cryptoProperties"]["assetType"].as_str().unwrap_or("");
+            if asset_type != "certificate" && c.get("cryptoProperties").and_then(|cp| cp.get("certificateProperties")).is_none() {
+                continue;
+            }
+            let bom_ref = c["bom-ref"].as_str().unwrap_or("—").to_string();
+            let name = c["name"].as_str().unwrap_or("—").to_string();
+            let cert = &c["cryptoProperties"]["certificateProperties"];
+            let subject = cert["subjectName"].as_str().unwrap_or(&name).to_string();
+            let not_after = cert["notValidAfter"].as_str().unwrap_or("").to_string();
+            let sig_ref = cert["signatureAlgorithmRef"].as_str().unwrap_or("—").to_string();
+
+            let (bucket, days_left, action) = match (as_of_days, parse_ymd_days(&not_after)) {
+                (Some(now), Some(exp)) => {
+                    let diff = exp - now;
+                    if diff < 0 {
+                        expired += 1;
+                        ("Expired", diff.to_string(), "Immediate renewal; migrate to ML-DSA / dual-cert if supported")
+                    } else if diff <= 30 {
+                        soon_30 += 1;
+                        ("Expiring <=30d", diff.to_string(), "Urgent renewal; verify PQC/hybrid chain compatibility")
+                    } else if diff <= 90 {
+                        soon_90 += 1;
+                        ("Expiring <=90d", diff.to_string(), "Schedule renewal and test PQC-capable CA profile")
+                    } else {
+                        ("Valid >90d", diff.to_string(), "Monitor against PQC migration target date")
+                    }
+                }
+                _ => ("Unknown", "—".to_string(), "Populate certificateProperties.notValidAfter (ISO-8601)"),
+            };
+            rows.push(vec![
+                bom_ref,
+                subject,
+                if not_after.is_empty() { "—".into() } else { not_after },
+                days_left,
+                bucket.to_string(),
+                sig_ref,
+                action.to_string(),
+            ]);
+        }
+    }
+
+    let headers: &[&str] = &[
+        "BOM reference",
+        "Subject / Certificate",
+        "Not Valid After",
+        "Days Remaining",
+        "Alert Status",
+        "Signature Ref",
+        "Recommended Action",
+    ];
+    let sum_headers: &[&str] = &["As-Of Date", "Total Certificates", "Expired", "Expiring <=30d", "Expiring <=90d"];
+    let sum_rows = vec![vec![
+        as_of_date.to_string(),
+        rows.len().to_string(),
+        expired.to_string(),
+        soon_30.to_string(),
+        soon_90.to_string(),
+    ]];
+    write_workbook([
+        ("Certificate Expiry Alerts", headers, rows),
+        ("Summary", sum_headers, sum_rows),
+    ])
+}
+
+/// Inspect a CBOM JSON or migration plan XLSX for sensitive operational fields before external sharing.
+pub fn pre_share_sanitization_checklist_markdown(filename: &str, bytes: &[u8]) -> Result<String, String> {
+    let mut findings: Vec<(&'static str, &'static str, String)> = Vec::new();
+    let lower_name = filename.to_ascii_lowercase();
+
+    if lower_name.ends_with(".json") {
+        let text = std::str::from_utf8(bytes).map_err(|e| format!("UTF-8: {e}"))?;
+        let doc: Value = serde_json::from_str(text).map_err(|e| format!("JSON: {e}"))?;
+        let has_private_key = text.contains("private-key")
+            || text.contains("BEGIN PRIVATE KEY")
+            || text.contains("BEGIN RSA PRIVATE KEY");
+        findings.push((
+            if has_private_key { "REDACT" } else { "PASS" },
+            "Private key material",
+            if has_private_key {
+                "Detected private-key indicator or PEM header; strip before sharing".into()
+            } else {
+                "No private key material markers found".into()
+            },
+        ));
+        let has_email = text.contains('@');
+        findings.push((
+            if has_email { "REVIEW" } else { "PASS" },
+            "Contact emails / personal identifiers",
+            if has_email {
+                "Contains '@' (possible email addresses or author metadata); verify external shareability".into()
+            } else {
+                "No '@' email markers found".into()
+            },
+        ));
+        let has_internal_host = text.contains(".local") || text.contains(".internal") || text.contains("10.") || text.contains("192.168.");
+        findings.push((
+            if has_internal_host { "REVIEW" } else { "PASS" },
+            "Internal hostnames / RFC1918 IPs",
+            if has_internal_host {
+                "Contains internal domain/IP patterns (.local / .internal / 10.* / 192.168.*)".into()
+            } else {
+                "No obvious internal hostname/IP patterns found".into()
+            },
+        ));
+        let comp_count = doc["components"].as_array().map_or(0, Vec::len);
+        findings.push(("INFO", "Component count", format!("{comp_count} component(s) in JSON")));
+    } else {
+        let opened = crate::open(bytes.to_vec()).map_err(|e| format!("Workbook: {e}"))?;
+        let mut sheet_count = 0usize;
+        let mut email_cells = 0usize;
+        let mut note_cells = 0usize;
+        if let Some(wb) = opened.presentation.workbook.as_ref() {
+            sheet_count = wb.sheets.len();
+            for s in &wb.sheets {
+                if let Some(id) = s.slide
+                    && let Some(sl) = opened.presentation.slides.iter().find(|sl| sl.id == id)
+                    && let Some(sheet) = ibis_doc_model::sheet_calc::sheet_of_slide(sl)
+                {
+                    for c in sheet.cells_in_rows(0, 5000) {
+                        if c.text.contains('@') {
+                            email_cells += 1;
+                        }
+                        if c.text.contains("Rationale") || c.text.contains("Evidence") || c.text.contains("internal") {
+                            note_cells += 1;
+                        }
+                    }
+                }
+            }
+        }
+        findings.push((
+            if email_cells > 0 { "REVIEW" } else { "PASS" },
+            "Owner / email cells",
+            format!("{email_cells} cell(s) containing '@' (consider anonymizing Owner before external sharing)"),
+        ));
+        findings.push((
+            if note_cells > 0 { "REVIEW" } else { "PASS" },
+            "Rationale / Evidence / internal notes",
+            format!("{note_cells} cell(s) referencing Rationale/Evidence/internal; verify TLP clearance"),
+        ));
+        findings.push(("INFO", "Worksheet count", format!("{sheet_count} sheet(s) inspected")));
+    }
+
+    let mut out = format!("# Pre-Share Sanitization Checklist: `{filename}`\n\n");
+    out.push_str("| Status | Check | Detail |\n| --- | --- | --- |\n");
+    for (status, check, detail) in findings {
+        out.push_str(&format!("| {status} | {check} | {detail} |\n"));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -638,5 +942,59 @@ mod tests {
             opened.presentation.workbook.as_ref().unwrap().sheets[0].name,
             "PQC Document Audit"
         );
+    }
+
+    #[test]
+    fn crypto_config_cert_expiry_and_preshare_sanitization() {
+        let sshd = "KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256\nCiphers aes256-gcm@openssh.com\nHostKeyAlgorithms ssh-ed25519,ssh-rsa\n";
+        let cfg_cbom = parse_crypto_config_to_cbom("sshd_config", sshd).unwrap();
+        let cfg_val: Value = serde_json::from_slice(&cfg_cbom).unwrap();
+        assert_eq!(cfg_val["bomFormat"], "CycloneDX");
+        assert!(cfg_val["components"].as_array().unwrap().len() >= 5);
+
+        let cert_cbom = json!({
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "components": [
+                {
+                    "type": "cryptographic-asset",
+                    "bom-ref": "cert-expired",
+                    "name": "legacy.example.invalid",
+                    "cryptoProperties": {
+                        "assetType": "certificate",
+                        "certificateProperties": {
+                            "subjectName": "CN=legacy.example.invalid",
+                            "notValidAfter": "2026-12-01T00:00:00Z",
+                            "signatureAlgorithmRef": "rsa-2048"
+                        }
+                    }
+                },
+                {
+                    "type": "cryptographic-asset",
+                    "bom-ref": "cert-soon",
+                    "name": "api.example.invalid",
+                    "cryptoProperties": {
+                        "assetType": "certificate",
+                        "certificateProperties": {
+                            "subjectName": "CN=api.example.invalid",
+                            "notValidAfter": "2026-12-25T00:00:00Z",
+                            "signatureAlgorithmRef": "ecdsa-p256"
+                        }
+                    }
+                }
+            ]
+        })
+        .to_string();
+        let cert_xlsx = certificate_expiry_alerts_xlsx(cert_cbom.as_bytes(), "2026-12-10").unwrap();
+        let opened = crate::open(cert_xlsx).unwrap();
+        assert_eq!(
+            opened.presentation.workbook.as_ref().unwrap().sheets[0].name,
+            "Certificate Expiry Alerts"
+        );
+
+        let dirty_cbom = r#"{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"name":"alice@internal.local"}]}"#;
+        let checklist = pre_share_sanitization_checklist_markdown("vendor-cbom.json", dirty_cbom.as_bytes()).unwrap();
+        assert!(checklist.contains("REVIEW"));
+        assert!(checklist.contains("Contact emails"));
     }
 }

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 const HELP: &str = "ibisOffice --mcp [--allow-dir <folder>]... [--read-only] [--mcp-dlp-mode block_confidential|mask_pii_on_read|allow_all] [--allow-confidential-mcp] [--max-documents N] [--max-file-size MB] [--running-app] [--assistant-socket <path> | --assistant-workspace <folder>] [--http <port> [--allow-origin <origin>]...]\n\
 ibisOffice --mcp [--allow-dir <folder>]... [--read-only] [--mcp-dlp-mode block_confidential|mask_pii_on_read|allow_all] [--allow-confidential-mcp] [--running-app] --call <tool> [--args <JSON>] [--folder <folder>] [--revision working-tree|git|open-document] [--commit <sha>] [--expected-revision <value>]\n\n\
 Runs a Model Context Protocol server on standard input and output (or, with --http, on 127.0.0.1): docx, xlsx and pptx files under the allowed folders can be read, edited and saved by an AI.\n\
+  --openpgp-key-store <folder>  use an existing, operator-controlled folder for registered public keys\n\
   --allow-dir <folder>   a folder whose files may be opened and saved (repeatable; with none, no file is reachable)\n\
   --assistant-socket <path>  connect to a running GUI Assistant (Linux/macOS)\n\
   --assistant-workspace <folder>  discover shared Assistant windows (Linux/macOS)\n\
@@ -26,12 +27,14 @@ Runs a Model Context Protocol server on standard input and output (or, with --ht
   --args <JSON>          with --call: the tool's arguments, a JSON object (default {})\n\
   --folder <folder>      with --call: the argument `folder`, the allowed folder a relative path is from\n\
   --revision <kind>      with --call: the argument `revision.kind` (working-tree, git or open-document: the MCP values with - for _)\n\
+  --tool-categories      list only the two tools that find tools (app_list_tool_categories, app_list_category_tools); every tool is still called by its name\n\
   --commit <sha>         with --call: the argument `revision.commit`, the SHA of a Git commit (hexadecimal; not a branch or tag name)\n\
   --expected-revision <value>  with --call: the argument `expected_revision`, the state (or, for a save, the file_sha256) the change is made on; it is refused when the document is not at it\n";
 
 /// What the arguments say, or why they are wrong.
 pub(crate) struct Options {
     pub dirs: Vec<PathBuf>,
+    pub openpgp_key_store: Option<PathBuf>,
     pub read_only: bool,
     pub mcp_dlp_mode: McpDlpMode,
     pub limits: Limits,
@@ -42,12 +45,15 @@ pub(crate) struct Options {
     pub allowed_origins: Vec<String>,
     /// `--running-app`: the documents of the running ibisOffice's windows are used too.
     pub running_app: bool,
+    /// `--tool-categories`: `tools/list` shows the two tools that find tools; the others are found in the categories and called by name (K0194).
+    pub tool_categories: bool,
     /// `--call`: the tool, with the arguments `--args` and the flags make.
     pub call: Option<(String, Value)>,
 }
 
 pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Options>, String> {
     let mut dirs = Vec::new();
+    let mut openpgp_key_store = None;
     let mut read_only = false;
     let mut mcp_dlp_mode = McpDlpMode::BlockConfidential;
     let mut assistant_socket = None;
@@ -56,11 +62,13 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opt
     let mut http = None;
     let mut allowed_origins = Vec::new();
     let mut running_app = false;
+    let mut tool_categories = false;
     let (mut call, mut call_args, mut folder, mut revision, mut commit, mut expected) = (None, None, None, None, None, None);
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         let mut value = || iter.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
+            "--openpgp-key-store" => openpgp_key_store = Some(PathBuf::from(value()?)),
             "--allow-dir" => dirs.push(PathBuf::from(value()?)),
             "--read-only" => read_only = true,
             "--mcp-dlp-mode" => {
@@ -87,6 +95,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opt
                 assistant_workspace = Some(PathBuf::from(value()?));
             }
             "--running-app" => running_app = true,
+            "--tool-categories" => tool_categories = true,
             "--max-documents" => limits.max_documents = value()?.parse().ok().filter(|n| *n >= 1).ok_or("--max-documents needs a number, 1 or more")?,
             "--max-file-size" => limits.max_file_size = value()?.parse::<u64>().ok().filter(|n| *n >= 1).ok_or("--max-file-size needs a number of megabytes, 1 or more")? * 1024 * 1024,
             "--http" => http = Some(value()?.parse::<u16>().ok().filter(|p| *p >= 1).ok_or("--http needs a port number, 1 to 65535")?),
@@ -147,7 +156,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opt
             Some((tool, args))
         }
     };
-    Ok(Some(Options { dirs, read_only, mcp_dlp_mode, limits, assistant_socket, assistant_workspace, http, allowed_origins, running_app, call }))
+    Ok(Some(Options { dirs, openpgp_key_store, read_only, mcp_dlp_mode, limits, assistant_socket, assistant_workspace, http, allowed_origins, running_app, tool_categories, call }))
 }
 
 /// The `ibisOffice` program that draws the exports: this program itself when it is `ibisOffice --mcp`, the `ibisOffice` next to it when it is `ibisOffice-mcp`.
@@ -188,7 +197,7 @@ pub fn run_from_args(args: impl IntoIterator<Item = String>) -> i32 {
             println!("ibisOffice --mcp --preview-cog URL | --preview-cog --stac ITEM_URL [--asset KEY]");
             0
         }
-        Ok(Some(Options { dirs, read_only, mcp_dlp_mode, limits, assistant_socket, assistant_workspace, http, allowed_origins, running_app, call })) => {
+        Ok(Some(Options { dirs, openpgp_key_store, read_only, mcp_dlp_mode, limits, assistant_socket, assistant_workspace, http, allowed_origins, running_app, tool_categories, call })) => {
             for dir in &dirs {
                 if !dir.is_dir() {
                     eprintln!("ibisOffice --mcp: {} is not a folder", dir.display());
@@ -196,9 +205,19 @@ pub fn run_from_args(args: impl IntoIterator<Item = String>) -> i32 {
                 }
             }
             let mut service = Service::new(&dirs, read_only, limits);
+            if let Some(directory) = openpgp_key_store {
+                match directory.canonicalize() {
+                    Ok(path) if path.is_dir() => service.set_openpgp_key_store(path),
+                    _ => {
+                        eprintln!("--openpgp-key-store must name an existing directory");
+                        return 2;
+                    }
+                }
+            }
             service.set_mcp_dlp_mode(mcp_dlp_mode);
             service.set_exporter(exporter());
             service.set_version(crate::VERSION);
+            service.set_by_categories(tool_categories);
             if running_app {
                 match crate::Endpoint::of_user() {
                     Some(endpoint) => {

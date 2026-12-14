@@ -1139,7 +1139,7 @@ mod tests {
             fake_sig: vec![0xEE; 256],
         };
 
-        let holder = Es256KeyPair::demo_holder_key();
+        let holder = sorane_vc::demo_holder_key();
         let passkey_jwk = Es256KeyPair::from_secret_bytes([9u8; 32]).unwrap().to_public_jwk();
         let payload = HolderPasskeyBindingPayload::new(
             &holder.to_public_jwk(),

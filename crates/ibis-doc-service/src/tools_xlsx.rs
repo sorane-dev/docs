@@ -961,9 +961,17 @@ fn set_format(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
             _ => return Err(ToolError::invalid("vertical_alignment is top, center, bottom or justify")),
         }));
     }
-    let mut commands: Vec<Command> = changes.into_iter().map(|change| Command::Sheet(SheetCommand::SetFormat {
-        sheet, ranges: vec![range], change,
-    })).collect();
+    let before = sheets_of(open)?
+        .into_iter()
+        .find(|(i, _, _)| open.document.presentation().slides[*i].id == sheet)
+        .and_then(|(_, _, s)| ibis_doc_model::number_text::before_format(s, sheet, &[range], &changes));
+    let mut commands: Vec<Command> = before
+        .into_iter()
+        .map(Command::Sheet)
+        .chain(changes.into_iter().map(|change| Command::Sheet(SheetCommand::SetFormat {
+            sheet, ranges: vec![range], change,
+        })))
+        .collect();
     if let Some(border) = args.get("border") {
         use ibis_doc_model::ai_sheet::{AiBorderStyle, build_border_commands};
         let border = match border.as_str() {

@@ -111,20 +111,28 @@ function openModelDb(api: ModelStoreIdb = indexedDB): Promise<IDBDatabase> {
   });
 }
 
-export async function computeSha256Hex(
+export async function computeDigestHex(
   bytes: Uint8Array,
+  alg: 'SHA-256' | 'SHA-384' | 'SHA-512' = 'SHA-256',
   subtle: SubtleCrypto = globalThis.crypto.subtle,
 ): Promise<string> {
   const view =
     bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
       ? (bytes.buffer as ArrayBuffer)
       : (bytes.slice().buffer as ArrayBuffer);
-  const digest = new Uint8Array(await subtle.digest('SHA-256', view));
+  const digest = new Uint8Array(await subtle.digest(alg, view));
   let hex = '';
   for (let i = 0; i < digest.length; i++) {
     hex += digest[i].toString(16).padStart(2, '0');
   }
   return hex;
+}
+
+export async function computeSha256Hex(
+  bytes: Uint8Array,
+  subtle: SubtleCrypto = globalThis.crypto.subtle,
+): Promise<string> {
+  return computeDigestHex(bytes, 'SHA-256', subtle);
 }
 
 export async function checkStorageQuota(
@@ -162,8 +170,18 @@ export async function storeVerifiedModelBytes(
   } = {},
 ): Promise<ModelRecordMeta> {
   const actualSha256 = await computeSha256Hex(bytes, options.subtle);
-  if (expectedSha256 && actualSha256.toLowerCase() !== expectedSha256.toLowerCase()) {
-    throw new Error(`SHA-256 mismatch for ${file}: expected ${expectedSha256}, got ${actualSha256}`);
+  if (expectedSha256) {
+    const colon = expectedSha256.indexOf(':');
+    const algRaw = colon > 0 ? expectedSha256.slice(0, colon).toLowerCase() : 'sha256';
+    const expectedHex = (colon > 0 ? expectedSha256.slice(colon + 1) : expectedSha256).toLowerCase();
+    const webCryptoAlg: 'SHA-256' | 'SHA-384' | 'SHA-512' =
+      algRaw === 'sha384' ? 'SHA-384' : algRaw === 'sha512' ? 'SHA-512' : 'SHA-256';
+    const actualDigest = webCryptoAlg === 'SHA-256'
+      ? actualSha256
+      : await computeDigestHex(bytes, webCryptoAlg, options.subtle);
+    if (actualDigest.toLowerCase() !== expectedHex) {
+      throw new Error(`${webCryptoAlg} mismatch for ${file}: expected ${expectedSha256}, got ${actualDigest}`);
+    }
   }
   const chunkSize = options.chunkBytes ?? MODEL_CHUNK_BYTES;
   const chunkCount = bytes.byteLength === 0 ? 1 : Math.ceil(bytes.byteLength / chunkSize);

@@ -7,6 +7,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
@@ -100,6 +101,8 @@ public class IbisActivity extends NativeActivity {
     private volatile IsoDep activeIsoDep = null;
     private volatile CountDownLatch nfcTagLatch = null;
     private Uri pendingOpenUri = null;
+    private static volatile boolean workingCopiesSwept = false;
+    private static final String ORIGINALS_PREFS = "ibis_originals";
     private final ConcurrentHashMap<String, Uri> exportUriByTempPath = new ConcurrentHashMap<>();
     private volatile GeminiLiveSession liveSession = null;
     private final LocalAssistant localAssistant = new LocalAssistant(this);
@@ -147,6 +150,7 @@ public class IbisActivity extends NativeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        sweepWorkingCopies();
         try {
             File filesDir = getFilesDir();
             File dataDir = new File(filesDir, "data");
@@ -596,8 +600,115 @@ public class IbisActivity extends NativeActivity {
         });
     }
 
+    private static String key(String path) {
+        if (path == null) return "";
+        try {
+            return new File(path).getCanonicalPath();
+        } catch (IOException e) {
+            return new File(path).getAbsolutePath();
+        }
+    }
+
+    private static String originalHash(Uri uri) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(uri.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(32);
+            for (int i = 0; i < 16 && i < digest.length; i++) {
+                sb.append(String.format("%02x", digest[i] & 0xff));
+            }
+            return sb.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            return Long.toHexString(uri.toString().hashCode());
+        }
+    }
+
+    private static void deleteTree(File node) {
+        if (node == null || !node.exists()) return;
+        File[] children = node.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                deleteTree(child);
+            }
+        }
+        node.delete();
+    }
+
+    private void sweepWorkingCopies() {
+        if (!workingCopiesSwept) {
+            workingCopiesSwept = true;
+            deleteTree(new File(getFilesDir(), "opened"));
+        }
+    }
+
+    private Uri originalOf(String localPath) {
+        String k = key(localPath);
+        Uri uri = exportUriByTempPath.get(k);
+        if (uri == null) {
+            uri = exportUriByTempPath.get(localPath);
+        }
+        if (uri != null) {
+            return uri;
+        }
+        SharedPreferences prefs = getSharedPreferences(ORIGINALS_PREFS, MODE_PRIVATE);
+        String saved = prefs.getString(k, null);
+        if (saved == null) {
+            saved = prefs.getString(localPath, null);
+        }
+        return saved != null ? Uri.parse(saved) : null;
+    }
+
+    private void rememberOriginal(String localPath, Uri uri) {
+        String k = key(localPath);
+        exportUriByTempPath.put(k, uri);
+        getSharedPreferences(ORIGINALS_PREFS, MODE_PRIVATE)
+                .edit()
+                .putString(k, uri.toString())
+                .apply();
+    }
+
+    public boolean hasOriginal(String localPath) {
+        return originalOf(localPath) != null;
+    }
+
+    public String refreshFromOriginal(String localPath) {
+        Uri uri = originalOf(localPath);
+        if (uri == null) {
+            return "none";
+        }
+        File target = new File(localPath);
+        File parent = target.getParentFile();
+        if (parent != null) {
+            parent.mkdirs();
+        }
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) {
+                target.delete();
+                return "error";
+            }
+            Files.copy(in, target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            return "";
+        } catch (Throwable t) {
+            target.delete();
+            Log.e(TAG, "Failed to refresh working copy from original URI", t);
+            return "error";
+        }
+    }
+
+    public void releaseWorkingCopy(String localPath) {
+        File target = new File(localPath);
+        target.delete();
+        File parent = target.getParentFile();
+        if (parent != null && parent.getName().startsWith("open-")) {
+            String[] remaining = parent.list();
+            if (remaining != null && remaining.length == 0) {
+                parent.delete();
+            }
+        }
+    }
+
     public boolean syncSavedFile(String localPath) {
-        Uri uri = exportUriByTempPath.get(localPath);
+        Uri uri = originalOf(localPath);
         if (uri == null) {
             return false;
         }
@@ -627,6 +738,13 @@ public class IbisActivity extends NativeActivity {
             if (pickedUri == null) {
                 nativeOnFilePicked(reqId, null);
             } else {
+                try {
+                    int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    if (flags != 0) {
+                        getContentResolver().takePersistableUriPermission(pickedUri, flags);
+                    }
+                } catch (SecurityException ignored) {
+                }
                 new Thread(() -> nativeOnFilePicked(reqId, copyUriToStorage(pickedUri))).start();
             }
         } else if (requestCode == REQ_CREATE_DOCUMENT) {
@@ -641,7 +759,7 @@ public class IbisActivity extends NativeActivity {
                 dir.mkdirs();
                 File outFile = new File(dir, System.currentTimeMillis() + "_" + name);
                 tempPath = outFile.getAbsolutePath();
-                exportUriByTempPath.put(tempPath, uri);
+                rememberOriginal(tempPath, uri);
             }
             nativeOnSavePathPicked(reqId, tempPath);
         }
@@ -654,17 +772,15 @@ public class IbisActivity extends NativeActivity {
             name = "document";
         }
         File dir = new File(getFilesDir(), "opened");
-        File copyDir = null;
+        File copyDir = new File(dir, originalHash(uri));
         File outFile = null;
         try (InputStream in = getContentResolver().openInputStream(uri)) {
             if (in == null) return null;
-            Files.createDirectories(dir.toPath());
-            // Keep collisions in separate folders so the editor sees the original name.
-            copyDir = Files.createTempDirectory(dir.toPath(), "open-").toFile();
+            Files.createDirectories(copyDir.toPath());
             outFile = new File(copyDir, name);
-            Files.copy(in, outFile.toPath());
+            Files.copy(in, outFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             String path = outFile.getAbsolutePath();
-            exportUriByTempPath.put(path, uri);
+            rememberOriginal(path, uri);
             return path;
         } catch (Throwable t) {
             if (outFile != null) outFile.delete();

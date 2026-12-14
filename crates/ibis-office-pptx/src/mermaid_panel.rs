@@ -2,15 +2,20 @@
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-use gpui_kit::component::{input::TextareaState, v_flex};
+use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
 use ibis_doc_model::{
     Command, EmuRect, MediaFormat, MediaId, Picture, ShapeId, ShapeKind, SlideId,
 };
-use ibis_formats::mermaid::{MermaidOutput, render_mermaid};
 
 use crate::ext::*;
-use crate::shell::{chrome, editor::BaseEditor, i18n::text};
+use crate::shell::{
+    chrome,
+    editor::BaseEditor,
+    mermaid_dialog::{
+        MERMAID_MARKER, mermaid_source_dialog, new_mermaid_textarea, render_mermaid_svg,
+    },
+};
 
 pub(crate) struct MermaidEdit {
     slide: SlideId,
@@ -33,7 +38,7 @@ impl BaseEditor {
             .shape_alt_texts
             .get(&shape)
             .unwrap_or(&picture.alt_text);
-        if alt.title != "__mermaid__"
+        if alt.title != MERMAID_MARKER
             || self.presentation().media(picture.media)?.format != MediaFormat::Svg
         {
             return None;
@@ -63,12 +68,7 @@ impl BaseEditor {
         };
         let media = picture.media;
         let original = source.to_string();
-        let input = cx.new(|cx| {
-            let mut input = TextareaState::new(window, cx).auto_grow(8, 16);
-            input.set_value(original.clone(), window, cx);
-            input.focus(window, cx);
-            input
-        });
+        let input = new_mermaid_textarea(&original, window, cx);
         if let Some(state) = self.pptx_mut() {
             state.mermaid_edit = Some(MermaidEdit {
                 slide,
@@ -133,11 +133,7 @@ impl BaseEditor {
         if source == original {
             return Ok(());
         }
-        let Some(MermaidOutput::Svg { bytes, width_px, height_px }) = render_mermaid(&source)
-            .filter(|output| matches!(output, MermaidOutput::Svg { width_px, height_px, .. } if *width_px > 0 && *height_px > 0))
-        else {
-            return Err("docx.picture.mermaid-source.invalid");
-        };
+        let (bytes, width_px, height_px) = render_mermaid_svg(&source)?;
         if frame.width <= 0 || frame.height <= 0 {
             return Err("docx.picture.mermaid-source.invalid");
         }
@@ -150,7 +146,7 @@ impl BaseEditor {
         let media = self.document.ids().add_media(MediaFormat::Svg, bytes.clone());
         self.resources.add_picture(media, MediaFormat::Svg, &bytes);
         picture.media = media;
-        let alt_text = ibis_doc_model::AltText { title: "__mermaid__".into(), description: source };
+        let alt_text = ibis_doc_model::AltText { title: MERMAID_MARKER.into(), description: source };
         self.run(vec![
             Command::SetShapeKind { slide, shape, kind: Box::new(ShapeKind::Picture(picture)) },
             Command::SetShapeAltText { slide, shape, alt_text },
@@ -168,28 +164,11 @@ impl BaseEditor {
         cx: &mut Context<Self>,
     ) -> Option<chrome::SidebarPanel> {
         let edit = self.pptx()?.mermaid_edit.as_ref()?;
-        let body = v_flex()
-            .gap_2()
-            .p_3()
-            .child(chrome::text_area_field(&edit.input))
-            .children(edit.error.map(|key| div().child(text(key))));
-        let footer =
-            chrome::action_bar()
-                .action(
-                    chrome::ActionDefinition::new(
-                        "mermaid-apply",
-                        text("_shell.apply"),
-                        chrome::ActionButtonKind::Primary,
-                    )
-                    .on_click(cx.listener(|editor, _, window, cx| {
-                        editor.apply_pptx_mermaid_source(window, cx)
-                    })),
-                )
-                .action(chrome::dialog_cancel_definition(cx));
-        Some(chrome::SidebarPanel::with_footer(
-            text("docx.picture.mermaid-source"),
-            body.into_any_element(),
-            footer,
+        Some(mermaid_source_dialog(
+            &edit.input,
+            edit.error,
+            |editor, window, cx| editor.apply_pptx_mermaid_source(window, cx),
+            cx,
         ))
     }
 }

@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use ibis_doc_model::{EMU_PER_POINT, Fill, LineEnd, Presentation, ShapeKind};
 use ibis_pdf::PdfRect;
 use ibis_vsdx::write::{Drawing, ShapeKind as DiagramShape, Side};
+pub use ibis_vsdx::stencil::{VssxMaster, parse_vssx_masters};
 
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn is_visio_path(path: &std::path::Path) -> bool {
@@ -34,30 +35,70 @@ pub(crate) fn from_presentation(presentation: &Presentation) -> Result<Vec<u8>, 
         if matches!(shape.kind, ShapeKind::Line(_)) {
             continue;
         }
-        let ShapeKind::Auto(auto) = &shape.kind else {
-            return Err(unsupported());
-        };
-        if shape.rotation != 0 || shape.flip_h || shape.flip_v {
-            return Err(unsupported());
-        }
-        let (kind, sites): (_, &[Option<Side>]) = match auto.geometry.preset_name() {
-            Some("rect" | "flowChartProcess") => (DiagramShape::Rectangle, &CARDINAL),
-            Some("roundRect" | "flowChartAlternateProcess" | "flowChartTerminator") => {
-                (DiagramShape::RoundedRectangle, &CARDINAL)
+        let (kind, sites, fill_rgb, label, image_payload): (
+            _,
+            &[Option<Side>],
+            [u8; 3],
+            String,
+            Option<(&'static str, Vec<u8>)>,
+        ) = match &shape.kind {
+            ShapeKind::Auto(auto) => {
+                if shape.rotation != 0 || shape.flip_h || shape.flip_v {
+                    return Err(unsupported());
+                }
+                let (kind, sites): (_, &[Option<Side>]) = match auto.geometry.preset_name() {
+                    Some("rect" | "flowChartProcess") => (DiagramShape::Rectangle, &CARDINAL),
+                    Some("roundRect" | "flowChartAlternateProcess" | "flowChartTerminator") => {
+                        (DiagramShape::RoundedRectangle, &CARDINAL)
+                    }
+                    Some("diamond" | "flowChartDecision") => (DiagramShape::Diamond, &CARDINAL),
+                    Some("parallelogram" | "flowChartInputOutput") => {
+                        (DiagramShape::Parallelogram, &CARDINAL)
+                    }
+                    Some("ellipse") => (DiagramShape::Ellipse, &ELLIPSE),
+                    _ => return Err(unsupported()),
+                };
+                let Fill::Solid(fill) = auto.fill else {
+                    return Err(unsupported());
+                };
+                if !fill.alpha.is_opaque() {
+                    return Err(unsupported());
+                }
+                let label = auto
+                    .text
+                    .as_ref()
+                    .map(|body| body.text())
+                    .unwrap_or_default();
+                (kind, sites, [fill.rgb.r(), fill.rgb.g(), fill.rgb.b()], label, None)
             }
-            Some("diamond" | "flowChartDecision") => (DiagramShape::Diamond, &CARDINAL),
-            Some("parallelogram" | "flowChartInputOutput") => {
-                (DiagramShape::Parallelogram, &CARDINAL)
+            ShapeKind::Picture(pic) => {
+                if shape.rotation != 0 || shape.flip_h || shape.flip_v {
+                    return Err(unsupported());
+                }
+                let label = if !pic.name.trim().is_empty() {
+                    pic.name.clone()
+                } else if !pic.alt_text.title.trim().is_empty() {
+                    pic.alt_text.title.clone()
+                } else {
+                    pic.alt_text.description.clone()
+                };
+                let media_payload = presentation
+                    .media
+                    .iter()
+                    .find(|m| m.id == pic.media)
+                    .and_then(|m| {
+                        let ext = match m.format {
+                            ibis_doc_model::MediaFormat::Png => "png",
+                            ibis_doc_model::MediaFormat::Jpeg => "jpeg",
+                            ibis_doc_model::MediaFormat::Svg => "svg",
+                            _ => return None,
+                        };
+                        Some((ext, m.data.to_vec()))
+                    });
+                (DiagramShape::RoundedRectangle, &CARDINAL, [226, 232, 240], label, media_payload)
             }
-            Some("ellipse") => (DiagramShape::Ellipse, &ELLIPSE),
             _ => return Err(unsupported()),
         };
-        let Fill::Solid(fill) = auto.fill else {
-            return Err(unsupported());
-        };
-        if fill.alpha != 255 {
-            return Err(unsupported());
-        }
         let frame = shape.frame;
         let rect = PdfRect {
             x0: points(frame.x) as f32,
@@ -65,19 +106,15 @@ pub(crate) fn from_presentation(presentation: &Presentation) -> Result<Vec<u8>, 
             x1: (points(frame.x) + points(frame.width)) as f32,
             y1: (points(frame.y) + points(frame.height)) as f32,
         };
-        let label = auto
-            .text
-            .as_ref()
-            .map(|body| body.text())
-            .unwrap_or_default();
-        let id = drawing
-            .add_shape(
-                kind,
-                rect,
-                label,
-                [fill.rgb.r(), fill.rgb.g(), fill.rgb.b()],
-            )
-            .map_err(|e| e.to_string())?;
+        let id = if let Some((ext, data)) = image_payload {
+            drawing
+                .add_image_shape(kind, rect, label, fill_rgb, ext, data)
+                .map_err(|e| e.to_string())?
+        } else {
+            drawing
+                .add_shape(kind, rect, label, fill_rgb)
+                .map_err(|e| e.to_string())?
+        };
         ids.insert(shape.id.0, (id, sites));
     }
     for shape in &slide.shapes {
@@ -144,7 +181,7 @@ pub(crate) fn editable_presentation(drawing: &Drawing) -> Result<ibis_formats::O
     slide.shapes.clear();
     slide.placeholders.clear();
     slide.backdrop.clear();
-    for (index, (kind, frame, [r, g, b], label)) in drawing.shapes().enumerate() {
+    for (index, (kind, frame, [r, g, b], _text_color, label)) in drawing.shapes().enumerate() {
         let frame = EmuRect::from_corners(
             EmuPoint {
                 x: emu(frame.x0.into()),
@@ -162,7 +199,7 @@ pub(crate) fn editable_presentation(drawing: &Drawing) -> Result<ibis_formats::O
             DiagramShape::Diamond => "diamond",
             DiagramShape::Parallelogram => "parallelogram",
         };
-        let mut shape = crate::shape_items::new_shape(ShapeId(index as u64 + 1), preset, frame);
+        let mut shape = crate::shape_items::new_shape(ShapeId(index as u64 + 1), preset, frame, &ibis_formats::workbook_theme_colors_from_slice(&opened.presentation.theme_colors));
         if let ShapeKind::Auto(auto) = &mut shape.kind {
             auto.fill = Fill::Solid(Color::opaque(Rgb(u32::from_be_bytes([0, r, g, b]))));
             if let Some(text) = auto.text.as_mut() {
@@ -219,4 +256,77 @@ pub(crate) fn editable_presentation(drawing: &Drawing) -> Result<ibis_formats::O
         );
     }
     Ok(opened)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exports_picture_shape_with_glued_connector_to_vsdx() {
+        use ibis_doc_model::{
+            EmuPoint, EmuRect, Glue, MediaId, Picture, Shape, ShapeId, ShapeKind,
+        };
+
+        let blank = ibis_formats::blank_file(ibis_formats::Kind::Presentation).unwrap();
+        let mut opened = ibis_formats::open(blank).unwrap();
+        let slide = &mut opened.presentation.slides[0];
+        slide.shapes.clear();
+        slide.shape_glues.clear();
+
+        let pic = Shape::new(
+            ShapeId(1),
+            EmuRect {
+                x: 914_400,
+                y: 914_400,
+                width: 914_400,
+                height: 914_400,
+            },
+            ShapeKind::Picture(Picture::new(MediaId(1))),
+        );
+        let target = crate::shape_items::new_shape(
+            ShapeId(2),
+            "roundRect",
+            EmuRect {
+                x: 2_743_200,
+                y: 914_400,
+                width: 1_371_600,
+                height: 914_400,
+            },
+            &[ibis_doc_model::Rgb::BLACK; 10],
+        );
+        let line_id = ShapeId(3);
+        let line = crate::shape_items::new_line(
+            line_id,
+            EmuRect::from_corners(
+                EmuPoint {
+                    x: 1_828_800,
+                    y: 1_371_600,
+                },
+                EmuPoint {
+                    x: 2_743_200,
+                    y: 1_371_600,
+                },
+            ),
+            false,
+            false,
+            false,
+        );
+        slide.shapes.push(pic);
+        slide.shapes.push(target);
+        slide.shapes.push(line);
+        slide.shape_glues.insert(
+            line_id,
+            Glue {
+                start: Some((1, 3)),
+                end: Some((2, 1)),
+            },
+        );
+
+        let vsdx = from_presentation(&opened.presentation).expect("Picture should export");
+        assert!(!vsdx.is_empty());
+        let drawing = Drawing::from_vsdx(&vsdx).expect("VSDX round-trip should parse");
+        assert_eq!(drawing.shapes().count(), 2);
+        assert_eq!(drawing.connectors().count(), 1);
+    }
 }

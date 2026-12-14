@@ -782,6 +782,30 @@ mod tests {
         assert_structure(reopened.flow.as_deref().unwrap());
     }
 
+    #[test]
+    fn word_outline_levels_are_zero_based_and_only_written_for_headings() {
+        let sample = SAMPLE
+            .replace(">1</w:大纲级别>", ">9</w:大纲级别>")
+            .replace(">2</w:大纲级别>", ">10</w:大纲级别>");
+        let docx = to_docx(sample.as_bytes()).unwrap();
+        let styles = crate::zip::Archive::new(&docx)
+            .unwrap()
+            .read("word/styles.xml")
+            .unwrap()
+            .unwrap();
+        let styles = Document::parse(std::str::from_utf8(&styles).unwrap()).unwrap();
+        let word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let levels: Vec<_> = styles
+            .descendants()
+            .filter(|node| node.has_tag_name((word, "outlineLvl")))
+            .map(|node| {
+                let style = node.parent_element().unwrap().parent_element().unwrap();
+                (style.attribute((word, "styleId")), node.attribute((word, "val")))
+            })
+            .collect();
+        assert_eq!(levels, [(Some("Heading9"), Some("8"))]);
+    }
+
     fn merged_example() -> String {
         let (prefix, after) = SAMPLE.split_once("<w:文字表>").unwrap();
         let (_, suffix) = after.split_once("</w:文字表>").unwrap();

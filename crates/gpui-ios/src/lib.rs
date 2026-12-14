@@ -10,8 +10,10 @@ mod platform;
 mod window;
 
 pub use bridge::{
-    KeyboardInfo, KeyboardKind, hide_keyboard, hw_ec_public_key, hw_ec_sign, hw_storage_key,
-    keyboard, load_google_session, make_non_null_view, nfc_close, nfc_is_available,
-    nfc_transceive, nfc_wait_for_tag, store_google_session, sync_saved_file, set_edge_colors, set_keyboard_type,
+    KeyboardInfo, KeyboardKind, has_original, hide_keyboard, hw_ec_public_key, hw_ec_sign,
+    hw_storage_key, keyboard, load_google_session, make_non_null_view, nfc_close,
+    nfc_is_available, nfc_transceive, nfc_wait_for_tag, pick_image_file_for_open,
+    pick_photo_for_open, refresh_from_original, release_working_copy, set_edge_colors,
+    set_keyboard_type, store_google_session, sync_saved_file,
 };
 pub use platform::{IosPlatform, headless_text_system};

@@ -10,6 +10,7 @@ publish.workspace = true
 ibis-doc-model.workspace = true
 ibis-formats.workspace = true
 gpui-kit.workspace = true
+futures = { version = "0.3", default-features = false, features = ["std"] }
 log = "0.4"
 # The size of a picture GPUI is left to decode (body_picture counts it against the limit): the header only.
 image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg", "tiff"] }

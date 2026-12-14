@@ -60,19 +60,19 @@ fn workbook_html_contains_visible_sheets_values_and_merges_only() {
 
 #[test]
 fn presentation_html_contains_visible_slide_text_image_and_table() {
-    use ibis_formats::html_export::export_slides_html;
+    use ibis_formats::slides_html::{Labels, slides_to_html};
     let bytes = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../test/web/fixtures/html-export.pptx"
     ))
     .unwrap();
     let p = ibis_formats::open(bytes).unwrap().presentation;
-    let html = String::from_utf8(export_slides_html(&p, "Slides").unwrap()).unwrap();
+    let html = slides_to_html(&p, "Slides", "ja", &Labels::default()).unwrap();
     assert!(html.contains("Slide &lt;one&gt;") && html.contains("日本語"));
     assert!(html.contains("data:image/png;base64,"));
     assert!(html.contains("Third slide"));
     assert!(html.contains("Cell A") && html.contains("Cell B"));
-    assert!(html.contains("background-color:#4F81BD"));
+    assert!(html.to_ascii_lowercase().contains("background:#4f81bd"));
     assert!(!html.contains("hidden slide secret"));
     assert_eq!(html.matches("class=\"slide\"").count(), 2);
 }
@@ -101,4 +101,74 @@ fn workbook_html_rejects_unbounded_sparse_grid() {
     sheet.cells.sort_by_key(|c| (c.row, c.column));
     let error = ibis_formats::html_export::export_workbook_html(&p, "Sparse").unwrap_err();
     assert!(error.to_string().contains("too large or sparse"));
+}
+
+#[test]
+fn workbook_html_rasterizes_charts_deduplicates_pictures_and_notes_omissions() {
+    use ibis_doc_model::{
+        AutoShape, Color, EmuRect, Fill, Geometry, MediaFormat, Picture, Placeholder, Rgb, Shape,
+        ShapeId, ShapeKind, SheetState,
+    };
+    use ibis_formats::html_export::{export_workbook_html, export_workbook_html_with};
+
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../test/web/fixtures/html-export.xlsx"
+    ))
+    .unwrap();
+    let mut p = ibis_formats::open(bytes).unwrap().presentation;
+    let media = p.add_media(MediaFormat::Png, vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4]);
+    let slide_id = p
+        .workbook
+        .as_ref()
+        .unwrap()
+        .sheets
+        .iter()
+        .find(|s| s.state == SheetState::Visible && !s.other)
+        .and_then(|s| s.slide)
+        .unwrap();
+    let slide = p.slides.iter_mut().find(|s| s.id == slide_id).unwrap();
+    for id in [10_001, 10_002] {
+        slide.shapes.push(Shape::new(
+            ShapeId(id),
+            EmuRect::new(0, 0, 952_500, 952_500),
+            ShapeKind::Picture(Picture::new(media)),
+        ));
+    }
+    slide.shapes.push(Shape::new(
+        ShapeId(10_003),
+        EmuRect::new(0, 0, 1_905_000, 952_500),
+        ShapeKind::Placeholder(Placeholder::Chart),
+    ));
+    slide.shapes.push(Shape::new(
+        ShapeId(10_004),
+        EmuRect::new(0, 0, 952_500, 952_500),
+        ShapeKind::Auto(AutoShape::new(
+            Geometry::Ellipse,
+            Fill::Solid(Color::opaque(Rgb(0x336699))),
+            None,
+        )),
+    ));
+
+    let plain = String::from_utf8(export_workbook_html(&p, "Book").unwrap()).unwrap();
+    assert_eq!(plain.matches("data:image/png;base64,").count(), 1);
+    assert_eq!(plain.matches("class=\"sheet-pic m").count(), 2);
+    assert!(plain.contains("data-omitted-objects=\"2\""), "{plain}");
+
+    let rasterized = String::from_utf8(
+        export_workbook_html_with(&p, "Book", &|shape, _| {
+            if matches!(shape.kind, ShapeKind::Chart(_) | ShapeKind::Placeholder(_)) {
+                Some(vec![0x89, b'P', b'N', b'G', 9, 8, 7])
+            } else {
+                None
+            }
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        rasterized.contains("class=\"sheet-object\"><img alt=\"Chart\" src=\"data:image/png;base64,"),
+        "{rasterized}"
+    );
+    assert!(rasterized.contains("data-omitted-objects=\"1\""), "{rasterized}");
 }

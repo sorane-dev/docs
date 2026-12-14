@@ -700,7 +700,7 @@ pub(super) fn subtle_card_shadow(is_dark: bool) -> Shadow {
     Shadow {
         color: Color {
             rgb: Rgb::BLACK,
-            alpha: if is_dark { 90 } else { 28 },
+            alpha: ibis_doc_model::Alpha::from_u8(if is_dark { 90 } else { 28 }),
             theme: None,
         },
         blur: 76_200,      // ~6 pt
@@ -5404,7 +5404,7 @@ fn apply_full_bg_with_scrim(
             Geometry::Rect,
             Fill::Solid(Color {
                 rgb: Rgb(0x0F172A),
-                alpha: 145,
+                alpha: ibis_doc_model::Alpha::from_u8(145),
                 theme: None,
             }),
             None,

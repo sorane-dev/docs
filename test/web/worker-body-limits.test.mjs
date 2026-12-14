@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dispatchGitHubVault, sealSession } from '../../worker/github-vault.js';
 import { BodyTooLargeError, readBody } from '../../worker/request-body.js';
-import { dispatchSpotRelay } from '../../worker/spot-relay.js';
 import { dispatchVcDirectPost } from '../../worker/vc-direct-post.js';
 
 test('body reader counts actual streamed bytes even with a misleading length', async () => {
@@ -20,9 +19,8 @@ test('body reader counts actual streamed bytes even with a misleading length', a
   assert.equal((await readBody(new Response('ab'), 2)).byteLength, 2);
 });
 
-test('Spot, VC and Copilot return 413 before parsing or upstream access', async () => {
+test('VC and Copilot return 413 before parsing or upstream access', async () => {
   const cases = [
-    [dispatchSpotRelay, '/api/relay/v1/tenants', 4097],
     [dispatchVcDirectPost, '/api/vc/direct-post', 4 * 1024 * 1024],
     [
       request => dispatchGitHubVault(request, {
@@ -46,7 +44,6 @@ test('Spot, VC and Copilot return 413 before parsing or upstream access', async 
 
 test('JSON with the wrong top-level shape returns 400', async () => {
   for (const [dispatch, path] of [
-    [dispatchSpotRelay, '/api/relay/v1/submit'],
     [dispatchVcDirectPost, '/api/vc/direct-post'],
   ]) {
     const response = await dispatch(new Request('https://docs.example' + path, {

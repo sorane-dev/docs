@@ -266,6 +266,7 @@ fn frame_shape(frame: &frame::TextFrame, decoded: &DecodedText, defaults: &FlowR
             soft_edge: None,
             reflection: None,
             bevel: None,
+            text_box: false,
         }),
         floating: Some(model::FloatingAnchor {
             offset_x: x,
@@ -635,7 +636,7 @@ pub fn read(data: &[u8]) -> Result<Presentation, Error> {
                     color: Rgb::BLACK,
                     style: BorderStyle::Single,
                     space: 0,
-                    art: None,
+                    art: None, auto: false, theme: None
                 };
                 let borders = [Some(None); 6];
                 let mut table = FlowTable {
@@ -741,6 +742,7 @@ pub fn read(data: &[u8]) -> Result<Presentation, Error> {
                                     size: ruby_size,
                                     raise: style.size * 9 / 10,
                                     align: RubyAlign::Center,
+                                    font: None,
                                 },
                                 *style,
                             )),
@@ -865,6 +867,7 @@ pub fn read(data: &[u8]) -> Result<Presentation, Error> {
                         size: ruby_size,
                         raise: style.size * 9 / 10,
                         align: RubyAlign::Center,
+                        font: None,
                     },
                     *style,
                 ));
@@ -2200,7 +2203,7 @@ mod tests {
             color: Rgb::BLACK,
             style: BorderStyle::Single,
             space: 0,
-            art: None,
+            art: None, auto: false, theme: None
         };
         let cells = vec![(12, 48, 0, 2, Vec::new())];
         let grid = [10, 30, 50];
@@ -3237,7 +3240,7 @@ mod tests {
             color: Rgb::BLACK,
             style: BorderStyle::Single,
             space: 0,
-            art: None,
+            art: None, auto: false, theme: None
         };
         let lines = rule_extra_lines(&layout, 100, line);
         assert!(
@@ -3379,7 +3382,7 @@ mod tests {
             color: Rgb::BLACK,
             style: BorderStyle::Single,
             space: 0,
-            art: None,
+            art: None, auto: false, theme: None
         };
         assert!(
             rule_cell_borders(parsed, mapped[1].0, mapped[1].1, line)[2]
@@ -3433,7 +3436,7 @@ mod tests {
             color: Rgb::BLACK,
             style: BorderStyle::Single,
             space: 0,
-            art: None,
+            art: None, auto: false, theme: None
         };
         let lines = rule_extra_lines(&layout, 100, line);
         let coordinates: Vec<_> = lines
@@ -3612,6 +3615,7 @@ mod tests {
             size: 500,
             raise: 1000,
             align: RubyAlign::Center,
+            font: None,
         };
         run.style.bold = true;
         run.link = Some(ibis_doc_model::Link::Url(

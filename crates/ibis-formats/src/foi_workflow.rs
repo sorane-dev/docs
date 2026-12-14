@@ -51,6 +51,29 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// Verify `bytes` against a bare lowercase SHA-256 hex string or an algorithm-prefixed
+/// digest (`sha256:<hex>` or `sha512:<hex>`).
+pub fn verify_digest_hex(bytes: &[u8], expected: &str) -> bool {
+    let trimmed = expected.trim();
+    if let Some((alg, hex_val)) = trimmed.split_once(':') {
+        match alg.to_ascii_lowercase().as_str() {
+            "sha256" => sha256_hex(bytes).eq_ignore_ascii_case(hex_val),
+            "sha512" => {
+                let digest = sha2::Sha512::digest(bytes);
+                let mut out = String::with_capacity(128);
+                for b in digest {
+                    use std::fmt::Write as _;
+                    let _ = write!(&mut out, "{b:02x}");
+                }
+                out.eq_ignore_ascii_case(hex_val)
+            }
+            _ => false,
+        }
+    } else {
+        sha256_hex(bytes).eq_ignore_ascii_case(trimmed)
+    }
+}
+
 /// One statutory or municipal non-disclosure reason code (不開示理由コード).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FoiReasonCode {

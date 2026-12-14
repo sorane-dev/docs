@@ -38,6 +38,7 @@ struct CalEvent {
 }
 
 fn unfold_ical_lines(text: &str) -> Vec<String> {
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     let mut lines: Vec<String> = Vec::new();
     for raw in text.lines() {
         let l = raw.trim_end_matches('\r');
@@ -50,35 +51,113 @@ fn unfold_ical_lines(text: &str) -> Vec<String> {
     lines
 }
 
+fn split_pim_content_line(line: &str) -> Option<(&str, &str)> {
+    let mut in_quotes = false;
+    for (idx, b) in line.bytes().enumerate() {
+        match b {
+            b'"' => in_quotes = !in_quotes,
+            b':' if !in_quotes => return Some((&line[..idx], &line[idx + 1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn unescape_pim_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n' | 'N') => out.push(' '),
+                Some(c @ ('\\' | ',' | ';')) => out.push(c),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out.trim().to_string()
+}
+
+fn unescape_vcard_org(s: &str) -> String {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n' | 'N') => cur.push(' '),
+                Some(c @ ('\\' | ',' | ';')) => cur.push(c),
+                Some(other) => {
+                    cur.push('\\');
+                    cur.push(other);
+                }
+                None => cur.push('\\'),
+            }
+        } else if ch == ';' {
+            let trimmed = cur.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed.to_string());
+            }
+            cur.clear();
+        } else {
+            cur.push(ch);
+        }
+    }
+    let trimmed = cur.trim();
+    if !trimmed.is_empty() {
+        parts.push(trimmed.to_string());
+    }
+    parts.join(" / ")
+}
+
 use crate::format_util::{decode_text_auto, escape_xml};
 
 fn parse_ics(data: &[u8]) -> Vec<CalEvent> {
     let text = decode_text_auto(data);
     let mut events = Vec::new();
     let mut cur: Option<CalEvent> = None;
+    let mut alarm_depth = 0usize;
 
     for line in unfold_ical_lines(&text) {
-        if line == "BEGIN:VEVENT" || line == "BEGIN:VTODO" {
+        if line.eq_ignore_ascii_case("BEGIN:VEVENT") || line.eq_ignore_ascii_case("BEGIN:VTODO") {
             cur = Some(CalEvent {
                 summary: String::new(),
                 start: String::new(),
                 end: String::new(),
                 location: String::new(),
             });
-        } else if line == "END:VEVENT" || line == "END:VTODO" {
+            alarm_depth = 0;
+        } else if line.eq_ignore_ascii_case("END:VEVENT") || line.eq_ignore_ascii_case("END:VTODO") {
             if let Some(ev) = cur.take() {
                 events.push(ev);
             }
-        } else if let Some(ev) = cur.as_mut() {
-            if let Some((k, v)) = line.split_once(':') {
-                let key = k.split(';').next().unwrap_or(k).trim();
-                match key {
-                    "SUMMARY" => ev.summary = v.trim().to_string(),
-                    "DTSTART" => ev.start = v.trim().to_string(),
-                    "DTEND" | "DUE" => ev.end = v.trim().to_string(),
-                    "LOCATION" => ev.location = v.trim().to_string(),
-                    _ => {}
-                }
+            alarm_depth = 0;
+        } else if line.eq_ignore_ascii_case("BEGIN:VALARM") {
+            alarm_depth += 1;
+        } else if line.eq_ignore_ascii_case("END:VALARM") {
+            alarm_depth = alarm_depth.saturating_sub(1);
+        } else if alarm_depth == 0
+            && let Some(ev) = cur.as_mut()
+            && let Some((k, v)) = split_pim_content_line(&line)
+        {
+            let key = k
+                .split(';')
+                .next()
+                .unwrap_or(k)
+                .trim()
+                .to_ascii_uppercase();
+            match key.as_str() {
+                "SUMMARY" => ev.summary = unescape_pim_text(v),
+                "DTSTART" => ev.start = v.trim().to_string(),
+                "DTEND" | "DUE" => ev.end = v.trim().to_string(),
+                "LOCATION" => ev.location = unescape_pim_text(v),
+                _ => {}
             }
         }
     }
@@ -105,17 +184,19 @@ fn parse_vcf(data: &[u8]) -> Vec<VCardEntry> {
             if let Some(c) = cur.take() {
                 out.push(c);
             }
-        } else if let Some(c) = cur.as_mut() {
-            if let Some((k, v)) = line.split_once(':') {
-                let key = k.split(';').next().unwrap_or(k).trim().to_ascii_uppercase();
-                match key.as_str() {
-                    "FN" => c.fn_name = v.trim().to_string(),
-                    "ORG" => c.org = v.trim().replace(';', " / "),
-                    "TITLE" => c.title = v.trim().to_string(),
-                    "EMAIL" if c.email.is_empty() => c.email = v.trim().to_string(),
-                    "TEL" if c.tel.is_empty() => c.tel = v.trim().to_string(),
-                    _ => {}
-                }
+        } else if let Some(c) = cur.as_mut()
+            && let Some((k, v)) = split_pim_content_line(&line)
+        {
+            let prop = k.split(';').next().unwrap_or(k).trim();
+            let prop_no_group = prop.rsplit_once('.').map_or(prop, |(_, name)| name);
+            let key = prop_no_group.to_ascii_uppercase();
+            match key.as_str() {
+                "FN" => c.fn_name = unescape_pim_text(v),
+                "ORG" => c.org = unescape_vcard_org(v),
+                "TITLE" => c.title = unescape_pim_text(v),
+                "EMAIL" if c.email.is_empty() => c.email = unescape_pim_text(v),
+                "TEL" if c.tel.is_empty() => c.tel = unescape_pim_text(v),
+                _ => {}
             }
         }
     }
@@ -291,5 +372,45 @@ mod tests {
 
         let (sjis_bytes, _, _) = encoding_rs::SHIFT_JIS.encode("BEGIN:VCARD\r\nFN:佐藤次郎\r\nEND:VCARD\r\n");
         assert!(to_markdown(&sjis_bytes).unwrap().contains("佐藤次郎"));
+    }
+
+    #[test]
+    fn handles_rfc5545_and_rfc6350_folding_unescaping_params_and_valarm() {
+        let ics = concat!(
+            "\u{FEFF}BEGIN:VCALENDAR\r\n",
+            "begin:vevent\r\n",
+            "summary;ALTREP=\"http://example.com:8080/event\";LANGUAGE=ja:企画\\, 確認\r\n",
+            " 会議\\; 第1回\\n報告\r\n",
+            "dtstart;TZID=\"Asia/Tokyo\":20261211T090000\r\n",
+            "dtend;TZID=Asia/Tokyo:20261211T100000\r\n",
+            "location:本館\\, 3F\\\\A\r\n",
+            "BEGIN:VALARM\r\n",
+            "ACTION:DISPLAY\r\n",
+            "SUMMARY:アラームで上書きしないこと\r\n",
+            "END:VALARM\r\n",
+            "end:vevent\r\n",
+            "END:VCALENDAR\r\n"
+        );
+        let md = to_markdown(ics.as_bytes()).unwrap();
+        assert!(md.contains("企画, 確認会議; 第1回 報告"), "got: {md}");
+        assert!(md.contains("本館, 3F\\A"), "got: {md}");
+        assert!(!md.contains("アラームで上書きしないこと"), "got: {md}");
+        assert!(md.contains("20261211T090000"), "got: {md}");
+
+        let vcf = concat!(
+            "BEGIN:VCARD\r\n",
+            "VERSION:3.0\r\n",
+            "FN:鈴木\\, 太郎\r\n",
+            "ORG:株式会社テスト\\;本社;開発部\r\n",
+            "item1.EMAIL;TYPE=WORK:taro@example.jp\r\n",
+            "item2.TEL;TYPE=CELL:\r\n",
+            "\t090-0000-0000\r\n",
+            "END:VCARD\r\n"
+        );
+        let vcf_md = to_markdown(vcf.as_bytes()).unwrap();
+        assert!(vcf_md.contains("鈴木, 太郎"), "got: {vcf_md}");
+        assert!(vcf_md.contains("株式会社テスト;本社 / 開発部"), "got: {vcf_md}");
+        assert!(vcf_md.contains("taro@example.jp"), "got: {vcf_md}");
+        assert!(vcf_md.contains("090-0000-0000"), "got: {vcf_md}");
     }
 }

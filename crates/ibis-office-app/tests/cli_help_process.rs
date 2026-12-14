@@ -28,7 +28,7 @@ fn help_prints_the_usage_and_ends_with_0() {
         let (output, took) = run(&[flag]);
         assert_eq!(output.status.code(), Some(0), "H01: {flag} ends with 0 ({:?})", String::from_utf8_lossy(&output.stderr));
         let text = String::from_utf8_lossy(&output.stdout);
-        for word in ["Usage:", "--export", "--mcp", "--version", "--read-only"] {
+        for word in ["Usage:", "--export", "pptx", "ai-json", "--mcp", "--version", "--read-only"] {
             assert!(text.contains(word), "H01/H02: the usage of {flag} says {word}: {text}");
         }
         assert!(took < Duration::from_secs(5), "H01: {flag} comes back at once ({took:?})");

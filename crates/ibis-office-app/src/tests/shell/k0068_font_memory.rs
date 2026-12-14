@@ -369,6 +369,7 @@ fn export_pdf(file: &str, tag: &str) -> Vec<u8> {
         outline_pages: false,
         notes_source: None,
         embed_source: None,
+        pdfa: None,
         handout_marks: Default::default(),
     };
     export(presentation, &options).expect("the PDF");

@@ -71,12 +71,13 @@ impl WorkspaceWindowFactory for SoraneWindowFactory {
                 let closing = weak
                     .update(cx, |ws, cx| ws.window_should_close(window, cx))
                     .unwrap_or(true);
+                #[cfg(not(target_family = "wasm"))]
                 if closing && remember && weak.update(cx, |ws, cx| ws.has_any_document(cx)).unwrap_or(false) {
                     match window.window_bounds() {
                         WindowBounds::Windowed(bounds)
                         | WindowBounds::Maximized(bounds)
                         | WindowBounds::Fullscreen(bounds) => {
-                            ibis_office_shell::app::keep_bounds(bounds);
+                            ibis_office_shell::app::keep_bounds(bounds, None);
                         }
                     }
                 }
@@ -148,6 +149,35 @@ impl WorkspaceWindowFactory for SoraneWindowFactory {
             Err(setup.expect("setup should remain if window update failed"))
         }
     }
+
+    fn pick_folder_in_existing(&self, cx: &mut App) -> bool {
+        let target_window = cx
+            .active_window()
+            .into_iter()
+            .chain(cx.windows())
+            .find_map(|handle| {
+                let root = handle.downcast::<Root>()?;
+                let ws = root
+                    .update(cx, |root, _, _| root.view().clone().downcast::<SoraneWorkspace>().ok())
+                    .ok()
+                    .flatten()?;
+                Some((handle, ws))
+            });
+        let Some((handle, ws)) = target_window else {
+            return false;
+        };
+        let ok = handle
+            .update(cx, |_, window, cx| {
+                ws.update(cx, |ws, cx| {
+                    ws.pick_vault_folder(window, cx);
+                });
+            })
+            .is_ok();
+        if ok {
+            ibis_office_shell::front::bring_to_front(cx, Some(handle));
+        }
+        ok
+    }
 }
 
 /// Register `SoraneWorkspace` as the desktop window host and factory, plus its keyboard shortcuts.
@@ -164,16 +194,13 @@ pub fn install(cx: &mut App) {
     };
     let ctx = Some("SoraneWorkspace");
     cx.bind_keys([
-        KeyBinding::new(&m("o"), actions::QuickSwitcher, ctx),
-        KeyBinding::new(&m("k"), actions::QuickSwitcher, ctx),
-        KeyBinding::new(&m("p"), actions::CommandPalette, ctx),
+        KeyBinding::new(&m("alt-o"), actions::QuickSwitcher, ctx),
         KeyBinding::new(&m("shift-p"), actions::CommandPalette, ctx),
-        KeyBinding::new(&m("\\"), actions::ToggleSplitPane, ctx),
-        KeyBinding::new(&m("b"), actions::ToggleLeftSidebar, ctx),
+        KeyBinding::new(&m("alt-\\"), actions::ToggleSplitPane, ctx),
+        KeyBinding::new(&m("alt-b"), actions::ToggleLeftSidebar, ctx),
         KeyBinding::new(&m("shift-b"), actions::ToggleRightSidebar, ctx),
         KeyBinding::new(&m("shift-d"), actions::ToggleBaseView, ctx),
         KeyBinding::new(&m("shift-u"), actions::ToggleOutline, ctx),
-        KeyBinding::new(&m("shift-l"), actions::OpenAiAssistant, ctx),
         KeyBinding::new(&m("shift-t"), actions::ReopenClosedTab, ctx),
         KeyBinding::new(&m("["), actions::NavigateBack, ctx),
         KeyBinding::new(&m("]"), actions::NavigateForward, ctx),

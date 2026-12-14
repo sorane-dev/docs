@@ -103,6 +103,8 @@ impl<'a> Packets<'a> {
             style,
             space: 0,
             art: None,
+            auto: false,
+            theme: None,
         }))
     }
 
@@ -154,5 +156,7 @@ pub(super) fn default_line() -> FlowBorder {
         style: BorderStyle::Single,
         space: 0,
         art: None,
+        auto: false,
+        theme: None,
     }
 }

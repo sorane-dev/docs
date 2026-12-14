@@ -1,0 +1,13 @@
+[package]
+name = "sorane-egov-law"
+description = "Sans-I/O e-Gov Law API v2 client for searching historical statutes and fetching XML bodies."
+license = "AGPL-3.0-only"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sorane-http = { workspace = true }

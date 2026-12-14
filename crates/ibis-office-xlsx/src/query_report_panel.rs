@@ -808,7 +808,7 @@ impl BaseEditor {
             "pst" => &["ost", "pst"],
             _ => ibis_doc_service::DATASET_EXTENSIONS,
         };
-        let picked = cx.prompt_for_paths(PathPromptOptions {
+        let picked = ibis_office_base::scenario_prompt::prompt_for_paths(cx, PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,

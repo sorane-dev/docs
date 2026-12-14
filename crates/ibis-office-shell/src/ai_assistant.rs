@@ -52,7 +52,7 @@ use crate::ai_client::utf16_units;
 use crate::ai_tools::{
     ApplyVcTemplateArgs, BindVcClaimArgs,
     InferVcSchemaArgs, InsertTextBoxArgs, IssueVcPreviewArgs,
-    FetchEgovLawArgs, GetVcPublicKeysArgs, GenerateLawtext5SetArgs, LintLawtextArgs, MAX_READ_CELLS,
+    EgovFillFormArgs, EgovInspectFormArgs, EtaxBuildXtxArgs, EtaxInspectDeductionArgs, FetchEgovLawArgs, GetVcPublicKeysArgs, GenerateLawtext5SetArgs, LintLawtextArgs, MAX_READ_CELLS,
     OpenMarkdownDocumentArgs, ParseVcTokenArgs, PrepareOid4vpArgs,
     VerifyLawtextAratameArgs, claim_value_to_json, docx_tool_definitions, pptx_tool_definitions,
     resolve_vc_holder_key, resolve_vc_issuer_key, spreadsheet_tool_definitions, vc_public_keys_json,
@@ -1746,21 +1746,19 @@ impl BaseEditor {
     }
 
     /// Unified AI Assistant toggle used by the Window > Sidebar menu, keyboard shortcut, and titlebar button.
-    /// In embedded workspaces (`SoraneWorkspace`), Web/Mobile builds, or when the Sorane assistant panel is active,
-    /// toggles `sorane_assistant_panel` while keeping conversation history; in standalone `BaseEditor`, delegates
-    /// to `toggle_ai_panel`.
+    /// Desktop and Web builds use upstream `toggle_ai_panel`; mobile builds preserve `sorane_assistant_panel`.
     pub fn toggle_unified_ai_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let use_sorane_panel = self.embedded_chrome.is_some()
-            || cfg!(any(target_family = "wasm", target_os = "android", target_os = "ios"))
-            || self.is_ai_assistant_open();
-        if use_sorane_panel {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
             if self.is_ai_assistant_open() {
                 self.hide_ai_assistant_panel(cx);
             } else {
                 self.open_ai_assistant_panel(window, cx);
             }
             window.refresh();
-        } else {
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
             self.toggle_ai_panel(window, cx);
         }
     }
@@ -1845,16 +1843,6 @@ impl BaseEditor {
         self.open_ai_assistant_panel(window, cx);
         self.sidebar_open = was_open;
         self.assistant_sidebar_suspended = was_suspended;
-    }
-
-    pub(crate) fn open_start_history(&mut self, cx: &mut Context<Self>) {
-        if crate::window_editors::has_window_factory(cx) {
-            cx.defer(|cx| {
-                crate::app::open_history_tab(cx);
-            });
-        } else {
-            self.set_start_history_mode(true, cx);
-        }
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -8525,6 +8513,172 @@ impl BaseEditor {
                     },
                 }
             }
+            "egov_inspect_form" => {
+                match serde_json::from_str::<EgovInspectFormArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ egov_inspect_form: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::inspect_egov_form(
+                        &a.xml,
+                        a.xsd.as_deref(),
+                        a.proc_id.as_deref(),
+                    ) {
+                        Ok(val) => (val.to_string(), None, "✓ egov_inspect_form".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ egov_inspect_form: {e}"),
+                        ),
+                    },
+                }
+            }
+            "egov_fill_form" => {
+                match serde_json::from_str::<EgovFillFormArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ egov_fill_form: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::fill_egov_form(
+                        &a.xml,
+                        a.xsd.as_deref(),
+                        a.proc_id.as_deref(),
+                        a.vc_claims.as_ref(),
+                        a.values.as_ref(),
+                    ) {
+                        Ok(val) => (val.to_string(), None, "✓ egov_fill_form".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ egov_fill_form: {e}"),
+                        ),
+                    },
+                }
+            }
+            "etax_inspect_deduction" => {
+                match serde_json::from_str::<EtaxInspectDeductionArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ etax_inspect_deduction: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::inspect_etax_deduction(&a.xml_docs) {
+                        Ok(val) => (val.to_string(), None, "✓ etax_inspect_deduction".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ etax_inspect_deduction: {e}"),
+                        ),
+                    },
+                }
+            }
+            "etax_build_xtx" => {
+                match serde_json::from_str::<EtaxBuildXtxArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ etax_build_xtx: {e}"),
+                    ),
+                    Ok(a) => {
+                        let forms = a.forms.into_iter().map(|f| (f.form_id, f.xml)).collect();
+                        match crate::egov_form_assistant::build_etax_xtx(
+                            a.domain.as_deref(),
+                            a.vc_claims.as_ref(),
+                            a.header,
+                            forms,
+                            a.drafts,
+                            a.auto_koa110_year,
+                            a.certificate_xmls.as_deref(),
+                        ) {
+                            Ok(val) => (val.to_string(), None, "✓ etax_build_xtx".to_string()),
+                            Err(e) => (
+                                json!({ "error": e }).to_string(),
+                                None,
+                                format!("✗ etax_build_xtx: {e}"),
+                            ),
+                        }
+                    }
+                }
+            }
+            "jpo_build_patent" => {
+                match serde_json::from_str::<crate::ai_tools::JpoBuildPatentArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ jpo_build_patent: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::jpo_build_patent(
+                        &a.title,
+                        &a.applicant_name,
+                        &a.markdown,
+                    ) {
+                        Ok(val) => (val.to_string(), None, "✓ jpo_build_patent".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ jpo_build_patent: {e}"),
+                        ),
+                    },
+                }
+            }
+            "cals_build_delivery" => {
+                match serde_json::from_str::<crate::ai_tools::CalsBuildDeliveryArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ cals_build_delivery: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::cals_build_delivery(
+                        a.meta,
+                        a.drawings,
+                        a.photos,
+                        a.reports,
+                    ) {
+                        Ok(val) => (val.to_string(), None, "✓ cals_build_delivery".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ cals_build_delivery: {e}"),
+                        ),
+                    },
+                }
+            }
+            "pmda_build_filing" => {
+                match serde_json::from_str::<crate::ai_tools::PmdaBuildFilingArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ pmda_build_filing: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::pmda_build_filing(a.fd, a.ectd) {
+                        Ok(val) => (val.to_string(), None, "✓ pmda_build_filing".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ pmda_build_filing: {e}"),
+                        ),
+                    },
+                }
+            }
+            "moj_build_registration" => {
+                match serde_json::from_str::<crate::ai_tools::MojBuildRegistrationArgs>(args) {
+                    Err(e) => (
+                        json!({ "error": format!("invalid arguments: {e}") }).to_string(),
+                        None,
+                        format!("✗ moj_build_registration: {e}"),
+                    ),
+                    Ok(a) => match crate::egov_form_assistant::moj_build_registration(a.draft) {
+                        Ok(val) => (val.to_string(), None, "✓ moj_build_registration".to_string()),
+                        Err(e) => (
+                            json!({ "error": e }).to_string(),
+                            None,
+                            format!("✗ moj_build_registration: {e}"),
+                        ),
+                    },
+                }
+            }
             other => (
                 json!({ "error": format!("unknown tool: {other}") }).to_string(),
                 None,
@@ -10730,15 +10884,6 @@ impl BaseEditor {
                                 })),
                         )
                     })
-                    .child(
-                        Button::new("start-chat-history")
-                            .ghost()
-                            .xsmall()
-                            .label("履歴")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_start_history(cx);
-                            })),
-                    )
                     .when(!cfg!(target_os = "android"), |row| row.child(
                         Button::new("start-chat-settings")
                             .ghost()

@@ -134,28 +134,68 @@ fn unwrap_literal_data_packet(inner: &[u8]) -> Result<(Vec<u8>, Option<String>),
     Ok((lit.body[data_start..].to_vec(), fname))
 }
 
-/// Check whether `bytes` look like an OpenPGP encrypted message (armored `BEGIN PGP MESSAGE`
-/// or binary packet sequence beginning with PKESK/SKESK/SEIPD).
-pub fn is_openpgp_encrypted(bytes: &[u8]) -> bool {
-    if bytes.is_empty() {
+fn has_openpgp_encrypted_prefix(bytes: &[u8]) -> bool {
+    let Some(&first) = bytes.first() else {
         return false;
-    }
-    if std::str::from_utf8(&bytes[..bytes.len().min(256)])
-        .is_ok_and(|s| s.contains("-----BEGIN PGP MESSAGE-----"))
+    };
+    if bytes[..bytes.len().min(256)]
+        .windows(b"-----BEGIN PGP MESSAGE-----".len())
+        .any(|window| window == b"-----BEGIN PGP MESSAGE-----")
     {
         return true;
     }
-    if (bytes[0] & 0x80) != 0 {
-        let tag = if (bytes[0] & 0x40) != 0 {
-            bytes[0] & 0x3F
-        } else {
-            (bytes[0] >> 2) & 0x0F
-        };
-        if matches!(tag, 1 | 3 | 18) {
-            return crate::detached_sig::inspect_openpgp_message(bytes).is_ok();
-        }
+    if first & 0x80 == 0 {
+        return false;
     }
-    false
+    let tag = if first & 0x40 != 0 {
+        first & 0x3F
+    } else {
+        (first >> 2) & 0x0F
+    };
+    matches!(tag, 1 | 3 | 18)
+}
+
+/// Recognize an OpenPGP encrypted message in ASCII armor or binary form.
+pub fn is_openpgp_encrypted(bytes: &[u8]) -> bool {
+    has_openpgp_encrypted_prefix(bytes)
+        && crate::detached_sig::inspect_openpgp_message(bytes).is_ok()
+}
+
+/// The integrity-protected password-envelope version this build can open.
+pub fn password_envelope_version(bytes: &[u8]) -> Option<u8> {
+    if !has_openpgp_encrypted_prefix(bytes) {
+        return None;
+    }
+    let summary = crate::detached_sig::inspect_openpgp_message(bytes).ok()?;
+    if !summary.has_skesk_password {
+        return None;
+    }
+    match summary.seipd_version {
+        Some(2) => Some(2),
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        Some(1) => Some(1),
+        _ => None,
+    }
+}
+
+pub fn decrypt_password_envelope(
+    bytes: &[u8],
+    password: &str,
+) -> Result<(Vec<u8>, Option<String>, &'static str), String> {
+    let (plaintext, filename, format) = match password_envelope_version(bytes) {
+        Some(2) => {
+            let (plaintext, filename) = decrypt_openpgp_v6_password(bytes, password)?;
+            (plaintext, filename, "OpenPGP-v6-AES-256-GCM")
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        Some(1) => {
+            let (plaintext, filename) =
+                crate::openpgp_envelope::decrypt_legacy_password(bytes, password)?;
+            (plaintext, filename, "OpenPGP-SEIPD-v1")
+        }
+        _ => return Err("unsupported OpenPGP password envelope".into()),
+    };
+    Ok((plaintext, filename, format))
 }
 
 /// Encrypt `plaintext` using RFC 9580 OpenPGP v6 SKESK + v2 SEIPD (AES-256-GCM AEAD).

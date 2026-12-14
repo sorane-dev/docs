@@ -1690,7 +1690,6 @@ impl SoraneWorkspace {
                             .child(self.render_github_panel(false, cx)),
                     );
                 } else {
-                    let root_for_full_view = vault.root().to_path_buf();
                     let mut git_col = v_flex()
                         .p_2()
                         .gap_2()
@@ -1712,19 +1711,6 @@ impl SoraneWorkspace {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .truncate()
                                             .child(format!("🌿 {} @ {}", snap.branch, snap.head_short)),
-                                    )
-                                    .child(
-                                        Button::new("ws-git-open-full")
-                                            .small()
-                                            .label("履歴・差分ビューを開く")
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                if let Some(editor) = this.active_editor(cx) {
-                                                    let root = root_for_full_view.clone();
-                                                    editor.update(cx, |e, cx| {
-                                                        e.open_git_workspace_for_root(root, window, cx);
-                                                    });
-                                                }
-                                            })),
                                     ),
                             )
                             .child(
@@ -1954,6 +1940,61 @@ impl SoraneWorkspace {
                         .h_full()
                         .min_h_0()
                         .bg(theme.sidebar)
+                        .when(cfg!(target_os = "macos"), |col| col.pt(px(28.)))
+                        .child(
+                            h_flex()
+                                .id("sorane-left-sidebar-tabs")
+                                .role(Role::TabList)
+                                .aria_label("左サイドバーパネル")
+                                .px_1()
+                                .py(px(4.))
+                                .gap(px(2.))
+                                .items_center()
+                                .border_b_1()
+                                .border_color(theme.border)
+                                .child({
+                                    let active = self.left_panel == LeftPanelKind::Vault;
+                                    Button::new("ws-left-tab-vault")
+                                        .xsmall()
+                                        .when(!active, |b| b.ghost())
+                                        .label("ファイル")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.set_left_panel(LeftPanelKind::Vault, window, cx);
+                                        }))
+                                })
+                                .child({
+                                    let active = self.left_panel == LeftPanelKind::Search;
+                                    Button::new("ws-left-tab-search")
+                                        .xsmall()
+                                        .when(!active, |b| b.ghost())
+                                        .label("検索")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.set_left_panel(LeftPanelKind::Search, window, cx);
+                                            this.vault_filter.update(cx, |s, cx| s.focus(window, cx));
+                                        }))
+                                })
+                                .child({
+                                    let active = self.left_panel == LeftPanelKind::Git;
+                                    Button::new("ws-left-tab-git")
+                                        .xsmall()
+                                        .when(!active, |b| b.ghost())
+                                        .label("Git")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.set_left_panel(LeftPanelKind::Git, window, cx);
+                                            this.refresh_git_snapshot(window, cx);
+                                        }))
+                                })
+                                .when(self.left_panel == LeftPanelKind::Tags, |row| {
+                                    row.child(
+                                        Button::new("ws-left-tab-tags")
+                                            .xsmall()
+                                            .label("タグ")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.set_left_panel(LeftPanelKind::Vault, window, cx);
+                                            })),
+                                    )
+                                }),
+                        )
                         .child(
                             h_flex()
                                 .px_2()
@@ -2010,7 +2051,7 @@ impl SoraneWorkspace {
                                                 .ghost()
                                                 .xsmall()
                                                 .accessibility_label("新しい Markdown メモを作成")
-                                                .label("+")
+                                                .icon(Icon::new(Material("note_add")).size(px(14.)))
                                                 .tooltip("新しい Markdown メモを作成")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.start_inline_vault_create(
@@ -2026,7 +2067,7 @@ impl SoraneWorkspace {
                                                 .ghost()
                                                 .xsmall()
                                                 .accessibility_label("新しいフォルダを作成")
-                                                .label("📁")
+                                                .icon(Icon::new(Material("create_new_folder")).size(px(14.)))
                                                 .tooltip("新しいフォルダを作成")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.start_inline_vault_create(
@@ -2042,7 +2083,7 @@ impl SoraneWorkspace {
                                                 .ghost()
                                                 .xsmall()
                                                 .accessibility_label("フォルダをすべて折りたたむ / 展開")
-                                                .label("⊟")
+                                                .icon(Icon::new(Material("compress")).size(px(14.)))
                                                 .tooltip("フォルダをすべて折りたたむ / 展開")
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.toggle_collapse_all_vault_dirs(cx);
@@ -2055,7 +2096,7 @@ impl SoraneWorkspace {
                                         .ghost()
                                         .xsmall()
                                         .accessibility_label("再読み込み")
-                                        .label("↻")
+                                        .icon(Icon::new(Material("refresh")).size(px(14.)))
                                         .tooltip("再読み込み")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             if this.left_panel == LeftPanelKind::Git {
@@ -2070,7 +2111,7 @@ impl SoraneWorkspace {
                                         .ghost()
                                         .xsmall()
                                         .accessibility_label("左サイドバーを閉じる")
-                                        .label("×")
+                                        .icon(Icon::new(Material("close")).size(px(14.)))
                                         .tooltip("サイドバーを閉じる")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.left_sidebar_open = false;

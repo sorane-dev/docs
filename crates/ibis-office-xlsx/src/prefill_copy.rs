@@ -33,7 +33,7 @@ pub(crate) fn build_reviewed_copy_bytes_with_options(
 ) -> Result<Vec<u8>, String> {
     let stale = || text("xlsx.prefill.changed").to_string();
     let settings: Value = serde_json::from_str(&input.mapping_text).map_err(|_| stale())?;
-    let signed = package.has_package_signatures().unwrap_or(true);
+    let signed = package.has_signature();
     let current = ibis_doc_service::review_prefill(
         &presentation,
         slide,

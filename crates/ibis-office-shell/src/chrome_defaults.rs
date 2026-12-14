@@ -112,15 +112,11 @@ pub(crate) fn recent_entries(editor: &BaseEditor) -> Vec<MenuEntry> {
             .take(10)
             .map(|path| {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                // The icon of the format that opens the file (by its extension, as opening does); a file of no format's (text, a
+                // The icon of the format that opens the file (by its extension and its start, as opening does: a Marp deck is a presentation); a file of no format's (text, a
                 // web page, a PDF: read as a new document) has the plain page.
-                let icon = path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .and_then(ibis_formats::Kind::from_extension)
-                    .map_or(OTHER_FILE_ICON, |kind| crate::format::info(kind).icon);
+                let icon = ibis_formats::Kind::of_path(path).map_or(OTHER_FILE_ICON, |kind| crate::format::info(kind).icon);
                 let path = path.clone();
-                let exists = path.is_file();
+                let exists = crate::working_copy::available(&path);
                 MenuItem::new("file.recent.item", name).icon(icon).disabled(!exists).on(move |this, window, cx| this.open_path_or_raise(path.clone(), window, cx)).into()
             })
             .collect();
@@ -239,11 +235,11 @@ fn file_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
             if editor.is_workbook() {
                 entries.push(item_key("file.export.html", "description", "docx.convert.format.html").on(|this, window, cx| this.export_workbook_html(window, cx)).into());
             }
-            if editor.is_jtd_read_only() && !editor.jtd.gallery {
-                entries.push(item("jtd.export-docx", "description").on(|this, window, cx| this.export_jtd_docx(window, cx)).into());
-                entries.push(item("jtd.export-html", "code").on(|this, window, cx| this.export_jtd_html(window, cx)).into());
-                if editor.can_edit_jtd_as_docx() {
-                    entries.push(item("jtd.edit-as-docx", "edit").on(|this, window, cx| this.edit_jtd_as_docx(window, cx)).into());
+            if editor.is_foreign_read_only() && !editor.jtd_gallery {
+                entries.push(item("file.export.docx", "description").on(|this, window, cx| this.export_foreign_docx(window, cx)).into());
+                entries.push(item("file.export.html", "code").on(|this, window, cx| this.export_foreign_html(window, cx)).into());
+                if !editor.read_only {
+                    entries.push(item("file.edit-as-docx", "edit").on(|this, window, cx| this.edit_foreign_as_docx(window, cx)).into());
                 }
             }
             if kind == ibis_formats::Kind::Presentation {
@@ -261,16 +257,28 @@ fn file_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
         SEP,
         item("file.info", "info").into(),
         item("file.signature-inspect", "verified_user").disabled(!editor.has_document || editor.source.is_none()).on(|this, window, cx| this.inspect_document_signatures(window, cx)).into(),
-        item("file.classification", "label").disabled(!editor.has_document).on(|this, window, cx| this.open_classification_dialog(window, cx)).into(),
-        #[cfg(target_family = "wasm")]
-        item("file.pdf-pages", "picture_as_pdf").disabled(crate::host::is_connected())
-            .on(|_, _, _| crate::web::trigger_start_action("pdf-page-tools")).into(),
-        item("file.pdf-redact", "visibility_off").disabled(!editor.has_document).on(|this, window, cx| this.open_pdf_redaction_dialog(window, cx)).into(),
-        item("file.sanitize", "fact_check").disabled(!editor.has_document).on(|this, window, cx| this.open_sanitize_dialog(window, cx)).into(),
-        item("file.anonymize-table", "table").disabled(!editor.has_document || !editor.is_workbook()).on(|this, window, cx| this.open_tabular_anonymize_dialog(window, cx)).into(),
-        item("file.pdf-batch-redact", "visibility_off").on(|this, window, cx| this.open_pdf_batch_redaction(window, cx)).into(),
-        item("file.export-public", "download").disabled(!editor.has_document).on(|this, window, cx| this.export_public_copy(false, window, cx)).into(),
-        item("file.distribution-package", "send").disabled(!editor.has_document).on(|this, window, cx| this.open_distribution_dialog(window, cx)).into(),
+        Submenu::new(
+            "file.sorane-security",
+            "security",
+            crate::i18n::text("menu.group.protect"),
+            vec![
+                item("file.pdf-sign", "draw").disabled(!editor.can_sign_pdf()).on(|this, window, cx| this.open_pdf_signing(window, cx)).into(),
+                item("file.ooxml-sign", "draw").disabled(!editor.can_sign_ooxml()).on(|this, window, cx| this.open_ooxml_signing(window, cx)).into(),
+                item("file.zip-sign", "draw").disabled(crate::host::is_connected()).on(|this, window, cx| this.pick_zip_for_signing(window, cx)).into(),
+                item("file.classification", "label").disabled(!editor.has_document).on(|this, window, cx| this.open_classification_dialog(window, cx)).into(),
+                #[cfg(target_family = "wasm")]
+                item("file.pdf-pages", "picture_as_pdf").disabled(crate::host::is_connected())
+                    .on(|_, _, _| crate::web::trigger_start_action("pdf-page-tools")).into(),
+                item("file.pdf-redact", "visibility_off").disabled(!editor.has_document).on(|this, window, cx| this.open_pdf_redaction_dialog(window, cx)).into(),
+                item("file.sanitize", "fact_check").disabled(!editor.has_document).on(|this, window, cx| this.open_sanitize_dialog(window, cx)).into(),
+                item("file.anonymize-table", "table").disabled(!editor.has_document || !editor.is_workbook()).on(|this, window, cx| this.open_tabular_anonymize_dialog(window, cx)).into(),
+                item("file.pdf-batch-redact", "visibility_off").on(|this, window, cx| this.open_pdf_batch_redaction(window, cx)).into(),
+                item("file.export-public", "download").disabled(!editor.has_document).on(|this, window, cx| this.export_public_copy(false, window, cx)).into(),
+                item("file.distribution-package", "send").disabled(!editor.has_document).on(|this, window, cx| this.open_distribution_dialog(window, cx)).into(),
+                item("file.openpgp-keys", "key").on(|this, window, cx| this.open_openpgp_keys_dialog(window, cx)).into(),
+            ],
+        )
+        .into(),
         item("file.protect", "lock").on(|this, window, cx| this.protect_with_password(window, cx)).into(),
         item("file.language", "language").into(),
         item("file.page-setup", "crop_landscape").into(),
@@ -295,8 +303,8 @@ fn file_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
 }
 
 fn edit_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
-    let can_undo = editor.document.can_undo();
-    let can_redo = editor.document.can_redo();
+    let can_undo = editor.can_undo_now();
+    let can_redo = editor.can_redo_now();
     let mut entries = vec![
         item("edit.undo", "undo").shortcut("⌘Z").disabled(!can_undo).on(|this, window, cx| this.undo(&crate::actions::Undo, window, cx)).into(),
         item("edit.redo", "redo").shortcut("⇧⌘Z").disabled(!can_redo).on(|this, window, cx| this.redo(&crate::actions::Redo, window, cx)).into(),
@@ -310,7 +318,7 @@ fn edit_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
         item("edit.paste-format", "format_paint").shortcut("⌥⌘V").into(),
         SEP,
         item("edit.select-all", "select_all").shortcut("⌘A").into(),
-        item("edit.delete", "delete").shortcut("⌫").disabled(editor.selection.is_none()).on(|this, window, cx| this.delete_selection(&crate::actions::DeleteSelection, window, cx)).into(),
+        item("edit.delete", "delete").shortcut("⌫").disabled(editor.dicom_selection_len().map_or(editor.selected_ids().is_empty(), |n| n == 0)).on(|this, window, cx| this.delete_selection(&crate::actions::DeleteSelection, window, cx)).into(),
         item("edit.duplicate", "control_point_duplicate").shortcut("⌘D").into(),
         SEP,
         item("edit.find-replace", "find_replace").shortcut("⌘F").into(),
@@ -322,14 +330,15 @@ fn edit_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
 pub fn view_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
     // The screen's own lines come first: its views and what it shows.
     let mut entries = with_format!(editor, menu_items(editor, MenuPart::ViewStart));
-    if editor.is_jtd_read_only() {
-        if editor.jtd.thumbnail {
-            entries.push(item("jtd.thumbnail-back", "arrow_back").on(|this, window, cx| this.return_from_jtd_thumbnail(window, cx)).into());
+    // The stored thumbnail and the images not placed are 一太郎's own (an OASYS document has neither).
+    if editor.is_jtd() {
+        if editor.jtd_thumbnail {
+            entries.push(item("view.hide-jtd-thumbnail", "arrow_back").on(|this, window, cx| this.return_from_jtd_thumbnail(window, cx)).into());
         } else {
             entries.push(item("jtd.show-thumbnail", "image").on(|this, window, cx| this.show_jtd_thumbnail(window, cx)).into());
-            if !editor.jtd.gallery {
+            if !editor.jtd_gallery {
                 entries.push(item("jtd.show-images", "image").on(|this, window, cx| this.show_jtd_images(window, cx)).into());
-            } else if editor.jtd.gallery_body.is_some() {
+            } else if editor.jtd_gallery_body.is_some() {
                 entries.push(item("jtd.show-body", "description").on(|this, window, cx| this.show_jtd_body(window, cx)).into());
             }
         }

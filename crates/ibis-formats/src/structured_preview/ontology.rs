@@ -1085,6 +1085,12 @@ fn tokenize_turtle(src: &str) -> Vec<TtlTok> {
                     }
                     i += 1;
                 }
+                if i == start {
+                    let ch = src[i..].chars().next().unwrap();
+                    toks.push(TtlTok::Word(ch.to_string()));
+                    i += ch.len_utf8();
+                    continue;
+                }
                 let word = &src[start..i];
                 if word.starts_with("_:") {
                     toks.push(TtlTok::Blank(word.to_string()));

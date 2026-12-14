@@ -18,6 +18,7 @@ cms = { version = "0.2.3", features = ["std"] }
 der = { version = "0.7", features = ["derive"] }
 ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc"] }
 slh-dsa = { version = "0.2", default-features = false }
+fn-dsa = "0.4"
 rsa = { version = "0.9.8", default-features = false, features = ["std", "sha2", "u64_digit"] }
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
@@ -26,7 +27,7 @@ aes = "0.8"
 cbc = "0.1"
 md-5 = "0.10"
 icu_normalizer = "2.3"
-hayro-interpret = { version = "0.7", features = ["embed-fonts", "embed-cmaps"], optional = true }
+hayro-interpret = { version = "0.10", features = ["embed-fonts", "embed-cmaps"], optional = true }
 kurbo = { version = "0.13", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

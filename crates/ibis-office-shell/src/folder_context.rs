@@ -2268,50 +2268,6 @@ example: "[ignored](/資料/共通要件.md)"
     }
 
     #[test]
-    fn folder_tree_rows_group_directories_first_and_respect_collapsed_state() {
-        let files: Vec<String> = [
-            "README.md",
-            "docs/api.md",
-            "docs/sub/detail.md",
-            "index.md",
-            "notes/todo.md",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-
-        let expanded = ui::build_folder_tree_rows(&files, &std::collections::BTreeSet::new());
-        let names: Vec<(&str, usize)> = expanded
-            .iter()
-            .map(|row| match row {
-                ui::TreeRow::Dir { path, depth, .. } => (path.as_str(), *depth),
-                ui::TreeRow::File { path, depth, .. } => (path.as_str(), *depth),
-            })
-            .collect();
-        assert_eq!(
-            names,
-            [
-                ("index.md", 0),
-                ("docs", 0),
-                ("docs/sub", 1),
-                ("docs/sub/detail.md", 2),
-                ("docs/api.md", 1),
-                ("notes", 0),
-                ("notes/todo.md", 1),
-                ("README.md", 0),
-            ]
-        );
-
-        let mut collapsed = std::collections::BTreeSet::new();
-        collapsed.insert("docs".to_owned());
-        let folded = ui::build_folder_tree_rows(&files, &collapsed);
-        assert!(folded.iter().all(|row| match row {
-            ui::TreeRow::Dir { path, .. } => path != "docs/sub",
-            ui::TreeRow::File { path, .. } => !path.starts_with("docs/"),
-        }));
-    }
-
-    #[test]
     fn folder_content_search_and_obsidian_wikilink_creation_enforce_vault_boundary() {
         let fixture = Fixture::new();
         fixture.write("資料/guide.md", "# ガイド\n\n特別なキーワードがここにあります。\n");

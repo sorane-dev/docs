@@ -57,7 +57,9 @@ mod tls_scan;
 pub use compliance_and_rollups::{
     ComplianceFinding, ComplianceProfile, ComplianceReport, FlagAlgorithmRule,
     RequiredPropertyRule, RollupSnapshot, SystemRollupRow, aggregate_migration_ledgers,
-    cbom_compliance_xlsx, check_cbom_compliance, rollup_snapshot_csv, rollup_snapshot_xlsx,
+    cbom_compliance_with_diff_xlsx, cbom_compliance_xlsx, check_cbom_compliance,
+    cbom_sshsig_public_key, rollup_snapshot_csv, rollup_snapshot_xlsx, sign_cbom_sshsig,
+    verify_cbom_sshsig,
 };
 pub use ledger_profile::{
     AlgorithmClassificationRule, LedgerProfile, ProfileColumnDef, TargetDateRule,
@@ -65,8 +67,9 @@ pub use ledger_profile::{
 };
 pub use pqc_insights::{
     CryptoAgilityPath, CryptoAgilityReport, analyze_crypto_dependency_paths,
-    audit_signed_documents_xlsx, cbom_from_tls_scan, crypto_agility_xlsx,
-    pqc_milestone_progress_markdown,
+    audit_signed_documents_xlsx, cbom_from_tls_scan, certificate_expiry_alerts_xlsx,
+    crypto_agility_xlsx, parse_crypto_config_to_cbom, pqc_milestone_progress_markdown,
+    pre_share_sanitization_checklist_markdown,
 };
 pub use tls_scan::{
     ObservedTlsHost, enrich_hosts_from_csv, normalize_kex_group, parse_tls_scan_bytes,

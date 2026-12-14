@@ -631,6 +631,7 @@ fn pure_black_and_white_automatic_series_have_the_dots_of_the_papers_grid() {
 }
 
 /// The dots' formulas: the fractions of black the measurements give (50, 87.5, 25 and 6.25 percent) over the 8 by 4 tile.
+#[cfg_attr(windows, test)]
 fn the_dots_of_the_automatic_series_have_the_measured_fractions_of_black() {
     for (n, black) in [(3u8, 16), (4, 28), (5, 8), (6, 2)] {
         let count = (0..4).flat_map(|y| (0..8).map(move |x| (x, y))).filter(|&(x, y)| crate::pdf_vector::dot_is_black(n, x, y)).count();
@@ -740,7 +741,9 @@ fn the_patterns_of_the_automatic_series_are_those_measured_and_repeat_with_perio
 }
 
 /// #225: `--print-paper a4` makes every page of the PDF the paper's size (landscape for a slide as wide as high), `--no-print-fit-paper` is read, and a wrong name is an error.
+#[cfg_attr(windows, test)]
 fn print_paper_from_the_command_line_sets_the_page() {
+    crate::register_hooks(); // a plain `#[test]` on Windows has no scenario driver to do it
     let file = ibis_doc_model::test_fixture::require("corpus-report/pptx/chart-auto-series.pptx");
     let out = crate::test_support::private_dir("export-cli-225-paper");
     let media_box = |extra: &[&str]| -> String {
@@ -810,7 +813,7 @@ fn export_html_reads_a_text_table_as_the_window_does() {
 
 /// The stroked rectangles of the PDF's content streams, in points from the page's top left: (x, y, width, height). A rectangle is `x y w h re` or a closed path of four corners
 /// (`m l l l h`) under the current matrix (`q`, `Q`, `cm`); one is taken when it is painted with a stroke (`S`, `s`, `B`, `b`).
-fn stroked_rectangles(pdf: &[u8], page_height: f32) -> Vec<[f32; 4]> {
+pub(crate) fn stroked_rectangles(pdf: &[u8], page_height: f32) -> Vec<[f32; 4]> {
     let mut found = Vec::new();
     let mut at = 0;
     while let Some(i) = pdf[at..].windows(6).position(|w| w == b"stream") {
@@ -1086,4 +1089,23 @@ fn sbom_review_arguments_are_checked_together() {
     assert!(parse(&["--export", "cbom-plan", "app.cdx.json"]).is_err(), "cbom-plan requires --out-file <plan.xlsx>");
     assert!(parse(&["--export", "cbom-plan", "app.cdx.json", "--out-file", "plan.xlsx"]).is_ok());
     assert!(parse(&["--export", "cbom-check", "app.cdx.json"]).is_ok());
+    assert!(parse(&["--export", "cbom-plan", "app.cdx.json", "--profile", "custom.yaml", "--out-file", "plan.xlsx"]).is_ok());
+    assert!(parse(&["--export", "tls-cbom", "sslyze.json", "--hosts-csv", "hosts.csv"]).is_ok());
+    assert!(parse(&["--export", "cbom-rollup", "ledgers_dir", "--out-file", "rollup.xlsx"]).is_ok());
+    assert!(parse(&["--export", "cbom-agility", "--old-sbom", "sbom.json", "cbom.json"]).is_ok());
+    assert!(parse(&["--export", "gha-audit", ".github/workflows/ci.yml"]).is_ok());
+    assert!(parse(&["--export", "lock-diff", "--old-sbom", "old.lock", "new.lock"]).is_ok());
+    assert!(parse(&["--export", "slsa-audit", "prov.intoto.jsonl"]).is_ok());
+    assert!(parse(&["--export", "third-party-notices", "sbom.cdx.json"]).is_ok());
+    assert!(parse(&["--export", "pqc-exceptions", "plan.xlsx"]).is_ok());
+    assert!(parse(&["--export", "oss-intake", "--old-sbom", "old.lock", "--new-sbom", "new.lock", "sbom.cdx.json", "--out-file", "intake.xlsx"]).is_ok());
+    assert!(parse(&["--export", "oss-intake", "sbom.cdx.json", "--out-file", "intake.xlsx"]).is_err());
+    assert!(parse(&["--export", "license-triage", "sbom.cdx.json", "--out-file", "licenses.xlsx"]).is_ok());
+    assert!(parse(&["--export", "signed-doc-audit", "signed.pdf", "--out-file", "audit.xlsx"]).is_ok());
+    assert!(parse(&["--export", "pqc-milestone", "cbom.cdx.json"]).is_ok());
+    assert!(parse(&["--export", "cbom-sign", "cbom.cdx.json", "--profile", "ed25519.seed"]).is_ok());
+    assert!(parse(&["--export", "cbom-verify", "cbom.cdx.json", "--profile", "cbom.sig", "--old-sbom", "allowed_signers"]).is_ok());
+    assert!(parse(&["--export", "config-cbom", "sshd_config"]).is_ok());
+    assert!(parse(&["--export", "cert-expiry", "cbom.cdx.json", "--out-file", "expiry.xlsx"]).is_ok());
+    assert!(parse(&["--export", "preshare-sanitize", "plan.xlsx"]).is_ok());
 }

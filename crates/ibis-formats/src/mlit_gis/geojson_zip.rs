@@ -145,7 +145,7 @@ pub(super) fn report(data: &[u8], render: bool) -> Result<(String, Option<String
         ));
     }
     let total = layers.iter().try_fold(0usize, |total, (name, _)| {
-        total.checked_add(archive.declared_size(name)?)
+        total.checked_add(archive.size_of(name).and_then(|s| usize::try_from(s).ok())?)
     });
     if total.is_none_or(|size| size > MAX_DATA_BYTES) {
         return Err(Error::new(

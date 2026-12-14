@@ -12,18 +12,17 @@
 //!   section headings, table styles, running header & right-aligned page footer).
 
 use std::collections::BTreeMap;
-use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 
 use ibis_doc_model::{
-    AltText, Block, BorderStyle, Emu, EmuRect, EmuSize, FloatingAnchor, FlowAlign, FlowBorder, FlowCell, FlowDocument,
+    AltText, Block, BorderStyle, Emu, EmuRect, EmuSize, FloatingAnchor, FlowAlign, FlowBorder, FlowCell, FlowCommand, FlowDocument,
     FlowParagraph, FlowRow, FlowRun, FlowRunKind, FlowRunStyle, FlowStyle, FlowStyles, FlowTable,
     LineHeight, Media, MediaFormat, MediaId, ParaFormat, Picture, PictureLook, Rgb, RunFormat, Shape, ShapeId, ShapeKind, StyleKind,
     TabAlign, TabChange, TabLeader, TabStop, ThemeFontLang, Watermark,
 };
 
 use crate::design_system::{
-    ChapterHeadingStyle, CoverAccentStyle, DesignSystemTheme, DocumentTemplateProfile,
+    AiDisclosurePlacement, ChapterHeadingStyle, CoverAccentStyle, DesignSystemTheme, DocumentTemplateProfile,
     SectionRuleStyle, TableVisualStyle,
 };
 use crate::design_system_lint::wcag_contrast_ratio;
@@ -44,6 +43,7 @@ pub(super) const DRAFT_TEXT: Rgb = Rgb(0x9A3412);
 /// round-trip export cleanly omits synthetic template blocks without duplicating them.
 pub(super) const COVER_START_BOOKMARK: &str = "_sorane_cover_start";
 pub(super) const COVER_END_BOOKMARK: &str = "_sorane_cover_end";
+pub(super) const AI_DISCLOSURE_BOOKMARK: &str = "_sorane_ai_disclosure";
 pub(super) const TOC_HEADING_BOOKMARK: &str = "_sorane_toc_heading";
 pub(super) const TOC_BREAK_BOOKMARK: &str = "_sorane_toc_break";
 
@@ -86,6 +86,7 @@ pub(super) struct DocumentMeta {
     pub(super) draft_label: Option<String>,
     pub(super) version: Option<String>,
     pub(super) draft_watermark: bool,
+    transparent_tables: Option<bool>,
     pub(super) cover: bool,
     pub(super) default_design_system: &'static str,
     pub(super) has_explicit_page_size: bool,
@@ -222,11 +223,16 @@ fn unquote(s: &str) -> String {
     }
 }
 
+fn parse_optional_bool(s: &str) -> Option<bool> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" | "1" => Some(true),
+        "false" | "no" | "off" | "0" => Some(false),
+        _ => None,
+    }
+}
+
 fn parse_bool_str(s: &str) -> bool {
-    matches!(
-        s.trim().to_ascii_lowercase().as_str(),
-        "true" | "yes" | "on" | "1"
-    )
+    parse_optional_bool(s).unwrap_or(false)
 }
 
 fn is_dads_template_alias(name: &str) -> bool {
@@ -367,6 +373,7 @@ pub(super) fn parse_frontmatter(fm: &str, ds_name: Option<&str>) -> Option<Docum
     let draft_watermark = map
         .get("draft_watermark")
         .map_or(true, |v| parse_bool_str(v));
+    let transparent_tables = map.get("transparent_tables").and_then(|v| parse_optional_bool(v));
     let cover = map.get("cover").map_or(true, |v| parse_bool_str(v));
 
     let has_explicit_page_size = map.contains_key("size")
@@ -394,6 +401,7 @@ pub(super) fn parse_frontmatter(fm: &str, ds_name: Option<&str>) -> Option<Docum
         draft_label,
         version,
         draft_watermark,
+        transparent_tables,
         cover,
         default_design_system: if is_dads_alias { "dads" } else { "dads" },
         has_explicit_page_size,
@@ -503,6 +511,10 @@ pub(super) fn apply_page_and_styles(
                 style: BorderStyle::Single,
                 space: 6 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }),
             None,
         ),
@@ -514,6 +526,10 @@ pub(super) fn apply_page_and_styles(
                 style: BorderStyle::Single,
                 space: 8 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }),
         ),
         ChapterHeadingStyle::OversizedNumeralStack | ChapterHeadingStyle::Plain => (None, None),
@@ -527,6 +543,10 @@ pub(super) fn apply_page_and_styles(
                 style: BorderStyle::Dotted,
                 space: 8 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }),
             None,
         ),
@@ -537,6 +557,10 @@ pub(super) fn apply_page_and_styles(
                 style: BorderStyle::Single,
                 space: 8 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }),
             None,
         ),
@@ -548,6 +572,10 @@ pub(super) fn apply_page_and_styles(
                 style: BorderStyle::Single,
                 space: 4 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }),
         ),
         SectionRuleStyle::None => (None, None),
@@ -655,10 +683,12 @@ pub(super) fn apply_postprocess(
         id
     };
 
-    // 1. Style GFM tables in body according to TableVisualStyle
+    // Use the effective mark here: a custom watermark can be present on a
+    // published document, and a draft can explicitly suppress its mark.
+    let transparent_tables = meta.transparent_tables.unwrap_or(doc.watermark.is_some());
     for block in &mut doc.body {
         if let Block::Table(table) = block {
-            style_table(table, &rs, &doc.styles, true);
+            style_table(table, &rs, &doc.styles, true, transparent_tables);
         }
     }
 
@@ -706,6 +736,106 @@ pub(super) fn apply_postprocess(
         doc.footer = vec![Block::Paragraph(footer_p)];
         doc.linked[1] = false;
     }
+    match profile.ai_disclosure_placement {
+        Some(AiDisclosurePlacement::Colophon) => {
+            if let Some(notice) = disclosure_paragraph(meta, doc, &rs, fresh_id(), true) {
+                doc.body.push(notice);
+            }
+        }
+        Some(AiDisclosurePlacement::Footer) => {
+            if let Some(notice) = disclosure_paragraph(meta, doc, &rs, fresh_id(), false) {
+                doc.footer.push(notice);
+                doc.linked[1] = false;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn disclosure_paragraph(meta: &DocumentMeta, doc: &FlowDocument, rs: &ResolvedStyle<'_>, id: u32, include_note: bool) -> Option<Block> {
+    let disclosure = crate::ai_disclosure::from_properties(&doc.properties)?;
+    let japanese = meta.lang.as_deref().unwrap_or("ja").starts_with("ja");
+    let label = match (disclosure.code, japanese) {
+        ("trainedAlgorithmicMedia", true) => "AI生成",
+        ("trainedAlgorithmicMedia", false) => "AI-generated",
+        ("compositeWithTrainedAlgorithmicMedia" | "compositeSynthetic", true) => "一部にAIを使用",
+        ("compositeWithTrainedAlgorithmicMedia" | "compositeSynthetic", false) => "AI-assisted",
+        ("algorithmicMedia", true) => "アルゴリズムによる生成",
+        ("algorithmicMedia", false) => "Algorithmically generated",
+        ("humanEdits", true) => "人による編集",
+        ("humanEdits", false) => "Human-edited",
+        (_, true) => "デジタル制作",
+        (_, false) => "Digitally created",
+    };
+    let text = match disclosure.note.as_deref().filter(|_| include_note) {
+        Some(note) => format!("{label} — {note}"),
+        None => label.into(),
+    };
+    let mut paragraph = FlowParagraph {
+        id,
+        style: doc.styles.default_paragraph.clone(),
+        runs: vec![styled_run(&text, 900, false, rs.muted, rs, false)],
+        bookmarks: vec![AI_DISCLOSURE_BOOKMARK.into()],
+        ..FlowParagraph::default()
+    };
+    paragraph.resolve(&doc.styles);
+    Some(Block::Paragraph(paragraph))
+}
+
+/// Changing a watermark after opening a generated DADS document must also
+/// change its automatic row fills. Keep both changes in the same undo step.
+/// Leave other Word files, manual fills and explicit template choices alone.
+pub fn watermark_commands(doc: &FlowDocument, watermark: Option<Watermark>) -> Vec<FlowCommand> {
+    let enabled = watermark.is_some();
+    let mut commands = vec![FlowCommand::SetWatermark { watermark, sections: Vec::new() }];
+    if (!enabled && doc.watermark.is_none()) || !doc.section_watermarks.is_empty() {
+        return commands;
+    }
+    let Some(fm) = super::roundtrip::saved_unknown_frontmatter(&doc.properties) else { return commands };
+    let ds = super::extract_design_system_name(&fm);
+    let Some(meta) = parse_frontmatter(&fm, ds.as_deref()) else { return commands };
+    let name = ds.as_deref().unwrap_or(meta.default_design_system).to_ascii_lowercase();
+    if meta.transparent_tables.is_some() || !matches!(name.as_str(), "dads" | "digital-agency" | "digital_agency") {
+        return commands;
+    }
+
+    let theme = super::slide_layout::builtin_design_system_theme("dads");
+    for (index, block) in doc.body.iter().enumerate() {
+        let Block::Table(table) = block else { continue };
+        // The DADS table has a repeated heading with a 1.5 pt accent rule.
+        // In particular, skip badge tables and tables inserted by the user.
+        let Some(header) = table.rows.first().filter(|row| row.header) else { continue };
+        let rule = header.cells.first().and_then(|cell| cell.own_borders[2].flatten());
+        if !rule.is_some_and(|b| b.color == theme.primary && b.width == 3 * EMU_PER_PT / 2) {
+            continue;
+        }
+        let mut updated = None;
+        for (i, row) in table.rows.iter().enumerate() {
+            let fill = if row.header {
+                theme.surface_subtle
+            } else if i % 2 == 0 {
+                TABLE_STRIPE
+            } else {
+                continue;
+            };
+            let (before, after) = if enabled { (Some(fill), None) } else { (None, Some(fill)) };
+            for (j, cell) in row.cells.iter().enumerate() {
+                if cell.shading == before && cell.shading_pattern.is_none() && cell.style_fill.is_none() {
+                    let copy = updated.get_or_insert_with(|| table.clone());
+                    copy.rows[i].cells[j].shading = after;
+                }
+            }
+        }
+        if let Some(updated) = updated {
+            commands.push(FlowCommand::ReplaceBlockRange {
+                container: ibis_doc_model::Container::Body,
+                index,
+                remove: 1,
+                blocks: vec![Block::Table(updated)],
+            });
+        }
+    }
+    commands
 }
 
 fn style_table(
@@ -713,6 +843,7 @@ fn style_table(
     rs: &ResolvedStyle<'_>,
     styles: &FlowStyles,
     update_table_borders: bool,
+    transparent: bool,
 ) {
     let thin_border = FlowBorder {
         width: (0.5 * EMU_PER_PT as f64) as Emu,
@@ -720,6 +851,10 @@ fn style_table(
         style: BorderStyle::Single,
         space: 0,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
     let header_bottom = FlowBorder {
         width: (1.5 * EMU_PER_PT as f64) as Emu,
@@ -727,6 +862,10 @@ fn style_table(
         style: BorderStyle::Single,
         space: 0,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
     let header_edge = FlowBorder {
         width: (0.5 * EMU_PER_PT as f64) as Emu,
@@ -734,6 +873,10 @@ fn style_table(
         style: BorderStyle::Single,
         space: 0,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
     let booktabs_top = FlowBorder {
         width: (1.25 * EMU_PER_PT as f64) as Emu,
@@ -741,6 +884,10 @@ fn style_table(
         style: BorderStyle::Single,
         space: 0,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
     let booktabs_mid = FlowBorder {
         width: (0.75 * EMU_PER_PT as f64) as Emu,
@@ -748,6 +895,10 @@ fn style_table(
         style: BorderStyle::Single,
         space: 0,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
 
     if update_table_borders {
@@ -796,10 +947,21 @@ fn style_table(
                 7 * EMU_PER_PT,
             ];
 
+            // Word cell shading is a solid fill. Omit it entirely so the
+            // header watermark shows through both the editor and the DOCX.
+            // In particular, clear the header fill from the Markdown parser.
+            let fill = |color| (!transparent).then_some(color);
+            cell.shading = match rs.profile.table_style {
+                TableVisualStyle::MinimalHorizontal => None,
+                TableVisualStyle::TintHeaderAccentBottom if is_header => fill(rs.tint),
+                TableVisualStyle::SolidHeader if is_header => fill(rs.primary),
+                _ if is_stripe => fill(TABLE_STRIPE),
+                _ => cell.shading,
+            };
+
             match rs.profile.table_style {
                 TableVisualStyle::TintHeaderAccentBottom => {
                     if is_header {
-                        cell.shading = Some(rs.tint);
                         cell.borders = [
                             Some(header_edge),
                             Some(header_edge),
@@ -813,26 +975,18 @@ fn style_table(
                             Some(Some(header_edge)),
                         ];
                     } else {
-                        if is_stripe {
-                            cell.shading = Some(TABLE_STRIPE);
-                        }
                         cell.borders = [Some(thin_border); 4];
                     }
                 }
                 TableVisualStyle::SolidHeader => {
                     if is_header {
-                        cell.shading = Some(rs.primary);
                         cell.borders = [Some(header_bottom); 4];
                         cell.own_borders = [Some(Some(header_bottom)); 4];
                     } else {
-                        if is_stripe {
-                            cell.shading = Some(TABLE_STRIPE);
-                        }
                         cell.borders = [Some(thin_border); 4];
                     }
                 }
                 TableVisualStyle::MinimalHorizontal => {
-                    cell.shading = None;
                     if is_header {
                         cell.borders = [Some(booktabs_top), None, Some(booktabs_mid), None];
                         cell.own_borders = [
@@ -869,13 +1023,14 @@ fn style_table(
                     p.direct.line = Some(LineHeight::Auto(348));
                     if is_header {
                         let hdr_color = match rs.profile.table_style {
+                            TableVisualStyle::MinimalHorizontal => rs.text,
+                            _ if transparent => ensure_contrast(rs.primary, Rgb::WHITE, 4.5),
                             TableVisualStyle::SolidHeader => {
                                 ensure_contrast(Rgb::WHITE, rs.primary, 4.5)
                             }
                             TableVisualStyle::TintHeaderAccentBottom => {
                                 ensure_contrast(rs.primary, rs.tint, 4.5)
                             }
-                            TableVisualStyle::MinimalHorizontal => rs.text,
                         };
                         for run in &mut p.runs {
                             run.format.bold = Some(true);
@@ -934,6 +1089,10 @@ fn style_toc_section(
                 style: BorderStyle::Single,
                 space: 6 * EMU_PER_PT,
                 art: None,
+
+                auto: false,
+
+                theme: None,
             }));
         } else {
             p.direct.before = Some(0);
@@ -1310,6 +1469,10 @@ fn build_cover_blocks(
             style: BorderStyle::Single,
             space: 10 * EMU_PER_PT,
             art: None,
+
+            auto: false,
+
+            theme: None,
         };
         let last_idx = header_blocks.len() - 1;
         for (idx, blk) in header_blocks.iter_mut().enumerate() {
@@ -1335,6 +1498,10 @@ fn build_cover_blocks(
             style: BorderStyle::Single,
             space: 14 * EMU_PER_PT,
             art: None,
+
+            auto: false,
+
+            theme: None,
         };
         if let Some(Block::Paragraph(first_p)) = blocks.first_mut() {
             first_p.direct.borders[0] = Some(Some(top_bar));
@@ -1378,13 +1545,18 @@ fn build_cover_blocks(
     }
 
     if !badges.is_empty() {
-        let badge_table = build_cover_badge_table(&badges, rs, styles, fresh_id);
+        let badge_table = build_cover_badge_table(&badges, rs, styles, doc.watermark.is_some(), fresh_id);
         blocks.push(Block::Table(badge_table));
+    }
+    if rs.profile.ai_disclosure_placement == Some(AiDisclosurePlacement::Cover)
+        && let Some(notice) = disclosure_paragraph(meta, doc, rs, fresh_id(), true)
+    {
+        blocks.push(notice);
     }
 
     // Handling / classification notice card (bordered/shaded paragraphs — no 1x1 layout table)
     if let Some(label) = sensitivity.filter(|_| has_handling_card) {
-        blocks.extend(build_handling_notice_card(label, rs, styles, fresh_id));
+        blocks.extend(build_handling_notice_card(label, rs, styles, doc.watermark.is_some(), fresh_id));
     }
 
     // Cover bottom/closing accent + page break (custom `cover_background` overrides built-in accent).
@@ -1447,6 +1619,10 @@ fn build_cover_blocks(
                                 style: BorderStyle::Single,
                                 space: 4 * EMU_PER_PT,
                                 art: None,
+
+                                auto: false,
+
+                                theme: None,
                             })),
                             None,
                             None,
@@ -1517,6 +1693,7 @@ fn build_cover_badge_table(
     badges: &[(String, Rgb, Rgb, Rgb, Emu)],
     rs: &ResolvedStyle<'_>,
     styles: &FlowStyles,
+    transparent: bool,
     fresh_id: &mut impl FnMut() -> u32,
 ) -> FlowTable {
     let gap_width = (4.0f64 * 36_000.0f64).round() as Emu;
@@ -1560,6 +1737,16 @@ fn build_cover_badge_table(
             style: BorderStyle::Single,
             space: 0,
             art: None,
+
+            auto: false,
+
+            theme: None,
+        };
+        // Turn reverse type into an outlined badge with dark lettering.
+        let ink = if transparent {
+            ensure_contrast(if *fg == Rgb::WHITE { *bg } else { *fg }, Rgb::WHITE, 4.5)
+        } else {
+            *fg
         };
         let mut p = FlowParagraph {
             id: fresh_id(),
@@ -1575,14 +1762,14 @@ fn build_cover_badge_table(
                 }),
                 ..ParaFormat::default()
             },
-            runs: vec![styled_run(text, 1200, true, *fg, rs, true)],
+            runs: vec![styled_run(text, 1200, true, ink, rs, true)],
             ..FlowParagraph::default()
         };
         p.resolve(styles);
 
         cells.push(FlowCell {
             blocks: vec![Block::Paragraph(p)],
-            shading: Some(*bg),
+            shading: (!transparent).then_some(*bg),
             borders: [Some(border); 4],
             own_borders: [Some(Some(border)); 4],
             margins: [
@@ -1615,6 +1802,7 @@ fn build_handling_notice_card(
     label: &SensitivityLabel,
     rs: &ResolvedStyle<'_>,
     styles: &FlowStyles,
+    transparent: bool,
     fresh_id: &mut impl FnMut() -> u32,
 ) -> Vec<Block> {
     let accent = label.badge_colors().bg;
@@ -1624,6 +1812,10 @@ fn build_handling_notice_card(
         style: BorderStyle::Single,
         space: 8 * EMU_PER_PT,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
     let subtle_edge = FlowBorder {
         width: (0.5 * EMU_PER_PT as f64) as Emu,
@@ -1631,6 +1823,10 @@ fn build_handling_notice_card(
         style: BorderStyle::Single,
         space: 6 * EMU_PER_PT,
         art: None,
+
+        auto: false,
+
+        theme: None,
     };
 
     let mut entries: Vec<(&str, String)> = Vec::new();
@@ -1672,7 +1868,7 @@ fn build_handling_notice_card(
                 left: Some(8 * EMU_PER_PT),
                 right: Some(8 * EMU_PER_PT),
                 line: Some(LineHeight::Auto(336)),
-                shading: Some(Some(TABLE_STRIPE)),
+                shading: (!transparent).then_some(Some(TABLE_STRIPE)),
                 borders: [
                     if is_first { Some(Some(subtle_edge)) } else { None },
                     Some(Some(subtle_edge)),
@@ -1878,20 +2074,37 @@ fn cover_gradient(
 }
 
 fn generate_cover_gradient_png(width: u32, height: u32, target: Rgb) -> Vec<u8> {
-    let blue = image::Rgb([target.r(), target.g(), target.b()]);
-    let white = image::Rgb([255, 255, 255]);
-    let image = image::RgbImage::from_fn(width, height, |x, y| {
+    // PNG packs one palette index per bit, starting at the high bit of each byte.
+    // Pad each scanline independently for page widths that are not a multiple of eight.
+    let stride = width.div_ceil(8) as usize;
+    let mut pixels = vec![0u8; stride * height as usize];
+    for (y, row) in pixels.chunks_exact_mut(stride).enumerate() {
         let progress = y as f32 / height.saturating_sub(1).max(1) as f32;
         let density = (progress / 0.94).min(1.0).powf(2.25);
-        let hash = x.wrapping_mul(374_761_393).wrapping_add(y.wrapping_mul(668_265_263));
-        let hash = (hash ^ (hash >> 13)).wrapping_mul(1_274_126_177);
-        let threshold = ((hash ^ (hash >> 16)) & 0xFFFF) as f32 / 65_536.0;
-        if threshold < density { blue } else { white }
-    });
-    let mut buf = Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgb8(image).write_to(&mut buf, image::ImageFormat::Png)
-        .expect("encode a cover gradient into memory");
-    buf.into_inner()
+        let row_hash = (y as u32).wrapping_mul(668_265_263);
+        for x in 0..width {
+            let hash = x.wrapping_mul(374_761_393).wrapping_add(row_hash);
+            let hash = (hash ^ (hash >> 13)).wrapping_mul(1_274_126_177);
+            let threshold = ((hash ^ (hash >> 16)) & 0xFFFF) as f32 / 65_536.0;
+            if threshold < density {
+                row[(x / 8) as usize] |= 0x80 >> (x % 8);
+            }
+        }
+    }
+
+    let mut buf = Vec::new();
+    let mut encoder = png::Encoder::new(&mut buf, width, height);
+    encoder.set_color(png::ColorType::Indexed);
+    encoder.set_depth(png::BitDepth::One);
+    encoder.set_palette(vec![255, 255, 255, target.r(), target.g(), target.b()]);
+    // Index 0 is unprinted paper. Only the blue dots cover the watermark.
+    encoder.set_trns(vec![0]);
+    encoder.set_compression(png::Compression::Balanced);
+    encoder.set_filter(png::Filter::NoFilter);
+    let mut writer = encoder.write_header().expect("encode the cover PNG header");
+    writer.write_image_data(&pixels).expect("encode the cover PNG pixels");
+    writer.finish().expect("finish encoding the cover PNG");
+    buf
 }
 
 pub(super) fn load_image_asset(path: &std::path::Path) -> Option<(MediaFormat, Vec<u8>, u32, u32)> {
@@ -2022,7 +2235,10 @@ fn apply_semantic_callout_colors(doc: &mut FlowDocument, theme: &DesignSystemThe
         {
             left_border.color = new_accent;
             p.direct.borders[3] = Some(Some(left_border));
-            let effective_bg = if p.direct.shading.flatten().is_some() {
+            let effective_bg = if doc.watermark.is_some() {
+                p.direct.shading = None;
+                theme.surface
+            } else if p.direct.shading.flatten().is_some() {
                 p.direct.shading = Some(Some(new_bg));
                 new_bg
             } else {
@@ -2074,6 +2290,7 @@ pub(crate) fn restyle_flow_document_with_theme(
         draft_label: None,
         version: None,
         draft_watermark: false,
+        transparent_tables: None,
         cover: false,
         default_design_system: "dads",
         has_explicit_page_size: true,
@@ -2090,7 +2307,7 @@ pub(crate) fn restyle_flow_document_with_theme(
     for block in &mut doc.body {
         match block {
             Block::Table(table) => {
-                style_table(table, &rs, &doc.styles, false);
+                style_table(table, &rs, &doc.styles, false, doc.watermark.is_some());
                 tables_restyled += 1;
             }
             Block::Paragraph(p) => {

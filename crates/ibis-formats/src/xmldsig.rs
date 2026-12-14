@@ -37,6 +37,12 @@ pub struct XmlSignatureInfo {
     pub cert_issuer: Option<String>,
     pub cert_subject: Option<String>,
     pub cert_validity: Option<String>,
+    pub cert_serial: Option<String>,
+    pub cert_fingerprint_sha256: Option<String>,
+    pub cert_key_profile: Option<String>,
+    pub cert_key_usage: Option<String>,
+    pub cert_ca_classification: Option<String>,
+    pub signing_time_in_validity: Option<bool>,
     pub xades: Option<XadesInfo>,
 }
 
@@ -115,13 +121,6 @@ pub fn inspect_signatures(doc: &Document<'_>) -> Vec<XmlSignatureInfo> {
 
         let key_name = child_text(sig, "KeyName");
         let x509_subject_name = child_text(sig, "X509SubjectName");
-        let (cert_issuer, cert_subject, cert_validity) = sig
-            .descendants()
-            .find(|n| is_xmldsig_or_local(*n, "X509Certificate"))
-            .and_then(|n| n.text())
-            .and_then(parse_x509_summary)
-            .unwrap_or((None, None, None));
-
         let xades = sig
             .descendants()
             .find(|n| n.is_element() && n.tag_name().name() == "QualifyingProperties")
@@ -147,6 +146,34 @@ pub fn inspect_signatures(doc: &Document<'_>) -> Vec<XmlSignatureInfo> {
                 }),
             });
 
+        let cert_details = sig
+            .descendants()
+            .find(|n| is_xmldsig_or_local(*n, "X509Certificate"))
+            .and_then(|n| n.text())
+            .and_then(parse_x509_rich);
+
+        let (
+            cert_issuer,
+            cert_subject,
+            cert_validity,
+            cert_serial,
+            cert_fingerprint_sha256,
+            cert_key_profile,
+            cert_key_usage,
+        ) = cert_details.unwrap_or_default();
+
+        let cert_ca_classification = classify_japanese_pki(
+            cert_issuer.as_deref(),
+            cert_subject.as_deref().or(x509_subject_name.as_deref()),
+        );
+        let signing_time_in_validity = match (
+            xades.as_ref().and_then(|x| x.signing_time.as_deref()),
+            cert_validity.as_deref(),
+        ) {
+            (Some(st), Some(val)) => check_signing_time_in_validity(st, val),
+            _ => None,
+        };
+
         out.push(XmlSignatureInfo {
             id,
             c14n_method,
@@ -157,6 +184,12 @@ pub fn inspect_signatures(doc: &Document<'_>) -> Vec<XmlSignatureInfo> {
             cert_issuer,
             cert_subject,
             cert_validity,
+            cert_serial,
+            cert_fingerprint_sha256,
+            cert_key_profile,
+            cert_key_usage,
+            cert_ca_classification,
+            signing_time_in_validity,
             xades,
         });
     }
@@ -220,6 +253,9 @@ pub fn append_signature_markdown_with_checks(
         if let Some(c) = sig.c14n_method.as_deref() {
             let _ = writeln!(md, "| 正規化 (C14N) | `{}` |", short_algorithm_name(c));
         }
+        if let Some(ca) = sig.cert_ca_classification.as_deref() {
+            let _ = writeln!(md, "| 認証局区分 (推定) | {} |", crate::format_util::escape_md_cell(ca));
+        }
         if let Some(subj) = sig
             .cert_subject
             .as_deref()
@@ -230,12 +266,34 @@ pub fn append_signature_markdown_with_checks(
         if let Some(iss) = sig.cert_issuer.as_deref() {
             let _ = writeln!(md, "| 発行者 (Issuer) | {} |", crate::format_util::escape_md_cell(iss));
         }
+        if let Some(serial) = sig.cert_serial.as_deref() {
+            let _ = writeln!(md, "| 証明書シリアル番号 | `{}` |", crate::format_util::escape_md_cell(serial));
+        }
         if let Some(val) = sig.cert_validity.as_deref() {
             let _ = writeln!(md, "| 証明書有効期間 | {} |", crate::format_util::escape_md_cell(val));
         }
+        if let Some(prof) = sig.cert_key_profile.as_deref() {
+            let _ = writeln!(md, "| 暗号プロファイル | {} |", crate::format_util::escape_md_cell(prof));
+        }
+        if let Some(ku) = sig.cert_key_usage.as_deref() {
+            let _ = writeln!(md, "| 鍵用途 (KeyUsage) | {} |", crate::format_util::escape_md_cell(ku));
+        }
+        if let Some(fp) = sig.cert_fingerprint_sha256.as_deref() {
+            let _ = writeln!(md, "| 証明書 SHA-256 | `{}` |", crate::format_util::escape_md_cell(fp));
+        }
         if let Some(xades) = &sig.xades {
             if let Some(ts) = xades.signing_time.as_deref() {
-                let _ = writeln!(md, "| XAdES 署名時刻 | {} |", crate::format_util::escape_md_cell(ts));
+                let validity_note = match sig.signing_time_in_validity {
+                    Some(true) => " (証明書有効期間内)",
+                    Some(false) => " (**証明書有効期間外**)",
+                    None => "",
+                };
+                let _ = writeln!(
+                    md,
+                    "| XAdES 署名時刻 | {}{} |",
+                    crate::format_util::escape_md_cell(ts),
+                    validity_note
+                );
             }
             if let Some(pol) = xades.policy_id.as_deref() {
                 let _ = writeln!(md, "| 署名ポリシー | `{}` |", crate::format_util::escape_md_cell(pol));
@@ -353,6 +411,130 @@ pub(crate) fn parse_x509_summary(b64: &str) -> Option<(Option<String>, Option<St
     }
 }
 
+type RichX509Fields = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+fn normalize_pki_date(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 10
+        && trimmed.as_bytes()[4] == b'-'
+        && trimmed.as_bytes()[7] == b'-'
+        && trimmed[..4].bytes().all(|b| b.is_ascii_digit())
+        && trimmed[5..7].bytes().all(|b| b.is_ascii_digit())
+        && trimmed[8..10].bytes().all(|b| b.is_ascii_digit())
+    {
+        return Some(trimmed[..10].to_string());
+    }
+    None
+}
+
+fn parse_x509_rich(b64: &str) -> Option<RichX509Fields> {
+    let clean: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(clean.as_bytes())
+        .ok()?;
+    if let Ok(Some(inspection)) = sorane_pki::inspect(&der, Some("cert.der"), None)
+        && let Some(obj) = inspection
+            .objects
+            .iter()
+            .find(|o| o.kind == sorane_pki::Kind::Certificate)
+    {
+        let mut issuer = None;
+        let mut subject = None;
+        let mut not_before = None;
+        let mut not_after = None;
+        let mut serial = None;
+        let mut fingerprint = None;
+        let mut key_profile = None;
+        let mut key_usage = None;
+
+        for (k, v) in &obj.fields {
+            match k.as_str() {
+                "Issuer" => issuer = Some(v.clone()),
+                "Subject" => subject = Some(v.clone()),
+                "Not before (UTC)" => not_before = Some(v.clone()),
+                "Not after (UTC)" => not_after = Some(v.clone()),
+                "Serial number (hex)" => serial = Some(v.clone()),
+                "SHA-256" => fingerprint = Some(v.clone()),
+                "Cryptographic profile" => key_profile = Some(v.clone()),
+                "Key usage" => key_usage = Some(v.clone()),
+                _ => {}
+            }
+        }
+        let validity = match (not_before, not_after) {
+            (Some(nb), Some(na)) => Some(format!("{nb} 〜 {na}")),
+            _ => None,
+        };
+        if issuer.is_some() || subject.is_some() || validity.is_some() || serial.is_some() {
+            return Some((
+                issuer,
+                subject,
+                validity,
+                serial,
+                fingerprint,
+                key_profile,
+                key_usage,
+            ));
+        }
+    }
+
+    let (issuer, subject, validity) = parse_x509_summary(b64)?;
+    Some((issuer, subject, validity, None, None, None, None))
+}
+
+pub(crate) fn classify_japanese_pki(
+    issuer: Option<&str>,
+    subject: Option<&str>,
+) -> Option<String> {
+    let combined = format!(
+        "{} {}",
+        issuer.unwrap_or_default(),
+        subject.unwrap_or_default()
+    );
+    let lower = combined.to_ascii_lowercase();
+    if combined.is_empty() {
+        return None;
+    }
+    if lower.contains("lgpki") || combined.contains("地方公共団体組織認証基盤") {
+        return Some("LGPKI (地方公共団体組織認証基盤)".to_string());
+    }
+    if lower.contains("gpki")
+        || lower.contains("government public key infrastructure")
+        || lower.contains("applicationca")
+        || lower.contains("bridgeca")
+        || combined.contains("政府共用認証局")
+        || combined.contains("官職認証局")
+        || combined.contains("日本年金機構")
+    {
+        return Some("GPKI (政府認証基盤 / 行政機関等)".to_string());
+    }
+    if lower.contains("jpki")
+        || lower.contains("public certification service for individuals")
+        || combined.contains("公的個人認証")
+    {
+        return Some("JPKI (公的個人認証 / マイナンバーカード)".to_string());
+    }
+    if lower.contains("e-tax") || combined.contains("国税庁") {
+        return Some("国税庁 / e-Tax 関連証明書".to_string());
+    }
+    None
+}
+
+pub(crate) fn check_signing_time_in_validity(signing_time: &str, validity: &str) -> Option<bool> {
+    let sign_date = normalize_pki_date(signing_time)?;
+    let (left, right) = validity.split_once('〜')?;
+    let nb = normalize_pki_date(left)?;
+    let na = normalize_pki_date(right)?;
+    Some(sign_date >= nb && sign_date <= na)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,5 +630,42 @@ mod tests {
         // Non-ASCII UTF-8 bytes in ASN.1 time must not panic on byte-index slicing
         assert_eq!(format_asn1_time(0x17, "あいうえおかきくけこZ"), None);
         assert_eq!(format_asn1_time(0x18, "あいうえおかきくけこZ"), None);
+    }
+
+    #[test]
+    fn classifies_japanese_pki_and_checks_signing_time_validity() {
+        assert_eq!(
+            classify_japanese_pki(Some("CN=ApplicationCA2 GPKI, O=Japanese Government"), None)
+                .as_deref(),
+            Some("GPKI (政府認証基盤 / 行政機関等)")
+        );
+        assert_eq!(
+            classify_japanese_pki(
+                Some("CN=JPKI Signature CA, OU=Public Certification Service for Individuals"),
+                None
+            )
+            .as_deref(),
+            Some("JPKI (公的個人認証 / マイナンバーカード)")
+        );
+        assert_eq!(
+            classify_japanese_pki(Some("CN=LGPKI Organization CA"), None).as_deref(),
+            Some("LGPKI (地方公共団体組織認証基盤)")
+        );
+        assert_eq!(
+            check_signing_time_in_validity("2026-12-01T09:00:00Z", "2025-01-01 〜 2028-12-31"),
+            Some(true)
+        );
+        assert_eq!(
+            check_signing_time_in_validity("2029-01-01T00:00:00Z", "2025-01-01 〜 2028-12-31"),
+            Some(false)
+        );
+
+        let valid = include_bytes!("../../ibis-ooxml/tests/fixtures/signatures/rsa-sha256-synthetic.xml");
+        let doc = Document::parse(std::str::from_utf8(valid).unwrap()).unwrap();
+        let sigs = inspect_signatures(&doc);
+        assert_eq!(sigs.len(), 1);
+        assert!(sigs[0].cert_serial.is_some());
+        assert!(sigs[0].cert_fingerprint_sha256.is_some());
+        assert!(sigs[0].cert_validity.is_some());
     }
 }

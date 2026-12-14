@@ -993,6 +993,41 @@ pub fn to_markdown_with_dbf(shp: &[u8], dbf: &[u8]) -> Result<String, Error> {
     Ok(dataset_to_markdown(&ds))
 }
 
+/// Open a standalone dBase (`.dbf`) file as a multi-sheet XLSX workbook (`概要` + `テーブル`).
+pub fn open_dbf_workbook(data: &[u8]) -> Result<crate::Opened, Error> {
+    let (headers, rows) = parse_dbf(data)?;
+    let text_cell = |s: &str| ibis_doc_model::CellValue::Text(s.to_string().into());
+    crate::workbook_assembly::assemble(|tpl| {
+        let info_rows = vec![
+            vec![text_cell("項目"), text_cell("値")],
+            vec![text_cell("Format"), text_cell("dBase (.dbf)")],
+            vec![
+                text_cell("Columns"),
+                ibis_doc_model::CellValue::Number(headers.len() as f64),
+            ],
+            vec![
+                text_cell("Rows"),
+                ibis_doc_model::CellValue::Number(rows.len() as f64),
+            ],
+        ];
+        let mut table_rows = Vec::with_capacity(rows.len().min(10_000) + 1);
+        table_rows.push(headers.iter().map(|h| text_cell(h)).collect());
+        for row in rows.into_iter().take(10_000) {
+            table_rows.push(row.into_iter().map(|v| text_cell(&v)).collect());
+        }
+        Ok(vec![
+            (
+                "概要".to_string(),
+                crate::workbook_assembly::table_sheet(tpl, info_rows)?,
+            ),
+            (
+                "テーブル".to_string(),
+                crate::workbook_assembly::table_sheet(tpl, table_rows)?,
+            ),
+        ])
+    })
+}
+
 fn render_table_markdown(title: &str, headers: &[String], rows: &[Vec<String>]) -> String {
     let mut md = format!("## {title} ({} rows)\n\n|", rows.len());
     for h in headers {
@@ -1069,6 +1104,8 @@ mod tests {
         let (headers, rows) = parse_dbf(&dbf).unwrap();
         assert_eq!(headers, vec!["NAME"]);
         assert_eq!(rows[0][0], "Tokyo");
+        let wb = open_dbf_workbook(&dbf).unwrap();
+        assert_eq!(wb.presentation.slides.len(), 2);
     }
 
     #[test]

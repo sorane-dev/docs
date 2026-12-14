@@ -73,6 +73,7 @@ fn a_zero_text_rectangle_of_a_custom_shape_is_one_line() {
         outline_pages: false,
         notes_source: None,
         embed_source: None,
+        pdfa: None,
         handout_marks: Default::default(),
     };
     export(presentation, &options).expect("the export");

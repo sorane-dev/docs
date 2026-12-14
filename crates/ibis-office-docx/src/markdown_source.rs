@@ -9,16 +9,12 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::input::{
-    Editor, EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputEvent,
-    InputHighlighter, InputHighlighterFactory, Rope,
-};
+use gpui_kit::component::input::{EditorState, InputEvent};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ibis_doc_model::{Block, FlowCommand, FlowDocument, FlowPos, FlowRunKind, MediaId};
@@ -26,45 +22,13 @@ use ibis_formats::markdown::MarkdownSourceMap;
 
 use crate::ext::*;
 use crate::shell::editor::BaseEditor;
-use crate::shell::markdown_split::{
-    SectionSpan, SourceDialect, law_section_spans, multi_source_highlighter_factory, section_for_line,
+pub use crate::shell::markdown_split::MarkdownViewMode;
+pub(crate) use crate::shell::markdown_split::{
+    DEFAULT_SPLIT_RATIO, MarkdownModeBarOptions, MarkdownSplitHostRef,
+    SOURCE_TO_VISUAL_DEBOUNCE_MS, SectionSpan, SourceDialect, SplitViewCallbacks, SyncAuthority,
+    VISUAL_TO_SOURCE_DEBOUNCE_MS, clamp_split_ratio, law_section_spans,
+    multi_source_highlighter_factory, section_for_line,
 };
-
-pub(crate) const MARKDOWN_SOURCE_CONTEXT: &str = "MarkdownSource";
-const SOURCE_TO_VISUAL_DEBOUNCE_MS: u64 = 250;
-const VISUAL_TO_SOURCE_DEBOUNCE_MS: u64 = 200;
-const DEFAULT_SPLIT_RATIO: f32 = 0.45;
-const MIN_SPLIT_RATIO: f32 = 0.20;
-const MAX_SPLIT_RATIO: f32 = 0.80;
-
-/// View mode for Markdown / flowing document source editing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum MarkdownViewMode {
-    /// Rendered WYSIWYG document only.
-    #[default]
-    Visual,
-    /// Side-by-side: editable Markdown source (left) + editable WYSIWYG document (right).
-    Split,
-    /// Editable Markdown source only.
-    Source,
-}
-
-/// Which side currently holds unsynced edits in bidirectional Split mode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub(crate) enum SyncAuthority {
-    #[default]
-    Idle,
-    Source,
-    Visual,
-}
-
-pub(crate) fn clamp_split_ratio(ratio: f32) -> f32 {
-    if ratio.is_finite() {
-        ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO)
-    } else {
-        DEFAULT_SPLIT_RATIO
-    }
-}
 
 /// Active state while the document is shown in Markdown / Lawtext / e-Gov XML Split or Source view.
 pub(crate) struct MarkdownSourceState {
@@ -118,605 +82,20 @@ pub(crate) struct MarkdownSourceState {
     pub(crate) _subscription: Subscription,
 }
 
-// ---------------------------------------------------------------------------
-// Pure-Rust Markdown Syntax Highlighter & Folding (`InputHighlighter`)
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TokenKind {
-    Heading,
-    Strong,
-    Emphasis,
-    Strike,
-    Code,
-    CodeFence,
-    Quote,
-    ListMarker,
-    LinkText,
-    LinkUri,
-    FrontmatterDelimiter,
-    FrontmatterKey,
-    TablePipe,
-    HorizontalRule,
-}
-
-impl TokenKind {
-    fn resolve(self, resolver: &dyn HighlightStyleResolver) -> HighlightStyle {
-        match self {
-            TokenKind::Heading => resolver.style("title").unwrap_or_else(|| HighlightStyle {
-                font_weight: Some(FontWeight::BOLD),
-                ..HighlightStyle::default()
-            }),
-            TokenKind::Strong => resolver.style("emphasis.strong").unwrap_or_else(|| HighlightStyle {
-                font_weight: Some(FontWeight::BOLD),
-                ..HighlightStyle::default()
-            }),
-            TokenKind::Emphasis => resolver.style("emphasis").unwrap_or_else(|| HighlightStyle {
-                font_style: Some(FontStyle::Italic),
-                ..HighlightStyle::default()
-            }),
-            TokenKind::Strike => {
-                let mut s = resolver.style("comment").unwrap_or_default();
-                s.strikethrough = Some(StrikethroughStyle {
-                    thickness: px(1.0),
-                    color: s.color,
-                });
-                s
-            }
-            TokenKind::Code => resolver
-                .style("text.literal")
-                .or_else(|| resolver.style("string"))
-                .unwrap_or_default(),
-            TokenKind::CodeFence => resolver
-                .style("keyword")
-                .or_else(|| resolver.style("comment"))
-                .unwrap_or_default(),
-            TokenKind::Quote => resolver.style("comment").unwrap_or_default(),
-            TokenKind::ListMarker => resolver
-                .style("punctuation.list_marker")
-                .or_else(|| resolver.style("keyword"))
-                .unwrap_or_default(),
-            TokenKind::LinkText => resolver
-                .style("link_text")
-                .or_else(|| resolver.style("string"))
-                .unwrap_or_default(),
-            TokenKind::LinkUri => resolver
-                .style("link_uri")
-                .or_else(|| resolver.style("comment"))
-                .unwrap_or_default(),
-            TokenKind::FrontmatterDelimiter | TokenKind::HorizontalRule => {
-                resolver.style("comment").unwrap_or_default()
-            }
-            TokenKind::FrontmatterKey => resolver
-                .style("property")
-                .or_else(|| resolver.style("keyword"))
-                .unwrap_or_default(),
-            TokenKind::TablePipe => resolver
-                .style("punctuation")
-                .or_else(|| resolver.style("comment"))
-                .unwrap_or_default(),
+impl MarkdownSourceState {
+    fn as_ui_ref(&self) -> MarkdownSplitHostRef<'_> {
+        MarkdownSplitHostRef {
+            mode: self.mode,
+            editor: &self.editor,
+            dirty: self.dirty,
+            visual_dirty: self.visual_dirty,
+            sync_scroll_enabled: self.sync_scroll_enabled,
+            split_ratio: self.split_ratio,
+            dragging: self.split_drag.is_some(),
+            split_container_width: &self.split_container_width,
+            last_error: self.last_error.as_ref(),
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Span {
-    range: Range<usize>,
-    kind: TokenKind,
-}
-
-/// Pure-Rust incremental-friendly Markdown highlighter (zero C / tree-sitter deps).
-struct PureRustMarkdownHighlighter {
-    spans: Vec<Span>,
-    folds: Vec<FoldRange>,
-}
-
-impl PureRustMarkdownHighlighter {
-    fn new() -> Self {
-        Self {
-            spans: Vec::new(),
-            folds: Vec::new(),
-        }
-    }
-
-    fn reparse(&mut self, text: &str) {
-        self.spans.clear();
-        self.folds.clear();
-
-        let bytes = text.as_bytes();
-        let len = bytes.len();
-        let mut line_starts: Vec<(usize, usize)> = Vec::new();
-        let mut pos = 0usize;
-        while pos <= len {
-            let line_start = pos;
-            while pos < len && bytes[pos] != b'\n' {
-                pos += 1;
-            }
-            let line_end = if pos > line_start && bytes[pos - 1] == b'\r' {
-                pos - 1
-            } else {
-                pos
-            };
-            line_starts.push((line_start, line_end));
-            if pos >= len {
-                break;
-            }
-            pos += 1; // skip '\n'
-        }
-
-        let mut in_frontmatter = false;
-        let mut frontmatter_start_line: Option<usize> = None;
-        let mut in_fence: Option<(u8, usize, usize)> = None; // (fence_char, fence_len, start_line)
-        let mut heading_stack: Vec<(usize, usize)> = Vec::new(); // (level, line_idx)
-
-        for (line_idx, &(start, end)) in line_starts.iter().enumerate() {
-            let line = &text[start..end];
-            let trimmed = line.trim_start();
-            let leading = line.len() - trimmed.len();
-
-            // 1. YAML frontmatter at top of document
-            if line_idx == 0 && line.trim() == "---" {
-                in_frontmatter = true;
-                frontmatter_start_line = Some(0);
-                self.spans.push(Span {
-                    range: start..end,
-                    kind: TokenKind::FrontmatterDelimiter,
-                });
-                continue;
-            }
-            if in_frontmatter {
-                let t = line.trim();
-                if t == "---" || t == "..." {
-                    self.spans.push(Span {
-                        range: start..end,
-                        kind: TokenKind::FrontmatterDelimiter,
-                    });
-                    if let Some(fm_start) = frontmatter_start_line.take()
-                        && line_idx > fm_start
-                    {
-                        self.folds.push(FoldRange::new(fm_start, line_idx));
-                    }
-                    in_frontmatter = false;
-                } else if let Some(colon) = line.find(':') {
-                    self.spans.push(Span {
-                        range: start..start + colon,
-                        kind: TokenKind::FrontmatterKey,
-                    });
-                }
-                continue;
-            }
-
-            // 2. Fenced code blocks (``` or ~~~)
-            if let Some((fch, flen, fstart)) = in_fence {
-                let count = trimmed.bytes().take_while(|&b| b == fch).count();
-                if count >= flen && trimmed[count..].trim().is_empty() {
-                    self.spans.push(Span {
-                        range: start..end,
-                        kind: TokenKind::CodeFence,
-                    });
-                    if line_idx > fstart {
-                        self.folds.push(FoldRange::new(fstart, line_idx));
-                    }
-                    in_fence = None;
-                } else if start < end {
-                    self.spans.push(Span {
-                        range: start..end,
-                        kind: TokenKind::Code,
-                    });
-                }
-                continue;
-            }
-
-            if leading <= 3 && (trimmed.starts_with("```") || trimmed.starts_with("~~~")) {
-                let fch = trimmed.as_bytes()[0];
-                let count = trimmed.bytes().take_while(|&b| b == fch).count();
-                if count >= 3 {
-                    self.spans.push(Span {
-                        range: start..end,
-                        kind: TokenKind::CodeFence,
-                    });
-                    in_fence = Some((fch, count, line_idx));
-                    continue;
-                }
-            }
-
-            // 3. ATX Headings (# .. ######)
-            if leading <= 3 && trimmed.starts_with('#') {
-                let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-                if (1..=6).contains(&hashes)
-                    && (trimmed.len() == hashes
-                        || matches!(trimmed.as_bytes()[hashes], b' ' | b'\t'))
-                {
-                    while let Some(&(prev_level, prev_line)) = heading_stack.last() {
-                        if prev_level >= hashes {
-                            heading_stack.pop();
-                            let fold_end = line_idx.saturating_sub(1);
-                            if fold_end > prev_line {
-                                self.folds.push(FoldRange::new(prev_line, fold_end));
-                            }
-                        } else {
-                            break;
-                        }
-                    }
-                    heading_stack.push((hashes, line_idx));
-                    self.spans.push(Span {
-                        range: start..end,
-                        kind: TokenKind::Heading,
-                    });
-                    continue;
-                }
-            }
-
-            // 4. Horizontal rule (---, ***, ___)
-            if is_horizontal_rule(trimmed) {
-                self.spans.push(Span {
-                    range: start..end,
-                    kind: TokenKind::HorizontalRule,
-                });
-                continue;
-            }
-
-            // 5. Blockquote (> ...)
-            if trimmed.starts_with('>') {
-                self.spans.push(Span {
-                    range: start..end,
-                    kind: TokenKind::Quote,
-                });
-                continue;
-            }
-
-            // 6. Table separator row (|---|---|)
-            if is_table_separator(trimmed) {
-                self.spans.push(Span {
-                    range: start..end,
-                    kind: TokenKind::TablePipe,
-                });
-                continue;
-            }
-
-            // 7. List marker (- , * , + , 1. , plus optional [ ] / [x])
-            let mut inline_offset = start + leading;
-            if let Some(marker_len) = list_marker_len(trimmed) {
-                self.spans.push(Span {
-                    range: inline_offset..inline_offset + marker_len,
-                    kind: TokenKind::ListMarker,
-                });
-                inline_offset += marker_len;
-            }
-
-            // 8. Inline tokens (code, bold, italic, strike, links, table pipes)
-            if inline_offset < end {
-                scan_inline(&text[inline_offset..end], inline_offset, &mut self.spans);
-            }
-        }
-
-        // Close any remaining heading fold ranges at EOF.
-        let last_line = line_starts.len().saturating_sub(1);
-        for (_, prev_line) in heading_stack.into_iter().rev() {
-            if last_line > prev_line {
-                self.folds.push(FoldRange::new(prev_line, last_line));
-            }
-        }
-        self.folds.sort_by_key(|f| (f.start_line, f.end_line));
-    }
-}
-
-fn is_horizontal_rule(trimmed: &str) -> bool {
-    let mut marker: Option<u8> = None;
-    let mut count = 0usize;
-    for b in trimmed.bytes() {
-        if b == b' ' || b == b'\t' {
-            continue;
-        }
-        if matches!(b, b'-' | b'*' | b'_') {
-            if let Some(m) = marker {
-                if m != b {
-                    return false;
-                }
-            } else {
-                marker = Some(b);
-            }
-            count += 1;
-        } else {
-            return false;
-        }
-    }
-    count >= 3
-}
-
-fn is_table_separator(trimmed: &str) -> bool {
-    if !trimmed.contains('-') || !trimmed.contains('|') {
-        return false;
-    }
-    trimmed
-        .bytes()
-        .all(|b| matches!(b, b'|' | b'-' | b':' | b' ' | b'\t'))
-}
-
-fn list_marker_len(trimmed: &str) -> Option<usize> {
-    let bytes = trimmed.as_bytes();
-    let base = if bytes.len() >= 2
-        && matches!(bytes[0], b'-' | b'*' | b'+')
-        && matches!(bytes[1], b' ' | b'\t')
-    {
-        2
-    } else {
-        let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
-        if digits > 0
-            && bytes.len() >= digits + 2
-            && matches!(bytes[digits], b'.' | b')')
-            && matches!(bytes[digits + 1], b' ' | b'\t')
-        {
-            digits + 2
-        } else {
-            return None;
-        }
-    };
-    let rest = &trimmed[base..];
-    if rest.starts_with("[ ] ") || rest.starts_with("[x] ") || rest.starts_with("[X] ") {
-        Some(base + 4)
-    } else {
-        Some(base)
-    }
-}
-
-fn scan_inline(s: &str, base: usize, out: &mut Vec<Span>) {
-    let bytes = s.as_bytes();
-    let n = bytes.len();
-    let mut i = 0usize;
-    while i < n {
-        match bytes[i] {
-            b'\\' if i + 1 < n => {
-                i += 2;
-            }
-            b'|' => {
-                out.push(Span {
-                    range: base + i..base + i + 1,
-                    kind: TokenKind::TablePipe,
-                });
-                i += 1;
-            }
-            b'`' => {
-                let tick_len = bytes[i..].iter().take_while(|&&b| b == b'`').count();
-                if let Some(close_rel) = find_closing_ticks(&bytes[i + tick_len..], tick_len) {
-                    let end = i + tick_len + close_rel + tick_len;
-                    out.push(Span {
-                        range: base + i..base + end,
-                        kind: TokenKind::Code,
-                    });
-                    i = end;
-                } else {
-                    i += tick_len;
-                }
-            }
-            b'*' | b'_' => {
-                let ch = bytes[i];
-                if i + 1 < n && bytes[i + 1] == ch {
-                    if let Some(close_rel) = find_double_delim(&bytes[i + 2..], ch) {
-                        let end = i + 2 + close_rel + 2;
-                        out.push(Span {
-                            range: base + i..base + end,
-                            kind: TokenKind::Strong,
-                        });
-                        i = end;
-                        continue;
-                    }
-                } else if let Some(close_rel) = find_single_delim(&bytes[i + 1..], ch) {
-                    let end = i + 1 + close_rel + 1;
-                    out.push(Span {
-                        range: base + i..base + end,
-                        kind: TokenKind::Emphasis,
-                    });
-                    i = end;
-                    continue;
-                }
-                i += 1;
-            }
-            b'~' if i + 1 < n && bytes[i + 1] == b'~' => {
-                if let Some(close_rel) = find_double_delim(&bytes[i + 2..], b'~') {
-                    let end = i + 2 + close_rel + 2;
-                    out.push(Span {
-                        range: base + i..base + end,
-                        kind: TokenKind::Strike,
-                    });
-                    i = end;
-                } else {
-                    i += 2;
-                }
-            }
-            b'!' if i + 1 < n && bytes[i + 1] == b'[' => {
-                if let Some((text_end, uri_start, uri_end)) = parse_link_at(bytes, i + 1) {
-                    out.push(Span {
-                        range: base + i..base + text_end + 1,
-                        kind: TokenKind::LinkText,
-                    });
-                    out.push(Span {
-                        range: base + uri_start..base + uri_end + 1,
-                        kind: TokenKind::LinkUri,
-                    });
-                    i = uri_end + 1;
-                } else {
-                    i += 1;
-                }
-            }
-            b'[' => {
-                if let Some((text_end, uri_start, uri_end)) = parse_link_at(bytes, i) {
-                    out.push(Span {
-                        range: base + i..base + text_end + 1,
-                        kind: TokenKind::LinkText,
-                    });
-                    out.push(Span {
-                        range: base + uri_start..base + uri_end + 1,
-                        kind: TokenKind::LinkUri,
-                    });
-                    i = uri_end + 1;
-                } else {
-                    i += 1;
-                }
-            }
-            _ => {
-                i += 1;
-            }
-        }
-    }
-}
-
-fn find_closing_ticks(bytes: &[u8], tick_len: usize) -> Option<usize> {
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'`' {
-            let count = bytes[i..].iter().take_while(|&&b| b == b'`').count();
-            if count == tick_len {
-                return Some(i);
-            }
-            i += count;
-        } else {
-            i += 1;
-        }
-    }
-    None
-}
-
-fn find_double_delim(bytes: &[u8], ch: u8) -> Option<usize> {
-    if bytes.is_empty() || bytes[0] == b' ' {
-        return None;
-    }
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'\\' {
-            i += 2;
-            continue;
-        }
-        if bytes[i] == ch && bytes[i + 1] == ch && i > 0 && bytes[i - 1] != b' ' {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
-fn find_single_delim(bytes: &[u8], ch: u8) -> Option<usize> {
-    if bytes.is_empty() || bytes[0] == b' ' || bytes[0] == ch {
-        return None;
-    }
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' {
-            i += 2;
-            continue;
-        }
-        if bytes[i] == ch && i > 0 && bytes[i - 1] != b' ' {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
-fn parse_link_at(bytes: &[u8], open_bracket: usize) -> Option<(usize, usize, usize)> {
-    let mut i = open_bracket + 1;
-    while i < bytes.len() && bytes[i] != b']' {
-        if bytes[i] == b'\\' {
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b'[' {
-            return None;
-        }
-        i += 1;
-    }
-    if i >= bytes.len() || bytes[i] != b']' {
-        return None;
-    }
-    let text_end = i;
-    if text_end + 1 >= bytes.len() || bytes[text_end + 1] != b'(' {
-        return None;
-    }
-    let uri_start = text_end + 1;
-    let mut j = uri_start + 1;
-    let mut depth = 1usize;
-    while j < bytes.len() && depth > 0 {
-        match bytes[j] {
-            b'\\' => j += 2,
-            b'(' => {
-                depth += 1;
-                j += 1;
-            }
-            b')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((text_end, uri_start, j));
-                }
-                j += 1;
-            }
-            _ => j += 1,
-        }
-    }
-    None
-}
-
-impl InputHighlighter for PureRustMarkdownHighlighter {
-    fn language(&self) -> SharedString {
-        "markdown".into()
-    }
-
-    fn update(
-        &mut self,
-        _edit: Option<InputEdit>,
-        text: &Rope,
-        _folding: bool,
-        _window: &mut Window,
-        _cx: &mut Context<EditorState>,
-    ) {
-        self.reparse(&text.to_string());
-    }
-
-    fn styles(
-        &self,
-        range: &Range<usize>,
-        resolver: &dyn HighlightStyleResolver,
-    ) -> Vec<(Range<usize>, HighlightStyle)> {
-        if range.start >= range.end {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        let mut cursor = range.start;
-        let first = self.spans.partition_point(|s| s.range.end <= range.start);
-        for span in &self.spans[first..] {
-            if span.range.start >= range.end {
-                break;
-            }
-            let s_start = span.range.start.max(cursor);
-            let s_end = span.range.end.min(range.end);
-            if s_start >= s_end {
-                continue;
-            }
-            if s_start > cursor {
-                out.push((cursor..s_start, HighlightStyle::default()));
-            }
-            out.push((s_start..s_end, span.kind.resolve(resolver)));
-            cursor = s_end;
-        }
-        if cursor < range.end {
-            out.push((cursor..range.end, HighlightStyle::default()));
-        }
-        out
-    }
-
-    fn fold_ranges(&self, _text: &Rope) -> Vec<FoldRange> {
-        self.folds.clone()
-    }
-}
-
-#[allow(dead_code)]
-fn markdown_highlighter_factory() -> InputHighlighterFactory {
-    Rc::new(|lang| {
-        if lang.eq_ignore_ascii_case("markdown") || lang.eq_ignore_ascii_case("md") {
-            Some(Box::new(PureRustMarkdownHighlighter::new()))
-        } else {
-            None
-        }
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1161,10 +540,7 @@ impl BaseEditor {
         };
         let (initial, source_map, law_sections, law_lint, original_law_xml) =
             self.render_initial_source_for_dialect(dialect, &flow_arc, None);
-        let readonly = self.is_read_only()
-            || self.is_jtd_read_only()
-            || self.is_viewing_mode()
-            || self.is_protection_read_only();
+        let readonly = self.docx_markdown_readonly();
 
         let weak_editor = cx.weak_entity();
         let immediate_once = self.inline_completion.immediate_once.clone();
@@ -1192,24 +568,16 @@ impl BaseEditor {
                     return;
                 }
                 let text = ed.read(cx).value().to_string();
-                let chars = text.chars().filter(|c| !c.is_whitespace()).count();
-                let mut should_schedule = false;
-                if let Some(doc_state) = this.doc_state_mut() {
-                    doc_state.characters = chars;
-                    if let Some(ms) = doc_state.markdown_source.as_mut() {
-                        if ms.dialect != SourceDialect::Markdown {
-                            ms.law_sections = law_section_spans(&text, ms.dialect);
-                        }
-                        ms.current_text = text;
-                        ms.dirty = true;
-                        ms.visual_dirty = false;
-                        ms.authority = SyncAuthority::Source;
-                        ms.last_error = None;
-                        ms.sync_generation = ms.sync_generation.wrapping_add(1);
-                        should_schedule = ms.mode == MarkdownViewMode::Split;
+                if let Some(ms) = this.doc_state_mut().and_then(|s| s.markdown_source.as_mut()) {
+                    if ms.dialect != SourceDialect::Markdown {
+                        ms.law_sections = law_section_spans(&text, ms.dialect);
                     }
-                }
-                if should_schedule {
+                    ms.current_text = text;
+                    ms.dirty = true;
+                    ms.visual_dirty = false;
+                    ms.authority = SyncAuthority::Source;
+                    ms.last_error = None;
+                    ms.sync_generation = ms.sync_generation.wrapping_add(1);
                     this.schedule_source_to_visual_sync(cx);
                 }
                 this.schedule_text_content_auto_switch(ed.clone(), window, cx);
@@ -1262,10 +630,10 @@ impl BaseEditor {
     }
 
     fn schedule_source_to_visual_sync(&mut self, cx: &mut Context<Self>) {
-        let Some(expected_gen) = self
+        let Some((expected_gen, source_editor)) = self
             .doc_state()
             .and_then(|s| s.markdown_source.as_ref())
-            .map(|ms| ms.sync_generation)
+            .map(|ms| (ms.sync_generation, ms.editor.entity_id()))
         else {
             return;
         };
@@ -1278,9 +646,7 @@ impl BaseEditor {
                     .doc_state()
                     .and_then(|s| s.markdown_source.as_ref())
                     .is_some_and(|ms| {
-                        ms.mode == MarkdownViewMode::Split
-                            && ms.dirty
-                            && ms.sync_generation == expected_gen
+                        ms.dirty && ms.sync_generation == expected_gen && ms.editor.entity_id() == source_editor
                     });
                 if should_sync {
                     let _ = editor.sync_markdown_source_if_dirty(cx);
@@ -1912,6 +1278,72 @@ impl BaseEditor {
         true
     }
 
+    fn docx_markdown_readonly(&self) -> bool {
+        self.is_read_only()
+            || self.is_foreign_read_only()
+            || self.is_viewing_mode()
+            || self.is_protection_read_only()
+    }
+
+    fn docx_split_callbacks() -> SplitViewCallbacks {
+        SplitViewCallbacks {
+            on_select_mode: Rc::new(|this, target, window, cx| {
+                this.set_markdown_view_mode(target, window, cx);
+            }),
+            on_toggle_sync_scroll: Rc::new(|this, cx| {
+                if let Some(ms) = this
+                    .doc_state_mut()
+                    .and_then(|s| s.markdown_source.as_mut())
+                {
+                    ms.sync_scroll_enabled = !ms.sync_scroll_enabled;
+                    ms.last_synced_source_line = None;
+                    ms.last_synced_visual_para = None;
+                }
+                cx.notify();
+            }),
+            on_reset_split_ratio: Rc::new(|this, cx| {
+                if let Some(ms) = this
+                    .doc_state_mut()
+                    .and_then(|s| s.markdown_source.as_mut())
+                {
+                    ms.split_ratio = DEFAULT_SPLIT_RATIO;
+                    ms.split_drag = None;
+                }
+                cx.notify();
+            }),
+            on_start_split_drag: Rc::new(|this, x, cx| {
+                if let Some(ms) = this
+                    .doc_state_mut()
+                    .and_then(|s| s.markdown_source.as_mut())
+                {
+                    ms.split_drag = Some((x, ms.split_ratio));
+                }
+                cx.notify();
+            }),
+            on_move_split_drag: Rc::new(|this, x, cx| {
+                if let Some(ms) = this
+                    .doc_state_mut()
+                    .and_then(|s| s.markdown_source.as_mut())
+                    && let Some((x0, r0)) = ms.split_drag
+                {
+                    let total = ms.split_container_width.get().max(300.0);
+                    let dx = x - x0;
+                    ms.split_ratio = clamp_split_ratio(r0 + dx / total);
+                    cx.notify();
+                }
+            }),
+            on_end_split_drag: Rc::new(|this, cx| {
+                if let Some(ms) = this
+                    .doc_state_mut()
+                    .and_then(|s| s.markdown_source.as_mut())
+                    && ms.split_drag.take().is_some()
+                {
+                    cx.notify();
+                }
+            }),
+        }
+    }
+
     /// Compact mode strip shown for Markdown / Lawtext / e-Gov XML source/split views:
     /// displays live sync status, active SourceMap/article indicator, live 法制執務 Lint badge,
     /// dialect switcher (`Lawtext | XML | MD`) for statutes, sync-scroll toggle,
@@ -1922,15 +1354,6 @@ impl BaseEditor {
         let ms = self.doc_state().and_then(|s| s.markdown_source.as_ref());
         let dialect = self.source_dialect();
         let is_law = self.is_law_document() || dialect != SourceDialect::Markdown;
-
-        let status_label = match ms {
-            Some(ms) if ms.mode == MarkdownViewMode::Split && (ms.dirty || ms.visual_dirty) => {
-                Some(crate::shell::i18n::text("docx.markdown-source.syncing"))
-            }
-            Some(ms) if ms.dirty => Some(crate::shell::i18n::text("docx.markdown-source.modified")),
-            Some(_) => Some(crate::shell::i18n::text("docx.markdown-source.synced")),
-            None => None,
-        };
 
         let block_badge = ms
             .filter(|ms| ms.mode == MarkdownViewMode::Split)
@@ -1959,7 +1382,7 @@ impl BaseEditor {
                 }
             });
 
-        let lint_badge = ms.and_then(|ms| ms.law_lint.as_ref()).map(|report| {
+        let extra_left = ms.and_then(|ms| ms.law_lint.as_ref()).map(|report| {
             let total = report.findings.len();
             let (label, is_err, is_warn) = if report.error_count > 0 {
                 (format!("Lint ✕ {}", report.error_count), true, false)
@@ -1981,275 +1404,99 @@ impl BaseEditor {
                     .collect::<Vec<_>>()
                     .join("\n")
             };
-            (label, is_err, is_warn, tooltip_text)
-        });
-
-        let sync_scroll_enabled = ms.is_some_and(|ms| ms.sync_scroll_enabled);
-
-        let mode_btn = |id: &'static str, label_key: &'static str, target: MarkdownViewMode| {
-            let active = mode == target;
             div()
-                .id(id)
-                .px(px(9.))
-                .py(px(3.))
+                .id("law-lint-badge")
+                .px(px(6.))
+                .py(px(1.))
                 .rounded(px(4.))
-                .cursor_pointer()
-                .text_size(px(11.5))
-                .when(active, |d| {
-                    d.bg(theme.background)
-                        .border_1()
-                        .border_color(theme.border)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.foreground)
-                })
-                .when(!active, |d| {
-                    d.text_color(theme.muted_foreground)
-                        .hover(|h| h.bg(theme.secondary).text_color(theme.foreground))
-                })
-                .child(crate::shell::i18n::text(label_key))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_markdown_view_mode(target, window, cx);
-                }))
-        };
-
-        let dialect_btn = |id: &'static str, label: &'static str, target: SourceDialect| {
-            let active = dialect == target;
-            div()
-                .id(id)
-                .px(px(7.))
-                .py(px(2.))
-                .rounded(px(4.))
-                .cursor_pointer()
                 .text_size(px(10.5))
-                .when(active, |d| {
-                    d.bg(theme.background)
-                        .border_1()
-                        .border_color(theme.border)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.foreground)
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(is_err, |d| {
+                    d.bg(theme.danger).text_color(theme.danger_foreground)
                 })
-                .when(!active, |d| {
-                    d.text_color(theme.muted_foreground)
-                        .hover(|h| h.bg(theme.secondary).text_color(theme.foreground))
+                .when(!is_err && is_warn, |d| {
+                    d.bg(theme.secondary).text_color(theme.foreground)
+                })
+                .when(!is_err && !is_warn, |d| {
+                    d.bg(theme.muted).text_color(theme.muted_foreground)
+                })
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tooltip_text.clone())
+                        .build(window, cx)
                 })
                 .child(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_source_dialect(target, window, cx);
-                }))
-        };
+                .into_any_element()
+        });
 
-        let title = self
-            .file_name
-            .clone()
-            .unwrap_or_else(|| crate::shell::i18n::text("docx.view.markdown-source"));
-
-        let sync_active = mode == MarkdownViewMode::Split;
-        let copilot_readonly = self.is_read_only()
-            || self.is_jtd_read_only()
-            || self.is_viewing_mode()
-            || self.is_protection_read_only()
-            || mode == MarkdownViewMode::Visual;
-        let copilot_editor = ms.map(|ms| ms.editor.clone());
-
-        div()
-            .id("markdown-mode-bar")
-            .flex()
-            .flex_row()
-            .flex_shrink_0()
-            .items_center()
-            .justify_between()
-            .px(px(12.))
-            .py(px(4.))
-            .bg(theme.title_bar)
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
+        let extra_right = is_law.then(|| {
+            let dialect_btn = |id: &'static str, label: &'static str, target: SourceDialect| {
+                let active = dialect == target;
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .min_w_0()
-                    .children(self.render_structured_mode_segmented(cx))
-                    .when(is_law, |row| {
-                        row.child(
-                            div()
-                                .px(px(5.))
-                                .py(px(1.))
-                                .rounded(px(4.))
-                                .bg(theme.secondary)
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.foreground)
-                                .child(dialect.badge_label()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_size(px(12.))
+                    .id(id)
+                    .px(px(7.))
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_size(px(10.5))
+                    .when(active, |d| {
+                        d.bg(theme.background)
+                            .border_1()
+                            .border_color(theme.border)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
-                            .truncate()
-                            .child(title),
-                    )
-                    .when_some(status_label, |row, label| {
-                        row.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme.muted_foreground)
-                                .child(label),
-                        )
                     })
-                    .when_some(block_badge, |row, badge| {
-                        row.child(
-                            div()
-                                .px(px(6.))
-                                .py(px(1.))
-                                .rounded(px(4.))
-                                .bg(theme.muted)
-                                .text_size(px(10.5))
-                                .text_color(theme.muted_foreground)
-                                .child(badge),
-                        )
+                    .when(!active, |d| {
+                        d.text_color(theme.muted_foreground)
+                            .hover(|h| h.bg(theme.secondary).text_color(theme.foreground))
                     })
-                    .when_some(lint_badge, |row, (label, is_err, is_warn, tip)| {
-                        row.child(
-                            div()
-                                .id("law-lint-badge")
-                                .px(px(6.))
-                                .py(px(1.))
-                                .rounded(px(4.))
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .when(is_err, |d| {
-                                    d.bg(theme.danger).text_color(theme.danger_foreground)
-                                })
-                                .when(!is_err && is_warn, |d| {
-                                    d.bg(theme.secondary).text_color(theme.foreground)
-                                })
-                                .when(!is_err && !is_warn, |d| {
-                                    d.bg(theme.muted).text_color(theme.muted_foreground)
-                                })
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(tip.clone())
-                                        .build(window, cx)
-                                })
-                                .child(label),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .when(is_law, |row| {
-                        row.child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(2.))
-                                .p(px(2.))
-                                .rounded(px(6.))
-                                .bg(theme.muted)
-                                .child(dialect_btn(
-                                    "law-dialect-lawtext",
-                                    "Lawtext",
-                                    SourceDialect::Lawtext,
-                                ))
-                                .child(dialect_btn(
-                                    "law-dialect-xml",
-                                    "XML",
-                                    SourceDialect::LawXml,
-                                ))
-                                .child(dialect_btn(
-                                    "law-dialect-md",
-                                    "MD",
-                                    SourceDialect::Markdown,
-                                )),
-                        )
-                    })
-                    .child(self.render_inline_completion_toggle(
-                        "docx-markdown",
-                        copilot_editor,
-                        copilot_readonly,
-                        cx,
-                    ))
-                    .when(!self.compact_viewport, |row| {
-                        row.child(
-                            div()
-                                .id("markdown-sync-scroll-toggle")
-                                .px(px(6.))
-                                .py(px(3.))
-                                .rounded(px(4.))
-                                .text_size(px(11.5))
-                                .when(sync_active, |d| {
-                                    d.cursor_pointer()
-                                        .when(sync_scroll_enabled, |d| {
-                                            d.bg(theme.accent)
-                                                .text_color(theme.accent_foreground)
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                        })
-                                        .when(!sync_scroll_enabled, |d| {
-                                            d.text_color(theme.muted_foreground).hover(|h| {
-                                                h.bg(theme.secondary).text_color(theme.foreground)
-                                            })
-                                        })
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                "スクロール・カーソル連動 (SourceMap / 条文)",
-                                            )
-                                            .build(window, cx)
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(ms) = this
-                                                .doc_state_mut()
-                                                .and_then(|s| s.markdown_source.as_mut())
-                                            {
-                                                ms.sync_scroll_enabled = !ms.sync_scroll_enabled;
-                                                ms.last_synced_source_line = None;
-                                                ms.last_synced_visual_para = None;
-                                            }
-                                            cx.notify();
-                                        }))
-                                })
-                                .when(!sync_active, |d| {
-                                    d.text_color(theme.muted_foreground.opacity(0.35))
-                                })
-                                .child("⇅"),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(2.))
-                            .p(px(2.))
-                            .rounded(px(6.))
-                            .bg(theme.muted)
-                            .child(mode_btn(
-                                "markdown-mode-source",
-                                "docx.markdown-source.mode-source",
-                                MarkdownViewMode::Source,
-                            ))
-                            .when(!self.compact_viewport, |bar| {
-                                bar.child(mode_btn(
-                                    "markdown-mode-split",
-                                    "docx.markdown-source.mode-split",
-                                    MarkdownViewMode::Split,
-                                ))
-                            })
-                            .child(mode_btn(
-                                "markdown-mode-visual",
-                                "docx.markdown-source.mode-visual",
-                                MarkdownViewMode::Visual,
-                            )),
-                    ),
-            )
-            .into_any_element()
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_source_dialect(target, window, cx);
+                    }))
+            };
+
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.))
+                .p(px(2.))
+                .rounded(px(6.))
+                .bg(theme.muted)
+                .child(dialect_btn(
+                    "law-dialect-lawtext",
+                    "Lawtext",
+                    SourceDialect::Lawtext,
+                ))
+                .child(dialect_btn(
+                    "law-dialect-xml",
+                    "XML",
+                    SourceDialect::LawXml,
+                ))
+                .child(dialect_btn(
+                    "law-dialect-md",
+                    "MD",
+                    SourceDialect::Markdown,
+                ))
+                .into_any_element()
+        });
+
+        let callbacks = Self::docx_split_callbacks();
+        self.render_shared_markdown_mode_bar(
+            "docx-markdown",
+            mode,
+            ms.map(MarkdownSourceState::as_ui_ref),
+            MarkdownModeBarOptions {
+                format_badge: is_law.then(|| dialect.badge_label()),
+                section_badge: block_badge,
+                readonly: self.docx_markdown_readonly(),
+                sync_scroll_tooltip: "スクロール・カーソル連動 (SourceMap / 条文)",
+                extra_left,
+                extra_right,
+            },
+            &callbacks,
+            cx,
+        )
     }
 
     /// Render only the Markdown source `Editor` pane (plus inline non-blocking error banner).
@@ -2257,65 +1504,12 @@ impl BaseEditor {
         let Some(ms) = self.doc_state().and_then(|s| s.markdown_source.as_ref()) else {
             return div().into_any_element();
         };
-        let theme = cx.theme().clone();
-        let readonly = self.is_read_only()
-            || self.is_jtd_read_only()
-            || self.is_viewing_mode()
-            || self.is_protection_read_only();
-        let last_error = ms.last_error.clone();
-        let editor_entity = ms.editor.clone();
-
-        let editor_bg = theme
-            .highlight_theme
-            .style
-            .editor_background
-            .unwrap_or(theme.background);
-
-        let mut pane = div()
-            .id("markdown-source-workspace")
-            .key_context(MARKDOWN_SOURCE_CONTEXT)
-            .on_action(cx.listener(|this, _: &crate::editing::ToggleMarkdownSource, window, cx| {
-                this.toggle_markdown_source_mode(window, cx);
-            }))
-            .capture_key_down(cx.listener({
-                let editor = editor_entity.clone();
-                move |this, event: &KeyDownEvent, window, cx| {
-                    if this.handle_inline_completion_key(editor.clone(), readonly, event, window, cx)
-                    {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    }
-                }
-            }))
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .h_full()
-            .bg(editor_bg);
-
-        if let Some(err) = last_error {
-            pane = pane.child(
-                div()
-                    .px(px(12.))
-                    .py(px(6.))
-                    .bg(theme.danger)
-                    .text_color(theme.danger_foreground)
-                    .text_size(px(12.))
-                    .child(err),
-            );
-        }
-
-        pane.child(
-            div().flex_1().min_w_0().min_h_0().child(
-                Editor::new(&editor_entity)
-                    .h(relative(1.0))
-                    .bordered(false)
-                    .readonly(readonly),
-            ),
+        self.render_shared_markdown_source_pane(
+            "docx-markdown",
+            ms.as_ui_ref(),
+            self.docx_markdown_readonly(),
+            cx,
         )
-        .into_any_element()
     }
 
     /// Render Source-only view (mode bar + Markdown source editor).
@@ -2341,136 +1535,43 @@ impl BaseEditor {
         let Some(ms) = self.doc_state().and_then(|s| s.markdown_source.as_ref()) else {
             return visual_pane;
         };
-        let theme = cx.theme().clone();
-        let ratio = clamp_split_ratio(ms.split_ratio);
-        let dragging = ms.split_drag.is_some();
-        let width_cell = ms.split_container_width.clone();
-        let measured_width = width_cell.get();
-        let divider_w = 5.0_f32;
-
-        let left_wrapper = if measured_width > 200.0 {
-            let left_px = ((measured_width - divider_w) * ratio).clamp(180.0, measured_width - 180.0);
-            div().w(px(left_px)).flex_none()
-        } else {
-            div().flex_1()
-        };
-
-        let weak = cx.entity().downgrade();
-        let divider = div()
-            .id("markdown-split-divider")
-            .relative()
-            .flex_none()
-            .w(px(divider_w))
-            .h_full()
-            .bg(theme.border)
-            .hover(|h| h.bg(theme.accent))
-            .cursor_col_resize()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    if event.click_count == 2 {
-                        if let Some(ms) = this.doc_state_mut().and_then(|s| s.markdown_source.as_mut()) {
-                            ms.split_ratio = DEFAULT_SPLIT_RATIO;
-                            ms.split_drag = None;
-                        }
-                        cx.notify();
-                    } else if let Some(ms) =
-                        this.doc_state_mut().and_then(|s| s.markdown_source.as_mut())
-                    {
-                        ms.split_drag = Some((f32::from(event.position.x), ms.split_ratio));
-                        cx.notify();
-                    }
-                }),
-            )
-            .when(dragging, |el| {
-                let tracker = weak.clone();
-                el.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |_, _, window, _| {
-                            let moving = tracker.clone();
-                            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                                if phase == DispatchPhase::Capture {
-                                    let _ = moving.update(cx, |this, cx| {
-                                        if let Some(ms) = this
-                                            .doc_state_mut()
-                                            .and_then(|s| s.markdown_source.as_mut())
-                                            && let Some((x0, r0)) = ms.split_drag
-                                        {
-                                            let total = ms.split_container_width.get().max(300.0);
-                                            let dx = f32::from(event.position.x) - x0;
-                                            ms.split_ratio = clamp_split_ratio(r0 + dx / total);
-                                            cx.notify();
-                                        }
-                                    });
-                                }
-                            });
-                            let released = tracker.clone();
-                            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                                if phase == DispatchPhase::Capture {
-                                    let _ = released.update(cx, |this, cx| {
-                                        if let Some(ms) = this
-                                            .doc_state_mut()
-                                            .and_then(|s| s.markdown_source.as_mut())
-                                            && ms.split_drag.take().is_some()
-                                        {
-                                            cx.notify();
-                                        }
-                                    });
-                                }
-                            });
-                        },
-                    )
-                    .absolute()
-                    .size_0(),
-                )
-            });
-
-        div()
-            .id("markdown-split-container")
-            .relative()
-            .flex()
-            .flex_row()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .child(crate::shell::editor::bounds_observer(move |bounds, _, _| {
-                width_cell.set(f32::from(bounds.size.width));
-            }))
-            .child(
-                left_wrapper
-                    .min_w_0()
-                    .min_h_0()
-                    .h_full()
-                    .overflow_hidden()
-                    .child(self.render_markdown_source_pane(cx)),
-            )
-            .child(divider)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .h_full()
-                    .overflow_hidden()
-                    .child(visual_pane),
-            )
-            .into_any_element()
+        let callbacks = Self::docx_split_callbacks();
+        self.render_shared_markdown_split_container(
+            "docx-markdown",
+            ms.as_ui_ref(),
+            self.render_markdown_source_pane(cx),
+            visual_pane,
+            &callbacks,
+            cx,
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        DEFAULT_SPLIT_RATIO, MAX_SPLIT_RATIO, MIN_SPLIT_RATIO, MarkdownViewMode,
-        PureRustMarkdownHighlighter, TokenKind, clamp_split_ratio,
+    use super::{DEFAULT_SPLIT_RATIO, MarkdownViewMode, clamp_split_ratio};
+    use crate::shell::markdown_split::{
+        MAX_SPLIT_RATIO, MIN_SPLIT_RATIO, PureRustMarkdownHighlighter,
     };
-    use gpui_kit::component::input::{HighlightStyleResolver, InputHighlighter as _};
+    use gpui_kit::component::input::{HighlightStyleResolver, InputHighlighter as _, Rope};
     use gpui_kit::{FontWeight, HighlightStyle};
     use ibis_doc_model::{Block, FlowDocument, FlowRunKind};
+    use std::collections::BTreeSet;
+    use std::sync::Mutex;
+
+    struct RecordingResolver {
+        styles: Mutex<BTreeSet<String>>,
+    }
+
+    impl HighlightStyleResolver for RecordingResolver {
+        fn style(&self, name: &str) -> Option<HighlightStyle> {
+            self.styles.lock().unwrap().insert(name.to_string());
+            Some(HighlightStyle {
+                font_weight: Some(FontWeight::BOLD),
+                ..HighlightStyle::default()
+            })
+        }
+    }
 
     #[test]
     fn highlighter_identifies_frontmatter_headings_fences_and_inline() {
@@ -2491,27 +1592,45 @@ graph TD
 > Quoted line
 
 - [x] Done item
+<!-- html comment -->
 ";
         let mut h = PureRustMarkdownHighlighter::new();
         h.reparse(md);
 
-        assert!(h.spans.iter().any(|s| s.kind == TokenKind::FrontmatterDelimiter));
-        assert!(h.spans.iter().any(|s| s.kind == TokenKind::FrontmatterKey));
-        assert!(h.spans.iter().any(|s| s.kind == TokenKind::Heading));
-        assert!(h.spans.iter().any(|s| s.kind == TokenKind::Strong));
-        assert!(h.spans.iter().any(|s| s.kind == TokenKind::Emphasis));
-        assert!(h.spans.iter().any(|s| s.kind == TokenKind::Code));
-        assert!(h.spans.iter().any(|s| s.kind == TokenKind::Strike));
-        assert!(h.spans.iter().any(|s| s.kind == TokenKind::LinkText));
-        assert!(h.spans.iter().any(|s| s.kind == TokenKind::LinkUri));
-        assert!(h.spans.iter().any(|s| s.kind == TokenKind::CodeFence));
-        assert!(h.spans.iter().any(|s| s.kind == TokenKind::Quote));
-        assert!(h.spans.iter().any(|s| s.kind == TokenKind::ListMarker));
+        let resolver = RecordingResolver {
+            styles: Mutex::new(BTreeSet::new()),
+        };
+        let runs = h.styles(&(0..md.len()), &resolver);
+        let seen = resolver.styles.lock().unwrap();
+        for expected in [
+            "title",
+            "emphasis.strong",
+            "emphasis",
+            "text.literal",
+            "keyword",
+            "comment",
+            "link_text",
+            "link_uri",
+            "punctuation.list_marker",
+            "property",
+        ] {
+            assert!(seen.contains(expected), "missing style lookup for {expected}");
+        }
+        assert!(runs.iter().any(|(_, s)| s.strikethrough.is_some()));
+        let comment_start = md.find("<!-- html comment -->").unwrap();
+        let comment_end = comment_start + "<!-- html comment -->".len();
+        assert!(runs.iter().any(|(r, s)| {
+            r.start <= comment_start
+                && r.end >= comment_end
+                && s.font_weight == Some(FontWeight::BOLD)
+                && s.strikethrough.is_none()
+        }));
 
         // Frontmatter (0..2), fenced code block (8..11), heading section (4..last)
-        assert!(h.folds.iter().any(|f| f.start_line == 0 && f.end_line == 2));
-        assert!(h.folds.iter().any(|f| f.start_line == 8 && f.end_line == 11));
-        assert!(h.folds.iter().any(|f| f.start_line == 4));
+        let folds = h.fold_ranges(&Rope::from(md));
+        assert!(folds.iter().any(|f| f.start_line == 0 && f.end_line == 2));
+        assert!(folds.iter().any(|f| f.start_line == 8 && f.end_line == 11));
+        assert!(folds.iter().any(|f| f.start_line == 4));
     }
 
     #[test]

@@ -15,6 +15,8 @@ name = "ibis-signature-inspect"
 path = "src/bin/signature_inspect.rs"
 
 [dependencies]
+# The header of a picture is read for its size only (`image_limit`); no codec is enabled here.
+image = { version = "0.25", default-features = false }
 miniz_oxide = "0.8"
 # Password-protected files (MS-OFFCRYPTO Agile encryption): RustCrypto's AES,
 # CBC, SHA-2 and HMAC (MIT OR Apache-2.0), the versions the workspace already has.
@@ -26,8 +28,6 @@ sha1 = { version = "0.10", features = ["oid"] }
 md-5 = "0.10"
 # Checking the RSA signature value of a digital signature (RSASSA-PKCS1-v1_5 verification; no signing, no new crypto crate).
 num-bigint = "0.4"
-# Independent XML canonicalization implementation (MIT), used as a dependency.
-ua-cryptography-xml-c14n = "=0.1.6"
 rsa = { version = "0.9.8", default-features = false, features = ["std", "sha2", "u64_digit"] }
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
@@ -37,3 +37,7 @@ x509-ocsp = { version = "0.2.1", default-features = false }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # RSA's dependency graph includes getrandom even for verification-only builds.
 getrandom = { version = "0.2", features = ["js"] }
+
+[dev-dependencies]
+# The test of `image_limit` reads the header of a PNG.
+image = { version = "0.25", default-features = false, features = ["png"] }

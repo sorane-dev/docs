@@ -11,7 +11,9 @@ use std::sync::Arc;
 use gpui_kit::*;
 use ibis_formats::Kind;
 use ibis_formats::embedded_objects::{editable_word_copy, workbook_values_copy};
-use ibis_formats::pii_preflight::{PiiPreflightReport, inspect_presentation_pii};
+use ibis_formats::pii_preflight::{
+    PiiPreflightReport, inspect_egov_submission_package, inspect_presentation_pii,
+};
 use ibis_formats::sanitization_text::MAX_INPUT_BYTES;
 
 use crate::chrome::MenuItem;
@@ -39,6 +41,7 @@ struct PreparedCopy {
     bytes: Arc<[u8]>,
     changes: Changes,
     pii: PiiPreflightReport,
+    embedded_fonts: usize,
 }
 
 fn prepare_copy_bytes(bytes: &[u8], kind: Kind) -> Result<PreparedCopy, String> {
@@ -74,10 +77,12 @@ fn prepare_copy_bytes(bytes: &[u8], kind: Kind) -> Result<PreparedCopy, String> 
     let bytes = Arc::<[u8]>::from(output);
     let reopened = ibis_formats::open(bytes.clone()).map_err(|error| error.to_string())?;
     let pii = inspect_presentation_pii(&reopened.presentation);
+    let embedded_fonts = reopened.presentation.fonts.len();
     Ok(PreparedCopy {
         bytes,
         changes,
         pii,
+        embedded_fonts,
     })
 }
 
@@ -305,11 +310,42 @@ impl BaseEditor {
                 ("patterns", &copy.pii.sensitive_pattern_hits),
             ],
         );
+        let suggested = format!("{stem}-{}.{extension}", text("submission-copy.suffix"));
+        let egov_issues = inspect_egov_submission_package(
+            &suggested,
+            copy.bytes.len(),
+            10 * 1024 * 1024,
+        );
+        let mut extra_warnings = Vec::new();
+        if copy.pii.cloud_identifier_hits > 0 {
+            extra_warnings.push(format!(
+                "• クラウド識別子（ARN / OCID / Access Key / Subscription ID）を {} 件検知しました。",
+                copy.pii.cloud_identifier_hits
+            ));
+        }
+        for issue in egov_issues {
+            extra_warnings.push(format!("• e-Gov / 電子申請チェック: {issue}"));
+        }
+        if copy.embedded_fonts == 0 {
+            extra_warnings.push(
+                "• 埋め込みフォント: なし（PDF 提出時は環境依存文字・外字のフォント埋め込みを確認してください）"
+                    .to_string(),
+            );
+        } else {
+            extra_warnings.push(format!(
+                "• 埋め込みフォント: {} 種類（確認済み）",
+                copy.embedded_fonts
+            ));
+        }
+        let extra_block = if extra_warnings.is_empty() {
+            String::new()
+        } else {
+            format!("\n\n{}", extra_warnings.join("\n"))
+        };
         let message = format!(
-            "{from}\n\n{details}\n{retained}\n\n{findings}\n{}",
+            "{from}\n\n{details}\n{retained}\n\n{findings}\n{}{extra_block}",
             text("submission-copy.scope"),
         );
-        let suggested = format!("{stem}-{}.{extension}", text("submission-copy.suffix"));
         self.set_status(text("submission-copy.review").to_string(), cx);
         self.ask_with_buttons(
             text("submission-copy.title"),

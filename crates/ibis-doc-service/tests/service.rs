@@ -78,6 +78,14 @@ fn mcp_catalog_names_follow_the_naming_rule() {
         "a11y_import_dtcg_tokens",
         "a11y_inspect_pdfua",
         "a11y_stamp_pdfua",
+        "app_submission_preflight",
+        "app_update_openpgp_public_key",
+        "app_preflight_egov_submission",
+        "app_extract_egov_skeleton_schema",
+        "app_fill_egov_skeleton_xml",
+        "app_build_egov_package",
+        "app_inspect_etax_deduction",
+        "app_build_etax_xtx",
     ];
     let mut seen = std::collections::HashSet::new();
     for tool in catalog() {

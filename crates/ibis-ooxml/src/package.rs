@@ -118,6 +118,14 @@ impl Package {
         }
     }
 
+    pub(crate) fn part_size(&self, name: &str) -> Result<usize, Error> {
+        Ok(match &self.part(name)?.content {
+            Content::Original(index) => self.entry(*index).size,
+            Content::Bytes(bytes) => bytes.len(),
+            Content::Xml(doc) => doc.to_bytes().len(),
+        })
+    }
+
     /// Part `name`, parsed (a copy: changes to it are not saved).
     pub fn xml(&self, name: &str) -> Result<Document, Error> {
         Ok(self.xml_view(name)?.into_owned())
@@ -189,21 +197,25 @@ impl Package {
 
     /// The content type of part `name`: its override, or the default of its extension.
     pub fn content_type(&self, name: &str) -> Result<Option<String>, Error> {
-        let doc = self.xml(CONTENT_TYPES)?;
-        let Some(root) = doc.root_element() else { return Ok(None) };
+        let doc = self.xml_view(CONTENT_TYPES)?;
+        Ok(Self::declared_content_type(&doc, name).map(str::to_owned))
+    }
+
+    pub(crate) fn declared_content_type<'a>(doc: &'a Document, name: &str) -> Option<&'a str> {
+        let root = doc.root_element()?;
         let part_name = format!("/{name}");
         for o in doc.children_named(root, "Override") {
             if doc.attr(o, "PartName").is_some_and(|p| p.eq_ignore_ascii_case(&part_name)) {
-                return Ok(doc.attr(o, "ContentType").map(str::to_string));
+                return doc.attr(o, "ContentType");
             }
         }
         let extension = name.rsplit_once('.').map_or("", |(_, e)| e);
         for d in doc.children_named(root, "Default") {
             if doc.attr(d, "Extension").is_some_and(|e| e.eq_ignore_ascii_case(extension)) {
-                return Ok(doc.attr(d, "ContentType").map(str::to_string));
+                return doc.attr(d, "ContentType");
             }
         }
-        Ok(None)
+        None
     }
 
     /// Give part `name` the content type `content_type` with an `Override`.
@@ -340,6 +352,8 @@ impl Package {
 
     fn write_parts(&self, options: SaveOptions, writer: &mut Writer) -> Result<(), Error> {
         writer.set_comment(self.archive.comment());
+        // A save's first half (K0200 R2): each part made is one of all (only while a window's save is reported).
+        crate::progress::parts_begin(self.parts.len() as u64);
         for part in &self.parts {
             match &part.content {
                 Content::Original(i) if options.regenerate_xml && is_xml_name(&part.name) => {
@@ -358,6 +372,7 @@ impl Package {
                     writer.add(&part.name, part.meta, &bytes)?;
                 }
             }
+            crate::progress::part_done();
         }
         Ok(())
     }

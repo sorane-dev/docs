@@ -44,6 +44,7 @@ mkdir -p \
   "$STAGE/lib" \
   "$STAGE/share/applications" \
   "$STAGE/share/metainfo" \
+  "$STAGE/share/mime/packages" \
   "$STAGE/share/ibisOffice/artborders" \
   "$STAGE/share/doc/ibisOffice"
 
@@ -51,6 +52,7 @@ strip -o "$STAGE/bin/ibisOffice" "target/dist/$PROFILE/ibisOffice"
 
 # Desktop entry with Icon matching the Flatpak application ID (dev.sorane.Docs).
 cp crates/ibis-office-app/linux/ibisoffice.desktop "$STAGE/share/applications/dev.sorane.Docs.desktop"
+cp crates/ibis-office-app/linux/jp.ne.ibis.ibisOffice.mime.xml "$STAGE/share/mime/packages/dev.sorane.Docs.xml"
 
 cp crates/ibis-office-app/linux/dev.sorane.Docs.metainfo.xml \
   "$STAGE/share/metainfo/dev.sorane.Docs.metainfo.xml"

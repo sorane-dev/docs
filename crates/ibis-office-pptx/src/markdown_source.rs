@@ -25,9 +25,9 @@ use ibis_doc_model::Command;
 use crate::ext::*;
 use crate::shell::editor::BaseEditor;
 use crate::shell::markdown_split::{
-    DEFAULT_SPLIT_RATIO, MarkdownSplitHost, MarkdownViewMode, SOURCE_TO_VISUAL_DEBOUNCE_MS,
-    SplitViewCallbacks, SyncAuthority, VISUAL_TO_SOURCE_DEBOUNCE_MS, clamp_split_ratio,
-    markdown_highlighter_factory, marp_slide_spans, section_for_line,
+    DEFAULT_SPLIT_RATIO, MarkdownModeBarOptions, MarkdownSplitHost, MarkdownViewMode,
+    SOURCE_TO_VISUAL_DEBOUNCE_MS, SplitViewCallbacks, SyncAuthority, VISUAL_TO_SOURCE_DEBOUNCE_MS,
+    clamp_split_ratio, markdown_highlighter_factory, marp_slide_spans, section_for_line,
 };
 
 #[ibis_office_macros::editor_ext(PptxMarkdown)]
@@ -683,28 +683,37 @@ impl BaseEditor {
         let callbacks = Self::pptx_split_callbacks();
         let mode_bar = self.render_shared_markdown_mode_bar(
             "pptx-markdown",
-            "Marp",
             mode,
-            host,
-            section_badge,
+            host.map(MarkdownSplitHost::as_ui_ref),
+            MarkdownModeBarOptions {
+                format_badge: Some("Marp"),
+                section_badge,
+                readonly: self.is_read_only(),
+                sync_scroll_tooltip: "スライド／シート連動 (スクロール・カーソル同期)",
+                extra_left: None,
+                extra_right: None,
+            },
             &callbacks,
             cx,
         );
 
         let body = match (mode, host) {
-            (MarkdownViewMode::Source, Some(ms)) => {
-                self.render_shared_markdown_source_pane("pptx-markdown", ms, self.is_read_only(), cx)
-            }
+            (MarkdownViewMode::Source, Some(ms)) => self.render_shared_markdown_source_pane(
+                "pptx-markdown",
+                ms.as_ui_ref(),
+                self.is_read_only(),
+                cx,
+            ),
             (MarkdownViewMode::Split, Some(ms)) if !self.compact_viewport => {
                 let source_pane = self.render_shared_markdown_source_pane(
                     "pptx-markdown",
-                    ms,
+                    ms.as_ui_ref(),
                     self.is_read_only(),
                     cx,
                 );
                 self.render_shared_markdown_split_container(
                     "pptx-markdown",
-                    ms,
+                    ms.as_ui_ref(),
                     source_pane,
                     visual_body,
                     &callbacks,

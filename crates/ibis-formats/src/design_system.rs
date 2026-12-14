@@ -328,9 +328,19 @@ pub enum TableVisualStyle {
     MinimalHorizontal,
 }
 
+/// Optional visible disclosure in a document template.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiDisclosurePlacement {
+    Cover,
+    Colophon,
+    Footer,
+}
+
 /// Declarative DOCX document template profile in `styles.yaml` (`document:` section).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct DocumentProfileConfig {
+    pub ai_disclosure_placement: Option<AiDisclosurePlacement>,
     #[serde(default)]
     pub cover_accent: Option<CoverAccentStyle>,
     #[serde(default)]
@@ -369,6 +379,7 @@ pub struct DocumentProfileConfig {
 /// Resolved DOCX document template profile combining built-in preset defaults and `styles.yaml` overrides.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentTemplateProfile {
+    pub ai_disclosure_placement: Option<AiDisclosurePlacement>,
     pub cover_accent: CoverAccentStyle,
     pub chapter_heading: ChapterHeadingStyle,
     pub section_rule: SectionRuleStyle,
@@ -414,6 +425,7 @@ impl DocumentTemplateProfile {
                 cover_logo: None,
                 cover_logo_height_emu: default_logo_h,
                 cover_background: None,
+                ai_disclosure_placement: None,
             },
             "gov-uk" | "govuk" => Self {
                 cover_accent: CoverAccentStyle::TopSolidBar,
@@ -431,6 +443,7 @@ impl DocumentTemplateProfile {
                 cover_logo: None,
                 cover_logo_height_emu: default_logo_h,
                 cover_background: None,
+                ai_disclosure_placement: None,
             },
             "uswds" => Self {
                 cover_accent: CoverAccentStyle::LeftAccentStripe,
@@ -448,6 +461,7 @@ impl DocumentTemplateProfile {
                 cover_logo: None,
                 cover_logo_height_emu: default_logo_h,
                 cover_background: None,
+                ai_disclosure_placement: None,
             },
             "carbon" => Self {
                 cover_accent: CoverAccentStyle::LeftAccentStripe,
@@ -465,6 +479,7 @@ impl DocumentTemplateProfile {
                 cover_logo: None,
                 cover_logo_height_emu: default_logo_h,
                 cover_background: None,
+                ai_disclosure_placement: None,
             },
             "material" | "m3" => Self {
                 cover_accent: CoverAccentStyle::TopSolidBar,
@@ -482,6 +497,7 @@ impl DocumentTemplateProfile {
                 cover_logo: None,
                 cover_logo_height_emu: default_logo_h,
                 cover_background: None,
+                ai_disclosure_placement: None,
             },
             "academic" | "editorial" => Self {
                 cover_accent: CoverAccentStyle::MinimalRule,
@@ -499,6 +515,7 @@ impl DocumentTemplateProfile {
                 cover_logo: None,
                 cover_logo_height_emu: default_logo_h,
                 cover_background: None,
+                ai_disclosure_placement: None,
             },
             _ => Self {
                 cover_accent: CoverAccentStyle::MinimalRule,
@@ -516,6 +533,7 @@ impl DocumentTemplateProfile {
                 cover_logo: None,
                 cover_logo_height_emu: default_logo_h,
                 cover_background: None,
+                ai_disclosure_placement: None,
             },
         }
     }
@@ -526,6 +544,9 @@ impl DocumentTemplateProfile {
         cfg: &DocumentProfileConfig,
         root: &Path,
     ) -> Result<(), Error> {
+        if let Some(placement) = cfg.ai_disclosure_placement {
+            self.ai_disclosure_placement = Some(placement);
+        }
         if let Some(v) = cfg.cover_accent {
             self.cover_accent = v;
         }

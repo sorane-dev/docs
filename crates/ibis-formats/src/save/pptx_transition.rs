@@ -69,7 +69,7 @@ fn transition_xml(t: &Transition, p: &str, p14: Option<&str>, extra: Option<(Tra
         // An effect of the gallery, with its option as the attributes it is read from (without the namespace it needs, a fade).
         (Some(def), id) => {
             let mut attrs: String = catalog::attributes(id, t.direction.as_deref().filter(|d| !d.is_empty())).iter().map(|(n, v)| format!(" {n}=\"{v}\"")).collect();
-            if id == "morph" && t.direction.is_none() {
+            if id == "morph" && attrs.is_empty() {
                 attrs = " option=\"byObject\"".to_string();
             }
             let element = def.element;
@@ -143,7 +143,15 @@ fn preserve_timing(doc:&mut XmlDocument,root:NodeId,old:&[NodeId],t:&Transition)
     }
     let branches:Vec<_>=doc.elements(node).filter(|&n|doc.namespace(n)==Some(NS_MC)&&matches!(doc.local_name(n),"Choice"|"Fallback")).collect();
     let first_choice=branches.iter().copied().find(|&n|doc.local_name(n)=="Choice");
-    let modern=|branch|doc.local_name(branch)=="Choice" && doc.attr(branch,"Requires").is_some_and(|v|v.split_whitespace().any(|p|doc.resolve_prefix(branch,Some(p))==Some(NS_P14)));
+    let modern = |branch| {
+        doc.local_name(branch) == "Choice" && doc.attr(branch, "Requires").is_some_and(|requires| {
+            requires.split_whitespace().any(|p| match doc.resolve_prefix(branch, Some(p)) {
+                Some(NS_P14) => true,
+                Some(NS_P159) => t.effect == "morph",
+                _ => false,
+            })
+        })
+    };
     if t.duration!=500 && !first_choice.is_some_and(modern) {return Err(unsupported("この代替切り替えの期間変更"));}
     let targets:Vec<_>=branches.into_iter().filter_map(|branch|doc.elements(branch).find(|&n|doc.namespace(n)==Some(super::pptx_new::NS_P)&&doc.local_name(n)=="transition").map(|n|(n,modern(branch)))).collect();
     if targets.is_empty() {return Err(unsupported("この切り替えの期間変更"));}
@@ -153,10 +161,28 @@ fn preserve_timing(doc:&mut XmlDocument,root:NodeId,old:&[NodeId],t:&Transition)
 /// The prefix `doc` binds `ns` to at `node`, with its colon; or `fallback:`
 /// declared on `node` when it binds none.
 fn prefix(doc: &mut XmlDocument, node: NodeId, ns: &str, fallback: &str) -> String {
-    if let Some(p)=doc.lookup_prefix(node,ns) {if !p.is_empty() {return format!("{p}:");}if ns!=NS_P14 {return String::new();}}
-    let mut name=fallback.to_string();let mut suffix=1;
-    while doc.resolve_prefix(node,Some(&name)).is_some_and(|bound|bound!=ns) {name=format!("{fallback}{suffix}");suffix+=1;}
-    doc.set_attr(node,&format!("xmlns:{name}"),ns);format!("{name}:")
+    if ns != NS_P14 && doc.lookup_prefix(node, ns).as_deref() == Some("") {
+        return String::new();
+    }
+    let name = named_prefix(doc, node, ns, fallback);
+    if doc.resolve_prefix(node, Some(&name)) != Some(ns) {
+        doc.set_attr(node, &format!("xmlns:{name}"), ns);
+    }
+    format!("{name}:")
+}
+
+/// A nonempty prefix that can be used without shadowing a different namespace.
+fn named_prefix(doc: &XmlDocument, node: NodeId, ns: &str, fallback: &str) -> String {
+    if let Some(name) = doc.lookup_prefix(node, ns).filter(|name| !name.is_empty()) {
+        return name;
+    }
+    let mut name = fallback.to_string();
+    let mut suffix = 1;
+    while doc.resolve_prefix(node, Some(&name)).is_some_and(|bound| bound != ns) {
+        name = format!("{fallback}{suffix}");
+        suffix += 1;
+    }
+    name
 }
 
 /// The relationship id the slide's current transition sound named `name` embeds (`p:snd/@r:embed`), when it is an audio
@@ -250,19 +276,36 @@ pub(crate) fn write_transition(package: &mut Package, part: &str, before: Option
     let extra_ns = catalog::effect_of(&t.effect).map(|d| d.ns).filter(|n| matches!(n, TransitionNs::P15 | TransitionNs::P159));
     let needs_p14 = catalog::effect_of(&t.effect).is_some_and(|d| d.ns == TransitionNs::P14);
     let plain = t.duration == 500 && !needs_p14 && extra_ns.is_none() && (t.effect.is_empty() || catalog::effect_of(&t.effect).map_or_else(|| Transition::BASE_EFFECTS.contains(&t.effect.as_str()), |d| d.ns == TransitionNs::P));
-    let (mc, p14) = if plain { (String::new(), String::new()) } else { (prefix(doc, root, NS_MC, "mc"), prefix(doc, root, NS_P14, "p14")) };
+    let morph = extra_ns == Some(TransitionNs::P159);
+    let p14 = if plain { String::new() } else { prefix(doc, root, NS_P14, "p14") };
+    let mc = if morph {
+        format!("{}:", named_prefix(doc, root, NS_MC, "mc"))
+    } else if plain {
+        String::new()
+    } else {
+        prefix(doc, root, NS_MC, "mc")
+    };
     let (extra_prefix, extra_uri) = match extra_ns {
         Some(TransitionNs::P15) => (prefix(doc, root, NS_P15, "p15"), NS_P15),
-        Some(_) => (prefix(doc, root, NS_P159, "p159"), NS_P159),
-        None => (String::new(), ""),
+        Some(TransitionNs::P159) => (format!("{}:", named_prefix(doc, root, NS_P159, "p159")), NS_P159),
+        _ => (String::new(), ""),
     };
     let extra = extra_ns.map(|ns| (ns, extra_prefix.as_str()));
     let embed_ref = sound_embed.as_ref().map(|(r, rid)| (r.as_str(), rid.as_str()));
     let xml = if plain {
         transition_xml(t, &p, None, None, embed_ref)
     } else {
+        // Match PowerPoint's local namespace declarations for Morph.
+        let (mc_declaration, choice_declaration) = if morph {
+            (
+                format!(" xmlns:{}=\"{NS_MC}\"", mc.trim_end_matches(':')),
+                format!(" xmlns:{}=\"{NS_P159}\"", extra_prefix.trim_end_matches(':')),
+            )
+        } else {
+            (String::new(), String::new())
+        };
         format!(
-            "<{mc}AlternateContent><{mc}Choice Requires=\"{}\">{}</{mc}Choice><{mc}Fallback>{}</{mc}Fallback></{mc}AlternateContent>",
+            "<{mc}AlternateContent{mc_declaration}><{mc}Choice{choice_declaration} Requires=\"{}\">{}</{mc}Choice><{mc}Fallback>{}</{mc}Fallback></{mc}AlternateContent>",
             if extra_ns.is_some() { extra_prefix.trim_end_matches(':') } else { p14.trim_end_matches(':') },
             transition_xml(t, &p, Some(&p14), extra, embed_ref),
             transition_xml(t, &p, None, None, embed_ref)
@@ -272,9 +315,12 @@ pub(crate) fn write_transition(package: &mut Package, part: &str, before: Option
     let mut wrapper = String::from("<w");
     let mut bound = vec![(p.as_str(), super::pptx_new::NS_P)];
     if !plain {
-        bound.extend([(mc.as_str(), NS_MC), (p14.as_str(), NS_P14)]);
-        if extra_ns.is_some() {
-            bound.push((extra_prefix.as_str(), extra_uri));
+        bound.push((p14.as_str(), NS_P14));
+        if !morph {
+            bound.push((mc.as_str(), NS_MC));
+            if extra_ns.is_some() {
+                bound.push((extra_prefix.as_str(), extra_uri));
+            }
         }
     }
     if let Some((r, _)) = &sound_embed {

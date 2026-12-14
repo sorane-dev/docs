@@ -10,7 +10,7 @@ import {
   pcm16Base64ToFloat32,
   selectPreferredLiveModel,
 } from '../../www/sorane-gemini-live.js';
-import { base64UrlEncode } from '../../www/spot/cose-envelope.js';
+import { base64UrlEncode } from '../../www/sorane-cose-utils.js';
 
 function extractCookiesFromSetCookie(headers) {
   const cookies = [];

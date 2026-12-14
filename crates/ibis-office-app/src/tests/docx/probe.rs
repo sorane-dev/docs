@@ -90,6 +90,7 @@ fn dump_corpus_layout() {
                 outline_pages: false,
                 notes_source: None,
                 embed_source: None,
+                pdfa: None,
                 handout_marks: Default::default(),
             };
             crate::export::export(again, &options).expect("the PDF");

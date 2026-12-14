@@ -342,6 +342,156 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     Ok(out)
 }
 
+fn etax_truncate(s: &str, max_chars: usize) -> String {
+    let mut iter = s.chars();
+    let collected: String = iter.by_ref().take(max_chars).collect();
+    if iter.next().is_some() {
+        format!("{collected}…")
+    } else {
+        collected
+    }
+}
+
+/// e-Tax / eLTAX XML を帳票レイアウトの SVG プレビューとして描画する。
+pub fn to_svg(data: &[u8]) -> Result<String, Error> {
+    use std::fmt::Write as _;
+
+    let r = inspect_etax(data)?;
+    let text = decode_xml_bytes(data);
+    let checks = crate::xmldsig::verify_xml_signatures(text.as_bytes());
+
+    let (badge_bg, badge_text) = if r.signature.is_none() && checks.is_empty() {
+        ("#475569", "XML署名なし".to_string())
+    } else if checks
+        .iter()
+        .any(|c| matches!(c.signature_check, crate::xmldsig::XmlSigCheck::Mismatch))
+    {
+        ("#dc2626", "XML署名: 不一致".to_string())
+    } else if checks
+        .iter()
+        .any(|c| matches!(c.signature_check, crate::xmldsig::XmlSigCheck::Match))
+    {
+        ("#15803d", "XML署名: 一致".to_string())
+    } else {
+        ("#b45309", "XML署名あり (要確認)".to_string())
+    };
+
+    let find_val = |leaf_name: &str| -> Option<&str> {
+        r.fields
+            .iter()
+            .find(|f| f.path.rsplit('/').next() == Some(leaf_name))
+            .map(|f| f.value.as_str())
+    };
+
+    let taxpayer = find_val("NOZEISHA_NM").unwrap_or("-");
+    let tax_office = find_val("ZEIMUSHO_NM").unwrap_or("-");
+    let submit_day = find_val("TEISYUTSU_DAY")
+        .or(r.created_day.as_deref())
+        .unwrap_or("-");
+    let forms_summary = if r.forms.is_empty() {
+        r.root_tag.clone()
+    } else {
+        r.forms
+            .iter()
+            .take(4)
+            .map(|(f, v)| match v {
+                Some(ver) => format!("{f} (v{ver})"),
+                None => f.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    let visible: Vec<&EtaxField> = r.fields.iter().take(16).collect();
+    let rows = visible.len().max(1);
+    let width = 800.0;
+    let table_top = 188.0;
+    let row_h = 28.0;
+    let height = (table_top + rows as f64 * row_h + 44.0).max(320.0);
+
+    let title = format!("{} ({})", r.system_name, r.root_tag);
+    let mut canvas = crate::format_util::SvgCanvas::new(width, height, "#f8fafc")
+        .with_header(&etax_truncate(&title, 54), 40.0, "#0f172a");
+    let body = canvas.body_mut();
+
+    let _ = writeln!(
+        body,
+        "<rect x=\"604\" y=\"8\" width=\"180\" height=\"24\" rx=\"12\" fill=\"{badge_bg}\"/>\n\
+         <text x=\"694\" y=\"24\" text-anchor=\"middle\" fill=\"#ffffff\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\">{}</text>",
+        crate::format_util::escape_xml(&badge_text)
+    );
+    let _ = writeln!(
+        body,
+        "<rect x=\"20\" y=\"54\" width=\"760\" height=\"116\" rx=\"6\" fill=\"#ffffff\" stroke=\"#cbd5e1\" stroke-width=\"1\"/>"
+    );
+    let _ = writeln!(
+        body,
+        "<text x=\"36\" y=\"80\" fill=\"#0f172a\" font-family=\"sans-serif\" font-size=\"16\" font-weight=\"bold\">{}</text>",
+        crate::format_util::escape_xml(&etax_truncate(&format!("様式: {forms_summary}"), 46))
+    );
+    let _ = writeln!(
+        body,
+        "<text x=\"36\" y=\"106\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>\n\
+         <text x=\"36\" y=\"128\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>\n\
+         <text x=\"420\" y=\"106\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>\n\
+         <text x=\"420\" y=\"128\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>",
+        crate::format_util::escape_xml(&etax_truncate(&format!("納税者: {taxpayer}"), 34)),
+        crate::format_util::escape_xml(&etax_truncate(&format!("提出先: {tax_office}"), 34)),
+        crate::format_util::escape_xml(&etax_truncate(&format!("提出/作成日: {submit_day}"), 32)),
+        crate::format_util::escape_xml(&etax_truncate(
+            &format!("ソフト: {}", r.software.as_deref().unwrap_or("-")),
+            32
+        ))
+    );
+    let _ = writeln!(
+        body,
+        "<text x=\"36\" y=\"154\" fill=\"#64748b\" font-family=\"sans-serif\" font-size=\"11\">{}</text>",
+        crate::format_util::escape_xml(&etax_truncate(
+            &format!("NS: {} / 抽出項目: {}件", r.namespace, r.fields.len()),
+            72
+        ))
+    );
+    let _ = writeln!(
+        body,
+        "<rect x=\"20\" y=\"{table_top:.0}\" width=\"760\" height=\"26\" fill=\"#e2e8f0\"/>\n\
+         <text x=\"32\" y=\"{:.0}\" fill=\"#1e293b\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\">項目名 / パス</text>\n\
+         <text x=\"340\" y=\"{:.0}\" fill=\"#1e293b\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\">値</text>",
+        table_top + 17.0,
+        table_top + 17.0
+    );
+
+    if visible.is_empty() {
+        let y = table_top + 26.0;
+        let _ = writeln!(
+            body,
+            "<rect x=\"20\" y=\"{y:.0}\" width=\"760\" height=\"{row_h:.0}\" fill=\"#ffffff\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>\n\
+             <text x=\"32\" y=\"{:.0}\" fill=\"#64748b\" font-family=\"sans-serif\" font-size=\"11\">(表示可能な記載項目がありません)</text>",
+            y + 18.0
+        );
+    } else {
+        for (idx, field) in visible.iter().enumerate() {
+            let y = table_top + 26.0 + idx as f64 * row_h;
+            let fill = if idx % 2 == 0 { "#ffffff" } else { "#f8fafc" };
+            let label = match etax_label(&field.path) {
+                Some(lbl) => format!("{lbl} ({})", field.path),
+                None => field.path.clone(),
+            };
+            let _ = writeln!(
+                body,
+                "<rect x=\"20\" y=\"{y:.0}\" width=\"760\" height=\"{row_h:.0}\" fill=\"{fill}\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>\n\
+                 <text x=\"32\" y=\"{:.0}\" fill=\"#475569\" font-family=\"sans-serif\" font-size=\"11\">{}</text>\n\
+                 <text x=\"340\" y=\"{:.0}\" fill=\"#0f172a\" font-family=\"sans-serif\" font-size=\"11\">{}</text>",
+                y + 18.0,
+                crate::format_util::escape_xml(&etax_truncate(&label, 36)),
+                y + 18.0,
+                crate::format_util::escape_xml(&etax_truncate(&field.value, 40))
+            );
+        }
+    }
+
+    Ok(canvas.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,5 +549,10 @@ mod tests {
         assert!(md.contains("証明書 Subject (CN): Signer"));
         assert!(md.contains("証明書 Issuer (CN): Test CA"));
         assert!(md.contains("2026-01-01 〜 2029-12-31"));
+
+        let svg = to_svg(xml.as_bytes()).unwrap();
+        assert!(svg.starts_with("<svg "));
+        assert!(svg.contains("テスト株式会社"));
+        assert!(svg.contains("HOZ600"));
     }
 }

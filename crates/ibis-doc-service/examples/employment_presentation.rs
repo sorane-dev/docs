@@ -2,7 +2,7 @@
 //! Offline comparison of synthetic employment disclosures. The keys are public fixtures.
 
 use ibis_doc_model::SlideId;
-use sorane_vc::sd_jwt::{Es256KeyPair, SdJwtOptions, issue_sd_jwt};
+use sorane_vc::sd_jwt::{SdJwtOptions, issue_sd_jwt};
 use sorane_vc::sd_jwt_binding::{BindingSource, BoundClaim, ClaimValue, SheetClaimBindings};
 use sorane_vc::sd_jwt_import::{parse_sd_jwt, parse_single_mdoc_text};
 use sorane_vc::sd_jwt_mdoc::{MdocOptions, issue_mdoc};
@@ -25,8 +25,8 @@ fn binding(path: &str, value: &Value, disclose: bool) -> BoundClaim {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let input: Value = serde_json::from_reader(std::io::stdin().lock())?;
     let record = &input["record"];
-    let issuer = Es256KeyPair::demo_issuer_key();
-    let holder = Es256KeyPair::demo_holder_key();
+    let issuer = sorane_vc::demo_issuer_key();
+    let holder = sorane_vc::demo_holder_key();
     let issuer_jwk = issuer.to_public_jwk().to_json();
 
     let mut results = Vec::new();
@@ -97,6 +97,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .ok_or("missing doctype")?
                     .into(),
                 name_space: namespace.into(),
+                ..MdocOptions::default()
             };
             let output = issue_mdoc(&bindings, &options, &issuer);
             (

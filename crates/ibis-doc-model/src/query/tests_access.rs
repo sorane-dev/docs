@@ -243,7 +243,7 @@ fn issue320_blob_literal_of_a_binary_value() {
     assert_eq!(out, "X'00ff10'");
 }
 
-/// T21 (R13): the Access reader is the desktop's only: `jetdb` is in the desktop block of this crate's manifest and in no other, and the module is not built for the browser.
+/// T21 (R13): the SQL query Access file-path source (`access_source`) is desktop-only, while `jetdb` is enabled on desktop + wasm for in-memory `ibis-formats` parity.
 #[test]
 fn issue320_access_is_desktop_only() {
     let manifest = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
@@ -257,9 +257,9 @@ fn issue320_access_is_desktop_only() {
         }
     }
     assert_eq!(holders.len(), 1, "{holders:?}");
-    assert!(holders[0].contains("macos") && holders[0].contains("windows") && holders[0].contains("linux") && !holders[0].contains("wasm"), "{}", holders[0]);
+    assert!(holders[0].contains("macos") && holders[0].contains("windows") && holders[0].contains("linux") && holders[0].contains("wasm"), "{}", holders[0]);
     let query = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/query.rs")).unwrap();
-    // The reader is built on the desktop OSes only (the same set as the jetdb dependency above), never on the web.
+    // The SQL query external-file Access reader (`access_source`) is built on the desktop OSes only, never on the web.
     let cfg = r#"#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]"#;
     let (before_module, _) = query.split_once("\nmod access_source;").expect("Access module declaration");
     assert_eq!(before_module.lines().next_back(), Some(cfg));

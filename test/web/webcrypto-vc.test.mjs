@@ -14,10 +14,11 @@ import {
   getKeyInfo,
   getOrCreateKeyInfo,
   isDigitalCredentialsSupported,
-  pollCrossDeviceRelayOnce,
+  registerPqcJwsVerifier,
   signEs256,
   submitOid4vpDirectPost,
   verifyEs256,
+  verifyJwsWithPublicJwk,
 } from "../../www/sorane-webcrypto-vc.js";
 
 test("WebCrypto ES256 keypair is non-extractable and yields deterministic RFC 7638 thumbprint", async () => {
@@ -147,7 +148,7 @@ test("buildCrossDeviceQrUri encodes vc_session, nonce, and epk public JWK", asyn
   const session = await createCrossDeviceVcSession();
   const uri = buildCrossDeviceQrUri(session, "https://docs.sorane.dev/");
   const parsed = new URL(uri);
-  assert.equal(parsed.pathname, "/spot/");
+  assert.equal(parsed.pathname, "/");
   assert.equal(parsed.searchParams.get("vc_session"), session.sessionId);
   assert.equal(parsed.searchParams.get("nonce"), session.nonce);
   const epk = JSON.parse(parsed.searchParams.get("epk"));
@@ -179,49 +180,28 @@ test("buildHolderPasskeyBindingPayload produces canonical JSON and 51-byte SHA-2
   assert.equal(diBytes[18], 0x20);
 });
 
-test("pollCrossDeviceRelayOnce fetches signed spot-relay inbox and decrypts matching VC envelope", async () => {
-  const { generateSpotSigningKey, spotTenantIdForKey } = await import("../../www/spot/relay-auth.js");
-  const session = await createCrossDeviceVcSession();
-  const signingKey = await generateSpotSigningKey("ES256");
-  const tenantId = await spotTenantIdForKey(signingKey);
-  const uri = buildCrossDeviceQrUri(session, "https://docs.sorane.dev", {
-    tenantId,
-    relayBase: "https://docs.sorane.dev",
-  });
-  const parsedUri = new URL(uri);
-  assert.equal(parsedUri.searchParams.get("tenant_id"), tenantId);
-  assert.equal(parsedUri.searchParams.get("relay"), "https://docs.sorane.dev");
+test("verifyJwsWithPublicJwk dispatches EC P-256 to WebCrypto and AKP PQC to registered WASM verifier", async () => {
+  await clearKey("agile-ec-test");
+  const created = await generateNonExtractableEs256Key("agile-ec-test");
+  const input = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiIxIn0";
+  const sig = await signEs256("agile-ec-test", input);
+  assert.equal(await verifyJwsWithPublicJwk(created.publicJwk, input, sig), true);
 
-  const sdJwt = "eyJhbGciOiJFUzI1NiJ9.eyJfc2QiOlsiYWJjIl19.sig~";
-  const envelope = await encryptCrossDevicePayload(session.publicJwk, sdJwt);
-  const fetchImpl = async (url, init) => {
-    assert.ok(url.startsWith("https://docs.sorane.dev/api/relay/v1/inbox?"));
-    assert.ok(init.headers["x-spot-signature"]);
-    return new Response(
-      JSON.stringify({
-        ok: true,
-        tenant_id: tenantId,
-        items: [
-          {
-            envelope_id: "a".repeat(64),
-            form_id: session.sessionId,
-            envelope: `spot1:${JSON.stringify(envelope)}`,
-            received_at: 1700000001000,
-          },
-        ],
-      }),
-      { status: 200, headers: { "content-type": "application/json" } }
-    );
-  };
-  const outcome = await pollCrossDeviceRelayOnce({
-    relayBase: "https://docs.sorane.dev",
-    tenantId,
-    signingKey,
-    session,
-    since: 0,
-    fetchImpl,
+  registerPqcJwsVerifier((alg, pkB64u, _input, sigB64u) => {
+    return alg === "FN-DSA-512" && pkB64u === "AAAA" && sigB64u.length > 0;
   });
-  assert.equal(outcome.found, true);
-  assert.equal(outcome.credentialText, sdJwt);
-  assert.equal(outcome.nextSince, 1700000001001);
+  try {
+    assert.equal(
+      await verifyJwsWithPublicJwk(
+        { kty: "AKP", alg: "FN-DSA-512", pub: "AAAA" },
+        "eyJhbGciOiJGTi1EU0EtNTEyIn0.e30",
+        new Uint8Array([1, 2, 3])
+      ),
+      true
+    );
+  } finally {
+    registerPqcJwsVerifier(null);
+  }
 });
+
+

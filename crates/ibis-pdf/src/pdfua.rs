@@ -460,6 +460,31 @@ mod tests {
         assert!(stamped.meets_baseline(), "issues: {:?}", stamped.issues());
         assert_eq!(stamped.declared_profile(), Some("PDF/UA-1"));
 
+        crate::xmp::add_ai_disclosure(
+            &mut container,
+            "http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia",
+            Some("下書き <A & B>"),
+            Some(r#"[{"name":"Example"}]"#),
+            Some("fully-generated"),
+            true,
+        ).expect("add disclosure to existing XMP");
+        let (_, catalog) = container.catalog().unwrap();
+        let CosObj::Stream { dict, data } = container.deref(catalog.get(b"Metadata").unwrap()).unwrap() else {
+            panic!("expected document XMP stream");
+        };
+        let bytes = container.decode_stream(&dict, &data).unwrap();
+        let xml = roxmltree::Document::parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        let source = xml.descendants().find(|node| node.has_tag_name((
+            "http://iptc.org/std/Iptc4xmpExt/2008-02-29/", "DigitalSourceType"
+        ))).unwrap();
+        assert!(source.attribute((RDF_NS, "resource")).unwrap().ends_with("/trainedAlgorithmicMedia"));
+        assert!(xml.descendants().any(|node| node.has_tag_name((
+            "https://docs.sorane.dev/ns/ai-disclosure/1.0/", "aiDisclosureNote"
+        )) && node.text() == Some("下書き <A & B>")));
+        assert!(xml.descendants().any(|node| node.has_tag_name((
+            "http://www.aiim.org/pdfa/ns/extension/", "schemas"
+        ))));
+
         let saved = container
             .save(crate::SaveMode::Incremental)
             .expect("incremental save");

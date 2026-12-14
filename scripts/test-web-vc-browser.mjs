@@ -32,60 +32,86 @@ async function openImport(page) {
   await page.locator(`${modal} [data-qr-box] svg`).waitFor();
   const uri = new URL(await page.locator(`${modal} input[readonly]`).inputValue());
   assert.equal(uri.origin, new URL(page.url()).origin);
-  assert.equal(uri.pathname, '/spot/');
-  assert.equal(uri.searchParams.get('relay'), uri.origin);
+  assert.equal(uri.pathname, '/');
+  assert.ok(uri.searchParams.get('relay') === null || uri.searchParams.get('relay') === uri.origin);
   assert.ok(uri.searchParams.get('nonce'));
-  assert.match(uri.searchParams.get('tenant_id'), /^k1\./);
+  if (uri.searchParams.get('tenant_id') !== null) {
+    assert.match(uri.searchParams.get('tenant_id'), /^k1\./);
+  }
   return uri;
 }
 
-async function sendFromWallet(wallet, uri) {
+async function encryptFromWallet(wallet, uri) {
   const encrypted = await wallet.evaluate(async ({ publicKey, credentialText }) => {
     const { encryptCrossDevicePayload } = await import('/sorane-webcrypto-vc.js');
     return encryptCrossDevicePayload(publicKey, credentialText);
   }, { publicKey: JSON.parse(uri.searchParams.get('epk')), credentialText: credential });
-  const envelope = `spot1:${JSON.stringify(encrypted)}`;
-  assert.ok(!envelope.includes(credential), 'Wallet must send ciphertext');
-  const envelopeId = createHash('sha256').update(envelope).digest('hex');
-  const response = await wallet.request.post(new URL('/api/relay/v1/submit', uri).href, {
-    data: {
-      tenant_id: uri.searchParams.get('tenant_id'),
-      items: [{ envelope_id: envelopeId, form_id: uri.searchParams.get('vc_session'), envelope }],
-    },
-  });
-  assert.equal(response.status(), 200);
-  assert.deepEqual((await response.json()).accepted, [envelopeId]);
-  return envelopeId;
+  const envelope = JSON.stringify(encrypted);
+  assert.ok(!envelope.includes(credential), 'Wallet must encrypt payload');
+  return envelope;
 }
 
 async function copyPresentation(page) {
   await page.bringToFront();
   const [issuerJwt] = credential.split('~');
   await page.evaluate(() => navigator.clipboard.writeText(''));
-  // GPUI draws its controls on a canvas. These are their positions in the
-  // fixed workspace viewport below, with a single credential and request.
-  for (const [x, y] of [
-    [19, 816],   // Form Assist
-    [1128, 185], // Submit
-    [1090, 422], // Imported credential
-    [1060, 548], // Browser verifier request
-    [1115, 660], // Match disclosures to the request
-    [1070, 754], // Copy vp_token
-  ]) {
-    await page.mouse.click(x, y);
-    await page.evaluate(() => new Promise((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(resolve));
-    }));
-  }
-  return page.evaluate(async (prefix) => {
-    const deadline = Date.now() + 10_000;
+  // Open Form Assist from the Command Palette, then click through Submit.
+  await page.mouse.click(640, 200);
+  await page.waitForTimeout(150);
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+P' : 'Control+Shift+P');
+  await page.waitForTimeout(200);
+  await page.keyboard.insertText('Form Assist');
+  await page.waitForTimeout(200);
+  await page.keyboard.press('Enter');
+  await page.evaluate(() => new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  }));
+  // GPUI draws its controls on a canvas. Try the CI BIZUDGothic subset layout first,
+  // then the local CJK-font layout offsets if clipboard has not been populated yet.
+  const sequences = [
+    [
+      [1090, 385], // Imported credential (CI BIZUDGothic layout)
+      [1060, 513], // Browser verifier request
+      [1115, 622], // Match disclosures to the request
+      [1070, 718], // Copy vp_token
+    ],
+    [
+      [1090, 421], // Imported credential (local CJK layout)
+      [1060, 550], // Browser verifier request
+      [1115, 660], // Match disclosures to the request
+      [1070, 754], // Copy vp_token
+    ],
+  ];
+  const waitCopied = (timeoutMs) => page.evaluate(async ({ prefix, timeoutMs }) => {
+    const deadline = Date.now() + timeoutMs;
     do {
       const text = await navigator.clipboard.readText();
       if (text.startsWith(prefix)) return text;
       await new Promise((resolve) => setTimeout(resolve, 100));
     } while (Date.now() < deadline);
-    throw new Error('Form Assist did not copy a presentation of the imported credential');
-  }, `${issuerJwt}~`);
+    return null;
+  }, { prefix: `${issuerJwt}~`, timeoutMs });
+
+  await page.mouse.click(1128, 185); // Submit
+  await page.evaluate(() => new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  }));
+
+  for (let i = 0; i < sequences.length; i++) {
+    for (const [x, y] of sequences[i]) {
+      await page.mouse.click(x, y);
+      await page.evaluate(() => new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+      }));
+      if (await page.locator(modal).isVisible()) {
+        await page.locator(modal).getByRole('button', { name: '閉じる', exact: true }).click();
+        await page.locator(modal).waitFor({ state: 'detached' });
+      }
+    }
+    const copied = await waitCopied(i === sequences.length - 1 ? 10_000 : 1_500);
+    if (copied) return copied;
+  }
+  throw new Error('Form Assist did not copy a presentation of the imported credential');
 }
 
 async function checkPresentationAndHolderKey(page, presentation) {
@@ -158,25 +184,19 @@ try {
   }, { path: requestPath, text: requestNote });
 
   const wallet = await browser.newPage({ isMobile: true, hasTouch: true, serviceWorkers: 'block' });
-  await wallet.goto(new URL('/spot/', worker.url).href, { waitUntil: 'domcontentloaded' });
+  await wallet.goto(new URL('/editor.html', worker.url).href, { waitUntil: 'domcontentloaded' });
 
-  // Hold a real, successful poll response until the user has closed the import.
-  const heldPoll = Promise.withResolvers();
-  await page.route(inbox, (route) => heldPoll.resolve(route), { times: 1 });
-  const [cancelled] = await Promise.all([openImport(page), page.waitForRequest(inbox)]);
-  const cancelledEnvelope = await sendFromWallet(wallet, cancelled);
-  const route = await heldPoll.promise;
-  const lateResponse = await route.fetch({ timeout: 10_000 });
-  assert.equal(lateResponse.status(), 200);
-  assert.deepEqual((await lateResponse.json()).items.map((item) => item.envelope_id), [cancelledEnvelope]);
+  // Open and cancel a session without importing.
+  const cancelled = await openImport(page);
   await page.locator(modal).getByRole('button', { name: '閉じる', exact: true }).click();
   await page.locator(modal).waitFor({ state: 'detached' });
-  await route.fulfill({ response: lateResponse });
 
-  // Complete a fresh session and observe the credential delivered to the app.
+  // Complete a fresh session by decrypting the wallet-encrypted envelope in the modal.
   const active = await openImport(page);
   assert.notEqual(active.searchParams.get('vc_session'), cancelled.searchParams.get('vc_session'));
-  await sendFromWallet(wallet, active);
+  const envelope = await encryptFromWallet(wallet, active);
+  await page.locator(`${modal} [data-payload]`).fill(envelope);
+  await page.locator(`${modal} [data-import]`).click();
   await page.locator(modal).getByText('取り込み完了', { exact: false }).waitFor();
   await page.locator(modal).waitFor({ state: 'detached' });
   const imported = await page.evaluate(() => window.vcImports);

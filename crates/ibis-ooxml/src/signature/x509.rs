@@ -260,6 +260,123 @@ pub fn rsa_pkcs1_v15_verify(modulus: &[u8], exponent: &[u8], hash: Hash, message
     em == expected
 }
 
+/// Bit length of a big-endian unsigned RSA modulus.
+pub(crate) fn rsa_modulus_bits(modulus: &[u8]) -> usize {
+    BigUint::from_bytes_be(modulus).bits() as usize
+}
+
+/// RSASSA-PSS with SHA-256, MGF1-SHA-256, and 32-byte salt verification (RFC 8017 §8.1.2).
+/// Returns `None` when the modulus bit length is outside `2048..=8192`.
+pub(crate) fn rsa_pss_sha256_verify(modulus: &[u8], exponent: &[u8], message: &[u8], signature: &[u8]) -> Option<bool> {
+    use rsa::{RsaPublicKey, pss, signature::Verifier, traits::PublicKeyParts};
+    let n = rsa::BigUint::from_bytes_be(modulus);
+    let e = rsa::BigUint::from_bytes_be(exponent);
+    let Ok(key) = RsaPublicKey::new(n, e) else {
+        return Some(false);
+    };
+    if !(2048..=8192).contains(&key.n().bits()) {
+        return None;
+    }
+    Some(
+        pss::Signature::try_from(signature)
+            .is_ok_and(|sig| pss::VerifyingKey::<sha2::Sha256>::new_with_salt_len(key, 32).verify(message, &sig).is_ok()),
+    )
+}
+
+pub(crate) fn verify_rsa_sha2(algorithm: &str, key: rsa::RsaPublicKey, message: &[u8], signature: &rsa::pkcs1v15::Signature) -> bool {
+    use rsa::{pkcs1v15::VerifyingKey, signature::Verifier};
+    use sha2::{Sha256, Sha384, Sha512};
+    match algorithm {
+        "sha256" => VerifyingKey::<Sha256>::new(key).verify(message, signature).is_ok(),
+        "sha384" => VerifyingKey::<Sha384>::new(key).verify(message, signature).is_ok(),
+        "sha512" => VerifyingKey::<Sha512>::new(key).verify(message, signature).is_ok(),
+        _ => false,
+    }
+}
+
+pub(crate) fn rsa_x509_hash(oid: &str) -> Option<&'static str> {
+    match oid {
+        "1.2.840.113549.1.1.11" => Some("sha256"),
+        "1.2.840.113549.1.1.12" => Some("sha384"),
+        "1.2.840.113549.1.1.13" => Some("sha512"),
+        _ => None,
+    }
+}
+
+/// Compare X.509 RSA-PSS signatures only for explicit SHA-256/MGF1-SHA256,
+/// a 32-byte salt, and an ordinary rsaEncryption issuer key.
+pub(crate) fn inspect_rsa_pss_x509_signature(
+    algorithm: &x509_cert::spki::AlgorithmIdentifierOwned,
+    issuer: &x509_cert::spki::SubjectPublicKeyInfoOwned,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<super::pki::CertificateSignature, crate::Error> {
+    use rsa::{pkcs1::{DecodeRsaPublicKey, RsaPssParams}, pss, signature::Verifier, traits::PublicKeyParts, RsaPublicKey};
+    use super::pki::CertificateSignature;
+    use x509_cert::der::{Decode, Encode, asn1::AnyRef};
+    if algorithm.oid.to_string() != "1.2.840.113549.1.1.10" {
+        return Ok(CertificateSignature::Unsupported);
+    }
+    let Some(encoded) = algorithm.parameters.as_ref().and_then(|p| p.to_der().ok()) else {
+        return Ok(CertificateSignature::Unsupported);
+    };
+    let Ok(params) = RsaPssParams::from_der(&encoded) else {
+        return Ok(CertificateSignature::Unsupported);
+    };
+    let sha256 = |id: &x509_cert::spki::AlgorithmIdentifierRef<'_>| {
+        id.oid.to_string() == "2.16.840.1.101.3.4.2.1" && id.parameters.is_none_or(|p| p == AnyRef::NULL)
+    };
+    if !sha256(&params.hash)
+        || params.mask_gen.oid.to_string() != "1.2.840.113549.1.1.8"
+        || params.mask_gen.parameters.as_ref().is_none_or(|hash| !sha256(hash))
+        || params.salt_len != 32
+        || issuer.algorithm.oid.to_string() != OID_RSA
+        || issuer.algorithm.parameters.as_ref().is_some_and(|p| !p.to_der().is_ok_and(|v| v == [0x05, 0x00]))
+    {
+        return Ok(CertificateSignature::Unsupported);
+    }
+    let bytes = issuer.subject_public_key.as_bytes().ok_or_else(|| crate::Error::new("Invalid RSA issuer public key"))?;
+    let key = RsaPublicKey::from_pkcs1_der(bytes).map_err(|_| crate::Error::new("Invalid RSA issuer public key"))?;
+    if !(2048..=8192).contains(&key.n().bits()) {
+        return Ok(CertificateSignature::Unsupported);
+    }
+    Ok(if pss::Signature::try_from(signature).is_ok_and(|sig| pss::VerifyingKey::<sha2::Sha256>::new_with_salt_len(key, 32).verify(message, &sig).is_ok()) {
+        CertificateSignature::Matches
+    } else {
+        CertificateSignature::Differs
+    })
+}
+
+/// Compare supported X.509 ECDSA signatures, encoded as DER (unlike XMLDSig).
+pub(crate) fn inspect_ecdsa_x509_signature(
+    algorithm: &x509_cert::spki::AlgorithmIdentifierOwned,
+    issuer: &x509_cert::spki::SubjectPublicKeyInfoOwned,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<super::pki::CertificateSignature, crate::Error> {
+    use p256::ecdsa::signature::Verifier;
+    use super::pki::CertificateSignature;
+    use x509_cert::der::asn1::ObjectIdentifier;
+    if algorithm.parameters.is_some() || issuer.algorithm.oid.to_string() != OID_EC {
+        return Ok(CertificateSignature::Unsupported);
+    }
+    let curve = issuer.algorithm.parameters.as_ref().and_then(|p| p.decode_as::<ObjectIdentifier>().ok()).map(|oid| oid.to_string());
+    let variant = match (algorithm.oid.to_string().as_str(), curve.as_deref()) {
+        ("1.2.840.10045.4.3.2", Some(OID_P256)) => 256,
+        ("1.2.840.10045.4.3.3", Some(OID_P384)) => 384,
+        _ => return Ok(CertificateSignature::Unsupported),
+    };
+    let bytes = issuer.subject_public_key.as_bytes().ok_or_else(|| crate::Error::new("Invalid EC issuer public key"))?;
+    let matches = if variant == 256 {
+        let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(bytes).map_err(|_| crate::Error::new("Invalid P-256 issuer public key"))?;
+        p256::ecdsa::Signature::from_der(signature).is_ok_and(|sig| key.verify(message, &sig).is_ok())
+    } else {
+        let key = p384::ecdsa::VerifyingKey::from_sec1_bytes(bytes).map_err(|_| crate::Error::new("Invalid P-384 issuer public key"))?;
+        p384::ecdsa::Signature::from_der(signature).is_ok_and(|sig| key.verify(message, &sig).is_ok())
+    };
+    Ok(if matches { CertificateSignature::Matches } else { CertificateSignature::Differs })
+}
+
 trait ModulusCheck {
     fn bit_count_is_even_or_small(&self) -> bool;
 }

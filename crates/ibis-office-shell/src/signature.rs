@@ -26,6 +26,8 @@ pub type PkiInspectionJob = Box<dyn FnOnce() -> ibis_formats::pki::Inspection + 
 pub struct SignatureState {
     /// The file as opened has digital signatures.
     pub present: bool,
+    /// Signature discovery failed or structural relationships are malformed.
+    pub malformed: bool,
     /// The user answered OK to "saving makes the signatures invalid": not asked again for this file.
     pub save_acknowledged: bool,
     /// The same for an export (a PDF, an image, a copy in another format), which never carries the signatures.
@@ -46,13 +48,60 @@ const DETAIL_LINES: usize = 5;
 
 impl BaseEditor {
     /// Whether the file as opened has digital signatures.
+    pub(crate) fn can_sign_pdf(&self) -> bool {
+        self.has_document
+            && !self.loading
+            && self.host.read_only.is_none()
+            && crate::host::export_allowed("pdf")
+            && self
+                .presentation()
+                .pdf_bytes
+                .as_deref()
+                .is_some_and(|bytes| {
+                    bytes
+                        .get(..1024)
+                        .unwrap_or(bytes)
+                        .windows(5)
+                        .any(|header| header == b"%PDF-")
+                })
+    }
+
+    pub(crate) fn ooxml_signing_extension(&self) -> Option<&'static str> {
+        if !self.has_document || self.loading || self.host.read_only.is_some()
+            || self.protection_password.is_some() || self.structured_preview
+        {
+            return None;
+        }
+        let source = self.source.as_ref()?;
+        let name = self.current_file_name_str()?;
+        let extension = match source.kind() {
+            ibis_formats::Kind::Document => "docx",
+            ibis_formats::Kind::Workbook => "xlsx",
+            ibis_formats::Kind::Presentation => "pptx",
+            _ => return None,
+        };
+        std::path::Path::new(&name).extension()?.to_str()?
+            .eq_ignore_ascii_case(extension)
+            .then_some(extension)
+            .filter(|extension| crate::host::export_allowed(extension))
+    }
+
+    pub(crate) fn can_sign_ooxml(&self) -> bool {
+        self.ooxml_signing_extension().is_some()
+    }
+
     pub fn has_digital_signature(&self) -> bool {
         self.signature.present
     }
 
     /// The file just opened: remember whether it is signed (a cheap look at the two relationship parts; the check is made when asked).
     pub(crate) fn note_loaded_signatures(&mut self, source: &ibis_formats::Source) {
-        self.signature = SignatureState { present: source.has_signature(), ..SignatureState::default() };
+        let presence = source.signature_presence();
+        self.signature = SignatureState {
+            present: !matches!(presence, Ok(false)),
+            malformed: presence.is_err(),
+            ..SignatureState::default()
+        };
     }
 
     /// Before writing the file: if it is signed and what is written would not carry valid signatures, ask (OK or キャンセル) and

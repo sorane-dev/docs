@@ -66,6 +66,29 @@ Each `--call` is a separate run and nothing stays open afterward. Tools that tak
 
 A read result says which version was read in `revision`: the `kind` (`working_tree`, `git` or `open_document`), the `commit` for a Git read, and the `file_sha256` of the file. The state of an open document changes with each edit. A tool that changes a document or saves a file accepts `expected_revision`: the `state` an earlier result gave (or, for `app_save_document`, the `file_sha256` of the file you read). When the document or the file is no longer at that version, the call is refused with `revision_mismatch` and nothing is changed; read it again and redo the change.
 
+## Register and use OpenPGP public keys
+
+Create a dedicated directory you control and pass it to both the CLI and MCP server with `--openpgp-key-store <folder>`. Keep the public key file and documents to verify within an allowed directory.
+
+```sh
+ibisOffice --mcp --allow-dir . --openpgp-key-store "$KEY_STORE" \
+  --call app_add_openpgp_public_key \
+  --args '{"path":"sender.asc","fingerprint":"<independently confirmed full fingerprint>"}'
+
+ibisOffice --mcp --allow-dir . --openpgp-key-store "$KEY_STORE" --read-only \
+  --call app_list_openpgp_public_keys
+```
+
+To verify with a registered key, pass the document `path` and `registered_fingerprint` to `app_get_detached_signature`. Supply `signature_path` if the detached signature is stored elsewhere. A true `registered_key_matched` means the signature verifies against the selected primary key or a validated signing subkey. The result includes the registered primary fingerprint and the actual signing key fingerprint. Verification checks expiry and local self-issued revocation information for both primary keys and signing subkeys. It also checks the signing subkey binding when applicable. Confirm the signer’s identity and obtain current revocation information separately.
+
+Use `app_update_openpgp_public_key` with the same arguments as registration to merge a new export for the same fingerprint. The store retains earlier signatures, including revocations. Use `app_export_openpgp_public_key` with the full `fingerprint` to retrieve the stored ASCII-armored public key.
+
+## OpenPGP encrypted envelopes
+
+Desktop Docs and `app_export_decrypted_envelope` can open integrity-protected GnuPG password envelopes (SEIPD v1) in addition to the RFC 9580 v6 password profile. Supply the password to the existing open dialog or decryption tool.
+
+For GnuPG-compatible recipient encryption, register each recipient's v4 public certificate in the configured store. Supply their full primary fingerprints as `registered_recipients` to `app_export_encrypted_envelope`, and choose a new `.gpg`, `.pgp`, or `.asc` output path. The tool selects eligible RSA or ECDH encryption keys and returns both the primary fingerprints and the encryption key fingerprints. Recipients can decrypt the result with their private keys in GnuPG.
+
 ## Sharing a workflow across coding agents
 
 The repository's [ibis-office skill](../.agents/skills/ibis-office/SKILL.md) covers both files on disk and the Assistant in an open GUI window. Copy the whole `.agents/skills/ibis-office/` directory to a client skill location to keep its references and sample input together. [Connection examples for Codex, OpenCode and Claude Code](../.agents/skills/ibis-office/references/mcp-setup.md)
@@ -194,6 +217,7 @@ The tools do not correspond one to one to the menu commands: they cover reading 
 - `pdf_redact`: Irreversible FOI PDF redaction—surgically removes matching glyphs (by `boxes`, text `queries`, PII `presets`, or an editable `.sorane-redact.json` draft via `project_path`), recursively redacts Form XObjects, destructively blacks out overlapping embedded/inline image pixels (including `/CCITTFaxDecode`, `/JBIG2Decode`, `/JPXDecode`, `/LZWDecode`, and `/SMask` alpha-silhouette destruction), removes intersecting vector paths, purges off-CropBox hidden content, `/Thumb`, `/ActualText`, all `/Annots`, and metadata, and unlocks encrypted inputs via `password` into an unencrypted single-revision full rewrite. Supports statutory `law_profile` / `.sorane/foi-reasons.yaml`, mandatory post-redaction zero-leak verification (`verify` enabled by default), white non-disclosure reason-code stamping (`reason_label` / `use_suggested_reasons`), privacy-safe audit certificate JSON (`audit_output_path`), and official Non-Disclosure Schedule export (`schedule_csv_path` / `schedule_markdown_path` / `schedule_xlsx_path`).
 - `app_get_foi_readiness`: Run an independent pre-disclosure forensic checklist verifying single-revision status, unencrypted status, absence of `/Info`, XMP `/Metadata`, `/Thumb`, `/PieceInfo`, `/EmbeddedFiles`, `/AcroForm`, `/Outlines`, `/StructTreeRoot`, `/Annots`, `/ActualText`, and zero residual PII (without echoing raw PII).
 - `app_export_foi_review_pdf`: Generate a non-destructive approval review PDF overlaying translucent crimson boxes, solid red borders, statutory reason pill tags, and a review-only warning banner while keeping original text readable underneath (accepting optional `password` for encrypted inputs), with optional `.sorane-redact.json` draft and Non-Disclosure Schedule (`.csv`/`.md`/`.xlsx`) export.
+- `app_preflight_egov_submission`: Run local pre-submission preflight checks on e-Gov electronic filing files or packages (size limit `<= 100 MiB`, filename constraints, PDF/ZIP/Office password/encryption detection, magic-byte consistency, digital signature / XMLDSig status, and 12-digit My Number hint).
 - `app_export_foi_batch_redaction`: Batch-redact a folder (`input_dir`) or list (`input_paths`) of PDFs with forensic FOI defaults, zero-leak verification, and readiness checks, writing redacted PDFs, per-file `*.audit.json`, `batch-summary.json`, and combined `non-disclosure-schedule.{csv,md,xlsx}` into `output_dir`.
 
 ### Pre-publication risk inspection & sanitization (`doc_*`)

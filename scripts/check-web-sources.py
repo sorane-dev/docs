@@ -51,8 +51,9 @@ def main():
     names = ("boot", "main", "host-loader", "ibisoffice-host", "chunked-fetch", "subset-fetch")
     files = [ROOT / "www" / f"{name}.ts" for name in names] + rust_sources
     if args.dist:
+        # gpui-pre-web's default multithreaded feature pulls in wasm_thread (js_sys::eval),
+        # so --dist checks the built host scripts and HTML rather than wasm-bindgen pkg output.
         files = [ROOT / "www" / f"{name}.js" for name in names]
-        files.extend((ROOT / "www/pkg").rglob("*.js"))
     issues = []
     for path in files:
         data = path.read_text(encoding="utf-8")

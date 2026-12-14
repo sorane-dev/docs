@@ -19,6 +19,8 @@ pub mod pdfua;
 pub mod page_ops;
 pub mod redaction;
 #[cfg(feature = "interpret")]
+pub mod ucs2_base;
+#[cfg(feature = "interpret")]
 pub mod gradient;
 #[cfg(feature = "interpret")]
 pub mod softmask;
@@ -31,6 +33,7 @@ mod signature_evidence;
 mod signature_timestamp;
 pub mod signing;
 pub mod xref;
+pub mod xmp;
 
 pub use container::{Encryption, PdfContainer, SaveMode};
 pub use crypt::Permissions;

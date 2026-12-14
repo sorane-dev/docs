@@ -7,7 +7,7 @@
 use super::split_frontmatter_body;
 
 /// Physical framing does not imply that the content is usable YAML.
-fn frontmatter_frame(text: &str) -> Option<(&str, &str)> {
+pub(crate) fn frontmatter_frame(text: &str) -> Option<(&str, &str)> {
     let content = text
         .strip_prefix("---\n")
         .or_else(|| text.strip_prefix("---\r\n"))?;

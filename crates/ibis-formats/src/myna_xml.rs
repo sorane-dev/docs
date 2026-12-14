@@ -465,6 +465,222 @@ pub fn open_workbook(data: &[u8]) -> Result<Opened, Error> {
     Err(Error::new("Unsupported MynaPortal / MHLW XML format"))
 }
 
+fn myna_truncate(s: &str, max_chars: usize) -> String {
+    let mut iter = s.chars();
+    let collected: String = iter.by_ref().take(max_chars).collect();
+    if iter.next().is_some() {
+        format!("{collected}…")
+    } else {
+        collected
+    }
+}
+
+/// Render a MynaPortal / MHLW XML or ZIP document as a form-layout SVG preview.
+pub fn to_svg(data: &[u8]) -> Result<String, Error> {
+    if data.starts_with(b"PK\x03\x04") {
+        let archive = Archive::new(data)?;
+        let mut names = archive.names();
+        names.sort();
+        for name in names.into_iter().take(256) {
+            if name.to_ascii_lowercase().ends_with(".xml")
+                && let Ok(Some(bytes)) = archive.read(&name)
+                && is_myna_xml(&bytes)
+            {
+                return to_svg(&bytes);
+            }
+        }
+        return Err(Error::new("MynaPortal ZIP contains no readable XML documents"));
+    }
+
+    let text = decode_xml_bytes(data);
+    let doc = parse_xml_bounded(
+        &text,
+        "MynaPortal XML",
+        DEFAULT_MAX_XML_BYTES,
+        DEFAULT_MAX_XML_NODES,
+    )?;
+    let root = doc.root_element();
+    let sigs = inspect_signatures(&doc);
+    let checks = crate::xmldsig::verify_xml_signatures(text.as_bytes());
+
+    let (badge_bg, badge_text) = if sigs.is_empty() {
+        ("#475569", "XML署名なし".to_string())
+    } else if checks
+        .iter()
+        .any(|c| matches!(c.signature_check, crate::xmldsig::XmlSigCheck::Mismatch))
+    {
+        ("#dc2626", "XML署名: 不一致".to_string())
+    } else if checks
+        .iter()
+        .any(|c| matches!(c.signature_check, crate::xmldsig::XmlSigCheck::Match))
+    {
+        ("#15803d", "XML署名: 一致".to_string())
+    } else {
+        ("#b45309", format!("XML署名あり ({}件)", sigs.len()))
+    };
+
+    let (header_title, card_title, sub_left_1, sub_left_2, sub_right_1, sub_right_2, col1, col2, rows_data): (
+        &str,
+        String,
+        String,
+        String,
+        String,
+        String,
+        &str,
+        &str,
+        Vec<(String, String)>,
+    ) = if is_tokutei_kenshin_xml(data) {
+        let title = first_text(root, "title").unwrap_or_else(|| "特定健康診査結果".to_string());
+        let facility = root
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "representedOrganization")
+            .and_then(|n| first_text(n, "name"))
+            .unwrap_or_else(|| "-".to_string());
+        let effective = root
+            .children()
+            .find(|n| n.is_element() && n.tag_name().name() == "effectiveTime")
+            .and_then(|n| n.attribute("value"))
+            .unwrap_or("-")
+            .to_string();
+        let mut obs_rows = Vec::new();
+        for obs in root
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == "observation")
+            .take(16)
+        {
+            let code_node = obs
+                .children()
+                .find(|n| n.is_element() && n.tag_name().name() == "code");
+            let label = code_node
+                .and_then(|n| n.attribute("displayName").or_else(|| n.attribute("code")))
+                .unwrap_or("-")
+                .to_string();
+            let val_node = obs
+                .children()
+                .find(|n| n.is_element() && n.tag_name().name() == "value");
+            let value = val_node
+                .and_then(|n| {
+                    n.attribute("value").map(|v| {
+                        let u = n.attribute("unit").unwrap_or("");
+                        if u.is_empty() { v.to_string() } else { format!("{v} {u}") }
+                    })
+                })
+                .or_else(|| val_node.and_then(|n| n.text()).map(|t| t.trim().to_string()))
+                .unwrap_or_else(|| "-".to_string());
+            obs_rows.push((label, value));
+        }
+        (
+            "マイナポータル / 特定健診 CDA XML",
+            title,
+            format!("健診機関: {facility}"),
+            format!("検査項目数: {}件", obs_rows.len()),
+            format!("実施日: {effective}"),
+            "規格: HL7 CDA R2".to_string(),
+            "検査項目",
+            "測定値",
+            obs_rows,
+        )
+    } else {
+        let mut med_rows = Vec::new();
+        for node in doc.root_element().descendants().filter(|n| n.is_element()) {
+            let is_record = node
+                .children()
+                .filter(|c| c.is_element())
+                .any(|c| c.tag_name().name() == "受診年月" || c.tag_name().name() == "医療機関等名称");
+            if is_record
+                && let (Some(ym), Some(fac)) = (first_text(node, "受診年月"), first_text(node, "医療機関等名称"))
+            {
+                let paid = first_text(node, "支払った医療費の額")
+                    .or_else(|| first_text(node, "窓口負担額"))
+                    .unwrap_or_else(|| "-".to_string());
+                med_rows.push((format!("{ym} / {fac}"), format!("{paid} 円")));
+                if med_rows.len() >= 16 {
+                    break;
+                }
+            }
+        }
+        (
+            "マイナポータル / 医療費通知情報 XML",
+            "医療費通知情報".to_string(),
+            format!("抽出明細数: {}件", med_rows.len()),
+            format!("ルート要素: <{}>", root.tag_name().name()),
+            "用途: e-Tax / 確定申告控除".to_string(),
+            "形式: 医療費通知 XML".to_string(),
+            "受診年月 / 医療機関",
+            "支払医療費",
+            med_rows,
+        )
+    };
+
+    let rows = rows_data.len().max(1);
+    let width = 800.0;
+    let table_top = 188.0;
+    let row_h = 28.0;
+    let height = (table_top + rows as f64 * row_h + 44.0).max(320.0);
+
+    let mut canvas = crate::format_util::SvgCanvas::new(width, height, "#f8fafc")
+        .with_header(header_title, 40.0, "#0f172a");
+    let body = canvas.body_mut();
+
+    let _ = writeln!(
+        body,
+        "<rect x=\"604\" y=\"8\" width=\"180\" height=\"24\" rx=\"12\" fill=\"{badge_bg}\"/>\n\
+         <text x=\"694\" y=\"24\" text-anchor=\"middle\" fill=\"#ffffff\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\">{}</text>",
+        crate::format_util::escape_xml(&badge_text)
+    );
+    let _ = writeln!(
+        body,
+        "<rect x=\"20\" y=\"54\" width=\"760\" height=\"116\" rx=\"6\" fill=\"#ffffff\" stroke=\"#cbd5e1\" stroke-width=\"1\"/>\n\
+         <text x=\"36\" y=\"80\" fill=\"#0f172a\" font-family=\"sans-serif\" font-size=\"16\" font-weight=\"bold\">{}</text>\n\
+         <text x=\"36\" y=\"106\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>\n\
+         <text x=\"36\" y=\"128\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>\n\
+         <text x=\"420\" y=\"106\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>\n\
+         <text x=\"420\" y=\"128\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>",
+        crate::format_util::escape_xml(&myna_truncate(&card_title, 44)),
+        crate::format_util::escape_xml(&myna_truncate(&sub_left_1, 34)),
+        crate::format_util::escape_xml(&myna_truncate(&sub_left_2, 34)),
+        crate::format_util::escape_xml(&myna_truncate(&sub_right_1, 32)),
+        crate::format_util::escape_xml(&myna_truncate(&sub_right_2, 32)),
+    );
+    let _ = writeln!(
+        body,
+        "<rect x=\"20\" y=\"{table_top:.0}\" width=\"760\" height=\"26\" fill=\"#e2e8f0\"/>\n\
+         <text x=\"32\" y=\"{:.0}\" fill=\"#1e293b\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\">{}</text>\n\
+         <text x=\"460\" y=\"{:.0}\" fill=\"#1e293b\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\">{}</text>",
+        table_top + 17.0,
+        crate::format_util::escape_xml(col1),
+        table_top + 17.0,
+        crate::format_util::escape_xml(col2),
+    );
+
+    if rows_data.is_empty() {
+        let y = table_top + 26.0;
+        let _ = writeln!(
+            body,
+            "<rect x=\"20\" y=\"{y:.0}\" width=\"760\" height=\"{row_h:.0}\" fill=\"#ffffff\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>\n\
+             <text x=\"32\" y=\"{:.0}\" fill=\"#64748b\" font-family=\"sans-serif\" font-size=\"11\">(表示可能な項目がありません)</text>",
+            y + 18.0
+        );
+    } else {
+        for (idx, (k, v)) in rows_data.iter().enumerate() {
+            let y = table_top + 26.0 + idx as f64 * row_h;
+            let fill = if idx % 2 == 0 { "#ffffff" } else { "#f8fafc" };
+            let _ = writeln!(
+                body,
+                "<rect x=\"20\" y=\"{y:.0}\" width=\"760\" height=\"{row_h:.0}\" fill=\"{fill}\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>\n\
+                 <text x=\"32\" y=\"{:.0}\" fill=\"#475569\" font-family=\"sans-serif\" font-size=\"11\">{}</text>\n\
+                 <text x=\"460\" y=\"{:.0}\" fill=\"#0f172a\" font-family=\"sans-serif\" font-size=\"11\">{}</text>",
+                y + 18.0,
+                crate::format_util::escape_xml(&myna_truncate(k, 42)),
+                y + 18.0,
+                crate::format_util::escape_xml(&myna_truncate(v, 30))
+            );
+        }
+    }
+
+    Ok(canvas.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,5 +753,10 @@ mod tests {
         assert!(md.contains("2 件"));
         assert!(md.contains("4650 円"));
         assert!(md.contains("東京中央病院"));
+
+        let svg = to_svg(xml).unwrap();
+        assert!(svg.starts_with("<svg "));
+        assert!(svg.contains("医療費通知情報"));
+        assert!(svg.contains("東京中央病院"));
     }
 }

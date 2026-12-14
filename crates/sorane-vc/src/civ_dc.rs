@@ -840,6 +840,7 @@ pub fn issue_mynumber_mdoc(
     let opts = MdocOptions {
         doc_type: MYNUMBER_MDOC_DOCTYPE.to_string(),
         name_space: MYNUMBER_MDOC_NAMESPACE.to_string(),
+        ..MdocOptions::default()
     };
     issue_mdoc(&bindings, &opts, issuer_key)
 }
@@ -859,6 +860,7 @@ pub fn issue_drivers_license_mdoc(
     let opts = MdocOptions {
         doc_type: DRIVERS_LICENSE_MDOC_DOCTYPE.to_string(),
         name_space: DRIVERS_LICENSE_MDOC_NAMESPACE.to_string(),
+        ..MdocOptions::default()
     };
     issue_mdoc(&bindings, &opts, issuer_key)
 }
@@ -878,6 +880,7 @@ pub fn issue_passport_mdoc(
     let opts = MdocOptions {
         doc_type: PASSPORT_MDOC_DOCTYPE.to_string(),
         name_space: PASSPORT_MDOC_NAMESPACE.to_string(),
+        ..MdocOptions::default()
     };
     issue_mdoc(&bindings, &opts, issuer_key)
 }
@@ -1625,8 +1628,8 @@ mod tests {
 
     #[test]
     fn issue_mynumber_sd_jwt_selective_disclosure_hides_binding_proof_when_omitted() {
-        let issuer = Es256KeyPair::demo_issuer_key();
-        let holder = Es256KeyPair::demo_holder_key();
+        let issuer = crate::demo_issuer_key();
+        let holder = crate::demo_holder_key();
         let passkey_jwk = Es256KeyPair::from_secret_bytes([7u8; 32])
             .unwrap()
             .to_public_jwk();

@@ -292,6 +292,8 @@ fn render_preview_with_graph(preview: Preview, graph: Option<&str>) -> Result<Op
                                     style: BorderStyle::Single,
                                     space: 6,
                                     art: None,
+                                    auto: false,
+                                    theme: None,
                                 })),
                             ],
                             ..Default::default()
@@ -387,6 +389,8 @@ fn render_preview_with_graph(preview: Preview, graph: Option<&str>) -> Result<Op
                                     style: BorderStyle::Single,
                                     space: 8,
                                     art: None,
+                                    auto: false,
+                                    theme: None,
                                 })),
                             ],
                             ..Default::default()
@@ -456,6 +460,8 @@ fn render_preview_with_graph(preview: Preview, graph: Option<&str>) -> Result<Op
                                     style: BorderStyle::Single,
                                     space: 6,
                                     art: None,
+                                    auto: false,
+                                    theme: None,
                                 })),
                             ],
                             ..Default::default()
@@ -673,6 +679,8 @@ fn build_kv_paragraph(
         style: BorderStyle::Single,
         space: 6,
         art: None,
+        auto: false,
+        theme: None,
     }));
     Block::Paragraph(FlowParagraph {
         id: fresh_id(),
@@ -704,6 +712,8 @@ fn build_styled_table(
         style: BorderStyle::Single,
         space: 0,
         art: None,
+        auto: false,
+        theme: None,
     };
 
     let make_cell = |text: &str, style: FlowRunStyle, shading: Option<Rgb>, fresh: &mut dyn FnMut() -> u32| {
@@ -770,14 +780,6 @@ fn build_styled_table(
         borders: [Some(Some(border)); 6],
         style: Some(TableStyleRef {
             id: "TableGrid".to_string(),
-            look: TableLook {
-                first_row: true,
-                last_row: false,
-                first_column: false,
-                last_column: false,
-                no_hband: false,
-                no_vband: true,
-            },
             row_band: 1,
             col_band: 1,
         }),

@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) ibis inc.
+// Additional terms under AGPL-3.0 section 7(b): see NOTICE.
+// Written by masanork (sorane-dev/docs cd9953f2, under the ibisOffice CLA); modified by ibis inc. for this tree (#376): the navigation document is not
+// in the text (D4), a link into a cell goes to its table, a table in a cell is its text, and the chapters of another direction are sections of the model.
 use ibis_formats::{
     epub,
     ibis_ooxml::zip::{EntryMeta, Writer},
@@ -70,7 +75,7 @@ fn opens_reflowable_epub_with_editable_ruby_images_and_footnotes() {
     assert!(epub::is_epub(&bytes));
     let md = epub::to_markdown(&bytes).unwrap();
     assert!(md.find("# 第一章").unwrap() < md.find("# 第二章").unwrap());
-    assert!(md.contains("[第一章へのリンク](#epub2)"));
+    assert!(!md.contains("第一章へのリンク"), "the table of contents of the navigation document is not text");
     assert!(md.contains("{山路|やまみち}の脚注[^1]"));
     assert!(md.contains("![検証画像](data:image/png;base64,"));
     assert!(md.contains("外部画像"));
@@ -91,47 +96,33 @@ fn opens_reflowable_epub_with_editable_ruby_images_and_footnotes() {
     };
     let main = xml_part("word/document.xml");
     assert!(main.contains("<w:ruby>"));
-    assert!(main.contains("w:anchor=\"epub2\""));
     assert!(main.contains("w:name=\"epub2\""));
     assert!(main.contains("<w:drawing"));
-    assert!(main.contains("cx=\"114300\""));
-    assert!(main.contains("cy=\"85725\""));
-    assert!(md.contains("{width=12px height=9px}"));
+    // 12 x 9 pixels: made 10 points on its shorter side, the proportion kept (13.33 pt x 10 pt).
+    let extent = main.split("<wp:extent ").nth(1).unwrap();
+    let number = |name: &str| extent.split(&format!("{name}=\"")).nth(1).unwrap().split('"').next().unwrap().parse::<f64>().unwrap();
+    assert_eq!(number("cy"), 127000.0);
+    assert!((number("cx") / number("cy") - 12.0 / 9.0).abs() < 0.001, "{}", number("cx"));
     assert!(main.contains("w:name=\"epub3\""));
     assert!(main.contains("w:anchor=\"epub3\""));
     let tree = roxmltree::Document::parse(&main).unwrap();
     let table = tree.descendants().find(|n| n.has_tag_name("tbl")).unwrap();
-    let cell = table
+    // The link to the cell goes to the bookmark just before its table.
+    let link = tree
         .descendants()
-        .find(|n| {
-            n.has_tag_name("tc")
-                && n.descendants()
-                    .any(|n| n.is_text() && n.text() == Some("甲"))
-        })
+        .find(|n| n.has_tag_name("hyperlink") && n.descendants().any(|t| t.is_text() && t.text() == Some("セルへのリンク")))
         .unwrap();
-    let bookmark = cell
-        .descendants()
-        .find(|n| n.has_tag_name("bookmarkStart"))
-        .unwrap();
-    let name = bookmark
-        .attributes()
-        .find(|a| a.name() == "name")
-        .unwrap()
-        .value();
-    assert!(main.contains(&format!("w:anchor=\"{name}\"")));
+    let name = link.attributes().find(|a| a.name() == "anchor").unwrap().value();
+    let before_table = table.prev_sibling_element().unwrap();
+    assert!(before_table.descendants().any(|n| n.has_tag_name("bookmarkStart") && n.attributes().any(|a| a.name() == "name" && a.value() == name)));
     assert!(main.contains("<w:tbl>"));
     assert!(main.contains("w:gridSpan"));
-    assert_eq!(
-        table
-            .descendants()
-            .filter(|n| n.has_tag_name("tbl"))
-            .count(),
-        2
-    );
-    assert!(main.contains("内側"));
+    // The table in the cell is its text, the cells of its row apart by " / ".
+    assert_eq!(table.descendants().filter(|n| n.has_tag_name("tbl")).count(), 1);
+    assert!(md.contains("内側 / {山路"), "{md}");
+    assert!(main.contains("内側 / "));
     assert!(main.contains("w:vMerge"));
     assert!(main.contains("tbRl"));
-    assert!(md.contains("direction: vertical"));
     let footnotes = xml_part("word/footnotes.xml");
     assert!(footnotes.contains("旧形式の脚注。"));
     assert!(!main.contains("旧形式の脚注。"));
@@ -144,20 +135,21 @@ fn rejects_fixed_layout() {
 }
 
 #[test]
-fn mixed_writing_directions_survive_markdown_and_docx_round_trip() {
-    let bytes = book(false, true);
-    let md = epub::to_markdown(&bytes).unwrap();
-    assert!(md.contains(r#"::: section {"break":"next-page","direction":"vertical"}"#));
-    let docx = epub::to_docx(&bytes).unwrap();
-    let exported = ibis_formats::markdown::export_docx_to_markdown(&docx).unwrap();
-    assert!(exported.contains(r#""direction":"vertical""#));
-    assert!(exported.contains("<!-- docx-bookmark:"));
-    assert!(exported.contains("<!-- nested-table:"));
-    let reopened =
-        ibis_formats::markdown::import_markdown_to_docx_bytes(exported.as_bytes()).unwrap();
-    let opened = ibis_formats::open(reopened).unwrap();
+fn mixed_writing_directions_survive_the_docx_round_trip() {
+    // The first chapter vertical, the second horizontal: the first ends a vertical section on its own page, the document's (last) section is horizontal.
+    let docx = epub::to_docx(&book(false, true)).unwrap();
+    let opened = ibis_formats::open(docx).unwrap();
     let flow = opened.presentation.flow.unwrap();
     assert_eq!(flow.page.direction, ibis_doc_model::CellDirection::LrTb);
-    assert!(flow.body.iter().any(|block| matches!(block, ibis_doc_model::Block::Paragraph(p)
-        if p.section.as_ref().is_some_and(|section| section.page.direction == ibis_doc_model::CellDirection::TbRl))));
+    let ends: Vec<_> = flow
+        .body
+        .iter()
+        .filter_map(|block| match block {
+            ibis_doc_model::Block::Paragraph(p) if p.section_break != ibis_doc_model::SectionBreak::None => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0].section_break, ibis_doc_model::SectionBreak::NextPage);
+    assert_eq!(ends[0].section.as_ref().unwrap().page.direction, ibis_doc_model::CellDirection::TbRl);
 }
