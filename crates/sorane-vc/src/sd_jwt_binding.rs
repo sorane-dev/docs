@@ -430,7 +430,9 @@ impl<'a> JsonParser<'a> {
                 return Err("expected ':' after object key".to_string());
             }
             let val = self.parse_value(depth)?;
-            map.insert(key, val);
+            if map.insert(key, val).is_some() {
+                return Err("Duplicate JSON object key".into());
+            }
             self.skip_ws();
             match self.next_byte()? {
                 b',' => continue,

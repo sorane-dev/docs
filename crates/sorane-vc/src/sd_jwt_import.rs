@@ -42,6 +42,8 @@ pub struct ParsedCredential {
     pub kb_sd_hash_valid: Option<bool>,
     pub digests_verified: usize,
     pub digests_total: usize,
+    pub unreferenced_disclosures: usize,
+    pub repeated_disclosures: usize,
     pub claims: Vec<ParsedClaim>,
 }
 
@@ -349,6 +351,11 @@ fn parse_ymd(s: &str) -> Option<(i64, i64, i64)> {
 fn parse_p256_public_coords_from_jwk(jwk_json: &str) -> Option<([u8; 32], [u8; 32])> {
     let val = ClaimValue::parse_json(jwk_json).ok()?;
     let obj = val.as_object()?;
+    if obj.get("kty").and_then(ClaimValue::as_str) != Some("EC")
+        || obj.get("crv").and_then(ClaimValue::as_str) != Some("P-256")
+    {
+        return None;
+    }
     let x_b64 = obj.get("x").and_then(ClaimValue::as_str)?;
     let y_b64 = obj.get("y").and_then(ClaimValue::as_str)?;
     let x_vec = base64url_decode(x_b64)?;
@@ -376,11 +383,17 @@ pub fn parse_sd_jwt(
     if trimmed.is_empty() {
         return Err("empty SD-JWT input".to_string());
     }
+    if !trimmed.contains('~') {
+        return Err("SD-JWT must contain at least one '~' separator".to_string());
+    }
     let parts: Vec<&str> = trimmed.split('~').collect();
     if parts.is_empty() || parts[0].is_empty() {
         return Err("missing issuer-signed JWT".to_string());
     }
     let issuer_jwt = parts[0];
+    if issuer_jwt.contains(char::is_whitespace) {
+        return Err("issuer JWT contains unexpected whitespace".to_string());
+    }
     let jwt_segs: Vec<&str> = issuer_jwt.split('.').collect();
     if jwt_segs.len() != 3 {
         return Err("issuer JWT must have 3 dot-separated segments".to_string());
@@ -399,6 +412,9 @@ pub fn parse_sd_jwt(
         std::str::from_utf8(&payload_bytes).map_err(|_| "JWT payload is not UTF-8".to_string())?;
 
     let header_val = ClaimValue::parse_json(header_str)?;
+    let header_obj = header_val
+        .as_object()
+        .ok_or_else(|| "JWT header must be a JSON object".to_string())?;
     let payload_val = ClaimValue::parse_json(payload_str)?;
     let payload_obj = payload_val
         .as_object()
@@ -406,47 +422,67 @@ pub fn parse_sd_jwt(
 
     // Optional ES256 signature verification
     let signing_input = format!("{}.{}", jwt_segs[0], jwt_segs[1]);
-    let pub_coords = issuer_jwk_json
-        .and_then(parse_p256_public_coords_from_jwk)
-        .or_else(|| {
-            header_val
-                .as_object()
-                .and_then(|h| h.get("jwk"))
-                .map(ClaimValue::to_json)
-                .and_then(|j| parse_p256_public_coords_from_jwk(&j))
-        });
-
-    let signature_valid = if let Some((px, py)) = pub_coords {
-        if sig_bytes.len() == 64 {
-            let mut sig = [0u8; 64];
-            sig.copy_from_slice(&sig_bytes);
-            Some(verify_es256(&px, &py, signing_input.as_bytes(), &sig))
-        } else {
-            Some(false)
+    let alg_ok = header_obj.get("alg").and_then(ClaimValue::as_str) == Some("ES256");
+    let signature_valid = match issuer_jwk_json {
+        Some(jwk_json) => {
+            // Never fall back to untrusted header.jwk or demo_issuer_key() when caller supplied an explicit JWK.
+            if alg_ok
+                && sig_bytes.len() == 64
+                && let Some((px, py)) = parse_p256_public_coords_from_jwk(jwk_json)
+            {
+                let mut sig = [0u8; 64];
+                sig.copy_from_slice(&sig_bytes);
+                Some(verify_es256(&px, &py, signing_input.as_bytes(), &sig))
+            } else {
+                Some(false)
+            }
         }
-    } else if sig_bytes.len() == 64 {
-        // Check against built-in demo issuer key if no explicit JWK was provided
-        let demo = Es256KeyPair::demo_issuer_key();
-        let mut sig = [0u8; 64];
-        sig.copy_from_slice(&sig_bytes);
-        if verify_es256(&demo.x, &demo.y, signing_input.as_bytes(), &sig) {
-            Some(true)
-        } else {
-            None
+        None => {
+            if alg_ok && sig_bytes.len() == 64 {
+                let mut sig = [0u8; 64];
+                sig.copy_from_slice(&sig_bytes);
+                if let Some((px, py)) = header_obj
+                    .get("jwk")
+                    .map(ClaimValue::to_json)
+                    .and_then(|j| parse_p256_public_coords_from_jwk(&j))
+                {
+                    Some(verify_es256(&px, &py, signing_input.as_bytes(), &sig))
+                } else {
+                    let demo = Es256KeyPair::demo_issuer_key();
+                    if verify_es256(&demo.x, &demo.y, signing_input.as_bytes(), &sig) {
+                        Some(true)
+                    } else {
+                        None
+                    }
+                }
+            } else {
+                None
+            }
         }
-    } else {
-        None
     };
 
     // Parse disclosures and optional trailing KB-JWT
     let mut disclosures_by_digest: BTreeMap<String, (Option<String>, ClaimValue)> = BTreeMap::new();
     let mut kb_sd_hash_valid: Option<bool> = None;
+    let mut repeated_disclosures = 0usize;
 
     let trailing = &parts[1..];
+    if trailing
+        .last()
+        .is_some_and(|last| !last.is_empty() && !last.contains('.'))
+    {
+        return Err("SD-JWT without Key Binding JWT must end with '~'".to_string());
+    }
     for (idx, part) in trailing.iter().enumerate() {
-        let p = part.trim();
+        let p = *part;
+        if p.contains(char::is_whitespace) {
+            return Err(format!("disclosure #{idx} contains unexpected whitespace"));
+        }
         if p.is_empty() {
-            continue;
+            if idx + 1 == trailing.len() {
+                continue;
+            }
+            return Err("empty disclosure segment in SD-JWT".to_string());
         }
         // Last non-empty part containing '.' is a Key Binding JWT
         if idx == trailing.len() - 1 && p.contains('.') {
@@ -464,6 +500,8 @@ pub fn parse_sd_jwt(
                 let sd_jwt_with_tilde = &trimmed[..=without_kb_end];
                 let expected_hash = base64url_encode(&sha256(sd_jwt_with_tilde.as_bytes()));
                 kb_sd_hash_valid = Some(sd_hash == expected_hash);
+            } else {
+                kb_sd_hash_valid = Some(false);
             }
             continue;
         }
@@ -476,6 +514,9 @@ pub fn parse_sd_jwt(
         let arr = disc_val
             .as_array()
             .ok_or_else(|| format!("disclosure #{idx} must be a JSON array"))?;
+        if arr.first().and_then(ClaimValue::as_str).is_none() {
+            return Err(format!("disclosure #{idx} salt must be a string"));
+        }
         let digest = base64url_encode(&sha256(p.as_bytes()));
         match arr.len() {
             3 => {
@@ -483,10 +524,20 @@ pub fn parse_sd_jwt(
                     .as_str()
                     .ok_or_else(|| format!("disclosure #{idx} claim name must be a string"))?
                     .to_string();
-                disclosures_by_digest.insert(digest, (Some(name), arr[2].clone()));
+                if name == "_sd" || name == "..." {
+                    return Err(format!("disclosure #{idx} uses reserved claim name '{name}'"));
+                }
+                if disclosures_by_digest
+                    .insert(digest, (Some(name), arr[2].clone()))
+                    .is_some()
+                {
+                    repeated_disclosures += 1;
+                }
             }
             2 => {
-                disclosures_by_digest.insert(digest, (None, arr[1].clone()));
+                if disclosures_by_digest.insert(digest, (None, arr[1].clone())).is_some() {
+                    repeated_disclosures += 1;
+                }
             }
             _ => {
                 return Err(format!(
@@ -510,11 +561,13 @@ pub fn parse_sd_jwt(
     let mut claims = Vec::new();
     let mut digests_verified = 0usize;
     let mut digests_total = 0usize;
+    let mut seen_digests = BTreeSet::new();
 
     collect_sd_jwt_object(
         payload_obj,
         &[],
         &mut disclosures_by_digest,
+        &mut seen_digests,
         &mut claims,
         &mut digests_verified,
         &mut digests_total,
@@ -528,14 +581,32 @@ pub fn parse_sd_jwt(
         kb_sd_hash_valid,
         digests_verified,
         digests_total,
+        unreferenced_disclosures: disclosures_by_digest.len(),
+        repeated_disclosures,
         claims,
     })
+}
+
+fn contains_sd_markers(value: &ClaimValue, depth: usize) -> bool {
+    if depth >= 64 {
+        return false;
+    }
+    match value {
+        ClaimValue::Object(map) => {
+            map.contains_key("_sd")
+                || map.contains_key("...")
+                || map.values().any(|v| contains_sd_markers(v, depth + 1))
+        }
+        ClaimValue::Array(items) => items.iter().any(|v| contains_sd_markers(v, depth + 1)),
+        _ => false,
+    }
 }
 
 fn collect_sd_jwt_object(
     obj: &BTreeMap<String, ClaimValue>,
     prefix: &[String],
     disclosures: &mut BTreeMap<String, (Option<String>, ClaimValue)>,
+    seen_digests: &mut BTreeSet<String>,
     out: &mut Vec<ParsedClaim>,
     digests_verified: &mut usize,
     digests_total: &mut usize,
@@ -543,6 +614,15 @@ fn collect_sd_jwt_object(
     if prefix.len() >= 64 {
         return Err("SD-JWT claim nesting limit exceeded".into());
     }
+    if obj.contains_key("...") {
+        return Err("reserved '...' key is only valid inside array element objects".into());
+    }
+    let mut object_keys: BTreeSet<String> = obj
+        .keys()
+        .filter(|k| *k != "_sd" && *k != "_sd_alg")
+        .cloned()
+        .collect();
+
     // 1. Plain claims (skip metadata fields at root)
     for (k, v) in obj {
         if k == "_sd" || k == "_sd_alg" {
@@ -555,10 +635,25 @@ fn collect_sd_jwt_object(
         path.push(k.clone());
         match v {
             ClaimValue::Object(child) if child.contains_key("_sd") || !child.is_empty() => {
-                collect_sd_jwt_object(child, &path, disclosures, out, digests_verified, digests_total)?;
+                collect_sd_jwt_object(
+                    child,
+                    &path,
+                    disclosures,
+                    seen_digests,
+                    out,
+                    digests_verified,
+                    digests_total,
+                )?;
             }
             ClaimValue::Array(items) => {
-                let resolved = resolve_sd_jwt_array(items, disclosures, digests_verified, digests_total);
+                let resolved = resolve_sd_jwt_array(
+                    items,
+                    disclosures,
+                    seen_digests,
+                    digests_verified,
+                    digests_total,
+                    prefix.len() + 1,
+                )?;
                 out.push(ParsedClaim {
                     mdoc_element: None,
                     path: path.join("."),
@@ -584,84 +679,235 @@ fn collect_sd_jwt_object(
     }
 
     // 2. Selectively disclosable claims referenced by `_sd`
-    if let Some(ClaimValue::Array(sd_digests)) = obj.get("_sd") {
+    if let Some(sd_val) = obj.get("_sd") {
+        let sd_digests = sd_val
+            .as_array()
+            .ok_or_else(|| "SD-JWT '_sd' field must be a JSON array".to_string())?;
         for d_val in sd_digests {
-            let Some(digest) = d_val.as_str() else {
-                continue;
-            };
+            let digest = d_val
+                .as_str()
+                .ok_or_else(|| "SD-JWT '_sd' digest entries must be strings".to_string())?;
+            if !seen_digests.insert(digest.to_string()) {
+                return Err(format!("duplicate SD-JWT disclosure digest '{digest}'"));
+            }
             *digests_total += 1;
-            if let Some((Some(claim_name), claim_val)) = disclosures.remove(digest) {
-                *digests_verified += 1;
-                let mut path = prefix.to_vec();
-                path.push(claim_name.clone());
-                match claim_val {
-                    ClaimValue::Object(child) if child.contains_key("_sd") => {
-                        collect_sd_jwt_object(
-                            &child,
-                            &path,
-                            disclosures,
-                            out,
-                            digests_verified,
-                            digests_total,
-                        )?;
+            match disclosures.remove(digest) {
+                Some((Some(claim_name), claim_val)) => {
+                    if !object_keys.insert(claim_name.clone()) {
+                        return Err(format!(
+                            "disclosed SD-JWT claim '{claim_name}' collides with existing claim"
+                        ));
                     }
-                    ClaimValue::Array(items) => {
-                        let resolved = resolve_sd_jwt_array(
-                            &items,
-                            disclosures,
-                            digests_verified,
-                            digests_total,
-                        );
-                        out.push(ParsedClaim {
-                            mdoc_element: None,
-                            path: path.join("."),
-                            sd_jwt_path: Some(path),
-                            value: ClaimValue::Array(resolved),
-                            selective: true,
-                            disclose: true,
-                            digest_verified: Some(true),
-                        });
-                    }
-                    other => {
-                        out.push(ParsedClaim {
-                            mdoc_element: None,
-                            path: path.join("."),
-                            sd_jwt_path: Some(path),
-                            value: other.clone(),
-                            selective: true,
-                            disclose: true,
-                            digest_verified: Some(true),
-                        });
+                    *digests_verified += 1;
+                    let mut path = prefix.to_vec();
+                    path.push(claim_name);
+                    match claim_val {
+                        ClaimValue::Object(ref child) if contains_sd_markers(&claim_val, 0) => {
+                            collect_sd_jwt_object(
+                                child,
+                                &path,
+                                disclosures,
+                                seen_digests,
+                                out,
+                                digests_verified,
+                                digests_total,
+                            )?;
+                        }
+                        ClaimValue::Array(items) => {
+                            let resolved = resolve_sd_jwt_array(
+                                &items,
+                                disclosures,
+                                seen_digests,
+                                digests_verified,
+                                digests_total,
+                                prefix.len() + 1,
+                            )?;
+                            out.push(ParsedClaim {
+                                mdoc_element: None,
+                                path: path.join("."),
+                                sd_jwt_path: Some(path),
+                                value: ClaimValue::Array(resolved),
+                                selective: true,
+                                disclose: true,
+                                digest_verified: Some(true),
+                            });
+                        }
+                        other => {
+                            out.push(ParsedClaim {
+                                mdoc_element: None,
+                                path: path.join("."),
+                                sd_jwt_path: Some(path),
+                                value: other,
+                                selective: true,
+                                disclose: true,
+                                digest_verified: Some(true),
+                            });
+                        }
                     }
                 }
+                Some((None, _)) => {
+                    return Err(
+                        "array-element disclosure cannot be referenced by object '_sd'".to_string(),
+                    );
+                }
+                None => {}
             }
         }
     }
     Ok(())
 }
 
+fn resolve_sd_jwt_value(
+    val: &ClaimValue,
+    disclosures: &mut BTreeMap<String, (Option<String>, ClaimValue)>,
+    seen_digests: &mut BTreeSet<String>,
+    digests_verified: &mut usize,
+    digests_total: &mut usize,
+    depth: usize,
+) -> Result<ClaimValue, String> {
+    if depth >= 64 {
+        return Err("SD-JWT claim nesting limit exceeded".into());
+    }
+    match val {
+        ClaimValue::Array(items) => Ok(ClaimValue::Array(resolve_sd_jwt_array(
+            items,
+            disclosures,
+            seen_digests,
+            digests_verified,
+            digests_total,
+            depth + 1,
+        )?)),
+        ClaimValue::Object(map) => {
+            if map.contains_key("...") {
+                return Err(
+                    "reserved '...' key is only valid inside array element objects".into(),
+                );
+            }
+            let mut out_map = BTreeMap::new();
+            let mut object_keys: BTreeSet<String> = map
+                .keys()
+                .filter(|k| *k != "_sd" && *k != "_sd_alg")
+                .cloned()
+                .collect();
+            for (k, v) in map {
+                if k == "_sd" || k == "_sd_alg" {
+                    continue;
+                }
+                let resolved_v = resolve_sd_jwt_value(
+                    v,
+                    disclosures,
+                    seen_digests,
+                    digests_verified,
+                    digests_total,
+                    depth + 1,
+                )?;
+                out_map.insert(k.clone(), resolved_v);
+            }
+            if let Some(sd_val) = map.get("_sd") {
+                let sd_digests = sd_val
+                    .as_array()
+                    .ok_or_else(|| "SD-JWT '_sd' field must be a JSON array".to_string())?;
+                for d_val in sd_digests {
+                    let digest = d_val
+                        .as_str()
+                        .ok_or_else(|| "SD-JWT '_sd' digest entries must be strings".to_string())?;
+                    if !seen_digests.insert(digest.to_string()) {
+                        return Err(format!("duplicate SD-JWT disclosure digest '{digest}'"));
+                    }
+                    *digests_total += 1;
+                    match disclosures.remove(digest) {
+                        Some((Some(claim_name), claim_val)) => {
+                            if !object_keys.insert(claim_name.clone()) {
+                                return Err(format!(
+                                    "disclosed SD-JWT claim '{claim_name}' collides with existing claim"
+                                ));
+                            }
+                            *digests_verified += 1;
+                            let resolved_val = resolve_sd_jwt_value(
+                                &claim_val,
+                                disclosures,
+                                seen_digests,
+                                digests_verified,
+                                digests_total,
+                                depth + 1,
+                            )?;
+                            out_map.insert(claim_name, resolved_val);
+                        }
+                        Some((None, _)) => {
+                            return Err(
+                                "array-element disclosure cannot be referenced by object '_sd'"
+                                    .to_string(),
+                            );
+                        }
+                        None => {}
+                    }
+                }
+            }
+            Ok(ClaimValue::Object(out_map))
+        }
+        other => Ok(other.clone()),
+    }
+}
+
 fn resolve_sd_jwt_array(
     items: &[ClaimValue],
     disclosures: &mut BTreeMap<String, (Option<String>, ClaimValue)>,
+    seen_digests: &mut BTreeSet<String>,
     digests_verified: &mut usize,
     digests_total: &mut usize,
-) -> Vec<ClaimValue> {
+    depth: usize,
+) -> Result<Vec<ClaimValue>, String> {
+    if depth >= 64 {
+        return Err("SD-JWT claim nesting limit exceeded".into());
+    }
     let mut resolved = Vec::new();
     for item in items {
         if let Some(obj) = item.as_object()
-            && obj.len() == 1
-            && let Some(digest) = obj.get("...").and_then(ClaimValue::as_str)
+            && obj.contains_key("...")
         {
+            if obj.len() != 1 {
+                return Err("array disclosure object '...' must not contain extra keys".into());
+            }
+            let digest = obj
+                .get("...")
+                .and_then(ClaimValue::as_str)
+                .ok_or_else(|| "array disclosure '...' digest must be a string".to_string())?;
+            if !seen_digests.insert(digest.to_string()) {
+                return Err(format!("duplicate SD-JWT disclosure digest '{digest}'"));
+            }
             *digests_total += 1;
-            if let Some((None, elem_val)) = disclosures.remove(digest) {
-                *digests_verified += 1;
-                resolved.push(elem_val);
+            match disclosures.remove(digest) {
+                Some((None, elem_val)) => {
+                    *digests_verified += 1;
+                    resolved.push(resolve_sd_jwt_value(
+                        &elem_val,
+                        disclosures,
+                        seen_digests,
+                        digests_verified,
+                        digests_total,
+                        depth + 1,
+                    )?);
+                }
+                Some((Some(_), _)) => {
+                    return Err(
+                        "object-property disclosure cannot be referenced in array '...'"
+                            .to_string(),
+                    );
+                }
+                None => {}
             }
         } else {
-            resolved.push(item.clone());
+            resolved.push(resolve_sd_jwt_value(
+                item,
+                disclosures,
+                seen_digests,
+                digests_verified,
+                digests_total,
+                depth + 1,
+            )?);
         }
     }
-    resolved
+    Ok(resolved)
 }
 
 // ============================================================================
@@ -775,7 +1021,11 @@ impl CborValue {
 /// Decodes a single RFC 8949 CBOR item from `bytes`.
 pub fn decode_cbor(bytes: &[u8]) -> Result<CborValue, String> {
     let mut pos = 0usize;
-    decode_cbor_at(bytes, &mut pos, 0)
+    let value = decode_cbor_at(bytes, &mut pos, 0)?;
+    if pos != bytes.len() {
+        return Err(format!("trailing {} CBOR byte(s)", bytes.len() - pos));
+    }
+    Ok(value)
 }
 
 fn read_cbor_arg(bytes: &[u8], pos: &mut usize, ai: u8) -> Result<u64, String> {
@@ -863,9 +1113,13 @@ fn decode_cbor_at(bytes: &[u8], pos: &mut usize, depth: usize) -> Result<CborVal
             let len = usize::try_from(read_cbor_arg(bytes, pos, ai)?)
                 .map_err(|_| "CBOR length exceeds address space".to_string())?;
             let mut entries = Vec::with_capacity(len.min(1024));
+            let mut seen_keys = BTreeSet::new();
             for _ in 0..len {
                 let k = decode_cbor_at(bytes, pos, depth + 1)?;
                 let v = decode_cbor_at(bytes, pos, depth + 1)?;
+                if !seen_keys.insert(encode_cbor(&k)) {
+                    return Err("duplicate key in CBOR map".into());
+                }
                 entries.push((k, v));
             }
             Ok(CborValue::Map(entries))
@@ -1068,6 +1322,16 @@ pub fn parse_mdoc_bytes_with_verifier(
     parse_mdoc_document_with_verifier(&decode_cbor(cbor_bytes)?, None, verifier)
 }
 
+/// Unwraps a COSE_Sign1 CBOR value — either CBOR Tag 18 (`COSE_Sign1_Tagged`) or a bare
+/// 4-element array — into its `[protected, unprotected, payload, signature]` slice.
+pub fn unwrap_cose_sign1_array(cose: &CborValue) -> Option<&[CborValue]> {
+    let inner = match cose {
+        CborValue::Tag(18, inner) => inner.as_ref(),
+        other => other,
+    };
+    inner.as_array().filter(|arr| arr.len() == 4)
+}
+
 fn parse_mdoc_document_with_verifier(
     root: &CborValue,
     issuer_jwk_json: Option<&str>,
@@ -1080,9 +1344,8 @@ fn parse_mdoc_document_with_verifier(
         root
     };
 
-    let doc_type = doc
-        .map_get("docType")
-        .and_then(CborValue::as_text)
+    let outer_doc_type = doc.map_get("docType").and_then(CborValue::as_text);
+    let mut doc_type = outer_doc_type
         .unwrap_or("org.iso.18013.5.1.mDL")
         .to_string();
 
@@ -1094,81 +1357,115 @@ fn parse_mdoc_document_with_verifier(
     let mut mso_digests: BTreeMap<String, BTreeMap<i128, Vec<u8>>> = BTreeMap::new();
     let mut signature_valid: Option<bool> = None;
 
-    if let Some(issuer_auth) = issuer_signed.map_get("issuerAuth").and_then(CborValue::as_array)
-        && issuer_auth.len() == 4
-    {
+    if let Some(issuer_auth_val) = issuer_signed.map_get("issuerAuth") {
+        let issuer_auth = unwrap_cose_sign1_array(issuer_auth_val)
+            .ok_or_else(|| "mDOC issuerAuth must be a 4-element COSE_Sign1 array".to_string())?;
         let protected = issuer_auth[0].as_bytes().unwrap_or(&[]);
-        let payload_bytes = issuer_auth[2].as_bytes();
+        let pb = issuer_auth[2]
+            .as_bytes()
+            .ok_or_else(|| "mDOC issuerAuth payload must be CBOR bytes".to_string())?;
         let sig_bytes = issuer_auth[3].as_bytes();
 
-        if let Some(pb) = payload_bytes {
-            // MSO may be directly CBOR-encoded or wrapped in Tag(24, Bytes)
-            if let Ok(mso_raw) = decode_cbor(pb) {
-                let mso = match &mso_raw {
-                    CborValue::Tag(24, inner) => inner
-                        .as_bytes()
-                        .and_then(|b| decode_cbor(b).ok())
-                        .unwrap_or(mso_raw),
-                    _ => mso_raw,
-                };
-                if let Some(CborValue::Map(ns_digests)) = mso.map_get("valueDigests") {
-                    for (ns_k, ns_v) in ns_digests {
-                        if let (Some(ns_name), Some(CborValue::Map(id_map))) = (ns_k.as_text(), Some(ns_v)) {
-                            let mut inner_map = BTreeMap::new();
-                            for (id_k, digest_v) in id_map {
-                                let id_int = match id_k {
-                                    CborValue::Unsigned(u) => Some(*u as i128),
-                                    CborValue::Negative(n) => Some(*n),
-                                    _ => None,
-                                };
-                                if let (Some(id), Some(db)) = (id_int, digest_v.as_bytes()) {
-                                    inner_map.insert(id, db.to_vec());
-                                }
-                            }
-                            mso_digests.insert(ns_name.to_string(), inner_map);
-                        }
-                    }
-                }
+        // MSO may be directly CBOR-encoded or wrapped in Tag(24, Bytes)
+        let mso_raw = decode_cbor(pb)?;
+        let mso = match mso_raw {
+            CborValue::Tag(24, inner) => {
+                let inner_bytes = inner
+                    .as_bytes()
+                    .ok_or_else(|| "mDOC MSO Tag(24) must wrap CBOR bytes".to_string())?;
+                decode_cbor(inner_bytes)?
             }
-
-            if let Some(sb) = sig_bytes {
-                let sig_structure = CborValue::Array(vec![
-                    CborValue::Text("Signature1".into()),
-                    CborValue::Bytes(protected.to_vec()),
-                    CborValue::Bytes(Vec::new()),
-                    CborValue::Bytes(pb.to_vec()),
-                ]);
-                let tbs = encode_cbor(&sig_structure);
-                let protected_alg = decode_cbor(protected)
-                    .ok()
-                    .and_then(|m| match m.map_get_int(1) {
-                        Some(CborValue::Unsigned(u)) => Some(*u as i128),
-                        Some(CborValue::Negative(n)) => Some(*n),
-                        _ => None,
-                    });
-
-                if let Some(v) = verifier {
-                    signature_valid = Some(
-                        protected_alg == Some(v.cose_alg())
-                            && v.verify_cose_sig_structure(&tbs, sb),
-                    );
-                } else if sb.len() == 64 && protected_alg == Some(-7) {
-                    let mut sig = [0u8; 64];
-                    sig.copy_from_slice(sb);
-
-                    if let Some((px, py)) = issuer_jwk_json.and_then(parse_p256_public_coords_from_jwk) {
-                        signature_valid = Some(verify_es256(&px, &py, &tbs, &sig));
-                    } else {
-                        let demo = Es256KeyPair::demo_issuer_key();
-                        if verify_es256(&demo.x, &demo.y, &tbs, &sig) {
-                            signature_valid = Some(true);
+            other => other,
+        };
+        match mso.map_get("digestAlgorithm").and_then(CborValue::as_text) {
+            Some("SHA-256") => {}
+            Some(other) => return Err(format!("unsupported mDOC MSO digestAlgorithm: {other}")),
+            None => return Err("mDOC MSO missing digestAlgorithm".to_string()),
+        }
+        let mso_doc_type = mso
+            .map_get("docType")
+            .and_then(CborValue::as_text)
+            .ok_or_else(|| "mDOC MSO missing docType".to_string())?;
+        if let Some(outer) = outer_doc_type
+            && outer != mso_doc_type
+        {
+            return Err(format!(
+                "mDOC docType mismatch: document '{outer}' != MSO '{mso_doc_type}'"
+            ));
+        }
+        doc_type = mso_doc_type.to_string();
+        if let Some(CborValue::Map(ns_digests)) = mso.map_get("valueDigests") {
+            for (ns_k, ns_v) in ns_digests {
+                let ns_name = ns_k
+                    .as_text()
+                    .ok_or_else(|| "mDOC MSO valueDigests key must be text".to_string())?;
+                let CborValue::Map(id_map) = ns_v else {
+                    return Err("mDOC MSO valueDigests entry must be a CBOR map".to_string());
+                };
+                let mut inner_map = BTreeMap::new();
+                for (id_k, digest_v) in id_map {
+                    let id = match id_k {
+                        CborValue::Unsigned(u) => *u as i128,
+                        CborValue::Negative(n) => *n,
+                        _ => {
+                            return Err("mDOC MSO digestID key must be a CBOR integer".to_string());
                         }
-                    }
-                } else if issuer_jwk_json.is_some() {
-                    signature_valid = Some(false);
+                    };
+                    let db = digest_v
+                        .as_bytes()
+                        .ok_or_else(|| "mDOC MSO digest value must be CBOR bytes".to_string())?;
+                    inner_map.insert(id, db.to_vec());
                 }
+                mso_digests.insert(ns_name.to_string(), inner_map);
             }
         }
+
+        let protected_alg = decode_cbor(protected)
+            .ok()
+            .and_then(|m| match m.map_get_int(1) {
+                Some(CborValue::Unsigned(u)) => Some(*u as i128),
+                Some(CborValue::Negative(n)) => Some(*n),
+                _ => None,
+            });
+        let sig_structure = CborValue::Array(vec![
+            CborValue::Text("Signature1".into()),
+            CborValue::Bytes(protected.to_vec()),
+            CborValue::Bytes(Vec::new()),
+            CborValue::Bytes(pb.to_vec()),
+        ]);
+        let tbs = encode_cbor(&sig_structure);
+
+        if let Some(v) = verifier {
+            signature_valid = Some(
+                protected_alg == Some(v.cose_alg())
+                    && sig_bytes.is_some_and(|sb| v.verify_cose_sig_structure(&tbs, sb)),
+            );
+        } else if let Some(jwk_json) = issuer_jwk_json {
+            // Never fall back to demo_issuer_key() when caller supplied an explicit JWK.
+            if protected_alg == Some(-7)
+                && let Some(sb) = sig_bytes
+                && sb.len() == 64
+                && let Some((px, py)) = parse_p256_public_coords_from_jwk(jwk_json)
+            {
+                let mut sig = [0u8; 64];
+                sig.copy_from_slice(sb);
+                signature_valid = Some(verify_es256(&px, &py, &tbs, &sig));
+            } else {
+                signature_valid = Some(false);
+            }
+        } else if protected_alg == Some(-7)
+            && let Some(sb) = sig_bytes
+            && sb.len() == 64
+        {
+            let demo = Es256KeyPair::demo_issuer_key();
+            let mut sig = [0u8; 64];
+            sig.copy_from_slice(sb);
+            if verify_es256(&demo.x, &demo.y, &tbs, &sig) {
+                signature_valid = Some(true);
+            }
+        }
+    } else if issuer_jwk_json.is_some() || verifier.is_some() {
+        signature_valid = Some(false);
     }
 
     let name_spaces = issuer_signed
@@ -1182,25 +1479,24 @@ fn parse_mdoc_document_with_verifier(
     let mut digests_verified = 0usize;
     let mut digests_total = 0usize;
     let mut seen_ids: BTreeSet<String> = BTreeSet::new();
+    let mut seen_digests: BTreeSet<(String, i128)> = BTreeSet::new();
 
     for (ns_key, items_val) in ns_entries {
-        let Some(ns_name) = ns_key.as_text() else {
-            continue;
-        };
-        let Some(items) = items_val.as_array() else {
-            continue;
-        };
+        let ns_name = ns_key
+            .as_text()
+            .ok_or_else(|| "mDOC nameSpaces key must be text".to_string())?;
+        let items = items_val
+            .as_array()
+            .ok_or_else(|| "mDOC nameSpaces items must be a CBOR array".to_string())?;
         for tagged_item in items {
-            let (item_bytes_for_hash, item_cbor) = match tagged_item {
-                CborValue::Tag(24, inner) => {
-                    let raw = inner
-                        .as_bytes()
-                        .ok_or_else(|| "Tag(24) IssuerSignedItem must wrap bytes".to_string())?;
-                    let decoded = decode_cbor(raw)?;
-                    (encode_cbor(tagged_item), decoded)
-                }
-                other => (encode_cbor(other), other.clone()),
+            let CborValue::Tag(24, inner) = tagged_item else {
+                return Err("mDOC IssuerSignedItem must be wrapped in Tag(24)".to_string());
             };
+            let raw = inner
+                .as_bytes()
+                .ok_or_else(|| "Tag(24) IssuerSignedItem must wrap bytes".to_string())?;
+            let item_cbor = decode_cbor(raw)?;
+            let item_bytes_for_hash = encode_cbor(tagged_item);
 
             let elem_id = item_cbor
                 .map_get("elementIdentifier")
@@ -1210,15 +1506,17 @@ fn parse_mdoc_document_with_verifier(
                 .map_get("elementValue")
                 .ok_or_else(|| "IssuerSignedItem missing elementValue".to_string())?;
 
-            let digest_verified = if let Some(ns_map) = mso_digests.get(ns_name)
-                && let Some(digest_id) = item_cbor.map_get("digestID").and_then(|v| match v {
-                    CborValue::Unsigned(u) => Some(*u as i128),
-                    CborValue::Negative(n) => Some(*n),
-                    _ => None,
-                })
-                && let Some(expected_digest) = ns_map.get(&digest_id)
+            let digest_id = item_cbor.map_get("digestID").and_then(|v| match v {
+                CborValue::Unsigned(u) => Some(*u as i128),
+                CborValue::Negative(n) => Some(*n),
+                _ => None,
+            });
+            digests_total += 1;
+            let digest_verified = if let Some(id) = digest_id
+                && seen_digests.insert((ns_name.to_string(), id))
+                && let Some(ns_map) = mso_digests.get(ns_name)
+                && let Some(expected_digest) = ns_map.get(&id)
             {
-                digests_total += 1;
                 let actual = sha256(&item_bytes_for_hash);
                 let ok = actual.as_slice() == expected_digest.as_slice();
                 if ok {
@@ -1226,7 +1524,7 @@ fn parse_mdoc_document_with_verifier(
                 }
                 Some(ok)
             } else {
-                None
+                Some(false)
             };
 
             // Use clean elementIdentifier when unique across namespaces; prefix namespace if collision occurs
@@ -1256,6 +1554,8 @@ fn parse_mdoc_document_with_verifier(
         kb_sd_hash_valid: None,
         digests_verified,
         digests_total,
+        unreferenced_disclosures: 0,
+        repeated_disclosures: 0,
         claims,
     })
 }

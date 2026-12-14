@@ -18339,6 +18339,7 @@ dependencies = [
 name = "sorane-vc"
 version = "0.8.0"
 dependencies = [
+ "getrandom 0.3.4",
  "ibis-calc",
  "ibis-doc-model",
  "p256 0.14.0",

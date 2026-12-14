@@ -158,6 +158,11 @@ fn parse_p256_jwk_xy(jwk: &ClaimValue) -> Result<([u8; 32], [u8; 32]), String> {
     let obj = jwk
         .as_object()
         .ok_or_else(|| "JWK must be an object".to_string())?;
+    if obj.get("kty").and_then(ClaimValue::as_str) != Some("EC")
+        || obj.get("crv").and_then(ClaimValue::as_str) != Some("P-256")
+    {
+        return Err("JWK must be an EC P-256 key".to_string());
+    }
     let x_b64 = obj
         .get("x")
         .and_then(ClaimValue::as_str)
@@ -388,9 +393,8 @@ pub fn issue_civ_ecdsa_sd_2023(
         "/validFrom".to_string(),
     ];
     let opts = EcdsaSd2023ProofOptions::new(created, verification_method);
-    let eph = Es256KeyPair::from_secret_bytes([0x42; 32])
-        .ok_or_else(|| "ephemeral key error".to_string())?;
-    let hmac_key = sha256(format!("{issuer_id}:{created}").as_bytes());
+    let eph = Es256KeyPair::generate_ephemeral("ecdsa-sd-2023");
+    let hmac_key = crate::sd_jwt::random_bytes::<32>();
     let proof = issue_ecdsa_sd_2023_base_proof(&cred, issuer_key, &opts, &mandatory, hmac_key, &eph)?;
     Ok((cred, proof))
 }

@@ -309,14 +309,8 @@ fn claim_value_to_cbor(val: &ClaimValue) -> CborValue {
     }
 }
 
-fn item_random_bytes(path_str: &str, digest_id: u64) -> Vec<u8> {
-    let mut seed = Vec::from(path_str.as_bytes());
-    seed.extend_from_slice(&digest_id.to_be_bytes());
-    for i in 0..2u32 {
-        let r = ibis_calc::random::next().unwrap_or(0.123456789 * (i as f64 + 1.0));
-        seed.extend_from_slice(&r.to_bits().to_le_bytes());
-    }
-    sha256(&seed)[..16].to_vec()
+fn item_random_bytes() -> Vec<u8> {
+    crate::sd_jwt::random_bytes::<16>().to_vec()
 }
 
 fn resolve_doc_type(bindings: &SheetClaimBindings, fallback: &str) -> String {
@@ -573,8 +567,7 @@ pub fn issue_holder_bound_mdoc(
 }
 
 fn decode_mso_from_issuer_auth(auth: &CborValue) -> Result<CborValue, String> {
-    let payload = auth
-        .as_array()
+    let payload = crate::sd_jwt_import::unwrap_cose_sign1_array(auth)
         .and_then(|fields| fields.get(2))
         .and_then(CborValue::as_bytes)
         .ok_or("Missing Mobile Security Object")?;
@@ -791,8 +784,7 @@ pub fn verify_mdoc_device_signature_with_verifier<V: CoseDeviceVerifier>(
     let cose_sig = device_signed
         .map_get("deviceAuth")
         .and_then(|da| da.map_get("deviceSignature"))
-        .and_then(CborValue::as_array)
-        .filter(|arr| arr.len() == 4)
+        .and_then(crate::sd_jwt_import::unwrap_cose_sign1_array)
         .ok_or("Missing COSE_Sign1 deviceSignature")?;
     let protected = cose_sig[0]
         .as_bytes()
@@ -842,9 +834,7 @@ pub fn parse_issuer_signed_mdoc(
 ) -> Result<ParsedIssuerSignedMdoc, String> {
     let root = decode_cbor(encoded_issuer_signed)?;
     let auth = root.map_get("issuerAuth").ok_or("Missing issuerAuth")?;
-    let auth_arr = auth
-        .as_array()
-        .filter(|arr| arr.len() == 4)
+    let auth_arr = crate::sd_jwt_import::unwrap_cose_sign1_array(auth)
         .ok_or("issuerAuth must be a 4-element COSE_Sign1 array")?;
     let x5chain = match auth_arr[1].map_get_int(33) {
         Some(CborValue::Bytes(cert)) => vec![cert.clone()],
@@ -860,6 +850,11 @@ pub fn parse_issuer_signed_mdoc(
     };
 
     let mso = decode_mso_from_issuer_auth(auth)?;
+    match mso.map_get("digestAlgorithm").and_then(CborValue::as_text) {
+        Some("SHA-256") => {}
+        Some(other) => return Err(format!("Unsupported MSO digestAlgorithm: {other}")),
+        None => return Err("MSO missing digestAlgorithm".into()),
+    }
     let doc_type = mso
         .map_get("docType")
         .and_then(CborValue::as_text)
@@ -915,13 +910,14 @@ pub fn parse_issuer_signed_mdoc(
     let mut digests_verified = 0usize;
     let mut digests_total = 0usize;
     let mut seen_ids = BTreeSet::new();
+    let mut seen_digests: BTreeSet<(String, i128)> = BTreeSet::new();
     for (ns_key, items_val) in ns_entries {
-        let Some(ns_name) = ns_key.as_text() else {
-            continue;
-        };
-        let Some(items) = items_val.as_array() else {
-            continue;
-        };
+        let ns_name = ns_key
+            .as_text()
+            .ok_or("IssuerSigned nameSpaces key must be text")?;
+        let items = items_val
+            .as_array()
+            .ok_or("IssuerSigned namespace items must be a CBOR array")?;
         for tagged_item in items {
             let CborValue::Tag(24, embedded) = tagged_item else {
                 return Err("Invalid IssuerSignedItemBytes".into());
@@ -937,15 +933,17 @@ pub fn parse_issuer_signed_mdoc(
             let elem_val = item_cbor
                 .map_get("elementValue")
                 .ok_or("IssuerSignedItem missing elementValue")?;
-            let digest_verified = if let Some(ns_map) = mso_digests.get(ns_name)
-                && let Some(digest_id) = item_cbor.map_get("digestID").and_then(|v| match v {
-                    CborValue::Unsigned(u) => Some(*u as i128),
-                    CborValue::Negative(n) => Some(*n),
-                    _ => None,
-                })
-                && let Some(expected_digest) = ns_map.get(&digest_id)
+            let digest_id = item_cbor.map_get("digestID").and_then(|v| match v {
+                CborValue::Unsigned(u) => Some(*u as i128),
+                CborValue::Negative(n) => Some(*n),
+                _ => None,
+            });
+            digests_total += 1;
+            let digest_verified = if let Some(id) = digest_id
+                && seen_digests.insert((ns_name.to_string(), id))
+                && let Some(ns_map) = mso_digests.get(ns_name)
+                && let Some(expected_digest) = ns_map.get(&id)
             {
-                digests_total += 1;
                 let actual = sha256(&encode_cbor(tagged_item));
                 let ok = actual.as_slice() == expected_digest.as_slice();
                 if ok {
@@ -953,7 +951,7 @@ pub fn parse_issuer_signed_mdoc(
                 }
                 Some(ok)
             } else {
-                None
+                Some(false)
             };
             let path = if seen_ids.insert(elem_id.to_string()) {
                 elem_id.to_string()
@@ -1075,7 +1073,7 @@ pub fn issue_mdoc_with_signer(
             ),
             (
                 CborValue::Text("random".to_string()),
-                CborValue::Bytes(item_random_bytes(&claim.path_str, digest_id)),
+                CborValue::Bytes(item_random_bytes()),
             ),
             (
                 CborValue::Text("elementIdentifier".to_string()),

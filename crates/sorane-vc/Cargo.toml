@@ -7,6 +7,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+getrandom = "0.3"
 ibis-calc.workspace = true
 ibis-doc-model = { path = "../ibis-doc-model", default-features = false }
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
@@ -14,3 +15,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "arbitrary_precision"] }
 sha2 = "0.10"
 zeroize = "1"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+getrandom = { version = "0.3", features = ["wasm_js"] }

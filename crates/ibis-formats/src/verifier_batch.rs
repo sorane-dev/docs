@@ -396,6 +396,13 @@ pub fn verify_credential_bytes(
         hard_invalid = true;
         issues.push("改ざんされたクレームダイジェストを検出しました。".to_string());
     }
+    if parsed.unreferenced_disclosures > 0 || parsed.repeated_disclosures > 0 {
+        hard_invalid = true;
+        issues.push(format!(
+            "不正または重複した Disclosure を検出しました (unreferenced={}, repeated={})",
+            parsed.unreferenced_disclosures, parsed.repeated_disclosures
+        ));
+    }
 
     // 3. SD-JWT time validity & KB-JWT checks
     let (expired, kb_present, kb_valid, nonce_matches, audience_matches) = if format == "sd-jwt"

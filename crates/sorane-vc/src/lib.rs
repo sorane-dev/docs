@@ -50,7 +50,7 @@ pub use sd_jwt_binding::{
 };
 pub use sd_jwt_import::{
     CborValue, ParsedClaim, ParsedCredential, ParsedCredentialFormat, decode_cbor, encode_cbor,
-    parse_mdoc_bytes, parse_mdoc_text, parse_sd_jwt,
+    parse_mdoc_bytes, parse_mdoc_text, parse_sd_jwt, unwrap_cose_sign1_array,
 };
 pub use sd_jwt_mdoc::{
     CoseDeviceKey, CoseDeviceVerifier, CoseSigner, MdocOptions, MdocOutput, issue_mdoc,

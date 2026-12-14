@@ -11,127 +11,47 @@ use ibis_doc_model::model::{Presentation, SlideId};
 use crate::sd_jwt_binding::{BoundClaim, ClaimValue, SheetClaimBindings, extract_sheet_claims};
 
 // ---------------------------------------------------------------------------
-// SHA-256 & HMAC-SHA256 (FIPS 180-4 / RFC 2104)
+// SHA-256, HMAC-SHA256 & CSPRNG (`sha2` + `getrandom`)
 // ---------------------------------------------------------------------------
 
-const SHA256_K: [u32; 64] = [
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-];
-
-/// Computes the 32-byte SHA-256 digest of `data`.
-pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
-
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity((data.len() + 9 + 63) & !63);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while (padded.len() % 64) != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
-    let mut w = [0u32; 64];
-    for chunk in padded.chunks_exact(64) {
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                chunk[i * 4],
-                chunk[i * 4 + 1],
-                chunk[i * 4 + 2],
-                chunk[i * 4 + 3],
-            ]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-
-        let mut a = h[0];
-        let mut b = h[1];
-        let mut c = h[2];
-        let mut d = h[3];
-        let mut e = h[4];
-        let mut f = h[5];
-        let mut g = h[6];
-        let mut hh = h[7];
-
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(SHA256_K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
-    }
-
-    let mut out = [0u8; 32];
-    for (i, word) in h.iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
-    }
+/// `N` bytes from the operating system's CSPRNG (`getrandom`).
+pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut out = [0u8; N];
+    getrandom::fill(&mut out).expect("OS CSPRNG unavailable");
     out
 }
 
-/// Computes the 32-byte HMAC-SHA256 of `data` under `key`.
+/// Computes the 32-byte SHA-256 digest of `data` (FIPS 180-4).
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(data).into()
+}
+
+/// Computes the 32-byte HMAC-SHA256 of `data` under `key` (RFC 2104).
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut k_block = [0u8; 64];
+    use sha2::Digest as _;
+    let mut k_block = zeroize::Zeroizing::new([0u8; 64]);
     if key.len() > 64 {
-        let hashed = sha256(key);
-        k_block[..32].copy_from_slice(&hashed);
+        let hashed = zeroize::Zeroizing::new(sha256(key));
+        k_block[..32].copy_from_slice(&*hashed);
     } else {
         k_block[..key.len()].copy_from_slice(key);
     }
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
+    let mut ipad = zeroize::Zeroizing::new([0x36u8; 64]);
+    let mut opad = zeroize::Zeroizing::new([0x5cu8; 64]);
     for i in 0..64 {
         ipad[i] ^= k_block[i];
         opad[i] ^= k_block[i];
     }
-    let mut inner = Vec::with_capacity(64 + data.len());
-    inner.extend_from_slice(&ipad);
-    inner.extend_from_slice(data);
-    let inner_hash = sha256(&inner);
+    let mut inner_hasher = sha2::Sha256::new();
+    inner_hasher.update(&*ipad);
+    inner_hasher.update(data);
+    let inner_hash = zeroize::Zeroizing::new(<[u8; 32]>::from(inner_hasher.finalize()));
 
-    let mut outer = [0u8; 96];
-    outer[..64].copy_from_slice(&opad);
-    outer[64..].copy_from_slice(&inner_hash);
-    sha256(&outer)
+    let mut outer_hasher = sha2::Sha256::new();
+    outer_hasher.update(&*opad);
+    outer_hasher.update(&*inner_hash);
+    outer_hasher.finalize().into()
 }
 
 // ---------------------------------------------------------------------------
@@ -220,13 +140,6 @@ const P256_P: U256 = U256([
     0x00000000FFFFFFFF,
     0x0000000000000000,
     0xFFFFFFFF00000001,
-]);
-
-const P256_N: U256 = U256([
-    0xF3B9CAC2FC632551,
-    0xBCE6FAADA7179E84,
-    0xFFFFFFFFFFFFFFFF,
-    0xFFFFFFFF00000000,
 ]);
 
 const P256_B: U256 = U256([
@@ -597,24 +510,14 @@ impl Es256KeyPair {
         })
     }
 
-    /// Generates an ephemeral P-256 keypair (or a deterministic test keypair if `ibis_calc::random` is in stand-in mode).
-    pub fn generate_ephemeral(domain: &str) -> Self {
-        let mut seed_material = Vec::from(domain.as_bytes());
-        for i in 0..4u32 {
-            let r = ibis_calc::random::next().unwrap_or(0.123456789 * (i as f64 + 1.0));
-            seed_material.extend_from_slice(&r.to_bits().to_le_bytes());
-        }
-        let mut counter = 0u32;
-        loop {
-            let mut input = seed_material.clone();
-            input.extend_from_slice(&counter.to_be_bytes());
-            let mut candidate = sha256(&input);
-            candidate[0] &= 0x7F;
-            if let Some(kp) = Self::from_secret_bytes(candidate) {
+    /// Generates an ephemeral P-256 keypair using the operating system's CSPRNG.
+    pub fn generate_ephemeral(_domain: &str) -> Self {
+        for _ in 0..1024 {
+            if let Some(kp) = Self::from_secret_bytes(random_bytes::<32>()) {
                 return kp;
             }
-            counter = counter.wrapping_add(1);
         }
+        unreachable!("CSPRNG failed to produce a valid P-256 scalar")
     }
 
     /// Deterministic demo Issuer keypair for immediate testing / preview.
@@ -631,17 +534,28 @@ impl Es256KeyPair {
 
     /// Parses an EC P-256 private JWK JSON string (extracting `"d"` and verifying/deriving `"x"`, `"y"`).
     pub fn from_jwk_json(jwk_json: &str) -> Option<Self> {
-        let d_b64 = extract_json_string_field(jwk_json, "d")?;
-        let d_vec = base64url_decode(&d_b64)?;
-        let d_arr: [u8; 32] = d_vec.try_into().ok()?;
+        let val = ClaimValue::parse_json(jwk_json).ok()?;
+        let obj = val.as_object()?;
+        if obj.get("kty").and_then(ClaimValue::as_str) != Some("EC")
+            || obj.get("crv").and_then(ClaimValue::as_str) != Some("P-256")
+        {
+            return None;
+        }
+        let d_b64 = zeroize::Zeroizing::new(obj.get("d").and_then(ClaimValue::as_str)?.to_string());
+        let d_vec = zeroize::Zeroizing::new(base64url_decode(&d_b64)?);
+        let d_arr: [u8; 32] = d_vec.as_slice().try_into().ok()?;
         let kp = Self::from_secret_bytes(d_arr)?;
-        if let (Some(x_b64), Some(y_b64)) = (
-            extract_json_string_field(jwk_json, "x"),
-            extract_json_string_field(jwk_json, "y"),
-        ) {
-            let x_vec = base64url_decode(&x_b64)?;
-            let y_vec = base64url_decode(&y_b64)?;
-            if x_vec.as_slice() != kp.x || y_vec.as_slice() != kp.y {
+        if let Some(x_val) = obj.get("x") {
+            let x_b64 = x_val.as_str()?;
+            let x_vec = base64url_decode(x_b64)?;
+            if x_vec.as_slice() != kp.x {
+                return None;
+            }
+        }
+        if let Some(y_val) = obj.get("y") {
+            let y_b64 = y_val.as_str()?;
+            let y_vec = base64url_decode(y_b64)?;
+            if y_vec.as_slice() != kp.y {
                 return None;
             }
         }
@@ -781,7 +695,14 @@ pub fn verify_jws_with_verifier(jws: &str, verifier: &(impl JwsVerifier + ?Sized
     let Ok(header_str) = std::str::from_utf8(&header_bytes) else {
         return false;
     };
-    let Some(alg) = extract_json_string_field(header_str, "alg") else {
+    let Ok(header_val) = ClaimValue::parse_json(header_str) else {
+        return false;
+    };
+    let Some(alg) = header_val
+        .as_object()
+        .and_then(|obj| obj.get("alg"))
+        .and_then(ClaimValue::as_str)
+    else {
         return false;
     };
     if alg != verifier.alg() {
@@ -796,46 +717,19 @@ pub fn verify_jws_with_verifier(jws: &str, verifier: &(impl JwsVerifier + ?Sized
 
 /// Verifies a 64-byte ES256 signature `r || s` over `message` against public key `(pub_x, pub_y)`.
 pub fn verify_es256(pub_x: &[u8; 32], pub_y: &[u8; 32], message: &[u8], sig: &[u8; 64]) -> bool {
-    let qx = U256::from_be_bytes(pub_x);
-    let qy = U256::from_be_bytes(pub_y);
-    if !is_on_p256_curve(&qx, &qy) {
-        return false;
-    }
-    let r = U256::from_be_bytes(sig[..32].try_into().unwrap());
-    let s = U256::from_be_bytes(sig[32..64].try_into().unwrap());
-    if r.is_zero()
-        || r.cmp(&P256_N) != std::cmp::Ordering::Less
-        || s.is_zero()
-        || s.cmp(&P256_N) != std::cmp::Ordering::Less
-    {
-        return false;
-    }
-    let z_bytes = sha256(message);
-    let z_raw = U256::from_be_bytes(&z_bytes);
-    let z = if z_raw.cmp(&P256_N) != std::cmp::Ordering::Less {
-        z_raw.sub_raw(&P256_N).0
-    } else {
-        z_raw
-    };
-    let Some(w) = s.inv_mod(&P256_N) else {
+    use p256::ecdsa::signature::Verifier as _;
+    let mut sec1 = [0u8; 65];
+    sec1[0] = 0x04;
+    sec1[1..33].copy_from_slice(pub_x);
+    sec1[33..65].copy_from_slice(pub_y);
+    let Ok(vk) = p256::ecdsa::VerifyingKey::from_sec1_bytes(&sec1) else {
         return false;
     };
-    let u1 = z.mul_mod(&w, &P256_N);
-    let u2 = r.mul_mod(&w, &P256_N);
-
-    let g = JacobianPoint::from_affine(P256_GX, P256_GY);
-    let q = JacobianPoint::from_affine(qx, qy);
-    let p1 = g.scalar_mul(&u1);
-    let p2 = q.scalar_mul(&u2);
-    let Some((x1, _)) = p1.add(&p2).to_affine() else {
+    let Ok(parsed_sig) = p256::ecdsa::Signature::from_slice(sig) else {
         return false;
     };
-    let v = if x1.cmp(&P256_N) != std::cmp::Ordering::Less {
-        x1.sub_raw(&P256_N).0
-    } else {
-        x1
-    };
-    v == r
+    let normalized = parsed_sig.normalize_s();
+    vk.verify(message, &normalized).is_ok()
 }
 
 fn extract_json_string_field(json: &str, key: &str) -> Option<String> {
@@ -979,16 +873,9 @@ pub struct SdJwtOutput {
     pub disclosed_claims: ClaimValue,
 }
 
-fn generate_salt_for_path(path_str: &str, index: usize) -> String {
-    let mut seed = Vec::from(path_str.as_bytes());
-    seed.extend_from_slice(&(index as u64).to_be_bytes());
-    for i in 0..2u32 {
-        let r = ibis_calc::random::next().unwrap_or(0.987654321 * (i as f64 + 1.0));
-        seed.extend_from_slice(&r.to_bits().to_le_bytes());
-    }
-    let digest = sha256(&seed);
-    // 128-bit (16-byte) salt per RFC 9901 §4.2.1 recommendation
-    base64url_encode(&digest[..16])
+fn generate_salt_for_path(_path_str: &str, _index: usize) -> String {
+    // 128-bit (16-byte) CSPRNG salt per RFC 9901 §4.2.1
+    base64url_encode(&random_bytes::<16>())
 }
 
 fn insert_plain_at(root: &mut BTreeMap<String, ClaimValue>, path: &[String], value: ClaimValue) {
@@ -1496,11 +1383,17 @@ fn inspect_sd_jwt_disclosures(
     raw_sd_jwt: &str,
 ) -> Result<(String, BTreeMap<String, ClaimValue>, Vec<String>, Vec<ResolvedDisclosure>), String> {
     let trimmed = raw_sd_jwt.trim();
+    if !trimmed.contains('~') {
+        return Err("SD-JWT must contain at least one '~' separator".to_string());
+    }
     let parts: Vec<&str> = trimmed.split('~').collect();
     if parts.is_empty() || parts[0].is_empty() {
         return Err("missing issuer-signed JWT".to_string());
     }
-    let issuer_jwt = parts[0].trim().to_string();
+    let issuer_jwt = parts[0].to_string();
+    if issuer_jwt.contains(char::is_whitespace) {
+        return Err("issuer JWT contains unexpected whitespace".to_string());
+    }
     let jwt_segs: Vec<&str> = issuer_jwt.split('.').collect();
     if jwt_segs.len() != 3 {
         return Err("issuer JWT must have 3 segments".to_string());
@@ -1527,10 +1420,22 @@ fn inspect_sd_jwt_disclosures(
     let mut raw_disclosures = Vec::new();
     let mut by_digest: BTreeMap<String, (String, Option<String>, ClaimValue)> = BTreeMap::new();
     let trailing = &parts[1..];
+    if trailing
+        .last()
+        .is_some_and(|last| !last.is_empty() && !last.contains('.'))
+    {
+        return Err("SD-JWT without Key Binding JWT must end with '~'".to_string());
+    }
     for (idx, part) in trailing.iter().enumerate() {
-        let p = part.trim();
+        let p = *part;
+        if p.contains(char::is_whitespace) {
+            return Err(format!("disclosure #{idx} contains unexpected whitespace"));
+        }
         if p.is_empty() {
-            continue;
+            if idx + 1 == trailing.len() {
+                continue;
+            }
+            return Err("empty disclosure segment in SD-JWT".to_string());
         }
         // Skip trailing KB-JWT
         if idx == trailing.len() - 1 && p.contains('.') {
@@ -1544,6 +1449,9 @@ fn inspect_sd_jwt_disclosures(
         let arr = disc_val
             .as_array()
             .ok_or_else(|| format!("disclosure #{idx} must be a JSON array"))?;
+        if arr.first().and_then(ClaimValue::as_str).is_none() {
+            return Err(format!("disclosure #{idx} salt must be a string"));
+        }
         let digest = base64url_encode(&sha256(p.as_bytes()));
         let entry = match arr.len() {
             3 => {

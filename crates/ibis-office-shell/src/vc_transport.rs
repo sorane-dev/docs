@@ -243,11 +243,8 @@ mod native {
 
     pub fn generate_random_nonce() -> String {
         let mut bytes = [0u8; 16];
-        if getrandom::fill(&mut bytes).is_ok() {
-            base64url_encode(&bytes)
-        } else {
-            "n-fallback-nonce".to_string()
-        }
+        getrandom::fill(&mut bytes).expect("OS CSPRNG unavailable");
+        base64url_encode(&bytes)
     }
 
     #[cfg(target_os = "macos")]
