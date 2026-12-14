@@ -55,30 +55,59 @@ async function copyPresentation(page) {
   await page.bringToFront();
   const [issuerJwt] = credential.split('~');
   await page.evaluate(() => navigator.clipboard.writeText(''));
-  // GPUI draws its controls on a canvas. These are their positions in the
-  // fixed workspace viewport below, with a single credential and request.
-  for (const [x, y] of [
-    [19, 816],   // Form Assist
-    [1128, 185], // Submit
-    [1090, 398], // Imported credential
-    [1060, 531], // Browser verifier request
-    [1115, 639], // Match disclosures to the request
-    [1070, 737], // Copy vp_token
-  ]) {
-    await page.mouse.click(x, y);
-    await page.evaluate(() => new Promise((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(resolve));
-    }));
-  }
-  return page.evaluate(async (prefix) => {
-    const deadline = Date.now() + 10_000;
+  // Open Form Assist from the Command Palette, then click through Submit.
+  await page.mouse.click(640, 200);
+  await page.waitForTimeout(150);
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+P' : 'Control+Shift+P');
+  await page.waitForTimeout(200);
+  await page.keyboard.insertText('Form Assist');
+  await page.waitForTimeout(200);
+  await page.keyboard.press('Enter');
+  await page.evaluate(() => new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  }));
+  // GPUI draws its controls on a canvas. Try the non-CJK CI layout first, then the
+  // CJK-font layout offsets if clipboard has not been populated yet.
+  const sequences = [
+    [
+      [1090, 398], // Imported credential (CI non-CJK layout)
+      [1060, 531], // Browser verifier request
+      [1115, 639], // Match disclosures to the request
+      [1070, 737], // Copy vp_token
+    ],
+    [
+      [1090, 421], // Imported credential (CJK font layout)
+      [1060, 550], // Browser verifier request
+      [1115, 660], // Match disclosures to the request
+      [1070, 754], // Copy vp_token
+    ],
+  ];
+  const waitCopied = (timeoutMs) => page.evaluate(async ({ prefix, timeoutMs }) => {
+    const deadline = Date.now() + timeoutMs;
     do {
       const text = await navigator.clipboard.readText();
       if (text.startsWith(prefix)) return text;
       await new Promise((resolve) => setTimeout(resolve, 100));
     } while (Date.now() < deadline);
-    throw new Error('Form Assist did not copy a presentation of the imported credential');
-  }, `${issuerJwt}~`);
+    return null;
+  }, { prefix: `${issuerJwt}~`, timeoutMs });
+
+  await page.mouse.click(1128, 185); // Submit
+  await page.evaluate(() => new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  }));
+
+  for (let i = 0; i < sequences.length; i++) {
+    for (const [x, y] of sequences[i]) {
+      await page.mouse.click(x, y);
+      await page.evaluate(() => new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+      }));
+    }
+    const copied = await waitCopied(i === sequences.length - 1 ? 10_000 : 1_500);
+    if (copied) return copied;
+  }
+  throw new Error('Form Assist did not copy a presentation of the imported credential');
 }
 
 async function checkPresentationAndHolderKey(page, presentation) {
