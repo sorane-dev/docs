@@ -66,17 +66,17 @@ async function copyPresentation(page) {
   await page.evaluate(() => new Promise((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(resolve));
   }));
-  // GPUI draws its controls on a canvas. Try the non-CJK CI layout first, then the
-  // CJK-font layout offsets if clipboard has not been populated yet.
+  // GPUI draws its controls on a canvas. Try the CI BIZUDGothic subset layout first,
+  // then the local CJK-font layout offsets if clipboard has not been populated yet.
   const sequences = [
     [
-      [1090, 398], // Imported credential (CI non-CJK layout)
-      [1060, 531], // Browser verifier request
-      [1115, 639], // Match disclosures to the request
-      [1070, 737], // Copy vp_token
+      [1090, 385], // Imported credential (CI BIZUDGothic layout)
+      [1060, 513], // Browser verifier request
+      [1115, 622], // Match disclosures to the request
+      [1070, 718], // Copy vp_token
     ],
     [
-      [1090, 421], // Imported credential (CJK font layout)
+      [1090, 421], // Imported credential (local CJK layout)
       [1060, 550], // Browser verifier request
       [1115, 660], // Match disclosures to the request
       [1070, 754], // Copy vp_token
@@ -103,6 +103,10 @@ async function copyPresentation(page) {
       await page.evaluate(() => new Promise((resolve) => {
         requestAnimationFrame(() => requestAnimationFrame(resolve));
       }));
+      if (await page.locator(modal).isVisible()) {
+        await page.locator(modal).getByRole('button', { name: '閉じる', exact: true }).click();
+        await page.locator(modal).waitFor({ state: 'detached' });
+      }
     }
     const copied = await waitCopied(i === sequences.length - 1 ? 10_000 : 1_500);
     if (copied) return copied;
