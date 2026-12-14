@@ -569,6 +569,7 @@ mod tests {
         let mdoc_opts = MdocOptions {
             doc_type: "dev.sorane.card-evidence.mynumber.1".into(),
             name_space: "dev.sorane.card-evidence.mynumber.1".into(),
+            ..MdocOptions::default()
         };
         let issuer_signed = issue_holder_bound_mdoc_with_public_key(
             &mdoc_bindings,

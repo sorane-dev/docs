@@ -2,9 +2,9 @@
 // Copyright (c) masanork
 //! IETF SD-JWT (RFC 9901 / draft-ietf-oauth-sd-jwt) & OpenID4VP conformance tests.
 
-use sorane_vc::sd_jwt::{
-    Es256KeyPair, Oid4vpRequest, base64url_encode, list_sd_jwt_disclosure_paths,
-    present_existing_sd_jwt, sha256,
+use sorane_vc::{
+    Oid4vpRequest, base64url_encode, demo_holder_key, demo_issuer_key,
+    list_sd_jwt_disclosure_paths, present_existing_sd_jwt, sha256,
 };
 
 fn make_disclosure(json_array: &str) -> (String, String) {
@@ -15,8 +15,8 @@ fn make_disclosure(json_array: &str) -> (String, String) {
 
 #[test]
 fn ietf_sd_jwt_nested_array_decoy_and_selective_presentation() {
-    let issuer = Es256KeyPair::demo_issuer_key();
-    let holder = Es256KeyPair::demo_holder_key();
+    let issuer = demo_issuer_key();
+    let holder = demo_holder_key();
 
     let (d_street, h_street) = make_disclosure(r#"["salt1","street","1-1-1 Kasumigaseki"]"#);
     let (d_addr, h_addr) =
@@ -60,7 +60,7 @@ fn ietf_sd_jwt_nested_array_decoy_and_selective_presentation() {
 
 #[test]
 fn ietf_sd_jwt_rejects_duplicate_disclosures_forbidden_names_and_unsupported_alg() {
-    let issuer = Es256KeyPair::demo_issuer_key();
+    let issuer = demo_issuer_key();
     let header = r#"{"alg":"ES256","typ":"vc+sd-jwt"}"#;
 
     // 1. Duplicate disclosure

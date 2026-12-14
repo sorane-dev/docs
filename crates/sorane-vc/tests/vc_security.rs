@@ -84,7 +84,7 @@ fn csprng_randomness_under_stand_in_mode() {
     // 1. Ephemeral keypair generation uses CSPRNG.
     let eph1 = Es256KeyPair::generate_ephemeral("test-domain");
     let eph2 = Es256KeyPair::generate_ephemeral("test-domain");
-    assert_ne!(eph1.d, eph2.d);
+    assert_ne!(eph1.secret_bytes(), eph2.secret_bytes());
 
     // 2. SD-JWT salts use CSPRNG.
     let issuer = Es256KeyPair::generate_ephemeral("issuer");
@@ -156,7 +156,7 @@ fn csprng_randomness_under_stand_in_mode() {
 
 #[test]
 fn explicit_issuer_jwk_never_falls_back_to_demo_or_header_key() {
-    let demo = Es256KeyPair::demo_issuer_key();
+    let demo = sorane_vc::demo_issuer_key();
     let claims = make_bindings(&[("family_name", ClaimValue::String("Tanaka".into()), true)]);
 
     // 1. SD-JWT signed by demo key WITH header.jwk matching demo key.
@@ -168,8 +168,14 @@ fn explicit_issuer_jwk_never_falls_back_to_demo_or_header_key() {
     parts[0] = &jws_with_hdr;
     let demo_sd_jwt = parts.join("~");
 
-    // Preview mode (None) accepts demo/header key.
-    assert_eq!(parse_sd_jwt(&demo_sd_jwt, None).unwrap().signature_valid, Some(true));
+    // No issuer key given (None): signature is not checked (no fallback to demo/header key).
+    assert_eq!(parse_sd_jwt(&demo_sd_jwt, None).unwrap().signature_valid, None);
+    assert_eq!(
+        parse_sd_jwt(&demo_sd_jwt, Some(&demo.to_public_jwk_json()))
+            .unwrap()
+            .signature_valid,
+        Some(true)
+    );
 
     // Caller supplies malformed/wrong-type JWK -> MUST return Some(false), never fallback to demo/header key.
     assert_eq!(
@@ -198,6 +204,12 @@ fn explicit_issuer_jwk_never_falls_back_to_demo_or_header_key() {
     let demo_mdoc = issue_mdoc(&claims, &MdocOptions::default(), &demo);
     assert_eq!(
         parse_mdoc_bytes(&demo_mdoc.device_response_all, None)
+            .unwrap()
+            .signature_valid,
+        None
+    );
+    assert_eq!(
+        parse_mdoc_bytes(&demo_mdoc.device_response_all, Some(&demo.to_public_jwk_json()))
             .unwrap()
             .signature_valid,
         Some(true)

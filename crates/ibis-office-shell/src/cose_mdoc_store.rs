@@ -297,7 +297,6 @@ mod tests {
     use std::collections::BTreeMap;
 
     use ibis_doc_model::SlideId;
-    use sorane_vc::sd_jwt::Es256KeyPair;
     use sorane_vc::sd_jwt_binding::{BindingSource, BoundClaim, ClaimValue, SheetClaimBindings};
     use sorane_vc::sd_jwt_import::parse_mdoc_bytes;
     use sorane_vc::sd_jwt_mdoc::{
@@ -330,8 +329,8 @@ mod tests {
 
     #[test]
     fn sealed_mdoc_end_to_end_with_isolated_device_key_signer() {
-        let issuer = Es256KeyPair::demo_issuer_key();
-        let device_key = Es256KeyPair::demo_holder_key();
+        let issuer = sorane_vc::demo_issuer_key();
+        let device_key = sorane_vc::demo_holder_key();
         let device_pub = P256PublicKey::from_keypair(&device_key);
         let storage_key = [0x3Cu8; 32];
 
@@ -368,6 +367,7 @@ mod tests {
         let opts = MdocOptions {
             doc_type: "dev.sorane.card-evidence.mynumber.1".into(),
             name_space: "dev.sorane.card-evidence.mynumber.1".into(),
+            ..MdocOptions::default()
         };
         let salts = [[0x01u8; 16], [0x02u8; 16], [0x03u8; 16]];
         let issuer_signed = issue_holder_bound_mdoc_with_public_key(
@@ -405,7 +405,7 @@ mod tests {
         )
         .unwrap();
 
-        let parsed = parse_mdoc_bytes(&device_response, None).unwrap();
+        let parsed = parse_mdoc_bytes(&device_response, Some(&issuer.to_public_jwk_json())).unwrap();
         assert_eq!(parsed.signature_valid, Some(true));
         assert_eq!(parsed.digests_total, 1);
         assert_eq!(parsed.digests_verified, 1);

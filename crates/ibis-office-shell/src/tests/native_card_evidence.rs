@@ -165,7 +165,7 @@ fn capture(directory: &Path) {
     std::fs::create_dir(&issuer).unwrap();
     std::fs::write(
         issuer.join("signer.jwk"),
-        issuer_key().to_private_jwk_json(),
+        issuer_key().to_private_jwk_json().as_bytes(),
     )
     .unwrap();
     std::fs::write(

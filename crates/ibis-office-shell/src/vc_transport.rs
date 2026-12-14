@@ -88,11 +88,11 @@ impl LoadedKey {
     }
 
     pub fn sandbox_holder() -> Self {
-        Self::new(Es256KeyPair::demo_holder_key(), KeyStorageBackend::SandboxDemo)
+        Self::new(sorane_vc::demo_holder_key(), KeyStorageBackend::SandboxDemo)
     }
 
     pub fn sandbox_issuer() -> Self {
-        Self::new(Es256KeyPair::demo_issuer_key(), KeyStorageBackend::SandboxDemo)
+        Self::new(sorane_vc::demo_issuer_key(), KeyStorageBackend::SandboxDemo)
     }
 }
 
@@ -429,7 +429,7 @@ mod native {
         store.version = 1;
         store
             .keys
-            .insert(role.account_name().to_string(), jwk_json);
+            .insert(role.account_name().to_string(), jwk_json.to_string());
         file_keystore_save_all(&store)?;
         Ok(KeyStorageBackend::LocalAppData)
     }
@@ -1117,7 +1117,7 @@ mod tests {
         }
 
         // Import custom JWK and clear
-        let demo = Es256KeyPair::demo_issuer_key();
+        let demo = sorane_vc::demo_issuer_key();
         let imported = import_jwk_key(KeyRole::Issuer, &demo.to_private_jwk_json()).unwrap();
         assert_eq!(imported.key, demo);
         clear_key(KeyRole::Issuer).unwrap();

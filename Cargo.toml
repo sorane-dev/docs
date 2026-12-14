@@ -35,6 +35,7 @@ ibis-office-docx = { path = "crates/ibis-office-docx" }
 ibis-office-xlsx = { path = "crates/ibis-office-xlsx" }
 ibis-office-pptx = { path = "crates/ibis-office-pptx" }
 ibis-doc-model = { path = "crates/ibis-doc-model" }
+ibis-vc = { path = "crates/ibis-vc" }
 ibis-formats = { path = "crates/ibis-formats" }
 ibis-odf = { path = "crates/ibis-odf" }
 ibis-jtd = { path = "crates/ibis-jtd" }

@@ -1227,7 +1227,7 @@ pub fn parse_single_mdoc_bytes(
     if document.map_get("docType").and_then(CborValue::as_text).is_none() {
         return Err("missing mDOC docType".into());
     }
-    parse_mdoc_document(&root, issuer_jwk_json)
+    parse_mdoc_document(&root, issuer_jwk_json, None)
 }
 
 pub(crate) fn decode_mdoc_text(input: &str) -> Result<Vec<u8>, String> {
@@ -1314,12 +1314,13 @@ pub fn parse_mdoc_bytes(
     cbor_bytes: &[u8],
     issuer_jwk_json: Option<&str>,
 ) -> Result<ParsedCredential, String> {
-    parse_mdoc_document(&decode_cbor(cbor_bytes)?, issuer_jwk_json)
+    parse_mdoc_document(&decode_cbor(cbor_bytes)?, issuer_jwk_json, None)
 }
 
 fn parse_mdoc_document(
     root: &CborValue,
     issuer_jwk_json: Option<&str>,
+    verifier: Option<&dyn crate::sd_jwt_mdoc::CoseDeviceVerifier>,
 ) -> Result<ParsedCredential, String> {
     let doc = if let Some(docs) = root.map_get("documents").and_then(CborValue::as_array) {
         docs.first()
@@ -1402,10 +1403,12 @@ fn parse_mdoc_document(
         }
 
         // No issuer key given: the signature is not checked (K0072 D6-B).
-        if let Some(jwk) = issuer_jwk_json {
+        if let Some(v) = verifier {
+            signature_valid = Some(verify_cose_sign1_with_verifier(issuer_auth_val, &[], v) == Some(true));
+        } else if let Some(jwk) = issuer_jwk_json {
             signature_valid = Some(verify_cose_sign1(issuer_auth_val, &[], jwk) == Some(true));
         }
-    } else if issuer_jwk_json.is_some() {
+    } else if issuer_jwk_json.is_some() || verifier.is_some() {
         signature_valid = Some(false);
     }
 
@@ -1499,4 +1502,63 @@ fn parse_mdoc_document(
         repeated_disclosures: 0,
         claims,
     })
+}
+
+/// Verifies a `COSE_Sign1` structure using an arbitrary [`crate::sd_jwt_mdoc::CoseDeviceVerifier`].
+fn verify_cose_sign1_with_verifier(
+    cose: &CborValue,
+    external_aad: &[u8],
+    verifier: &dyn crate::sd_jwt_mdoc::CoseDeviceVerifier,
+) -> Option<bool> {
+    let fields = unwrap_cose_sign1_array(cose)?;
+    let protected_bytes = fields[0].as_bytes()?;
+    let protected_map = decode_cbor(protected_bytes).ok()?;
+    let alg = protected_map
+        .map_get_int(1)
+        .and_then(crate::sd_jwt_mdoc::cose_int)?;
+    if alg != verifier.cose_alg() {
+        return Some(false);
+    }
+    let payload_bytes = fields[2].as_bytes()?;
+    let sig_bytes = fields[3].as_bytes()?;
+    let tbs = cose_sign1_to_be_signed(protected_bytes, external_aad, payload_bytes);
+    Some(verifier.verify_cose_sig_structure(&tbs, sig_bytes))
+}
+
+/// Algorithm-agile variant of [`parse_mdoc_text`] accepting any [`crate::sd_jwt_mdoc::CoseDeviceVerifier`].
+pub fn parse_mdoc_text_with_verifier(
+    input: &str,
+    verifier: Option<&dyn crate::sd_jwt_mdoc::CoseDeviceVerifier>,
+) -> Result<ParsedCredential, String> {
+    parse_mdoc_bytes_with_verifier(&decode_mdoc_text(input)?, verifier)
+}
+
+/// Algorithm-agile variant of [`parse_single_mdoc_bytes`] accepting an optional [`crate::sd_jwt_mdoc::CoseDeviceVerifier`].
+pub fn parse_single_mdoc_bytes_with_verifier(
+    bytes: &[u8],
+    issuer_jwk_json: Option<&str>,
+    verifier: Option<&dyn crate::sd_jwt_mdoc::CoseDeviceVerifier>,
+) -> Result<ParsedCredential, String> {
+    let root = decode_cbor(bytes)?;
+    if let Some(documents) = root.map_get("documents")
+        && !documents.as_array().is_some_and(|docs| docs.len() == 1)
+    {
+        return Err("expected exactly one mDOC document".into());
+    }
+    let document = root
+        .map_get("documents")
+        .and_then(CborValue::as_array)
+        .map_or(&root, |docs| &docs[0]);
+    if document.map_get("docType").and_then(CborValue::as_text).is_none() {
+        return Err("missing mDOC docType".into());
+    }
+    parse_mdoc_document(&root, issuer_jwk_json, verifier)
+}
+
+/// Algorithm-agile variant of [`parse_mdoc_bytes`] accepting any [`crate::sd_jwt_mdoc::CoseDeviceVerifier`].
+pub fn parse_mdoc_bytes_with_verifier(
+    bytes: &[u8],
+    verifier: Option<&dyn crate::sd_jwt_mdoc::CoseDeviceVerifier>,
+) -> Result<ParsedCredential, String> {
+    parse_mdoc_document(&decode_cbor(bytes)?, None, verifier)
 }

@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sorane_vc::sd_jwt::{
-    Es256KeyPair, Es256VerifyingKey, JwsVerifier, base64url_decode, verify_jws_with_verifier,
+    Es256VerifyingKey, JwsVerifier, base64url_decode, verify_jws_with_verifier,
 };
 use sorane_vc::sd_jwt_binding::ClaimValue;
 use sorane_vc::sd_jwt_import::{
@@ -268,7 +268,7 @@ fn is_signed_by_demo_issuer_sd_jwt(token: &str) -> bool {
     let Some(issuer_jwt) = token.trim().split('~').next() else {
         return false;
     };
-    let demo = Es256KeyPair::demo_issuer_key();
+    let demo = sorane_vc::demo_issuer_key();
     verify_jws_with_verifier(
         issuer_jwt,
         &Es256VerifyingKey {

@@ -1323,11 +1323,11 @@ fn resolve_vc_key(setting_key: &str, demo: fn() -> Es256KeyPair) -> (Es256KeyPai
 }
 
 pub fn resolve_vc_issuer_key() -> (Es256KeyPair, &'static str) {
-    resolve_vc_key("vc.issuer_jwk", Es256KeyPair::demo_issuer_key)
+    resolve_vc_key("vc.issuer_jwk", sorane_vc::demo_issuer_key)
 }
 
 pub fn resolve_vc_holder_key() -> (Es256KeyPair, &'static str) {
-    resolve_vc_key("vc.holder_jwk", Es256KeyPair::demo_holder_key)
+    resolve_vc_key("vc.holder_jwk", sorane_vc::demo_holder_key)
 }
 
 pub(crate) fn claim_value_to_json(val: &ClaimValue) -> Value {

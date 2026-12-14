@@ -2,7 +2,7 @@
 //! Generate fictitious training records to compare in the structured preview.
 
 use ibis_doc_model::SlideId;
-use sorane_vc::sd_jwt::{Es256KeyPair, SdJwtOptions, issue_sd_jwt};
+use sorane_vc::sd_jwt::{SdJwtOptions, issue_sd_jwt};
 use sorane_vc::sd_jwt_binding::{BindingSource, BoundClaim, ClaimValue, SheetClaimBindings};
 use sorane_vc::sd_jwt_mdoc::{MdocOptions, issue_mdoc};
 use std::path::PathBuf;
@@ -51,7 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .collect(),
         disclosures: Default::default(),
     };
-    let issuer = Es256KeyPair::demo_issuer_key();
+    let issuer = sorane_vc::demo_issuer_key();
     let sd_jwt = issue_sd_jwt(
         &bindings,
         &SdJwtOptions {
@@ -65,6 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &MdocOptions {
             doc_type: "org.example.training".into(),
             name_space: "org.example.training".into(),
+            ..MdocOptions::default()
         },
         &issuer,
     );

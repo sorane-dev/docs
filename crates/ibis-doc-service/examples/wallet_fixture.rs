@@ -2,7 +2,7 @@
 //! Offline synthetic Wallet for the presentation diagnostics regression.
 
 use ibis_doc_model::SlideId;
-use sorane_vc::sd_jwt::{Es256KeyPair, SdJwtOptions, issue_sd_jwt};
+use sorane_vc::sd_jwt::{SdJwtOptions, issue_sd_jwt};
 use sorane_vc::sd_jwt_binding::{BindingSource, BoundClaim, ClaimValue, SheetClaimBindings};
 use sorane_vc::sd_jwt_mdoc::{MdocOptions, issue_mdoc};
 use serde_json::{Value, json};
@@ -93,8 +93,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         claims,
         disclosures: Default::default(),
     };
-    let issuer = Es256KeyPair::demo_issuer_key();
-    let holder = Es256KeyPair::demo_holder_key();
+    let issuer = sorane_vc::demo_issuer_key();
+    let holder = sorane_vc::demo_holder_key();
     let token = match format.as_str() {
         "sd-jwt" => {
             let options = SdJwtOptions {

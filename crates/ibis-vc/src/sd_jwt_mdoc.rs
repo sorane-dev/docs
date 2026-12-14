@@ -98,6 +98,149 @@ impl P256PublicKey {
     }
 }
 
+/// Parses a CBOR signed/unsigned integer as `i128`.
+pub fn cose_int(val: &CborValue) -> Option<i128> {
+    match val {
+        CborValue::Unsigned(u) => Some(*u as i128),
+        CborValue::Negative(n) => Some(*n),
+        _ => None,
+    }
+}
+
+/// Algorithm-agile COSE device public key representation supporting both EC2 P-256 (`kty: 2`)
+/// and Post-Quantum AKP (`kty: 7`, e.g., ML-DSA-65 `alg: -49` / ML-DSA-44 `alg: -48` / ML-DSA-87 `alg: -50`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CoseDeviceKey {
+    Ec2P256(P256PublicKey),
+    Akp { alg: i128, pub_bytes: Vec<u8> },
+}
+
+impl CoseDeviceKey {
+    pub fn cose_alg(&self) -> i128 {
+        match self {
+            Self::Ec2P256(_) => -7,
+            Self::Akp { alg, .. } => *alg,
+        }
+    }
+
+    pub fn to_cose_key(&self) -> CborValue {
+        match self {
+            Self::Ec2P256(pk) => pk.to_cose_key(),
+            Self::Akp { alg, pub_bytes } => {
+                let alg_val = if *alg >= 0 {
+                    CborValue::Unsigned(*alg as u64)
+                } else {
+                    CborValue::Negative(*alg)
+                };
+                CborValue::Map(vec![
+                    (CborValue::Unsigned(1), CborValue::Unsigned(7)), // kty = AKP
+                    (CborValue::Unsigned(3), alg_val),
+                    (CborValue::Negative(-1), CborValue::Bytes(pub_bytes.clone())),
+                ])
+            }
+        }
+    }
+
+    pub fn from_cose_key(val: &CborValue) -> Result<Self, String> {
+        let kty = val
+            .map_get_int(1)
+            .and_then(cose_int)
+            .ok_or("COSE_Key missing kty")?;
+        match kty {
+            2 => Ok(Self::Ec2P256(P256PublicKey::from_cose_key(val)?)),
+            7 => {
+                let alg = val
+                    .map_get_int(3)
+                    .and_then(cose_int)
+                    .ok_or("AKP COSE_Key missing alg")?;
+                let pub_bytes = val
+                    .map_get_int(-1)
+                    .and_then(CborValue::as_bytes)
+                    .filter(|b| !b.is_empty())
+                    .ok_or("AKP COSE_Key missing pub (-1)")?
+                    .to_vec();
+                Ok(Self::Akp { alg, pub_bytes })
+            }
+            other => Err(format!("Unsupported COSE_Key kty={other}")),
+        }
+    }
+}
+
+/// Algorithm-agile COSE_Sign1 signer interface (supports ES256 `-7` and PQC such as ML-DSA-65 `-49`).
+pub trait CoseSigner {
+    /// COSE algorithm identifier (`-7` for ES256, `-49` for ML-DSA-65, `-48` for ML-DSA-44, `-50` for ML-DSA-87).
+    fn cose_alg(&self) -> i128;
+
+    /// Signs the CBOR-encoded `Sig_structure = ["Signature1", protected, external_aad, payload]`.
+    fn sign_cose_sig_structure(&self, sig_structure: &[u8]) -> Result<Vec<u8>, String>;
+}
+
+impl CoseSigner for Es256KeyPair {
+    fn cose_alg(&self) -> i128 {
+        -7
+    }
+
+    fn sign_cose_sig_structure(&self, sig_structure: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(Es256KeyPair::sign_es256(self, sig_structure).to_vec())
+    }
+}
+
+/// Algorithm-agile COSE_Sign1 signature verifier interface.
+pub trait CoseDeviceVerifier {
+    /// Expected COSE algorithm identifier (`-7` for ES256, `-49` for ML-DSA-65, etc.).
+    fn cose_alg(&self) -> i128;
+
+    /// Verifies `signature` over CBOR-encoded `Sig_structure`.
+    fn verify_cose_sig_structure(&self, sig_structure: &[u8], signature: &[u8]) -> bool;
+}
+
+impl CoseDeviceVerifier for P256PublicKey {
+    fn cose_alg(&self) -> i128 {
+        -7
+    }
+
+    fn verify_cose_sig_structure(&self, sig_structure: &[u8], signature: &[u8]) -> bool {
+        let Ok(sig): Result<[u8; 64], _> = signature.try_into() else {
+            return false;
+        };
+        verify_es256(&self.x, &self.y, sig_structure, &sig)
+    }
+}
+
+/// Builds an untagged RFC 9052 `COSE_Sign1` 4-element CBOR array for an arbitrary `cose_alg`.
+pub fn sign1_agile(
+    cose_alg: i128,
+    sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, String>,
+    payload: Vec<u8>,
+    headers: CborValue,
+    detached: bool,
+) -> Result<CborValue, String> {
+    let alg_val = if cose_alg >= 0 {
+        CborValue::Unsigned(cose_alg as u64)
+    } else {
+        CborValue::Negative(cose_alg)
+    };
+    let protected_bytes = encode_cbor(&CborValue::Map(vec![(CborValue::Unsigned(1), alg_val)]));
+    let protected = CborValue::Bytes(protected_bytes);
+    let structure = CborValue::Array(vec![
+        CborValue::Text("Signature1".into()),
+        protected.clone(),
+        CborValue::Bytes(Vec::new()),
+        CborValue::Bytes(payload.clone()),
+    ]);
+    let signature = sign(&encode_cbor(&structure))?;
+    Ok(CborValue::Array(vec![
+        protected,
+        headers,
+        if detached {
+            CborValue::Null
+        } else {
+            CborValue::Bytes(payload)
+        },
+        CborValue::Bytes(signature),
+    ]))
+}
+
 /// Hardware- or software-backed P-256 device key signer for ISO/IEC 18013-5 mDOC
 /// `DeviceAuthentication` (`COSE_Sign1`) without exposing raw private key material.
 pub trait DeviceKeySigner {
@@ -369,29 +512,7 @@ fn sign1_with(
     headers: CborValue,
     detached: bool,
 ) -> Result<CborValue, String> {
-    let protected = CborValue::Bytes(vec![0xa1, 0x01, 0x26]); // {1: -7}, ES256
-    let structure = CborValue::Array(vec![
-        text("Signature1"),
-        protected.clone(),
-        CborValue::Bytes(Vec::new()),
-        CborValue::Bytes(payload.clone()),
-    ]);
-    let signature = sign(&encode_cbor(&structure))?;
-    Ok(CborValue::Array(vec![
-        protected,
-        headers,
-        if detached {
-            CborValue::Null
-        } else {
-            CborValue::Bytes(payload)
-        },
-        CborValue::Bytes(signature.to_vec()),
-    ]))
-}
-
-fn sign1(key: &Es256KeyPair, payload: Vec<u8>, headers: CborValue, detached: bool) -> CborValue {
-    sign1_with(|msg| Ok(key.sign_es256(msg)), payload, headers, detached)
-        .expect("in-memory ES256 signing is infallible")
+    sign1_agile(-7, |tbs| sign(tbs).map(|s| s.to_vec()), payload, headers, detached)
 }
 
 fn issuer_signed(namespace: &str, items: Vec<CborValue>, auth: CborValue) -> CborValue {
@@ -794,46 +915,57 @@ fn build_self_signed_ds_cert_der(
 }
 
 /// Builds the ISO/IEC 18013-5 Mobile Security Object (`MSO`) and signs it into `issuerAuth`
-/// (`COSE_Sign1` with ES256 protected header and unprotected header `33: x5chain`).
-/// Both `issue_holder_bound_mdoc_with_public_key` and `issue_mdoc` route through this single helper.
+/// (`COSE_Sign1` with protected `alg` and optional unprotected header `33: x5chain`).
+/// `issue_holder_bound_mdoc_with_public_key`, `issue_mdoc`, and `issue_mdoc_with_signer` all route through this single helper.
 fn build_mso_and_issuer_auth(
     doc_type: &str,
     name_space: &str,
     digests: Vec<(CborValue, CborValue)>,
-    holder_public_key: &P256PublicKey,
-    validity: [&str; 2],
+    holder_public_key: Option<&P256PublicKey>,
+    validity: Option<[&str; 2]>,
     certificate_chain: &[Vec<u8>],
-    issuer: &Es256KeyPair,
-) -> CborValue {
-    let [issued, expires] = validity;
-    let key = holder_public_key.to_cose_key();
+    signer: &(impl CoseSigner + ?Sized),
+) -> Result<CborValue, String> {
     let date = |value: &str| CborValue::Tag(0, Box::new(text(value)));
-    let mso = tagged_bytes(&map([
-        ("version", text("1.0")),
-        ("digestAlgorithm", text("SHA-256")),
+    let mut mso_entries = vec![
+        (text("version"), text("1.0")),
+        (text("digestAlgorithm"), text("SHA-256")),
         (
-            "valueDigests",
+            text("valueDigests"),
             CborValue::Map(vec![(text(name_space), CborValue::Map(digests))]),
         ),
-        ("deviceKeyInfo", map([("deviceKey", key)])),
-        ("docType", text(doc_type)),
-        (
-            "validityInfo",
+    ];
+    if let Some(pk) = holder_public_key {
+        mso_entries.push((text("deviceKeyInfo"), map([("deviceKey", pk.to_cose_key())])));
+    }
+    mso_entries.push((text("docType"), text(doc_type)));
+    if let Some([issued, expires]) = validity {
+        mso_entries.push((
+            text("validityInfo"),
             map([
                 ("signed", date(issued)),
                 ("validFrom", date(issued)),
                 ("validUntil", date(expires)),
             ]),
-        ),
-    ]));
-    let x5chain = match certificate_chain {
-        [certificate] => CborValue::Bytes(certificate.clone()),
-        chain => CborValue::Array(chain.iter().cloned().map(CborValue::Bytes).collect()),
+        ));
+    }
+    let mso = tagged_bytes(&CborValue::Map(mso_entries));
+    let unprotected = match certificate_chain {
+        [] => CborValue::Map(Vec::new()),
+        [certificate] => CborValue::Map(vec![(
+            CborValue::Unsigned(33),
+            CborValue::Bytes(certificate.clone()),
+        )]),
+        chain => CborValue::Map(vec![(
+            CborValue::Unsigned(33),
+            CborValue::Array(chain.iter().cloned().map(CborValue::Bytes).collect()),
+        )]),
     };
-    sign1(
-        issuer,
+    sign1_agile(
+        signer.cose_alg(),
+        |tbs| signer.sign_cose_sig_structure(tbs),
         encode_cbor(&mso),
-        CborValue::Map(vec![(CborValue::Unsigned(33), x5chain)]),
+        unprotected,
         false,
     )
 }
@@ -876,11 +1008,11 @@ pub fn issue_holder_bound_mdoc_with_public_key(
         &options.doc_type,
         &options.name_space,
         digests,
-        holder_public_key,
-        validity,
+        Some(holder_public_key),
+        Some(validity),
         certificate_chain,
         issuer,
-    );
+    )?;
     Ok(encode_cbor(&issuer_signed(
         &options.name_space,
         items,
@@ -1053,87 +1185,13 @@ pub fn verify_mdoc_device_signature(
     nonce: &str,
     response_uri: &str,
 ) -> Result<P256PublicKey, String> {
-    let root = decode_cbor(device_response_bytes)?;
-    let docs = root
-        .map_get("documents")
-        .and_then(CborValue::as_array)
-        .filter(|docs| docs.len() == 1)
-        .ok_or("Expected a DeviceResponse with exactly one document")?;
-    let doc = &docs[0];
-    let doc_type = doc
-        .map_get("docType")
-        .and_then(CborValue::as_text)
-        .ok_or("Missing docType in DeviceResponse document")?;
-    let issuer_signed = doc
-        .map_get("issuerSigned")
-        .ok_or("Missing issuerSigned in DeviceResponse document")?;
-    let auth = issuer_signed
-        .map_get("issuerAuth")
-        .ok_or("Missing issuerAuth in issuerSigned")?;
-    let mso = decode_mso_from_issuer_auth(auth)?;
-    if mso.map_get("docType").and_then(CborValue::as_text) != Some(doc_type) {
-        return Err("MSO docType does not match document docType".into());
-    }
-    let device_key = P256PublicKey::from_cose_key(
-        mso.map_get("deviceKeyInfo")
-            .and_then(|info| info.map_get("deviceKey"))
-            .ok_or("Missing deviceKey in MSO")?,
-    )?;
-    let device_signed = doc
-        .map_get("deviceSigned")
-        .ok_or("Missing deviceSigned in DeviceResponse document")?;
-    let namespaces = device_signed
-        .map_get("nameSpaces")
-        .ok_or("Missing deviceSigned.nameSpaces")?;
-    let cose_sig = device_signed
-        .map_get("deviceAuth")
-        .and_then(|da| da.map_get("deviceSignature"))
-        .and_then(unwrap_cose_sign1_array)
-        .ok_or("Missing COSE_Sign1 deviceSignature")?;
-    let protected = cose_sig[0]
-        .as_bytes()
-        .ok_or("deviceSignature protected header must be bytes")?;
-    let protected_map = decode_cbor(protected)?;
-    let alg = protected_map.map_get_int(1).and_then(|v| match v {
-        CborValue::Unsigned(u) => Some(*u as i128),
-        CborValue::Negative(n) => Some(*n),
-        _ => None,
-    });
-    if alg != Some(-7) {
-        return Err("Unsupported deviceSignature algorithm (expected ES256 = -7)".into());
-    }
-    if cose_sig[2] != CborValue::Null {
-        return Err("deviceSignature must use a detached (null) payload".into());
-    }
-    let sig_bytes = cose_sig[3]
-        .as_bytes()
-        .filter(|b| b.len() == 64)
-        .ok_or("deviceSignature must be a 64-byte ES256 signature")?;
-    let mut sig = [0u8; 64];
-    sig.copy_from_slice(sig_bytes);
-
-    let transcript = openid4vp_handover_transcript(client_id, nonce, response_uri);
-    let authentication = tagged_bytes(&CborValue::Array(vec![
-        text("DeviceAuthentication"),
-        transcript,
-        text(doc_type),
-        namespaces.clone(),
-    ]));
-    let sig_structure = CborValue::Array(vec![
-        text("Signature1"),
-        CborValue::Bytes(protected.to_vec()),
-        CborValue::Bytes(Vec::new()),
-        CborValue::Bytes(encode_cbor(&authentication)),
-    ]);
-    if !verify_es256(
-        &device_key.x,
-        &device_key.y,
-        &encode_cbor(&sig_structure),
-        &sig,
-    ) {
-        return Err("mDOC deviceSignature verification failed".into());
-    }
-    Ok(device_key)
+    verify_mdoc_device_signature_with_verifier(
+        device_response_bytes,
+        client_id,
+        nonce,
+        response_uri,
+        P256PublicKey::from_cose_key,
+    )
 }
 
 /// Parses a stored `IssuerSigned` CBOR blob directly (without requiring a `DeviceResponse` wrapper
@@ -1418,11 +1476,12 @@ pub fn issue_mdoc(
         &doc_type,
         &name_space,
         digest_entries,
-        &holder_key,
-        [&valid_from_str, &valid_until_str],
+        Some(&holder_key),
+        Some([&valid_from_str, &valid_until_str]),
         &cert_chain,
         issuer_key,
-    );
+    )
+    .expect("in-memory ES256 signing is infallible");
 
     let total_items = all_items.len();
     let disclosed_items = disclosed_items_vec.len();
@@ -1446,6 +1505,186 @@ pub fn issue_mdoc(
         base64url_presentation,
         hex_presentation,
     }
+}
+
+/// Algorithm-agile variant of [`verify_mdoc_device_signature`] using a caller-supplied COSE key parser
+/// and [`CoseDeviceVerifier`].
+pub fn verify_mdoc_device_signature_with_verifier<V: CoseDeviceVerifier>(
+    device_response_bytes: &[u8],
+    client_id: &str,
+    nonce: &str,
+    response_uri: &str,
+    parse_device_key: impl FnOnce(&CborValue) -> Result<V, String>,
+) -> Result<V, String> {
+    let root = decode_cbor(device_response_bytes)?;
+    let docs = root
+        .map_get("documents")
+        .and_then(CborValue::as_array)
+        .filter(|docs| docs.len() == 1)
+        .ok_or("Expected a DeviceResponse with exactly one document")?;
+    let doc = &docs[0];
+    let doc_type = doc
+        .map_get("docType")
+        .and_then(CborValue::as_text)
+        .ok_or("Missing docType in DeviceResponse document")?;
+    let issuer_signed = doc
+        .map_get("issuerSigned")
+        .ok_or("Missing issuerSigned in DeviceResponse document")?;
+    let auth = issuer_signed
+        .map_get("issuerAuth")
+        .ok_or("Missing issuerAuth in issuerSigned")?;
+    let mso = decode_mso_from_issuer_auth(auth)?;
+    if mso.map_get("docType").and_then(CborValue::as_text) != Some(doc_type) {
+        return Err("MSO docType does not match document docType".into());
+    }
+    let device_key = parse_device_key(
+        mso.map_get("deviceKeyInfo")
+            .and_then(|info| info.map_get("deviceKey"))
+            .ok_or("Missing deviceKey in MSO")?,
+    )?;
+    let device_signed = doc
+        .map_get("deviceSigned")
+        .ok_or("Missing deviceSigned in DeviceResponse document")?;
+    let namespaces = device_signed
+        .map_get("nameSpaces")
+        .ok_or("Missing deviceSigned.nameSpaces")?;
+    let cose_sig = device_signed
+        .map_get("deviceAuth")
+        .and_then(|da| da.map_get("deviceSignature"))
+        .and_then(unwrap_cose_sign1_array)
+        .ok_or("Missing COSE_Sign1 deviceSignature")?;
+    let protected = cose_sig[0]
+        .as_bytes()
+        .ok_or("deviceSignature protected header must be bytes")?;
+    let protected_map = decode_cbor(protected)?;
+    let alg = protected_map.map_get_int(1).and_then(cose_int);
+    if alg != Some(device_key.cose_alg()) {
+        return Err(format!(
+            "Unsupported deviceSignature algorithm (expected COSE alg = {})",
+            device_key.cose_alg()
+        ));
+    }
+    if cose_sig[2] != CborValue::Null {
+        return Err("deviceSignature must use a detached (null) payload".into());
+    }
+    let sig_bytes = cose_sig[3]
+        .as_bytes()
+        .ok_or("deviceSignature signature must be bytes")?;
+
+    let transcript = openid4vp_handover_transcript(client_id, nonce, response_uri);
+    let authentication = tagged_bytes(&CborValue::Array(vec![
+        text("DeviceAuthentication"),
+        transcript,
+        text(doc_type),
+        namespaces.clone(),
+    ]));
+    let sig_structure = CborValue::Array(vec![
+        text("Signature1"),
+        CborValue::Bytes(protected.to_vec()),
+        CborValue::Bytes(Vec::new()),
+        CborValue::Bytes(encode_cbor(&authentication)),
+    ]);
+    if !device_key.verify_cose_sig_structure(&encode_cbor(&sig_structure), sig_bytes) {
+        return Err("mDOC deviceSignature verification failed".into());
+    }
+    Ok(device_key)
+}
+
+/// Algorithm-agile variant of [`issue_mdoc`] accepting any [`CoseSigner`] (e.g. `ES256` `-7`, `ML-DSA-65` `-49`).
+pub fn issue_mdoc_with_signer(
+    bindings: &SheetClaimBindings,
+    options: &MdocOptions,
+    signer: &(impl CoseSigner + ?Sized),
+) -> Result<MdocOutput, String> {
+    let doc_type = resolve_doc_type(bindings, &options.doc_type);
+    let name_space = if options.name_space.trim().is_empty() {
+        "org.iso.18013.5.1".to_string()
+    } else {
+        options.name_space.clone()
+    };
+
+    let mut all_items: Vec<CborValue> = Vec::new();
+    let mut disclosed_items_vec: Vec<CborValue> = Vec::new();
+    let mut digest_entries: Vec<(CborValue, CborValue)> = Vec::new();
+
+    for (idx, claim) in bindings.claims.iter().enumerate() {
+        if matches!(claim.path_str.as_str(), "vct" | "iss" | "docType") {
+            continue;
+        }
+        let digest_id = idx as u64;
+        let item_map = CborValue::Map(vec![
+            (
+                CborValue::Text("digestID".to_string()),
+                CborValue::Unsigned(digest_id),
+            ),
+            (
+                CborValue::Text("random".to_string()),
+                CborValue::Bytes(item_random_bytes()),
+            ),
+            (
+                CborValue::Text("elementIdentifier".to_string()),
+                CborValue::Text(claim.path_str.clone()),
+            ),
+            (
+                CborValue::Text("elementValue".to_string()),
+                claim_value_to_cbor(&claim.value),
+            ),
+        ]);
+        let item_bytes = encode_cbor(&item_map);
+        let tagged = CborValue::Tag(24, Box::new(CborValue::Bytes(item_bytes)));
+        let digest = sha256(&encode_cbor(&tagged));
+        digest_entries.push((
+            CborValue::Unsigned(digest_id),
+            CborValue::Bytes(digest.to_vec()),
+        ));
+
+        if !claim.selective || claim.disclose {
+            disclosed_items_vec.push(tagged.clone());
+        }
+        all_items.push(tagged);
+    }
+
+    let validity_strings = if options.validity.is_some() || options.issued_at.is_some() {
+        let (valid_from_str, valid_until_str, _, _) = resolve_validity_and_cert_bounds(options);
+        Some([valid_from_str, valid_until_str])
+    } else {
+        None
+    };
+    let validity_refs = validity_strings
+        .as_ref()
+        .map(|[from, until]| [from.as_str(), until.as_str()]);
+    let issuer_auth = build_mso_and_issuer_auth(
+        &doc_type,
+        &name_space,
+        digest_entries,
+        options.holder_public_key.as_ref(),
+        validity_refs,
+        &options.certificate_chain,
+        signer,
+    )?;
+
+    let total_items = all_items.len();
+    let disclosed_items = disclosed_items_vec.len();
+    let device_response_all =
+        build_device_response(&doc_type, &name_space, all_items, &issuer_auth);
+    let device_response_presentation =
+        build_device_response(&doc_type, &name_space, disclosed_items_vec, &issuer_auth);
+
+    let base64url_all = base64url_encode(&device_response_all);
+    let base64url_presentation = base64url_encode(&device_response_presentation);
+    let hex_presentation = to_hex_lower(&device_response_presentation);
+
+    Ok(MdocOutput {
+        doc_type,
+        name_space,
+        total_items,
+        disclosed_items,
+        device_response_all,
+        device_response_presentation,
+        base64url_all,
+        base64url_presentation,
+        hex_presentation,
+    })
 }
 
 /// Extracts convention-based bindings from `slide_id` and issues an ISO/IEC 18013-5 mDOC.
@@ -1710,5 +1949,63 @@ mod tests {
         let untagged = encode_cbor(&CborValue::Array(vec![]));
         assert!(!is_cose_encrypt0(&untagged));
         assert!(decode_cose_encrypt0(&untagged).is_err());
+    }
+
+    #[test]
+    fn pqc_cose_alg_minus49_mdoc_issue_and_verify_roundtrips() {
+        use crate::sd_jwt_binding::{BindingSource, BoundClaim, ClaimValue, SheetClaimBindings};
+        use crate::sd_jwt_import::parse_mdoc_bytes_with_verifier;
+
+        struct MockPqcMldsa65 {
+            pub_bytes: Vec<u8>,
+        }
+        impl CoseSigner for MockPqcMldsa65 {
+            fn cose_alg(&self) -> i128 {
+                -49 // ML-DSA-65
+            }
+            fn sign_cose_sig_structure(&self, sig_structure: &[u8]) -> Result<Vec<u8>, String> {
+                let mut sig = vec![0xD5; 3309];
+                let d = sha256(sig_structure);
+                sig[..32].copy_from_slice(&d);
+                Ok(sig)
+            }
+        }
+        impl CoseDeviceVerifier for MockPqcMldsa65 {
+            fn cose_alg(&self) -> i128 {
+                -49
+            }
+            fn verify_cose_sig_structure(&self, sig_structure: &[u8], signature: &[u8]) -> bool {
+                signature.len() == 3309 && signature[..32] == sha256(sig_structure)
+            }
+        }
+
+        let dev_key = CoseDeviceKey::Akp {
+            alg: -49,
+            pub_bytes: vec![0xAB; 1952],
+        };
+        let decoded_dev = CoseDeviceKey::from_cose_key(&dev_key.to_cose_key()).unwrap();
+        assert_eq!(decoded_dev, dev_key);
+        assert_eq!(decoded_dev.cose_alg(), -49);
+
+        let signer = MockPqcMldsa65 {
+            pub_bytes: vec![0xAB; 1952],
+        };
+        let bindings = SheetClaimBindings {
+            slide: SlideId(1),
+            claims: vec![BoundClaim {
+                path: vec!["given_name".into()],
+                path_str: "given_name".to_string(),
+                value: ClaimValue::String("Taro".to_string()),
+                selective: true,
+                disclose: true,
+                source: BindingSource::Cell { row: 0, column: 1 },
+            }],
+            disclosures: BTreeMap::new(),
+        };
+        let out = issue_mdoc_with_signer(&bindings, &MdocOptions::default(), &signer).unwrap();
+        let parsed = parse_mdoc_bytes_with_verifier(&out.device_response_all, Some(&signer)).unwrap();
+        assert_eq!(parsed.signature_valid, Some(true));
+        assert_eq!(parsed.digests_verified, 1);
+        let _ = &signer.pub_bytes;
     }
 }

@@ -1204,7 +1204,7 @@ pub trait TemplateWords {
     /// The label of a row: the words of `key` and the claim's path (`姓 (family_name)`).
     fn label(&self, key: &str, path: &str) -> String;
 }
-pub(crate) fn slide_sheet_formula_prefix(presentation: &Presentation, slide_id: SlideId) -> String {
+pub fn slide_sheet_formula_prefix(presentation: &Presentation, slide_id: SlideId) -> String {
     let raw_name = presentation
         .workbook
         .as_ref()
@@ -1215,14 +1215,14 @@ pub(crate) fn slide_sheet_formula_prefix(presentation: &Presentation, slide_id: 
     format!("{}!", ibis_calc::formula::quote_sheet(&raw_name))
 }
 
-pub(crate) fn abs_cell_ref(col: u32, row: u32) -> String {
+pub fn abs_cell_ref(col: u32, row: u32) -> String {
     let col_letters = ibis_doc_model::sheet::cell_name(col, 0)
         .trim_end_matches('1')
         .to_string();
     format!("${col_letters}${}", row + 1)
 }
 
-pub(crate) fn clear_sd_jwt_bindings_commands(
+pub fn clear_sd_jwt_bindings_commands(
     presentation: &Presentation,
     slide_id: SlideId,
 ) -> Vec<Command> {

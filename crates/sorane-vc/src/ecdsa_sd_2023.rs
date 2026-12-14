@@ -406,7 +406,7 @@ mod tests {
 
     #[test]
     fn ecdsa_sd_2023_selective_disclosure_roundtrip_and_tamper_detection() {
-        let issuer = Es256KeyPair::demo_issuer_key();
+        let issuer = crate::demo_issuer_key();
         let claims = MyNumberCardClaims {
             name: Some("山田 太郎".into()),
             address: Some("東京都千代田区1-1".into()),
