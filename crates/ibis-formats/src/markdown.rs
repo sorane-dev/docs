@@ -47,6 +47,7 @@ mod obsidian;
 mod okf_metadata;
 mod qr;
 mod shape_text;
+pub mod sorane_mark_bridge;
 pub(crate) mod slide_layout;
 mod ascii_art;
 mod dynamic_slides;
@@ -69,6 +70,10 @@ pub use spec_blocks::{
 pub use tech_slides::{SlidePatchAction, patch_markdown_slide};
 pub use document_template::watermark_commands;
 pub(crate) use document_template::restyle_flow_document_with_theme;
+pub use sorane_mark_bridge::{
+    MarkdownHtmlOptions, MarkdownHtmlOutput, export_markdown_to_html, render_markdown_to_html,
+    select_publication_markdown,
+};
 pub mod roundtrip;
 
 /// The HTML of a text as a reader sees it: whitespace does not matter outside `<pre>` (a soft line break is a space), and between tags.
@@ -588,7 +593,8 @@ fn preprocess_extended_markdown(
     raw_text: &str,
     base_dir: Option<&std::path::Path>,
 ) -> Option<String> {
-    let mut owned: Option<String> = tech_slides::prepare_markdown_for_handout_docx(raw_text);
+    let mut owned: Option<String> = sorane_mark_bridge::preprocess_publication_edition(raw_text)
+        .or_else(|| tech_slides::prepare_markdown_for_handout_docx(raw_text));
 
     // Pass A: OSS dialects (Docusaurus/VitePress/Zenn), <kbd>, and :::answer/:::instructor-only manual_profile
     {
@@ -6759,13 +6765,19 @@ fn build_fenced_block(
         "mermaid" => build_mermaid_block(content, ctx)?,
         "plantuml" | "puml" => build_plantuml_block(first, fence_info, content, ctx),
         "svg" => build_svg_block(content, ctx),
-        "qr" | "qrcode" => build_qr_block(content, ctx),
+        "qr" | "qrcode" => build_qr_block(fence_info, content, ctx),
         "link" | "url" => build_link_card_block(content, ctx),
         "browser" | "window" => build_browser_block(fence_info, content, ctx),
-        "dot" | "graphviz" => build_dot_block(content, ctx),
-        "d2" => build_d2_block(content, ctx),
-        "ascii-art" | "aasvg" | "ditaa" | "rfc-diagram" => build_ascii_art_block(content, ctx),
+        "dot" | "graphviz" => build_dot_block(fence_info, content, ctx),
+        "d2" => build_d2_block(fence_info, content, ctx),
+        "ascii-art" | "aasvg" | "ditaa" | "rfc-diagram" => build_ascii_art_block(fence_info, content, ctx),
         "bpmn" | "bpmn-yaml" => build_bpmn_block(first, fence_info, content, ctx),
+        _ if sorane_mark_bridge::is_delegated_svg_fence(
+            fence_info,
+            ctx.target == MarkdownTarget::Document,
+        ) => {
+            build_sorane_mark_svg_block(fence_info, content, ctx)
+        }
         kind if design_spec::is_spec(kind) => build_design_spec_block(fence_info, content, ctx),
         kind if ctx.target == MarkdownTarget::Document && spec_blocks::is_docx_spec_table_block(kind) => {
             if let Some(tbl) = spec_blocks::render_docx_spec_table(kind, content) {
@@ -6849,11 +6861,49 @@ fn build_svg_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
 }
 
 #[inline(never)]
-fn build_qr_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
+fn build_sorane_mark_or_fallback(
+    fence_info: &str,
+    content: &str,
+    fallback: impl FnOnce(&mut ParseContext<'_>) -> Block,
+    ctx: &mut ParseContext<'_>,
+) -> Block {
+    if let Some((bytes, w, h)) = sorane_mark_bridge::render_svg_fence(fence_info, content, None) {
+        let source = format!("{}\n{}", fence_info.trim(), content.trim_end_matches('\n'));
+        build_diagram_svg_paragraph(bytes, w, h, sorane_mark_bridge::MARKER, &source, ctx)
+    } else {
+        fallback(ctx)
+    }
+}
+
+#[inline(never)]
+fn build_sorane_mark_svg_block(fence_info: &str, content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    build_sorane_mark_or_fallback(
+        fence_info,
+        content,
+        |ctx| build_styled_code_block(content, fence_info, ctx),
+        ctx,
+    )
+}
+
+#[inline(never)]
+fn build_qr_block(fence_info: &str, content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    if sorane_mark_bridge::should_delegate_qr(fence_info) {
+        return build_sorane_mark_or_fallback(
+            fence_info,
+            content,
+            |ctx| build_code_block(content, ctx),
+            ctx,
+        );
+    }
     if let Some((bytes, w, h)) = qr::render_qr_svg(content) {
         build_diagram_svg_paragraph(bytes, w, h, "__qr__", content.trim(), ctx)
     } else {
-        build_code_block(content, ctx)
+        build_sorane_mark_or_fallback(
+            fence_info,
+            content,
+            |ctx| build_code_block(content, ctx),
+            ctx,
+        )
     }
 }
 
@@ -6894,29 +6944,48 @@ fn build_browser_block(fence_info: &str, content: &str, ctx: &mut ParseContext<'
 }
 
 #[inline(never)]
-fn build_dot_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
-    if let Some((bytes, w, h)) = diagrams::render_dot_svg(content) {
-        build_diagram_svg_paragraph(bytes, w, h, "__dot__", content.trim(), ctx)
-    } else {
-        build_code_block(content, ctx)
-    }
+fn build_dot_block(fence_info: &str, content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    build_sorane_mark_or_fallback(
+        fence_info,
+        content,
+        |ctx| {
+            if let Some((bytes, w, h)) = diagrams::render_dot_svg(content) {
+                build_diagram_svg_paragraph(bytes, w, h, "__dot__", content.trim(), ctx)
+            } else {
+                build_code_block(content, ctx)
+            }
+        },
+        ctx,
+    )
 }
 
 #[inline(never)]
-fn build_d2_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
-    if let Some((bytes, w, h)) = diagrams::render_d2_svg(content) {
-        build_diagram_svg_paragraph(bytes, w, h, "__d2__", content.trim(), ctx)
-    } else {
-        build_code_block(content, ctx)
-    }
+fn build_d2_block(fence_info: &str, content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    build_sorane_mark_or_fallback(
+        fence_info,
+        content,
+        |ctx| {
+            if let Some((bytes, w, h)) = diagrams::render_d2_svg(content) {
+                build_diagram_svg_paragraph(bytes, w, h, "__d2__", content.trim(), ctx)
+            } else {
+                build_code_block(content, ctx)
+            }
+        },
+        ctx,
+    )
 }
 
 #[inline(never)]
-fn build_ascii_art_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
+fn build_ascii_art_block(fence_info: &str, content: &str, ctx: &mut ParseContext<'_>) -> Block {
     if let Some((bytes, w, h)) = ascii_art::render_ascii_art_svg(content) {
         build_diagram_svg_paragraph(bytes, w, h, "__ascii_art__", content.trim(), ctx)
     } else {
-        build_code_block(content, ctx)
+        build_sorane_mark_or_fallback(
+            fence_info,
+            content,
+            |ctx| build_code_block(content, ctx),
+            ctx,
+        )
     }
 }
 
@@ -10823,6 +10892,7 @@ fn serialize_paragraph(
                 }
                 if let Some((info, source)) = browser_html::source_parts(&look.alt_text)
                     .or_else(|| design_spec::source_parts(&look.alt_text))
+                    .or_else(|| sorane_mark_bridge::source_parts(&look.alt_text))
                 {
                     write_named_fence(info, source, out);
                     return;
@@ -13055,6 +13125,7 @@ pub fn export_presentation_markdown(p: &Presentation) -> String {
                         write_named_fence(fence, &alt.description, &mut out);
                     } else if let Some((info, source)) = browser_html::source_parts(alt)
                         .or_else(|| design_spec::source_parts(alt))
+                        .or_else(|| sorane_mark_bridge::source_parts(alt))
                     {
                         write_named_fence(info, source, &mut out);
                     } else if alt.title == "__plantuml__" || alt.title.starts_with("__plantuml__:") {
