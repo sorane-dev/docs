@@ -52,4 +52,149 @@
     <comment>Visio drawing</comment>
     <glob pattern="*.vsdx"/>
   </mime-type>
+  <mime-type type="application/x-sanshiro">
+    <comment>三四郎</comment>
+    <glob pattern="*.jsd"/>
+    <glob pattern="*.jst"/>
+  </mime-type>
+  <mime-type type="application/x-hanako">
+    <comment>花子</comment>
+    <glob pattern="*.jhd"/>
+    <glob pattern="*.jhb"/>
+  </mime-type>
+  <mime-type type="application/vnd.ms-access">
+    <comment>Microsoft Access</comment>
+    <glob pattern="*.accdb"/>
+    <glob pattern="*.mde"/>
+    <glob pattern="*.accde"/>
+  </mime-type>
+  <mime-type type="application/x-sorane-mdbx">
+    <comment>MDBX</comment>
+    <glob pattern="*.mdbx"/>
+  </mime-type>
+  <mime-type type="application/vnd.sqlite3">
+    <comment>SQLite</comment>
+    <glob pattern="*.sqlite"/>
+    <glob pattern="*.db"/>
+  </mime-type>
+  <mime-type type="application/vnd.apache.arrow.file">
+    <comment>Apache Arrow IPC</comment>
+    <glob pattern="*.ipc"/>
+    <glob pattern="*.feather"/>
+  </mime-type>
+  <mime-type type="application/vnd.uof.text">
+    <comment>UOF Text</comment>
+    <glob pattern="*.uot"/>
+  </mime-type>
+  <mime-type type="text/x-lawtext">
+    <comment>Lawtext</comment>
+    <glob pattern="*.lawtext"/>
+  </mime-type>
+  <mime-type type="application/dicom">
+    <comment>DICOM</comment>
+    <glob pattern="*.dicom"/>
+  </mime-type>
+  <mime-type type="application/sd-jwt">
+    <comment>SD-JWT</comment>
+    <glob pattern="*.sd-jwt"/>
+  </mime-type>
+  <mime-type type="application/x-iso-mdoc">
+    <comment>ISO mdoc</comment>
+    <glob pattern="*.mdoc"/>
+  </mime-type>
+  <mime-type type="image/x-cineon">
+    <comment>Cineon</comment>
+    <glob pattern="*.cin"/>
+  </mime-type>
+  <mime-type type="application/x-sxf">
+    <comment>SXF</comment>
+    <glob pattern="*.sfc"/>
+    <glob pattern="*.p21"/>
+    <glob pattern="*.p2z"/>
+    <glob pattern="*.sfz"/>
+  </mime-type>
+  <mime-type type="application/x-jww">
+    <comment>Jw_cad</comment>
+    <glob pattern="*.jww"/>
+  </mime-type>
+  <mime-type type="application/x-las">
+    <comment>LAS</comment>
+    <glob pattern="*.las"/>
+    <glob pattern="*.laz"/>
+  </mime-type>
+  <mime-type type="application/x-hdf">
+    <comment>HDF5</comment>
+    <glob pattern="*.he5"/>
+  </mime-type>
+  <mime-type type="application/vnd.ms-tnef">
+    <comment>TNEF (winmail.dat)</comment>
+    <glob pattern="winmail.dat"/>
+  </mime-type>
+  <mime-type type="application/x-etax">
+    <comment>e-Tax</comment>
+    <glob pattern="*.etax"/>
+    <glob pattern="*.xtx"/>
+  </mime-type>
+  <mime-type type="application/gml+xml">
+    <comment>GML</comment>
+    <glob pattern="*.citygml"/>
+  </mime-type>
+  <mime-type type="application/x-step-ifc">
+    <comment>IFC</comment>
+    <glob pattern="*.ifc"/>
+  </mime-type>
+  <mime-type type="application/vnd.adobe.indesign-idml-package">
+    <comment>InDesign IDML</comment>
+    <glob pattern="*.idml"/>
+  </mime-type>
+  <mime-type type="application/vnd.ms-project">
+    <comment>Microsoft Project</comment>
+    <glob pattern="*.mpp"/>
+    <glob pattern="*.mpx"/>
+    <glob pattern="*.mspdi"/>
+  </mime-type>
+  <mime-type type="application/vnd.ms-infopath">
+    <comment>InfoPath</comment>
+    <glob pattern="*.xsn"/>
+  </mime-type>
+  <mime-type type="application/onenote">
+    <comment>OneNote</comment>
+    <glob pattern="*.one"/>
+    <glob pattern="*.onepkg"/>
+    <glob pattern="*.onetoc2"/>
+  </mime-type>
+  <mime-type type="application/vnd.jgraph.mxfile">
+    <comment>draw.io</comment>
+    <glob pattern="*.drawio"/>
+    <glob pattern="*.dio"/>
+  </mime-type>
+  <mime-type type="application/x-bpmn+xml">
+    <comment>BPMN</comment>
+    <glob pattern="*.bpmn"/>
+  </mime-type>
+  <mime-type type="application/xbrl+xml">
+    <comment>XBRL</comment>
+    <glob pattern="*.xbrl"/>
+  </mime-type>
+  <mime-type type="text/asciidoc">
+    <comment>AsciiDoc</comment>
+    <glob pattern="*.adoc"/>
+  </mime-type>
+  <mime-type type="application/x-ndjson">
+    <comment>JSON Lines</comment>
+    <glob pattern="*.jsonl"/>
+    <glob pattern="*.ndjson"/>
+  </mime-type>
+  <mime-type type="application/n-triples">
+    <comment>N-Triples</comment>
+    <glob pattern="*.nt"/>
+  </mime-type>
+  <mime-type type="application/n-quads">
+    <comment>N-Quads</comment>
+    <glob pattern="*.nq"/>
+  </mime-type>
+  <mime-type type="application/x-age">
+    <comment>age</comment>
+    <glob pattern="*.age"/>
+  </mime-type>
 </mime-info>

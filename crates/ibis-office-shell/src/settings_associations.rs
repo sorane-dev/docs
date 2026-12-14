@@ -19,28 +19,16 @@ use crate::editor::BaseEditor;
 use crate::i18n::text;
 pub use crate::default_app::{ANDROID_PACKAGE, IntentSpec, Platform, available_on, default_settings_intent, mac_formats};
 
-/// The extensions ibisOffice draws in Explorer, by the format they belong to (the key of the format's name, and its extensions).
-pub const FORMATS: &[(&str, &[&str])] = &[
-    ("settings.assoc.docx", &["docx", "docm", "dotx", "dotm", "doc", "dot"]),
-    ("settings.assoc.odt", &["odt", "ott"]),
-    ("settings.assoc.rtf", &["rtf"]),
-    ("settings.assoc.markdown", &["md", "markdown"]),
-    ("settings.assoc.text", &["txt"]),
-    ("settings.assoc.xlsx", &["xlsx", "xlsm", "xlsb", "xls", "xltx", "xltm", "xlk"]),
-    ("settings.assoc.ods", &["ods", "ots"]),
-    ("settings.assoc.csv", &["csv", "tsv", "tab"]),
-    ("settings.assoc.pptx", &["pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot"]),
-    ("settings.assoc.odp", &["odp", "otp"]),
-    ("settings.assoc.pdf", &["pdf"]),
-    ("settings.assoc.xps", &["xps", "oxps"]),
-    ("settings.assoc.ofd", &["ofd"]),
-    ("settings.assoc.xdw", &["xdw", "xbd"]),
-    ("settings.assoc.hangul", &["hwp", "hwpx"]),
-    ("settings.assoc.epub", &["epub"]),
-    ("settings.assoc.ichitaro", &["jtd", "jtt", "jttc"]),
-    ("settings.assoc.oasys", &["oas", "oa2"]),
-    ("settings.assoc.visio", &["vsdx"]),
-];
+pub use ibis_formats::document_types::FORMATS;
+
+/// Existing rows have localized labels. Imported formats use their format
+/// names (GeoPackage, JSON, etc.) from the same registry as the OS.
+fn format_label(key: &'static str) -> SharedString {
+    match ibis_formats::document_types::group_of(key) {
+        Some(group) => group.name.into(),
+        None => text(key),
+    }
+}
 
 /// The width of the table's check columns (the mock's 68 px).
 pub const TABLE_COLUMN_WIDTH: f32 = 68.0;
@@ -725,7 +713,7 @@ impl BaseEditor {
             let extensions = exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(" ");
             let this = this.clone();
             rows.push(Rc::new(move || {
-                let title = if other { format!("{} ※", text(name)) } else { text(name).to_string() };
+                let title = if other { format!("{} ※", format_label(name)) } else { format_label(name).to_string() };
                 let mut cells = vec![v_flex().px(px(4.)).child(div().text_sm().child(title)).child(div().text_xs().text_color(secondary).child(extensions.clone())).into_any_element()];
                 for &column in page.columns {
                     if !assoc_model::has_column(id, column) {
@@ -737,7 +725,7 @@ impl BaseEditor {
                     cells.push(
                         table_cell(
                             SharedString::from(format!("settings-assoc-{id}-{}", column.name())),
-                            crate::i18n::format(&format!("settings.assoc.aria-{}", column.name()), &[("format", &text(name))]),
+                            crate::i18n::format(&format!("settings.assoc.aria-{}", column.name()), &[("format", &format_label(name))]),
                             if on { All::On } else { All::Off },
                             width,
                             move |_, app: &mut App| (page.press_cell)(&this, id, column, !on, app),
@@ -838,10 +826,10 @@ impl BaseEditor {
                     buttons.into_any_element()
                 };
                 if narrow {
-                    let name = v_flex().min_w_0().px(px(4.)).child(div().text_sm().child(text(name))).child(div().text_xs().text_color(secondary).child(current.clone())).into_any_element();
+                    let name = v_flex().min_w_0().px(px(4.)).child(div().text_sm().child(format_label(name))).child(div().text_xs().text_color(secondary).child(current.clone())).into_any_element();
                     vec![name, buttons(true)]
                 } else {
-                    vec![div().min_w_0().px(px(4.)).text_sm().child(text(name)).into_any_element(), div().min_w_0().truncate().text_sm().child(current.clone()).into_any_element(), buttons(true)]
+                    vec![div().min_w_0().px(px(4.)).text_sm().child(format_label(name)).into_any_element(), div().min_w_0().truncate().text_sm().child(current.clone()).into_any_element(), buttons(true)]
                 }
             }));
         }

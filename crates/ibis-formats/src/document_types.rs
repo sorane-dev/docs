@@ -68,7 +68,47 @@ pub fn own_uti(extension: &str) -> String {
 
 const MD: Option<&str> = Some("net.daringfireball.markdown");
 
-pub const GROUPS: &[Group] = &[
+// Keep the existing localized settings rows and their saved IDs. For the
+// additional file formats that Docs imports or previews, declare the group,
+// settings row and Linux MIME mapping together. The first extension is the
+// settings ID. Only add globs absent from shared-mime-info (e.g. winmail.dat
+// for TNEF, never every .dat file).
+macro_rules! register_formats {
+    (
+        groups [$($group:expr,)*]
+        settings [$($row:expr,)*]
+        imports [$(
+            $(#[$cfg:meta])* $name:literal [$first:literal $(=> $first_uti:literal)? $(, $ext:literal $(=> $uti:literal)?)*]
+            $mime:literal [$($glob:literal),*],
+        )*]
+    ) => {
+        pub const GROUPS: &[Group] = &[
+            $($group,)*
+            $($(#[$cfg])* Group {
+                name: $name, icon: None, role: Role::Viewer,
+                entries: &[e($first, register_formats!(@uti $($first_uti)?)), $(e($ext, register_formats!(@uti $($uti)?)),)*],
+            },)*
+        ];
+        pub const FORMATS: &[(&str, &[&str])] = &[
+            $($row,)*
+            $($(#[$cfg])* ($first, &[$first, $($ext),*]),)*
+        ];
+        fn import_mime(ext: &str) -> &'static [&'static str] {
+            match ext {
+                $($(#[$cfg])* $first $(| $ext)* => &[$mime],)*
+                _ => &[],
+            }
+        }
+        const IMPORT_GLOBS: &[(&str, &str, &[&str])] = &[
+            $($(#[$cfg])* ($mime, $name, &[$($glob),*]),)*
+        ];
+    };
+    (@uti) => { None };
+    (@uti $uti:literal) => { Some($uti) };
+}
+
+register_formats! {
+groups [
     Group {
         name: "Document (Word, OpenDocument text)",
         icon: Some("DocIcon"),
@@ -137,7 +177,114 @@ pub const GROUPS: &[Group] = &[
     Group { name: "DocuWorks document", icon: None, role: Role::Viewer, entries: &[e("xdw", Some("jp.ne.ibis.ibisOffice.xdw"))] },
     Group { name: "DocuWorks binder", icon: None, role: Role::Viewer, entries: &[e("xbd", Some("jp.ne.ibis.ibisOffice.xbd"))] },
     Group { name: "Visio drawing", icon: None, role: Role::Viewer, entries: &[e("vsdx", None)] },
-];
+]
+settings [
+    ("settings.assoc.docx", &["docx", "docm", "dotx", "dotm", "doc", "dot"]),
+    ("settings.assoc.odt", &["odt", "ott"]),
+    ("settings.assoc.rtf", &["rtf"]),
+    ("settings.assoc.markdown", &["md", "markdown"]),
+    ("settings.assoc.text", &["txt"]),
+    ("settings.assoc.xlsx", &["xlsx", "xlsm", "xlsb", "xls", "xltx", "xltm", "xlk"]),
+    ("settings.assoc.ods", &["ods", "ots"]),
+    ("settings.assoc.csv", &["csv", "tsv", "tab"]),
+    ("settings.assoc.pptx", &["pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot"]),
+    ("settings.assoc.odp", &["odp", "otp"]),
+    ("settings.assoc.pdf", &["pdf"]),
+    ("settings.assoc.xps", &["xps", "oxps"]),
+    ("settings.assoc.ofd", &["ofd"]),
+    ("settings.assoc.xdw", &["xdw", "xbd"]),
+    ("settings.assoc.hangul", &["hwp", "hwpx"]),
+    ("settings.assoc.epub", &["epub"]),
+    ("settings.assoc.ichitaro", &["jtd", "jtt", "jttc"]),
+    ("settings.assoc.oasys", &["oas", "oa2"]),
+    ("settings.assoc.visio", &["vsdx"]),
+]
+imports [
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
+    "GeoPackage" ["gpkg"] "application/geopackage+sqlite3" [],
+    "三四郎" ["jsd", "jst"] "application/x-sanshiro" ["*.jsd", "*.jst"],
+    "花子" ["jhd", "jhb"] "application/x-hanako" ["*.jhd", "*.jhb"],
+    "dBASE" ["dbf"] "application/vnd.dbf" [],
+    "Microsoft Access" ["mdb", "accdb", "mde", "accde"] "application/vnd.ms-access" ["*.accdb", "*.mde", "*.accde"],
+    "MDBX" ["mdbx"] "application/x-sorane-mdbx" ["*.mdbx"],
+    "SQLite" ["sqlite", "sqlite3", "db"] "application/vnd.sqlite3" ["*.sqlite", "*.db"],
+    "Apache Parquet" ["parquet"] "application/vnd.apache.parquet" [],
+    "Apache Arrow IPC" ["arrow", "ipc", "feather"] "application/vnd.apache.arrow.file" ["*.ipc", "*.feather"],
+    "UOF Text" ["uot"] "application/vnd.uof.text" ["*.uot"],
+    "WordPerfect" ["wpd", "wp6"] "application/vnd.wordperfect" [],
+    "Lawtext" ["lawtext"] "text/x-lawtext" ["*.lawtext"],
+    "DICOM" ["dcm" => "org.nema.dicom", "dicom" => "org.nema.dicom"] "application/dicom" ["*.dicom"],
+    "JSON" ["json" => "public.json"] "application/json" [],
+    "XML" ["xml" => "public.xml"] "application/xml" [],
+    "SD-JWT" ["sd-jwt"] "application/sd-jwt" ["*.sd-jwt"],
+    "ISO mdoc" ["mdoc"] "application/x-iso-mdoc" ["*.mdoc"],
+    "Cineon" ["cin"] "image/x-cineon" ["*.cin"],
+    "DPX" ["dpx"] "image/dpx" [],
+    "OpenEXR" ["exr" => "com.ilm.openexr-image"] "image/x-exr" [],
+    "Photoshop" ["psd" => "com.adobe.photoshop-image"] "image/vnd.adobe.photoshop" [],
+    "Targa" ["tga" => "com.truevision.tga-image"] "image/x-tga" [],
+    "TIFF" ["tif" => "public.tiff", "tiff" => "public.tiff"] "image/tiff" [],
+    "JPEG 2000" ["jp2" => "public.jpeg-2000"] "image/jp2" [],
+    "JPEG 2000 Codestream" ["j2k" => "public.jpeg-2000", "j2c" => "public.jpeg-2000"] "image/j2c" [],
+    "JPEG XL" ["jxl" => "public.jpeg-xl"] "image/jxl" [],
+    "HEIF" ["heic" => "public.heic", "heif" => "public.heif"] "image/heif" [],
+    "DXF" ["dxf"] "image/vnd.dxf" [],
+    "SXF" ["sfc", "p21", "p2z", "sfz"] "application/x-sxf" ["*.sfc", "*.p21", "*.p2z", "*.sfz"],
+    "Jw_cad" ["jww"] "application/x-jww" ["*.jww"],
+    "LAS" ["las", "laz"] "application/x-las" ["*.las", "*.laz"],
+    "GeoJSON" ["geojson" => "public.geojson"] "application/geo+json" [],
+    "Shapefile" ["shp"] "application/vnd.shp" [],
+    "KML" ["kml"] "application/vnd.google-earth.kml+xml" [],
+    "KMZ" ["kmz"] "application/vnd.google-earth.kmz" [],
+    "GPX" ["gpx" => "com.topografix.gpx"] "application/gpx+xml" [],
+    "ZIP" ["zip" => "public.zip-archive"] "application/zip" [],
+    "HDF5" ["h5", "hdf5", "he5"] "application/x-hdf" ["*.he5"],
+    "EML" ["eml" => "com.apple.mail.email"] "message/rfc822" [],
+    "Outlook MSG" ["msg" => "com.microsoft.outlook.msg"] "application/vnd.ms-outlook" [],
+    "MBOX" ["mbox"] "application/mbox" [],
+    "TNEF (winmail.dat)" ["dat"] "application/vnd.ms-tnef" ["winmail.dat"],
+    "LHA" ["lzh"] "application/x-lha" [],
+    "7-Zip" ["7z" => "org.7-zip.7-zip-archive"] "application/x-7z-compressed" [],
+    "e-Tax" ["etax", "xtx"] "application/x-etax" ["*.etax", "*.xtx"],
+    "GML" ["gml", "citygml"] "application/gml+xml" ["*.citygml"],
+    "IFC" ["ifc"] "application/x-step-ifc" ["*.ifc"],
+    "InDesign IDML" ["idml" => "com.adobe.indesign-markup"] "application/vnd.adobe.indesign-idml-package" ["*.idml"],
+    "Microsoft Project" ["mpp", "mpx", "mspdi"] "application/vnd.ms-project" ["*.mpp", "*.mpx", "*.mspdi"],
+    "InfoPath" ["xsn"] "application/vnd.ms-infopath" ["*.xsn"],
+    "Microsoft Publisher" ["pub"] "application/vnd.ms-publisher" [],
+    "Visio (VSD)" ["vsd"] "application/vnd.visio" [],
+    "OneNote" ["one", "onepkg", "onetoc2"] "application/onenote" ["*.one", "*.onepkg", "*.onetoc2"],
+    "Pages" ["pages" => "com.apple.iwork.pages.sffpages"] "application/vnd.apple.pages" [],
+    "Numbers" ["numbers" => "com.apple.iwork.numbers.sffnumbers"] "application/vnd.apple.numbers" [],
+    "Keynote" ["key" => "com.apple.iwork.keynote.sffkey"] "application/vnd.apple.keynote" [],
+    "STL" ["stl" => "public.standard-tesselated-geometry-format"] "model/stl" [],
+    "Wavefront OBJ" ["obj" => "public.geometry-definition-format"] "model/obj" [],
+    "glTF (GLB)" ["glb" => "org.khronos.glb"] "model/gltf-binary" [],
+    "iCalendar" ["ics" => "com.apple.ical.ics"] "text/calendar" [],
+    "vCard" ["vcf" => "public.vcard"] "text/vcard" [],
+    "PKCS #7" ["p7s"] "application/pkcs7-signature" [],
+    "draw.io" ["drawio", "dio"] "application/vnd.jgraph.mxfile" ["*.drawio", "*.dio"],
+    "BPMN" ["bpmn"] "application/x-bpmn+xml" ["*.bpmn"],
+    "XBRL" ["xbrl"] "application/xbrl+xml" ["*.xbrl"],
+    "TeX" ["tex"] "text/x-tex" [],
+    "AsciiDoc" ["adoc"] "text/asciidoc" ["*.adoc"],
+    "reStructuredText" ["rst"] "text/prs.fallenstein.rst" [],
+    "TrueType" ["ttf" => "public.truetype-ttf-font"] "font/ttf" [],
+    "OpenType" ["otf" => "public.opentype-font"] "font/otf" [],
+    "JSON-LD" ["jsonld"] "application/ld+json" [],
+    "JSON Lines" ["jsonl", "ndjson" => "public.ndjson"] "application/x-ndjson" ["*.jsonl", "*.ndjson"],
+    "YAML" ["yaml" => "public.yaml", "yml" => "public.yaml"] "application/yaml" [],
+    "TOML" ["toml" => "public.toml"] "application/toml" [],
+    "Jupyter Notebook" ["ipynb"] "application/vnd.jupyter" [],
+    "RDF/XML" ["rdf", "owl"] "application/rdf+xml" [],
+    "Turtle" ["ttl"] "text/turtle" [],
+    "N-Triples" ["nt"] "application/n-triples" ["*.nt"],
+    "N-Quads" ["nq"] "application/n-quads" ["*.nq"],
+    "TriG" ["trig"] "application/trig" [],
+    "SQL" ["sql" => "org.iso.sql"] "application/sql" [],
+    "age" ["age"] "application/x-age" ["*.age"],
+]
+}
 
 // ---- Linux (freedesktop) and Windows: the same list, from the same groups (K0185) ----
 
@@ -199,7 +346,7 @@ pub fn linux_mimes(extension: &str) -> &'static [&'static str] {
                     return std::slice::from_ref(mime);
                 }
             }
-            &[]
+            import_mime(extension)
         }
     }
 }
@@ -231,6 +378,16 @@ pub fn linux_mime_xml() -> String {
         text.push_str(&format!("  <mime-type type=\"{mime}\">\n    <comment>{comment}</comment>\n"));
         for extension in *extensions {
             text.push_str(&format!("    <glob pattern=\"*.{extension}\"/>\n"));
+        }
+        text.push_str("  </mime-type>\n");
+    }
+    for (mime, comment, globs) in IMPORT_GLOBS {
+        if globs.is_empty() {
+            continue;
+        }
+        text.push_str(&format!("  <mime-type type=\"{mime}\">\n    <comment>{}</comment>\n", xml(comment)));
+        for glob in *globs {
+            text.push_str(&format!("    <glob pattern=\"{glob}\"/>\n"));
         }
         text.push_str("  </mime-type>\n");
     }
@@ -328,14 +485,27 @@ fn utis_of(group: &Group) -> Vec<String> {
     utis
 }
 
+// The iOS plist is generated on a desktop host. Match Kind::from_extension
+// on the destination, where the GeoPackage reader isn't available.
+fn ios_supports(group: &Group) -> bool {
+    !group.entries.iter().any(|entry| entry.extension == "gpkg")
+}
+
+fn imported_uti(extension: &str) -> String {
+    match extension {
+        "ifc" => "dev.sorane.docs.ifc".into(),
+        _ => own_uti(extension),
+    }
+}
+
 /// The `CFBundleDocumentTypes` entry of the plist (tab-indented as the bundle script's plist is). `by_extension` is true for macOS, which lists the extensions as well as the types;
 /// iOS goes by the types alone, so every extension without a type of the system gets the app's own identifier (`jp.ne.ibis.ibisOffice.<extension>`), imported by [`imported_declarations`].
 fn document_types(by_extension: bool) -> String {
     let mut out = String::from("\t<key>CFBundleDocumentTypes</key>\n\t<array>\n");
-    for group in GROUPS {
+    for group in GROUPS.iter().filter(|group| by_extension || ios_supports(group)) {
         out.push_str("\t\t<dict>\n");
         out.push_str(&format!("\t\t\t<key>CFBundleTypeName</key><string>{}</string>\n", xml(group.name)));
-        if let Some(icon) = group.icon {
+        if let Some(icon) = group.icon.filter(|_| by_extension) {
             out.push_str(&format!("\t\t\t<key>CFBundleTypeIconFile</key><string>{icon}</string>\n"));
         }
         let role = match group.role {
@@ -347,7 +517,10 @@ fn document_types(by_extension: bool) -> String {
         if !by_extension {
             for entry in group.entries {
                 if entry.uti.is_none() {
-                    utis.push(own_uti(entry.extension));
+                    utis.push(imported_uti(entry.extension));
+                } else if entry.extension == "xdw" {
+                    // Keep accepting documents shared with the original iOS type.
+                    utis.push("dev.sorane.docs.xdw".into());
                 }
             }
         }
@@ -394,10 +567,12 @@ fn imported_declarations() -> String {
     for t in OWN_TYPES {
         out.push_str(&type_declaration(&own_uti(t.extension), t.description, t.conforms_to, t.extension, t.mime));
     }
-    for group in GROUPS {
+    for group in GROUPS.iter().filter(|group| ios_supports(group)) {
         for entry in group.entries {
             if entry.uti.is_none() {
-                out.push_str(&type_declaration(&own_uti(entry.extension), &format!("{} (.{})", group.name, entry.extension), &["public.data", "public.content"], entry.extension, &[]));
+                out.push_str(&type_declaration(&imported_uti(entry.extension), &format!("{} (.{})", group.name, entry.extension), &["public.data", "public.content"], entry.extension, linux_mimes(entry.extension)));
+            } else if entry.extension == "xdw" {
+                out.push_str(&type_declaration("dev.sorane.docs.xdw", group.name, &["public.data", "public.content"], "xdw", linux_mimes("xdw")));
             }
         }
     }
@@ -458,12 +633,15 @@ mod tests {
     fn dt3_roles_and_the_rank() {
         for group in GROUPS {
             for entry in group.entries {
-                let viewer = matches!(Kind::from_extension(entry.extension), Some(Kind::Pdf)) || matches!(entry.extension, "hwp" | "hwpx" | "epub" | "jtd" | "jtt" | "jttc" | "oas" | "oa2");
-                assert_eq!(group.role == Role::Viewer, viewer, "{}", entry.extension);
+                let editable = matches!(entry.extension,
+                    "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot" | "odt" | "ott" | "md" | "markdown"
+                    | "xlsx" | "xlsm" | "xlsb" | "xls" | "xltx" | "xltm" | "xlk" | "ods" | "ots" | "csv" | "tsv" | "tab"
+                    | "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" | "ppt" | "pps" | "pot" | "odp" | "otp");
+                assert_eq!(group.role == Role::Editor, editable, "{}", entry.extension);
             }
         }
-        for fragment in [macos_fragment(), ios_fragment()] {
-            assert_eq!(fragment.matches("<key>LSHandlerRank</key><string>Alternate</string>").count(), GROUPS.len());
+        for (fragment, count) in [(macos_fragment(), GROUPS.len()), (ios_fragment(), GROUPS.iter().filter(|g| ios_supports(g)).count())] {
+            assert_eq!(fragment.matches("<key>LSHandlerRank</key><string>Alternate</string>").count(), count);
             assert!(!fragment.contains("Owner") && !fragment.contains("<string>Default</string>"));
         }
     }
@@ -476,14 +654,21 @@ mod tests {
         for ext in Kind::OPENABLE_EXTENSIONS {
             assert!(mac.contains(&format!("<string>{ext}</string>")), "macOS: {ext}");
             let entry = GROUPS.iter().flat_map(|g| g.entries).find(|entry| entry.extension == *ext).unwrap();
-            let uti = entry.uti.map(str::to_string).unwrap_or_else(|| own_uti(ext));
+            if *ext == "gpkg" {
+                assert!(!ios.contains("gpkg"));
+                continue;
+            }
+            let uti = entry.uti.map(str::to_string).unwrap_or_else(|| imported_uti(ext));
             assert!(ios.contains(&format!("<string>{uti}</string>")), "iOS: {ext} ({uti}) is not in a document type");
-            if uti.starts_with("jp.ne.ibis.ibisOffice.") {
+            if uti.starts_with("jp.ne.ibis.ibisOffice.") || uti.starts_with("dev.sorane.docs.") {
                 assert!(ios.contains(&format!("<key>UTTypeIdentifier</key><string>{uti}</string>")), "iOS: {uti} is not declared");
             }
         }
         for t in OWN_TYPES {
             assert!(mac.contains(&format!("<key>UTTypeIdentifier</key><string>{}</string>", own_uti(t.extension))), "macOS exports {}", t.extension);
+        }
+        for uti in ["dev.sorane.docs.xdw", "dev.sorane.docs.ifc"] {
+            assert_eq!(ios.matches(&format!("<string>{uti}</string>")).count(), 2, "{uti} declared and referenced");
         }
     }
 
@@ -506,16 +691,34 @@ mod tests {
         assert!(!script.contains("<key>CFBundleDocumentTypes</key>") && !script.contains("<key>UTExportedTypeDeclarations</key>"), "types typed by hand in the bundle script");
     }
 
-    /// The types the Quick Look extensions list under `jp.ne.ibis.ibisOffice.` are the app's own, declared here.
+    /// Every Quick Look type must be a document type in the corresponding
+    /// app. Verify the actual QLSupportedContentTypes array, including UTIs
+    /// from other vendors, and the declarations of our own types.
     #[test]
     fn dt7_the_quick_look_types_are_declared() {
-        for plist in ["apps/macos/quicklook/Info.plist", "apps/macos/quicklook/Info-thumbnail.plist", "apps/ios/quicklook/Info.plist", "apps/ios/quicklook/Info-thumbnail.plist"] {
-            let text = std::fs::read_to_string(root().join(plist)).unwrap();
-            for part in text.split("<string>").skip(1) {
-                let value = part.split("</string>").next().unwrap();
-                if let Some(ext) = value.strip_prefix("jp.ne.ibis.ibisOffice.").filter(|e| !e.starts_with("quicklook")) {
-                    assert!(OWN_TYPES.iter().any(|t| t.extension == ext), "{plist}: {value} is not declared by the app");
+        for (platform, types) in [("macos", document_types(true)), ("ios", document_types(false))] {
+            for filename in ["Info.plist", "Info-thumbnail.plist"] {
+                let plist = format!("apps/{platform}/quicklook/{filename}");
+                let text = std::fs::read_to_string(root().join(&plist)).unwrap();
+                let doc = roxmltree::Document::parse_with_options(&text, roxmltree::ParsingOptions {
+                    allow_dtd: true, ..Default::default()
+                }).unwrap();
+                let array = doc.descendants()
+                    .find(|n| n.has_tag_name("key") && n.text() == Some("QLSupportedContentTypes"))
+                    .and_then(|n| n.next_sibling_element())
+                    .filter(|n| n.has_tag_name("array"))
+                    .expect("Quick Look content types");
+                let mut seen = std::collections::HashSet::new();
+                for node in array.children().filter(|n| n.is_element()) {
+                    assert!(node.has_tag_name("string"));
+                    let value = node.text().unwrap();
+                    assert!(seen.insert(value), "{plist}: duplicate {value}");
+                    assert!(types.contains(&format!("<string>{value}</string>")), "{plist}: {value} is not a document type");
+                    if let Some(ext) = value.strip_prefix("jp.ne.ibis.ibisOffice.") {
+                        assert!(OWN_TYPES.iter().any(|t| t.extension == ext), "{plist}: {value} is not declared by the app");
+                    }
                 }
+                assert!(!seen.is_empty(), "{plist}: empty content types");
             }
         }
     }
@@ -544,7 +747,7 @@ mod tests {
         assert_eq!(read("crates/ibis-office-app/linux/jp.ne.ibis.ibisOffice.mime.xml"), linux_mime_xml(), "regenerate: ibis-document-types linux-mime-xml");
         assert!(read("scripts/bundle-linux.sh").contains("jp.ne.ibis.ibisOffice.mime.xml"), "the AppImage ships the MIME file");
         assert!(read("scripts/bundle-flatpak.sh").contains("jp.ne.ibis.ibisOffice.mime.xml"), "the Flatpak stages the MIME file");
-        assert!(read("crates/ibis-office-app/linux/jp.ne.ibis.ibisOffice.yml").contains("share/mime/packages"), "the Flatpak installs the MIME file");
+        assert!(read("crates/ibis-office-app/linux/dev.sorane.Docs.yml").contains("staged/share/mime/packages/dev.sorane.Docs.xml /app/share/mime/packages/dev.sorane.Docs.xml"), "the Flatpak installs the MIME file");
         // Windows: every openable extension is in one kind (open_with.rs and the shell extension's registration ask `windows_kind`; dt10 says they keep no list of their own).
         let seen: Vec<String> = windows_kinds().into_iter().flat_map(|(_, e)| e).collect();
         for ext in Kind::OPENABLE_EXTENSIONS {
@@ -553,19 +756,18 @@ mod tests {
         }
         // The settings page's table (Windows and Linux).
         let page = read("crates/ibis-office-shell/src/settings_associations.rs");
-        let formats = &page[page.find("pub const FORMATS").unwrap()..];
-        let formats = &formats[..formats.find("];").unwrap()];
-        let mut in_page: Vec<String> = Vec::new();
-        for line in formats.lines().skip(1) {
-            if let Some(list) = line.split("&[").nth(1) {
-                in_page.extend(list.trim_end_matches(|c| c == ']' || c == ',' || c == ')').split(", ").map(|e| e.trim_matches('"').to_string()));
+        assert!(page.contains("pub use ibis_formats::document_types::FORMATS;"));
+        let mut rows = std::collections::HashSet::new();
+        let mut extensions = std::collections::HashSet::new();
+        for &(key, exts) in FORMATS {
+            assert!(rows.insert(key.trim_start_matches("settings.assoc.")), "duplicate settings row {key}");
+            for ext in exts {
+                assert!(extensions.insert(*ext), "duplicate association {ext}");
+                assert!(Kind::OPENABLE_EXTENSIONS.contains(ext) || ALSO_CONVERTED.contains(ext), "unexpected association {ext}");
             }
         }
-        for ext in Kind::OPENABLE_EXTENSIONS {
-            assert!(in_page.iter().any(|e| e == ext), "{ext} is not in the settings page's table");
-        }
-        for ext in &in_page {
-            assert!(Kind::OPENABLE_EXTENSIONS.contains(&ext.as_str()) || ALSO_CONVERTED.contains(&ext.as_str()), "{ext} is in the table but not openable");
+        for ext in Kind::OPENABLE_EXTENSIONS.iter().chain(ALSO_CONVERTED) {
+            assert!(extensions.contains(ext), "{ext} is not in the settings page's table");
         }
     }
 
