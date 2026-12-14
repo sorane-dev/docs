@@ -154,22 +154,28 @@ impl Es256KeyPair {
     /// Parses an EC P-256 private JWK JSON string (extracting `"d"` and verifying/deriving `"x"`, `"y"`).
     /// Refuses a JWK that is not an EC P-256 key (`kty`, `crv`), has no `d`, or whose `x`/`y` are not `d`'s public point (K0072 K9).
     pub fn from_jwk_json(jwk_json: &str) -> Option<Self> {
-        if extract_json_string_field(jwk_json, "kty").as_deref() != Some("EC")
-            || extract_json_string_field(jwk_json, "crv").as_deref() != Some("P-256")
+        let val = ClaimValue::parse_json(jwk_json).ok()?;
+        let obj = val.as_object()?;
+        if obj.get("kty").and_then(ClaimValue::as_str) != Some("EC")
+            || obj.get("crv").and_then(ClaimValue::as_str) != Some("P-256")
         {
             return None;
         }
-        let d_b64 = zeroize::Zeroizing::new(extract_json_string_field(jwk_json, "d")?);
+        let d_b64 = zeroize::Zeroizing::new(obj.get("d").and_then(ClaimValue::as_str)?.to_string());
         let d_vec = zeroize::Zeroizing::new(base64url_decode(&d_b64)?);
         let d_arr: [u8; 32] = d_vec.as_slice().try_into().ok()?;
         let kp = Self::from_secret_bytes(d_arr)?;
-        if let (Some(x_b64), Some(y_b64)) = (
-            extract_json_string_field(jwk_json, "x"),
-            extract_json_string_field(jwk_json, "y"),
-        ) {
-            let x_vec = base64url_decode(&x_b64)?;
-            let y_vec = base64url_decode(&y_b64)?;
-            if x_vec.as_slice() != kp.x || y_vec.as_slice() != kp.y {
+        if let Some(x_val) = obj.get("x") {
+            let x_b64 = x_val.as_str()?;
+            let x_vec = base64url_decode(x_b64)?;
+            if x_vec.as_slice() != kp.x {
+                return None;
+            }
+        }
+        if let Some(y_val) = obj.get("y") {
+            let y_b64 = y_val.as_str()?;
+            let y_vec = base64url_decode(y_b64)?;
+            if y_vec.as_slice() != kp.y {
                 return None;
             }
         }
@@ -805,6 +811,9 @@ fn inspect_sd_jwt_disclosures(
     raw_sd_jwt: &str,
 ) -> Result<(String, BTreeMap<String, ClaimValue>, Vec<String>, Vec<ResolvedDisclosure>), String> {
     let trimmed = raw_sd_jwt.trim();
+    if !trimmed.contains('~') {
+        return Err("SD-JWT must contain at least one '~' separator".to_string());
+    }
     let parts: Vec<&str> = trimmed.split('~').collect();
     if parts.is_empty() || parts[0].is_empty() {
         return Err("missing issuer-signed JWT".to_string());
@@ -823,14 +832,25 @@ fn inspect_sd_jwt_disclosures(
         .as_object()
         .ok_or_else(|| "JWT payload must be a JSON object".to_string())?
         .clone();
+    if let Some(alg) = payload_obj.get("_sd_alg")
+        && alg.as_str() != Some("sha-256")
+    {
+        return Err("unsupported _sd_alg in SD-JWT payload".to_string());
+    }
 
     let mut raw_disclosures = Vec::new();
     let mut by_digest: BTreeMap<String, (String, Option<String>, ClaimValue)> = BTreeMap::new();
     let trailing = &parts[1..];
     for (idx, part) in trailing.iter().enumerate() {
-        let p = part.trim();
+        let p = *part;
+        if p.contains(char::is_whitespace) {
+            return Err(format!("disclosure #{idx} contains unexpected whitespace"));
+        }
         if p.is_empty() {
-            continue;
+            if idx + 1 == trailing.len() {
+                continue;
+            }
+            return Err("empty disclosure segment in SD-JWT".to_string());
         }
         // Skip trailing KB-JWT
         if idx == trailing.len() - 1 && p.contains('.') {
@@ -844,6 +864,9 @@ fn inspect_sd_jwt_disclosures(
         let arr = disc_val
             .as_array()
             .ok_or_else(|| format!("disclosure #{idx} must be a JSON array"))?;
+        if arr.first().and_then(ClaimValue::as_str).is_none() {
+            return Err(format!("disclosure #{idx} salt must be a string"));
+        }
         let digest = base64url_encode(&sha256(p.as_bytes()));
         let entry = match arr.len() {
             3 => {
@@ -851,13 +874,18 @@ fn inspect_sd_jwt_disclosures(
                     .as_str()
                     .ok_or_else(|| format!("disclosure #{idx} claim name must be a string"))?
                     .to_string();
+                if name == "_sd" || name == "..." {
+                    return Err(format!("disclosure #{idx} uses reserved claim name '{name}'"));
+                }
                 (p.to_string(), Some(name), arr[2].clone())
             }
             2 => (p.to_string(), None, arr[1].clone()),
             _ => return Err(format!("disclosure #{idx} must have 2 or 3 elements")),
         };
         raw_disclosures.push(p.to_string());
-        by_digest.insert(digest, entry);
+        if by_digest.insert(digest, entry).is_some() {
+            return Err(format!("duplicate disclosure digest at #{idx}"));
+        }
     }
 
     let mut resolved = Vec::new();

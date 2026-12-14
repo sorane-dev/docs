@@ -330,14 +330,8 @@ fn claim_value_to_cbor(val: &ClaimValue) -> CborValue {
     }
 }
 
-fn item_random_bytes(path_str: &str, digest_id: u64) -> Vec<u8> {
-    let mut seed = Vec::from(path_str.as_bytes());
-    seed.extend_from_slice(&digest_id.to_be_bytes());
-    for i in 0..2u32 {
-        let r = ibis_calc::random::next().unwrap_or(0.123456789 * (i as f64 + 1.0));
-        seed.extend_from_slice(&r.to_bits().to_le_bytes());
-    }
-    sha256(&seed)[..16].to_vec()
+fn item_random_bytes() -> Vec<u8> {
+    crate::sd_jwt::random_bytes::<16>().to_vec()
 }
 
 fn resolve_doc_type(bindings: &SheetClaimBindings, fallback: &str) -> String {
@@ -465,26 +459,91 @@ fn format_rfc3339_utc(secs: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
 }
 
-fn parse_rfc3339_utc(s: &str) -> Option<i64> {
+pub(crate) fn parse_rfc3339_utc(s: &str) -> Option<i64> {
     let trimmed = s.trim();
-    let body = trimmed.strip_suffix('Z').or_else(|| trimmed.strip_suffix('z'))?;
+    let (body, offset_secs) =
+        if let Some(b) = trimmed.strip_suffix('Z').or_else(|| trimmed.strip_suffix('z')) {
+            (b, 0i64)
+        } else if trimmed.len() >= 6 && trimmed.is_char_boundary(trimmed.len() - 6) {
+            let (b, tz) = trimmed.split_at(trimmed.len() - 6);
+            let sign = match tz.as_bytes()[0] {
+                b'+' => 1i64,
+                b'-' => -1i64,
+                _ => return None,
+            };
+            let (hh_s, mm_s) = tz[1..].split_once(':')?;
+            if hh_s.len() != 2
+                || mm_s.len() != 2
+                || !hh_s.bytes().all(|c| c.is_ascii_digit())
+                || !mm_s.bytes().all(|c| c.is_ascii_digit())
+            {
+                return None;
+            }
+            let off_h: i64 = hh_s.parse().ok()?;
+            let off_m: i64 = mm_s.parse().ok()?;
+            if off_h > 23 || off_m > 59 {
+                return None;
+            }
+            (b, sign * (off_h * 3_600 + off_m * 60))
+        } else {
+            return None;
+        };
     let (date_part, time_part) = body.split_once('T').or_else(|| body.split_once('t'))?;
     let mut d = date_part.split('-');
-    let year: i64 = d.next()?.parse().ok()?;
-    let month: u32 = d.next()?.parse().ok()?;
-    let day: u32 = d.next()?.parse().ok()?;
-    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let year_s = d.next()?;
+    let month_s = d.next()?;
+    let day_s = d.next()?;
+    if d.next().is_some()
+        || year_s.len() != 4
+        || month_s.len() != 2
+        || day_s.len() != 2
+        || !year_s.bytes().all(|c| c.is_ascii_digit())
+        || !month_s.bytes().all(|c| c.is_ascii_digit())
+        || !day_s.bytes().all(|c| c.is_ascii_digit())
+    {
         return None;
     }
-    let time_whole = time_part.split('.').next()?;
+    let year: i64 = year_s.parse().ok()?;
+    let month: u32 = month_s.parse().ok()?;
+    let day: u32 = day_s.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let (time_whole, frac) = match time_part.split_once('.') {
+        Some((w, f)) => (w, Some(f)),
+        None => (time_part, None),
+    };
+    if let Some(f) = frac
+        && (f.is_empty() || !f.bytes().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
     let mut t = time_whole.split(':');
-    let hour: u32 = t.next()?.parse().ok()?;
-    let minute: u32 = t.next()?.parse().ok()?;
-    let second: u32 = t.next()?.parse().ok()?;
-    if t.next().is_some() || hour > 23 || minute > 59 || second > 60 {
+    let hour_s = t.next()?;
+    let minute_s = t.next()?;
+    let second_s = t.next()?;
+    if t.next().is_some()
+        || hour_s.len() != 2
+        || minute_s.len() != 2
+        || second_s.len() != 2
+        || !hour_s.bytes().all(|c| c.is_ascii_digit())
+        || !minute_s.bytes().all(|c| c.is_ascii_digit())
+        || !second_s.bytes().all(|c| c.is_ascii_digit())
+    {
         return None;
     }
-    Some(utc_ymdhms_to_unix(year, month, day, hour, minute, second.min(59)))
+    let hour: u32 = hour_s.parse().ok()?;
+    let minute: u32 = minute_s.parse().ok()?;
+    let second: u32 = second_s.parse().ok()?;
+    if hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let unix = utc_ymdhms_to_unix(year, month, day, hour, minute, second.min(59));
+    let (ry, rm, rd, _, _, _) = unix_to_utc_ymdhms(unix);
+    if ry != year || rm != month || rd != day {
+        return None;
+    }
+    unix.checked_sub(offset_secs)
 }
 
 fn resolve_validity_and_cert_bounds(options: &MdocOptions) -> (String, String, i64, i64) {
@@ -851,7 +910,7 @@ pub fn issue_holder_bound_mdoc(
     )
 }
 
-fn decode_mso_from_issuer_auth(auth: &CborValue) -> Result<CborValue, String> {
+pub(crate) fn decode_mso_from_issuer_auth(auth: &CborValue) -> Result<CborValue, String> {
     let payload = unwrap_cose_sign1_array(auth)
         .and_then(|fields| fields.get(2))
         .and_then(CborValue::as_bytes)
@@ -1100,6 +1159,11 @@ pub fn parse_issuer_signed_mdoc(
     };
 
     let mso = decode_mso_from_issuer_auth(auth)?;
+    match mso.map_get("digestAlgorithm").and_then(CborValue::as_text) {
+        Some("SHA-256") => {}
+        Some(other) => return Err(format!("Unsupported MSO digestAlgorithm: {other}")),
+        None => return Err("MSO missing digestAlgorithm".into()),
+    }
     let doc_type = mso
         .map_get("docType")
         .and_then(CborValue::as_text)
@@ -1155,13 +1219,14 @@ pub fn parse_issuer_signed_mdoc(
     let mut digests_verified = 0usize;
     let mut digests_total = 0usize;
     let mut seen_ids = BTreeSet::new();
+    let mut seen_digests: BTreeSet<(String, i128)> = BTreeSet::new();
     for (ns_key, items_val) in ns_entries {
-        let Some(ns_name) = ns_key.as_text() else {
-            continue;
-        };
-        let Some(items) = items_val.as_array() else {
-            continue;
-        };
+        let ns_name = ns_key
+            .as_text()
+            .ok_or("IssuerSigned nameSpaces key must be text")?;
+        let items = items_val
+            .as_array()
+            .ok_or("IssuerSigned namespace items must be a CBOR array")?;
         for tagged_item in items {
             let CborValue::Tag(24, embedded) = tagged_item else {
                 return Err("Invalid IssuerSignedItemBytes".into());
@@ -1177,15 +1242,17 @@ pub fn parse_issuer_signed_mdoc(
             let elem_val = item_cbor
                 .map_get("elementValue")
                 .ok_or("IssuerSignedItem missing elementValue")?;
-            let digest_verified = if let Some(ns_map) = mso_digests.get(ns_name)
-                && let Some(digest_id) = item_cbor.map_get("digestID").and_then(|v| match v {
-                    CborValue::Unsigned(u) => Some(*u as i128),
-                    CborValue::Negative(n) => Some(*n),
-                    _ => None,
-                })
-                && let Some(expected_digest) = ns_map.get(&digest_id)
+            let digest_id = item_cbor.map_get("digestID").and_then(|v| match v {
+                CborValue::Unsigned(u) => Some(*u as i128),
+                CborValue::Negative(n) => Some(*n),
+                _ => None,
+            });
+            digests_total += 1;
+            let digest_verified = if let Some(id) = digest_id
+                && seen_digests.insert((ns_name.to_string(), id))
+                && let Some(ns_map) = mso_digests.get(ns_name)
+                && let Some(expected_digest) = ns_map.get(&id)
             {
-                digests_total += 1;
                 let actual = sha256(&encode_cbor(tagged_item));
                 let ok = actual.as_slice() == expected_digest.as_slice();
                 if ok {
@@ -1193,7 +1260,7 @@ pub fn parse_issuer_signed_mdoc(
                 }
                 Some(ok)
             } else {
-                None
+                Some(false)
             };
             let path = if seen_ids.insert(elem_id.to_string()) {
                 elem_id.to_string()
@@ -1306,7 +1373,7 @@ pub fn issue_mdoc(
             ),
             (
                 CborValue::Text("random".to_string()),
-                CborValue::Bytes(item_random_bytes(&claim.path_str, digest_id)),
+                CborValue::Bytes(item_random_bytes()),
             ),
             (
                 CborValue::Text("elementIdentifier".to_string()),

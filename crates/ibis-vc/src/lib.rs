@@ -37,7 +37,7 @@ pub use sd_jwt_mdoc::{
     MdocOptions, MdocOutput, P256PublicKey, ParsedIssuerSignedMdoc, issue_mdoc, issue_sheet_mdoc,
     parse_issuer_signed_mdoc,
 };
-pub use verify::{Expectation, SdJwtVerification, VerifyFailure, verify_sd_jwt};
+pub use verify::{Expectation, SdJwtVerification, VerifyFailure, verify_mdoc, verify_sd_jwt};
 pub use sd_jwt_schema::{
     SdJwtSchema, SdJwtSchemaClaim, SdJwtSchemaTableColumn, SdJwtSchemaValueType,
 };

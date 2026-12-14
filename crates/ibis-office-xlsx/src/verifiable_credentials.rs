@@ -19,7 +19,7 @@ use ibis_doc_model::CellRange;
 use ibis_vc::{
     Es256KeyPair, Expectation, MdocOptions, Oid4vpRequest, ParsedCredential, ParsedCredentialFormat, PresentRefusal, SdJwtOptions, SdJwtTemplateKind,
     SheetClaimBindings, TemplateWords, VerifyFailure, bind_range_as_sd_claim_commands, build_sd_jwt_template_commands, extract_sheet_claims, issue_mdoc,
-    issue_sd_jwt, parse_mdoc_text, validate_direct_post_uri, verify_sd_jwt,
+    issue_sd_jwt, validate_direct_post_uri, verify_sd_jwt,
 };
 
 use super::verifiable_credential_keys::{self as keys, KeyRole};
@@ -113,6 +113,7 @@ pub fn failure_id(failure: VerifyFailure) -> &'static str {
         VerifyFailure::NoIssuerKey => "xlsx.verifiable-credential.failure.no-issuer-key",
         VerifyFailure::IssuerSignature => "xlsx.verifiable-credential.failure.issuer-signature",
         VerifyFailure::HashAlgorithm => "xlsx.verifiable-credential.failure.hash-algorithm",
+        VerifyFailure::Digests => "xlsx.verifiable-credential.failure.digests",
         VerifyFailure::UnreferencedDisclosure => "xlsx.verifiable-credential.failure.unreferenced-disclosure",
         VerifyFailure::RepeatedDisclosure => "xlsx.verifiable-credential.failure.repeated-disclosure",
         VerifyFailure::Expired => "xlsx.verifiable-credential.failure.expired",
@@ -166,23 +167,14 @@ pub fn now_seconds() -> i64 {
 /// Binding JWT must have. `Err`: it cannot be read as a credential.
 pub fn check_credential(raw: &str, issuer_jwk: Option<&str>, audience: Option<&str>, nonce: Option<&str>, now: i64) -> Result<Checked, String> {
     let raw = raw.trim();
-    if raw.contains('~') || raw.contains('.') {
-        let expect = Expectation { issuer_jwk_json: issuer_jwk, audience, nonce, now, require_key_binding: audience.is_some() || nonce.is_some() };
-        let verification = verify_sd_jwt(raw, &expect)?;
-        let failures = verification.failures.iter().map(|f| failure_id(*f).to_string()).collect();
-        return Ok(Checked { credential: verification.credential, failures });
-    }
-    let credential = parse_mdoc_text(raw, issuer_jwk)?;
-    let mut failures = Vec::new();
-    match (issuer_jwk, credential.signature_valid) {
-        (None, _) => failures.push(failure_id(VerifyFailure::NoIssuerKey).to_string()),
-        (Some(_), Some(true)) => {}
-        (Some(_), _) => failures.push(failure_id(VerifyFailure::IssuerSignature).to_string()),
-    }
-    if credential.digests_total == 0 || credential.digests_verified != credential.digests_total {
-        failures.push("xlsx.verifiable-credential.failure.digests".to_string());
-    }
-    Ok(Checked { credential, failures })
+    let expect = Expectation { issuer_jwk_json: issuer_jwk, audience, nonce, now, require_key_binding: audience.is_some() || nonce.is_some() };
+    let verification = if raw.contains('~') || raw.contains('.') {
+        verify_sd_jwt(raw, &expect)?
+    } else {
+        ibis_vc::verify_mdoc(raw, &expect)?
+    };
+    let failures = verification.failures.iter().map(|f| failure_id(*f).to_string()).collect();
+    Ok(Checked { credential: verification.credential, failures })
 }
 
 fn optional(text: &str) -> Option<&str> {
@@ -815,3 +807,80 @@ fn redirect_of(body: &str) -> Option<String> {
     let value = ibis_vc::ClaimValue::parse_json(body.trim()).ok()?;
     value.as_object()?.get("redirect_uri")?.as_str().map(str::to_string)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Es256KeyPair, MdocOptions, SheetClaimBindings, check_credential, issue_mdoc};
+    use ibis_doc_model::SlideId;
+    use ibis_vc::{BindingSource, BoundClaim, CborValue, ClaimValue, decode_cbor, encode_cbor, sha256};
+
+    fn test_issuer() -> Es256KeyPair {
+        Es256KeyPair::from_secret_bytes(sha256(b"xlsx vc check_credential test key")).unwrap()
+    }
+
+    fn sample_bindings() -> SheetClaimBindings {
+        SheetClaimBindings {
+            slide: SlideId(1),
+            claims: vec![BoundClaim {
+                path: vec!["family_name".into()],
+                path_str: "family_name".into(),
+                selective: true,
+                value: ClaimValue::String("Yamada".into()),
+                disclose: true,
+                source: BindingSource::Cell { row: 0, column: 1 },
+            }],
+            disclosures: std::collections::BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn check_credential_enforces_mdoc_validity_digests_and_key_binding() {
+        let issuer = test_issuer();
+        let jwk = issuer.to_public_jwk_json();
+        let options = MdocOptions {
+            validity: Some(["2026-06-01T00:00:00Z".into(), "2026-06-10T00:00:00Z".into()]),
+            ..MdocOptions::default()
+        };
+        let out = issue_mdoc(&sample_bindings(), &options, &issuer);
+
+        let valid = check_credential(&out.base64url_all, Some(&jwk), None, None, 1_780_300_000).unwrap();
+        assert!(valid.is_verified(), "{:?}", valid.failures);
+
+        let expired = check_credential(&out.base64url_all, Some(&jwk), None, None, 1_781_049_600).unwrap();
+        assert_eq!(expired.failures, vec!["xlsx.verifiable-credential.failure.expired"]);
+
+        let early = check_credential(&out.base64url_all, Some(&jwk), None, None, 1_780_271_999).unwrap();
+        assert_eq!(early.failures, vec!["xlsx.verifiable-credential.failure.not-yet-valid"]);
+
+        let with_kb_req = check_credential(&out.base64url_all, Some(&jwk), Some("https://v.example"), Some("n-1"), 1_780_300_000).unwrap();
+        assert_eq!(with_kb_req.failures, vec!["xlsx.verifiable-credential.failure.key-binding-missing"]);
+
+        // Inject an unreferenced forged claim with digestID=42; digest check must fail.
+        let mut root_map = match decode_cbor(&out.device_response_all).unwrap() {
+            CborValue::Map(m) => m,
+            _ => panic!("expected map"),
+        };
+        let docs_idx = root_map.iter().position(|(k, _)| k.as_text() == Some("documents")).unwrap();
+        let forged = CborValue::Tag(
+            24,
+            Box::new(CborValue::Bytes(encode_cbor(&CborValue::Map(vec![
+                (CborValue::Text("digestID".into()), CborValue::Unsigned(42)),
+                (CborValue::Text("random".into()), CborValue::Bytes(vec![1; 16])),
+                (CborValue::Text("elementIdentifier".into()), CborValue::Text("extra".into())),
+                (CborValue::Text("elementValue".into()), CborValue::Text("forged".into())),
+            ])))),
+        );
+        if let CborValue::Array(ref mut docs) = root_map[docs_idx].1
+            && let CborValue::Map(ref mut doc_map) = docs[0]
+            && let Some((_, CborValue::Map(is_map))) = doc_map.iter_mut().find(|(k, _)| k.as_text() == Some("issuerSigned"))
+            && let Some((_, CborValue::Map(ns_map))) = is_map.iter_mut().find(|(k, _)| k.as_text() == Some("nameSpaces"))
+            && let Some((_, CborValue::Array(items))) = ns_map.iter_mut().find(|(k, _)| k.as_text() == Some("org.iso.18013.5.1"))
+        {
+            items.push(forged);
+        }
+        let forged_b64 = ibis_vc::base64url_encode(&encode_cbor(&CborValue::Map(root_map)));
+        let checked_forged = check_credential(&forged_b64, Some(&jwk), None, None, 1_780_300_000).unwrap();
+        assert_eq!(checked_forged.failures, vec!["xlsx.verifiable-credential.failure.digests"]);
+    }
+}
+
