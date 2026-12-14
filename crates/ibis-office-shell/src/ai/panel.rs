@@ -55,6 +55,20 @@ impl AiPanelState {
     pub(crate) fn model_field(&self) -> Entity<InputState> {
         self.model_input.clone()
     }
+
+    /// Persist a custom model name typed in the "other" field even if Enter was not pressed before sending.
+    pub(crate) fn commit_custom_model(&mut self, cx: &App) {
+        if !self.custom_model {
+            return;
+        }
+        let typed = self.model_input.read(cx).value().trim().to_string();
+        if let Some(selected) = connection::selected()
+            && !typed.is_empty()
+        {
+            connection::set_last_model(&selected.id, &typed);
+        }
+        self.custom_model = false;
+    }
 }
 
 impl BaseEditor {
@@ -82,16 +96,10 @@ impl BaseEditor {
             if self.ai_panel.is_none() {
                 let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow_keeping(1, 5).placeholder(text("shell.ai.panel.placeholder")));
                 let model_input = cx.new(|cx| InputState::new(window, cx).placeholder(text("shell.ai.panel.model-placeholder")));
-                cx.subscribe_in(&model_input, window, |this, field, event: &InputEvent, _window, cx| {
+                cx.subscribe_in(&model_input, window, |this, _field, event: &InputEvent, _window, cx| {
                     if let InputEvent::PressEnter { .. } = event {
-                        let typed = field.read(cx).value().trim().to_string();
-                        if let Some(selected) = connection::selected()
-                            && !typed.is_empty()
-                        {
-                            connection::set_last_model(&selected.id, &typed);
-                        }
                         if let Some(panel) = this.ai_panel.as_mut() {
-                            panel.custom_model = false;
+                            panel.commit_custom_model(cx);
                         }
                         cx.notify();
                     }

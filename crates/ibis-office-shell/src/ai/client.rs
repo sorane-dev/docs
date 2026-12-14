@@ -293,18 +293,27 @@ fn reason(status: u32) -> &'static str {
 }
 
 /// The error code a service put in the body of an error (`{"error":{"code":"invalid_api_key"}}`, Claude's `error.type`, Gemini's
-/// `error.status`), when there is one.
+/// `error.status`, or Bedrock's top-level `__type`), when there is one.
 fn error_code(body: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
-    let error = value.get("error")?;
-    ["code", "type", "status"].iter().find_map(|k| error.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string))
+    if let Some(error) = value.get("error") {
+        return ["code", "type", "status"].iter().find_map(|k| error.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string));
+    }
+    value.get("__type").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
-/// The words a service put in the body of an error (`error.message`), when there are some: one line, at most `MESSAGE_CHARS` characters.
+/// The words a service put in the body of an error (`error.message`, or top-level `message` when there is no `error` wrapper), when there are some: one line, at most `MESSAGE_CHARS` characters.
 fn error_message(body: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
-    let message = value.get("error")?.get("message")?.as_str()?.trim();
+    let message = match value.get("error") {
+        Some(error) => error.get("message")?.as_str()?.trim(),
+        None => value.get("message").or_else(|| value.get("Message"))?.as_str()?.trim(),
+    };
     (!message.is_empty()).then(|| message.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MESSAGE_CHARS).collect())
+}
+
+fn has_error_wrapper(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body).ok().is_some_and(|v| v.get("error").is_some())
 }
 
 /// How much of a service's own words (or, with none, of the body) an error shows: the alert scrolls and copies, so it is not cut short (Google's 429 names the quota metric, its limit and the model; a proxy's HTML page is as long as it is).
@@ -328,9 +337,8 @@ pub(crate) fn http_failure(answer: &Answer, key: &str) -> TestError {
     }
     // A service says why it refused in its own words (Google: "The model is overloaded. Please try again later.", the 400 of a schema it does not take): shown as it is, the key taken out.
     // Any other refusal with no words of its own shows the start of the body (one line, `MESSAGE_CHARS` characters), so the detail says what came back.
-    if matches!(answer.status, 400 | 404 | 429 | 500..=599)
-        && let Some(message) = error_message(&answer.body)
-    {
+    let show_message = matches!(answer.status, 400 | 404 | 429 | 500..=599) || (answer.status == 403 && !has_error_wrapper(&answer.body));
+    if show_message && let Some(message) = error_message(&answer.body) {
         detail.push_str(" - ");
         detail.push_str(&message);
     } else if error_code(&answer.body).is_none() && error_message(&answer.body).is_none() {
@@ -1509,5 +1517,28 @@ mod tests {
                 assert!(error.detail.contains(&format!("HTTP {status}")), "{service:?} {status}: {}", error.detail);
             }
         }
+    }
+
+    #[test]
+    fn bedrock_top_level_json_http_failure_includes_type_and_message() {
+        let _env = crate::test_env::settings_folder();
+        let bedrock_403 = Answer {
+            status: 403,
+            body: r#"{"__type":"AccessDeniedException","message":"User is not authorized to invoke bedrock:InvokeModelWithResponseStream"}"#.into(),
+        };
+        let err = http_failure(&bedrock_403, "sk-unused");
+        assert_eq!(err.summary, "shell.ai.error.key");
+        assert!(err.detail.contains("AccessDeniedException") && err.detail.contains("not authorized"), "{}", err.detail);
+
+        let bedrock_400 = Answer { status: 400, body: r#"{"message":"Malformed input request: bad toolResult"}"#.into() };
+        let err_400 = http_failure(&bedrock_400, "sk-unused");
+        assert_eq!(err_400.summary, "shell.ai.error.other");
+        assert!(err_400.detail.contains("Malformed input request"), "{}", err_400.detail);
+
+        // OpenAI/Compat 403 with "error" wrapper does not include error.message.
+        let openai_403 = Answer { status: 403, body: r#"{"error":{"code":"forbidden_key","message":"Secret should not show"}}"#.into() };
+        let err_openai = http_failure(&openai_403, "sk-unused");
+        assert_eq!(err_openai.summary, "shell.ai.error.key");
+        assert!(err_openai.detail.contains("forbidden_key") && !err_openai.detail.contains("Secret should not show"), "{}", err_openai.detail);
     }
 }
