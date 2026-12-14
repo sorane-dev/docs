@@ -229,13 +229,28 @@ impl BaseEditor {
         let (stem, _) = self.name_parts();
         let stem = if stem.is_empty() { "document".to_string() } else { stem };
         let file_name = format!("{stem}.html");
-        self.confirm_plaintext_downgrade(crate::save::RefusedWay::Export, file_name.clone(), window, cx, move |this, _window, cx| {
-            match ibis_formats::html_export::export_workbook_html(this.presentation(), &stem) {
-                Ok(bytes) => if let Err(error) = crate::web::download_html(&file_name, bytes) {
-                    this.set_status(crate::i18n::format("file.save-failed", &[("error", &format!("{error:?}"))]), cx);
-                },
-                Err(error) => this.set_status(crate::i18n::format("file.save-failed", &[("error", &error.to_string())]), cx),
+        self.confirm_plaintext_downgrade(crate::save::RefusedWay::Export, file_name.clone(), window, cx, move |this, window, cx| {
+            let presentation = this.presentation().clone();
+            if let Err(error) = ibis_formats::html_export::export_workbook_html(&presentation, &stem) {
+                this.set_status(crate::i18n::format("file.save-failed", &[("error", &error.to_string())]), cx);
+                return;
             }
+            let stem_render = stem.clone();
+            let file_name_done = file_name.clone();
+            this.html_with_pictures(
+                move |raster| {
+                    ibis_formats::html_export::export_workbook_html_with(&presentation, &stem_render, raster)
+                        .map(|bytes| String::from_utf8(bytes).unwrap_or_default())
+                        .unwrap_or_default()
+                },
+                move |this, html, _window, cx| {
+                    if let Err(error) = crate::web::download_html(&file_name_done, html.into_bytes()) {
+                        this.set_status(crate::i18n::format("file.save-failed", &[("error", &format!("{error:?}"))]), cx);
+                    }
+                },
+                window,
+                cx,
+            );
         });
     }
 

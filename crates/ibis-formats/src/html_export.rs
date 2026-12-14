@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Standalone, structured HTML for visible workbook sheets and presentation slides.
+//! Standalone, structured HTML for visible workbook sheets.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use crate::{Error, docx_convert::xml_escape};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ibis_doc_model::{
-    CellAlign, CellKind, Fill, MediaFormat, Presentation, Shape, ShapeKind, Sheet, SheetState,
-    TextBody,
+    CellAlign, CellKind, MediaFormat, MediaId, Placeholder, Presentation, Shape, ShapeId,
+    ShapeKind, Sheet, SheetState,
 };
 
 // Bound the rendered grid before allocating or looping over sparse worksheets.
@@ -28,27 +28,36 @@ fn col_visible(s: &Sheet, c: u32) -> bool {
     !s.hidden_columns.contains_key(&c) && s.columns.get(c as usize).is_none_or(|v| *v != 0)
 }
 
-/// Exports the displayed values of every visible worksheet. Hidden sheets,
-/// rows and columns are omitted. Excessively sparse grids return an error.
+/// Exports the displayed values of every visible worksheet, along with embedded
+/// pictures (deduplicated per media ID) and explicit counts of any unsupported
+/// floating objects. Hidden sheets, rows and columns are omitted.
 pub fn export_workbook_html(p: &Presentation, title: &str) -> Result<Vec<u8>, Error> {
+    export_workbook_html_with(p, title, &|_, _| None)
+}
+
+/// Exports visible worksheets as HTML, calling `raster` for charts and other
+/// worksheet objects (SmartArt, slicers, timelines, controls) and noting any
+/// remaining unrendered objects on each sheet.
+pub fn export_workbook_html_with(
+    p: &Presentation,
+    title: &str,
+    raster: crate::slides_html::Raster<'_>,
+) -> Result<Vec<u8>, Error> {
     let book = p
         .workbook
         .as_ref()
         .ok_or_else(|| Error::new("Workbook data is unavailable"))?;
-    let mut out = start_html(
-        title,
-        "body{font:14px system-ui,sans-serif;margin:1.5em}section{margin-bottom:2em}.sheet{overflow:auto}table{border-collapse:collapse}td,th{border:1px solid #aaa;padding:.3em .5em;min-width:3em;white-space:pre-wrap}th{background:#eee}",
-    );
+    let mut body = String::new();
+    let mut media_map: BTreeMap<MediaId, &'static str> = BTreeMap::new();
     let mut total = 0u64;
     for sheet_ref in &book.sheets {
         if sheet_ref.state != SheetState::Visible || sheet_ref.other {
             continue;
         }
-        let Some(sheet) = sheet_ref
-            .slide
-            .and_then(|id| p.slide(id))
-            .and_then(ibis_doc_model::sheet_calc::sheet_of_slide)
-        else {
+        let Some(slide) = sheet_ref.slide.and_then(|id| p.slide(id)) else {
+            return Err(Error::new("A visible worksheet could not be exported"));
+        };
+        let Some(sheet) = ibis_doc_model::sheet_calc::sheet_of_slide(slide) else {
             return Err(Error::new("A visible worksheet could not be exported"));
         };
         if sheet
@@ -65,7 +74,7 @@ pub fn export_workbook_html(p: &Presentation, title: &str) -> Result<Vec<u8>, Er
             return Err(Error::new("The workbook contains an invalid cell range"));
         }
         write!(
-            out,
+            body,
             "<section><h2>{}</h2><div class=\"sheet\"><table>",
             xml_escape(&sheet_ref.name)
         )
@@ -136,35 +145,35 @@ pub fn export_workbook_html(p: &Presentation, title: &str) -> Result<Vec<u8>, Er
                     }
                 }
             }
-            out.push_str("<thead><tr><th></th>");
+            body.push_str("<thead><tr><th></th>");
             for &c in &cols {
                 write!(
-                    out,
+                    body,
                     "<th scope=\"col\">{}</th>",
                     ibis_doc_model::sheet::cell_name(c, 0).trim_end_matches('1')
                 )
                 .unwrap();
             }
-            out.push_str("</tr></thead><tbody>");
+            body.push_str("</tr></thead><tbody>");
             for &r in &rows {
-                write!(out, "<tr><th scope=\"row\">{}</th>", r + 1).unwrap();
+                write!(body, "<tr><th scope=\"row\">{}</th>", r + 1).unwrap();
                 for &c in &cols {
                     if covered.contains(&(r, c)) {
                         continue;
                     }
                     let cell = sheet.cell(r, c);
                     write!(
-                        out,
+                        body,
                         "<td data-cell=\"{}\"",
                         ibis_doc_model::sheet::cell_name(c, r)
                     )
                     .unwrap();
                     if let Some(&(rs, cs)) = spans.get(&(r, c)) {
                         if rs > 1 {
-                            write!(out, " rowspan=\"{rs}\"").unwrap();
+                            write!(body, " rowspan=\"{rs}\"").unwrap();
                         }
                         if cs > 1 {
-                            write!(out, " colspan=\"{cs}\"").unwrap();
+                            write!(body, " colspan=\"{cs}\"").unwrap();
                         }
                     }
                     if let Some(cell) = cell {
@@ -180,198 +189,160 @@ pub fn export_workbook_html(p: &Presentation, title: &str) -> Result<Vec<u8>, Er
                                 },
                             };
                             write!(
-                                out,
+                                body,
                                 " style=\"text-align:{align};color:#{:06X};",
                                 st.color.0 & 0xffffff
                             )
                             .unwrap();
                             if let Some(color) = st.fill {
-                                write!(out, "background-color:#{:06X};", color.0 & 0xffffff)
+                                write!(body, "background-color:#{:06X};", color.0 & 0xffffff)
                                     .unwrap();
                             }
                             if st.bold {
-                                out.push_str("font-weight:bold;");
+                                body.push_str("font-weight:bold;");
                             }
                             if st.italic {
-                                out.push_str("font-style:italic;");
+                                body.push_str("font-style:italic;");
                             }
                             if st.underline.enabled() {
-                                out.push_str("text-decoration:underline;");
+                                body.push_str("text-decoration:underline;");
                             }
-                            out.push('"');
+                            body.push('"');
                         }
-                        write!(out, ">{}</td>", xml_escape(&cell.text)).unwrap();
+                        write!(body, ">{}</td>", xml_escape(&cell.text)).unwrap();
                     } else {
-                        out.push_str("></td>");
+                        body.push_str("></td>");
                     }
                 }
-                out.push_str("</tr>");
+                body.push_str("</tr>");
             }
-            out.push_str("</tbody>");
+            body.push_str("</tbody>");
         }
-        out.push_str("</table></div></section>");
-    }
-    out.push_str("</body></html>");
-    Ok(out.into_bytes())
-}
+        body.push_str("</table></div>");
 
-fn body_html(out: &mut String, body: &TextBody, slide_width: i64) {
-    for para in &body.paragraphs {
-        out.push_str("<p>");
-        if let Some(bullet) = &para.bullet {
-            write!(out, "{} ", xml_escape(&bullet.text)).unwrap();
+        let mut skip: BTreeSet<ShapeId> = BTreeSet::new();
+        for shape in &slide.shapes {
+            if !slide.hidden_shapes.contains(&shape.id)
+                && matches!(shape.kind, ShapeKind::Placeholder(Placeholder::Diagram))
+            {
+                for id in slide.attached_to(shape.id) {
+                    skip.insert(id);
+                }
+            }
         }
-        for run in &para.runs {
-            if run.style.invisible {
+        let mut omitted_objects = 0usize;
+        for shape in &slide.shapes {
+            if slide.hidden_shapes.contains(&shape.id) || skip.contains(&shape.id) {
                 continue;
             }
-            let size = run.style.font_size.unwrap_or(body.style.font_size) as f64 * 127.0 * 100.0
-                / slide_width.max(1) as f64;
-            write!(out, "<span style=\"font-size:{size:.4}cqw;").unwrap();
-            if run.style.bold.unwrap_or(body.style.bold) {
-                out.push_str("font-weight:bold;");
-            }
-            if run.style.italic.unwrap_or(body.style.italic) {
-                out.push_str("font-style:italic;");
-            }
-            if let Some(color) = run.style.color {
-                write!(out, "color:#{:06X};", color.0 & 0xffffff).unwrap();
-            }
-            if run.style.underline {
-                out.push_str("text-decoration:underline;");
-            }
-            write!(out, "\">{}</span>", xml_escape(&run.text)).unwrap();
-        }
-        out.push_str("</p>");
-    }
-}
-fn shape_html(out: &mut String, p: &Presentation, shape: &Shape, width: i64, height: i64) {
-    let f = shape.frame;
-    let (w, h) = (width.max(1) as f64, height.max(1) as f64);
-    let mut content = String::new();
-    if let Some(body) = shape.text_body() {
-        body_html(&mut content, body, width);
-    }
-    match &shape.kind {
-        ShapeKind::Picture(pic) => {
-            if let Some(media) = p.media.iter().find(|m| m.id == pic.media) {
-                let mime = match media.format {
-                    MediaFormat::Png => Some("image/png"),
-                    MediaFormat::Jpeg => Some("image/jpeg"),
-                    MediaFormat::Gif => Some("image/gif"),
-                    MediaFormat::Webp => Some("image/webp"),
-                    MediaFormat::Svg => Some("image/svg+xml"),
-                    _ => None,
-                };
-                if let Some(mime) = mime {
-                    write!(
-                        content,
-                        "<img alt=\"{}\" src=\"data:{mime};base64,{}\">",
-                        xml_escape(&pic.alt_text.description),
-                        STANDARD.encode(&media.data)
-                    )
-                    .unwrap();
-                }
-            }
-        }
-        ShapeKind::Table(t) => {
-            content.push_str("<table>");
-            for row in &t.rows {
-                content.push_str("<tr>");
-                for cell in &row.cells {
-                    if cell.merged {
-                        continue;
-                    }
-                    write!(
-                        content,
-                        "<td rowspan=\"{}\" colspan=\"{}\"",
-                        cell.row_span.max(1),
-                        cell.column_span.max(1)
-                    )
-                    .unwrap();
-                    if let Fill::Solid(color) = cell.fill {
+            match &shape.kind {
+                ShapeKind::Sheet(_) => {}
+                ShapeKind::Chart(_)
+                | ShapeKind::Placeholder(_)
+                | ShapeKind::Slicer(_)
+                | ShapeKind::Timeline(_)
+                | ShapeKind::Control(_) => {
+                    let members: Vec<Shape> =
+                        if matches!(shape.kind, ShapeKind::Placeholder(Placeholder::Diagram)) {
+                            slide
+                                .attached_to(shape.id)
+                                .into_iter()
+                                .filter_map(|id| slide.shape(id).cloned())
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                    if let Some(png) = raster(shape, &members) {
+                        let alt = shape
+                            .picture_label(&members)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| match &shape.kind {
+                                ShapeKind::Chart(_)
+                                | ShapeKind::Placeholder(Placeholder::Chart) => "Chart".to_string(),
+                                ShapeKind::Placeholder(Placeholder::Diagram) => {
+                                    "SmartArt".to_string()
+                                }
+                                _ => "Object".to_string(),
+                            });
                         write!(
-                            content,
-                            " style=\"background-color:#{:06X}\"",
-                            color.rgb.0 & 0xffffff
+                            body,
+                            "<p class=\"sheet-object\"><img alt=\"{}\" src=\"data:image/png;base64,{}\"></p>",
+                            xml_escape(&alt),
+                            STANDARD.encode(&png),
                         )
                         .unwrap();
+                    } else {
+                        omitted_objects += 1;
                     }
-                    content.push('>');
-                    body_html(&mut content, &cell.text, width);
-                    content.push_str("</td>");
                 }
-                content.push_str("</tr>");
+                ShapeKind::Picture(pic) => {
+                    let mime = p.media(pic.media).and_then(|media| match media.format {
+                        MediaFormat::Png => Some("image/png"),
+                        MediaFormat::Jpeg => Some("image/jpeg"),
+                        MediaFormat::Gif => Some("image/gif"),
+                        MediaFormat::Webp => Some("image/webp"),
+                        MediaFormat::Svg => Some("image/svg+xml"),
+                        _ => None,
+                    });
+                    if let Some(mime) = mime {
+                        media_map.insert(pic.media, mime);
+                        let alt = slide
+                            .shape_alt_texts
+                            .get(&shape.id)
+                            .map(|a| a.description.as_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| pic.alt_text.description.as_str());
+                        let w = (shape.frame.width as f64 / 9525.0).round().max(1.0) as u32;
+                        let h = (shape.frame.height as f64 / 9525.0).round().max(1.0) as u32;
+                        write!(
+                            body,
+                            "<div class=\"sheet-pic m{}\" role=\"img\" aria-label=\"{}\" style=\"width:{w}px;height:{h}px\"></div>",
+                            pic.media.0,
+                            xml_escape(alt),
+                        )
+                        .unwrap();
+                    } else {
+                        omitted_objects += 1;
+                    }
+                }
+                _ => {
+                    omitted_objects += 1;
+                }
             }
-            content.push_str("</table>");
         }
-        _ => {}
-    }
-    let visible_auto = matches!(&shape.kind, ShapeKind::Auto(auto) if !matches!(auto.fill, Fill::None) || auto.stroke.is_some());
-    if content.is_empty() && !visible_auto {
-        return;
-    }
-    write!(out,"<div class=\"shape\" style=\"left:{:.5}%;top:{:.5}%;width:{:.5}%;height:{:.5}%;transform:rotate({:.4}deg);",f.x as f64*100./w,f.y as f64*100./h,f.width.max(0) as f64*100./w,f.height.max(0) as f64*100./h,shape.rotation as f64/60000.).unwrap();
-    if let ShapeKind::Auto(auto) = &shape.kind {
-        if let Fill::Solid(color) = auto.fill {
-            write!(out, "background-color:#{:06X};", color.rgb.0 & 0xffffff).unwrap();
-        }
-        if let Some(stroke) = &auto.stroke {
+        if omitted_objects > 0 {
             write!(
-                out,
-                "border:{:.4}cqw solid #{:06X};box-sizing:border-box;",
-                stroke.width.max(0) as f64 * 100.0 / w,
-                stroke.color.rgb.0 & 0xffffff
+                body,
+                "<p class=\"omitted-objects\" data-omitted-objects=\"{omitted_objects}\">{omitted_objects} worksheet object(s) (charts, shapes, or drawings) are not included in this HTML export.</p>",
             )
             .unwrap();
         }
-        match auto.geometry {
-            ibis_doc_model::Geometry::Ellipse => out.push_str("border-radius:50%;"),
-            ibis_doc_model::Geometry::RoundRect { .. } => out.push_str("border-radius:12%;"),
-            _ => {}
-        }
+        body.push_str("</section>");
     }
-    write!(out, "\">{content}</div>").unwrap();
-}
 
-/// Exports visible slides with positioned text, basic tables and raster images.
-/// Speaker notes and hidden slides/shapes are not included.
-pub fn export_slides_html(p: &Presentation, title: &str) -> Result<Vec<u8>, Error> {
-    if p.flow.is_some() || p.workbook.is_some() {
-        return Err(Error::new("Presentation data is unavailable"));
-    }
-    let mut out = start_html(
-        title,
-        "body{font:14px system-ui,sans-serif;margin:1em;background:#eee}.slide{width:min(100%,1100px);margin:1em auto;background:white;position:relative;overflow:hidden;container-type:inline-size}.shape{position:absolute;overflow:hidden;white-space:pre-wrap}.shape p{margin:0}.shape img{width:100%;height:100%;object-fit:fill}.shape table{width:100%;height:100%;border-collapse:collapse}.shape td{border:1px solid #888}",
+    let mut css = String::from(
+        "body{font:14px system-ui,sans-serif;margin:1.5em}section{margin-bottom:2em}.sheet{overflow:auto}table{border-collapse:collapse}td,th{border:1px solid #aaa;padding:.3em .5em;min-width:3em;white-space:pre-wrap}th{background:#eee}.sheet-pic{background-size:contain;background-repeat:no-repeat;margin:.5em 0}.sheet-object img{max-width:100%;height:auto}.omitted-objects{color:#555;font-size:.9em}",
     );
-    for (i, slide) in p.slides.iter().enumerate() {
-        if slide.hidden {
-            continue;
-        }
-        let size = slide.size.unwrap_or(p.slide_size);
-        let (w, h) = (size.width.max(1), size.height.max(1));
-        write!(
-            out,
-            "<section aria-label=\"Slide {}\" class=\"slide\" style=\"aspect-ratio:{w}/{h};",
-            i + 1
-        )
-        .unwrap();
-        if let Fill::Solid(color) = slide.background {
-            write!(out, "background-color:#{:06X};", color.rgb.0 & 0xffffff).unwrap();
-        }
-        out.push_str("\">");
-        if !slide.hide_backdrop {
-            for shape in &slide.backdrop {
-                shape_html(&mut out, p, shape, w, h);
+    let mut media_bytes = 0usize;
+    for (id, mime) in &media_map {
+        if let Some(media) = p.media(*id) {
+            media_bytes = media_bytes.saturating_add(media.data.len());
+            if media_bytes > crate::slides_html::MAX_MEDIA_BYTES {
+                return Err(Error::new(
+                    "The workbook media is too large to export as HTML",
+                ));
             }
+            write!(
+                css,
+                ".m{}{{background-image:url(data:{mime};base64,{})}}",
+                id.0,
+                STANDARD.encode(&media.data),
+            )
+            .unwrap();
         }
-        for shape in &slide.shapes {
-            if !slide.hidden_shapes.contains(&shape.id) {
-                shape_html(&mut out, p, shape, w, h);
-            }
-        }
-        out.push_str("</section>");
     }
+    let mut out = start_html(title, &css);
+    out.push_str(&body);
     out.push_str("</body></html>");
     Ok(out.into_bytes())
 }

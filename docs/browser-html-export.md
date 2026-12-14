@@ -8,13 +8,15 @@ HTML file generated locally from the current document, including edits.
   Word page layout are not reproduced.
 - Excel: displayed cell values and basic formatting from all visible worksheets,
   with merged cells. Hidden or filtered rows, hidden columns and hidden sheets
-  are omitted. Formulas are exported as displayed values; charts, images and
-  other worksheet objects are not included. A workbook whose used grid exceeds
+  are omitted. Formulas are exported as displayed values; embedded pictures are
+  deduplicated, charts and supported worksheet objects are rasterized when the
+  browser canvas renderer is active, and any remaining unrendered worksheet
+  objects are explicitly counted per sheet. A workbook whose used grid exceeds
   250,000 cells returns an error instead of generating an unbounded file.
-- PowerPoint: visible slides with positioned text, basic tables, solid shapes,
-  and PNG, JPEG, GIF or WebP images embedded in the file. Hidden slides and
-  shapes and speaker notes are omitted. Complex geometry, charts, animations,
-  image cropping/effects and some formats are not reproduced.
+- PowerPoint: visible slides exported via `slides_html` with positioned text,
+  SVG shapes, tables, deduplicated PNG/JPEG/GIF/WebP/SVG images, and
+  rasterized charts/SmartArt. Hidden slides and shapes and speaker notes are
+  omitted.
 
 This is a structured approximation rather than a pixel-accurate Office
 rendering. Links in Word export use relative, HTTP, HTTPS, mailto or tel targets;
