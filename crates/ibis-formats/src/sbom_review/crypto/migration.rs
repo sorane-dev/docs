@@ -10,6 +10,8 @@ use ibis_doc_model::{CellValue, Presentation, sheet::Sheet, sheet_calc::sheet_of
 use std::collections::{BTreeMap, BTreeSet};
 
 const LEDGER_SHEET: &str = "Migration ledger";
+const REFERENCE_SOURCE: &str = "BOM reference source";
+const DECLARED_REFERENCE: &str = "Declared";
 
 pub const LEDGER_COLUMNS: &[&str] = &[
     "BOM reference",
@@ -32,6 +34,7 @@ pub const LEDGER_COLUMNS: &[&str] = &[
     "Review flag",
     "Previous tier",
     "Asset signature",
+    REFERENCE_SOURCE,
 ];
 
 const TRACKING_COLUMNS: [&str; 6] = [
@@ -500,6 +503,15 @@ pub fn can_refresh_migration_ledger(book: &Presentation) -> bool {
     })
 }
 
+// Earlier ledgers did not record whether the displayed reference came
+// from the file or was synthesized from the row position.
+fn could_be_legacy_position(reference: &str) -> bool {
+    reference.strip_prefix("unreferenced-").is_some_and(|suffix| {
+        suffix.as_bytes().first().copied().is_some_and(|first| matches!(first, b'1'..=b'9'))
+            && suffix.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
 fn read_previous_ledger(
     book: &Presentation,
 ) -> Result<BTreeMap<String, PreviousLedgerEntry>, String> {
@@ -516,6 +528,7 @@ fn read_previous_ledger(
     let qlevel_col = col("NIST quantum level");
     let tier_col = col("Migration tier").unwrap();
     let sig_col = col("Asset signature");
+    let reference_source_col = col(REFERENCE_SOURCE);
     let tracking_cols = TRACKING_COLUMNS.map(col);
 
     let rows: BTreeSet<_> = sheet
@@ -536,12 +549,19 @@ fn read_previous_ledger(
         let opt_text = |column: Option<u32>| column.map(text).unwrap_or_default();
         let bom_ref = text(ref_col);
         let tracking = tracking_cols.map(opt_text);
-        if bom_ref.is_empty() {
-            if text(name_col).is_empty() && tracking.iter().all(String::is_empty) {
-                continue;
-            }
+        if bom_ref.trim().is_empty()
+            && text(name_col).is_empty()
+            && tracking.iter().all(String::is_empty)
+        {
+            continue;
+        }
+        let declared = reference_source_col.map_or_else(
+            || !could_be_legacy_position(&bom_ref),
+            |column| text(column) == DECLARED_REFERENCE,
+        );
+        if bom_ref.trim().is_empty() || !declared {
             return Err(format!(
-                "Migration ledger row {} is missing BOM reference",
+                "Migration ledger row {} has no verified bom-ref; keep this workbook and regenerate from a CBOM with stable references",
                 row + 1
             ));
         }
@@ -589,6 +609,12 @@ fn build_workbook(
     updating: bool,
 ) -> Result<Vec<u8>, String> {
     let inv = load_cbom(input).map_err(|err| format!("{}: {err}", input.0))?;
+    if updating && let Some(row) = inv.assets.iter().find(|row| row[COL_BOM_REF].trim().is_empty()) {
+        return Err(format!(
+            "{}: CBOM asset {:?} has no bom-ref; provide stable references before refreshing",
+            input.0, row[COL_NAME]
+        ));
+    }
     let assessments = assess_inventory(&inv);
     let systems = affected_systems_by_asset(&inv);
 
@@ -596,16 +622,13 @@ fn build_workbook(
     let mut high_hndl_count = 0usize;
     let mut ledger_rows = Vec::new();
 
-    for (idx, (row, assessment)) in inv.assets.iter().zip(&assessments).enumerate() {
+    for (row, assessment) in inv.assets.iter().zip(&assessments) {
         *tier_counts.entry(assessment.tier.label()).or_default() += 1;
         if assessment.hndl == HndlPriority::High {
             high_hndl_count += 1;
         }
-        let bom_ref = if row[COL_BOM_REF].is_empty() {
-            format!("unreferenced-{}", idx + 1)
-        } else {
-            row[COL_BOM_REF].clone()
-        };
+        let has_ref = !row[COL_BOM_REF].trim().is_empty();
+        let bom_ref = if has_ref { row[COL_BOM_REF].clone() } else { String::new() };
         let signature = asset_signature(row);
         let affected = systems.get(&bom_ref).cloned().unwrap_or_default();
 
@@ -624,7 +647,8 @@ fn build_workbook(
                 (Default::default(), "New asset".to_owned(), String::new())
             }
         } else {
-            (Default::default(), String::new(), String::new())
+            let flag = if has_ref { "" } else { "Missing bom-ref" };
+            (Default::default(), flag.into(), String::new())
         };
 
         let mut out = vec![
@@ -641,7 +665,12 @@ fn build_workbook(
             affected,
         ];
         out.extend(tracking);
-        out.extend([review_flag, prev_tier, signature]);
+        out.extend([
+            review_flag,
+            prev_tier,
+            signature,
+            if has_ref { DECLARED_REFERENCE } else { "Missing" }.into(),
+        ]);
         ledger_rows.push(out);
     }
 
@@ -669,6 +698,7 @@ fn build_workbook(
                 "Removed from CBOM".into(),
                 prev.previous_tier,
                 prev.previous_signature,
+                DECLARED_REFERENCE.into(),
             ]);
             ledger_rows.push(out);
         }
@@ -740,7 +770,7 @@ fn build_workbook(
                 ],
                 vec![
                     "Carry-forward review".into(),
-                    "Owner, Target date, Migration strategy, Status, Rationale, and Evidence are preserved across CBOM refreshes keyed by BOM reference.".into(),
+                    "Owner, Target date, Migration strategy, Status, Rationale, and Evidence are preserved across refreshes keyed by stable CBOM bom-ref values. Assets without a reference can be assessed, but cannot be matched on refresh; keep the previous workbook for manual review.".into(),
                 ],
                 vec![
                     "Scope boundary".into(),
@@ -859,6 +889,99 @@ mod tests {
         assert_eq!(sheet2.cell(rsa2, 6).unwrap().text, "Removed");
         assert_eq!(sheet2.cell(rsa2, 11).unwrap().text, "Bob");
         assert_eq!(sheet2.cell(rsa2, 17).unwrap().text, "Removed from CBOM");
+    }
+
+    #[test]
+    fn refresh_rejects_snapshots_without_stable_asset_references() {
+        fn snapshot(assets: &[(&str, Option<&str>)]) -> Vec<u8> {
+            let components: Vec<_> = assets.iter().map(|(name, reference)| {
+                let mut asset = serde_json::json!({
+                    "type": "cryptographic-asset",
+                    "name": name,
+                    "cryptoProperties": {
+                        "assetType": "algorithm",
+                        "algorithmProperties": { "primitive": "signature" }
+                    }
+                });
+                if let Some(reference) = reference {
+                    asset["bom-ref"] = serde_json::json!(reference);
+                }
+                asset
+            }).collect();
+            serde_json::to_vec(&serde_json::json!({
+                "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+                "components": components
+            })).unwrap()
+        }
+
+        let before = snapshot(&[("Signing", None), ("Transport", None)]);
+        let after = snapshot(&[("Transport", None), ("Signing", None)]);
+        let stable = snapshot(&[("Signing", Some("sign")), ("Transport", Some("transport"))]);
+        let before_book = crate::open(migration_ledger_xlsx(("before.json", &before)).unwrap()).unwrap();
+        let before_sheet = sheet_by_name(&before_book.presentation, LEDGER_SHEET);
+        let mut rows: Vec<Row> = (1..=2).map(|r| {
+            (0..LEDGER_COLUMNS.len() as u32)
+                .map(|c| before_sheet.cell(r, c).map_or(String::new(), |cell| cell.text.clone()))
+                .collect()
+        }).collect();
+        rows[0][11] = "Reviewer for Signing".into();
+        rows[0][16] = "Signing evidence".into();
+        let saved = write_workbook([(LEDGER_SHEET, LEDGER_COLUMNS, rows)]).unwrap();
+        let edited = crate::open(saved).unwrap();
+        match refresh_migration_ledger_xlsx(&edited.presentation, ("after.json", &after)) {
+            Err(error) => assert!(error.contains("bom-ref"), "{error}"),
+            Ok(bytes) => {
+                let mixed = crate::open(bytes).unwrap();
+                let sheet = sheet_by_name(&mixed.presentation, LEDGER_SHEET);
+                panic!("refresh should reject unidentified assets, got first asset {:?}, owner {:?}, evidence {:?}",
+                    sheet.cell(1, 1).map(|c| &c.text),
+                    sheet.cell(1, 11).map(|c| &c.text),
+                    sheet.cell(1, 16).map(|c| &c.text));
+            }
+        }
+        let new_error = refresh_migration_ledger_xlsx(&edited.presentation, ("stable.json", &stable))
+            .expect_err("a previously unidentified ledger cannot refresh");
+        assert!(new_error.contains("bom-ref"), "{new_error}");
+        let stable_book = crate::open(migration_ledger_xlsx(("stable.json", &stable)).unwrap()).unwrap();
+        let previous_error = refresh_migration_ledger_xlsx(&stable_book.presentation, ("after.json", &after))
+            .expect_err("a previously identified ledger cannot guess missing current references");
+        assert!(previous_error.contains("bom-ref"), "{previous_error}");
+        assert!(before_sheet.cell(1, 0).is_none_or(|c| c.text.is_empty()));
+        assert_eq!(before_sheet.cell(1, 17).unwrap().text, "Missing bom-ref");
+
+        // Legacy workbooks could show an invented index as if it were a declared reference.
+        // Never attach its previous review notes to a real asset with that same name.
+        let mut legacy_row: Row = (0..LEDGER_COLUMNS.len() as u32 - 1)
+            .map(|col| before_sheet.cell(1, col).map_or(String::new(), |c| c.text.clone()))
+            .collect();
+        legacy_row[0] = "unreferenced-1".into();
+        legacy_row[11] = "Legacy owner".into();
+        let legacy_columns = &LEDGER_COLUMNS[..LEDGER_COLUMNS.len() - 1];
+        let legacy = write_workbook([(LEDGER_SHEET, legacy_columns, vec![legacy_row.clone()])]).unwrap();
+        let legacy = crate::open(legacy).unwrap();
+        let explicitly_named = snapshot(&[("Signing", Some("unreferenced-1"))]);
+        let error = refresh_migration_ledger_xlsx(&legacy.presentation, ("named.json", &explicitly_named))
+            .expect_err("ambiguous legacy reference");
+        assert!(error.contains("bom-ref"), "{error}");
+
+        // A documented explicit reference in a new workbook isn't ambiguous.
+        let named = crate::open(migration_ledger_xlsx(("named.json", &explicitly_named)).unwrap()).unwrap();
+        let named_new = refresh_migration_ledger_xlsx(&named.presentation, ("named.json", &explicitly_named)).unwrap();
+        let named_new = crate::open(named_new).unwrap();
+        assert_eq!(sheet_by_name(&named_new.presentation, LEDGER_SHEET).cell(1, 0).unwrap().text, "unreferenced-1");
+
+        // Legacy non-positional declared references continue to carry review columns.
+        legacy_row[0] = "sign".into();
+        let legacy = write_workbook([(LEDGER_SHEET, legacy_columns, vec![legacy_row])]).unwrap();
+        let legacy = crate::open(legacy).unwrap();
+        let reversed = snapshot(&[("Transport", Some("transport")), ("Signing", Some("sign"))]);
+        let refreshed = refresh_migration_ledger_xlsx(&legacy.presentation, ("reversed.json", &reversed)).unwrap();
+        let refreshed = crate::open(refreshed).unwrap();
+        let result = sheet_by_name(&refreshed.presentation, LEDGER_SHEET);
+        assert_eq!(result.cell(1, 0).unwrap().text, "transport");
+        assert!(result.cell(1, 11).is_none_or(|c| c.text.is_empty()));
+        assert_eq!(result.cell(2, 0).unwrap().text, "sign");
+        assert_eq!(result.cell(2, 11).unwrap().text, "Legacy owner");
     }
 
     #[test]
