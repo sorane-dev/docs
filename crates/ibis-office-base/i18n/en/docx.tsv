@@ -2403,6 +2403,12 @@ _docx.tab-num	List
 docx.marks.page-break	Page Break
 docx.marks.column-break	Column Break
 docx.header-footer.close	Close Header and Footer
+docx.shape.mermaid-copy-source	Copy Original Mermaid Source
+docx.picture.mermaid-shapes	Edit as Shapes…
+docx.picture.mermaid-shapes.confirm	Convert this Mermaid diagram to Word shapes with editable labels and connectors. Layout and text appearance may change.
+docx.picture.mermaid-shapes.convert	Convert to Shapes
+docx.picture.mermaid-shapes.unsupported	This diagram cannot be converted to editable Word shapes.
+docx.file.export.editable-mermaid	DOCX (Editable Mermaid Diagrams)
 docx.picture.mermaid-source	Edit Mermaid Source…
 docx.picture.mermaid-source.invalid	This source could not be rendered as a Mermaid diagram.
 docx.picture.mermaid-source.stale	The selected diagram changed. Reopen the source editor to continue.

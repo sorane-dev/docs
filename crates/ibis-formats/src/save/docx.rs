@@ -4776,20 +4776,34 @@ impl Writer<'_> {
             format!("グループ {group_id}") // i18n-ok（文書に保存する名前。ibis-formats は表を持たない）
         };
 
-        let mut leaves = std::collections::HashMap::new();
-        for s in shapes {
-            let child_id = if s.id.0 > 0 && !used_ids.contains(&s.id.0) {
+        // Resolve all IDs before writing connectors: an existing drawing can force
+        // a member to receive a different ID in the package.
+        let ids: std::collections::HashMap<_, _> = shapes.iter().map(|s| {
+            let id = if s.id.0 > 0 && !used_ids.contains(&s.id.0) {
                 s.id.0
             } else {
                 used_ids.iter().max().copied().unwrap_or(0) + 1
             };
-            used_ids.insert(child_id);
+            used_ids.insert(id);
+            (s.id.0, id)
+        }).collect();
+        let mut leaves = std::collections::HashMap::new();
+        for &s in shapes {
             let (sx, sy) = pos_of(s);
+            let child_id = ids[&s.id.0];
             let off_x = sx - min_x;
             let off_y = sy - min_y;
             let xml = match &s.kind {
                 ShapeKind::Picture(pic) => self.group_picture_xml(s, pic, child_id, off_x, off_y),
-                _ => Some(self.wsp_xml(s, shape_body(s), child_id, off_x, off_y, true)),
+                _ => {
+                    let mut child = s.clone();
+                    if let Some(f) = &mut child.floating {
+                        let remap = |end: (u64, u32)| (ids.get(&end.0).copied().unwrap_or(end.0), end.1);
+                        f.glue.start = f.glue.start.map(remap);
+                        f.glue.end = f.glue.end.map(remap);
+                    }
+                    Some(self.wsp_xml(&child, shape_body(&child), child_id, off_x, off_y, true))
+                }
             };
             if let Some(xml) = xml {
                 leaves.insert(s.id, xml);
@@ -4862,6 +4876,13 @@ impl Writer<'_> {
             if self.doc.lookup_prefix(root, ns).as_deref() == Some(prefix) {
                 self.doc.remove_attr(holder, &format!("xmlns:{prefix}"));
             }
+        }
+        if let Some(source) = &group.mermaid_source
+            && let Some(properties) = self.doc.descendants(node).into_iter()
+                .find(|&n| self.doc.is_element(n) && self.doc.local_name(n) == "docPr")
+        {
+            self.doc.set_attr(properties, "title", "Mermaid source");
+            self.doc.set_attr(properties, "descr", source);
         }
         let mut group_anchor = shapes
             .first()

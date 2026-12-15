@@ -255,6 +255,7 @@ pub(crate) fn all() -> Vec<(&'static str, fn())> {
         ("docx::field013_styleref", field013_styleref),
         ("docx::access002_picture_alt_text", access002_picture_alt_text),
         ("docx::mermaid_source_edit_roundtrip", mermaid_source_edit_roundtrip),
+        ("docx::convert_mermaid_to_word_shapes", convert_mermaid_to_word_shapes),
         ("docx::ref011_cross_reference_relative_and_captions", ref011_cross_reference_relative_and_captions),
         ("docx::access003_picture_decorative", access003_picture_decorative),
         ("docx::float017_selection_pane", float017_selection_pane),
@@ -10634,6 +10635,39 @@ fn field013_styleref() {
     let doc_saved = flow(&saved);
     let p_saved = body(doc_saved)[0];
     assert!(p_saved.runs.iter().any(|r| matches!(&r.kind, FlowRunKind::Field { instruction, .. } if instruction.contains("STYLEREF"))), "STYLEREF preserved after reopen");
+}
+
+fn convert_mermaid_to_word_shapes() {
+    let source = "flowchart TD\n  A[受付] --> B{確認} --> C[決裁]";
+    let input = format!("```mermaid\n{source}\n```\n");
+    let bytes = ibis_formats::markdown::import_markdown_to_docx_bytes(input.as_bytes()).unwrap();
+    let directory = crate::shell::scenario::repo_root().join("target/scenario-fixtures");
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("mermaid-shapes-input.docx");
+    std::fs::write(&path, bytes).unwrap();
+    let mut scenario = Scenario::open(path.to_str().unwrap());
+    let at = scenario.with(|editor, _| {
+        let picture = body(flow(editor.presentation())).into_iter().find(|p|
+            matches!(p.runs.first().map(|r| &r.kind), Some(FlowRunKind::Picture { .. }))
+        ).unwrap();
+        FlowPos::new(picture.id, 0)
+    });
+    scenario.click_text(at);
+    let before = scenario.document();
+    scenario.menu("docx.picture.mermaid-shapes");
+    scenario.update(|editor, _, cx| editor.answer_ask(false, cx));
+    assert_eq!(scenario.document(), before);
+    scenario.menu("docx.picture.mermaid-shapes");
+    scenario.update(|editor, _, cx| editor.answer_ask(true, cx));
+    let converted = scenario.document();
+    assert_eq!(converted.shape_groups.len(), 1);
+    scenario.menu("edit.undo");
+    assert_eq!(scenario.document(), before);
+    scenario.menu("edit.redo");
+    assert_eq!(scenario.document(), converted);
+    scenario.save_as("mermaid-shapes.docx");
+    let reopened = scenario.reopen();
+    assert_eq!(flow(&reopened).shape_groups[0].mermaid_source.as_deref().map(str::trim_end), Some(source));
 }
 
 fn mermaid_source_edit_roundtrip() {
@@ -26918,8 +26952,9 @@ fn markdown_docx_export() {
                 _ => None,
             })).expect("File > Export");
         assert!(matches!(export.items.as_slice(),
-            [MenuEntry::Item(markdown), MenuEntry::Item(docx), ..] if markdown.id == "docx.file.export.md"
-                && docx.id == "docx.file.export.docx" && docx.handler.is_some()
+            [MenuEntry::Item(markdown), MenuEntry::Item(docx), MenuEntry::Item(editable), ..]
+                if markdown.id == "docx.file.export.md" && docx.id == "docx.file.export.docx"
+                && editable.id == "docx.file.export.editable-mermaid" && editable.handler.is_some()
         ));
     });
     scenario.update(|editor, _, cx| {

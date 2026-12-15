@@ -2510,6 +2510,7 @@ impl<'p, 'd, 'i> Reader<'p, 'd, 'i> {
             runs.push(FlowRunKind::Shape(Box::new(member)));
         }
         self.shape_groups.push(ibis_doc_model::ShapeGroup {
+            mermaid_source: None,
             has_unmodelled_children: false,
             soft_edge: None,
             native_id: frame_id.0.to_string(),
@@ -2572,6 +2573,10 @@ impl<'p, 'd, 'i> Reader<'p, 'd, 'i> {
         );
         if !members.is_empty() {
             self.shape_groups.push(ibis_doc_model::ShapeGroup {
+                mermaid_source: doc_pr
+                    .filter(|d| attr(*d, "title") == Some("Mermaid source"))
+                    .and_then(|d| attr(d, "descr"))
+                    .map(str::to_owned),
                 has_unmodelled_children: false,
                 soft_edge: None,
                 native_id: group_id,
@@ -2681,6 +2686,7 @@ impl<'p, 'd, 'i> Reader<'p, 'd, 'i> {
                     if !inner.is_empty() {
                         let nv = child(node, "cNvPr");
                         members.push(ibis_doc_model::GroupMember::Group(Box::new(ibis_doc_model::ShapeGroup {
+                            mermaid_source: None,
                             has_unmodelled_children: false,
                             soft_edge: None,
                             native_id: nv.and_then(|d| attr(d, "id")).map(str::to_string).unwrap_or_else(|| self.new_id().to_string()),

@@ -49,7 +49,7 @@ fn frames(p: &Presentation) -> Vec<(String, (i64, i64, i64, i64))> {
 }
 
 fn group(native_id: &str, children: Vec<GroupMember>) -> ShapeGroup {
-    ShapeGroup { native_id: native_id.into(), name: format!("Group {native_id}"), has_unmodelled_children: false, soft_edge: None, children }
+    ShapeGroup { mermaid_source: None, native_id: native_id.into(), name: format!("Group {native_id}"), has_unmodelled_children: false, soft_edge: None, children }
 }
 
 /// Sets the groups, saves, opens the file again: its groups and frames.

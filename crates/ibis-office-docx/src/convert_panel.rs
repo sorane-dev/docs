@@ -118,12 +118,62 @@ impl BaseEditor {
         }
     }
 
+    /// Export the current Markdown with supported Mermaid flowcharts as editable Word shapes.
+    pub(crate) fn export_editable_mermaid_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_composition(window, cx);
+        self.commit_edit(window, cx);
+        if !self.is_markdown_path() || !self.sync_markdown_source_if_dirty(cx) {
+            return;
+        }
+        let (stem, _) = self.name_parts();
+        let name = format!("{stem}.docx");
+        #[cfg(not(target_family = "wasm"))]
+        self.ask_path(name, window, cx, |editor, path, _, cx| {
+            if let Err(error) = editor.write_docx_export(DocxConvertFormat::Docx, &path, true, cx) {
+                editor.tell_save_failure(error, cx);
+            }
+        });
+        #[cfg(target_family = "wasm")]
+        match self.markdown_word_bytes(true) {
+            Ok(bytes) => {
+                let mime = crate::shell::web::mime_for_file_name(&name);
+                if !self.browser_export(name.clone(), mime, bytes, window, cx) {
+                    self.set_status(format!("{}: {name}", text("docx.convert.exported")), cx);
+                }
+            }
+            Err(error) => self.tell_save_failure(error, cx),
+        }
+    }
+
+    fn markdown_word_bytes(&self, editable_mermaid: bool) -> Result<Vec<u8>, String> {
+        let source = self.source.as_ref().ok_or_else(|| text("_shell.this-file-cannot-be-saved-yet").to_string())?;
+        let mut presentation = self.presentation().clone();
+        if let Some(doc) = &mut presentation.flow {
+            if editable_mermaid {
+                ibis_formats::mermaid::convert_mermaid_for_word(std::sync::Arc::make_mut(doc));
+            }
+            crate::flow_layout::update_guideline_toc_pages(doc, &self.resources);
+        }
+        source.save(&presentation, Default::default()).map_err(|error| error.to_string())
+    }
+
     /// Export the current DOCX document to the given format and file path.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn export_docx_to_file(
         &mut self,
         format: DocxConvertFormat,
         path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<usize, String> {
+        self.write_docx_export(format, path, false, cx)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn write_docx_export(
+        &mut self,
+        format: DocxConvertFormat,
+        path: &Path,
+        editable_mermaid: bool,
         cx: &mut Context<Self>,
     ) -> Result<usize, String> {
         self.check_standard_output(path).map_err(|e| e.to_string())?;
@@ -133,7 +183,11 @@ impl BaseEditor {
                 return Err(crate::shell::i18n::format("file.save-extension-not-written", &[("ext", &extension)]));
             }
         }
-        let bytes = self.document_export_bytes(format)?;
+        let bytes = if editable_mermaid {
+            self.markdown_word_bytes(true)?
+        } else {
+            self.document_export_bytes(format)?
+        };
         let len = bytes.len();
         crate::shell::save::write_replacing(path, &bytes).map_err(|e| format!("{}: {}", path.display(), e))?;
         self.set_status(
@@ -177,14 +231,7 @@ impl BaseEditor {
                 }
                 export_docx_format(self.presentation(), format).map_err(|error| error.to_string())
             }
-            DocxConvertFormat::Docx if self.is_markdown_path() => {
-                let source = self.source.as_ref().ok_or_else(|| text("_shell.this-file-cannot-be-saved-yet").to_string())?;
-                let mut presentation = self.presentation().clone();
-                if let Some(doc) = &mut presentation.flow {
-                    crate::flow_layout::update_guideline_toc_pages(doc, &self.resources);
-                }
-                source.save(&presentation, Default::default()).map_err(|error| error.to_string())
-            }
+            DocxConvertFormat::Docx if self.is_markdown_path() => self.markdown_word_bytes(false),
             _ => export_docx_format(self.presentation(), format).map_err(|error| error.to_string()),
         }
     }

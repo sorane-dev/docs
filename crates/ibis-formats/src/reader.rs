@@ -1489,7 +1489,7 @@ impl<'p, 'd, 'i> Reader<'p, 'd, 'i> {
                     // The group's own soft edge: its children are faded as one picture (#153).
                     const A:&str="http://schemas.openxmlformats.org/drawingml/2006/main";
                     let soft_edge=namespace_child(node,P,"grpSpPr").and_then(|p|namespace_child(p,A,"effectLst")).and_then(|l|namespace_child(l,A,"softEdge")).and_then(|e|unqualified_attribute(e,"rad")).and_then(|v|v.parse::<i64>().ok()).filter(|&r|r>0);
-                    out.push(ibis_doc_model::GroupMember::Group(Box::new(ibis_doc_model::ShapeGroup {native_id,name,has_unmodelled_children,soft_edge,children:groups(node,paths)})));
+                    out.push(ibis_doc_model::GroupMember::Group(Box::new(ibis_doc_model::ShapeGroup {mermaid_source: None, native_id,name,has_unmodelled_children,soft_edge,children:groups(node,paths)})));
                 } else if let Some(&id)=paths.get(&crate::xml::element_path(node)) {out.push(ibis_doc_model::GroupMember::Shape(id));}
                 else if node.has_tag_name((MC,"AlternateContent")) {if let Some(branch)=elements(node).find(|n|n.has_tag_name((MC,"Choice"))).or_else(||elements(node).find(|n|n.has_tag_name((MC,"Fallback")))) {out.extend(groups(branch,paths));}}
             }
@@ -5184,6 +5184,7 @@ fn sheet_group(node: Node, paths: &HashMap<Vec<u32>, ibis_doc_model::ShapeId>) -
     let mut children = Vec::new();
     members(node, paths, &mut children);
     let group = ibis_doc_model::ShapeGroup {
+        mermaid_source: None,
         native_id: properties.and_then(|n| unqualified_attribute(n, "id")).unwrap_or("").to_owned(),
         name: properties.and_then(|n| unqualified_attribute(n, "name")).unwrap_or("").to_owned(),
         has_unmodelled_children: false,

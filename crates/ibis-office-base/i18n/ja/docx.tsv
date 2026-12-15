@@ -2374,6 +2374,12 @@ _docx.tab-num	リスト
 docx.marks.page-break	改ページ
 docx.marks.column-break	段区切り
 docx.header-footer.close	ヘッダーとフッターを閉じる
+docx.shape.mermaid-copy-source	元の Mermaid ソースをコピー
+docx.picture.mermaid-shapes	図形として編集…
+docx.picture.mermaid-shapes.confirm	Mermaid の図を、ラベルと矢印を編集できる Word 図形に変換します。配置や文字の見え方が変わることがあります。
+docx.picture.mermaid-shapes.convert	図形に変換
+docx.picture.mermaid-shapes.unsupported	この図は編集可能な Word 図形に変換できません。
+docx.file.export.editable-mermaid	DOCX（編集可能な Mermaid 図）
 docx.picture.mermaid-source	Mermaid ソースを編集…
 docx.picture.mermaid-source.invalid	このソースを Mermaid 図として描画できません。
 docx.picture.mermaid-source.stale	編集中の図が変更されました。ソース編集を開き直してください。

@@ -741,6 +741,7 @@ impl BaseEditor {
         };
 
         let group = ibis_doc_model::ShapeGroup {
+            mermaid_source: None,
             has_unmodelled_children: false,
             soft_edge: None,
             native_id: next_native_id.to_string(),
@@ -973,7 +974,7 @@ impl BaseEditor {
             id.to_string()
         });
         let name = if style == SmartArtColorStyle::Colorful {format!("SmartArt: {}", kind.label())} else {format!("SmartArt: {} [{}]", kind.label(), style.code())};
-        groups.push(ibis_doc_model::ShapeGroup {has_unmodelled_children:false,soft_edge:None,native_id,name,children:new_ids.iter().copied().map(ibis_doc_model::GroupMember::Shape).collect()});
+        groups.push(ibis_doc_model::ShapeGroup {mermaid_source: None, has_unmodelled_children:false,soft_edge:None,native_id,name,children:new_ids.iter().copied().map(ibis_doc_model::GroupMember::Shape).collect()});
         commands.push(Command::SetShapeGroups {slide,groups});
         if self.apply_pptx_commands_checked(vec![Command::Batch(commands)], cx) {
             self.set_selection(new_ids.clone());

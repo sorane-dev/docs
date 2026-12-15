@@ -808,15 +808,22 @@ pub(super) struct SubgraphInfo {
 pub(super) const FLOW_NODE_GAP: f32 = 34.0;
 pub(super) const FLOW_RANK_GAP: f32 = 64.0;
 
-pub(super) fn render_flowchart_svg(source: &str) -> Option<(Vec<u8>, u32, u32)> {
-    render_flowchart_svg_with_spacing(source, FLOW_NODE_GAP, FLOW_RANK_GAP)
+pub(super) struct FlowLayout {
+    pub(super) dir: FlowDir,
+    pub(super) nodes: Vec<FlowNode>,
+    pub(super) edges: Vec<FlowEdge>,
+    pub(super) subgraphs: Vec<SubgraphInfo>,
+    pub(super) ends: SubgraphEnds,
+    pub(super) node_style: Vec<FlowStyle>,
+    pub(super) edge_style: Vec<FlowStyle>,
+    pub(super) node_sizes: Vec<(f32, f32)>,
+    pub(super) centers: Vec<(f32, f32)>,
+    pub(super) total_w: u32,
+    pub(super) total_h: u32,
+    pub(super) frames: Vec<Option<(f32, f32, f32, f32)>>,
 }
 
-pub(super) fn render_flowchart_svg_with_spacing(
-    source: &str,
-    node_gap: f32,
-    rank_gap: f32,
-) -> Option<(Vec<u8>, u32, u32)> {
+pub(super) fn layout_source(source: &str, node_gap: f32, rank_gap: f32) -> Option<FlowLayout> {
     let mut lines = source.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("%%"));
     let header = lines.next()?;
     let dir_token = header
@@ -1058,6 +1065,26 @@ pub(super) fn render_flowchart_svg_with_spacing(
             node_sizes[i] = (0.0, 0.0);
         }
     }
+
+    Some(FlowLayout {
+        dir, nodes, edges, subgraphs, ends, node_style, edge_style, node_sizes,
+        centers, total_w, total_h, frames,
+    })
+}
+
+pub(super) fn render_flowchart_svg(source: &str) -> Option<(Vec<u8>, u32, u32)> {
+    render_flowchart_svg_with_spacing(source, FLOW_NODE_GAP, FLOW_RANK_GAP)
+}
+
+pub(super) fn render_flowchart_svg_with_spacing(
+    source: &str,
+    node_gap: f32,
+    rank_gap: f32,
+) -> Option<(Vec<u8>, u32, u32)> {
+    let FlowLayout {
+        dir, nodes, edges, subgraphs, ends, node_style, edge_style, node_sizes,
+        centers, total_w, total_h, frames,
+    } = layout_source(source, node_gap, rank_gap)?;
 
     let mut svg = String::new();
     svg.push_str(&format!(

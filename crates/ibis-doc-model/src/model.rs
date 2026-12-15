@@ -1452,6 +1452,8 @@ pub struct ShapeGroup {
     pub has_unmodelled_children:bool,
     pub native_id:String,
     pub name:String,
+    /// Original Mermaid source for an editable Word diagram.
+    pub mermaid_source: Option<String>,
     /// The group's own soft edge (`p:grpSpPr/a:effectLst/a:softEdge`), EMU: its children are faded as one picture. Read only: the file's
     /// `effectLst` stays as it is in a saved group; a group made here has none.
     pub soft_edge:Option<i64>,
@@ -1467,6 +1469,7 @@ impl ShapeGroup {
             soft_edge: None,
             native_id: native_id.into(),
             name: name.into(),
+            mermaid_source: None,
             children: ids.iter().copied().map(GroupMember::Shape).collect(),
         }
     }

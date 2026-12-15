@@ -528,6 +528,8 @@ pub(super) const DOC_CONTEXT: &[ContextSpec] = &[
         ] },
         LayoutItem::Cmd("docx.picture.alt-text"),
         LayoutItem::Cmd("docx.picture.mermaid-source"),
+        LayoutItem::Cmd("docx.picture.mermaid-shapes"),
+        LayoutItem::Cmd("docx.shape.mermaid-copy-source"),
         LayoutItem::Sep,
         LayoutItem::Sub { id: None, label_key: "menu.group.position", items: &[
         ] },
@@ -561,6 +563,7 @@ pub(super) const DOC_CONTEXT: &[ContextSpec] = &[
         LayoutItem::Sep,
         LayoutItem::Cmd("docx.picture.alt-text"),
         LayoutItem::Cmd("docx.picture.mermaid-source"),
+        LayoutItem::Cmd("docx.picture.mermaid-shapes"),
         LayoutItem::Sep,
         LayoutItem::Sub { id: None, label_key: "menu.group.position", items: &[
         ] },

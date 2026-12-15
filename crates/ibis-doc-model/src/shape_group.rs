@@ -124,7 +124,7 @@ pub fn group(slide: &Slide, selected: &[ShapeId], name_of: impl Fn(usize) -> Str
     };
     children.sort_by_key(first_index);
     let native_id = unused_native_id(&native_ids(&slide.groups));
-    let new_group = ShapeGroup { has_unmodelled_children: false, soft_edge: None, native_id: native_id.to_string(), name: name_of(max_group_number(&slide.groups) + 1), children };
+    let new_group = ShapeGroup { mermaid_source: None, has_unmodelled_children: false, soft_edge: None, native_id: native_id.to_string(), name: name_of(max_group_number(&slide.groups) + 1), children };
     let mut target = Vec::new();
     leaves(&new_group, &mut target);
     target.sort_by_key(|id| slide.shape_index(*id).unwrap_or(usize::MAX));
@@ -180,5 +180,5 @@ pub fn copy_group(group: &ShapeGroup, id_map: &HashMap<ShapeId, ShapeId>, used: 
             GroupMember::Group(inner) => GroupMember::Group(Box::new(copy_group(inner, id_map, used))),
         })
         .collect();
-    ShapeGroup { has_unmodelled_children: false, soft_edge: None, native_id: native.to_string(), name: group.name.clone(), children }
+    ShapeGroup { mermaid_source: group.mermaid_source.clone(), has_unmodelled_children: false, soft_edge: None, native_id: native.to_string(), name: group.name.clone(), children }
 }

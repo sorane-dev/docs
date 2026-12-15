@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
 use ibis_doc_model::{
-    EmuSize, FlowCommand, FlowPos, FlowRunKind, MediaFormat, MediaId, PictureLook,
+    Block, Container, EmuSize, FlowCommand, FlowPos, FlowRunKind, MediaFormat, MediaId, PictureLook,
 };
 
 use crate::ext::*;
@@ -56,6 +56,80 @@ impl BaseEditor {
             && self
                 .picture_at_caret()
                 .is_some_and(|(at, _, _)| self.mermaid_picture_at(at).is_some())
+    }
+
+    pub(crate) fn selected_mermaid_group_source(&self) -> Option<&str> {
+        let id = self.selected_shape_positions().first().and_then(|at| self.shape_at(*at))?.id;
+        self.flow()?.shape_groups.iter().find_map(|group| {
+            group.mermaid_source.as_deref().filter(|_| group.contains_shape(id))
+        })
+    }
+
+    pub(crate) fn copy_mermaid_group_source(&mut self, cx: &mut Context<Self>) {
+        if let Some(source) = self.selected_mermaid_group_source() {
+            cx.write_to_clipboard(ClipboardItem::new_string(source.to_owned()));
+        }
+    }
+
+    pub(crate) fn can_convert_mermaid_picture(&self) -> bool {
+        !self.is_markdown_path() && self.can_edit_mermaid_source()
+    }
+
+    pub(crate) fn ask_convert_mermaid_picture(&mut self, cx: &mut Context<Self>) {
+        if !self.can_convert_mermaid_picture() {
+            return;
+        }
+        let Some((at, media, source)) = self.ai_selected_mermaid_source() else { return };
+        // Check eligibility before showing the confirmation. Rebuild on confirmation
+        // because shape IDs and the document's geometry may have changed.
+        if self.mermaid_shape_commands(at).is_none() {
+            self.set_status(crate::shell::i18n::text("docx.picture.mermaid-shapes.unsupported").to_string(), cx);
+            return;
+        }
+
+        use crate::shell::i18n::text;
+        self.ask_with_buttons(
+            text("docx.picture.mermaid-shapes"),
+            text("docx.picture.mermaid-shapes.confirm"),
+            text("docx.picture.mermaid-shapes.convert"),
+            text("_shell.cancel"),
+            std::rc::Rc::new(move |editor, cx| {
+                let target = editor.ai_selected_mermaid_source();
+                if !editor.can_convert_mermaid_picture()
+                    || !matches!(target, Some((pos, item, ref current)) if pos == at && item == media && current == &source)
+                {
+                    editor.set_status(text("docx.picture.mermaid-source.stale").to_string(), cx);
+                } else if let Some(commands) = editor.mermaid_shape_commands(at) {
+                    if editor.run_flow(commands, cx) {
+                        editor.set_caret(at, false, cx);
+                    } else {
+                        editor.set_status(text("docx.picture.mermaid-source.rejected").to_string(), cx);
+                    }
+                }
+            }),
+            cx,
+        );
+    }
+
+    fn mermaid_shape_commands(&self, at: FlowPos) -> Option<Vec<FlowCommand>> {
+        let document = self.flow()?;
+        let (index, paragraph) = document.body.iter().enumerate().find_map(|(i, block)| {
+            match block {
+                Block::Paragraph(p) if p.id == at.para => Some((i, p)),
+                _ => None,
+            }
+        })?;
+        let (replacement, group) = ibis_formats::mermaid::editable_mermaid_paragraph(
+            paragraph, document.new_shape_id(), document.new_table_width(),
+        )?;
+        let mut groups = document.shape_groups.clone();
+        groups.push(group);
+        Some(vec![
+            FlowCommand::ReplaceBlockRange {
+                container: Container::Body, index, remove: 1, blocks: vec![Block::Paragraph(replacement)],
+            },
+            FlowCommand::SetShapeGroups(groups),
+        ])
     }
 
     pub(crate) fn open_mermaid_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {

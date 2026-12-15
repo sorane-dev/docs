@@ -186,6 +186,7 @@ pub(crate) fn shape_group(
     children: Vec<ibis_doc_model::GroupMember>,
 ) -> ibis_doc_model::ShapeGroup {
     ibis_doc_model::ShapeGroup {
+        mermaid_source: None,
         children,
         ..ibis_doc_model::ShapeGroup::from_shape_ids("", "", &[])
     }

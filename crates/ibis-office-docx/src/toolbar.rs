@@ -1773,6 +1773,14 @@ pub(crate) fn menus(_editor: &BaseEditor, menus: &mut Menus) {
                 _ => export.items.push(entry),
             }
         }
+        if markdown {
+            export.items.insert(2, MenuItem::new(
+                "docx.file.export.editable-mermaid", "docx.file.export.editable-mermaid",
+            ).icon("description")
+                .disabled(!crate::shell::host::export_allowed("docx"))
+                .on(|editor, window, cx| editor.export_editable_mermaid_dialog(window, cx))
+                .into());
+        }
     }
 
     menus.connect("tools.word-count", |this, window, cx| this.open_word_count_panel(window, cx));
@@ -1980,6 +1988,8 @@ pub(crate) fn menus(_editor: &BaseEditor, menus: &mut Menus) {
     menus.connect("docx.picture.distribute.vertically", |this, _, cx| this.distribute_pictures_vertically(cx));
     menus.connect("docx.picture.align-to.margin", |this, _, cx| this.set_picture_align_relative("margin", cx));
     menus.connect("docx.picture.mermaid-source", |this, window, cx| this.open_mermaid_source(window, cx));
+    menus.connect("docx.picture.mermaid-shapes", |this, _, cx| this.ask_convert_mermaid_picture(cx));
+    menus.connect("docx.shape.mermaid-copy-source", |this, _, cx| this.copy_mermaid_group_source(cx));
     menus.connect("docx.picture.alt-text", |this, window, cx| this.open_picture_alt_text(window, cx));
     menus.connect("docx.alt-text", |this, window, cx| this.open_picture_alt_text(window, cx));
     menus.connect("docx.picture.decorative", |this, _, cx| this.toggle_picture_decorative(cx));
@@ -2138,6 +2148,10 @@ pub(crate) fn menus(_editor: &BaseEditor, menus: &mut Menus) {
         .disabled(_editor.picture_at_caret().is_none()).on(|this,window,cx|this.open_picture_alt_text(window,cx)).into());
     menus.items_mut(MenuId::Format).push(MenuItem::tr("docx.picture.mermaid-source")
         .disabled(!_editor.can_edit_mermaid_source()).on(|this, window, cx| this.open_mermaid_source(window, cx)).into());
+    menus.items_mut(MenuId::Format).push(MenuItem::tr("docx.picture.mermaid-shapes")
+        .disabled(!_editor.can_convert_mermaid_picture()).on(|this, _, cx| this.ask_convert_mermaid_picture(cx)).into());
+    menus.items_mut(MenuId::Format).push(MenuItem::tr("docx.shape.mermaid-copy-source")
+        .disabled(_editor.selected_mermaid_group_source().is_none()).on(|this, _, cx| this.copy_mermaid_group_source(cx)).into());
     let has_pic = _editor.picture_at_caret().is_some();
     let pic_dec = _editor.picture_decorative_at_caret().unwrap_or(false);
     menus.items_mut(MenuId::Format).push(MenuItem::tr("docx.picture.decorative")

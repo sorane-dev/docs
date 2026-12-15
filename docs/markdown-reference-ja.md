@@ -812,6 +812,8 @@ CREATE TABLE submissions (id INTEGER PRIMARY KEY, receipt TEXT NOT NULL UNIQUE);
 
 `mermaid` フェンス内の flowchart、sequence、ER、state、Gantt、ZenUML などは SVG として表示されます。`pie` と `xychart` は通常、編集可能な Office グラフになります。取り込み経路によっては SVG になります。グラフを編集すると、再書き出し時には編集結果を表す `chart` ブロックになる場合があります。[Mermaid の対応範囲](mermaid-compatibility.md)
 
+**ファイル → 書き出し → DOCX（編集可能な Mermaid 図）**を選ぶと、変換できるフローチャートを、ラベルとコネクタを編集できる Word 図形として出力します。DOCX 内の Mermaid 画像は、選んで **図形として編集…** から個別に変換できます。変換後の図形から **元の Mermaid ソースをコピー** で原文を取り出せます。サブグラフ、テーマ指定、迂回を要する矢印など、変換対象外の図は SVG で残ります。
+
 ### デモを開く
 
 [図種別デモ](mermaid-demo-ja.md) は、そのまま Docs で開ける Markdown です。代表例を図種ごとに確認できます。このリファレンスでも、日本語ラベル、双方向矢印、横棒グラフ、数値 x 軸を試せます。
