@@ -2242,12 +2242,22 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                     && !ibis_formats::markdown::is_presentation_markdown(&bytes)
                     && !ibis_formats::markdown::is_workbook_markdown(&bytes)
                     && let Ok(source) = std::str::from_utf8(&bytes)
-                    && let Ok(html) = ibis_formats::markdown::export_markdown_to_html(source, path.parent(), Some(&name))
                 {
-                    let out_path = out_dir.join(format!("{name}.html"));
-                    std::fs::write(&out_path, html).map_err(|e| format!("{}: {e}", out_path.display()))?;
-                    println!("{}", out_path.display());
-                    return Ok(());
+                    let system_design_systems_dir = ibis_office_base::app_data::design_systems_dir();
+                    if let Ok(rendered) = ibis_formats::markdown::render_markdown_to_html(
+                        source,
+                        &ibis_formats::markdown::MarkdownHtmlOptions {
+                            title: Some(&name),
+                            base_dir: path.parent(),
+                            system_design_systems_dir: system_design_systems_dir.as_deref(),
+                            ..Default::default()
+                        },
+                    ) {
+                        let out_path = out_dir.join(format!("{name}.html"));
+                        std::fs::write(&out_path, rendered.html).map_err(|e| format!("{}: {e}", out_path.display()))?;
+                        println!("{}", out_path.display());
+                        return Ok(());
+                    }
                 }
                 // Read as the window reads it (a .csv, .tsv or .tab text table opens as a sheet too).
                 let presentation = read_file_for_export(path)?.presentation;

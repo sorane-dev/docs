@@ -838,6 +838,7 @@ pub fn parse_markdown_fragment_blocks(
         source: None,
         baseline_pres: None,
         base_dir: None,
+        sorane_mark_theme: None,
     };
     let mut footnote_defs: HashMap<String, String> = HashMap::new();
     let text = collect_markdown_links(text, &mut ctx);
@@ -1922,6 +1923,7 @@ struct ParseContext<'a> {
     source: Option<&'a crate::Source>,
     baseline_pres: Option<&'a Presentation>,
     base_dir: Option<&'a std::path::Path>,
+    sorane_mark_theme: Option<sorane_mark::Theme>,
 }
 
 impl<'a> ParseContext<'a> {
@@ -2225,6 +2227,11 @@ fn parse_markdown_into(
         source,
         baseline_pres,
         base_dir,
+        sorane_mark_theme: if frontmatter.as_ref().is_some_and(|frame| frame.damaged) {
+            None
+        } else {
+            sorane_mark_bridge::load_theme_for_source(trimmed_start, base_dir, system_design_systems_dir)
+        },
     };
 
     let mut resolved_design_system = None;
@@ -2636,6 +2643,7 @@ fn unit_round_trips(unit: &str, definitions: &str, styles: &FlowStyles) -> bool 
         source: None,
         baseline_pres: None,
         base_dir: None,
+        sorane_mark_theme: None,
     };
     let mut footnote_defs: HashMap<String, String> = HashMap::new();
     let Ok(mut blocks) = parse_blocks(unit, &mut ctx, &mut footnote_defs) else { return false };
@@ -6867,7 +6875,9 @@ fn build_sorane_mark_or_fallback(
     fallback: impl FnOnce(&mut ParseContext<'_>) -> Block,
     ctx: &mut ParseContext<'_>,
 ) -> Block {
-    if let Some((bytes, w, h)) = sorane_mark_bridge::render_svg_fence(fence_info, content, None) {
+    if let Some((bytes, w, h)) =
+        sorane_mark_bridge::render_svg_fence(fence_info, content, ctx.sorane_mark_theme.as_ref())
+    {
         let source = format!("{}\n{}", fence_info.trim(), content.trim_end_matches('\n'));
         build_diagram_svg_paragraph(bytes, w, h, sorane_mark_bridge::MARKER, &source, ctx)
     } else {

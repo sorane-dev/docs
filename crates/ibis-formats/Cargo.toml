@@ -68,7 +68,7 @@ ibis-ooxml.workspace = true
 ibis-emf.workspace = true
 # The CommonMark guard (markdown/guard.rs, #286) cuts a Markdown text into its blocks and compares what the reader writes back (MIT).
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-sorane-mark = { git = "https://github.com/sorane-dev/mark.git", rev = "9e28b7bed7f2cab4073d11922db722b7bc5ad9e0", default-features = false, features = ["diagrams", "maps", "canvases", "grammars", "specifications", "legacy-word-bibliography"] }
+sorane-mark = { version = "0.2.0", default-features = false, features = ["diagrams", "maps", "canvases", "grammars", "specifications", "terminals", "legacy-word-bibliography"] }
 miniz_oxide = "0.8"
 quick-xml = "0.42"
 roxmltree = "0.21"
@@ -118,6 +118,9 @@ ibis-heic-web = { path = "../ibis-heic-web", optional = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 js-sys = "0.3"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+oxmaid = { version = "0.5", features = ["js-date"] }
 
 [dev-dependencies]
 ibis-test-support.workspace = true

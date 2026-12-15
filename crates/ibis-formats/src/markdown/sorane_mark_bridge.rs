@@ -2,7 +2,7 @@
 // Copyright (c) masanork
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-//! Integration bridge between `soraneDocs` and `sorane-mark` (`~/repo/mark`).
+//! Integration bridge between `soraneDocs` and crates.io `sorane-mark`.
 //!
 //! Keeps OOXML roundtrip paths isolated while sharing:
 //! 1. Direct Markdown -> HTML / Sites-compatible standalone rendering (`render_markdown_to_html`).
@@ -12,6 +12,8 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+#[cfg(not(target_family = "wasm"))]
+use sorane_mark::ThemeTokenSource;
 use sorane_mark::{
     Audience, CriticMarkup, Diagnostic, Heading, HeadingIds, ManualProfile, Metadata, RenderOptions,
     Theme, render, render_fence_svg, render_fence_svg_with_theme, render_with_theme, select_body,
@@ -140,7 +142,38 @@ pub fn export_markdown_to_html(
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn load_theme_for_source(
+fn read_bounded_token_file(path: &Path) -> Option<String> {
+    const MAX_TOKEN_FILE_BYTES: u64 = 2 * 1024 * 1024;
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_TOKEN_FILE_BYTES {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn parse_theme_in_dir(raw: &str, dir: Option<&Path>) -> Option<Theme> {
+    if let Ok(theme) = Theme::from_yaml(raw) {
+        return Some(theme);
+    }
+    let folder = dir?;
+    let css_path = folder.join("tokens.css");
+    if let Some(css) = read_bounded_token_file(&css_path)
+        && let Ok(theme) = Theme::from_yaml_with_tokens(raw, Some(ThemeTokenSource::Css(&css)))
+    {
+        return Some(theme);
+    }
+    let dtcg_path = folder.join("tokens.json");
+    if let Some(json) = read_bounded_token_file(&dtcg_path)
+        && let Ok(theme) = Theme::from_yaml_with_tokens(raw, Some(ThemeTokenSource::Dtcg(&json)))
+    {
+        return Some(theme);
+    }
+    None
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn load_theme_for_source(
     source: &str,
     base_dir: Option<&Path>,
     system_design_systems_dir: Option<&Path>,
@@ -163,7 +196,7 @@ fn load_theme_for_source(
         {
             let full = base.join(rel_path);
             if let Ok(raw) = std::fs::read_to_string(&full)
-                && let Ok(theme) = Theme::from_yaml(&raw)
+                && let Some(theme) = parse_theme_in_dir(&raw, full.parent())
             {
                 return Some(theme);
             }
@@ -174,11 +207,11 @@ fn load_theme_for_source(
             .ok()?;
     let tokens_path = dir.join(crate::design_system::TOKENS_FILE_NAME);
     let raw = std::fs::read_to_string(&tokens_path).ok()?;
-    Theme::from_yaml(&raw).ok()
+    parse_theme_in_dir(&raw, Some(dir.as_path()))
 }
 
 #[cfg(target_family = "wasm")]
-fn load_theme_for_source(
+pub(super) fn load_theme_for_source(
     _source: &str,
     _base_dir: Option<&Path>,
     _system_design_systems_dir: Option<&Path>,
@@ -764,5 +797,142 @@ tasks:
         assert!(exported.contains("colspan:2"), "{exported}");
         assert!(exported.contains("```chart"), "{exported}");
         assert!(exported.contains("```browser html annotate=true"), "{exported}");
+    }
+
+    #[test]
+    fn html_export_resolves_companion_css_and_dtcg_theme_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let css_dir = dir.path().join("DesignSystems").join("cssbrand");
+        std::fs::create_dir_all(&css_dir).unwrap();
+        std::fs::write(
+            css_dir.join("tokens.yaml"),
+            "colors:\n  primary: 'var(--brand-primary)'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            css_dir.join("tokens.css"),
+            ":root { --brand-primary: #123456; }\n",
+        )
+        .unwrap();
+
+        let css_md = "---\ntitle: CSS Theme\ndesign_system: cssbrand\n---\n\n# Heading\n";
+        let css_out = render_markdown_to_html(
+            css_md,
+            &MarkdownHtmlOptions {
+                base_dir: Some(dir.path()),
+                ..MarkdownHtmlOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            css_out.html.to_ascii_lowercase().contains("#123456"),
+            "expected resolved CSS token in HTML:\n{}",
+            css_out.html
+        );
+
+        let dtcg_dir = dir.path().join("DesignSystems").join("dtcgbrand");
+        std::fs::create_dir_all(&dtcg_dir).unwrap();
+        std::fs::write(
+            dtcg_dir.join("tokens.yaml"),
+            "colors:\n  primary: '{color.primary}'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dtcg_dir.join("tokens.json"),
+            r##"{"color":{"primary":{"$type":"color","$value":"#654321"}}}"##,
+        )
+        .unwrap();
+
+        let dtcg_md = "---\ntitle: DTCG Theme\ndesign_system: dtcgbrand\n---\n\n# Heading\n";
+        let dtcg_out = render_markdown_to_html(
+            dtcg_md,
+            &MarkdownHtmlOptions {
+                base_dir: Some(dir.path()),
+                ..MarkdownHtmlOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            dtcg_out.html.to_ascii_lowercase().contains("#654321"),
+            "expected resolved DTCG token in HTML:\n{}",
+            dtcg_out.html
+        );
+    }
+
+    #[test]
+    fn gpx_preview_svg_fence_roundtrips_through_docx() {
+        let gpx = r#"<gpx version="1.1"><trk><name>Route</name><trkseg><trkpt lat="35.6" lon="139.7"><ele>40</ele></trkpt><trkpt lat="35.7" lon="139.8"><ele>60</ele></trkpt></trkseg></trk></gpx>"#;
+        let md = format!("# GPX\n\n```gpx preview\n{gpx}\n```\n\n```gpx preview view=profile\n{gpx}\n```\n");
+        let opened = super::super::open_markdown(md.as_bytes().to_vec()).unwrap();
+        let svg_count = opened
+            .presentation
+            .media
+            .iter()
+            .filter(|m| matches!(m.format, ibis_doc_model::MediaFormat::Svg))
+            .count();
+        assert_eq!(svg_count, 2, "expected 2 GPX SVG previews embedded");
+
+        let docx = opened
+            .source
+            .save(&opened.presentation, crate::SaveOptions::default())
+            .unwrap();
+        let exported = super::super::export_docx_to_markdown(&docx).unwrap();
+        assert!(exported.contains("```gpx preview\n"), "{exported}");
+        assert!(exported.contains("```gpx preview view=profile\n"), "{exported}");
+    }
+
+    #[test]
+    fn themed_svg_fence_uses_design_system_theme_in_docx() {
+        let dir = tempfile::tempdir().unwrap();
+        let theme_dir = dir.path().join("DesignSystems").join("brand");
+        std::fs::create_dir_all(&theme_dir).unwrap();
+        std::fs::write(
+            theme_dir.join("tokens.yaml"),
+            "colors:\n  primary: '#123456'\n",
+        )
+        .unwrap();
+
+        let md = "\
+---
+title: Themed Diagram
+design_system: brand
+---
+
+# Packet
+
+```packet
+bits: 16
+fields:
+  - { name: Type, bits: 4 }
+  - { name: Len, bits: 12 }
+```
+";
+        let opened = super::super::open_markdown_with_design_system_dirs(
+            md.as_bytes().to_vec(),
+            Some(dir.path()),
+            None,
+        )
+        .unwrap();
+        let svg = opened
+            .presentation
+            .media
+            .iter()
+            .find(|m| matches!(m.format, ibis_doc_model::MediaFormat::Svg))
+            .and_then(|m| std::str::from_utf8(&m.data).ok())
+            .expect("expected SVG packet diagram");
+        assert!(
+            svg.to_ascii_lowercase().contains("#123456"),
+            "expected design system primary color `#123456` in packet SVG:\n{svg}"
+        );
+    }
+
+    #[test]
+    fn html_export_supports_ansi_terminal_preview() {
+        let md = "```ansi preview\n\x1b[32mOK\x1b[0m build passed\n```\n";
+        let out = render_markdown_to_html(md, &MarkdownHtmlOptions::default()).unwrap();
+        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+        assert!(out.html.contains("OK"), "{}", out.html);
+        assert!(out.html.contains("build passed"), "{}", out.html);
     }
 }
