@@ -57,3 +57,7 @@ flowchart TD
 - `cargo test -p ibis-mcp`: `server/discover`、`resources/list`・`resources/read`、`prompts/list`・`prompts/get`
 - `cargo test -p ibis-office-shell --lib`: `filter_browser_outbound_messages` の `system` 保持、ランチャー／ハーネスツール定義
 - `npm run test:web`: `worker/github-vault.ts` の Copilot `system`・`tools` 転送および `purpose: "completion"` 時の除外
+
+## 関連設計
+
+- [soraneDocs AI スタック構成と収束計画](ai-stack-convergence.md)
