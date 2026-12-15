@@ -1183,17 +1183,6 @@ pub(crate) enum ConnectionChoice {
 
 #[cfg(not(target_family = "wasm"))]
 impl ConnectionChoice {
-    #[cfg(not(target_os = "android"))]
-    pub(crate) const ALL: [Self; 7] = [
-        Self::Auto,
-        Self::GitHubCopilot,
-        Self::OpenAi,
-        Self::Claude,
-        Self::Gemini,
-        Self::BedrockKey,
-        Self::BedrockProfile,
-    ];
-
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Auto => "自動選択",
@@ -1289,19 +1278,6 @@ impl ConnectionChoice {
             return Err("AWS_BEARER_TOKEN_BEDROCK を設定してください。".into());
         }
         Ok(NativeConnection::plain(provider, config))
-    }
-
-    #[cfg(not(target_os = "android"))]
-    pub(crate) fn option_label(self, saved: &AiConfig) -> String {
-        if self
-            .resolve(saved, process_env)
-            .and_then(|connection| connection.check_configuration())
-            .is_ok()
-        {
-            self.label().into()
-        } else {
-            format!("{}（未設定）", self.label())
-        }
     }
 
     pub(crate) fn load(self) -> Result<NativeConnection, String> {
@@ -1787,6 +1763,7 @@ impl NativeConnection {
         self.upstream_id.is_some()
     }
 
+    #[cfg(test)]
     pub(crate) fn upstream_id(&self) -> Option<&str> {
         self.upstream_id.as_deref()
     }
@@ -1950,6 +1927,7 @@ enum Provider {
 
 #[cfg(not(target_family = "wasm"))]
 impl Provider {
+    #[cfg(test)]
     fn resolve(
         saved: &AiConfig,
         env: impl Fn(&str) -> Option<String>,
@@ -3311,6 +3289,7 @@ fn accept_sse_line(parser: &mut SseStreamParser, line: &str, on_delta: &mut impl
 }
 
 /// Extract bounded UTF-8 prefix and suffix slices around a 0-based `(line, character)` cursor.
+#[cfg(test)]
 pub(crate) fn slice_prefix_suffix(text: &str, cursor_line: usize, cursor_col: usize) -> (String, String) {
     let mut byte_offset = text.len();
     let mut current_line = 0usize;

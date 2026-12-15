@@ -23,15 +23,6 @@ pub(crate) fn shared_directory() -> Option<std::path::PathBuf> {
     Some(ibis_office_base::app_data::base()?.join("ibisOffice").join("xml-views"))
 }
 
-/// Open the shared definitions folder in the system's file manager (made when it is not there yet).
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub(crate) fn open_shared_directory(cx: &gpui_kit::App) -> Result<(), String> {
-    let path = shared_directory().ok_or_else(|| crate::i18n::text("settings.xml-views.unavailable").to_string())?;
-    fs::create_dir_all(&path).map_err(|error| error.to_string())?;
-    crate::external::open_with_system(&path, cx);
-    Ok(())
-}
-
 /// The XML `data` as a read-only document. `definition` is the file next to the XML (`<name>.view.json`); a definition that is there is used, else the shared folder's.
 pub fn open(data: &[u8], definition: Option<&Path>) -> Result<Opened, String> {
     let shared = shared_directory();

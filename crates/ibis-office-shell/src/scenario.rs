@@ -586,7 +586,6 @@ impl Scenario {
     }
 
     /// A window with a new, empty document of `kind` (not saveable yet).
-    #[allow(dead_code)] // For the formats' scenarios.
     pub fn new_document(kind: ibis_formats::Kind) -> Self {
         let mut s = Self::start();
         s.update(|e, window, cx| e.load(ibis_formats::blank(kind), "Untitled".into(), window, cx));
@@ -596,7 +595,6 @@ impl Scenario {
 
     /// A window showing the start view (no document), as the application
     /// opens.
-    #[allow(dead_code)] // For the formats' scenarios.
     pub fn start_view() -> Self {
         let mut s = Self::start();
         s.settle();
@@ -696,39 +694,34 @@ impl Scenario {
         Self { editor, window, parked: Vec::new(), cx, name, shots: 0, scale, _lock: lock }
     }
 
-    /// The app ends with its last window, as `run_native` makes it (here the request is recorded: `quit_requested`).
-    #[allow(dead_code)] // For the formats' scenarios.
     /// The time the app keeps by hand (the taps of a double tap, `clock::Instant`) follows `advance_ms` from now on, not the machine's clock (it is off again for the next scenario).
     pub fn use_test_clock(&mut self) {
         crate::clock::use_test_clock(true);
     }
 
+    /// The app ends with its last window, as `run_native` makes it (here the request is recorded: `quit_requested`).
     pub fn quit_with_last_window(&mut self) {
         crate::app::QUIT_REQUESTED.store(false, std::sync::atomic::Ordering::Relaxed);
         self.cx.update(|app| app.on_window_closed(|cx, _| crate::app::quit_if_last_window_closed(cx)).detach());
     }
 
     /// After the last window was closed (after `quit_with_last_window`): the app was asked to end where an app ends with its last window, and was not on a Mac, where it stays (K0150).
-    #[allow(dead_code)] // For the formats' scenarios.
     pub fn ended_with_last_window(&self) -> bool {
         self.quit_requested() == crate::app::last_window_closed_ends_the_app()
     }
 
     /// The app asked to quit (after `quit_with_last_window`).
-    #[allow(dead_code)] // For the formats' scenarios.
     pub fn quit_requested(&self) -> bool {
         crate::app::QUIT_REQUESTED.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// How many windows the app has open.
-    #[allow(dead_code)] // For the formats' scenarios.
     pub fn window_count(&mut self) -> usize {
         self.cx.update(|app| app.windows().len())
     }
 
     /// Press the window's close button (the red button on a Mac, × elsewhere), as the platform does: the window goes if
     /// the editor lets it (`window_should_close`, registered by `open_window_sized`). Whether it closed.
-    #[allow(dead_code)] // For the formats' scenarios.
     pub fn press_close_button(&mut self) -> bool {
         let editor = self.editor.clone();
         let close = self.cx.update_window(self.window.into(), |_, w, app| editor.update(app, |e, cx| e.window_should_close(w, cx))).expect("the window");
@@ -740,7 +733,6 @@ impl Scenario {
     }
 
     /// The window refreshes and draws once, without settling.
-    #[allow(dead_code)] // For the scenarios that count what one draw does.
     pub fn draw_once(&mut self) {
         self.cx.update_window(self.window.into(), |_, window, _| window.refresh()).ok();
         self.cx.run_until_parked();
@@ -748,7 +740,6 @@ impl Scenario {
 
     /// The window refreshes, is laid out and painted, and the frame is given to the renderer (the pixels are taken and thrown away), as a window on the screen does each frame: the passes that read
     /// back (`Window::read_back_offscreen`) are drawn only then. For the measurements of what a frame costs.
-    #[allow(dead_code)] // For the benchmarks.
     pub fn render_frame(&mut self) {
         self.cx.update_window(self.window.into(), |_, window, _| window.refresh()).ok();
         self.cx.run_until_parked();
@@ -867,14 +858,12 @@ impl Scenario {
     /// Let `ms` milliseconds pass on the scenario's clock (it is simulated:
     /// timers fire when it is advanced, not when real time passes), then
     /// settle.
-    #[allow(dead_code)] // For the formats' scenarios.
     pub fn wait(&mut self, ms: u64) {
         self.cx.advance_clock(std::time::Duration::from_millis(ms));
         self.settle();
     }
 
     /// Run `f` on the editor, with its window and context, and nothing more (no frames are drawn: for the measurements that time what the frames after it do).
-    #[allow(dead_code)] // For the benchmarks.
     pub fn update_without_settling<R>(&mut self, f: impl FnOnce(&mut BaseEditor, &mut Window, &mut Context<BaseEditor>) -> R) -> R {
         let editor = self.editor.clone();
         self.cx.update_window(self.window.into(), |_, window, app| editor.update(app, |e, cx| f(e, window, cx))).expect("the window")
@@ -938,7 +927,6 @@ impl Scenario {
 
     /// Drive another window of the app from now on (the keys, `update`, `with`): the first whose editor `pick` says yes to (a window the app opened itself, such as the update log's).
     /// The window driven before stays open. Whether there was one.
-    #[allow(dead_code)] // For the scenarios of windows the app opens.
     pub fn use_window_showing(&mut self, pick: impl Fn(&BaseEditor) -> bool) -> bool {
         let found = self.cx.update(|app| {
             for handle in app.windows() {
@@ -1416,7 +1404,6 @@ impl Scenario {
     }
 
     /// Toolbar button `id` as it is now (its icon, whether it is a split button, ...).
-    #[allow(dead_code)] // For the formats' scenarios.
     pub fn tool_button(&mut self, id: &str) -> Option<crate::chrome::ToolButton> {
         match self.tool(id)? {
             ToolItem::Button(b) => Some(b),
@@ -1575,7 +1562,6 @@ impl Scenario {
 
     /// A picture of the window, as `target/scenario/<test>/<nn>-<label>.png`.
     /// The pointer moved to window position (`x`, `y`), no button down.
-    #[allow(dead_code)] // For the scenarios.
     pub fn hover(&mut self, (x, y): (f32, f32)) {
         let position = point(px(x), px(y));
         self.cx
@@ -1588,7 +1574,6 @@ impl Scenario {
 
     /// The mouse wheel at window position (`x`, `y`): `dy` pixels, positive
     /// scrolling up (the content moving down), as a trackpad sends.
-    #[allow(dead_code)] // For the formats' scenarios.
     pub fn wheel(&mut self, at: (f32, f32), dy: f32) {
         self.wheel_xy(at, 0.0, dy);
     }
@@ -1609,7 +1594,6 @@ impl Scenario {
 
     /// The mouse wheel with the zoom modifier (`⌃⌘` on macOS) at window
     /// position (`x`, `y`): `lines` notches (negative zooming out).
-    #[allow(dead_code)]
     pub fn wheel_zoom_lines(&mut self, (x, y): (f32, f32), lines: f32) {
         let position = point(px(x), px(y));
         let modifiers = Modifiers { platform: true, control: true, ..Default::default() };
@@ -1624,7 +1608,6 @@ impl Scenario {
 
     /// Advance the simulated clock by `ms` milliseconds without settling
     /// extra frames (for 60fps 16ms event pacing).
-    #[allow(dead_code)]
     pub fn advance_ms(&mut self, ms: u64) {
         crate::clock::advance_test_clock(ms);
         self.cx.advance_clock(std::time::Duration::from_millis(ms));
@@ -1633,7 +1616,6 @@ impl Scenario {
 
     /// The window drawn now, without saving it: its width in pixels and
     /// its pixels (RGBA, row by row).
-    #[allow(dead_code)] // For the formats' scenarios.
     pub fn picture(&mut self) -> (u32, Vec<u8>) {
         let image = self.cx.capture_screenshot(self.window.into()).expect("a screenshot");
         (image.width(), image.into_raw())
@@ -1668,7 +1650,6 @@ impl Scenario {
     }
 
     /// Where a picture named `label` is saved among this scenario's screenshots (no number put before it).
-    #[allow(dead_code)] // For the formats' scenarios.
     pub fn screenshot_path(&mut self, label: &str) -> PathBuf {
         self.dir().join(format!("{label}.png"))
     }

@@ -36,8 +36,8 @@ fn desktop_copy_writes_selected_cells_and_rejects_stale_review() {
     )
     .unwrap();
     let review = ReviewInput {
-        source,
-        mapping,
+        source: Some(source),
+        mapping: Some(mapping),
         source_text: source_text.into(),
         mapping_text: mapping_text.into(),
         format: "sd-jwt".into(),
@@ -86,7 +86,7 @@ fn desktop_copy_writes_selected_cells_and_rejects_stale_review() {
         .is_err()
     );
     assert!(!refused.exists());
-    std::fs::write(&review.source, format!("{source_text}\n")).unwrap();
+    std::fs::write(review.source.as_ref().unwrap(), format!("{source_text}\n")).unwrap();
     assert!(save(&refused).is_err());
     assert!(!refused.exists());
 }
@@ -120,8 +120,8 @@ fn desktop_copy_allows_explicit_overwrite_of_occupied_cell() {
     )
     .unwrap();
     let review = ReviewInput {
-        source: source.clone(),
-        mapping: mapping.clone(),
+        source: Some(source.clone()),
+        mapping: Some(mapping.clone()),
         source_text: source_text.into(),
         mapping_text: mapping_text.into(),
         format: "sd-jwt".into(),
@@ -167,8 +167,8 @@ fn desktop_copy_allows_explicit_overwrite_of_occupied_cell() {
     assert_eq!(occ_report["changes"][0]["status"], "occupied");
 
     let occ_review = ReviewInput {
-        source: updated_source,
-        mapping: updated_mapping,
+        source: Some(updated_source),
+        mapping: Some(updated_mapping),
         source_text: updated_source_text.into(),
         mapping_text: updated_mapping_text,
         format: "json".into(),

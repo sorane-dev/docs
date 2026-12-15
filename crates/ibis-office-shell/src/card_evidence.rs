@@ -351,6 +351,7 @@ fn read_record(
 }
 
 /// Reads a physical card into an ephemeral, memory-only preview without issuing or saving any file.
+#[cfg_attr(not(any(target_os = "android", target_os = "ios", target_os = "macos", test)), allow(dead_code))]
 pub(crate) fn preview_from_card_read(
     transport: &mut dyn CardTransport,
     input: CardInput<'_>,
@@ -388,6 +389,7 @@ pub(crate) fn preview_from_card_read(
 
 /// Reads a physical card, issues an ISO/IEC 18013-5 `IssuerSigned` mDOC bound ONLY to the hardware
 /// holder's public key, and encrypts it at rest as RFC 9052 `COSE_Encrypt0` (`A256GCM`).
+#[cfg_attr(not(any(target_os = "android", target_os = "ios", target_os = "macos", test)), allow(dead_code))]
 pub(crate) fn capture_cose_mdoc(
     transport: &mut dyn CardTransport,
     input: CardInput<'_>,
@@ -567,7 +569,9 @@ impl PresentationRequest<'_> {
 pub(crate) struct CardEvidencePreview {
     #[cfg(target_os = "macos")]
     pub passkey_digest: Option<[u8; 32]>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub ephemeral: bool,
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios", target_os = "macos", test)), allow(dead_code))]
     pub cose_mdoc: bool,
     pub title_key: &'static str,
     pub issuer: String,
@@ -652,6 +656,7 @@ pub(crate) fn preview(evidence: &[u8], passphrase: &str) -> Result<CardEvidenceP
 
 /// Decrypts an RFC 9052 `COSE_Encrypt0` mDOC credential and builds its display preview directly
 /// from `IssuerSigned` CBOR (without any duplicate SD-JWT copy).
+#[cfg_attr(not(any(target_os = "android", target_os = "ios", target_os = "macos", test)), allow(dead_code))]
 pub(crate) fn preview_from_cose_mdoc(
     cose_bytes: &[u8],
     storage_key: &[u8; 32],
@@ -660,6 +665,7 @@ pub(crate) fn preview_from_cose_mdoc(
     preview_from_parsed_mdoc(parsed)
 }
 
+#[cfg_attr(not(any(target_os = "android", target_os = "ios", target_os = "macos", test)), allow(dead_code))]
 fn preview_from_parsed_mdoc(parsed: ParsedIssuerSignedMdoc) -> Result<CardEvidencePreview, String> {
     let kind = DocumentKind::from_mdoc_doctype(&parsed.doc_type)
         .ok_or("Unsupported mDOC card evidence docType")?;

@@ -40,6 +40,7 @@ pub(crate) enum SignatureWay {
     /// 保存, 名前を付けて保存, コピーを作成: the file with the edits made; invalid only if something was edited.
     Save,
     /// A format that does not carry signatures (PDF, images, OpenDocument, a slide show or template, without macros).
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     Export,
 }
 

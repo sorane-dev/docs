@@ -90,7 +90,6 @@ const ROTATED_90_BOTTOM_LESS_PT: f32 = 1.8;
 /// Additional left padding for left-aligned numbers (points): none in Excel's PDF.
 const TEXT_PAD_NUM_LEFT_PT: f32 = 0.0;
 const TEXT_SHIFT_TOP_PT: f32 = 0.9;
-const ROTATED_BOX_MARGIN_FIXED_PT: f32 = 0.5;
 
 const TEXT_SHIFT_CENTER_PT: f32 = 0.0;
 const TEXT_SHIFT_BOTTOM_PT: f32 = 0.9;
@@ -3540,11 +3539,6 @@ pub(crate) fn drawn_line_counts(sheet: &Sheet, res: &Resources, first: u32, last
 
 /// How many cells `drawn_line_counts` has laid out the text of (a counter for the tests).
 pub(crate) static LAID_OUT_FOR_LINES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-fn rotated_box_margin(font: &CellFont, size_pt: f32) -> f32 {
-    let ppem = (f64::from(size_pt) * 600.0 / 72.0).round();
-    ROTATED_BOX_MARGIN_FIXED_PT + (crate::render::font_metrics::rotated_box_margin_px_em(f64::from(font.leading), f64::from(font.win_ascent), ppem) * 72.0 / 600.0) as f32
-}
 
 /// The typeface Excel for Windows draws and measures the characters a cell's typeface has no glyph for (`font_digit::excel_missing_glyph_typeface`: ＭＳ ゴシック for a sans serif, ＭＳ 明朝
 /// otherwise); the one place the spreadsheet chooses it (the drawing here, the fitting of the rows in `row_fit`). `None` where it is not known (no GDI, a typeface this PC lacks, a Japanese one).

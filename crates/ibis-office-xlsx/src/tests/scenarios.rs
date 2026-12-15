@@ -12316,14 +12316,6 @@ fn xsc55_spill_partial_delete() {
     }
 }
 
-
-fn read_editing_tsv(file: &str) -> Option<String> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../test/editing")
-        .join(file);
-    std::fs::read_to_string(path).ok()
-}
-
 fn xsc08_match_options() {
     let mut s=new_sheet();let cases:Vec<_>=include_str!("../../../../test/fixtures/xlsx-truth/xlsx-match-options.tsv").lines().skip(1).map(|line|line.split_once('\t').unwrap()).collect();
     for (row,(formula,expected)) in cases.iter().enumerate(){let address=format!("A{}",row+1);let expected=expected.parse::<f64>().map(CellValue::Number).unwrap_or_else(|_|CellValue::Error(if *expected=="#N/A"{ibis_doc_model::CellError::NA}else{ibis_doc_model::CellError::Value}));s.click_cell(&address);s.enter(&format!("={formula}"),"enter");assert_eq!(s.value(&address),expected,"{formula}");s.key("cmd-z");assert_eq!(s.value(&address),CellValue::Empty);s.key("cmd-shift-z");assert_eq!(s.value(&address),expected);}

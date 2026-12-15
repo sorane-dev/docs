@@ -418,8 +418,6 @@ pub struct JtdState {
     /// Embedded snapshot and the immediately preceding body or image-list view.
     pub thumbnail: bool,
     pub thumbnail_previous: Option<(Presentation, bool, Option<Presentation>)>,
-    /// Invalidates image-list work when the document or open request changes.
-    pub(crate) gallery_generation: u64,
     /// Source path to protect after converting a JTD to an editable document.
     #[cfg(not(target_family = "wasm"))]
     pub source_path: Option<std::path::PathBuf>,
@@ -1593,24 +1591,6 @@ impl BaseEditor {
         self.document.set_read_only(true);
         self.sidebar_open = false;
         self.set_status(notice, cx);
-    }
-
-    fn compute_jtd_omissions(bytes: &std::sync::Arc<[u8]>) -> Option<ibis_jtd::OmittedContent> {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let bytes = std::sync::Arc::clone(bytes);
-            std::thread::Builder::new()
-                .name("jtd-omissions".into())
-                .stack_size(8 * 1024 * 1024)
-                .spawn(move || ibis_jtd::omitted_content(&bytes).ok())
-                .ok()
-                .and_then(|handle| handle.join().ok())
-                .flatten()
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            ibis_jtd::omitted_content(bytes).ok()
-        }
     }
 
     /// Inspect unplaced images without treating them as part of the body layout.
@@ -3048,16 +3028,9 @@ impl BaseEditor {
         )?;
         source.active_mode = StructuredViewMode::Code;
         self.structured_preview = source.document_preview.is_some();
-        let weak = cx.weak_entity();
-        let on_switch = Box::new(move |mode: StructuredViewMode, window: &mut Window, app: &mut App| {
-            let _ = weak.update(app, |editor, cx| {
-                editor.switch_structured_mode(mode, window, cx);
-            });
-        });
         let name = source.name.clone();
-        let modes = source.available_modes.clone();
         let view = cx.new(|cx| {
-            StructuredCodeView::with_document(name.clone(), document, modes, Some(on_switch), window, cx)
+            StructuredCodeView::with_document(name.clone(), document, window, cx)
         });
         self.loading = false;
         self.has_document = true;

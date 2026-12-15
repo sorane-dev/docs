@@ -80,10 +80,6 @@ pub(crate) fn check_enabled() -> bool {
     settings::get(CHECK_KEY).as_deref() != Some("0")
 }
 
-pub(crate) fn set_check_enabled(on: bool) {
-    settings::set(CHECK_KEY, if on { "1" } else { "0" });
-}
-
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
@@ -339,12 +335,6 @@ pub fn check_now(cx: &mut App) {
 /// the question 「更新しますか？」 is asked by itself.
 pub fn start(cx: &mut App) {
     background_check(cx, check_enabled(), Duration::from_secs(3));
-}
-
-/// A start window was opened (at launch or by the logo): look for an update in the background, unless that was done lately.
-/// Nothing is asked; the window shows 「ibisOffice を更新する」 once a newer version is known. Not in the browser.
-pub(crate) fn check_for_start_window(cx: &mut App) {
-    background_check(cx, false, Duration::ZERO);
 }
 
 /// Minutes during which a check that was made is not made again.
@@ -638,6 +628,7 @@ fn command(program: &str) -> Command {
 }
 
 /// Run a command, with its output as the error when it fails.
+#[cfg(not(target_os = "linux"))]
 fn run(command: &mut Command) -> Result<String, String> {
     let out = command.output().map_err(|e| format!("{:?}: {e}", command.get_program()))?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();

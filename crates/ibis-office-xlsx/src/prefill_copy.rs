@@ -66,6 +66,7 @@ pub(crate) fn build_reviewed_copy_bytes_with_options(
 }
 
 #[cfg(not(target_family = "wasm"))]
+#[allow(dead_code)] // Exercised by integration test `tests/prefill_copy.rs`.
 pub(crate) fn save_reviewed_copy(
     input: &ReviewInput,
     presentation: ibis_doc_model::Presentation,

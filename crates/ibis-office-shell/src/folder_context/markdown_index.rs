@@ -116,6 +116,7 @@ pub(super) struct MarkdownIndex {
     entity_clusters: Vec<EntityCluster>,
     data_health: DataHealthReport,
     classification_taxonomy: ClassificationTaxonomy,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) partial: bool,
     #[cfg(test)]
     pub(super) cache_hits: usize,

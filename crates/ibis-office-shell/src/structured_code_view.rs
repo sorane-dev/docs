@@ -50,6 +50,10 @@ struct CardView {
     show_tree_tools: bool,
     portrait: Option<Result<Arc<Image>, ()>>,
     portrait_loading: bool,
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "android", target_os = "ios")),
+        allow(dead_code)
+    )]
     path: Option<std::path::PathBuf>,
     #[cfg(any(target_os = "macos", target_os = "android", target_os = "ios"))]
     exporting_vp: bool,
@@ -65,8 +69,6 @@ pub struct StructuredCodeView {
     matches: Vec<usize>,
     match_cursor: usize,
     scroll: UniformListScrollHandle,
-    on_switch_mode: Option<Box<dyn Fn(StructuredViewMode, &mut Window, &mut App) + 'static>>,
-    available_modes: Vec<StructuredViewMode>,
     _subscription: Subscription,
     #[cfg(not(target_family = "wasm"))]
     card: Option<CardView>,
@@ -76,8 +78,6 @@ impl StructuredCodeView {
     pub(crate) fn with_document(
         title: SharedString,
         doc: CodeDocument,
-        available_modes: Vec<StructuredViewMode>,
-        on_switch_mode: Option<Box<dyn Fn(StructuredViewMode, &mut Window, &mut App) + 'static>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -99,8 +99,6 @@ impl StructuredCodeView {
             matches: Vec::new(),
             match_cursor: 0,
             scroll: UniformListScrollHandle::default(),
-            on_switch_mode,
-            available_modes,
             _subscription: subscription,
             #[cfg(not(target_family = "wasm"))]
             card: None,
@@ -130,7 +128,7 @@ impl StructuredCodeView {
         let raw = serde_json::to_vec(&fields).map_err(|_| "Could not display evidence claims")?;
         let doc = CodeDocument::parse("json", &raw)?;
         Ok(cx.new(|cx| {
-            let mut view = Self::with_document(title, doc, vec![], None, window, cx);
+            let mut view = Self::with_document(title, doc, window, cx);
             view.card = Some(CardView {
                 evidence,
                 show_number: false,
@@ -148,11 +146,6 @@ impl StructuredCodeView {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn is_card_evidence(&self) -> bool {
         self.card.is_some()
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn is_ephemeral_card_evidence(&self) -> bool {
-        self.card.as_ref().is_some_and(|c| c.evidence.ephemeral)
     }
 
     #[cfg(not(target_family = "wasm"))]

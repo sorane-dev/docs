@@ -94,6 +94,7 @@ pub(crate) enum CommonOpen {
         opened: ibis_formats::Opened,
         editable_import: Option<EditableImport>,
         bom_format: Option<ibis_formats::sbom_review::ReportFormat>,
+        #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
         is_law: bool,
     },
     StructuredPreview(ibis_formats::Opened),
@@ -891,39 +892,6 @@ impl FixedLayoutFormat {
             _ => None,
         }
     }
-
-    pub(crate) fn read(self, raw: std::sync::Arc<[u8]>) -> Result<ibis_doc_model::Presentation, String> {
-        let pages = match self {
-            Self::Pdf => {
-                let mut container = ibis_pdf::PdfContainer::from_bytes(raw.clone()).map_err(|e| e.to_string())?;
-                ibis_pdf::scene::collect_pages(&mut container).map_err(|e| e.to_string())?
-            }
-            Self::Ofd => ibis_ofd::OfdContainer::from_bytes(raw.clone()).map_err(|e| e.to_string())?.page_infos(),
-            Self::Xps => ibis_xps::XpsContainer::from_bytes(raw.clone()).map_err(|e| e.to_string())?.page_infos(),
-            Self::Xdw => ibis_xdw::XdwContainer::from_bytes(raw.clone()).map_err(|e| e.to_string())?.page_infos(),
-            Self::Vsdx => ibis_vsdx::VsdxContainer::from_bytes(raw.clone()).map_err(|e| e.to_string())?.page_infos(),
-        };
-        let page_boxes: Vec<_> = pages.iter().map(|page| (page.crop_box.width(), page.crop_box.height())).collect();
-        Ok(fixed_layout(raw, &page_boxes))
-    }
-}
-
-fn fixed_layout(raw: std::sync::Arc<[u8]>, page_boxes: &[(f32, f32)]) -> ibis_doc_model::Presentation {
-    let first_size = page_boxes
-        .first()
-        .map(|&(w, h)| ibis_doc_model::EmuSize::new((w as i64) * ibis_doc_model::EMU_PER_POINT, (h as i64) * ibis_doc_model::EMU_PER_POINT))
-        .unwrap_or_else(|| ibis_doc_model::EmuSize::new(595 * ibis_doc_model::EMU_PER_POINT, 842 * ibis_doc_model::EMU_PER_POINT));
-    let mut presentation = ibis_doc_model::Presentation::empty(first_size);
-    for (w, h) in page_boxes {
-        let mut slide = ibis_doc_model::Slide::new(presentation.new_slide_id());
-        slide.size = Some(ibis_doc_model::EmuSize::new(
-            (*w as i64) * ibis_doc_model::EMU_PER_POINT,
-            (*h as i64) * ibis_doc_model::EMU_PER_POINT,
-        ));
-        presentation.slides.push(slide);
-    }
-    presentation.pdf_bytes = Some(raw);
-    presentation
 }
 
 #[cfg(target_os = "macos")]
@@ -1399,6 +1367,7 @@ mod hancom_tests {
     }
 }
 
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 pub(crate) fn static_triage_warning(data: &[u8], extension: Option<&str>) -> Option<String> {
     let ext = extension?.to_ascii_lowercase();
     let report = match ext.as_str() {

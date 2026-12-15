@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Scenarios dead_code check
+
+on:
+  push:
+    branches: [sorane]
+  pull_request:
+    branches: [sorane]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scenarios-dead-code-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' || github.ref != 'refs/heads/sorane' }}
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
+jobs:
+  scenarios-dead-code:
+    name: Enforce -D dead_code with scenarios enabled
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libssl-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: scenarios-dead-code
+      - name: Check crates with scenarios enabled against -D dead_code
+        run: |
+          set -euo pipefail
+          for crate in ibis-office-shell ibis-office-docx ibis-office-pptx ibis-office-xlsx ibis-office-app; do
+            echo "::group::dead_code check: $crate (--features scenarios)"
+            cargo rustc --locked -p "$crate" --features scenarios --lib -- -D dead_code
+            echo "::endgroup::"
+          done

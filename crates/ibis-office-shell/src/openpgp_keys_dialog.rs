@@ -30,10 +30,6 @@ struct OpenPgpKeysDialogState {
 type Shared = Rc<RefCell<OpenPgpKeysDialogState>>;
 
 impl BaseEditor {
-    pub(crate) fn openpgp_keys_dialog_is_open(&self) -> bool {
-        self.openpgp_keys_dialog_state().is_some()
-    }
-
     fn openpgp_keys_dialog_state(&self) -> Option<Shared> {
         self.document_memory
             .get::<Option<Shared>>(MEMORY_KEY)

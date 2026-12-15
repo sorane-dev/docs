@@ -14,6 +14,8 @@
 //!   mDOC bound ONLY to the OS hardware public key (`HardwareDeviceKey`: AndroidKeyStore /
 //!   iOS Secure Enclave) and stored encrypted at rest as RFC 9052 `COSE_Encrypt0` (`A256GCM`).
 
+#![cfg_attr(not(any(target_os = "ios", target_os = "android", test)), allow(dead_code))]
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 

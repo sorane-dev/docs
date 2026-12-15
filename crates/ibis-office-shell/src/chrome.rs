@@ -275,7 +275,6 @@ pub fn is_listed_not_in_the_browser(id: &str) -> bool {
 
 /// A menu item. It is enabled when it has a handler and is not disabled.
 #[derive(Clone)]
-#[allow(dead_code)]
 pub struct MenuItem {
     /// For finding it (`Menus::connect`), such as `"xlsx.insert-row-above"`.
     pub id: &'static str,
@@ -407,7 +406,6 @@ impl From<MenuItem> for MenuEntry {
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
 pub struct Submenu {
     pub id: &'static str,
     pub icon: Option<&'static str>,
@@ -899,7 +897,7 @@ impl SidebarPanel {
     /// only for a dialog that must not be left by Escape (say, one that cannot be cancelled, a process in progress), and
     /// say why where it is turned off. Escape is not offered to the dialog while an input method is composing, a drag is
     /// being cancelled, or a menu / dropdown list is open (they take it). Has no effect on modeless / sidebar.
-    #[allow(dead_code)]
+    #[allow(dead_code)] // Documented dialog attribute; no modal turns off Escape yet.
     pub(crate) fn esc_closes(self, on: bool) -> Self {
         PANEL_ESC_CLOSES.with(|b| b.set(on)); self
     }
@@ -4637,7 +4635,6 @@ impl RenderOnce for Checkbox {
 }
 
 /// Shared checkbox indicator square with primary button blue (`PRIMARY_BUTTON_BG`) border and fill when checked (#106, #150).
-#[allow(dead_code)]
 pub fn checkbox_box(checked: bool) -> Div {
     div()
         .w(px(14.))
@@ -4656,7 +4653,6 @@ pub fn checkbox_box(checked: bool) -> Div {
 /// Shared left-aligned borderless checkbox row (#106, K0228).
 /// All checkboxes across the app go through `checkbox_button_state` so keyboard focus, Space-only toggle (Enter ignored),
 /// disabled focus/tab-stop exclusion, and scenario probes stay unified in ONE place.
-#[allow(dead_code)]
 pub fn checkbox_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -4754,12 +4750,6 @@ pub fn text_secondary() -> Hsla {
 /// The colour of the text and the icons of a control.
 pub fn text_primary() -> Hsla {
     rgb(TEXT).into()
-}
-
-/// A pressed-state background, for panels.
-#[allow(dead_code)]
-pub(crate) fn pressed() -> Hsla {
-    rgb(0xd3e3fd).into()
 }
 
 /// Shared 4-button horizontal alignment group for toolbars (`[Left | Center | Right | ▼]`).
@@ -5129,7 +5119,6 @@ impl SpinnerSpec {
         self
     }
 
-    #[allow(dead_code)]
     pub const fn mode(mut self, mode: SpinnerMode) -> Self {
         self.mode = mode;
         self
@@ -5145,7 +5134,6 @@ impl SpinnerSpec {
         self
     }
 
-    #[allow(dead_code)]
     pub const fn max(mut self, max: f32) -> Self {
         self.max = Some(max);
         self

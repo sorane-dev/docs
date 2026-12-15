@@ -511,14 +511,6 @@ impl BaseEditor {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub(crate) fn read_delimited_query(path: &std::path::Path, encoding: &str, delimiter: Option<char>, start_row: usize, headers: bool) -> Result<ibis_doc_model::query::QTable, String> {
-    let encoding = ENCODINGS.iter().find(|(_, id)| *id == encoding)
-        .map(|(encoding, _)| *encoding).ok_or("Unsupported text encoding")?;
-    let data = read_delimited_bytes(path)?;
-    delimited_table(&data, &ImportOptions { encoding, delimiter, start_row, fixed: None }, headers)
-}
-
 #[cfg(all(test, any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 #[::core::prelude::v1::test]
 fn delimited_query_keeps_headers_and_does_not_evaluate_formulas() {

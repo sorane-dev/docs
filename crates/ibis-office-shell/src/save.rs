@@ -54,30 +54,6 @@ pub(crate) fn check_database_workbook_output(original: Option<&std::path::Path>,
 }
 
 impl BaseEditor {
-    /// Prepare a same-file CSV save only when the source and tracked sheet
-    /// are still the ones that were opened or last saved.
-    #[cfg(not(target_family = "wasm"))]
-    fn tracked_csv_bytes(&self, path: &std::path::Path) -> Result<Vec<u8>, String> {
-        if self.is_csv_streaming { return Err(crate::i18n::text("file.csv-loading-blocked").to_string()); }
-        let metadata = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-        if metadata.file_type().is_symlink() { return Err(crate::i18n::text("file.csv-error.symlink").to_string()); }
-        if !metadata.is_file() { return Err(crate::i18n::text("file.csv-error.not-regular-file").to_string()); }
-        if metadata.permissions().readonly() {
-            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).to_string());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if metadata.nlink() > 1 { return Err(crate::i18n::text("file.csv-error.hardlink").to_string()); }
-        }
-        let format = self.current_csv_format.ok_or_else(|| crate::i18n::text("file.csv-error.missing-format").to_string())?;
-        let original = self.current_csv_original.as_deref().ok_or_else(|| crate::i18n::text("file.csv-error.missing-data").to_string())?;
-        let slide = self.current_csv_slide.ok_or_else(|| crate::i18n::text("file.csv-error.missing-sheet").to_string())?;
-        if self.current_slide != slide { return Err(crate::i18n::text("file.csv-error.wrong-sheet").to_string()); }
-        let disk = std::fs::read(path).map_err(|e| e.to_string())?;
-        ibis_formats::csv::rewrite_tracked_csv_checked(original, &disk, format, &self.document, slide)
-            .map_err(|e| crate::i18n::text(e.i18n_key()).to_string())
-    }
     /// Confirm before saving changes to a package with signatures, including
     /// when signature discovery is malformed or unsupported. A cancelled
     /// confirmation neither writes nor runs the caller's continuation.
@@ -199,14 +175,6 @@ impl BaseEditor {
             }
             None => false,
         }
-    }
-
-    /// An extension this route cannot write with matching contents.
-    pub(crate) fn unwritten_extension(extension: &str, host: bool) -> Option<String> {
-        let extension = extension.to_ascii_lowercase();
-        let older = matches!(extension.as_str(), "doc" | "dot" | "xls" | "xlt" | "ppt" | "pps" | "pot");
-        let opendocument = matches!(extension.as_str(), "odt" | "ott" | "ods" | "ots" | "odp" | "otp");
-        (older || (host && opendocument)).then_some(extension)
     }
 
     /// What is known of this document for the choice of what is written under a name (`ibis_formats::save_format::choose`, the one choice of every save).
@@ -1056,7 +1024,7 @@ impl BaseEditor {
 /// Write to an exclusively created sibling and check the original bytes just
 /// before replacing it. A concurrent writer can still race after the check;
 /// this is not a filesystem compare-and-swap.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(test, not(target_family = "wasm")))]
 fn write_checked_csv(path: &std::path::Path, expected: &[u8], bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     use std::sync::atomic::{AtomicU64, Ordering};

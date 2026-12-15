@@ -9,12 +9,10 @@
 //! to that container, which can move across app updates. A missing or unreadable
 //! file is an empty list; a failed write is logged and otherwise ignored.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// How many files the list keeps.
 pub(crate) const MAX_RECENT: usize = 20;
-
-const IOS_CONTAINER_PREFIX: &str = "ios-container:";
 
 /// Where the list is stored, if the user's data directory is known.
 fn store_path() -> Option<PathBuf> {

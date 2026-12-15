@@ -168,7 +168,9 @@ pub(crate) struct FoiRedactionRequest<'a> {
 pub(crate) struct FoiRedactionOutput {
     pub pdf_bytes: Vec<u8>,
     pub report: RedactionReport,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub verification: RedactionVerification,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub reason_labels_applied: usize,
     pub audit_json: serde_json::Value,
 }

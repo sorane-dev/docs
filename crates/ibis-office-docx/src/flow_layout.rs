@@ -3955,10 +3955,6 @@ impl<'r> Layouter<'r> {
                     base_size_bits: u32,
                     installed: bool,
                     font: Font,
-                    font_id: FontId,
-                    ascent: f32,
-                    line: f32,
-                    lead: f32,
                 }
                 let mut cached_font: Option<CachedRunFont<'_>> = None;
                 for (at, &c) in all.iter().enumerate() {
@@ -4014,18 +4010,13 @@ impl<'r> Layouter<'r> {
                         cf.name == name && cf.char_style_size == char_style_size && cf.base_size_bits == base_size_bits
                     });
                     if !cache_hit {
-                        let (installed, font, font_id, ascent, line) = self.resolve_style_font(style, name, char_style_size, base_size);
-                        let lead = self.lead_in(p, name) * base_size;
+                        let (installed, font, _, _, _) = self.resolve_style_font(style, name, char_style_size, base_size);
                         cached_font = Some(CachedRunFont {
                             name,
                             char_style_size,
                             base_size_bits,
                             installed,
                             font,
-                            font_id,
-                            ascent,
-                            line,
-                            lead,
                         });
                     }
                     let cf = cached_font.as_ref().unwrap();

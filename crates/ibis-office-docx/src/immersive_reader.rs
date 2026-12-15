@@ -41,17 +41,6 @@ impl ColumnWidth {
             Self::Wide => None,
         }
     }
-
-    #[allow(dead_code)]
-    #[allow(dead_code)]
-    pub(crate) fn label_key(&self) -> &'static str {
-        match self {
-            Self::VeryNarrow => "docx.immersive.width.very-narrow",
-            Self::Narrow => "docx.immersive.width.narrow",
-            Self::Moderate => "docx.immersive.width.moderate",
-            Self::Wide => "docx.immersive.width.wide",
-        }
-    }
 }
 
 /// ページの色（Page Color / 背景・文字の配色）
@@ -86,17 +75,6 @@ impl ImmersivePageColor {
         }
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn text_color(&self) -> Rgba {
-        match self {
-            Self::None => rgb(0x111111),
-            Self::Sepia => rgb(0x5f4b32),
-            Self::Inverse => rgb(0xe2e2e2),
-            Self::SoftYellow => rgb(0x28261e),
-            Self::SoftBlue => rgb(0x0a3b66),
-        }
-    }
-
     pub(crate) fn label_key(&self) -> &'static str {
         match self {
             Self::None => "docx.immersive.color.none",
@@ -125,16 +103,6 @@ impl LineFocus {
             Self::OneLine => 1,
             Self::ThreeLines => 3,
             Self::FiveLines => 5,
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn label_key(&self) -> &'static str {
-        match self {
-            Self::Off => "docx.immersive.focus.off",
-            Self::OneLine => "docx.immersive.focus.one-line",
-            Self::ThreeLines => "docx.immersive.focus.three-lines",
-            Self::FiveLines => "docx.immersive.focus.five-lines",
         }
     }
 }

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) masanork
 //! Explicit PUP font selection without changing document text.
-use gpui_kit::{App, SharedString, TextRun, TextSystem};
+use gpui_kit::{SharedString, TextRun, TextSystem};
+#[cfg(test)]
 use std::ops::Range;
 use crate::shell::variant_input::{Face, GJ_FAMILIES};
 
@@ -11,9 +12,6 @@ pub(crate) struct PupFonts {
     administrative: Option<Face>,
 }
 impl PupFonts {
-    pub(crate) fn discover(cx: &App) -> Self {
-        Self::discover_from(cx.text_system())
-    }
     fn discover_from(ts: &TextSystem) -> Self {
         Self {
             compatibility: Face::find(ts, &["Ibis PUP Alias Test"]),
@@ -36,23 +34,6 @@ impl PupFonts {
                     .flatten()
             })
             .map(|f| f.family.clone())
-    }
-    pub(crate) fn display(&self, text: &str) -> (String, Vec<(Range<usize>, SharedString)>) {
-        display(
-            text,
-            |cp| {
-                self.compatibility
-                    .as_ref()
-                    .filter(|f| f.has(cp))
-                    .map(|f| f.family.clone())
-            },
-            |cp| {
-                self.administrative
-                    .as_ref()
-                    .filter(|f| f.has(cp))
-                    .map(|f| f.family.clone())
-            },
-        )
     }
 }
 /// Local opt-in: Plane 16 PUA has no universal meaning. Restart after changing
@@ -78,31 +59,6 @@ pub(crate) fn runs(ts: &TextSystem, text: &str, original: &[TextRun]) -> Vec<Tex
     }
     let fonts = PupFonts::discover_from(ts);
     split_runs(text, original, |c| fonts.family(c))
-}
-
-/// StyledText needs explicit highlight boundaries before family overrides.
-pub(crate) fn styled(ts: &TextSystem, text: String) -> gpui_kit::StyledText {
-    let original = TextRun {
-        len: text.len(),
-        ..Default::default()
-    };
-    let routed = runs(ts, &text, &[original.clone()]);
-    let mut offset = 0;
-    let mut overrides = Vec::new();
-    for run in routed {
-        let end = offset + run.len;
-        if run.font.family != original.font.family {
-            overrides.push((offset..end, run.font.family));
-        }
-        offset = end;
-    }
-    let boundaries = overrides
-        .iter()
-        .map(|(range, _)| (range.clone(), gpui_kit::HighlightStyle::default()))
-        .collect::<Vec<_>>();
-    gpui_kit::StyledText::new(text)
-        .with_highlights(boundaries)
-        .with_font_family_overrides(overrides)
 }
 
 fn split_runs(
@@ -149,6 +105,7 @@ fn split_runs(
     result
 }
 
+#[cfg(test)]
 fn display(
     text: &str,
     compat: impl Fn(char) -> Option<SharedString>,

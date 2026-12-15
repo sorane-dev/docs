@@ -47,7 +47,6 @@ pub(crate) fn visible(name: &str) -> bool {
 struct ConceptFilter {
     kind: String,
     tags: Vec<String>,
-    review: ibis_formats::okf::Review,
 }
 
 pub(crate) fn is_obsidian_vault(path: &Path) -> bool {
@@ -150,8 +149,7 @@ impl Folder {
                     .into_iter()
                     .map(str::to_lowercase)
                     .collect();
-                let review = ibis_formats::okf::Review::from_metadata(&metadata);
-                Some((path.clone(), ConceptFilter { kind, tags, review }))
+                Some((path.clone(), ConceptFilter { kind, tags }))
             })
             .collect();
         folder.markdown_index = markdown_index::MarkdownIndex::build(&folder);
