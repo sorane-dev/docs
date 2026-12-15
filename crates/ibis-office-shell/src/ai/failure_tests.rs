@@ -31,6 +31,7 @@ fn send(target: &Target) -> (String, Option<TestError>) {
     while let Ok(item) = stream.rx.recv_timeout(Duration::from_secs(20)) {
         match item {
             Item::Text(t) => text.push_str(&t),
+            Item::Reasoning(_) => {}
             Item::Done(_) => break,
             Item::Error(e) => {
                 error = Some(e);

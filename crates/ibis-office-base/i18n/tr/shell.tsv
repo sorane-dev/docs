@@ -1765,6 +1765,8 @@ shell.ai.dialog.key-env-set	{name} ayarlı (değeri gösterilmez)
 shell.ai.dialog.key-env-unset	{name} ayarlı değil
 shell.ai.url-note	Bu bilgisayarda yalnızca https:// veya http://localhost kullanılabilir.
 shell.ai.url-note.private	Bu, özel bir ağda bir adres. Verilerin nereye gönderildiğini denetleyin.
+shell.ai.url-note.bedrock	bedrock-runtime.<region>.amazonaws.com adresini otomatik kullanmak için boş bırakın. Yalnızca bir çalışma zamanı veya proxy URL'si girin (bedrock.<region> yönetim uç noktasını değil).
+shell.ai.url-note.bedrock-control-plane	Bu, AWS Bedrock yönetim uç noktasıdır (bedrock.<region>) ve sohbet çalıştıramaz. URL'yi boş bırakın veya bedrock-runtime.<region>.amazonaws.com kullanın.
 shell.ai.url-error.empty	Bir URL girin.
 shell.ai.url-error.scheme	URL https:// ile başlamalı.
 shell.ai.url-error.no-host	URL'de hedef yok.

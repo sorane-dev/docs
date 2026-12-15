@@ -31,6 +31,8 @@ pub struct PendingAsk {
     pub labels: Option<(SharedString, SharedString)>,
     /// A third answer, shown between the first and キャンセル (K0163: Photos / Files): its words and what it runs.
     pub alt: Option<(SharedString, std::rc::Rc<dyn Fn(&mut BaseEditor, &mut Context<BaseEditor>)>)>,
+    /// Show a copy button that copies `message` to the clipboard.
+    pub copyable: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -272,7 +274,7 @@ impl BaseEditor {
     }
     /// Ask `message` under `title` in a message box with OK and キャンセル; OK runs `on_ok`, キャンセル (or Escape) does nothing.
     pub fn ask(&mut self, title: SharedString, message: SharedString, on_ok: Rc<dyn Fn(&mut BaseEditor, &mut Context<BaseEditor>)>, cx: &mut Context<Self>) {
-        self.ask = Some(PendingAsk { title, message, on_ok, yes_no: false, labels: None, alt: None });
+        self.ask = Some(PendingAsk { title, message, on_ok, yes_no: false, labels: None, alt: None, copyable: false });
         self.dialog.drag = None;
         cx.notify();
     }
@@ -286,20 +288,26 @@ impl BaseEditor {
     }
     /// `ask` with the buttons はい and いいえ (the user's K0019: deleting a sheet asks so).
     pub fn ask_yes_no(&mut self, title: SharedString, message: SharedString, on_yes: Rc<dyn Fn(&mut BaseEditor, &mut Context<BaseEditor>)>, cx: &mut Context<Self>) {
-        self.ask = Some(PendingAsk { title, message, on_ok: on_yes, yes_no: true, labels: None, alt: None });
+        self.ask = Some(PendingAsk { title, message, on_ok: on_yes, yes_no: true, labels: None, alt: None, copyable: false });
         self.dialog.drag = None;
         cx.notify();
     }
     /// `ask` with the words of the two buttons given (the first runs `on_ok`; the second, or Escape, closes), e.g. 取り除く… and 閉じる.
     pub fn ask_with_buttons(&mut self, title: SharedString, message: SharedString, ok_label: SharedString, cancel_label: SharedString, on_ok: Rc<dyn Fn(&mut BaseEditor, &mut Context<BaseEditor>)>, cx: &mut Context<Self>) {
-        self.ask = Some(PendingAsk { title, message, on_ok, yes_no: false, labels: Some((ok_label, cancel_label)), alt: None });
+        self.ask = Some(PendingAsk { title, message, on_ok, yes_no: false, labels: Some((ok_label, cancel_label)), alt: None, copyable: false });
+        self.dialog.drag = None;
+        cx.notify();
+    }
+    /// `ask_with_buttons` with a Copy button (`_shell.copy`) so failure details shown during save confirmation can be copied.
+    pub fn ask_with_buttons_copyable(&mut self, title: SharedString, message: SharedString, ok_label: SharedString, cancel_label: SharedString, on_ok: Rc<dyn Fn(&mut BaseEditor, &mut Context<BaseEditor>)>, cx: &mut Context<Self>) {
+        self.ask = Some(PendingAsk { title, message, on_ok, yes_no: false, labels: Some((ok_label, cancel_label)), alt: None, copyable: true });
         self.dialog.drag = None;
         cx.notify();
     }
     /// A question with three answers (K0163, the picture's source): `first` and `second` each run their own action, キャンセル (or Escape) does nothing.
     pub fn ask_with_alternative(&mut self, title: SharedString, first: (SharedString, Rc<dyn Fn(&mut BaseEditor, &mut Context<BaseEditor>)>),
         second: (SharedString, Rc<dyn Fn(&mut BaseEditor, &mut Context<BaseEditor>)>), cx: &mut Context<Self>) {
-        self.ask = Some(PendingAsk { title, message: SharedString::default(), on_ok: first.1, yes_no: false, labels: Some((first.0, super::i18n::text("shell.action.cancel"))), alt: Some(second) });
+        self.ask = Some(PendingAsk { title, message: SharedString::default(), on_ok: first.1, yes_no: false, labels: Some((first.0, super::i18n::text("shell.action.cancel"))), alt: Some(second), copyable: false });
         self.dialog.drag = None;
         cx.notify();
     }
@@ -330,7 +338,18 @@ impl BaseEditor {
         let (ok_text, cancel_text) = labels.map_or_else(|| (super::i18n::text(ok_key), super::i18n::text(cancel_key)), |(a, b)| (a, b));
         // K0163: a third answer (Files) between the first (Photos) and キャンセル.
         let alt_text = self.ask.as_ref().and_then(|a| a.alt.as_ref().map(|(text, _)| text.clone()));
+        let copyable = self.ask.as_ref().is_some_and(|a| a.copyable);
         let actions = self.question_actions(ok_text, cancel_text, alt_text, cx);
+        let actions = if copyable {
+            let copy_text = message.to_string();
+            actions.action(
+                super::chrome::ActionDefinition::new("ask-copy", super::i18n::text("_shell.copy"), super::chrome::ActionButtonKind::Normal)
+                    .not_cancel()
+                    .on_click(cx.listener(move |_, _, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text.clone())))),
+            )
+        } else {
+            actions
+        };
         super::message_box::message_box_body("ask-dialog", title, message, None, actions, &self.msgbox, false, None, cx)
     }
     /// The buttons of a question on the confirmations' layer (`InteractionLayer::Ask`: `ask` and the count of `ask_count`): the first answers yes, the second (or

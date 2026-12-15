@@ -215,6 +215,7 @@ mod tests {
         while let Ok(item) = stream.rx.recv_timeout(Duration::from_secs(10)) {
             match item {
                 Item::Text(t) => text.push_str(&t),
+                Item::Reasoning(_) => {}
                 Item::Done(c) => {
                     calls = c;
                     break;

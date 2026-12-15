@@ -1756,6 +1756,8 @@ shell.ai.dialog.key-env-set	ตั้งค่า {name} แล้ว (ไม่
 shell.ai.dialog.key-env-unset	ยังไม่ได้ตั้งค่า {name}
 shell.ai.url-note	ใช้ได้เฉพาะ https:// หรือ http://localhost บนคอมพิวเตอร์เครื่องนี้
 shell.ai.url-note.private	นี่คือที่อยู่ในเครือข่ายส่วนตัว โปรดตรวจสอบว่าส่งข้อมูลไปที่ใด
+shell.ai.url-note.bedrock	เว้นว่างไว้เพื่อใช้ bedrock-runtime.<region>.amazonaws.com โดยอัตโนมัติ ป้อนเฉพาะ URL ของรันไทม์หรือพร็อกซีเท่านั้น (ไม่ใช่ปลายทางจัดการ bedrock.<region>)
+shell.ai.url-note.bedrock-control-plane	นี่คือปลายทางจัดการของ AWS Bedrock (bedrock.<region>) จึงไม่สามารถใช้งานแชทได้ โปรดเว้นว่าง URL หรือใช้ bedrock-runtime.<region>.amazonaws.com
 shell.ai.url-error.empty	ป้อน URL
 shell.ai.url-error.scheme	URL ต้องขึ้นต้นด้วย https://
 shell.ai.url-error.no-host	URL ไม่มีปลายทาง

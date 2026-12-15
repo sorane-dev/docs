@@ -1774,6 +1774,8 @@ shell.ai.dialog.key-env-set	{name} задан (значение не показ�
 shell.ai.dialog.key-env-unset	{name} не задан
 shell.ai.url-note	На этом компьютере можно использовать только https:// или http://localhost.
 shell.ai.url-note.private	Это адрес во внутренней сети. Проверьте, куда он передает данные.
+shell.ai.url-note.bedrock	Оставьте пустым для автоматического использования bedrock-runtime.<region>.amazonaws.com. Указывайте только URL среды выполнения или прокси (но не конечную точку управления bedrock.<region>).
+shell.ai.url-note.bedrock-control-plane	Это конечная точка управления AWS Bedrock (bedrock.<region>), она не поддерживает чат. Оставьте URL пустым или укажите bedrock-runtime.<region>.amazonaws.com.
 shell.ai.url-error.empty	Введите URL.
 shell.ai.url-error.scheme	URL должен начинаться с https://.
 shell.ai.url-error.no-host	В URL не указано назначение.

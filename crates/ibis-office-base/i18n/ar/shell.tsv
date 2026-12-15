@@ -1801,6 +1801,8 @@ shell.ai.dialog.key-env-set	{name} مُعيَّن (لا تُعرض قيمته)
 shell.ai.dialog.key-env-unset	{name} غير مُعيَّن
 shell.ai.url-note	على هذا الحاسوب لا يمكن استخدام إلا https:// أو http://localhost.
 shell.ai.url-note.private	هذا عنوان على شبكة خاصة. تحقّق من الجهة التي يُرسَل إليها.
+shell.ai.url-note.bedrock	اتركه فارغًا لاستخدام bedrock-runtime.<region>.amazonaws.com تلقائيًا. أدخل فقط عنوان URL لوقت التشغيل أو الوكيل (وليس نقطة نهاية الإدارة bedrock.<region>).
+shell.ai.url-note.bedrock-control-plane	هذا هو عنوان نقطة نهاية إدارة AWS Bedrock (bedrock.<region>) ولا يمكنه تشغيل الدردشة. اترك عنوان URL فارغًا أو استخدم bedrock-runtime.<region>.amazonaws.com.
 shell.ai.url-error.empty	أدخل عنوان URL.
 shell.ai.url-error.scheme	يجب أن يبدأ عنوان URL بـ https://.
 shell.ai.url-error.no-host	ليس لعنوان URL وجهة.

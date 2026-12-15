@@ -1756,6 +1756,8 @@ shell.ai.dialog.key-env-set	已設定 {name}（不會顯示其值）
 shell.ai.dialog.key-env-unset	未設定 {name}
 shell.ai.url-note	只能使用 https://，或此電腦上的 http://localhost。
 shell.ai.url-note.private	這是私人網路上的位址。請確認傳送的目的地。
+shell.ai.url-note.bedrock	留空以自動使用 bedrock-runtime.<region>.amazonaws.com。請僅填寫執行階段或代理 URL（請勿填寫管理端點 bedrock.<region>）。
+shell.ai.url-note.bedrock-control-plane	這是 AWS Bedrock 管理端點（bedrock.<region>），無法執行聊天。請將 URL 留空或使用 bedrock-runtime.<region>.amazonaws.com。
 shell.ai.url-error.empty	請輸入 URL。
 shell.ai.url-error.scheme	URL 必須以 https:// 開頭。
 shell.ai.url-error.no-host	URL 沒有目的地。

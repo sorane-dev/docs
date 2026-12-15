@@ -97,7 +97,12 @@ impl Service {
             Self::OpenAi | Self::Compat => &["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
             Self::Claude => &["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
             Self::Gemini => &["gemini-flash-latest", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"],
-            Self::Bedrock => &["anthropic.claude-sonnet-5-5", "anthropic.claude-opus-5-5", "anthropic.claude-haiku-5-5", "global.anthropic.claude-fable-5-2"],
+            Self::Bedrock => &[
+                "global.anthropic.claude-sonnet-5-5",
+                "global.anthropic.claude-opus-5-5",
+                "global.anthropic.claude-haiku-5-5",
+                "global.anthropic.claude-fable-5-2",
+            ],
         }
     }
 }
@@ -331,6 +336,64 @@ pub fn uses_responses(connection: &Connection) -> bool {
     }
 }
 
+/// The geographic cross-Region inference profile prefix for an AWS region (`jp`, `au`, `us`, `ca`, `eu`), if any.
+pub fn bedrock_geo_prefix(region: &str) -> Option<&'static str> {
+    match region.trim() {
+        "ap-northeast-1" | "ap-northeast-3" => Some("jp"),
+        "ap-southeast-2" | "ap-southeast-4" => Some("au"),
+        r if r.starts_with("us-east-") || r.starts_with("us-west-") => Some("us"),
+        r if r.starts_with("ca-") => Some("ca"),
+        r if r.starts_with("eu-") => Some("eu"),
+        _ => None,
+    }
+}
+
+/// Built-in Bedrock inference profile candidates tailored to `region` (when configured).
+pub fn bedrock_builtin_models_for_region(region: &str) -> Vec<String> {
+    if let Some(geo) = bedrock_geo_prefix(region) {
+        vec![
+            "global.anthropic.claude-sonnet-5-5".to_string(),
+            format!("{geo}.anthropic.claude-sonnet-5-5"),
+            "global.anthropic.claude-opus-5-5".to_string(),
+            format!("{geo}.anthropic.claude-opus-5-5"),
+            "global.anthropic.claude-haiku-5-5".to_string(),
+            format!("{geo}.anthropic.claude-haiku-5-5"),
+            "global.anthropic.claude-fable-5-2".to_string(),
+        ]
+    } else {
+        Service::Bedrock.builtin_models().iter().map(|m| m.to_string()).collect()
+    }
+}
+
+/// Cross-Region inference profile ID candidates for a bare Bedrock model ID that rejected on-demand throughput.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn bedrock_inference_profile_candidates(model: &str, region: &str) -> Vec<String> {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("arn:")
+        || ["global.", "us.", "eu.", "jp.", "au.", "ca.", "apac.", "us-gov."].iter().any(|p| trimmed.starts_with(p))
+    {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Some(geo) = bedrock_geo_prefix(region) {
+        out.push(format!("{geo}.{trimmed}"));
+    }
+    out.push(format!("global.{trimmed}"));
+    out
+}
+
+/// Swap a `global.` cross-Region inference profile ID to the regional geo prefix (`jp.`, `us.`, ...) for `region`.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn bedrock_swap_global_to_geo(model: &str, region: &str) -> Option<String> {
+    let rest = model.trim().strip_prefix("global.")?;
+    let geo = bedrock_geo_prefix(region)?;
+    Some(format!("{geo}.{rest}"))
+}
+
 /// The address of Bedrock's runtime in a region.
 pub fn bedrock_url(region: &str) -> String {
     format!("https://bedrock-runtime.{region}.{}", super::aws::partition_suffix(region))
@@ -342,6 +405,43 @@ pub(crate) fn bedrock_endpoint(base: &str, region: &str) -> String {
         bedrock_url(region)
     } else {
         base.to_string()
+    }
+}
+
+/// The address of Bedrock's control plane in a region (used for `ListInferenceProfiles`).
+#[cfg(not(target_family = "wasm"))]
+pub fn bedrock_control_url(region: &str) -> String {
+    format!("https://bedrock.{region}.{}", super::aws::partition_suffix(region))
+}
+
+/// Whether `host` is Bedrock's control-plane host (`bedrock.<region>.amazonaws.com[.cn]`), which does not serve `Converse`.
+pub(crate) fn is_bedrock_control_plane_host(host: &str) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    let Some(after_prefix) = lower.strip_prefix("bedrock.") else {
+        return false;
+    };
+    let Some(region) = after_prefix.strip_suffix(".amazonaws.com.cn").or_else(|| after_prefix.strip_suffix(".amazonaws.com")) else {
+        return false;
+    };
+    !region.is_empty() && !region.contains('.') && region.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Corresponding Bedrock control-plane endpoint URL when `base` is blank or points directly at AWS `bedrock-runtime.<region>.amazonaws.com[.cn]`.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn bedrock_control_endpoint(base: &str, region: &str) -> Option<String> {
+    if base.trim().is_empty() {
+        return Some(bedrock_control_url(region));
+    }
+    let checked = check_base_url(base).ok()?;
+    if !checked.url.starts_with("https://") || checked.url != format!("https://{}", checked.host_port) {
+        return None;
+    }
+    let after_prefix = checked.host.strip_prefix("bedrock-runtime.")?;
+    let r = after_prefix.strip_suffix(".amazonaws.com.cn").or_else(|| after_prefix.strip_suffix(".amazonaws.com"))?;
+    if !r.is_empty() && !r.contains('.') && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        Some(bedrock_control_url(r))
+    } else {
+        None
     }
 }
 
@@ -402,6 +502,14 @@ pub struct Connection {
 impl Connection {
     /// What the list shows as the destination: the host (with the port when it has one).
     pub fn host(&self) -> String {
+        if self.service == Service::Bedrock && self.base_url.trim().is_empty() {
+            let region = self.region.trim();
+            return if region.is_empty() {
+                "bedrock-runtime".to_string()
+            } else {
+                bedrock_url(region).trim_start_matches("https://").to_string()
+            };
+        }
         match check_base_url(&self.base_url) {
             Ok(checked) => checked.host_port,
             Err(_) => self.base_url.clone(),
@@ -1521,6 +1629,81 @@ app.ai.connection.c7.model=gemini-flash-latest
                 assert_eq!(key_place("c1"), KeyPlace::Lost, "without the seal file: type the key again");
             }
         }
+    }
+
+    #[test]
+    fn bedrock_inference_profile_and_host_helpers() {
+        for model in Service::Bedrock.builtin_models() {
+            assert!(
+                model.starts_with("global."),
+                "builtin Bedrock model {model} must use cross-Region inference profile prefix"
+            );
+        }
+
+        assert_eq!(bedrock_geo_prefix("ap-northeast-1"), Some("jp"));
+        assert_eq!(bedrock_geo_prefix("ap-northeast-3"), Some("jp"));
+        assert_eq!(bedrock_geo_prefix("ap-southeast-2"), Some("au"));
+        assert_eq!(bedrock_geo_prefix("us-east-1"), Some("us"));
+        assert_eq!(bedrock_geo_prefix("ca-central-1"), Some("ca"));
+        assert_eq!(bedrock_geo_prefix("eu-west-1"), Some("eu"));
+        assert_eq!(bedrock_geo_prefix("sa-east-1"), None);
+
+        let jp_models = bedrock_builtin_models_for_region("ap-northeast-1");
+        assert!(jp_models.iter().any(|m| m == "global.anthropic.claude-sonnet-5-5"));
+        assert!(jp_models.iter().any(|m| m == "jp.anthropic.claude-sonnet-5-5"));
+
+        assert_eq!(
+            bedrock_inference_profile_candidates("anthropic.claude-sonnet-5-5", "ap-northeast-1"),
+            vec![
+                "jp.anthropic.claude-sonnet-5-5".to_string(),
+                "global.anthropic.claude-sonnet-5-5".to_string(),
+            ]
+        );
+        assert!(bedrock_inference_profile_candidates("global.anthropic.claude-sonnet-5-5", "ap-northeast-1").is_empty());
+        assert!(bedrock_inference_profile_candidates("arn:aws:bedrock:ap-northeast-1:123:inference-profile/p", "ap-northeast-1").is_empty());
+        assert_eq!(
+            bedrock_inference_profile_candidates("anthropic.claude-sonnet-5-5", "sa-east-1"),
+            vec!["global.anthropic.claude-sonnet-5-5".to_string()]
+        );
+
+        assert_eq!(
+            bedrock_swap_global_to_geo("global.anthropic.claude-sonnet-5-5", "ap-northeast-1").as_deref(),
+            Some("jp.anthropic.claude-sonnet-5-5")
+        );
+        assert_eq!(bedrock_swap_global_to_geo("jp.anthropic.claude-sonnet-5-5", "ap-northeast-1"), None);
+        assert_eq!(bedrock_swap_global_to_geo("global.anthropic.claude-sonnet-5-5", "sa-east-1"), None);
+
+        assert!(is_bedrock_control_plane_host("bedrock.ap-northeast-1.amazonaws.com"));
+        assert!(is_bedrock_control_plane_host("bedrock.cn-north-1.amazonaws.com.cn"));
+        assert!(!is_bedrock_control_plane_host("bedrock-runtime.ap-northeast-1.amazonaws.com"));
+        assert!(!is_bedrock_control_plane_host("bedrock.ap-northeast-1.example.com"));
+
+        assert_eq!(
+            bedrock_control_endpoint("", "ap-northeast-1").as_deref(),
+            Some("https://bedrock.ap-northeast-1.amazonaws.com")
+        );
+        assert_eq!(
+            bedrock_control_endpoint("https://bedrock-runtime.us-east-1.amazonaws.com", "ap-northeast-1").as_deref(),
+            Some("https://bedrock.us-east-1.amazonaws.com")
+        );
+        assert_eq!(bedrock_control_endpoint("https://proxy.example.com", "ap-northeast-1"), None);
+
+        let conn_no_region = Connection {
+            id: "b1".into(),
+            name: "Bedrock".into(),
+            service: Service::Bedrock,
+            base_url: String::new(),
+            env: None,
+            status: Status::Connected,
+            region: String::new(),
+            aws_profile: String::new(),
+            api_format: ApiFormat::Chat,
+            reasoning: String::new(),
+        };
+        assert_eq!(conn_no_region.host(), "bedrock-runtime");
+
+        let conn_with_region = Connection { region: "ap-northeast-1".into(), ..conn_no_region };
+        assert_eq!(conn_with_region.host(), "bedrock-runtime.ap-northeast-1.amazonaws.com");
     }
 }
 

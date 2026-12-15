@@ -1765,6 +1765,8 @@ shell.ai.dialog.key-env-set	{name} está definida (su valor no se muestra)
 shell.ai.dialog.key-env-unset	{name} no está definida
 shell.ai.url-note	En este equipo solo se puede usar https:// o http://localhost.
 shell.ai.url-note.private	Es una dirección de una red privada. Compruebe a dónde envía.
+shell.ai.url-note.bedrock	Déjelo en blanco para usar bedrock-runtime.<region>.amazonaws.com automáticamente. Introduzca solo una URL de tiempo de ejecución o proxy (no el punto de conexión de administración bedrock.<region>).
+shell.ai.url-note.bedrock-control-plane	Este es el punto de conexión de administración de AWS Bedrock (bedrock.<region>) y no puede ejecutar el chat. Deje la URL en blanco o use bedrock-runtime.<region>.amazonaws.com.
 shell.ai.url-error.empty	Escriba una URL.
 shell.ai.url-error.scheme	La URL debe empezar por https://.
 shell.ai.url-error.no-host	La URL no tiene destino.

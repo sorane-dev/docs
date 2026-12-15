@@ -849,6 +849,9 @@ impl BaseEditor {
         let base_url = match service.fixed_url() {
             Some(fixed) => fixed.to_string(),
             None => match connection::check_base_url(edit.url.read(cx).value().as_ref()) {
+                Ok(checked) if service == Service::Bedrock && connection::is_bedrock_control_plane_host(&checked.host) => {
+                    return Err(text("shell.ai.url-note.bedrock-control-plane"));
+                }
                 Ok(checked) => checked.url,
                 Err(UrlError::Empty) if service == Service::Bedrock => String::new(),
                 Err(error) => return Err(text(url_error_id(&error))),
@@ -954,7 +957,7 @@ impl BaseEditor {
                     TestFor::Button => self.show_alert(text("shell.ai.test.title"), message, cx),
                     TestFor::Save => {
                         let question = format!("{}\n{}", text("shell.ai.save.question"), error.message());
-                        self.ask_with_buttons(text("shell.ai.test.title"), question.into(), text("shell.ai.dialog.save"), text("_shell.cancel"), Rc::new(|e, cx| e.ai_edit_finish_save(cx)), cx);
+                        self.ask_with_buttons_copyable(text("shell.ai.test.title"), question.into(), text("shell.ai.dialog.save"), text("_shell.cancel"), Rc::new(|e, cx| e.ai_edit_finish_save(cx)), cx);
                     }
                 }
             }
@@ -1029,15 +1032,27 @@ impl BaseEditor {
 
         let name_row = text_field_row(text("shell.ai.dialog.name"), transient_text_field(&edit.name).full_width());
         let url_row = text_field_row(text("shell.ai.dialog.url"), transient_text_field(&edit.url).full_width().disabled(fixed_url));
-        let url_note = if fixed_url {
+        let url_note: Option<AnyElement> = if fixed_url {
             None
         } else {
             let typed = edit.url.read(cx).value().to_string();
-            Some(match connection::check_base_url(&typed) {
-                Ok(checked) if checked.private_network => text("shell.ai.url-note.private"),
-                Ok(_) => text("shell.ai.url-note"),
-                Err(UrlError::Empty) => text("shell.ai.url-note"),
-                Err(error) => text(url_error_id(&error)),
+            Some(if service == Service::Bedrock {
+                match connection::check_base_url(&typed) {
+                    Ok(checked) if connection::is_bedrock_control_plane_host(&checked.host) => div()
+                        .text_xs()
+                        .text_color(rgb(0xc5221f))
+                        .child(text("shell.ai.url-note.bedrock-control-plane"))
+                        .into_any_element(),
+                    Ok(checked) if checked.private_network => panel_note(text("shell.ai.url-note.private")).into_any_element(),
+                    Ok(_) | Err(UrlError::Empty) => panel_note(text("shell.ai.url-note.bedrock")).into_any_element(),
+                    Err(error) => panel_note(text(url_error_id(&error))).into_any_element(),
+                }
+            } else {
+                match connection::check_base_url(&typed) {
+                    Ok(checked) if checked.private_network => panel_note(text("shell.ai.url-note.private")).into_any_element(),
+                    Ok(_) | Err(UrlError::Empty) => panel_note(text("shell.ai.url-note")).into_any_element(),
+                    Err(error) => panel_note(text(url_error_id(&error))).into_any_element(),
+                }
             })
         };
 
@@ -1167,7 +1182,7 @@ impl BaseEditor {
             .children(env_row)
             .child(name_row)
             .child(url_row)
-            .children(url_note.map(panel_note))
+            .children(url_note)
             .child(key_row)
             .children(openai_rows)
             .child(test_row);

@@ -1765,6 +1765,8 @@ shell.ai.dialog.key-env-set	{name} est défini (sa valeur n'est pas affichée)
 shell.ai.dialog.key-env-unset	{name} n'est pas défini
 shell.ai.url-note	Sur ce PC, seules les adresses https:// ou http://localhost peuvent être utilisées.
 shell.ai.url-note.private	Il s'agit d'une adresse d'un réseau privé. Vérifiez vers où elle envoie les données.
+shell.ai.url-note.bedrock	Laissez vide pour utiliser automatiquement bedrock-runtime.<region>.amazonaws.com. Saisissez uniquement une URL d'exécution ou de proxy (et non le point de terminaison de gestion bedrock.<region>).
+shell.ai.url-note.bedrock-control-plane	Il s'agit du point de terminaison de gestion AWS Bedrock (bedrock.<region>), qui ne peut pas exécuter le chat. Laissez l'URL vide ou utilisez bedrock-runtime.<region>.amazonaws.com.
 shell.ai.url-error.empty	Saisissez une URL.
 shell.ai.url-error.scheme	L'URL doit commencer par https://.
 shell.ai.url-error.no-host	L'URL n'indique aucune destination.

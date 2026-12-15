@@ -58,11 +58,21 @@ pub struct ToolCall {
     pub args: String,
 }
 
+/// A preserved reasoning block emitted by Bedrock Converse (required alongside `toolUse` on subsequent turns for Claude thinking).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReasoningBlock {
+    pub text: String,
+    pub signature: Option<String>,
+    pub redacted: Option<String>,
+}
+
 /// One turn of the conversation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatMsg {
     pub role: Role,
     pub text: String,
+    /// Reasoning blocks emitted in this turn (preserved on `Assistant` turns when non-empty text or tool calls exist).
+    pub reasoning: Vec<ReasoningBlock>,
     /// The tools an AI turn called.
     pub calls: Vec<ToolCall>,
     /// For a `Tool` turn: the call it answers.
@@ -73,16 +83,19 @@ pub struct ChatMsg {
 
 impl ChatMsg {
     pub fn user(text: impl Into<String>) -> Self {
-        Self { role: Role::User, text: text.into(), calls: Vec::new(), call_id: None, tool_name: None }
+        Self { role: Role::User, text: text.into(), reasoning: Vec::new(), calls: Vec::new(), call_id: None, tool_name: None }
     }
     pub fn assistant(text: impl Into<String>) -> Self {
-        Self { role: Role::Assistant, text: text.into(), calls: Vec::new(), call_id: None, tool_name: None }
+        Self { role: Role::Assistant, text: text.into(), reasoning: Vec::new(), calls: Vec::new(), call_id: None, tool_name: None }
     }
     pub fn assistant_calls(text: impl Into<String>, calls: Vec<ToolCall>) -> Self {
-        Self { role: Role::Assistant, text: text.into(), calls, call_id: None, tool_name: None }
+        Self { role: Role::Assistant, text: text.into(), reasoning: Vec::new(), calls, call_id: None, tool_name: None }
+    }
+    pub fn assistant_turn(text: impl Into<String>, reasoning: Vec<ReasoningBlock>, calls: Vec<ToolCall>) -> Self {
+        Self { role: Role::Assistant, text: text.into(), reasoning, calls, call_id: None, tool_name: None }
     }
     pub fn tool_result(call: &ToolCall, text: impl Into<String>) -> Self {
-        Self { role: Role::Tool, text: text.into(), calls: Vec::new(), call_id: Some(call.id.clone()), tool_name: Some(call.name.clone()) }
+        Self { role: Role::Tool, text: text.into(), reasoning: Vec::new(), calls: Vec::new(), call_id: Some(call.id.clone()), tool_name: Some(call.name.clone()) }
     }
 }
 
@@ -423,6 +436,8 @@ impl SseParser {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Piece {
     Text(String),
+    /// A piece of Bedrock Converse reasoningContent (accumulated per `index` and persisted across tool rounds).
+    Reasoning { index: usize, text: Option<String>, signature: Option<String>, redacted: Option<String> },
     /// A piece of a tool call: `index` says which call; the id and the name come with the first piece, the arguments in fragments (Gemini
     /// gives a whole call at once).
     Call { index: usize, id: Option<String>, name: Option<String>, args: String },
@@ -501,6 +516,8 @@ pub fn parse_event(service: Service, data: &str) -> Vec<Piece> {
 #[derive(Debug)]
 pub enum Item {
     Text(String),
+    /// A completed Bedrock Converse reasoning block emitted right before `Done`.
+    Reasoning(ReasoningBlock),
     /// The answer is complete; the tools it called, when it called any (an answer that calls tools is not over: their results go back).
     Done(Vec<ToolCall>),
     /// It could not be had (nothing more comes).
@@ -615,7 +632,16 @@ pub fn start(target: &Target, messages: &[ChatMsg]) -> Result<Stream, TestError>
         }
         Plan::OpenAi(OpenAiSpec { base: checked.url.clone(), model: target.model.clone(), key: target.key.clone(), messages: messages.to_vec(), tools: target.tools.clone(), options, switched: false, dropped_reasoning: false, guide: target.guide.clone(), web_search: web })
     } else if target.service == Service::Bedrock {
-        Plan::Bedrock { base: checked, model: target.model.clone(), region: target.region.clone(), aws_profile: target.aws_profile.clone(), body: bedrock_body(messages, &target.tools, &target.guide) }
+        Plan::Bedrock {
+            base: checked,
+            model: target.model.clone(),
+            region: target.region.clone(),
+            aws_profile: target.aws_profile.clone(),
+            body: bedrock_body(messages, &target.tools, &target.guide),
+            fallback_models: Vec::new(),
+            tried_fallbacks: false,
+            first_failure: None,
+        }
     } else {
         Plan::Ready(stream_request(target.service, &checked.url, &target.model, &target.key, messages, &target.tools, &target.guide, web))
     };
@@ -654,7 +680,16 @@ enum Plan {
     /// An OpenAI-compatible send: the request is made from this each time (it is made again when the service's answer says what to change).
     OpenAi(OpenAiSpec),
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
-    Bedrock { base: super::connection::CheckedUrl, model: String, region: String, aws_profile: String, body: String },
+    Bedrock {
+        base: super::connection::CheckedUrl,
+        model: String,
+        region: String,
+        aws_profile: String,
+        body: String,
+        fallback_models: Vec<String>,
+        tried_fallbacks: bool,
+        first_failure: Option<(String, u32, String)>,
+    },
 }
 
 /// An OpenAI-compatible send.
@@ -804,6 +839,24 @@ fn bedrock_body(messages: &[ChatMsg], tools: &[ToolDef], guide: &str) -> String 
             }
             Role::Assistant => {
                 let mut blocks: Vec<Value> = Vec::new();
+                if !m.text.is_empty() || !m.calls.is_empty() {
+                    for r in &m.reasoning {
+                        if let Some(redacted) = r.redacted.as_deref().filter(|s| !s.is_empty()) {
+                            blocks.push(json!({"reasoningContent": {"redactedContent": redacted}}));
+                        } else {
+                            let mut rt = serde_json::Map::new();
+                            if !r.text.is_empty() {
+                                rt.insert("text".into(), json!(r.text));
+                            }
+                            if let Some(sig) = r.signature.as_deref().filter(|s| !s.is_empty()) {
+                                rt.insert("signature".into(), json!(sig));
+                            }
+                            if !rt.is_empty() {
+                                blocks.push(json!({"reasoningContent": {"reasoningText": rt}}));
+                            }
+                        }
+                    }
+                }
                 if !m.text.is_empty() {
                     blocks.push(json!({"text": m.text}));
                 }
@@ -913,6 +966,9 @@ enum Attempt {
     Done,
     /// The answer came (a 2xx and the answer was given to the screen): the model asked is known to work.
     Answered,
+    /// A Bedrock Converse response finished: update `last_model` first, then emit `Reasoning` + `Done` so round-2 sees the working fallback profile.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    BedrockAnswered { reasoning: Vec<ReasoningBlock>, calls: Vec<ToolCall> },
     /// The service refused it with this status and body, before any of the answer: the caller may change the request.
     Http { status: u32, body: String },
 }
@@ -923,7 +979,7 @@ fn run(service: Service, model: &str, key: &str, plan: Plan, tx: Sender<Item>, c
     let mut plan = plan;
     let mut busy = 0;
     let mut pauses = 0;
-    for _ in 0..3 + super::client::BUSY_RETRIES + MAX_PAUSES {
+    for _ in 0..5 + super::client::BUSY_RETRIES + MAX_PAUSES {
         let responses = matches!(&plan, Plan::OpenAi(spec) if spec.options.responses);
         match run_once(service, model, key, &plan, responses, &tx, &cancel, &shared) {
             Attempt::Done => return,
@@ -945,6 +1001,25 @@ fn run(service: Service, model: &str, key: &str, plan: Plan, tx: Sender<Item>, c
                 }
                 return;
             }
+            Attempt::BedrockAnswered { reasoning, calls } => {
+                if let Some((id, _)) = &learn
+                    && let Plan::Bedrock { model: active, .. } = &plan
+                    && !active.is_empty()
+                    && super::connection::last_model(id) != *active
+                {
+                    super::connection::set_last_model(id, active);
+                }
+                for block in reasoning {
+                    if !block.text.is_empty()
+                        || block.signature.as_deref().is_some_and(|s| !s.is_empty())
+                        || block.redacted.as_deref().is_some_and(|s| !s.is_empty())
+                    {
+                        let _ = tx.send(Item::Reasoning(block));
+                    }
+                }
+                let _ = tx.send(Item::Done(calls));
+                return;
+            }
             Attempt::Http { status, body } => {
                 // The service is busy (503): the same send again after a short wait, a few times; the wait ends at once when the send is stopped.
                 if let Some(wait) = super::client::busy_wait(status, busy) {
@@ -964,6 +1039,24 @@ fn run(service: Service, model: &str, key: &str, plan: Plan, tx: Sender<Item>, c
                     if let Some(next) = retry_for(spec, status, &body) {
                         plan = Plan::OpenAi(next);
                         continue;
+                    }
+                }
+                if let Plan::Bedrock { model: bedrock_model, region, aws_profile, fallback_models, tried_fallbacks, first_failure, .. } = &mut plan {
+                    if !*tried_fallbacks && super::aws::is_bedrock_inference_profile_required(status, &body) {
+                        *tried_fallbacks = true;
+                        let resolved_region = super::aws::region_for_profile(region, aws_profile, &super::aws::SystemSource);
+                        *fallback_models = super::connection::bedrock_inference_profile_candidates(bedrock_model, &resolved_region);
+                        if !fallback_models.is_empty() {
+                            *first_failure = Some((bedrock_model.clone(), status, body.clone()));
+                        }
+                    }
+                    if !fallback_models.is_empty() {
+                        *bedrock_model = fallback_models.remove(0);
+                        continue;
+                    }
+                    if let Some((orig_model, orig_status, orig_body)) = first_failure.take() {
+                        let _ = tx.send(Item::Error(http_failure_for(orig_status, &orig_body, key, &orig_model)));
+                        return;
                     }
                 }
                 if service == Service::Gemini && status == 400 && super::client::is_interactions_only(&body) {
@@ -989,9 +1082,17 @@ fn bedrock_stream_error(model: &str, summary: &'static str, detail: String) -> T
 
 #[cfg(not(target_family = "wasm"))]
 fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bool, tx: &Sender<Item>, cancel: &Arc<AtomicBool>, shared: &Arc<Mutex<Option<std::process::Child>>>) -> Attempt {
-    if let Plan::Bedrock { base, model: bedrock_model, region, aws_profile, body } = plan {
+    if let Plan::Bedrock { base, model: bedrock_model, region, aws_profile, body, .. } = plan {
         use super::aws::{self, CredentialsError, SystemSource};
         let region = aws::region_for_profile(region, aws_profile, &SystemSource);
+        if super::connection::is_bedrock_control_plane_host(&base.host) {
+            let _ = tx.send(Item::Error(bedrock_stream_error(
+                bedrock_model,
+                "shell.ai.error.address",
+                format!("{} (management endpoint; leave URL blank or use {})", base.url, super::connection::bedrock_url(&region)),
+            )));
+            return Attempt::Done;
+        }
         let request = match aws::bedrock_request(base, bedrock_model, "converse-stream", &region, aws_profile, body.clone(), true, crate::clock::unix_millis() / 1000, &SystemSource) {
             Ok(request) => request,
             Err(error) => {
@@ -1012,6 +1113,12 @@ fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bo
             }
         };
         let status = response.status().as_u16() as u32;
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
         if !(200..300).contains(&status) {
             let mut raw = Vec::new();
             let mut chunk = [0u8; 4096];
@@ -1041,6 +1148,7 @@ fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bo
         let mut had_text = false;
         let mut chunk = [0u8; 4096];
         let mut calls: Vec<ToolCall> = Vec::new();
+        let mut reasoning: Vec<ReasoningBlock> = Vec::new();
         loop {
             if cancel.load(Ordering::SeqCst) {
                 return Attempt::Done;
@@ -1062,6 +1170,21 @@ fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bo
                             Piece::Text(text) => {
                                 had_text = true;
                                 let _ = tx.send(Item::Text(text));
+                            }
+                            Piece::Reasoning { index, text, signature, redacted } => {
+                                while reasoning.len() <= index {
+                                    reasoning.push(ReasoningBlock { text: String::new(), signature: None, redacted: None });
+                                }
+                                let block = &mut reasoning[index];
+                                if let Some(t) = text {
+                                    block.text.push_str(&t);
+                                }
+                                if let Some(sig) = signature {
+                                    block.signature.get_or_insert_with(String::new).push_str(&sig);
+                                }
+                                if let Some(red) = redacted {
+                                    block.redacted.get_or_insert_with(String::new).push_str(&red);
+                                }
                             }
                             Piece::Call { index, id, name, args } => {
                                 while calls.len() <= index {
@@ -1094,8 +1217,22 @@ fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bo
             return Attempt::Done;
         }
         if !finished {
-            let reason = if !frames.is_empty() {
-                format!("Bedrock Converse stream ended before messageStop ({} unparsed bytes)", frames.len())
+            let reason = if let Some(coral) = (!frames.is_empty())
+                .then(|| aws::parse_bedrock_coral_error(&String::from_utf8_lossy(&frames)))
+                .flatten()
+            {
+                format!(
+                    "{coral} (use {} or leave URL blank; Bedrock Converse stream ended before messageStop)",
+                    super::connection::bedrock_url(&region)
+                )
+            } else if !frames.is_empty() {
+                let ct = if content_type.is_empty() { "unknown content-type" } else { content_type.as_str() };
+                let preview: String = String::from_utf8_lossy(&frames).trim().chars().take(160).collect();
+                if preview.is_empty() {
+                    format!("Bedrock Converse stream ended before messageStop ({ct}; {} unparsed bytes)", frames.len())
+                } else {
+                    format!("Bedrock Converse stream ended before messageStop ({ct}, {} unparsed bytes): {preview}", frames.len())
+                }
             } else {
                 "Bedrock Converse stream ended before messageStop".to_string()
             };
@@ -1112,8 +1249,7 @@ fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bo
             let _ = tx.send(Item::Error(bedrock_stream_error(bedrock_model, "shell.ai.error.service", "Bedrock Converse stream returned an empty response".to_string())));
             return Attempt::Done;
         }
-        let _ = tx.send(Item::Done(calls));
-        return Attempt::Answered;
+        return Attempt::BedrockAnswered { reasoning, calls };
     }
     let request = match plan {
         Plan::Ready(request) => request.clone(),
@@ -1151,6 +1287,7 @@ fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bo
                         emitted = true;
                         let _ = tx.send(Item::Text(text));
                     }
+                    Piece::Reasoning { .. } => {}
                     Piece::Call { index, id, name, args } => {
                         emitted = true;
                         // Gemini gives whole calls, each event numbering its own: they are numbered here, one after another.
@@ -1275,6 +1412,7 @@ async fn run_wasm(
                 }
                 return;
             }
+            Attempt::BedrockAnswered { .. } => return,
             Attempt::Http { status, body } => {
                 if let Some(wait) = super::client::busy_wait(status, busy) {
                     busy += 1;
@@ -1350,6 +1488,7 @@ async fn run_once_wasm(
                     emitted = true;
                     let _ = tx.send(Item::Text(text));
                 }
+                Piece::Reasoning { .. } => {}
                 Piece::Call { index, id, name, args } => {
                     emitted = true;
                     let index = if service == Service::Gemini {
@@ -1485,6 +1624,7 @@ mod tests {
         while let Ok(item) = stream.rx.recv_timeout(Duration::from_secs(20)) {
             match item {
                 Item::Text(t) => text.push_str(&t),
+                Item::Reasoning(_) => {}
                 Item::Done(_) => {
                     done = true;
                     break;
@@ -1703,7 +1843,7 @@ mod tests {
             match item {
                 Item::Done(calls) => return calls,
                 Item::Error(error) => panic!("{error:?}"),
-                Item::Text(_) => {}
+                Item::Text(_) | Item::Reasoning(_) => {}
             }
         }
         panic!("no end");
@@ -1832,6 +1972,7 @@ mod tests {
         while let Ok(item) = stream.rx.recv_timeout(Duration::from_secs(20)) {
             match item {
                 Item::Text(t) => text.push_str(&t),
+                Item::Reasoning(_) => {}
                 Item::Done(c) => {
                     calls = c;
                     break;
@@ -1999,5 +2140,55 @@ mod tests {
         assert!(specs[0]["toolSpec"].get("description").is_none(), "empty description must be omitted: {}", specs[0]);
         assert!(specs[0]["toolSpec"]["inputSchema"]["json"].is_object());
         assert_eq!(specs[1]["toolSpec"]["description"], "Replace text");
+    }
+
+    #[test]
+    fn bedrock_body_preserves_reasoning_content_and_skips_reasoning_only_turns() {
+        let call = ToolCall { id: "tu-1".into(), name: "docx_get_text".into(), args: r#"{"offset":0}"#.into() };
+        let messages = vec![
+            ChatMsg::user("go"),
+            ChatMsg::assistant_turn(
+                "",
+                vec![
+                    ReasoningBlock { text: "thinking".into(), signature: Some("sig-1".into()), redacted: None },
+                    ReasoningBlock { text: String::new(), signature: None, redacted: Some("red-blob".into()) },
+                ],
+                vec![call.clone()],
+            ),
+            ChatMsg::tool_result(&call, "{\"ok\":true}"),
+            // Reasoning-only turn (no text and no tool calls) must be omitted.
+            ChatMsg::assistant_turn(
+                "",
+                vec![ReasoningBlock { text: "orphan".into(), signature: Some("sig-0".into()), redacted: None }],
+                Vec::new(),
+            ),
+            ChatMsg::assistant_turn(
+                "done",
+                vec![ReasoningBlock { text: "summary".into(), signature: None, redacted: None }],
+                Vec::new(),
+            ),
+        ];
+        let parsed: serde_json::Value = serde_json::from_str(&bedrock_body(&messages, &[], "")).unwrap();
+        let turns = parsed["messages"].as_array().unwrap();
+        assert_eq!(turns.len(), 4, "{parsed}");
+        assert_eq!(turns[1]["role"], "assistant");
+        assert_eq!(
+            turns[1]["content"][0],
+            serde_json::json!({"reasoningContent": {"reasoningText": {"text": "thinking", "signature": "sig-1"}}})
+        );
+        assert_eq!(
+            turns[1]["content"][1],
+            serde_json::json!({"reasoningContent": {"redactedContent": "red-blob"}})
+        );
+        assert_eq!(turns[1]["content"][2]["toolUse"]["toolUseId"], "tu-1");
+        assert_eq!(turns[2]["role"], "user");
+        assert_eq!(turns[3]["role"], "assistant");
+        assert_eq!(
+            turns[3]["content"],
+            serde_json::json!([
+                {"reasoningContent": {"reasoningText": {"text": "summary"}}},
+                {"text": "done"}
+            ])
+        );
     }
 }

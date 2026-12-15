@@ -1756,6 +1756,8 @@ shell.ai.dialog.key-env-set	{name}이(가) 설정되어 있습니다(값은 표�
 shell.ai.dialog.key-env-unset	{name}이(가) 설정되어 있지 않습니다
 shell.ai.url-note	이 PC에서는 https:// 또는 http://localhost만 사용할 수 있습니다.
 shell.ai.url-note.private	사설 네트워크의 주소입니다. 어디로 보내는지 확인하십시오.
+shell.ai.url-note.bedrock	비워 두면 bedrock-runtime.<region>.amazonaws.com을 자동으로 사용합니다. 입력하는 경우 런타임 또는 프록시 URL만 지정하세요(관리용 bedrock.<region> 엔드포인트 제외).
+shell.ai.url-note.bedrock-control-plane	이 URL은 AWS Bedrock 관리용 엔드포인트(bedrock.<region>)이므로 채팅을 실행할 수 없습니다. URL을 비워 두거나 bedrock-runtime.<region>.amazonaws.com을 사용하세요.
 shell.ai.url-error.empty	URL을 입력하십시오.
 shell.ai.url-error.scheme	URL은 https://로 시작해야 합니다.
 shell.ai.url-error.no-host	URL에 대상이 없습니다.

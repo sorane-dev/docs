@@ -2500,6 +2500,8 @@ shell.ai.dialog.key-env-set	{name} が設定されています（値は表示し
 shell.ai.dialog.key-env-unset	{name} が設定されていません
 shell.ai.url-note	https:// か、この PC 上の http://localhost だけ使えます。
 shell.ai.url-note.private	社内のネットワークのアドレスです。送り先を確かめてください。
+shell.ai.url-note.bedrock	空欄のままにすると bedrock-runtime.<region>.amazonaws.com を自動で使います。入力する場合はランタイムまたはプロキシの URL を指定してください（管理用の bedrock.<region> は指定できません）。
+shell.ai.url-note.bedrock-control-plane	この URL は AWS Bedrock の管理用エンドポイント（bedrock.<region>）のためチャットできません。空欄にするか bedrock-runtime.<region>.amazonaws.com を指定してください。
 shell.ai.url-error.empty	URL を入力してください。
 shell.ai.url-error.scheme	URL は https:// で始めてください。
 shell.ai.url-error.no-host	URL に接続先がありません。

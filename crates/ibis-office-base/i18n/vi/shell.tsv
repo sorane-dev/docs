@@ -1756,6 +1756,8 @@ shell.ai.dialog.key-env-set	{name} đã được đặt (giá trị không hiể
 shell.ai.dialog.key-env-unset	{name} chưa được đặt
 shell.ai.url-note	Trên máy tính này chỉ dùng được https:// hoặc http://localhost.
 shell.ai.url-note.private	Đây là địa chỉ trong mạng riêng. Hãy kiểm tra nơi dữ liệu được gửi tới.
+shell.ai.url-note.bedrock	Để trống để tự động dùng bedrock-runtime.<region>.amazonaws.com. Chỉ nhập URL runtime hoặc proxy (không nhập điểm cuối quản lý bedrock.<region>).
+shell.ai.url-note.bedrock-control-plane	Đây là điểm cuối quản lý AWS Bedrock (bedrock.<region>) và không thể chạy trò chuyện. Hãy để trống URL hoặc dùng bedrock-runtime.<region>.amazonaws.com.
 shell.ai.url-error.empty	Nhập URL.
 shell.ai.url-error.scheme	URL phải bắt đầu bằng https://.
 shell.ai.url-error.no-host	URL không có đích.

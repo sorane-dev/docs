@@ -1774,6 +1774,8 @@ shell.ai.dialog.key-env-set	{name} מוגדר (ערכו אינו מוצג)
 shell.ai.dialog.key-env-unset	{name} אינו מוגדר
 shell.ai.url-note	במחשב זה ניתן להשתמש רק ב-https:// או ב-http://localhost.
 shell.ai.url-note.private	זוהי כתובת ברשת פרטית. בדוק לאן היא שולחת.
+shell.ai.url-note.bedrock	השאר ריק כדי להשתמש אוטומטית ב-bedrock-runtime.<region>.amazonaws.com. הזן רק כתובת URL של זמן ריצה או פרוקסי (ולא את נקודת הקצה לניהול bedrock.<region>).
+shell.ai.url-note.bedrock-control-plane	זוהי נקודת הקצה לניהול של AWS Bedrock (bedrock.<region>) ואינה יכולה להפעיל צ'אט. השאר את כתובת ה-URL ריקה או השתמש ב-bedrock-runtime.<region>.amazonaws.com.
 shell.ai.url-error.empty	הזן כתובת URL.
 shell.ai.url-error.scheme	כתובת ה-URL חייבת להתחיל ב-https://.
 shell.ai.url-error.no-host	בכתובת ה-URL אין יעד.

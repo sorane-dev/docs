@@ -1756,6 +1756,8 @@ shell.ai.dialog.key-env-set	{name} sudah diatur (nilainya tidak ditampilkan)
 shell.ai.dialog.key-env-unset	{name} belum diatur
 shell.ai.url-note	Di PC ini hanya https:// atau http://localhost yang dapat digunakan.
 shell.ai.url-note.private	Ini adalah alamat di jaringan privat. Periksa ke mana data dikirim.
+shell.ai.url-note.bedrock	Biarkan kosong untuk menggunakan bedrock-runtime.<region>.amazonaws.com secara otomatis. Masukkan hanya URL runtime atau proxy (bukan titik akhir manajemen bedrock.<region>).
+shell.ai.url-note.bedrock-control-plane	Ini adalah titik akhir manajemen AWS Bedrock (bedrock.<region>) dan tidak dapat menjalankan chat. Biarkan URL kosong atau gunakan bedrock-runtime.<region>.amazonaws.com.
 shell.ai.url-error.empty	Masukkan URL.
 shell.ai.url-error.scheme	URL harus diawali dengan https://.
 shell.ai.url-error.no-host	URL tidak memiliki tujuan.

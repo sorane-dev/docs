@@ -49,6 +49,7 @@ pub fn forget(id: &str) {
 pub fn choices(connection: &Connection) -> Vec<String> {
     let list: Vec<String> = match known(&connection.id) {
         Some(Models::Ready(list)) if !list.is_empty() => list,
+        _ if connection.service == Service::Bedrock => connection::bedrock_builtin_models_for_region(&connection.region),
         _ => connection.service.builtin_models().iter().map(|m| m.to_string()).collect(),
     };
     // The models the service refused for the chat are not offered (as long as another is left); Gemini's with a free tier come first (`client::ordered_models`).
@@ -68,6 +69,7 @@ pub fn model_in_use(connection: &Connection, default: &str) -> String {
 impl BaseEditor {
     /// Ask for the models of the connection when they are not known or are old (in the background; the panel is drawn again when they come).
     pub(crate) fn ai_models_ensure(&mut self, connection: &Connection, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
         if connection.service == Service::Bedrock {
             return;
         }

@@ -1441,6 +1441,14 @@ pub fn converse_pieces(frame: &Frame) -> Vec<super::chat::Piece> {
     match frame.kind.as_str() {
         "contentBlockDelta" => {
             let mut out = Vec::new();
+            if let Some(rc) = value.pointer("/delta/reasoningContent") {
+                let text = rc.get("text").and_then(|t| t.as_str()).filter(|t| !t.is_empty()).map(str::to_string);
+                let signature = rc.get("signature").and_then(|s| s.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
+                let redacted = rc.get("redactedContent").and_then(|r| r.as_str()).filter(|r| !r.is_empty()).map(str::to_string);
+                if text.is_some() || signature.is_some() || redacted.is_some() {
+                    out.push(Piece::Reasoning { index, text, signature, redacted });
+                }
+            }
             if let Some(text) = value.pointer("/delta/text").and_then(|t| t.as_str()).filter(|t| !t.is_empty()) {
                 out.push(Piece::Text(text.to_string()));
             }
@@ -1473,6 +1481,61 @@ pub fn converse_pieces(frame: &Frame) -> Vec<super::chat::Piece> {
     }
 }
 
+/// Parse an AWS Coral JSON error payload (including HTTP 200 `Output.__type` from control-plane endpoints).
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn parse_bedrock_coral_error(body: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    if let Some(kind) = value.pointer("/Output/__type").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        return Some(kind.to_string());
+    }
+    if value.pointer("/output/message").is_none()
+        && let Some(kind) = value.get("__type").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+    {
+        return Some(kind.to_string());
+    }
+    None
+}
+
+/// Whether Bedrock returned HTTP 400 indicating the bare model ID requires a cross-Region inference profile.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn is_bedrock_inference_profile_required(status: u32, body: &str) -> bool {
+    if status != 400 {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    lower.contains("on-demand throughput isn't supported")
+        || (lower.contains("on-demand throughput") && lower.contains("inference profile"))
+}
+
+/// Parse an AWS Bedrock `ListInferenceProfiles` (`GET /inference-profiles`) response into active profile IDs and next pagination token.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn parse_bedrock_inference_profiles(body: &str) -> (Vec<String>, Option<String>) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return (Vec::new(), None);
+    };
+    let ids = value
+        .get("inferenceProfileSummaries")
+        .and_then(|s| s.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.get("status").and_then(|s| s.as_str()).is_none_or(|s| s == "ACTIVE"))
+                .filter_map(|item| item.get("inferenceProfileId").and_then(|id| id.as_str()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let next = value
+        .get("nextToken")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    (ids, next)
+}
+
 /// The region a Bedrock connection signs for: the one typed, else `AWS_REGION` or `AWS_DEFAULT_REGION`, else the profile's `region`, else `us-east-1`.
 pub fn region_or_default(typed: &str, source: &dyn AwsSource) -> String {
     region_for_profile(typed, "", source)
@@ -1482,6 +1545,46 @@ fn base_path_prefix(base: &super::connection::CheckedUrl) -> &str {
     let after_scheme = base.url.split_once("://").map(|(_, rest)| rest).unwrap_or("");
     let tail = after_scheme.strip_prefix(&base.host_port).unwrap_or("");
     tail.split(['?', '#']).next().unwrap_or("").trim_end_matches('/')
+}
+
+/// Sign a `GET` request to Bedrock's control plane (e.g. `ListInferenceProfiles`).
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn bedrock_control_get_request(
+    base: &super::connection::CheckedUrl,
+    path: &str,
+    query: &str,
+    region: &str,
+    profile: &str,
+    now_secs: u64,
+    source: &dyn AwsSource,
+) -> Result<super::client::Request, CredentialsError> {
+    let prefix = base.url.trim_end_matches('/');
+    let url = if query.is_empty() {
+        format!("{prefix}{path}")
+    } else {
+        format!("{prefix}{path}?{query}")
+    };
+    if profile.trim().is_empty()
+        && let Some(token) = source.var("AWS_BEARER_TOKEN_BEDROCK")
+    {
+        return Ok(super::client::Request {
+            method: "GET",
+            url,
+            headers: vec![("Authorization".to_string(), format!("Bearer {token}"))],
+            body: None,
+            max_seconds: 15,
+            stream: false,
+        });
+    }
+    let http = |method: &str, url: &str, headers: &[(String, String)], req_body: Option<&[u8]>| -> Result<(u32, String), String> {
+        http_exchange(method, url, headers, req_body, Duration::from_secs(20))
+    };
+    let explicit = (!profile.trim().is_empty()).then_some(profile);
+    let credentials = resolve_for_profile(source, explicit, &http, now_secs)?;
+    let full_path = format!("{}{path}", base_path_prefix(base));
+    let host = canonical_host(base);
+    let headers = sign_v4("GET", &host, &full_path, query, &[], b"", region, "bedrock", &credentials, &amz_date(now_secs));
+    Ok(super::client::Request { method: "GET", url, headers, body: None, max_seconds: 15, stream: false })
 }
 
 /// The signed request of one Bedrock operation (`converse-stream`, `converse`): the credentials are resolved now (the environment, the profile, STS `AssumeRole`, the SSO login),
@@ -1724,6 +1827,7 @@ mod tests {
             while let Ok(item) = stream.rx.recv_timeout(std::time::Duration::from_secs(20)) {
                 match item {
                     Item::Text(t) => text.push_str(&t),
+                    Item::Reasoning(_) => {}
                     Item::Done(c) => {
                         calls = c;
                         break;
@@ -2463,6 +2567,7 @@ sso_region = ap-northeast-1
             while let Ok(item) = stream.rx.recv_timeout(std::time::Duration::from_secs(20)) {
                 match item {
                     Item::Text(t) => texts.push_str(&t),
+                    Item::Reasoning(_) => {}
                     Item::Done(_) => {
                         saw_done = true;
                         break;
@@ -2517,6 +2622,253 @@ sso_region = ap-northeast-1
         let err = err.expect(":message-type error must surface");
         assert_eq!(err.summary, "shell.ai.error.service");
         assert!(err.detail.contains("throttlingException") && err.detail.contains("Rate exceeded"), "{}", err.detail);
+
+        // SAFETY: as above.
+        unsafe {
+            for name in ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"] {
+                std::env::remove_var(name);
+            }
+        }
+    }
+
+    #[test]
+    fn bedrock_coral_profiles_retry_and_reasoning_tests() {
+        let _env = crate::ai::connection::tests::isolated("bedrock-profiles-retry");
+        let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::ai::chat::{self, ChatMsg, Item, OpenAiOptions, Piece, ReasoningBlock, Target};
+        use crate::ai::client::{self, TestTarget, fake::{FakeAi, Recorded}};
+        use crate::ai::connection::{self, ApiFormat, Connection, Service, Status};
+        use std::sync::Arc;
+
+        // SAFETY: tests mutating AWS_* environment variables hold `ENV`.
+        unsafe {
+            std::env::set_var("AWS_ACCESS_KEY_ID", "AKIDRETRY");
+            std::env::set_var("AWS_SECRET_ACCESS_KEY", "SECRET-RETRY-KEY");
+            std::env::set_var("AWS_SESSION_TOKEN", "TOK-RETRY");
+            std::env::remove_var("AWS_PROFILE");
+            std::env::remove_var("AWS_BEARER_TOKEN_BEDROCK");
+        }
+
+        // 1) Coral JSON error detection (90-byte UnknownOperationException vs normal Converse output).
+        let coral_90 = r#"{"Output":{"__type":"com.amazon.coral.service#UnknownOperationException"},"Version":"1.0"}"#;
+        assert_eq!(coral_90.len(), 90);
+        assert_eq!(
+            parse_bedrock_coral_error(coral_90).as_deref(),
+            Some("com.amazon.coral.service#UnknownOperationException")
+        );
+        assert_eq!(
+            parse_bedrock_coral_error(r#"{"output":{"message":{"role":"assistant","content":[{"text":"ok"}]}}}"#),
+            None
+        );
+
+        // 2) Inference profile required (400 vs 403).
+        assert!(is_bedrock_inference_profile_required(
+            400,
+            "Invocation of model ID anthropic.claude-sonnet-5-5 with on-demand throughput isn't supported. Retry with an inference profile."
+        ));
+        assert!(!is_bedrock_inference_profile_required(403, "on-demand throughput isn't supported"));
+
+        // 3) Parse ListInferenceProfiles filtering active items and returning nextToken.
+        let (ids, next) = parse_bedrock_inference_profiles(
+            r#"{"inferenceProfileSummaries":[
+                {"inferenceProfileId":"jp.anthropic.claude-sonnet-5-5","status":"ACTIVE"},
+                {"inferenceProfileId":"old.inactive.model","status":"INACTIVE"},
+                {"inferenceProfileId":"global.anthropic.claude-opus-5-5"}
+            ],"nextToken":"page-2"}"#,
+        );
+        assert_eq!(ids, vec!["jp.anthropic.claude-sonnet-5-5", "global.anthropic.claude-opus-5-5"]);
+        assert_eq!(next.as_deref(), Some("page-2"));
+
+        // 4) test_bedrock rejects control-plane host without hitting network.
+        let cp_err = client::test_connection(&TestTarget {
+            service: Service::Bedrock,
+            base_url: "https://bedrock.ap-northeast-1.amazonaws.com".into(),
+            model: "global.anthropic.claude-sonnet-5-5".into(),
+            key: String::new(),
+            region: "ap-northeast-1".into(),
+            aws_profile: String::new(),
+            format: ApiFormat::Chat,
+            connection_id: None,
+            max_seconds: 5,
+        })
+        .unwrap_err();
+        assert_eq!(cp_err.summary, "shell.ai.error.address");
+        assert!(cp_err.detail.contains("management endpoint"), "{}", cp_err.detail);
+
+        // 5) test_bedrock rejects HTTP 200 Coral error.
+        let coral_fake = FakeAi::start(Arc::new(move |_: &Recorded| (200, coral_90.into(), vec![])));
+        let coral_err = client::test_connection(&TestTarget {
+            service: Service::Bedrock,
+            base_url: coral_fake.url(),
+            model: "global.anthropic.claude-sonnet-5-5".into(),
+            key: String::new(),
+            region: "ap-northeast-1".into(),
+            aws_profile: String::new(),
+            format: ApiFormat::Chat,
+            connection_id: None,
+            max_seconds: 5,
+        })
+        .unwrap_err();
+        assert_eq!(coral_err.summary, "shell.ai.error.service");
+        assert!(coral_err.detail.contains("UnknownOperationException"), "{}", coral_err.detail);
+
+        // 6) test_bedrock retries bare model on 400 inference-profile error and updates last_model.
+        let conn = Connection {
+            id: "bedrock-retry-test".into(),
+            name: "Bedrock Retry".into(),
+            service: Service::Bedrock,
+            base_url: String::new(),
+            env: None,
+            status: Status::Connected,
+            region: "ap-northeast-1".into(),
+            aws_profile: String::new(),
+            api_format: ApiFormat::Chat,
+            reasoning: String::new(),
+        };
+        connection::save(&conn);
+
+        let retry_fake = FakeAi::start(Arc::new(|r: &Recorded| {
+            if r.path.contains("/model/anthropic.claude-sonnet-5-5/converse") {
+                (
+                    400,
+                    r#"{"message":"Invocation of model ID anthropic.claude-sonnet-5-5 with on-demand throughput isn't supported."}"#.into(),
+                    vec![],
+                )
+            } else {
+                (
+                    200,
+                    r#"{"output":{"message":{"role":"assistant","content":[{"text":"ok"}]}}}"#.into(),
+                    vec![],
+                )
+            }
+        }));
+        let ok = client::test_connection(&TestTarget {
+            service: Service::Bedrock,
+            base_url: retry_fake.url(),
+            model: "anthropic.claude-sonnet-5-5".into(),
+            key: String::new(),
+            region: "ap-northeast-1".into(),
+            aws_profile: String::new(),
+            format: ApiFormat::Chat,
+            connection_id: Some(conn.id.clone()),
+            max_seconds: 5,
+        })
+        .expect("test_bedrock should succeed after retrying jp. profile");
+        assert_eq!(ok.model, "jp.anthropic.claude-sonnet-5-5");
+        assert_eq!(connection::last_model(&conn.id), "jp.anthropic.claude-sonnet-5-5");
+
+        // 7) converse_pieces parses reasoningContent (text + signature and redactedContent).
+        let event_frame = |kind: &str, payload: &str| {
+            let headers = [(":message-type", "event"), (":event-type", kind), (":content-type", "application/json")];
+            let mut raw_h = Vec::new();
+            for (name, val) in headers {
+                raw_h.push(name.len() as u8);
+                raw_h.extend_from_slice(name.as_bytes());
+                raw_h.push(7);
+                raw_h.extend_from_slice(&(val.len() as u16).to_be_bytes());
+                raw_h.extend_from_slice(val.as_bytes());
+            }
+            let total = 12 + raw_h.len() + payload.len() + 4;
+            let mut out = Vec::new();
+            out.extend_from_slice(&(total as u32).to_be_bytes());
+            out.extend_from_slice(&(raw_h.len() as u32).to_be_bytes());
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            out.extend_from_slice(&raw_h);
+            out.extend_from_slice(payload.as_bytes());
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            out
+        };
+        let mut r_frame_bytes = event_frame(
+            "contentBlockDelta",
+            r#"{"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"thought ","signature":"sig-1"}}}"#,
+        );
+        let parsed_r = take_frames(&mut r_frame_bytes);
+        assert_eq!(
+            converse_pieces(&parsed_r[0]),
+            vec![Piece::Reasoning {
+                index: 0,
+                text: Some("thought ".into()),
+                signature: Some("sig-1".into()),
+                redacted: None,
+            }]
+        );
+        let mut red_frame_bytes = event_frame(
+            "contentBlockDelta",
+            r#"{"contentBlockIndex":1,"delta":{"reasoningContent":{"redactedContent":"enc-blob"}}}"#,
+        );
+        let parsed_red = take_frames(&mut red_frame_bytes);
+        assert_eq!(
+            converse_pieces(&parsed_red[0]),
+            vec![Piece::Reasoning {
+                index: 1,
+                text: None,
+                signature: None,
+                redacted: Some("enc-blob".into()),
+            }]
+        );
+
+        // 8) chat::start retries bare model ID on 400 and emits accumulated Item::Reasoning before Item::Done.
+        let chat_fake = FakeAi::start_bytes(Arc::new(move |r: &Recorded| {
+            if r.path.contains("/model/anthropic.claude-opus-5-5/converse-stream") {
+                (
+                    400,
+                    br#"{"message":"Invocation of model ID anthropic.claude-opus-5-5 with on-demand throughput isn't supported."}"#.to_vec(),
+                    vec![],
+                )
+            } else {
+                let mut stream = Vec::new();
+                stream.extend(event_frame(
+                    "contentBlockDelta",
+                    r#"{"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"step","signature":"sig-r"}}}"#,
+                ));
+                stream.extend(event_frame("contentBlockDelta", r#"{"contentBlockIndex":1,"delta":{"text":"hi"}}"#));
+                stream.extend(event_frame("messageStop", r#"{"stopReason":"end_turn"}"#));
+                (200, stream, vec![])
+            }
+        }));
+        connection::set_last_model(&conn.id, "anthropic.claude-opus-5-5");
+        let stream = chat::start(
+            &Target {
+                service: Service::Bedrock,
+                base_url: chat_fake.url(),
+                model: "anthropic.claude-opus-5-5".into(),
+                key: String::new(),
+                tools: Vec::new(),
+                guide: String::new(),
+                web_search: false,
+                region: "ap-northeast-1".into(),
+                aws_profile: String::new(),
+                openai: OpenAiOptions { connection_id: Some(conn.id.clone()), ..Default::default() },
+                host: None,
+            },
+            &[ChatMsg::user("hello")],
+        )
+        .unwrap();
+        let mut texts = String::new();
+        let mut reasonings = Vec::new();
+        let mut done = false;
+        while let Ok(item) = stream.rx.recv_timeout(std::time::Duration::from_secs(20)) {
+            match item {
+                Item::Text(t) => texts.push_str(&t),
+                Item::Reasoning(r) => reasonings.push(r),
+                Item::Done(_) => {
+                    done = true;
+                    break;
+                }
+                Item::Error(e) => panic!("unexpected chat error: {e:?}"),
+            }
+        }
+        assert!(done);
+        assert_eq!(texts, "hi");
+        assert_eq!(
+            reasonings,
+            vec![ReasoningBlock {
+                text: "step".into(),
+                signature: Some("sig-r".into()),
+                redacted: None,
+            }]
+        );
+        assert_eq!(connection::last_model(&conn.id), "jp.anthropic.claude-opus-5-5");
 
         // SAFETY: as above.
         unsafe {

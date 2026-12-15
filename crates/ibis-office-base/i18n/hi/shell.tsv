@@ -1765,6 +1765,8 @@ shell.ai.dialog.key-env-set	{name} सेट है (उसका मान न�
 shell.ai.dialog.key-env-unset	{name} सेट नहीं है
 shell.ai.url-note	इस PC पर केवल https:// या http://localhost उपयोग किया जा सकता है।
 shell.ai.url-note.private	यह निजी नेटवर्क का पता है। जाँचें कि यह कहाँ भेजता है।
+shell.ai.url-note.bedrock	bedrock-runtime.<region>.amazonaws.com का स्वचालित रूप से उपयोग करने के लिए इसे खाली छोड़ दें। केवल रनटाइम या प्रॉक्सी URL दर्ज करें (प्रबंधन एंडपॉइंट bedrock.<region> नहीं)।
+shell.ai.url-note.bedrock-control-plane	यह AWS Bedrock प्रबंधन एंडपॉइंट (bedrock.<region>) है और चैट नहीं चला सकता। URL खाली छोड़ें या bedrock-runtime.<region>.amazonaws.com का उपयोग करें।
 shell.ai.url-error.empty	URL लिखें।
 shell.ai.url-error.scheme	URL https:// से शुरू होना चाहिए।
 shell.ai.url-error.no-host	URL में गंतव्य नहीं है।

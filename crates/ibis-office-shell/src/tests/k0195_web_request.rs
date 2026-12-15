@@ -33,6 +33,7 @@ fn drain(stream: &Stream) -> (String, Vec<ToolCall>, Option<String>) {
     while let Ok(item) = stream.rx.recv_timeout(Duration::from_secs(20)) {
         match item {
             Item::Text(t) => text.push_str(&t),
+            Item::Reasoning(_) => {}
             Item::Done(c) => {
                 calls = c;
                 break;

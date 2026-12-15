@@ -40,6 +40,7 @@ const NUMBER_ERROR: usize = usize::MAX;
 pub struct Streaming {
     stream: Stream,
     text: String,
+    reasoning: Vec<super::chat::ReasoningBlock>,
 }
 
 /// K0194: a round of calls that waits for the person's answer about a folder (a file by its full path, outside the window's folder): the folder, and the calls.
@@ -535,7 +536,7 @@ impl BaseEditor {
                     send_log::record(&send_log::Entry { host, characters: stream.characters, range });
                 }
                 self.ai_chat.shortened = stream.shortened;
-                self.ai_chat.streaming = Some(Streaming { stream, text: String::new() });
+                self.ai_chat.streaming = Some(Streaming { stream, text: String::new(), reasoning: Vec::new() });
                 cx.spawn(async move |this, cx| {
                     loop {
                         cx.background_executor().timer(Duration::from_millis(40)).await;
@@ -558,6 +559,7 @@ impl BaseEditor {
         loop {
             match current.stream.rx.try_recv() {
                 Ok(Item::Text(piece)) => current.text.push_str(&piece),
+                Ok(Item::Reasoning(block)) => current.reasoning.push(block),
                 Ok(Item::Done(calls)) => ended = Some(Ok(calls)),
                 Ok(Item::Error(error)) => ended = Some(Err(error)),
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -573,12 +575,12 @@ impl BaseEditor {
             cx.notify();
             return true;
         };
-        let words = self.ai_chat.streaming.take().map(|s| s.text).unwrap_or_default();
+        let (words, reasoning) = self.ai_chat.streaming.take().map(|s| (s.text, s.reasoning)).unwrap_or_default();
         match result {
             Err(error) => {
                 if !words.is_empty() {
                     self.ai_link_event(cx, serde_json::json!({"type": "assistant", "text": words}));
-                    self.ai_chat.messages.push(ChatMsg::assistant(words));
+                    self.ai_chat.messages.push(ChatMsg::assistant_turn(words, reasoning, Vec::new()));
                 }
                 self.ai_link_event(cx, serde_json::json!({"type": "error", "summary": error.summary, "detail": error.detail}));
                 self.ai_chat.error = Some(error);
@@ -587,7 +589,7 @@ impl BaseEditor {
             Ok(calls) if calls.is_empty() => {
                 if !words.is_empty() {
                     self.ai_link_event(cx, serde_json::json!({"type": "assistant", "text": words}));
-                    self.ai_chat.messages.push(ChatMsg::assistant(words));
+                    self.ai_chat.messages.push(ChatMsg::assistant_turn(words, reasoning, Vec::new()));
                 }
                 self.ai_end_run("answered", cx);
             }
@@ -595,7 +597,7 @@ impl BaseEditor {
                 if !words.is_empty() {
                     self.ai_link_event(cx, serde_json::json!({"type": "assistant", "text": words}));
                 }
-                self.ai_chat.messages.push(ChatMsg::assistant_calls(words, calls.clone()));
+                self.ai_chat.messages.push(ChatMsg::assistant_turn(words, reasoning, calls.clone()));
                 self.ai_run_round(calls, cx);
             }
         }

@@ -647,6 +647,13 @@ async fn stream_bedrock_converse_with_source<S: crate::ai::aws::AwsSource + Send
             use crate::ai::aws::{self, CredentialsError};
 
             let region = aws::region_for_profile(&region, &aws_profile, &source);
+            if crate::ai::connection::is_bedrock_control_plane_host(&checked.host) {
+                return Err(format!(
+                    "Bedrock のエンドポイント URL が管理用エンドポイントです（{}）。空欄にするか {} を使用してください。",
+                    checked.url,
+                    crate::ai::connection::bedrock_url(&region),
+                ));
+            }
             let request = aws::bedrock_request(
                 &checked,
                 &model,
@@ -677,6 +684,12 @@ async fn stream_bedrock_converse_with_source<S: crate::ai::aws::AwsSource + Send
                 }
             })?;
             let status = response.status().as_u16();
+            let content_type = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
             if !(200..300).contains(&status) {
                 let mut raw = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -722,6 +735,27 @@ async fn stream_bedrock_converse_with_source<S: crate::ai::aws::AwsSource + Send
                     }
                 }
             }
+            if !finished {
+                if let Some(coral) = (!frames.is_empty())
+                    .then(|| aws::parse_bedrock_coral_error(&String::from_utf8_lossy(&frames)))
+                    .flatten()
+                {
+                    return Err(format!(
+                        "Bedrock Converse エラー: {coral}（エンドポイント URL を空欄にするか {} を使用してください）",
+                        crate::ai::connection::bedrock_url(&region),
+                    ));
+                }
+                if !frames.is_empty() {
+                    let ct = if content_type.is_empty() { "unknown content-type" } else { content_type.as_str() };
+                    let preview: String = String::from_utf8_lossy(&frames).trim().chars().take(160).collect();
+                    return Err(if preview.is_empty() {
+                        format!("Bedrock Converse ストリームが完了前に終了しました（{ct}、未解析 {} バイト）。", frames.len())
+                    } else {
+                        format!("Bedrock Converse ストリームが完了前に終了しました（{ct}、未解析 {} バイト）: {preview}", frames.len())
+                    });
+                }
+                return Err("Bedrock Converse ストリームが完了前に終了しました。".into());
+            }
             Ok(())
         })();
         let _ = tx.unbounded_send(result.map(|()| None));
@@ -735,6 +769,7 @@ async fn stream_bedrock_converse_with_source<S: crate::ai::aws::AwsSource + Send
                 outcome.content.push_str(&delta);
                 on_delta(&delta);
             }
+            Some(crate::ai::chat::Piece::Reasoning { .. }) => {}
             Some(crate::ai::chat::Piece::Call {
                 index,
                 id,
@@ -1855,8 +1890,6 @@ impl NativeConnection {
                 region,
                 aws_profile,
             } => {
-                crate::ai::connection::check_base_url(base_url)
-                    .map_err(|_| "Bedrock のエンドポイント URL が無効です。".to_string())?;
                 let resolved_region = crate::ai::aws::region_for_profile(
                     region,
                     aws_profile,
@@ -1869,6 +1902,15 @@ impl NativeConnection {
                     let url = crate::ai::connection::bedrock_url(&resolved_region);
                     *base_url = url.clone();
                     self.config.base_url = url;
+                }
+                let checked = crate::ai::connection::check_base_url(base_url)
+                    .map_err(|_| "Bedrock のエンドポイント URL が無効です。".to_string())?;
+                if crate::ai::connection::is_bedrock_control_plane_host(&checked.host) {
+                    return Err(format!(
+                        "Bedrock のエンドポイント URL が管理用エンドポイントです（{}）。空欄にするか {} を使用してください。",
+                        checked.url,
+                        crate::ai::connection::bedrock_url(&resolved_region),
+                    ));
                 }
                 let has_bearer = aws_profile.trim().is_empty()
                     && crate::ai::aws::AwsSource::var(
@@ -4309,5 +4351,108 @@ mod tests {
         // Idempotent when called again on subsequent startups.
         migrate_legacy_bedrock_settings();
         assert_eq!(connection::list().len(), 1);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn bedrock_converse_check_connection_and_coral_stream_tests() {
+        use std::sync::Arc;
+        use crate::ai::aws::AwsSource;
+        use crate::ai::client::fake::{FakeAi, Recorded};
+        use crate::ai::connection::ApiFormat;
+
+        let mut empty_client = NativeConnection {
+            provider: Provider::BedrockConverse {
+                base_url: String::new(),
+                region: "ap-northeast-1".into(),
+                aws_profile: "missing-bedrock-test-profile".into(),
+            },
+            config: AiConfig {
+                base_url: String::new(),
+                model: "global.anthropic.claude-sonnet-5-5".into(),
+                api_key: String::new(),
+            },
+            display_label: None,
+            upstream_id: None,
+            api_format: ApiFormat::Chat,
+            reasoning: None,
+        };
+        if let Err(msg) = empty_client.check_connection_with_preference(false) {
+            assert!(!msg.contains("エンドポイント URL"), "blank base_url must be filled before check_base_url: {msg}");
+        }
+        assert_eq!(
+            empty_client.config.base_url,
+            "https://bedrock-runtime.ap-northeast-1.amazonaws.com"
+        );
+        assert!(
+            matches!(
+                &empty_client.provider,
+                Provider::BedrockConverse { base_url, .. }
+                    if base_url == "https://bedrock-runtime.ap-northeast-1.amazonaws.com"
+            ),
+            "provider base_url should be populated before credential checks"
+        );
+
+        let mut cp_client = NativeConnection {
+            provider: Provider::BedrockConverse {
+                base_url: "https://bedrock.ap-northeast-1.amazonaws.com".into(),
+                region: "ap-northeast-1".into(),
+                aws_profile: String::new(),
+            },
+            config: AiConfig {
+                base_url: "https://bedrock.ap-northeast-1.amazonaws.com".into(),
+                model: "global.anthropic.claude-sonnet-5-5".into(),
+                api_key: String::new(),
+            },
+            display_label: None,
+            upstream_id: None,
+            api_format: ApiFormat::Chat,
+            reasoning: None,
+        };
+        let cp_err = cp_client.check_connection_with_preference(false).unwrap_err();
+        assert!(cp_err.contains("管理用エンドポイント"), "{cp_err}");
+        assert!(cp_err.contains("https://bedrock-runtime.ap-northeast-1.amazonaws.com"), "{cp_err}");
+
+        struct TestAwsSource;
+        impl AwsSource for TestAwsSource {
+            fn var(&self, name: &str) -> Option<String> {
+                match name {
+                    "AWS_ACCESS_KEY_ID" => Some("AKIDTEST".into()),
+                    "AWS_SECRET_ACCESS_KEY" => Some("SECRET-TEST-KEY".into()),
+                    "AWS_SESSION_TOKEN" => Some("TOKEN-TEST".into()),
+                    _ => None,
+                }
+            }
+            fn aws_file(&self, _name: &str) -> Option<String> {
+                None
+            }
+        }
+
+        let stream_cp_err = futures::executor::block_on(stream_bedrock_converse_with_source(
+            "https://bedrock.ap-northeast-1.amazonaws.com".into(),
+            "ap-northeast-1".into(),
+            String::new(),
+            "global.anthropic.claude-sonnet-5-5".into(),
+            "{}".into(),
+            TestAwsSource,
+            &mut |_| {},
+        ))
+        .unwrap_err();
+        assert!(stream_cp_err.contains("管理用エンドポイント"), "{stream_cp_err}");
+
+        let coral_90 = r#"{"Output":{"__type":"com.amazon.coral.service#UnknownOperationException"},"Version":"1.0"}"#;
+        let fake = FakeAi::start(Arc::new(move |_: &Recorded| (200, coral_90.into(), vec![])));
+        let coral_err = futures::executor::block_on(stream_bedrock_converse_with_source(
+            fake.url(),
+            "ap-northeast-1".into(),
+            String::new(),
+            "global.anthropic.claude-sonnet-5-5".into(),
+            "{}".into(),
+            TestAwsSource,
+            &mut |_| {},
+        ))
+        .unwrap_err();
+        assert!(coral_err.contains("UnknownOperationException"), "{coral_err}");
+        assert!(coral_err.contains("bedrock-runtime.ap-northeast-1.amazonaws.com"), "{coral_err}");
     }
 }

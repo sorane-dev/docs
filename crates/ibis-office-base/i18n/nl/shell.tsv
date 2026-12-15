@@ -1765,6 +1765,8 @@ shell.ai.dialog.key-env-set	{name} is ingesteld (de waarde wordt niet getoond)
 shell.ai.dialog.key-env-unset	{name} is niet ingesteld
 shell.ai.url-note	Op deze pc kan alleen https:// of http://localhost worden gebruikt.
 shell.ai.url-note.private	Dit is een adres in een privénetwerk. Controleer waar het naartoe stuurt.
+shell.ai.url-note.bedrock	Laat leeg om automatisch bedrock-runtime.<region>.amazonaws.com te gebruiken. Voer alleen een runtime- of proxy-URL in (niet het beheereindpunt bedrock.<region>).
+shell.ai.url-note.bedrock-control-plane	Dit is het AWS Bedrock-beheereindpunt (bedrock.<region>) en kan geen chat uitvoeren. Laat de URL leeg of gebruik bedrock-runtime.<region>.amazonaws.com.
 shell.ai.url-error.empty	Voer een URL in.
 shell.ai.url-error.scheme	De URL moet beginnen met https://.
 shell.ai.url-error.no-host	De URL heeft geen bestemming.

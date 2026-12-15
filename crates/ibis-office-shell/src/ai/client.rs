@@ -560,13 +560,100 @@ fn read_list(target: &TestTarget, base: &str) -> Result<(Answer, Vec<String>), T
     Ok((answer, models))
 }
 
-/// The models the service has, for the panel's dropdown (K0138): `Err` when the list cannot be read (the address, the key, the network); a service that has no list gives an empty one (Bedrock has none read here).
+/// Order Bedrock models so Claude 5.5 and other Anthropic profiles appear first, then remaining models alphabetically.
+#[cfg(not(target_family = "wasm"))]
+fn sort_bedrock_models(mut models: Vec<String>) -> Vec<String> {
+    fn rank(id: &str) -> u8 {
+        let lower = id.to_ascii_lowercase();
+        if lower.contains("claude-") && lower.contains("5-5") {
+            0
+        } else if lower.contains("anthropic.") || lower.contains("claude") {
+            1
+        } else {
+            2
+        }
+    }
+    models.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
+    models.dedup();
+    models.truncate(200);
+    models
+}
+
+/// Fetch active Bedrock inference profile IDs from a Bedrock control-plane base URL (`GET /inference-profiles`).
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn list_bedrock_inference_profiles_from(
+    control_base: &str,
+    region: &str,
+    aws_profile: &str,
+    max_seconds: u32,
+) -> Result<Vec<String>, TestError> {
+    use super::aws::{self, CredentialsError, SystemSource};
+
+    let checked = check_base_url(control_base).map_err(|_| TestError {
+        models: Vec::new(),
+        summary: "shell.ai.error.address",
+        detail: control_base.to_string(),
+    })?;
+    let mut all = Vec::new();
+    let mut next_token: Option<String> = None;
+    for _ in 0..5 {
+        let query = match next_token.take() {
+            None => "maxResults=200".to_string(),
+            Some(tok) => format!("maxResults=200&nextToken={}", aws::encode_segment(&tok)),
+        };
+        let now = crate::clock::unix_millis() / 1000;
+        let mut request = aws::bedrock_control_get_request(&checked, "/inference-profiles", &query, region, aws_profile, now, &SystemSource)
+            .map_err(|e| match e {
+                CredentialsError::NotFound(profile) => TestError { models: Vec::new(), summary: "shell.ai.error.aws-credentials", detail: profile },
+                CredentialsError::SsoLoginNeeded(profile) => TestError { models: Vec::new(), summary: "shell.ai.error.aws-sso-login", detail: profile },
+                CredentialsError::Network(why) => TestError { models: Vec::new(), summary: "shell.ai.error.network", detail: why },
+            })?;
+        request.max_seconds = max_seconds;
+        refuse_remote_in_tests(&request);
+        let answer = aws::send_request(&request)?;
+        if !(200..300).contains(&answer.status) {
+            return Err(http_failure(&answer, ""));
+        }
+        if let Some(coral) = aws::parse_bedrock_coral_error(&answer.body) {
+            return Err(TestError {
+                models: Vec::new(),
+                summary: "shell.ai.error.service",
+                detail: format!("HTTP {} - {coral}", answer.status),
+            });
+        }
+        let (ids, next) = aws::parse_bedrock_inference_profiles(&answer.body);
+        all.extend(ids);
+        next_token = next;
+        if next_token.is_none() {
+            break;
+        }
+    }
+    Ok(sort_bedrock_models(all))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn list_bedrock_models(target: &TestTarget) -> Result<Vec<String>, TestError> {
+    let region = super::aws::region_for_profile(&target.region, &target.aws_profile, &super::aws::SystemSource);
+    let fallback = super::connection::bedrock_builtin_models_for_region(&region);
+    let Some(control_url) = super::connection::bedrock_control_endpoint(&target.base_url, &region) else {
+        return Ok(fallback);
+    };
+    if cfg!(test) && !goes_to_this_computer(&control_url) {
+        return Ok(fallback);
+    }
+    match list_bedrock_inference_profiles_from(&control_url, &region, &target.aws_profile, target.max_seconds) {
+        Ok(list) if !list.is_empty() => Ok(list),
+        _ => Ok(fallback),
+    }
+}
+
+/// The models the service has, for the panel's dropdown (K0138): `Err` when the list cannot be read (the address, the key, the network); Bedrock lists inference profiles when permitted and otherwise falls back to regional defaults.
 #[cfg(not(target_family = "wasm"))]
 pub fn list_models(target: &TestTarget) -> Result<Vec<String>, TestError> {
-    let checked = check_base_url(&target.base_url).map_err(|_| TestError { models: Vec::new(), summary: "shell.ai.error.address", detail: target.base_url.clone() })?;
     if target.service == Service::Bedrock {
-        return Ok(Vec::new());
+        return list_bedrock_models(target);
     }
+    let checked = check_base_url(&target.base_url).map_err(|_| TestError { models: Vec::new(), summary: "shell.ai.error.address", detail: target.base_url.clone() })?;
     let (answer, models) = read_list(target, checked.url.as_str())?;
     if (200..300).contains(&answer.status) { Ok(models) } else { Err(http_failure(&answer, &target.key)) }
 }
@@ -678,26 +765,108 @@ pub fn test_connection(target: &TestTarget) -> Result<TestOk, TestError> {
 fn test_bedrock(target: &TestTarget, started: crate::clock::Instant) -> Result<TestOk, TestError> {
     use super::aws::{self, CredentialsError, SystemSource};
     // A connection has no model of its own (K0138): the test asks the first model the service is known by.
-    let model = if target.model.trim().is_empty() { Service::Bedrock.builtin_models().first().copied().unwrap_or_default() } else { target.model.trim() };
-    if model.is_empty() {
+    let initial_model = if target.model.trim().is_empty() {
+        Service::Bedrock.builtin_models().first().copied().unwrap_or_default()
+    } else {
+        target.model.trim()
+    };
+    if initial_model.is_empty() {
         return Err(TestError { models: Vec::new(), summary: "shell.ai.error.no-model", detail: String::new() });
     }
     let body = serde_json::json!({"messages": [{"role": "user", "content": [{"text": PING}]}], "inferenceConfig": {"maxTokens": 16}}).to_string();
-    let now = crate::clock::unix_millis() / 1000;
     let region = aws::region_for_profile(&target.region, &target.aws_profile, &SystemSource);
     let base = super::connection::bedrock_endpoint(&target.base_url, &region);
     let checked = check_base_url(&base).map_err(|_| TestError { models: Vec::new(), summary: "shell.ai.error.address", detail: base })?;
-    let mut request = aws::bedrock_request(&checked, model, "converse", &region, &target.aws_profile, body, false, now, &SystemSource).map_err(|e| match e {
-        CredentialsError::NotFound(profile) => TestError { models: Vec::new(), summary: "shell.ai.error.aws-credentials", detail: profile },
-        CredentialsError::SsoLoginNeeded(profile) => TestError { models: Vec::new(), summary: "shell.ai.error.aws-sso-login", detail: profile },
-        CredentialsError::Network(why) => TestError { models: Vec::new(), summary: "shell.ai.error.network", detail: why },
-    })?;
-    request.max_seconds = target.max_seconds;
-    let answer = aws::send_request(&request)?;
-    if !(200..300).contains(&answer.status) {
-        return Err(naming_model(model, http_failure(&answer, "")));
+    if super::connection::is_bedrock_control_plane_host(&checked.host) {
+        return Err(TestError {
+            models: Vec::new(),
+            summary: "shell.ai.error.address",
+            detail: format!("{} (management endpoint; leave URL blank or use {})", checked.url, super::connection::bedrock_url(&region)),
+        });
     }
-    Ok(TestOk { model: model.to_string(), millis: started.elapsed().as_millis() as u64, models: Vec::new(), unlisted: false })
+    let runtime_hint = super::connection::bedrock_url(&region);
+    let run_converse = |candidate: &str| -> Result<(), (TestError, Option<(u32, String)>)> {
+        let now = crate::clock::unix_millis() / 1000;
+        let mut request = aws::bedrock_request(&checked, candidate, "converse", &region, &target.aws_profile, body.clone(), false, now, &SystemSource)
+            .map_err(|e| {
+                let err = match e {
+                    CredentialsError::NotFound(profile) => TestError { models: Vec::new(), summary: "shell.ai.error.aws-credentials", detail: profile },
+                    CredentialsError::SsoLoginNeeded(profile) => TestError { models: Vec::new(), summary: "shell.ai.error.aws-sso-login", detail: profile },
+                    CredentialsError::Network(why) => TestError { models: Vec::new(), summary: "shell.ai.error.network", detail: why },
+                };
+                (err, None)
+            })?;
+        request.max_seconds = target.max_seconds;
+        refuse_remote_in_tests(&request);
+        let answer = aws::send_request(&request).map_err(|e| (e, None))?;
+        if !(200..300).contains(&answer.status) {
+            let err = naming_model(candidate, http_failure(&answer, ""));
+            return Err((err, Some((answer.status, answer.body))));
+        }
+        if let Some(coral) = aws::parse_bedrock_coral_error(&answer.body) {
+            let err = naming_model(
+                candidate,
+                TestError {
+                    models: Vec::new(),
+                    summary: "shell.ai.error.service",
+                    detail: format!("HTTP {} - {coral} (use {runtime_hint} or leave URL blank)", answer.status),
+                },
+            );
+            return Err((err, Some((answer.status, answer.body))));
+        }
+        let has_message = serde_json::from_str::<serde_json::Value>(&answer.body)
+            .ok()
+            .is_some_and(|v| v.pointer("/output/message").is_some());
+        if !has_message {
+            let err = naming_model(
+                candidate,
+                TestError {
+                    models: Vec::new(),
+                    summary: "shell.ai.error.service",
+                    detail: format!("HTTP {} - unexpected Bedrock Converse response (check runtime endpoint URL)", answer.status),
+                },
+            );
+            return Err((err, Some((answer.status, answer.body))));
+        }
+        Ok(())
+    };
+
+    let working_model = match run_converse(initial_model) {
+        Ok(()) => initial_model.to_string(),
+        Err((initial_err, http_info)) => {
+            let retries: Vec<String> = match http_info {
+                Some((status, ref resp_body)) if aws::is_bedrock_inference_profile_required(status, resp_body) => {
+                    super::connection::bedrock_inference_profile_candidates(initial_model, &region)
+                }
+                Some((status, _)) if target.model.trim().is_empty() && matches!(status, 400 | 403) => {
+                    super::connection::bedrock_swap_global_to_geo(initial_model, &region).into_iter().collect()
+                }
+                _ => Vec::new(),
+            };
+            let mut found = None;
+            for cand in retries {
+                if run_converse(&cand).is_ok() {
+                    found = Some(cand);
+                    break;
+                }
+            }
+            if let Some(found) = found {
+                if let Some(id) = &target.connection_id {
+                    super::connection::set_last_model(id, &found);
+                }
+                found
+            } else {
+                return Err(initial_err);
+            }
+        }
+    };
+    let models = match super::connection::bedrock_control_endpoint(&target.base_url, &region) {
+        Some(control_url) if !cfg!(test) || goes_to_this_computer(&control_url) => {
+            list_bedrock_inference_profiles_from(&control_url, &region, &target.aws_profile, target.max_seconds).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
+    Ok(TestOk { model: working_model, millis: started.elapsed().as_millis() as u64, models, unlisted: false })
 }
 
 #[cfg(target_family = "wasm")]
@@ -752,14 +921,14 @@ async fn read_list_async(target: &TestTarget, base: &str) -> Result<(Answer, Vec
 
 #[cfg(target_family = "wasm")]
 pub async fn list_models_async(target: &TestTarget) -> Result<Vec<String>, TestError> {
+    if target.service == Service::Bedrock {
+        return Ok(Vec::new());
+    }
     let checked = check_base_url(&target.base_url).map_err(|_| TestError {
         models: Vec::new(),
         summary: "shell.ai.error.address",
         detail: target.base_url.clone(),
     })?;
-    if target.service == Service::Bedrock {
-        return Ok(Vec::new());
-    }
     let (answer, models) = read_list_async(target, checked.url.as_str()).await?;
     if (200..300).contains(&answer.status) {
         Ok(models)
