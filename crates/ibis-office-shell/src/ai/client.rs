@@ -170,7 +170,7 @@ pub(crate) fn curl_failure(code: Option<i32>, stderr: &str) -> TestError {
 }
 
 /// Whether the address goes to this computer (`localhost`, `127.0.0.1`, `[::1]`), the only place a test may send to (the fake of `client::fake`).
-#[cfg(test)]
+#[cfg(any(test, not(target_family = "wasm")))]
 pub(crate) fn goes_to_this_computer(url: &str) -> bool {
     let Some((_, rest)) = url.split_once("://") else { return false };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
