@@ -132,6 +132,7 @@ mod workbook_assembly;
 pub mod student_record;
 pub mod school_record_delivery;
 pub mod base_view;
+pub mod vault_index;
 pub mod binding_ir;
 pub mod building_confirmation;
 mod clock;

@@ -316,11 +316,11 @@ impl SoraneWorkspace {
             );
         }
 
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         let res = vault
             .set_object_properties(&rel, &updates, tags_update.as_deref())
             .map(|_| ());
-        #[cfg(target_family = "wasm")]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         let res = {
             let is_connected = vault.is_connected_web_vault();
             vault
@@ -328,18 +328,21 @@ impl SoraneWorkspace {
                 .map(|(updated, written_rel, written_text)| {
                     vault = Arc::new(updated);
                     if is_connected {
+                        #[cfg(target_family = "wasm")]
                         ibis_office_shell::web::persist_web_vault_file(
                             &written_rel,
                             written_text.as_bytes(),
                         );
+                        #[cfg(not(target_family = "wasm"))]
+                        let _ = (written_rel, written_text);
                     }
                 })
         };
         match res {
             Ok(()) => {
-                #[cfg(not(target_family = "wasm"))]
+                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
                 self.refresh_vault_folder(window, cx);
-                #[cfg(target_family = "wasm")]
+                #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
                 {
                     let _ = window;
                     self.vault = Some(vault);

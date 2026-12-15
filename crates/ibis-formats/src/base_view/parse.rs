@@ -722,157 +722,37 @@ pub struct InMemoryVaultOntology {
 /// [`VaultObjectRecord`]s, [`BaseViewSpec`]s, merged [`PropertyCrosswalk`], and
 /// [`OntologyActionSpec`]s.
 pub fn index_in_memory_vault_files(files: &[(&str, &[u8])]) -> InMemoryVaultOntology {
-    struct RawEntry {
-        relative: String,
-        kind: BaseObjectKind,
-        doc_type: Option<String>,
-        title: Option<String>,
-        tags: Vec<String>,
-        props: BTreeMap<String, PropertyValue>,
-        size_bytes: u64,
-    }
-
-    let mut raw_items = Vec::new();
-    let mut sidecars: BTreeMap<String, FileMetaSidecar> = BTreeMap::new();
-    let mut views: Vec<BaseViewSpec> = Vec::new();
-    let mut merged_cw: Option<PropertyCrosswalk> = None;
-    let mut actions: Vec<OntologyActionSpec> = Vec::new();
-
+    let mut normalized: Vec<(String, u64, crate::vault_index::VaultObjectMeta)> =
+        Vec::with_capacity(files.len());
     for &(raw_rel, bytes) in files {
         let relative = raw_rel.replace('\\', "/").trim_start_matches('/').to_owned();
         if relative.is_empty() {
             continue;
         }
-        let kind = BaseObjectKind::from_path(&relative);
-        let ext = relative
-            .rsplit('/')
-            .next()
-            .and_then(|n| n.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()))
-            .unwrap_or_default();
-        let size_bytes = bytes.len() as u64;
-        let mut doc_type = None;
-        let mut title = None;
-        let mut tags = Vec::new();
-        let mut props = BTreeMap::new();
-
-        if matches!(ext.as_str(), "md" | "markdown") {
-            if let Ok(content) = std::str::from_utf8(bytes) {
-                let (dt, t, tg, pm) = extract_markdown_frontmatter_props(content);
-                doc_type = dt;
-                title = t;
-                tags = tg;
-                props = pm;
-
-                if let Ok(Some(sc)) = parse_file_meta_sidecar(&relative, content) {
-                    sidecars.insert(sc.target_path.clone(), sc);
-                }
-                if let Ok(Some(bv)) = parse_base_view_markdown(&relative, content) {
-                    views.push(bv);
-                }
-                if let Ok(Some(cw)) = parse_property_crosswalk(&relative, content) {
-                    match &mut merged_cw {
-                        Some(existing) => existing.merge(&cw),
-                        None => merged_cw = Some(cw),
-                    }
-                }
-                if let Ok(Some(act)) = parse_ontology_action_markdown(&relative, content) {
-                    actions.push(act);
-                }
-            }
-        } else if ext == "base" {
-            if let Ok(content) = std::str::from_utf8(bytes) {
-                if let Ok(bv) = parse_obsidian_base_yaml(&relative, content) {
-                    title = Some(bv.title.clone());
-                    doc_type = Some("base-view".to_owned());
-                    views.push(bv);
-                }
-            }
-        } else {
-            match kind {
-                BaseObjectKind::Pdf => {
-                    props = extract_pdf_lightweight_meta(bytes);
-                    if let Some(PropertyValue::Text(t)) = props.get("title") {
-                        title = Some(t.clone());
-                    }
-                }
-                BaseObjectKind::Xlsx | BaseObjectKind::Docx | BaseObjectKind::Pptx
-                    if matches!(ext.as_str(), "xlsx" | "xlsm" | "docx" | "pptx") =>
-                {
-                    props = extract_ooxml_lightweight_meta(bytes, kind);
-                    if let Some(PropertyValue::Text(t)) = props.get("title") {
-                        title = Some(t.clone());
-                    }
-                }
-                BaseObjectKind::Csv => {
-                    props = extract_csv_lightweight_meta(bytes);
-                }
-                _ => {}
-            }
-        }
-
-        raw_items.push(RawEntry {
-            relative,
-            kind,
-            doc_type,
-            title,
-            tags,
-            props,
-            size_bytes,
-        });
+        let meta = crate::vault_index::extract_object_meta_from_bytes(&relative, bytes);
+        normalized.push((relative, bytes.len() as u64, meta));
     }
 
-    views.sort_by(|a, b| a.title.cmp(&b.title).then_with(|| a.path.cmp(&b.path)));
-    actions.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
-
-    let mut objects = Vec::with_capacity(raw_items.len());
-    for item in raw_items {
-        let fallback_title = item
-            .relative
-            .rsplit('/')
-            .next()
-            .unwrap_or(&item.relative)
-            .to_owned();
-        let mut tags_set: std::collections::BTreeSet<String> = item.tags.into_iter().collect();
-        let mut rec = VaultObjectRecord {
-            path: item.relative.clone(),
-            title: item.title.unwrap_or(fallback_title),
-            kind: item.kind,
-            doc_type: item.doc_type,
-            sidecar_path: None,
-            size_bytes: item.size_bytes,
-            modified_epoch: 0,
-            tags: Vec::new(),
-            properties: BTreeMap::new(),
-        };
-        let layer = if item.kind == BaseObjectKind::Markdown {
-            PropertySourceLayer::Frontmatter
-        } else {
-            PropertySourceLayer::DocumentMeta
-        };
-        for (k, v) in item.props {
-            rec.insert_property(k, v, layer);
-        }
-        if let Some(sc) = sidecars.get(&item.relative) {
-            rec.sidecar_path = Some(sc.sidecar_path.clone());
-            if let Some(t) = &sc.title {
-                rec.title = t.clone();
-            }
-            for t in &sc.tags {
-                tags_set.insert(t.clone());
-            }
-            for (k, v) in &sc.properties {
-                rec.insert_property(k.clone(), v.clone(), PropertySourceLayer::Sidecar);
-            }
-        }
-        rec.tags = tags_set.into_iter().collect();
-        objects.push(rec);
-    }
+    let empty_tags = BTreeMap::new();
+    let snapshot = crate::vault_index::assemble_vault_ontology(
+        normalized
+            .iter()
+            .map(|(relative, size_bytes, meta)| crate::vault_index::VaultObjectInput {
+                relative,
+                size_bytes: *size_bytes,
+                modified_epoch: 0,
+                meta,
+            }),
+        &empty_tags,
+        &[],
+        &[],
+    );
 
     InMemoryVaultOntology {
-        objects,
-        views,
-        crosswalk: merged_cw,
-        actions,
+        objects: snapshot.objects,
+        views: snapshot.views,
+        crosswalk: snapshot.crosswalk,
+        actions: snapshot.actions,
     }
 }
 

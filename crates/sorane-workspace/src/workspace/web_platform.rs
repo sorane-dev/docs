@@ -1,25 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Web/non-desktop Vault fallback helpers for `SoraneWorkspace`.
 
+#![cfg_attr(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    allow(dead_code) // Compiled on desktop only under cfg(test) for Web Vault parity tests.
+)]
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::{Context, Window};
+pub use ibis_formats::vault_index::{ContentSearchHit, VaultBacklink as BacklinkHit};
 use ibis_office_shell::editor::BaseEditor;
-
-#[derive(Clone, Debug)]
-pub struct ContentSearchHit {
-    pub path: String,
-    pub line: usize,
-    pub excerpt: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct BacklinkHit {
-    pub path: String,
-    pub line: usize,
-    pub excerpt: String,
-}
 
 #[derive(Clone, Debug)]
 pub struct GitChange {
@@ -58,9 +50,8 @@ pub struct Folder {
     files: Vec<String>,
     contents: std::collections::BTreeMap<String, String>,
     binary_contents: std::collections::BTreeMap<String, Arc<[u8]>>,
-    tags_by_file: std::collections::BTreeMap<String, Vec<String>>,
-    outgoing_by_file: std::collections::BTreeMap<String, Vec<String>>,
-    backlinks_by_file: std::collections::BTreeMap<String, Vec<BacklinkHit>>,
+    graph: ibis_formats::vault_index::VaultGraphIndex,
+    concept_kinds: std::collections::BTreeMap<String, String>,
     all_tags_cache: Vec<(String, usize)>,
     profiles: Vec<ibis_formats::form_assist::VaultProfile>,
     credentials: Vec<ibis_formats::form_assist::VaultCredentialSummary>,
@@ -77,116 +68,6 @@ pub struct Folder {
     classification_taxonomy: ibis_formats::classification_taxonomy::ClassificationTaxonomy,
 }
 
-fn extract_tags(content: &str) -> Vec<String> {
-    let mut tags = std::collections::BTreeSet::new();
-    for line in content.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('#') && trimmed.chars().nth(1).is_some_and(char::is_whitespace) {
-            continue;
-        }
-        let bytes = line.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'#' {
-                let prev_ok = i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'(';
-                if prev_ok {
-                    let rest = &line[i + 1..];
-                    let tag: String = rest
-                        .chars()
-                        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-' || *c == '/')
-                        .collect();
-                    if !tag.is_empty() && !tag.chars().all(|c| c.is_ascii_digit()) {
-                        tags.insert(tag);
-                    }
-                }
-            }
-            i += 1;
-        }
-    }
-    tags.into_iter().collect()
-}
-
-fn resolve_target(target_raw: &str, files: &[String]) -> Option<String> {
-    let base = target_raw
-        .split('#')
-        .next()
-        .unwrap_or(target_raw)
-        .split('|')
-        .next()
-        .unwrap_or(target_raw)
-        .trim()
-        .trim_start_matches("./")
-        .trim_start_matches('/');
-    if base.is_empty() {
-        return None;
-    }
-    let lower = base.to_ascii_lowercase();
-    let with_md = if lower.ends_with(".md") || lower.ends_with(".lawtext") {
-        lower.clone()
-    } else {
-        format!("{lower}.md")
-    };
-    if let Some(exact) = files.iter().find(|f| {
-        let fl = f.to_ascii_lowercase();
-        fl == lower || fl == with_md
-    }) {
-        return Some(exact.clone());
-    }
-    files
-        .iter()
-        .find(|f| {
-            let name = Path::new(f)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let stem = Path::new(f)
-                .file_stem()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            name == lower || name == with_md || stem == lower
-        })
-        .cloned()
-}
-
-fn extract_links(content: &str, files: &[String]) -> Vec<(String, usize, String)> {
-    let mut out = Vec::new();
-    for (idx, line) in content.lines().enumerate() {
-        let line_no = idx + 1;
-        let excerpt = line.trim().chars().take(120).collect::<String>();
-        let mut rest = line;
-        while let Some(start) = rest.find("[[") {
-            let after = &rest[start + 2..];
-            if let Some(end) = after.find("]]") {
-                let raw = &after[..end];
-                if let Some(resolved) = resolve_target(raw, files) {
-                    out.push((resolved, line_no, excerpt.clone()));
-                }
-                rest = &after[end + 2..];
-            } else {
-                break;
-            }
-        }
-        let mut mrest = line;
-        while let Some(mid) = mrest.find("](") {
-            let after = &mrest[mid + 2..];
-            if let Some(end) = after.find(')') {
-                let raw = after[..end].trim();
-                if !raw.starts_with("http://") && !raw.starts_with("https://") && !raw.starts_with('#')
-                    && let Some(resolved) = resolve_target(raw, files)
-                {
-                    out.push((resolved, line_no, excerpt.clone()));
-                }
-                mrest = &after[end + 1..];
-            } else {
-                break;
-            }
-        }
-    }
-    out
-}
-
 impl Folder {
     pub fn scan_dir(root: &Path) -> Result<Self, String> {
         Ok(Self {
@@ -200,9 +81,8 @@ impl Folder {
             files: Vec::new(),
             contents: std::collections::BTreeMap::new(),
             binary_contents: std::collections::BTreeMap::new(),
-            tags_by_file: std::collections::BTreeMap::new(),
-            outgoing_by_file: std::collections::BTreeMap::new(),
-            backlinks_by_file: std::collections::BTreeMap::new(),
+            graph: ibis_formats::vault_index::VaultGraphIndex::default(),
+            concept_kinds: std::collections::BTreeMap::new(),
             all_tags_cache: Vec::new(),
             profiles: Vec::new(),
             credentials: Vec::new(),
@@ -251,9 +131,8 @@ impl Folder {
             files,
             contents,
             binary_contents,
-            tags_by_file: std::collections::BTreeMap::new(),
-            outgoing_by_file: std::collections::BTreeMap::new(),
-            backlinks_by_file: std::collections::BTreeMap::new(),
+            graph: ibis_formats::vault_index::VaultGraphIndex::default(),
+            concept_kinds: std::collections::BTreeMap::new(),
             all_tags_cache: Vec::new(),
             profiles: Vec::new(),
             credentials: Vec::new(),
@@ -504,10 +383,9 @@ impl Folder {
     }
 
     fn rebuild_index(&mut self) {
-        let mut tag_counts = std::collections::BTreeMap::<String, usize>::new();
-        self.tags_by_file.clear();
-        self.outgoing_by_file.clear();
-        self.backlinks_by_file.clear();
+        self.graph = ibis_formats::vault_index::VaultGraphIndex::default();
+        self.all_tags_cache.clear();
+        self.concept_kinds.clear();
         self.profiles.clear();
         self.credentials.clear();
         self.form_mappings.clear();
@@ -525,27 +403,10 @@ impl Folder {
                 file_pairs.push((k.as_str(), v.as_ref()));
             }
         }
-        let indexed = ibis_formats::base_view::index_in_memory_vault_files(&file_pairs);
         self.classification_taxonomy =
             ibis_formats::classification_taxonomy::ClassificationTaxonomy::resolve_from_in_memory_files(
                 &file_pairs,
             );
-        self.base_objects = indexed.objects;
-        self.base_views = indexed.views;
-        self.merged_crosswalk = indexed.crosswalk;
-        self.ontology_actions = indexed.actions;
-        self.entity_clusters = ibis_formats::base_view::resolve_vault_entities(
-            &self.base_objects,
-            self.merged_crosswalk.as_ref(),
-            ibis_formats::base_view::DEFAULT_ENTITY_KEYS,
-        );
-        self.data_health = ibis_formats::base_view::audit_vault_data_health_with_taxonomy(
-            &self.base_objects,
-            self.merged_crosswalk.as_ref(),
-            0,
-            90,
-            Some(&self.classification_taxonomy),
-        );
 
         let mut spec_pairs: Vec<(String, ibis_formats::binding_ir::BindingSpec)> = Vec::new();
         for (rel, content) in &self.contents {
@@ -563,7 +424,7 @@ impl Folder {
                     .and_then(|e| e.to_str())
                     .map(str::to_ascii_lowercase)
                     .unwrap_or_default();
-                if matches!(ext.as_str(), "xml" | "xlsx")
+                if matches!(ext.as_str(), "xml" | "xlsx" | "xlsm" | "pdf")
                     && let Some(src) = ibis_formats::binding_ir::extract_vault_source_bytes(
                         rel,
                         &ext,
@@ -594,6 +455,12 @@ impl Folder {
             }
         }
 
+        let mut md_entries: Vec<(
+            String,
+            Vec<String>,
+            Vec<String>,
+            Vec<ibis_formats::vault_index::RawLink>,
+        )> = Vec::new();
         for (rel, content) in &self.contents {
             let ext = Path::new(rel)
                 .extension()
@@ -613,6 +480,11 @@ impl Folder {
             }
 
             if matches!(ext.as_str(), "md" | "markdown") {
+                if let Ok(Some(metadata)) = ibis_formats::okf::concept(rel, content)
+                    && let Some(kind) = metadata["type"].as_str()
+                {
+                    self.concept_kinds.insert(rel.clone(), kind.to_lowercase());
+                }
                 if let Some(profile) =
                     ibis_formats::form_assist::parse_profile_markdown(rel, content)
                 {
@@ -628,32 +500,74 @@ impl Folder {
                 {
                     self.presentation_requests.push(req);
                 }
+                let (tags, aliases, links) =
+                    ibis_formats::vault_index::extract_markdown_metadata(rel, content);
+                md_entries.push((rel.clone(), tags, aliases, links));
             }
-
-            let tags = extract_tags(content);
-            for t in &tags {
-                *tag_counts.entry(t.clone()).or_default() += 1;
-            }
-            self.tags_by_file.insert(rel.clone(), tags);
-
-            let links = extract_links(content, &self.files);
-            let mut outgoing = Vec::new();
-            for (target, line, excerpt) in links {
-                if target != *rel && !outgoing.contains(&target) {
-                    outgoing.push(target.clone());
-                }
-                self.backlinks_by_file.entry(target).or_default().push(BacklinkHit {
-                    path: rel.clone(),
-                    line,
-                    excerpt,
-                });
-            }
-            self.outgoing_by_file.insert(rel.clone(), outgoing);
         }
 
-        let mut all_tags: Vec<(String, usize)> = tag_counts.into_iter().collect();
-        all_tags.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        self.all_tags_cache = all_tags;
+        let is_obsidian_vault = self.files.iter().any(|p| {
+            p == ".obsidian"
+                || p.starts_with(".obsidian/")
+                || p.ends_with("/.obsidian")
+                || p.contains("/.obsidian/")
+        });
+        self.graph = ibis_formats::vault_index::VaultGraphIndex::build(
+            &self.files,
+            true,
+            is_obsidian_vault,
+            md_entries.iter().map(|(rel, tags, aliases, links)| {
+                (
+                    rel.as_str(),
+                    tags.as_slice(),
+                    aliases.as_slice(),
+                    links.as_slice(),
+                )
+            }),
+        );
+        self.all_tags_cache = self.graph.all_tags(std::iter::empty());
+
+        let mut object_metas: std::collections::BTreeMap<
+            String,
+            (u64, ibis_formats::vault_index::VaultObjectMeta),
+        > = std::collections::BTreeMap::new();
+        for (raw_rel, bytes) in &file_pairs {
+            let rel = raw_rel.replace('\\', "/").trim_start_matches('/').to_owned();
+            if rel.is_empty() {
+                continue;
+            }
+            let meta = ibis_formats::vault_index::extract_object_meta_from_bytes(&rel, bytes);
+            object_metas.insert(rel, (bytes.len() as u64, meta));
+        }
+        let snapshot = ibis_formats::vault_index::assemble_vault_ontology(
+            object_metas.iter().map(|(rel, (size_bytes, meta))| {
+                ibis_formats::vault_index::VaultObjectInput {
+                    relative: rel,
+                    size_bytes: *size_bytes,
+                    modified_epoch: 0,
+                    meta,
+                }
+            }),
+            self.graph.all_tags_map(),
+            &self.credentials,
+            &self.extracted_sources,
+        );
+        self.base_objects = snapshot.objects;
+        self.base_views = snapshot.views;
+        self.merged_crosswalk = snapshot.crosswalk;
+        self.ontology_actions = snapshot.actions;
+        self.entity_clusters = ibis_formats::base_view::resolve_vault_entities(
+            &self.base_objects,
+            self.merged_crosswalk.as_ref(),
+            ibis_formats::base_view::DEFAULT_ENTITY_KEYS,
+        );
+        self.data_health = ibis_formats::base_view::audit_vault_data_health_with_taxonomy(
+            &self.base_objects,
+            self.merged_crosswalk.as_ref(),
+            0,
+            90,
+            Some(&self.classification_taxonomy),
+        );
     }
 
     pub fn root(&self) -> &Path {
@@ -687,7 +601,12 @@ impl Folder {
     }
 
     pub fn matches_query(&self, rel: &str, query: &str) -> bool {
-        rel.to_lowercase().contains(query)
+        ibis_formats::vault_index::matches_vault_query(
+            rel,
+            query,
+            self.concept_kinds.get(rel).map(String::as_str),
+            self.graph.tags_for(rel),
+        )
     }
 
     pub fn resolve_file_path(&self, relative: &str) -> Result<PathBuf, String> {
@@ -709,32 +628,24 @@ impl Folder {
         }
         let mut hits = Vec::new();
         for (rel, content) in &self.contents {
-            for (idx, line) in content.lines().enumerate() {
-                if line.to_lowercase().contains(&needle) {
-                    hits.push(ContentSearchHit {
-                        path: rel.clone(),
-                        line: idx + 1,
-                        excerpt: line.trim().chars().take(120).collect(),
-                    });
-                    if hits.len() >= limit {
-                        return hits;
-                    }
-                }
+            let remaining = limit.saturating_sub(hits.len());
+            if remaining == 0 {
+                break;
             }
+            hits.extend(ibis_formats::vault_index::search_text_lines(
+                rel, content, &needle, remaining, 120,
+            ));
         }
         hits
     }
 
     pub fn files_with_tag(&self, tag: &str) -> Vec<String> {
-        self.tags_by_file
-            .iter()
-            .filter(|(_, tags)| tags.iter().any(|t| t == tag))
-            .map(|(rel, _)| rel.clone())
-            .collect()
+        self.graph
+            .files_with_tag(&self.files, tag, &std::collections::BTreeMap::new())
     }
 
     pub fn tags_for(&self, rel: &str) -> Vec<String> {
-        self.tags_by_file.get(rel).cloned().unwrap_or_default()
+        self.graph.tags_for(rel).to_vec()
     }
 
     pub fn all_tags(&self) -> Vec<(String, usize)> {
@@ -742,11 +653,11 @@ impl Folder {
     }
 
     pub fn backlinks_for(&self, rel: &str) -> Vec<BacklinkHit> {
-        self.backlinks_by_file.get(rel).cloned().unwrap_or_default()
+        self.graph.backlinks_for(rel)
     }
 
     pub fn outgoing_links_for(&self, rel: &str) -> Vec<String> {
-        self.outgoing_by_file.get(rel).cloned().unwrap_or_default()
+        self.graph.outgoing_links_for(rel)
     }
 
     pub fn vault_profiles(&self) -> &[ibis_formats::form_assist::VaultProfile] {
@@ -1211,3 +1122,171 @@ impl SlideEditorWebExt for BaseEditor {
         false
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn web_vault_shares_desktop_tag_link_query_and_search_semantics() {
+        let files = vec![
+            "docs/spec.xlsx".to_owned(),
+            "notes/alpha.md".to_owned(),
+            "notes/beta.md".to_owned(),
+            "sub/target.md".to_owned(),
+        ];
+        let mut contents = std::collections::BTreeMap::new();
+        contents.insert(
+            "notes/alpha.md".to_owned(),
+            "\
+---
+type: Metric
+tags: [Finance/Tax, Ops]
+aliases: [アルファ, BudgetNote]
+---
+See [[TargetDoc]] and #Project/Web and [target](../sub/target.md).
+
+```
+#IgnoredInCodeBlock
+```
+"
+            .to_owned(),
+        );
+        contents.insert(
+            "notes/beta.md".to_owned(),
+            "# Heading\n\nLinks to [[BudgetNote]] and [[target]].\n".to_owned(),
+        );
+        contents.insert(
+            "sub/target.md".to_owned(),
+            "# Target\n\nTarget note body.\n".to_owned(),
+        );
+
+        let folder = Folder::from_web_files(
+            PathBuf::from("/web-vault"),
+            "web-vault".to_owned(),
+            files,
+            contents,
+        );
+
+        // Frontmatter + inline tags (lowercased, code blocks excluded) and hierarchical tag queries.
+        assert_eq!(
+            folder.tags_for("notes/alpha.md"),
+            vec!["finance/tax", "ops", "project/web"]
+        );
+        assert_eq!(folder.files_with_tag("FINANCE"), vec!["notes/alpha.md"]);
+        assert_eq!(folder.files_with_tag("#project"), vec!["notes/alpha.md"]);
+
+        // Wiki link alias + basename + relative markdown links match Desktop graph semantics.
+        assert_eq!(
+            folder.outgoing_links_for("notes/alpha.md"),
+            vec!["sub/target.md"]
+        );
+        assert_eq!(
+            folder.outgoing_links_for("notes/beta.md"),
+            vec!["notes/alpha.md", "sub/target.md"]
+        );
+        assert_eq!(folder.backlinks_for("notes/alpha.md").len(), 1);
+        assert_eq!(folder.backlinks_for("notes/alpha.md")[0].path, "notes/beta.md");
+        assert_eq!(folder.backlinks_for("sub/target.md").len(), 2);
+
+        // type:, tag:, and path substring queries match Desktop.
+        assert!(folder.matches_query("notes/alpha.md", "type:metric"));
+        assert!(folder.matches_query("notes/alpha.md", "tag:finance"));
+        assert!(!folder.matches_query("notes/beta.md", "tag:finance"));
+        assert!(folder.matches_query("docs/spec.xlsx", "spec.xl"));
+
+        // Line search uses shared 1-based line + trimmed excerpt.
+        let hits = folder.search_content("target note", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, "sub/target.md");
+        assert_eq!(hits[0].line, 3);
+    }
+
+    #[test]
+    fn web_vault_indexes_sidecar_inline_tags_and_credentials_into_base_objects() {
+        let mut contents = std::collections::BTreeMap::new();
+        contents.insert(
+            "notes/memo.md".to_owned(),
+            "---\ntype: research-note\ntitle: Memo\nstatus: draft\n---\nBody with #inline-tag.\n"
+                .to_owned(),
+        );
+        contents.insert(
+            "docs/report.pdf.meta.md".to_owned(),
+            "---\ntype: file-meta\ntarget: report.pdf\ntitle: Audited Report\nstatus: verified\ntags: [board]\n---\n"
+                .to_owned(),
+        );
+        contents.insert(
+            "certs/claim.sd-jwt".to_owned(),
+            r#"eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJkaWQ6ZXhhbXBsZToxMjMiLCJvcmciOiJTb3JhbmUifQ.sig~"#.to_owned(),
+        );
+        let mut binaries = std::collections::BTreeMap::new();
+        binaries.insert(
+            "docs/report.pdf".to_owned(),
+            Arc::from(b"%PDF-1.4\n".as_slice()),
+        );
+        let files: Vec<String> = contents
+            .keys()
+            .chain(binaries.keys())
+            .cloned()
+            .collect();
+
+        let folder = Folder::from_web_files_with_binaries(
+            PathBuf::from("/web-vault"),
+            "web-vault".to_owned(),
+            files,
+            contents,
+            binaries,
+        );
+
+        let memo = folder
+            .base_objects()
+            .iter()
+            .find(|o| o.path == "notes/memo.md")
+            .unwrap();
+        assert!(memo.tags.contains(&"inline-tag".to_owned()));
+
+        let report = folder
+            .base_objects()
+            .iter()
+            .find(|o| o.path == "docs/report.pdf")
+            .unwrap();
+        assert_eq!(report.title, "Audited Report");
+        assert_eq!(
+            report.resolve_value("status", None).map(|v| v.display_text()).as_deref(),
+            Some("verified")
+        );
+
+        assert!(!folder.vault_credentials().is_empty());
+        let cert = folder
+            .base_objects()
+            .iter()
+            .find(|o| o.path == "certs/claim.sd-jwt")
+            .unwrap();
+        assert_eq!(
+            cert.resolve_value("org", None).map(|v| v.display_text()).as_deref(),
+            Some("Sorane")
+        );
+
+        let (updated, written_rel, _) = folder
+            .with_updated_object_properties_persisted(
+                "docs/report.pdf",
+                &std::collections::BTreeMap::from([(
+                    "topic".to_owned(),
+                    Some(ibis_formats::base_view::PropertyValue::Text("Audit".to_owned())),
+                )]),
+                Some(&["board".to_owned(), "q4".to_owned()]),
+            )
+            .unwrap();
+        assert_eq!(written_rel, "docs/report.pdf.meta.md");
+        let report2 = updated
+            .base_objects()
+            .iter()
+            .find(|o| o.path == "docs/report.pdf")
+            .unwrap();
+        assert_eq!(
+            report2.resolve_value("topic", None).map(|v| v.display_text()).as_deref(),
+            Some("Audit")
+        );
+    }
+}
+

@@ -26,7 +26,7 @@ use ibis_office_shell::icons::Material;
 use ibis_office_shell::open_guard::same_file as same_workspace_file;
 use ibis_office_shell::window_editors::{WindowSetup, WorkspaceEditorHost};
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+#[cfg(any(test, not(any(target_os = "linux", target_os = "macos", target_os = "windows"))))]
 mod web_platform;
 mod compare_panel;
 mod chrome;
@@ -3871,14 +3871,51 @@ impl SoraneWorkspace {
             .filter(|s| !s.is_empty())
             .collect();
 
-        match vault.save_object_meta(&target_rel, Some(&status), Some(&topic), &tags, None) {
-            Ok(saved_path) => {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let write_res = vault
+            .save_object_meta(&target_rel, Some(&status), Some(&topic), &tags, None)
+            .map(|saved_path| {
                 let name = saved_path
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("metadata.md")
                     .to_owned();
                 self.refresh_vault_folder(window, cx);
+                name
+            });
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        let write_res = {
+            let _ = window;
+            let mut updates = std::collections::BTreeMap::new();
+            let status_val = (!status.trim().is_empty())
+                .then(|| ibis_formats::base_view::PropertyValue::Text(status.trim().to_owned()));
+            let topic_val = (!topic.trim().is_empty())
+                .then(|| ibis_formats::base_view::PropertyValue::Text(topic.trim().to_owned()));
+            updates.insert("status".to_owned(), status_val);
+            updates.insert("topic".to_owned(), topic_val);
+            let is_connected = vault.is_connected_web_vault();
+            vault
+                .with_updated_object_properties_persisted(&target_rel, &updates, Some(&tags))
+                .map(|(updated, written_rel, written_text)| {
+                    self.vault = Some(std::sync::Arc::new(updated));
+                    if is_connected {
+                        #[cfg(target_family = "wasm")]
+                        ibis_office_shell::web::persist_web_vault_file(
+                            &written_rel,
+                            written_text.as_bytes(),
+                        );
+                        #[cfg(not(target_family = "wasm"))]
+                        let _ = &written_text;
+                    }
+                    written_rel
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("metadata.md")
+                        .to_owned()
+                })
+        };
+        match write_res {
+            Ok(name) => {
                 self.base_view.status_message = Some(format!("属性を保存しました: {name}"));
             }
             Err(err) => {

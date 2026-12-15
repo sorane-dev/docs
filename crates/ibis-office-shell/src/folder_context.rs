@@ -39,42 +39,6 @@ fn reference_target(reference: &str) -> &str {
         .map_or(reference, |wiki| wiki.split_once('|').map_or(wiki, |(target, _)| target))
 }
 
-fn pick_obsidian_candidate<'a>(from: &str, candidates: &[&'a String]) -> Option<&'a String> {
-    use std::cmp::Reverse;
-
-    let from_dir = from.rsplit_once('/').map_or("", |(dir, _)| dir);
-    let from_parts: Vec<&str> = from_dir.split('/').filter(|part| !part.is_empty()).collect();
-    let score = |candidate: &str| {
-        let cand_dir = candidate.rsplit_once('/').map_or("", |(dir, _)| dir);
-        let same_dir = cand_dir == from_dir;
-        let cand_parts = cand_dir.split('/').filter(|part| !part.is_empty());
-        let common = from_parts
-            .iter()
-            .zip(cand_parts)
-            .take_while(|(a, b)| **a == *b)
-            .count();
-        let depth = candidate.matches('/').count();
-        (same_dir, common, Reverse(depth))
-    };
-    let mut best: Option<(&'a String, (bool, usize, Reverse<usize>))> = None;
-    let mut tied = false;
-    for &candidate in candidates {
-        let current = score(candidate);
-        match best {
-            None => best = Some((candidate, current)),
-            Some((_, best_score)) if current > best_score => {
-                best = Some((candidate, current));
-                tied = false;
-            }
-            Some((_, best_score)) if current == best_score => {
-                tied = true;
-            }
-            _ => {}
-        }
-    }
-    (!tied).then(|| best.map(|(candidate, _)| candidate)).flatten()
-}
-
 pub(crate) fn visible(name: &str) -> bool {
     !name.starts_with('.') && !name.starts_with("~$")
 }
@@ -269,120 +233,33 @@ impl Folder {
     }
 
     fn indexed_reference_path(&self, from: &str, reference: &str) -> Result<String, String> {
-        self.indexed_reference_path_with_aliases(
+        ibis_formats::vault_index::resolve_reference_path(
+            &self.files,
+            !self.truncated && self.skipped == 0,
+            self.is_obsidian_vault,
             from,
             reference,
             Some(self.markdown_index.aliases()),
         )
     }
 
-    pub(super) fn indexed_reference_path_with_aliases(
-        &self,
-        from: &str,
-        reference: &str,
-        aliases: Option<&BTreeMap<String, Vec<String>>>,
-    ) -> Result<String, String> {
-        if let Some(wiki) = reference
-            .strip_prefix("[[")
-            .and_then(|text| text.strip_suffix("]]"))
-        {
-            let target = wiki.split(['|', '#']).next().unwrap_or("").trim();
-            if target.is_empty() {
-                return Ok(from.to_owned());
-            }
-            let matches_path =
-                |path: &str| path == target || path.strip_suffix(".md") == Some(target);
-            let target_lower = target.to_lowercase();
-            let matches_path_ci = |path: &str| {
-                let lower = path.to_lowercase();
-                lower == target_lower || lower.strip_suffix(".md") == Some(target_lower.as_str())
-            };
-            if target.contains('/') {
-                if let Some(exact) = self.files.iter().find(|path| matches_path(path)) {
-                    return Ok(exact.clone());
-                }
-                let ci: Vec<&String> = self
-                    .files
-                    .iter()
-                    .filter(|path| matches_path_ci(path))
-                    .collect();
-                if ci.len() == 1 {
-                    return Ok(ci[0].clone());
-                }
-                if ci.len() > 1 {
-                    return Err("Wiki link is ambiguous or the folder listing is incomplete. Use a root-relative path.".into());
-                }
-                return Err("Wiki link target was not found in the open folder.".into());
-            }
-
-            let mut candidates: Vec<&String> = self
-                .files
-                .iter()
-                .filter(|path| path.rsplit('/').next().is_some_and(matches_path))
-                .collect();
-            if candidates.is_empty() {
-                candidates = self
-                    .files
-                    .iter()
-                    .filter(|path| path.rsplit('/').next().is_some_and(matches_path_ci))
-                    .collect();
-            }
-            if candidates.is_empty()
-                && let Some(alias_paths) = aliases.and_then(|map| map.get(&target_lower))
-            {
-                candidates = alias_paths
-                    .iter()
-                    .filter(|path| self.files.binary_search(path).is_ok())
-                    .collect();
-            }
-            if candidates.is_empty() {
-                return Err("Wiki link target was not found in the open folder.".into());
-            }
-            if self.truncated || self.skipped > 0 {
-                return Err("Wiki link is ambiguous or the folder listing is incomplete. Use a root-relative path.".into());
-            }
-            if candidates.len() == 1 {
-                return Ok(candidates[0].clone());
-            }
-            if self.is_obsidian_vault
-                && let Some(best) = pick_obsidian_candidate(from, &candidates)
-            {
-                return Ok(best.clone());
-            }
-            return Err("Wiki link is ambiguous or the folder listing is incomplete. Use a root-relative path.".into());
-        }
-        ibis_formats::okf::resolve(from, reference)
-            .map(|(path, _)| path)
-            .ok_or_else(|| "The link does not identify a file inside the open folder.".into())
-    }
-
     fn matches(&self, path: &str, query: &str) -> bool {
-        if let Some(kind) = query.strip_prefix("type:") {
-            self.concepts
-                .get(path)
-                .is_some_and(|concept| concept.kind.contains(kind.trim()))
-        } else if let Some(tag) = query.strip_prefix("tag:") {
-            let tag_query = tag.trim().trim_start_matches('#').trim_matches('/');
-            if tag_query.is_empty() {
-                return false;
+        let concept = self.concepts.get(path);
+        let tags: Vec<String> = if query.starts_with("tag:") {
+            let mut combined = self.markdown_index.tags(path).to_vec();
+            if let Some(c) = concept {
+                combined.extend(c.tags.iter().cloned());
             }
-            let tag_matches = |actual: &str| {
-                actual == tag_query
-                    || actual
-                        .strip_prefix(tag_query)
-                        .is_some_and(|rest| rest.starts_with('/'))
-            };
-            self.concepts
-                .get(path)
-                .is_some_and(|concept| concept.tags.iter().any(|actual| tag_matches(actual)))
-                || self
-                    .markdown_index
-                    .tags(path)
-                    .iter()
-                    .any(|actual| tag_matches(actual))
+            combined
         } else {
-            path.to_lowercase().contains(query)
-        }
+            Vec::new()
+        };
+        ibis_formats::vault_index::matches_vault_query(
+            path,
+            query,
+            concept.map(|c| c.kind.as_str()),
+            &tags,
+        )
     }
 
     pub(crate) fn has_index(&self) -> bool {
@@ -427,22 +304,16 @@ impl Folder {
             let Ok((content, _)) = read_text(&path) else {
                 continue;
             };
-            let mut file_hits = 0usize;
-            for (index, line) in content.lines().enumerate() {
-                if line.to_lowercase().contains(&query) {
-                    hits.push(ContentSearchHit {
-                        path: relative.clone(),
-                        line: index + 1,
-                        excerpt: excerpt(line.trim(), 120),
-                    });
-                    file_hits += 1;
-                    if hits.len() >= max_hits {
-                        return hits;
-                    }
-                    if file_hits >= 3 {
-                        break;
-                    }
-                }
+            let per_file = 3usize.min(max_hits.saturating_sub(hits.len()));
+            hits.extend(ibis_formats::vault_index::search_text_lines(
+                relative,
+                &content,
+                &query,
+                per_file,
+                120,
+            ));
+            if hits.len() >= max_hits {
+                return hits;
             }
         }
         hits
@@ -595,20 +466,8 @@ pub(crate) fn tools() -> [ToolDefinition; 8] {
     ]
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ContentSearchHit {
-    pub path: String,
-    pub line: usize,
-    pub excerpt: String,
-}
-
-/// Public snapshot of a Markdown backlink inside an open Vault folder.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VaultBacklink {
-    pub path: String,
-    pub line: usize,
-    pub excerpt: String,
-}
+pub use ibis_formats::vault_index::{ContentSearchHit, VaultBacklink};
+use ibis_formats::vault_index::excerpt;
 
 impl Folder {
     /// Scan a directory (including `.obsidian` vault detection, Git detection, and Markdown index).
@@ -681,59 +540,23 @@ impl Folder {
 
     /// Every tag found across the Vault with its file count, sorted by frequency then name.
     pub fn all_tags(&self) -> Vec<(String, usize)> {
-        let mut counts: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
-            std::collections::BTreeMap::new();
-        for (path, tags) in self.markdown_index.all_tags_map() {
-            for tag in tags {
-                let normalized = tag.trim_start_matches('#').trim().to_owned();
-                if !normalized.is_empty() {
-                    counts.entry(normalized).or_default().insert(path.clone());
-                }
-            }
-        }
-        for (path, concept) in &self.concepts {
-            for tag in &concept.tags {
-                let normalized = tag.trim_start_matches('#').trim().to_owned();
-                if !normalized.is_empty() {
-                    counts.entry(normalized).or_default().insert(path.clone());
-                }
-            }
-        }
-        let mut items: Vec<(String, usize)> = counts
-            .into_iter()
-            .map(|(tag, files)| (tag, files.len()))
-            .collect();
-        items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        items
+        self.markdown_index.graph().all_tags(
+            self.concepts
+                .iter()
+                .map(|(path, concept)| (path.as_str(), concept.tags.as_slice())),
+        )
     }
 
     /// Vault-relative paths carrying `tag` (supports Obsidian hierarchical tag prefixes like `a/b`).
     pub fn files_with_tag(&self, tag: &str) -> Vec<String> {
-        let needle = tag.trim_start_matches('#').trim().to_lowercase();
-        if needle.is_empty() {
-            return Vec::new();
-        }
-        let matches_tag = |actual: &str| {
-            let a = actual.trim_start_matches('#').trim().to_lowercase();
-            a == needle || a.starts_with(&format!("{needle}/"))
-        };
-        let mut files: Vec<String> = self
-            .files
+        let concept_tags: BTreeMap<String, Vec<String>> = self
+            .concepts
             .iter()
-            .filter(|path| {
-                self.markdown_index
-                    .tags(path)
-                    .iter()
-                    .any(|t| matches_tag(t))
-                    || self
-                        .concepts
-                        .get(path.as_str())
-                        .is_some_and(|c| c.tags.iter().any(|t| matches_tag(t)))
-            })
-            .cloned()
+            .map(|(path, concept)| (path.clone(), concept.tags.clone()))
             .collect();
-        files.sort();
-        files
+        self.markdown_index
+            .graph()
+            .files_with_tag(&self.files, tag, &concept_tags)
     }
 
     pub fn relative_path_for(&self, path: &Path) -> Option<String> {
@@ -1567,12 +1390,6 @@ fn check_okf_body_target(
     }
 }
 
-fn excerpt(line: &str, limit: usize) -> String {
-    match line.char_indices().nth(limit) {
-        Some((end, _)) => format!("{}…", &line[..end]),
-        None => line.into(),
-    }
-}
 
 fn read_frontmatter(path: &Path) -> Option<String> {
     let file = std::fs::File::open(path).ok()?;

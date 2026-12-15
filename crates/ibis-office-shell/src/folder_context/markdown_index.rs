@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::SystemTime;
 
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Folder, FolderReference, ReferencePosition, excerpt, extension, read_text, vault_db};
+use super::{Folder, FolderReference, ReferencePosition, extension, read_text, vault_db};
+
+pub(super) use ibis_formats::vault_index::{
+    RawLink, VaultGraphIndex, VaultObjectInput, VaultObjectMeta, assemble_vault_ontology, excerpt,
+    extract_markdown_metadata, extract_object_meta_from_bytes,
+};
 
 const SEARCH_CACHE_BYTES: usize = 8 * 1024 * 1024;
 const SEARCH_CACHE_FILES: usize = 256;
@@ -37,23 +42,10 @@ struct Entry {
     partial: bool,
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct RawLink {
-    pub(super) target_raw: String,
-    pub(super) is_wiki: bool,
-    pub(super) heading: Option<String>,
-    pub(super) line: usize,
-    pub(super) excerpt: String,
-}
-
 use ibis_formats::base_view::{
     BaseObjectKind, BaseViewSpec, DEFAULT_ENTITY_KEYS, DataHealthReport, EntityCluster,
-    FileMetaSidecar, OntologyActionSpec, PropertyCrosswalk, PropertySourceLayer, PropertyValue,
-    VaultObjectRecord, audit_vault_data_health_with_taxonomy, extract_csv_lightweight_meta,
-    extract_markdown_frontmatter_props, extract_ooxml_lightweight_meta,
-    extract_pdf_lightweight_meta, parse_base_view_markdown, parse_file_meta_sidecar,
-    parse_obsidian_base_yaml, parse_ontology_action_markdown, parse_property_crosswalk,
-    resolve_vault_entities,
+    OntologyActionSpec, PropertyCrosswalk, VaultObjectRecord,
+    audit_vault_data_health_with_taxonomy, resolve_vault_entities,
 };
 use ibis_formats::binding_ir::{
     BindingSpec, VaultExtractedSource, extract_vault_source_bytes, is_vault_binding_spec_path,
@@ -65,7 +57,6 @@ use ibis_formats::form_assist::{
     parse_credential_bytes, parse_form_mapping_markdown, parse_presentation_request_markdown,
     parse_profile_markdown,
 };
-use serde::{Deserialize, Serialize};
 
 fn default_stamp() -> Stamp {
     Stamp {
@@ -78,15 +69,8 @@ fn default_stamp() -> Stamp {
 pub(super) struct CachedObjectMeta {
     #[serde(skip, default = "default_stamp")]
     pub(super) stamp: Stamp,
-    pub(super) doc_type: Option<String>,
-    pub(super) title: Option<String>,
-    pub(super) tags: Vec<String>,
-    pub(super) properties: BTreeMap<String, PropertyValue>,
-    pub(super) base_view: Option<BaseViewSpec>,
-    pub(super) sidecar: Option<FileMetaSidecar>,
-    pub(super) crosswalk: Option<PropertyCrosswalk>,
-    #[serde(default)]
-    pub(super) ontology_action: Option<OntologyActionSpec>,
+    #[serde(flatten)]
+    pub(super) meta: VaultObjectMeta,
 }
 
 #[derive(Clone, Debug)]
@@ -117,9 +101,8 @@ pub(super) struct Backlink {
 #[derive(Clone, Default)]
 pub(super) struct MarkdownIndex {
     entries: BTreeMap<String, Entry>,
+    graph: VaultGraphIndex,
     backlinks: BTreeMap<String, Vec<Backlink>>,
-    tags: BTreeMap<String, Vec<String>>,
-    aliases: BTreeMap<String, Vec<String>>,
     profiles: Vec<VaultProfile>,
     form_mappings: Vec<FormMapping>,
     presentation_requests: Vec<PresentationRequestNote>,
@@ -300,18 +283,10 @@ impl MarkdownIndex {
             log::warn!("Failed to persist vault credentials cache: {err}");
         }
 
-        let mut tags = BTreeMap::<String, Vec<String>>::new();
-        let mut aliases = BTreeMap::<String, Vec<String>>::new();
         let mut profiles = Vec::new();
         let mut form_mappings = Vec::new();
         let mut presentation_requests = Vec::new();
-        for (path, entry) in &current_files {
-            if !entry.tags.is_empty() {
-                tags.insert(path.clone(), entry.tags.clone());
-            }
-            for alias in &entry.aliases {
-                aliases.entry(alias.clone()).or_default().push(path.clone());
-            }
+        for entry in current_files.values() {
             if let Some(profile) = &entry.profile {
                 profiles.push(profile.clone());
             }
@@ -327,41 +302,36 @@ impl MarkdownIndex {
             .filter_map(|entry| entry.summary)
             .collect();
 
+        let graph = VaultGraphIndex::build(
+            &folder.files,
+            !folder.truncated && folder.skipped == 0,
+            folder.is_obsidian_vault,
+            current_files.iter().map(|(path, entry)| {
+                (
+                    path.as_str(),
+                    entry.tags.as_slice(),
+                    entry.aliases.as_slice(),
+                    entry.links.as_slice(),
+                )
+            }),
+        );
         let mut backlinks = BTreeMap::<String, Vec<Backlink>>::new();
-        for (source, entry) in &current_files {
-            for link in &entry.links {
-                let reference = if link.is_wiki {
-                    format!("[[{}]]", link.target_raw)
-                } else {
-                    link.target_raw.clone()
-                };
-                let Ok(target) =
-                    folder.indexed_reference_path_with_aliases(source, &reference, Some(&aliases))
-                else {
-                    continue;
-                };
-                if target == *source || folder.files.binary_search(&target).is_err() {
-                    continue;
-                }
-                let references = backlinks.entry(target).or_default();
-                if references
-                    .last()
-                    .is_some_and(|existing| existing.source.path == *source)
-                {
-                    continue;
-                }
-                references.push(Backlink {
+        for (target, links) in graph.backlinks_map() {
+            let mapped = links
+                .iter()
+                .map(|b| Backlink {
                     source: FolderReference {
-                        path: source.clone(),
-                        position: link
+                        path: b.source_path.clone(),
+                        position: b
                             .heading
                             .as_ref()
                             .map(|title| ReferencePosition::Heading(title.clone())),
                     },
-                    line: link.line,
-                    excerpt: link.excerpt.clone(),
-                });
-            }
+                    line: b.line,
+                    excerpt: b.excerpt.clone(),
+                })
+                .collect();
+            backlinks.insert(target.clone(), mapped);
         }
 
         // Phase 3: index Vault Binding Specs (`*.binding.json`, `*.view.json`, `*mapping.json`)
@@ -459,12 +429,30 @@ impl MarkdownIndex {
             log::warn!("Failed to persist vault objects cache: {err}");
         }
 
-        let (base_objects, base_views, merged_crosswalk, ontology_actions) = assemble_base_index(
-            &current_objects,
-            &tags,
+        let object_inputs: Vec<VaultObjectInput<'_>> = current_objects
+            .iter()
+            .map(|(relative, entry)| VaultObjectInput {
+                relative,
+                size_bytes: entry.stamp.size,
+                modified_epoch: entry
+                    .stamp
+                    .modified
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0),
+                meta: &entry.meta,
+            })
+            .collect();
+        let snapshot = assemble_vault_ontology(
+            object_inputs,
+            graph.all_tags_map(),
             &credentials,
             &extracted_sources,
         );
+        let base_objects = snapshot.objects;
+        let base_views = snapshot.views;
+        let merged_crosswalk = snapshot.crosswalk;
+        let ontology_actions = snapshot.actions;
         if let Err(err) = vault_db::sync_base_sql_tables(
             &folder.root,
             &base_objects,
@@ -493,9 +481,8 @@ impl MarkdownIndex {
 
         Self {
             entries,
+            graph,
             backlinks,
-            tags,
-            aliases,
             profiles,
             form_mappings,
             presentation_requests,
@@ -518,6 +505,10 @@ impl MarkdownIndex {
         }
     }
 
+    pub(super) fn graph(&self) -> &VaultGraphIndex {
+        &self.graph
+    }
+
     pub(super) fn backlinks(&self, relative: &str) -> &[Backlink] {
         self.backlinks
             .get(relative)
@@ -526,34 +517,15 @@ impl MarkdownIndex {
     }
 
     pub(super) fn outgoing_links(&self, relative: &str) -> Vec<String> {
-        let mut out: Vec<String> = self
-            .backlinks
-            .iter()
-            .filter_map(|(target, sources)| {
-                sources
-                    .iter()
-                    .any(|b| b.source.path == relative)
-                    .then(|| target.clone())
-            })
-            .collect();
-        out.sort();
-        out.dedup();
-        out
+        self.graph.outgoing_links_for(relative)
     }
 
     pub(super) fn tags(&self, relative: &str) -> &[String] {
-        self.tags
-            .get(relative)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-    }
-
-    pub(super) fn all_tags_map(&self) -> &BTreeMap<String, Vec<String>> {
-        &self.tags
+        self.graph.tags_for(relative)
     }
 
     pub(super) fn aliases(&self) -> &BTreeMap<String, Vec<String>> {
-        &self.aliases
+        self.graph.aliases()
     }
 
     pub(super) fn profiles(&self) -> &[VaultProfile] {
@@ -631,185 +603,6 @@ impl MarkdownIndex {
     }
 }
 
-fn normalize_tag(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_start_matches('#').trim_matches('/');
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some(trimmed.to_lowercase())
-}
-
-fn push_yaml_tags(value: Option<&Value>, out: &mut BTreeSet<String>) {
-    match value {
-        Some(Value::String(tag)) => {
-            if let Some(normalized) = normalize_tag(tag) {
-                out.insert(normalized);
-            }
-        }
-        Some(Value::Array(items)) => {
-            for item in items {
-                if let Some(tag) = item.as_str().and_then(normalize_tag) {
-                    out.insert(tag);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn push_yaml_aliases(value: Option<&Value>, out: &mut BTreeSet<String>) {
-    match value {
-        Some(Value::String(alias)) => {
-            let trimmed = alias.trim();
-            if !trimmed.is_empty() {
-                out.insert(trimmed.to_lowercase());
-            }
-        }
-        Some(Value::Array(items)) => {
-            for item in items {
-                if let Some(alias) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    out.insert(alias.to_lowercase());
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn extract_inline_tags(text: &str, out: &mut BTreeSet<String>) {
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let (byte_idx, ch) = chars[i];
-        if ch == '#' {
-            let valid_before = i == 0 || {
-                let prev = chars[i - 1].1;
-                !prev.is_alphanumeric() && !matches!(prev, '_' | '-' | '/' | '#')
-            };
-            if valid_before {
-                let start = byte_idx + 1;
-                let mut j = i + 1;
-                while j < chars.len() {
-                    let c = chars[j].1;
-                    if c.is_alphanumeric() || matches!(c, '_' | '-' | '/') {
-                        j += 1;
-                    } else {
-                        break;
-                    }
-                }
-                let end = chars.get(j).map_or(text.len(), |(idx, _)| *idx);
-                let raw = text[start..end].trim_matches('/');
-                if !raw.is_empty() && !raw.chars().all(|c| c.is_ascii_digit()) {
-                    out.insert(raw.to_lowercase());
-                }
-                i = j;
-                continue;
-            }
-        }
-        i += 1;
-    }
-}
-
-fn extract_markdown_metadata(relative: &str, content: &str) -> (Vec<String>, Vec<String>, Vec<RawLink>) {
-    let mut tags = BTreeSet::new();
-    let mut aliases = BTreeSet::new();
-    let mut skip_reserved_okf_tags = false;
-
-    if let Ok(Some(frontmatter)) = ibis_formats::okf::frontmatter_map(content) {
-        let is_reserved_name = matches!(relative.rsplit('/').next(), Some("index.md" | "log.md"));
-        let has_okf_type = frontmatter
-            .get("type")
-            .and_then(Value::as_str)
-            .is_some_and(|v| !v.trim().is_empty());
-        skip_reserved_okf_tags = is_reserved_name && has_okf_type;
-        if !skip_reserved_okf_tags {
-            push_yaml_tags(frontmatter.get("tags"), &mut tags);
-            push_yaml_tags(frontmatter.get("tag"), &mut tags);
-        }
-        push_yaml_aliases(frontmatter.get("aliases"), &mut aliases);
-        push_yaml_aliases(frontmatter.get("alias"), &mut aliases);
-    }
-
-    let options = Options::ENABLE_WIKILINKS | Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES;
-    let body = ibis_formats::markdown::body_without_frontmatter(content);
-    let body_offset = content.len() - body.len();
-    let newlines: Vec<_> = content
-        .match_indices('\n')
-        .map(|(offset, _)| offset)
-        .collect();
-    let mut heading = None;
-    let mut pending_heading = None::<String>;
-    let mut image_depth = 0usize;
-    let mut link_depth = 0usize;
-    let mut code_block_depth = 0usize;
-    let mut links = Vec::new();
-
-    for (event, range) in Parser::new_ext(body, options).into_offset_iter() {
-        match event {
-            Event::Start(Tag::Heading { .. }) => pending_heading = Some(String::new()),
-            Event::End(TagEnd::Heading(_)) => {
-                heading = pending_heading
-                    .take()
-                    .filter(|text| !text.trim().is_empty());
-            }
-            Event::Start(Tag::CodeBlock(_)) => code_block_depth += 1,
-            Event::End(TagEnd::CodeBlock) => code_block_depth = code_block_depth.saturating_sub(1),
-            Event::Text(text) => {
-                if let Some(heading) = pending_heading.as_mut() {
-                    heading.push_str(&text);
-                }
-                if !skip_reserved_okf_tags
-                    && image_depth == 0
-                    && link_depth == 0
-                    && code_block_depth == 0
-                {
-                    extract_inline_tags(&text, &mut tags);
-                }
-            }
-            Event::Code(text) => {
-                if let Some(heading) = pending_heading.as_mut() {
-                    heading.push_str(&text);
-                }
-            }
-            Event::Start(Tag::Image { .. }) => image_depth += 1,
-            Event::End(TagEnd::Image) => image_depth = image_depth.saturating_sub(1),
-            Event::Start(Tag::Link {
-                link_type,
-                dest_url,
-                ..
-            }) => {
-                link_depth += 1;
-                if image_depth > 0 {
-                    continue;
-                }
-                let is_wiki = match link_type {
-                    LinkType::WikiLink { .. } => true,
-                    LinkType::Autolink | LinkType::Email => continue,
-                    _ => false,
-                };
-                let line = newlines.partition_point(|offset| *offset < body_offset + range.start);
-                let start = line.checked_sub(1).map_or(0, |index| newlines[index] + 1);
-                let end = newlines.get(line).copied().unwrap_or(content.len());
-                links.push(RawLink {
-                    target_raw: dest_url.into_string(),
-                    is_wiki,
-                    heading: heading.clone(),
-                    line: line + 1,
-                    excerpt: excerpt(content[start..end].trim(), 120),
-                });
-            }
-            Event::End(TagEnd::Link) => link_depth = link_depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-
-    (
-        tags.into_iter().collect(),
-        aliases.into_iter().collect(),
-        links,
-    )
-}
-
 fn read_prefix_bytes(path: &Path, limit: usize) -> Option<Vec<u8>> {
     use std::io::Read as _;
     let file = std::fs::File::open(path).ok()?;
@@ -821,212 +614,32 @@ fn read_prefix_bytes(path: &Path, limit: usize) -> Option<Vec<u8>> {
 fn extract_object_meta(relative: &str, path: &Path, stamp: Stamp) -> CachedObjectMeta {
     let ext = extension(path);
     let kind = BaseObjectKind::from_path(relative);
-    let mut meta = CachedObjectMeta {
-        stamp,
-        doc_type: None,
-        title: None,
-        tags: Vec::new(),
-        properties: BTreeMap::new(),
-        base_view: None,
-        sidecar: None,
-        crosswalk: None,
-        ontology_action: None,
+    let meta = if matches!(ext.as_str(), "md" | "markdown" | "base") {
+        read_text(path)
+            .map(|(content, _)| extract_object_meta_from_bytes(relative, content.as_bytes()))
+            .unwrap_or_default()
+    } else {
+        match kind {
+            BaseObjectKind::Pdf if stamp.size > 0 && stamp.size <= 16 * 1024 * 1024 => {
+                std::fs::read(path)
+                    .map(|bytes| extract_object_meta_from_bytes(relative, &bytes))
+                    .unwrap_or_default()
+            }
+            BaseObjectKind::Xlsx | BaseObjectKind::Docx | BaseObjectKind::Pptx
+                if stamp.size > 0
+                    && stamp.size <= 32 * 1024 * 1024
+                    && matches!(ext.as_str(), "xlsx" | "xlsm" | "docx" | "pptx") =>
+            {
+                std::fs::read(path)
+                    .map(|bytes| extract_object_meta_from_bytes(relative, &bytes))
+                    .unwrap_or_default()
+            }
+            BaseObjectKind::Csv if stamp.size > 0 => read_prefix_bytes(path, 64 * 1024)
+                .map(|prefix| extract_object_meta_from_bytes(relative, &prefix))
+                .unwrap_or_default(),
+            _ => VaultObjectMeta::default(),
+        }
     };
-
-    if matches!(ext.as_str(), "md" | "markdown") {
-        if let Ok((content, _)) = read_text(path) {
-            let (doc_type, title, tags, props) = extract_markdown_frontmatter_props(&content);
-            meta.doc_type = doc_type;
-            meta.title = title;
-            meta.tags = tags;
-            meta.properties = props;
-            if let Ok(Some(bv)) = parse_base_view_markdown(relative, &content) {
-                meta.base_view = Some(bv);
-            }
-            if let Ok(Some(sc)) = parse_file_meta_sidecar(relative, &content) {
-                meta.sidecar = Some(sc);
-            }
-            if let Ok(Some(cw)) = parse_property_crosswalk(relative, &content) {
-                meta.crosswalk = Some(cw);
-            }
-            if let Ok(Some(act)) = parse_ontology_action_markdown(relative, &content) {
-                meta.ontology_action = Some(act);
-            }
-        }
-        return meta;
-    }
-
-    if ext == "base" {
-        if let Ok((content, _)) = read_text(path) {
-            if let Ok(bv) = parse_obsidian_base_yaml(relative, &content) {
-                meta.title = Some(bv.title.clone());
-                meta.doc_type = Some("base-view".to_owned());
-                meta.base_view = Some(bv);
-            }
-        }
-        return meta;
-    }
-
-    match kind {
-        BaseObjectKind::Pdf if stamp.size > 0 && stamp.size <= 16 * 1024 * 1024 => {
-            if let Ok(bytes) = std::fs::read(path) {
-                let props = extract_pdf_lightweight_meta(&bytes);
-                if let Some(PropertyValue::Text(t)) = props.get("title") {
-                    meta.title = Some(t.clone());
-                }
-                meta.properties = props;
-            }
-        }
-        BaseObjectKind::Xlsx | BaseObjectKind::Docx | BaseObjectKind::Pptx
-            if stamp.size > 0
-                && stamp.size <= 32 * 1024 * 1024
-                && matches!(ext.as_str(), "xlsx" | "xlsm" | "docx" | "pptx") =>
-        {
-            if let Ok(bytes) = std::fs::read(path) {
-                let props = extract_ooxml_lightweight_meta(&bytes, kind);
-                if let Some(PropertyValue::Text(t)) = props.get("title") {
-                    meta.title = Some(t.clone());
-                }
-                meta.properties = props;
-            }
-        }
-        BaseObjectKind::Csv if stamp.size > 0 => {
-            if let Some(prefix) = read_prefix_bytes(path, 64 * 1024) {
-                meta.properties = extract_csv_lightweight_meta(&prefix);
-            }
-        }
-        _ => {}
-    }
-    meta
-}
-
-fn assemble_base_index(
-    objects_meta: &BTreeMap<String, CachedObjectMeta>,
-    md_tags: &BTreeMap<String, Vec<String>>,
-    credentials: &[VaultCredentialSummary],
-    extracted_sources: &[VaultExtractedSource],
-) -> (
-    Vec<VaultObjectRecord>,
-    Vec<BaseViewSpec>,
-    Option<PropertyCrosswalk>,
-    Vec<OntologyActionSpec>,
-) {
-    let mut base_views = Vec::new();
-    let mut sidecars_by_target: BTreeMap<String, FileMetaSidecar> = BTreeMap::new();
-    let mut merged_cw: Option<PropertyCrosswalk> = None;
-    let mut ontology_actions = Vec::new();
-
-    for meta in objects_meta.values() {
-        if let Some(bv) = &meta.base_view {
-            base_views.push(bv.clone());
-        }
-        if let Some(sc) = &meta.sidecar {
-            sidecars_by_target.insert(sc.target_path.clone(), sc.clone());
-        }
-        if let Some(cw) = &meta.crosswalk {
-            match &mut merged_cw {
-                Some(existing) => existing.merge(cw),
-                None => merged_cw = Some(cw.clone()),
-            }
-        }
-        if let Some(act) = &meta.ontology_action {
-            ontology_actions.push(act.clone());
-        }
-    }
-    base_views.sort_by(|a, b| a.title.cmp(&b.title).then_with(|| a.path.cmp(&b.path)));
-    ontology_actions.sort_by(|a, b| a.title.cmp(&b.title).then_with(|| a.path.cmp(&b.path)));
-
-    let cred_by_path: BTreeMap<&str, &VaultCredentialSummary> = credentials
-        .iter()
-        .map(|c| (c.path.as_str(), c))
-        .collect();
-    let extracted_by_path: BTreeMap<&str, &VaultExtractedSource> = extracted_sources
-        .iter()
-        .map(|e| (e.path.as_str(), e))
-        .collect();
-
-    let mut records = Vec::with_capacity(objects_meta.len());
-    for (relative, meta) in objects_meta {
-        let kind = BaseObjectKind::from_path(relative);
-        let fallback_title = relative
-            .rsplit('/')
-            .next()
-            .unwrap_or(relative)
-            .to_owned();
-        let modified_epoch = meta
-            .stamp
-            .modified
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-
-        let mut tags_set: BTreeSet<String> = meta.tags.iter().cloned().collect();
-        if let Some(extra) = md_tags.get(relative) {
-            for t in extra {
-                tags_set.insert(t.clone());
-            }
-        }
-
-        let mut record = VaultObjectRecord {
-            path: relative.clone(),
-            title: meta.title.clone().unwrap_or(fallback_title),
-            kind,
-            doc_type: meta.doc_type.clone(),
-            sidecar_path: None,
-            size_bytes: meta.stamp.size,
-            modified_epoch,
-            tags: Vec::new(),
-            properties: BTreeMap::new(),
-        };
-
-        let base_layer = if kind == BaseObjectKind::Markdown {
-            PropertySourceLayer::Frontmatter
-        } else {
-            PropertySourceLayer::DocumentMeta
-        };
-        for (k, v) in &meta.properties {
-            record.insert_property(k.clone(), v.clone(), base_layer);
-        }
-
-        if let Some(extracted) = extracted_by_path.get(relative.as_str()) {
-            if let Some(obj) = extracted.payload.data.as_object() {
-                for (k, v) in obj {
-                    if let Some(pv) = PropertyValue::from_json(v) {
-                        record.insert_property(
-                            k.clone(),
-                            pv,
-                            PropertySourceLayer::BindingExtract,
-                        );
-                    }
-                }
-            }
-        }
-
-        if let Some(cred) = cred_by_path.get(relative.as_str()) {
-            for (k, v) in &cred.claims {
-                if let Some(pv) = PropertyValue::from_json(v) {
-                    record.insert_property(k.clone(), pv, PropertySourceLayer::Credential);
-                }
-            }
-        }
-
-        if let Some(sc) = sidecars_by_target.get(relative) {
-            record.sidecar_path = Some(sc.sidecar_path.clone());
-            if let Some(title) = &sc.title {
-                record.title = title.clone();
-            }
-            for t in &sc.tags {
-                tags_set.insert(t.clone());
-            }
-            for (k, v) in &sc.properties {
-                record.insert_property(k.clone(), v.clone(), PropertySourceLayer::Sidecar);
-            }
-        }
-
-        record.tags = tags_set.into_iter().collect();
-        records.push(record);
-    }
-
-    (records, base_views, merged_cw, ontology_actions)
+    CachedObjectMeta { stamp, meta }
 }
 
