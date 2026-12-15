@@ -15,6 +15,7 @@
 
 <p align="center">
   <a href="https://docs.sorane.dev">Web 版を試す (docs.sorane.dev)</a> ·
+  <a href="https://sorane.dev/apps.html#デスクトップ版のダウンロード">デスクトップ版をダウンロード（macOS・Linux）</a> ·
   <a href="https://docs.sorane.dev/gallery/">文書サンプルギャラリー</a> ·
   <a href="developer-guide-ja.md">開発者ガイド</a> ·
   <a href="mcp-ja.md">MCP 接続</a> ·
