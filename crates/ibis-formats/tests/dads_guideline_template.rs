@@ -366,3 +366,249 @@ fn collect_all_body_text(blocks: &[Block]) -> String {
     }
     out
 }
+
+#[test]
+fn dads_docx_body_and_table_line_spacing_avoid_double_scale_and_fill_body_width() {
+    use ibis_doc_model::LineHeight;
+
+    let md = r#"---
+design_system: dads
+doc_template: ds-guideline
+title: 行間の確認
+cover: false
+lang: ja
+---
+
+# 行間の確認
+
+日本語の本文の段落です。日本語の本文の段落です。日本語の本文の段落です。日本語の本文の段落です。
+
+| 項目 | 内容 |
+| :--- | :--- |
+| 一 | 表のセルの中の文章です。表のセルの中の文章です。 |
+
+| 列A | 列B | 列C |
+| --- | --- | --- |
+| 1 | 2 | 3 |
+
+| W | X | Y | Z |
+| --- | --- | --- | --- |
+| a | b | c | d |
+"#;
+    let opened = open_markdown(md.as_bytes().to_vec()).expect("open DADS markdown");
+    let docx_bytes = opened
+        .source
+        .save(&opened.presentation, Default::default())
+        .expect("save DADS DOCX");
+
+    // 1. Inspect XML directly: Normal style w:line="240", table cell w:line="240", gridCol sum == body width (9866 twips)
+    let package = Package::open(docx_bytes.clone()).unwrap();
+    let styles_xml = String::from_utf8(package.read("word/styles.xml").unwrap()).unwrap();
+    assert!(styles_xml.contains(r#"w:line="240""#), "styles.xml missing 240 line: {styles_xml}");
+    let doc_xml = package.xml("word/document.xml").unwrap();
+    let root = doc_xml.root_element().unwrap();
+    let ppr_lines: Vec<_> = doc_xml
+        .descendants(root)
+        .into_iter()
+        .filter(|&n| doc_xml.is_element(n) && doc_xml.local_name(n) == "spacing")
+        .filter_map(|n| doc_xml.attr(n, "w:line").map(str::to_string))
+        .collect();
+    assert!(!ppr_lines.is_empty(), "expected table cell spacing attributes");
+    assert!(
+        ppr_lines.iter().all(|v| v == "240"),
+        "expected all cell w:line=240, got {ppr_lines:?}"
+    );
+    assert!(
+        !ppr_lines.iter().any(|v| v == "348" || v == "360"),
+        "table cells must not double-scale East Asian fonts: {ppr_lines:?}"
+    );
+
+    let tables: Vec<_> = doc_xml
+        .descendants(root)
+        .into_iter()
+        .filter(|&n| doc_xml.is_element(n) && doc_xml.local_name(n) == "tbl")
+        .collect();
+    assert_eq!(tables.len(), 3);
+    for (idx, tbl) in tables.into_iter().enumerate() {
+        let grid = doc_xml.child(tbl, "tblGrid").expect("tblGrid");
+        let sum_twips: i64 = doc_xml
+            .elements(grid)
+            .filter(|&c| doc_xml.local_name(c) == "gridCol")
+            .filter_map(|c| doc_xml.attr(c, "w:w")?.parse::<i64>().ok())
+            .sum();
+        assert_eq!(
+            sum_twips, 9866,
+            "DADS A4 18mm margins table #{idx} gridCol sum should be 9866 twips, got {sum_twips}"
+        );
+    }
+
+    // 2. Inspect reopened FlowDocument model as well
+    let reopened = ibis_formats::read(&docx_bytes).expect("reopen DADS DOCX");
+    let flow = reopened.flow.as_ref().expect("flow document");
+    let normal = flow
+        .styles
+        .default_paragraph
+        .as_deref()
+        .and_then(|id| flow.styles.styles.get(id))
+        .or_else(|| {
+            flow.styles
+                .paragraph_style_named("Normal")
+                .and_then(|id| flow.styles.styles.get(id))
+        })
+        .expect("Normal style");
+    assert_eq!(normal.para.line, Some(LineHeight::Auto(240)));
+
+    let mut table_count = 0usize;
+    for block in &flow.body {
+        if let Block::Table(t) = block {
+            table_count += 1;
+            let total_twips: i64 = t.columns.iter().map(|c| c / 635).sum();
+            assert_eq!(total_twips, 9866, "reopened table column twips");
+            for row in &t.rows {
+                for cell in &row.cells {
+                    for blk in &cell.blocks {
+                        if let Block::Paragraph(p) = blk {
+                            assert_eq!(p.line, LineHeight::Auto(240));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(table_count, 3);
+
+    // 3. Plain design_system: dads without doc_template also avoids double-scaling Normal and fits A4 default 30mm margins (8504 twips)
+    let plain_md = "---\ndesign_system: dads\ntitle: 確認\ncover: false\n---\n\n本文。\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n";
+    let plain = open_markdown(plain_md.as_bytes().to_vec()).expect("open plain dads md");
+    let plain_bytes = plain.source.save(&plain.presentation, Default::default()).unwrap();
+    let plain_reopened = ibis_formats::read(&plain_bytes).unwrap();
+    let plain_flow = plain_reopened.flow.as_ref().unwrap();
+    let plain_normal = plain_flow
+        .styles
+        .default_paragraph
+        .as_deref()
+        .and_then(|id| plain_flow.styles.styles.get(id))
+        .unwrap();
+    assert_eq!(plain_normal.para.line, Some(LineHeight::Auto(240)));
+    let plain_table = plain_flow
+        .body
+        .iter()
+        .find_map(|b| if let Block::Table(t) = b { Some(t) } else { None })
+        .unwrap();
+    assert_eq!(plain_table.columns.iter().map(|c| c / 635).sum::<i64>(), 8504);
+}
+
+#[test]
+fn non_dads_presets_clamp_japanese_line_height_and_respect_explicit_styles_yaml() {
+    use ibis_doc_model::LineHeight;
+
+    let normal_and_cell_lines = |md: &str, ds_dir: Option<&std::path::Path>| -> (Option<LineHeight>, LineHeight) {
+        let opened = ibis_formats::markdown::open_markdown_with_design_system_dirs(
+            md.as_bytes().to_vec(),
+            ds_dir,
+            None,
+        )
+        .unwrap();
+        let flow = opened.presentation.flow.as_ref().unwrap();
+        let normal = flow
+            .styles
+            .default_paragraph
+            .as_deref()
+            .and_then(|id| flow.styles.styles.get(id))
+            .unwrap();
+        let cell_line = flow
+            .body
+            .iter()
+            .find_map(|b| match b {
+                Block::Table(t) => t.rows.last()?.cells.first()?.blocks.iter().find_map(|cb| match cb {
+                    Block::Paragraph(p) => Some(p.line),
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .unwrap();
+        (normal.para.line, cell_line)
+    };
+
+    for (preset, latin_expected) in [
+        ("gov-uk", 348),
+        ("uswds", 348),
+        ("carbon", 348),
+        ("material", 348),
+        ("academic", 360),
+    ] {
+        let en_md = format!(
+            "---\ndesign_system: {preset}\ndoc_template: guideline\ncover: false\nlang: en\n---\n\nEnglish paragraph.\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n"
+        );
+        let (en_normal, en_cell) = normal_and_cell_lines(&en_md, None);
+        assert_eq!(en_normal, Some(LineHeight::Auto(latin_expected)), "{preset} en normal");
+        assert_eq!(en_cell, LineHeight::Auto(latin_expected), "{preset} en cell");
+
+        let ja_md = format!(
+            "---\ndesign_system: {preset}\ndoc_template: guideline\ncover: false\nlang: ja\n---\n\n日本語の本文です。\n\n| 項目 | 値 |\n| --- | --- |\n| 一 | 値 |\n"
+        );
+        let (ja_normal, ja_cell) = normal_and_cell_lines(&ja_md, None);
+        assert_eq!(ja_normal, Some(LineHeight::Auto(240)), "{preset} ja normal");
+        assert_eq!(ja_cell, LineHeight::Auto(240), "{preset} ja cell");
+
+        // Omitted lang with Japanese body text also clamps to 240.
+        let omitted_lang_ja_md = format!(
+            "---\ndesign_system: {preset}\ndoc_template: guideline\ncover: false\n---\n\n日本語の本文です。\n\n| 項目 | 値 |\n| --- | --- |\n| 一 | 値 |\n"
+        );
+        let (om_normal, om_cell) = normal_and_cell_lines(&omitted_lang_ja_md, None);
+        assert_eq!(om_normal, Some(LineHeight::Auto(240)), "{preset} implicit ja normal");
+        assert_eq!(om_cell, LineHeight::Auto(240), "{preset} implicit ja cell");
+    }
+
+    // Explicit `styles.yaml` `line_height: 1.25` overrides even for DADS/Japanese.
+    let tmp = tempfile::tempdir().unwrap();
+    let ds = tmp.path().join("DesignSystems/custom-ja");
+    std::fs::create_dir_all(&ds).unwrap();
+    std::fs::write(
+        ds.join("tokens.yaml"),
+        "name: custom-ja\ntypography:\n  font_family: \"Noto Sans JP\"\n  east_asian_font: \"Noto Sans JP\"\n",
+    )
+    .unwrap();
+    std::fs::write(ds.join("styles.yaml"), "document:\n  line_height: 1.25\n").unwrap();
+    let custom_md = "---\ndesign_system: custom-ja\ndoc_template: guideline\ncover: false\nlang: ja\n---\n\n日本語です。\n\n| 項目 | 値 |\n| --- | --- |\n| 一 | 二 |\n";
+    let (c_normal, c_cell) = normal_and_cell_lines(custom_md, Some(tmp.path()));
+    assert_eq!(c_normal, Some(LineHeight::Auto(300)));
+    assert_eq!(c_cell, LineHeight::Auto(300));
+}
+
+#[test]
+fn multi_section_and_explicit_form_table_column_widths() {
+    let md = r#"| Portrait A | Portrait B |
+| --- | --- |
+| 1 | 2 |
+
+::: section {"break":"next-page","size":[11906,16838],"margins":[1440,1440,1440,1440,720,720,0]}
+
+| Landscape A | Landscape B |
+| --- | --- |
+| 3 | 4 |
+
+| <!-- docx-table:1500,2500;left;top;true --> Form A | Form B |
+| --- | --- |
+| X | Y |
+
+::: section {"break":"end","size":[16838,11906],"margins":[1440,1000,1440,1000,720,720,0]}
+"#;
+    let opened = open_markdown(md.as_bytes().to_vec()).expect("open multi-section markdown");
+    let flow = opened.presentation.flow.as_ref().unwrap();
+    let tables: Vec<_> = flow
+        .body
+        .iter()
+        .filter_map(|b| if let Block::Table(t) = b { Some(t) } else { None })
+        .collect();
+    assert_eq!(tables.len(), 3);
+    // Section 1: 11906 - 1440 - 1440 = 9026 twips
+    assert_eq!(tables[0].columns.iter().map(|c| c / 635).sum::<i64>(), 9026);
+    // Section 2 (trailing): 16838 - 1000 - 1000 = 14838 twips
+    assert_eq!(tables[1].columns.iter().map(|c| c / 635).sum::<i64>(), 14838);
+    // Explicit docx-table preserves exact widths [1500, 2500]
+    assert_eq!(
+        tables[2].columns.iter().map(|c| c / 635).collect::<Vec<_>>(),
+        vec![1500, 2500]
+    );
+}

@@ -838,6 +838,7 @@ pub fn parse_markdown_fragment_blocks(
         baseline_pres: None,
         base_dir: None,
         sorane_mark_theme: None,
+        auto_width_tables: std::collections::HashSet::new(),
     };
     let mut footnote_defs: HashMap<String, String> = HashMap::new();
     let text = collect_markdown_links(text, &mut ctx);
@@ -1923,6 +1924,7 @@ struct ParseContext<'a> {
     baseline_pres: Option<&'a Presentation>,
     base_dir: Option<&'a std::path::Path>,
     sorane_mark_theme: Option<sorane_mark::Theme>,
+    auto_width_tables: std::collections::HashSet<u32>,
 }
 
 impl<'a> ParseContext<'a> {
@@ -2231,6 +2233,7 @@ fn parse_markdown_into(
         } else {
             sorane_mark_bridge::load_theme_for_source(trimmed_start, base_dir, system_design_systems_dir)
         },
+        auto_width_tables: std::collections::HashSet::new(),
     };
 
     let mut resolved_design_system = None;
@@ -2273,7 +2276,8 @@ fn parse_markdown_into(
                 resolved_sensitivity = fm_class.label;
                 let theme = resolved_design_system
                     .get_or_insert_with(|| slide_layout::builtin_design_system_theme(meta.default_design_system));
-                document_template::apply_page_and_styles(&meta, theme, doc, &mut ctx.styles);
+                let body_has_cjk = document_template::contains_cjk_char(body_text);
+                document_template::apply_page_and_styles(&meta, theme, doc, &mut ctx.styles, body_has_cjk);
                 resolved_doc_meta = Some(meta);
             }
         }
@@ -2349,6 +2353,7 @@ fn parse_markdown_into(
         return Err(Error::new("最後のセクション設定は本文の末尾に置いてください"));
     }
 
+    adjust_auto_width_tables_by_section(&mut blocks, &doc.page, &ctx.auto_width_tables);
     ctx.page = doc.page;
     anchors::assign(&mut blocks);
 
@@ -2643,6 +2648,7 @@ fn unit_round_trips(unit: &str, definitions: &str, styles: &FlowStyles) -> bool 
         baseline_pres: None,
         base_dir: None,
         sorane_mark_theme: None,
+        auto_width_tables: std::collections::HashSet::new(),
     };
     let mut footnote_defs: HashMap<String, String> = HashMap::new();
     let Ok(mut blocks) = parse_blocks(unit, &mut ctx, &mut footnote_defs) else { return false };
@@ -5939,6 +5945,73 @@ fn form_field_id(run: &FlowRun) -> Option<&str> {
     crate::form_template::valid_field_id(id).then_some(id)
 }
 
+fn section_body_width_twips(page: &PageSetup) -> i64 {
+    let tw = |emu: Emu| (emu + 317) / 635;
+    let page_w = tw(page.size.width);
+    let left = tw(page.left);
+    let right = tw(page.right);
+    let gutter = if page.gutter_at_top { 0 } else { tw(page.gutter) };
+    let text_twips = (page_w - left - right - gutter).max(1440);
+    if page.columns.count > 1 {
+        let text_emu = text_twips * 635;
+        let col_emu = page
+            .columns
+            .layout(text_emu)
+            .into_iter()
+            .map(|(_, w)| w)
+            .min()
+            .unwrap_or(text_emu);
+        tw(col_emu).max(1440)
+    } else {
+        text_twips
+    }
+}
+
+fn equal_table_columns(total_twips: i64, col_count: usize) -> Vec<Emu> {
+    let n = col_count.max(1) as i64;
+    let base = total_twips / n;
+    let rem = total_twips % n;
+    (0..n).map(|i| (base + i64::from(i < rem)) * 635).collect()
+}
+
+fn adjust_auto_width_tables_by_section(
+    blocks: &mut [Block],
+    trailing_page: &PageSetup,
+    auto_width_tables: &std::collections::HashSet<u32>,
+) {
+    if auto_width_tables.is_empty() {
+        return;
+    }
+    let mut section_start = 0usize;
+    for idx in 0..blocks.len() {
+        let section_page = match &blocks[idx] {
+            Block::Paragraph(p) => p.section.as_ref().map(|s| s.page.clone()),
+            _ => None,
+        };
+        if let Some(page) = section_page {
+            let body_w = section_body_width_twips(&page);
+            for block in &mut blocks[section_start..=idx] {
+                if let Block::Table(table) = block
+                    && auto_width_tables.contains(&table.id)
+                {
+                    table.columns = equal_table_columns(body_w, table.columns.len());
+                }
+            }
+            section_start = idx + 1;
+        }
+    }
+    if section_start < blocks.len() {
+        let body_w = section_body_width_twips(trailing_page);
+        for block in &mut blocks[section_start..] {
+            if let Block::Table(table) = block
+                && auto_width_tables.contains(&table.id)
+            {
+                table.columns = equal_table_columns(body_w, table.columns.len());
+            }
+        }
+    }
+}
+
 fn build_table_block(
     mut header_cells: Vec<String>,
     alignments: Vec<Option<FlowAlign>>,
@@ -5965,9 +6038,18 @@ fn build_table_block(
         true
     }));
 
-    let total_width: Emu = 6 * EMU_PER_INCH;
-    let col_w = (total_width / col_count as Emu) / 635 * 635;
-    let columns = layout.as_ref().map_or_else(|| vec![col_w; col_count], |layout| layout.columns.clone());
+    let columns = layout.as_ref().map_or_else(
+        || {
+            if depth == 0 {
+                equal_table_columns(section_body_width_twips(&ctx.page), col_count)
+            } else {
+                let total_width: Emu = 6 * EMU_PER_INCH;
+                let col_w = (total_width / col_count as Emu) / 635 * 635;
+                vec![col_w; col_count]
+            }
+        },
+        |layout| layout.columns.clone(),
+    );
 
     let line = FlowBorder {
         width: 12_700 / 2,
@@ -6112,8 +6194,12 @@ fn build_table_block(
         rows.push(build_row(r, false, ctx));
     }
 
+    let table_id = ctx.fresh_id();
+    if layout.is_none() && depth == 0 {
+        ctx.auto_width_tables.insert(table_id);
+    }
     let mut table = FlowTable {
-        id: ctx.fresh_id(),
+        id: table_id,
         columns,
         rows,
         indent: 0,

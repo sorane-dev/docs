@@ -389,6 +389,7 @@ pub struct DocumentTemplateProfile {
     pub margin_right_emu: Emu,
     pub body_size_hp: u32,
     pub line_height_240: u32,
+    pub line_height_explicit: bool,
     pub cover_logo: Option<PathBuf>,
     pub cover_logo_height_emu: Emu,
     pub cover_background: Option<PathBuf>,
@@ -418,7 +419,9 @@ impl DocumentTemplateProfile {
                 margin_left_emu: mm(18.0),
                 margin_right_emu: mm(18.0),
                 body_size_hp: 950,
-                line_height_240: 360,
+                // Word applies 1.3x lead to East Asian fonts on top of `w:line`; keep 1.0x (240) to avoid double scaling.
+                line_height_240: 240,
+                line_height_explicit: false,
                 cover_logo: None,
                 cover_logo_height_emu: default_logo_h,
                 cover_background: None,
@@ -437,6 +440,7 @@ impl DocumentTemplateProfile {
                 margin_right_emu: mm(20.0),
                 body_size_hp: 1050,
                 line_height_240: 348,
+                line_height_explicit: false,
                 cover_logo: None,
                 cover_logo_height_emu: default_logo_h,
                 cover_background: None,
@@ -455,6 +459,7 @@ impl DocumentTemplateProfile {
                 margin_right_emu: mm(20.0),
                 body_size_hp: 1000,
                 line_height_240: 348,
+                line_height_explicit: false,
                 cover_logo: None,
                 cover_logo_height_emu: default_logo_h,
                 cover_background: None,
@@ -473,6 +478,7 @@ impl DocumentTemplateProfile {
                 margin_right_emu: mm(18.0),
                 body_size_hp: 950,
                 line_height_240: 348,
+                line_height_explicit: false,
                 cover_logo: None,
                 cover_logo_height_emu: default_logo_h,
                 cover_background: None,
@@ -491,6 +497,7 @@ impl DocumentTemplateProfile {
                 margin_right_emu: mm(20.0),
                 body_size_hp: 1000,
                 line_height_240: 348,
+                line_height_explicit: false,
                 cover_logo: None,
                 cover_logo_height_emu: default_logo_h,
                 cover_background: None,
@@ -509,6 +516,7 @@ impl DocumentTemplateProfile {
                 margin_right_emu: mm(22.0),
                 body_size_hp: 1050,
                 line_height_240: 360,
+                line_height_explicit: false,
                 cover_logo: None,
                 cover_logo_height_emu: default_logo_h,
                 cover_background: None,
@@ -527,6 +535,7 @@ impl DocumentTemplateProfile {
                 margin_right_emu: mm(18.0),
                 body_size_hp: 1000,
                 line_height_240: 360,
+                line_height_explicit: false,
                 cover_logo: None,
                 cover_logo_height_emu: default_logo_h,
                 cover_background: None,
@@ -579,6 +588,7 @@ impl DocumentTemplateProfile {
         }
         if let Some(v) = cfg.line_height.filter(|&l| l >= 1.0 && l <= 3.0) {
             self.line_height_240 = (v * 240.0).round() as u32;
+            self.line_height_explicit = true;
         }
         if let Some(h) = cfg.cover_logo_height_mm.filter(|&mm| mm >= 4.0 && mm <= 40.0) {
             self.cover_logo_height_emu = (h * EMU_PER_MM as f64).round() as Emu;
@@ -1629,6 +1639,10 @@ impl DesignSystemTheme {
             }
             if let Some(lh) = self.line_height {
                 st.para.line = Some(lh);
+            } else if self.body_font.as_deref().is_some_and(is_east_asian_font_name)
+                && (st.para.line.is_none() || matches!(st.para.line, Some(LineHeight::Auto(m)) if m > 240))
+            {
+                st.para.line = Some(LineHeight::Auto(240));
             }
         }
 
@@ -1694,6 +1708,50 @@ impl DesignSystemTheme {
             .find(|(k, _)| k == scheme_name)
             .map(|(_, rgb)| *rgb)
     }
+}
+
+pub(crate) fn is_east_asian_font_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    [
+        "noto sans jp",
+        "noto serif jp",
+        "noto sans cjk",
+        "noto serif cjk",
+        "ibm plex sans jp",
+        "biz ud",
+        "yu gothic",
+        "yugothic",
+        "yu mincho",
+        "yumincho",
+        "meiryo",
+        "hiragino",
+        "ms gothic",
+        "ms mincho",
+        "ms pgothic",
+        "ms pmincho",
+        "ipagothic",
+        "ipamincho",
+        "ipapgothic",
+        "ipapmincho",
+        "source han",
+        "malgun",
+        "simsun",
+        "simhei",
+        "mingliu",
+        "pmingliu",
+        "gulim",
+        "dotum",
+        "batang",
+        "gungsuh",
+        "kaiti",
+        "fangsong",
+    ]
+    .iter()
+    .any(|pat| lower.contains(pat))
+        || ["游", "メイリオ", "ＭＳ", "ヒラギノ", "源ノ", "小塚"]
+            .iter()
+            .any(|prefix| trimmed.starts_with(prefix))
 }
 
 // ============================================================================

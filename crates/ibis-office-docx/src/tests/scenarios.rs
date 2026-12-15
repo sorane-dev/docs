@@ -21,6 +21,7 @@ mod k0120_dedicated;
 
 pub(crate) fn all() -> Vec<(&'static str, fn())> {
     let mut all: Vec<(&'static str, fn())> = vec![
+        ("docx::dads_docx_line_height_and_table_width", dads_docx_line_height_and_table_width),
         ("docx::markdown_disclosure_and_status_counts", markdown_disclosure_and_status_counts),
         ("docx::screenshot_docx_comments_panel", screenshot_docx_comments_panel),
         ("docx::spelling_check", spelling_check),
@@ -27871,4 +27872,69 @@ fn k0144_outline_and_shortcuts() {
     s.type_text(" ");
     assert_eq!(para(&s.document(), id2).style.as_deref(), Some("Heading3"));
     assert_eq!(s.document().styles.styles["Heading3"].run.size, Some(1200), "Word's Heading 3 size, not a number of the code");
+}
+
+fn dads_docx_line_height_and_table_width() {
+    let md = r#"---
+design_system: dads
+doc_template: ds-guideline
+title: 行間の確認
+cover: false
+lang: ja
+---
+
+# 行間の確認
+
+日本語の本文の段落です。日本語の本文の段落です。日本語の本文の段落です。日本語の本文の段落です。日本語の本文の段落です。日本語の本文の段落です。日本語の本文の段落です。日本語の本文の段落です。
+
+| 項目 | 内容 |
+| :--- | :--- |
+| 一 | 表のセルの中の文章です。表のセルの中の文章です。表のセルの中の文章です。表のセルの中の文章です。表のセルの中の文章です。 |
+"#;
+    let opened = ibis_formats::markdown::open_markdown(md.as_bytes().to_vec()).expect("open DADS markdown");
+    let docx_bytes = opened.source.save(&opened.presentation, Default::default()).expect("save DADS docx");
+    let dir = crate::shell::scenario::repo_root().join("target/scenario-input");
+    std::fs::create_dir_all(&dir).unwrap();
+    let docx_path = dir.join("issue581-dads-line-height.docx");
+    std::fs::write(&docx_path, &docx_bytes).unwrap();
+
+    let mut s = Scenario::open("target/scenario-input/issue581-dads-line-height.docx");
+    s.size(1200.0, 900.0);
+    s.settle();
+    let doc = s.document();
+    let body_para = doc.body.iter().find_map(|b| match b {
+        Block::Paragraph(p) if p.text().contains("日本語の本文の段落です") => Some(p),
+        _ => None,
+    }).expect("DADS body paragraph");
+    let table = doc.body.iter().find_map(|b| match b {
+        Block::Table(t) => Some(t),
+        _ => None,
+    }).expect("DADS table");
+    assert_eq!(table.columns.iter().map(|c| c / 635).sum::<i64>(), 9866, "DADS table matches text body width");
+    assert_eq!(body_para.line, LineHeight::Auto(240));
+    let cell_para = table.rows[1].cells[1].blocks.iter().find_map(|b| match b {
+        Block::Paragraph(p) => Some(p),
+        _ => None,
+    }).expect("DADS table cell paragraph");
+    assert_eq!(cell_para.line, LineHeight::Auto(240));
+
+    let lines = s.with(|e, _| e.flow_lines());
+    let body_lines: Vec<_> = lines.iter().filter(|l| l.para == body_para.id).collect();
+    let cell_lines: Vec<_> = lines.iter().filter(|l| l.para == cell_para.id).collect();
+    assert!(body_lines.len() >= 2, "expected wrapped body lines, got {}", body_lines.len());
+    assert!(cell_lines.len() >= 2, "expected wrapped table cell lines, got {}", cell_lines.len());
+
+    let font_pt = 9.5f32;
+    let body_pitch = body_lines[1].y - body_lines[0].y;
+    let cell_pitch = cell_lines[1].y - cell_lines[0].y;
+    assert!(
+        (font_pt * 1.1..=font_pt * 2.1).contains(&body_pitch) && (font_pt * 1.1..=font_pt * 2.1).contains(&body_lines[0].h),
+        "body line pitch {body_pitch:.2}pt / h {:.2}pt should be ~1.2x-2.0x of 9.5pt (not ~26.9pt double-scaled)",
+        body_lines[0].h
+    );
+    assert!(
+        (font_pt * 1.1..=font_pt * 2.1).contains(&cell_pitch) && (font_pt * 1.1..=font_pt * 2.1).contains(&cell_lines[0].h),
+        "cell line pitch {cell_pitch:.2}pt / h {:.2}pt should be ~1.2x-2.0x of 9.5pt (not ~25.9pt double-scaled)",
+        cell_lines[0].h
+    );
 }
