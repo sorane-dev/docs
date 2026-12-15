@@ -592,7 +592,7 @@ fn preprocess_extended_markdown(
     raw_text: &str,
     base_dir: Option<&std::path::Path>,
 ) -> Option<String> {
-    let mut owned: Option<String> = sorane_mark_bridge::preprocess_publication_edition(raw_text)
+    let mut owned: Option<String> = sorane_mark_bridge::preprocess_publication_edition(raw_text, base_dir)
         .or_else(|| tech_slides::prepare_markdown_for_handout_docx(raw_text));
 
     // Pass A: OSS dialects (Docusaurus/VitePress/Zenn), <kbd>, and :::answer/:::instructor-only manual_profile
@@ -833,6 +833,7 @@ pub fn parse_markdown_fragment_blocks(
         next_footnote_id: 1,
         defined_footnote_labels: None,
         comments: Vec::new(),
+        policy_titles: None,
         media,
         source: None,
         baseline_pres: None,
@@ -1918,6 +1919,7 @@ struct ParseContext<'a> {
     next_footnote_id: u32,
     defined_footnote_labels: Option<std::collections::HashSet<String>>,
     comments: Vec<Comment>,
+    policy_titles: Option<Box<HashMap<String, String>>>,
     media: &'a mut Vec<Media>,
     source: Option<&'a crate::Source>,
     baseline_pres: Option<&'a Presentation>,
@@ -2222,6 +2224,7 @@ fn parse_markdown_into(
         next_footnote_id: 1,
         defined_footnote_labels: None,
         comments: Vec::new(),
+        policy_titles: None,
         media,
         source,
         baseline_pres,
@@ -2311,6 +2314,7 @@ fn parse_markdown_into(
         }
     }
     ctx.defined_footnote_labels = Some(defined_labels);
+    ctx.policy_titles = collect_policy_titles_from_markdown(&body_text_cow);
     let mut raw_block_lines: Vec<std::ops::Range<usize>> = Vec::new();
     let mut blocks = parse_blocks_with_lines(&body_text_cow, &mut ctx, &mut footnote_defs, Some(&mut raw_block_lines))?;
     if let Some(Block::Paragraph(paragraph)) = blocks.last()
@@ -2638,6 +2642,7 @@ fn unit_round_trips(unit: &str, definitions: &str, styles: &FlowStyles) -> bool 
         next_footnote_id: 1,
         defined_footnote_labels: None,
         comments: Vec::new(),
+        policy_titles: None,
         media: &mut media,
         source: None,
         baseline_pres: None,
@@ -4628,6 +4633,12 @@ fn parse_blocks_at_quote_depth(
             } else {
                 content_lines.join("\n")
             };
+            if ctx.target == MarkdownTarget::Document
+                && lang == "policy-refs"
+                && try_push_policy_refs_blocks(&content, fence_info, ctx, &mut blocks)
+            {
+                continue;
+            }
             blocks.push(build_fenced_block(&lang, fence_info, &content, ctx)?);
             continue;
         }
@@ -6749,6 +6760,13 @@ fn build_fenced_block(
         "d2" => build_d2_block(fence_info, content, ctx),
         "ascii-art" | "aasvg" | "ditaa" | "rfc-diagram" => build_ascii_art_block(fence_info, content, ctx),
         "bpmn" | "bpmn-yaml" => build_bpmn_block(first, fence_info, content, ctx),
+        "policy" | "policy-list" if ctx.target == MarkdownTarget::Document => {
+            if let Some(tbl) = build_policy_table_block(first, fence_info, content, ctx) {
+                tbl
+            } else {
+                build_styled_code_block(content, fence_info, ctx)
+            }
+        }
         _ if sorane_mark_bridge::is_delegated_svg_fence(
             fence_info,
             ctx.target == MarkdownTarget::Document,
@@ -6803,6 +6821,334 @@ fn build_bpmn_block(language: &str, fence_info: &str, content: &str, ctx: &mut P
         }
         Err(_) => build_styled_code_block(content, fence_info, ctx),
     }
+}
+
+#[inline(never)]
+fn collect_policy_titles_from_markdown(source: &str) -> Option<Box<HashMap<String, String>>> {
+    if !source.contains("policy") {
+        return None;
+    }
+    let mut titles = HashMap::new();
+    let mut in_fence: Option<(char, usize, String)> = None;
+    let mut buf = String::new();
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if let Some((ch, width, ref lang)) = in_fence {
+            let close_w = trimmed.chars().take_while(|&c| c == ch).count();
+            if close_w >= width && trimmed[close_w * ch.len_utf8()..].trim().is_empty() {
+                if matches!(lang.as_str(), "policy" | "policy-list")
+                    && let Ok(items) = sorane_mark::parse_policy_fence(&buf)
+                {
+                    for item in items {
+                        titles.entry(item.id).or_insert(item.title);
+                    }
+                }
+                buf.clear();
+                in_fence = None;
+            } else {
+                buf.push_str(line);
+                buf.push('\n');
+            }
+            continue;
+        }
+        let first = trimmed.chars().next();
+        if matches!(first, Some('`' | '~')) {
+            let ch = first.unwrap();
+            let width = trimmed.chars().take_while(|&c| c == ch).count();
+            if width >= 3 {
+                let info = trimmed[width * ch.len_utf8()..].trim();
+                let lang = info
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                buf.clear();
+                in_fence = Some((ch, width, lang));
+            }
+        }
+    }
+    (!titles.is_empty()).then(|| Box::new(titles))
+}
+
+#[inline(never)]
+fn build_policy_table_block(
+    lang: &str,
+    fence_info: &str,
+    content: &str,
+    ctx: &mut ParseContext<'_>,
+) -> Option<Block> {
+    let items = sorane_mark::parse_policy_fence(content).ok()?;
+    if items.is_empty() {
+        return None;
+    }
+    let explicit_cols = fence_info
+        .split_whitespace()
+        .find_map(|tok| tok.strip_prefix("columns="))
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&c| c == 1 || c == 2);
+    let cols = explicit_cols.unwrap_or(if lang == "policy-list" || items.len() > 1 { 2 } else { 1 });
+
+    let usable_width = ctx
+        .page
+        .size
+        .width
+        .saturating_sub(ctx.page.left)
+        .saturating_sub(ctx.page.right);
+    let total_width: Emu = if usable_width >= 4 * EMU_PER_INCH {
+        usable_width
+    } else {
+        6 * EMU_PER_INCH
+    };
+    let col_w = (total_width / cols as Emu) / 635 * 635;
+    let columns = vec![col_w; cols];
+    let line = FlowBorder {
+        width: 12_700 / 2,
+        color: Rgb::BLACK,
+        style: BorderStyle::Single,
+        space: 0,
+        art: None,
+        auto: false,
+        theme: None,
+    };
+
+    let mut rows = Vec::new();
+    for chunk in items.chunks(cols) {
+        let mut cells = Vec::with_capacity(cols);
+        for c_idx in 0..cols {
+            cells.push(build_policy_cell(chunk.get(c_idx), line, ctx));
+        }
+        rows.push(FlowRow {
+            id: ctx.fresh_id(),
+            height: ibis_doc_model::RowHeight::Auto,
+            header: false,
+            cant_split: true,
+            cells,
+            ..FlowRow::default()
+        });
+    }
+
+    let mut table = FlowTable {
+        id: ctx.fresh_id(),
+        columns,
+        rows,
+        indent: 0,
+        align: FlowAlign::Left,
+        cell_spacing: None,
+        borders: [Some(Some(line)); 6],
+        style: Some(TableStyleRef {
+            id: "TableGrid".to_string(),
+            row_band: 1,
+            col_band: 1,
+        }),
+        look: TableLook {
+            first_row: false,
+            last_row: false,
+            first_column: false,
+            last_column: false,
+            no_hband: true,
+            no_vband: true,
+        },
+        autofit: None,
+        floating: None,
+        ..FlowTable::default()
+    };
+    table.apply_style(&ctx.styles);
+    Some(Block::Table(table))
+}
+
+#[inline(never)]
+fn make_policy_para(
+    runs: Vec<FlowRun>,
+    left_emu: Option<Emu>,
+    first_line_emu: Option<Emu>,
+    after_pt: i64,
+    ctx: &mut ParseContext<'_>,
+) -> Block {
+    let mut p = FlowParagraph {
+        id: ctx.fresh_id(),
+        style: ctx.styles.default_paragraph.clone(),
+        table_style: Some("TableGrid".to_string()),
+        direct: ParaFormat {
+            left: left_emu,
+            first_line: first_line_emu,
+            before: Some(0),
+            after: Some(after_pt * EMU_PER_PT),
+            ..ParaFormat::default()
+        },
+        runs,
+        ..FlowParagraph::default()
+    };
+    p.resolve(&ctx.styles);
+    p.normalize();
+    Block::Paragraph(p)
+}
+
+#[inline(never)]
+fn build_policy_cell(
+    item: Option<&sorane_mark::PolicyItem>,
+    line: FlowBorder,
+    ctx: &mut ParseContext<'_>,
+) -> FlowCell {
+    let mut blocks = Vec::new();
+    if let Some(item) = item {
+        let bold_fmt = RunFormat {
+            bold: Some(true),
+            ..RunFormat::default()
+        };
+        let title_runs = parse_inlines(&format!("{}　{}", item.id, item.title), ctx, &bold_fmt);
+        blocks.push(make_policy_para(title_runs, None, None, 2, ctx));
+
+        if !item.overview.is_empty() {
+            let hdr = parse_inlines("【取組概要】", ctx, &bold_fmt);
+            blocks.push(make_policy_para(hdr, None, None, 1, ctx));
+            for entry in &item.overview {
+                let mut runs = vec![FlowRun::new(
+                    FlowRunKind::Text("・ ".to_string()),
+                    FlowRunStyle::default(),
+                )];
+                runs.extend(parse_inlines(entry, ctx, &RunFormat::default()));
+                blocks.push(make_policy_para(
+                    runs,
+                    Some(10 * EMU_PER_PT),
+                    Some(-10 * EMU_PER_PT),
+                    1,
+                    ctx,
+                ));
+            }
+        }
+
+        if !item.goals.is_empty() {
+            let hdr = parse_inlines("【目標と取組期限】", ctx, &bold_fmt);
+            blocks.push(make_policy_para(hdr, None, None, 1, ctx));
+            for entry in &item.goals {
+                let mut runs = vec![FlowRun::new(
+                    FlowRunKind::Text("・ ".to_string()),
+                    FlowRunStyle::default(),
+                )];
+                runs.extend(parse_inlines(entry, ctx, &RunFormat::default()));
+                blocks.push(make_policy_para(
+                    runs,
+                    Some(10 * EMU_PER_PT),
+                    Some(-10 * EMU_PER_PT),
+                    1,
+                    ctx,
+                ));
+            }
+        }
+
+        let lead = item.lead_ministry.as_deref().unwrap_or("—");
+        let related = if item.related_ministries.is_empty() {
+            "—".to_string()
+        } else {
+            item.related_ministries.join("　")
+        };
+        let mut min_runs = parse_inlines("【主担当府省庁】 ", ctx, &bold_fmt);
+        min_runs.extend(parse_inlines(&format!("{lead}　"), ctx, &RunFormat::default()));
+        min_runs.extend(parse_inlines("【関係府省庁】 ", ctx, &bold_fmt));
+        min_runs.extend(parse_inlines(&related, ctx, &RunFormat::default()));
+        blocks.push(make_policy_para(min_runs, None, None, 0, ctx));
+    } else {
+        blocks.push(make_policy_para(Vec::new(), None, None, 0, ctx));
+    }
+
+    FlowCell {
+        id: ctx.fresh_id(),
+        blocks,
+        span: 1,
+        merge: ibis_doc_model::VerticalMerge::None,
+        shading: None,
+        borders: [Some(line), Some(line), Some(line), Some(line)],
+        own_borders: [None; 4],
+        diagonals: [None; 2],
+        anchor: ibis_doc_model::CellAnchor::Top,
+        direction: ibis_doc_model::CellDirection::LrTb,
+        margins: [60 * 635, 110 * 635, 60 * 635, 110 * 635],
+        no_wrap: false,
+        ..FlowCell::default()
+    }
+}
+
+#[inline(never)]
+fn try_push_policy_refs_blocks(
+    content: &str,
+    fence_info: &str,
+    ctx: &mut ParseContext<'_>,
+    blocks: &mut Vec<Block>,
+) -> bool {
+    let Some(mut built) = build_policy_refs_blocks(content, fence_info, ctx) else {
+        return false;
+    };
+    blocks.append(&mut built);
+    true
+}
+
+#[inline(never)]
+fn build_policy_refs_blocks(
+    content: &str,
+    fence_info: &str,
+    ctx: &mut ParseContext<'_>,
+) -> Option<Vec<Block>> {
+    let ids = sorane_mark::parse_policy_refs_fence(content).ok()?;
+    if ids.is_empty() {
+        return None;
+    }
+    let heading = fence_info
+        .split_whitespace()
+        .find_map(|tok| tok.strip_prefix("title="))
+        .map(|s| s.trim_matches(['"', '\'']).to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "【施策例】".to_string());
+
+    let bold_fmt = RunFormat {
+        bold: Some(true),
+        ..RunFormat::default()
+    };
+    let mut blocks = Vec::with_capacity(1 + ids.len());
+
+    let mut hdr_p = FlowParagraph {
+        id: ctx.fresh_id(),
+        style: ctx.styles.default_paragraph.clone(),
+        direct: ParaFormat {
+            before: Some(4 * EMU_PER_PT),
+            after: Some(1 * EMU_PER_PT),
+            keep_next: Some(true),
+            ..ParaFormat::default()
+        },
+        runs: parse_inlines(&heading, ctx, &bold_fmt),
+        ..FlowParagraph::default()
+    };
+    hdr_p.resolve(&ctx.styles);
+    hdr_p.normalize();
+    blocks.push(Block::Paragraph(hdr_p));
+
+    for id in ids {
+        let title = ctx
+            .policy_titles
+            .as_deref()
+            .and_then(|map| map.get(&id))
+            .cloned();
+        let line_text = match title {
+            Some(t) if !t.is_empty() => format!("・ {id}　{t}"),
+            _ => format!("・ {id}"),
+        };
+        let mut p = FlowParagraph {
+            id: ctx.fresh_id(),
+            style: ctx.styles.default_paragraph.clone(),
+            direct: ParaFormat {
+                left: Some(12 * EMU_PER_PT),
+                first_line: Some(-12 * EMU_PER_PT),
+                before: Some(0),
+                after: Some(1 * EMU_PER_PT),
+                ..ParaFormat::default()
+            },
+            runs: parse_inlines(&line_text, ctx, &RunFormat::default()),
+            ..FlowParagraph::default()
+        };
+        p.resolve(&ctx.styles);
+        p.normalize();
+        blocks.push(Block::Paragraph(p));
+    }
+    Some(blocks)
 }
 
 #[inline(never)]
@@ -12182,9 +12528,11 @@ pub fn open_markdown_presentation_with_in_memory_assets(
     let raw_text_buf = String::from_utf8(data)
         .map_err(|_| Error::new("Markdown ファイルが有効な UTF-8 ではありません"))?;
     let raw_trimmed = raw_text_buf.trim_start_matches('\u{feff}');
-    let initial_fm = roundtrip::frontmatter(raw_trimmed.trim_start()).map(|(m, _)| m);
-    let expanded_buf = tech_slides::expand_frontmatter_vars(initial_fm, raw_trimmed);
-    let after_vars = expanded_buf.as_deref().unwrap_or(raw_trimmed);
+    let presentation_buf = sorane_mark_bridge::preprocess_presentation_edition(raw_trimmed, base_dir);
+    let after_presentation = presentation_buf.as_deref().unwrap_or(raw_trimmed);
+    let initial_fm = roundtrip::frontmatter(after_presentation.trim_start()).map(|(m, _)| m);
+    let expanded_buf = tech_slides::expand_frontmatter_vars(initial_fm, after_presentation);
+    let after_vars = expanded_buf.as_deref().unwrap_or(after_presentation);
     let bar_race_buf = dynamic_slides::expand_bar_race_slides(after_vars);
     let after_race = bar_race_buf.as_deref().unwrap_or(after_vars);
     let code_morph_buf = dynamic_slides::expand_code_morph_slides(after_race);

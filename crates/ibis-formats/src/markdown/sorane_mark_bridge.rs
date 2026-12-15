@@ -9,14 +9,16 @@
 //! 2. Unified publication edition selection (`select_publication_markdown` & `preprocess_publication_edition`).
 //! 3. SVG-only fence delegation (`render_svg_fence`) with lossless `__sorane_mark__` roundtrip.
 
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
 #[cfg(not(target_family = "wasm"))]
 use sorane_mark::ThemeTokenSource;
 use sorane_mark::{
-    Audience, CriticMarkup, Diagnostic, Heading, HeadingIds, ManualProfile, Metadata, RenderOptions,
-    Theme, render, render_fence_svg, render_fence_svg_with_theme, render_with_theme, select_body,
+    Audience, ChunkOptions, CriticMarkup, Diagnostic, Heading, HeadingIds, ManualProfile, Metadata,
+    MetadataFormat, RenderOptions, Theme, chunk, parse_metadata, render, render_fence_svg,
+    render_fence_svg_with_theme, render_with_theme, select_body,
 };
 
 pub(super) const MARKER: &str = "__sorane_mark__";
@@ -264,22 +266,27 @@ fn escape_html(text: &str) -> String {
 // Step 2: Publication edition preprocessing (`select_body`)
 // ============================================================================
 
-/// Select a publication edition (`audience`, `manual_profile`, `critic_markup`, `vars:` expansion)
-/// via `sorane_mark::select_body` while preserving the original front matter block verbatim.
-pub fn select_publication_markdown(
+/// Options for selecting a single-source Markdown edition via `sorane-mark`.
+#[derive(Clone, Debug, Default)]
+pub struct PublicationSelectionOptions<'a> {
+    pub targets: &'a [&'a str],
+    pub audience: Option<Audience>,
+    pub manual_profile: Option<ManualProfile>,
+    pub critic_markup: CriticMarkup,
+    pub preserve_speaker_notes: bool,
+    pub base_dir: Option<&'a Path>,
+}
+
+/// Select a publication edition (`targets`, `audience`, `manual_profile`, `critic_markup`,
+/// `vars_file:` + `vars:` expansion, and `::: include` resolution) while preserving the
+/// original front matter block verbatim.
+pub fn select_publication_markdown_with_options(
     source: &str,
-    audience: Option<Audience>,
-    manual_profile: Option<ManualProfile>,
-    critic_markup: CriticMarkup,
+    opts: &PublicationSelectionOptions<'_>,
 ) -> Result<String, crate::Error> {
-    let opts = RenderOptions {
-        heading_ids: HeadingIds::Docs,
-        audience,
-        manual_profile,
-        critic_markup,
-        ..RenderOptions::default()
-    };
-    let selected = select_body(source, &opts).map_err(|e| crate::Error::new(e.to_string()))?;
+    let render_opts = build_render_options(source, opts);
+    let selected =
+        select_body(source, &render_opts).map_err(|e| crate::Error::new(e.to_string()))?;
     let prefix = frontmatter_prefix(source);
     if prefix.is_empty() {
         Ok(selected.text.into_owned())
@@ -292,6 +299,238 @@ pub fn select_publication_markdown(
         out.push_str(&selected.text);
         Ok(out)
     }
+}
+
+/// Select a publication edition (`audience`, `manual_profile`, `critic_markup`, `vars:` expansion)
+/// via `sorane_mark::select_body` while preserving the original front matter block verbatim.
+pub fn select_publication_markdown(
+    source: &str,
+    audience: Option<Audience>,
+    manual_profile: Option<ManualProfile>,
+    critic_markup: CriticMarkup,
+) -> Result<String, crate::Error> {
+    select_publication_markdown_with_options(
+        source,
+        &PublicationSelectionOptions {
+            audience,
+            manual_profile,
+            critic_markup,
+            ..PublicationSelectionOptions::default()
+        },
+    )
+}
+
+fn build_render_options(source: &str, opts: &PublicationSelectionOptions<'_>) -> RenderOptions {
+    let (vars, includes) = load_local_assets(source, opts.base_dir);
+    RenderOptions {
+        heading_ids: HeadingIds::Docs,
+        audience: opts.audience,
+        manual_profile: opts.manual_profile,
+        critic_markup: opts.critic_markup,
+        targets: opts.targets.iter().map(|s| (*s).to_owned()).collect(),
+        preserve_speaker_notes: opts.preserve_speaker_notes,
+        vars,
+        includes,
+        ..RenderOptions::default()
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn is_safe_relative_path(raw: &str) -> Option<&Path> {
+    let trimmed = raw.trim().trim_start_matches("./");
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = Path::new(trimmed);
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)))
+    {
+        return None;
+    }
+    Some(path)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn load_local_assets(
+    source: &str,
+    base_dir: Option<&Path>,
+) -> (
+    BTreeMap<String, serde_json::Value>,
+    BTreeMap<String, String>,
+) {
+    let Some(base_dir) = base_dir else {
+        return (BTreeMap::new(), BTreeMap::new());
+    };
+    let vars = load_vars_files(source, base_dir);
+    let includes = load_local_includes(source, base_dir);
+    (vars, includes)
+}
+
+#[cfg(target_family = "wasm")]
+fn load_local_assets(
+    _source: &str,
+    _base_dir: Option<&Path>,
+) -> (
+    BTreeMap<String, serde_json::Value>,
+    BTreeMap<String, String>,
+) {
+    (BTreeMap::new(), BTreeMap::new())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn load_vars_files(source: &str, base_dir: &Path) -> BTreeMap<String, serde_json::Value> {
+    let mut vars = BTreeMap::new();
+    let trimmed = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let trimmed = trimmed.trim_start_matches(['\n', '\r']);
+    let Some(frame) = super::roundtrip::document_frontmatter(trimmed).filter(|f| !f.damaged)
+    else {
+        return vars;
+    };
+    let format = if trimmed.starts_with("+++") {
+        MetadataFormat::Toml
+    } else {
+        MetadataFormat::Yaml
+    };
+    let Ok(meta) = parse_metadata(frame.metadata, format) else {
+        return vars;
+    };
+    let mut paths = Vec::new();
+    for key in ["vars_file", "vars_files"] {
+        if let Some(val) = meta.values.get(key) {
+            match val {
+                serde_json::Value::String(s) => paths.push(s.as_str()),
+                serde_json::Value::Array(arr) => {
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            paths.push(s);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for raw_path in paths {
+        let Some(rel) = is_safe_relative_path(raw_path) else {
+            continue;
+        };
+        let full = base_dir.join(rel);
+        let Ok(raw) = std::fs::read_to_string(&full) else {
+            continue;
+        };
+        let is_json = full
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+        let parsed: Option<BTreeMap<String, serde_json::Value>> = if is_json {
+            serde_json::from_str(&raw).ok()
+        } else {
+            parse_metadata(&raw, MetadataFormat::Yaml)
+                .ok()
+                .map(|m| m.values)
+        };
+        if let Some(map) = parsed {
+            for (k, v) in map {
+                vars.insert(k, v);
+            }
+        }
+    }
+    vars
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn load_local_includes(source: &str, base_dir: &Path) -> BTreeMap<String, String> {
+    let mut includes = BTreeMap::new();
+    let mut visited = HashSet::new();
+    collect_includes_recursive(source, base_dir, 0, &mut visited, &mut includes);
+    includes
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn collect_includes_recursive(
+    source: &str,
+    base_dir: &Path,
+    depth: usize,
+    visited: &mut HashSet<String>,
+    includes: &mut BTreeMap<String, String>,
+) {
+    if depth >= 8
+        || (!source.contains(":::")
+            && !source.contains("{{include:")
+            && !source.contains("{{ include:"))
+    {
+        return;
+    }
+    let mut in_fence = false;
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if let Some(path) = extract_include_path_from_line(trimmed) {
+            load_single_include(path, base_dir, depth, visited, includes);
+        }
+        let mut rest = trimmed;
+        while let Some(pos) = rest.find("{{") {
+            let after = &rest[pos + 2..];
+            if let Some(end) = after.find("}}") {
+                let inner = after[..end].trim();
+                if let Some(path) = inner.strip_prefix("include:") {
+                    load_single_include(path.trim(), base_dir, depth, visited, includes);
+                }
+                rest = &after[end + 2..];
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn extract_include_path_from_line(trimmed: &str) -> Option<&str> {
+    let after_colons = trimmed.strip_prefix(":::")?.trim_start();
+    let head = after_colons.get(.."include".len())?;
+    if !head.eq_ignore_ascii_case("include") {
+        return None;
+    }
+    let rest = &after_colons["include".len()..];
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let path = rest.trim().trim_matches(['"', '\'']).trim();
+    (!path.is_empty()).then_some(path)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn load_single_include(
+    raw_path: &str,
+    base_dir: &Path,
+    depth: usize,
+    visited: &mut HashSet<String>,
+    includes: &mut BTreeMap<String, String>,
+) {
+    let key = raw_path.trim().to_owned();
+    if !visited.insert(key.clone()) {
+        return;
+    }
+    let Some(rel) = is_safe_relative_path(raw_path) else {
+        return;
+    };
+    let full = base_dir.join(rel);
+    if !full.is_file() {
+        return;
+    }
+    let Ok(content) = std::fs::read_to_string(&full) else {
+        return;
+    };
+    includes.insert(key, content.clone());
+    collect_includes_recursive(&content, base_dir, depth + 1, visited, includes);
 }
 
 fn frontmatter_prefix(source: &str) -> &str {
@@ -338,16 +577,38 @@ fn docs_edition_from_frontmatter(raw_text: &str) -> (Audience, ManualProfile) {
     (audience, manual_profile)
 }
 
-/// Preprocess publication controls (`:::handout`, `:::doc-only`, `:::notes`, `:::speaker-notes`,
-/// `:::internal-only`, `:::redacted`, `[redacted: ...]`, `:::instructor-only`, `:::answer`, and
-/// `vars:` substitution) for DOCX / PPTX ingestion via `sorane_mark::select_body` with
-/// `CriticMarkup::Preserve`.
+fn has_target_or_include_markers(raw_text: &str) -> bool {
+    raw_text.contains(":::only")
+        || raw_text.contains("::: only")
+        || raw_text.contains(":::exclude")
+        || raw_text.contains("::: exclude")
+        || raw_text.contains(":::target")
+        || raw_text.contains("::: target")
+        || raw_text.contains(":::slide-only")
+        || raw_text.contains(":::slides-only")
+        || raw_text.contains(":::summary-only")
+        || raw_text.contains(":::rag-only")
+        || raw_text.contains("::: include")
+        || raw_text.contains(":::include")
+        || raw_text.contains("{{include:")
+        || raw_text.contains("{{ include:")
+        || raw_text.contains("vars_file:")
+        || raw_text.contains("vars_files:")
+}
+
+/// Preprocess publication controls (`:::handout`, `:::doc-only`, `:::only[...]`, `:::exclude[...]`,
+/// `:::notes`, `:::speaker-notes`, `:::internal-only`, `:::redacted`, `[redacted: ...]`,
+/// `:::instructor-only`, `:::answer`, `::: include`, and `vars_file:` / `vars:` substitution) for
+/// DOCX ingestion via `sorane_mark::select_body` with `CriticMarkup::Preserve`.
 ///
 /// Preserves authoring-mode callouts (`:::internal-only` under `Internal`, `:::answer` /
 /// `:::instructor-only` under `Instructor`) for `security_blocks.rs` and `oss_manual.rs`
 /// unless external/student redaction is active. Falls back to `None` when strict YAML parsing
 /// fails so legacy inputs retain their fallback path.
-pub(super) fn preprocess_publication_edition(raw_text: &str) -> Option<String> {
+pub(super) fn preprocess_publication_edition(
+    raw_text: &str,
+    base_dir: Option<&Path>,
+) -> Option<String> {
     let has_publication = raw_text.contains(":::handout")
         || raw_text.contains("::: handout")
         || raw_text.contains(":::doc-only")
@@ -359,7 +620,8 @@ pub(super) fn preprocess_publication_edition(raw_text: &str) -> Option<String> {
         || raw_text.contains("[redacted:")
         || raw_text.contains(":::instructor-only")
         || raw_text.contains(":::answer")
-        || raw_text.contains("vars:");
+        || raw_text.contains("vars:")
+        || has_target_or_include_markers(raw_text);
     if !has_publication {
         return None;
     }
@@ -375,14 +637,122 @@ pub(super) fn preprocess_publication_edition(raw_text: &str) -> Option<String> {
         return None;
     }
 
-    let selected = select_publication_markdown(
+    let selected = select_publication_markdown_with_options(
         raw_text,
-        Some(audience),
-        Some(manual_profile),
-        CriticMarkup::Preserve,
+        &PublicationSelectionOptions {
+            targets: &["doc", "full"],
+            audience: Some(audience),
+            manual_profile: Some(manual_profile),
+            critic_markup: CriticMarkup::Preserve,
+            preserve_speaker_notes: false,
+            base_dir,
+        },
     )
     .ok()?;
     (selected != raw_text).then_some(selected)
+}
+
+/// Preprocess single-source presentation decks (`:::only[...]`, `:::exclude[...]`, `:::slide-only`,
+/// `:::handout`, `::: include`, `vars_file:` / `vars:`) for PPTX ingestion while preserving
+/// `:::notes` / `:::speaker-notes` for `Slide.notes`.
+/// Falls back to `None` when no target/publication markers are present or strict YAML parsing fails.
+pub(super) fn preprocess_presentation_edition(
+    raw_text: &str,
+    base_dir: Option<&Path>,
+) -> Option<String> {
+    let has_markers = has_target_or_include_markers(raw_text)
+        || raw_text.contains(":::handout")
+        || raw_text.contains("::: handout")
+        || raw_text.contains(":::doc-only")
+        || raw_text.contains(":::internal-only")
+        || raw_text.contains(":::redacted")
+        || raw_text.contains("[redacted:")
+        || raw_text.contains(":::instructor-only")
+        || raw_text.contains(":::answer");
+    if !has_markers {
+        return None;
+    }
+    let (audience, manual_profile) = docs_edition_from_frontmatter(raw_text);
+    let selected = select_publication_markdown_with_options(
+        raw_text,
+        &PublicationSelectionOptions {
+            targets: &["slides", "summary"],
+            audience: Some(audience),
+            manual_profile: Some(manual_profile),
+            critic_markup: CriticMarkup::Accept,
+            preserve_speaker_notes: true,
+            base_dir,
+        },
+    )
+    .ok()?;
+    (selected != raw_text).then_some(selected)
+}
+
+/// Export edition-filtered, footnote-attached, fence-expanded RAG chunks as JSON.
+pub fn export_markdown_chunks_json(
+    source: &str,
+    base_dir: Option<&Path>,
+    targets: &[String],
+    max_chars: Option<usize>,
+) -> Result<String, crate::Error> {
+    let chunks = build_markdown_chunks(source, base_dir, targets, max_chars, None)?;
+    serde_json::to_string(&chunks).map_err(|e| crate::Error::new(e.to_string()))
+}
+
+/// Export edition-filtered, footnote-attached, fence-expanded RAG chunks as JSONL (one chunk per line).
+pub fn export_markdown_chunks_jsonl(
+    source: &str,
+    base_dir: Option<&Path>,
+    targets: &[String],
+    max_chars: Option<usize>,
+    doc_id: Option<&str>,
+) -> Result<String, crate::Error> {
+    let chunks = build_markdown_chunks(source, base_dir, targets, max_chars, doc_id)?;
+    let mut out = String::new();
+    for ch in &chunks.chunks {
+        let line = serde_json::to_string(ch).map_err(|e| crate::Error::new(e.to_string()))?;
+        out.push_str(&line);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+fn build_markdown_chunks(
+    source: &str,
+    base_dir: Option<&Path>,
+    targets: &[String],
+    max_chars: Option<usize>,
+    doc_id: Option<&str>,
+) -> Result<sorane_mark::DocumentChunks, crate::Error> {
+    let default_targets = ["rag", "doc", "list", "summary"];
+    let target_refs: Vec<&str> = if targets.is_empty() {
+        default_targets.to_vec()
+    } else {
+        targets.iter().map(String::as_str).collect()
+    };
+    let (audience, manual_profile) = docs_edition_from_frontmatter(source);
+    let render_opts = build_render_options(
+        source,
+        &PublicationSelectionOptions {
+            targets: &target_refs,
+            audience: Some(audience),
+            manual_profile: Some(manual_profile),
+            critic_markup: CriticMarkup::Accept,
+            preserve_speaker_notes: false,
+            base_dir,
+        },
+    );
+    let chunk_opts = ChunkOptions {
+        max_chars,
+        max_heading_level: 6,
+        include_code_in_text: true,
+        overlap_chars: 120,
+        attach_referenced_footnotes: true,
+        repeat_table_headers: true,
+        expand_structured_fences: true,
+        doc_id: doc_id.map(str::to_owned),
+    };
+    chunk(source, &render_opts, &chunk_opts).map_err(|e| crate::Error::new(e.to_string()))
 }
 
 // ============================================================================
@@ -426,7 +796,20 @@ pub(super) fn is_dialect_fence(info: &str) -> bool {
     }
     matches!(
         info.split_whitespace().next(),
-        Some("dot" | "graphviz" | "d2" | "ascii-art" | "aasvg" | "ditaa" | "rfc-diagram" | "qr" | "qrcode")
+        Some(
+            "dot"
+                | "graphviz"
+                | "d2"
+                | "ascii-art"
+                | "aasvg"
+                | "ditaa"
+                | "rfc-diagram"
+                | "qr"
+                | "qrcode"
+                | "policy"
+                | "policy-list"
+                | "policy-refs"
+        )
     )
 }
 
@@ -934,5 +1317,170 @@ fields:
         assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
         assert!(out.html.contains("OK"), "{}", out.html);
         assert!(out.html.contains("build passed"), "{}", out.html);
+    }
+
+    #[test]
+    fn single_source_policy_renders_docx_pptx_and_rag_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let chapters = dir.path().join("chapters");
+        std::fs::create_dir_all(&chapters).unwrap();
+        std::fs::write(
+            dir.path().join("facts.yaml"),
+            "portal_users: \"8,500万人\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            chapters.join("intro.md"),
+            concat!(
+                "---\n",
+                "title: 共通章\n",
+                "---\n\n",
+                "# 第1 重点施策\n\n",
+                "マイナポータル利用登録数は{{vars.portal_users}}であり、強靭なAX[^ax]を進める。\n\n",
+                ":::only[doc]\n",
+                "本編専用の詳細記述。\n\n",
+                "```policy-refs\n",
+                "- 1-27\n",
+                "```\n",
+                ":::\n\n",
+                ":::only[slides]\n",
+                "- 概要紙用の要約ポイント（{{vars.portal_users}}）\n",
+                ":::\n\n",
+                ":::notes\n",
+                "発表者メモ: 最新の登録数を口頭補足。\n",
+                ":::\n",
+            ),
+        )
+        .unwrap();
+
+        let main_md = concat!(
+            "---\n",
+            "marp: true\n",
+            "title: 令和8年重点計画PoC\n",
+            "vars_file: ./facts.yaml\n",
+            "---\n\n",
+            "::: include chapters/intro.md\n\n",
+            ":::only[doc]\n",
+            "```policy-list\n",
+            "- id: 1-27\n",
+            "  title: マイナンバーカードと在留カードとの一体化\n",
+            "  overview:\n",
+            "    - \"{強靭|きょうじん}な本人確認基盤を整備する。\"\n",
+            "  goals:\n",
+            "    - 令和8年度中に運用を開始する。\n",
+            "  lead_ministry: デジタル庁\n",
+            "  related_ministries: [法務省, 出入国在留管理庁]\n",
+            "- id: 1-31\n",
+            "  title: Visit Japan Web の安定運用\n",
+            "  overview: 入国手続のオンライン化を維持する。\n",
+            "  lead_ministry: デジタル庁\n",
+            "  related_ministries: —\n",
+            "```\n",
+            ":::\n\n",
+            "[^ax]: AIを前提として業務を見直すこと。\n",
+        );
+
+        // 1. DOCX path: includes doc, excludes slides/notes, renders 2-col bordered FlowTable + policy-refs
+        let opened_docx =
+            super::super::open_markdown_with_base_dir(main_md.as_bytes().to_vec(), Some(dir.path()))
+                .unwrap();
+        let flow = opened_docx.presentation.flow.as_deref().unwrap();
+        assert!(!flow.footnotes.is_empty(), "expected native DOCX footnote");
+        let policy_tables: Vec<_> = flow
+            .body
+            .iter()
+            .filter_map(|b| match b {
+                ibis_doc_model::Block::Table(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(policy_tables.len(), 1, "expected policy-list table");
+        assert_eq!(policy_tables[0].columns.len(), 2);
+        assert!(policy_tables[0].rows[0].cant_split);
+
+        let all_text: String = ibis_doc_model::flow_command::all_paragraphs(flow)
+            .into_iter()
+            .map(|p| p.text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(all_text.contains("8,500万人"), "{all_text}");
+        assert!(all_text.contains("本編専用の詳細記述"), "{all_text}");
+        assert!(all_text.contains("【施策例】"), "{all_text}");
+        assert!(
+            all_text.contains("1-27\u{3000}マイナンバーカードと在留カードとの一体化"),
+            "{all_text}"
+        );
+        assert!(all_text.contains("【取組概要】"), "{all_text}");
+        assert!(all_text.contains("【主担当府省庁】"), "{all_text}");
+        assert!(!all_text.contains("概要紙用の要約ポイント"), "{all_text}");
+        assert!(!all_text.contains("発表者メモ"), "{all_text}");
+
+        let has_ruby = ibis_doc_model::flow_command::all_paragraphs(flow)
+            .into_iter()
+            .flat_map(|p| &p.runs)
+            .any(|r| matches!(r.kind, ibis_doc_model::FlowRunKind::Ruby { .. }));
+        assert!(has_ruby, "expected native ruby inside policy card");
+
+        let docx_bytes = opened_docx
+            .source
+            .save(&opened_docx.presentation, crate::SaveOptions::default())
+            .unwrap();
+        assert!(docx_bytes.starts_with(b"PK"));
+
+        // 2. PPTX path: includes slides, excludes doc, keeps :::notes in Slide.notes
+        let opened_pptx = super::super::open_markdown_presentation_with_base_dir(
+            main_md.as_bytes().to_vec(),
+            Some(dir.path()),
+        )
+        .unwrap();
+        assert!(!opened_pptx.presentation.slides.is_empty());
+        let slide0 = &opened_pptx.presentation.slides[0];
+        assert!(slide0.notes.contains("発表者メモ"), "notes={:?}", slide0.notes);
+        let slide_text: String = slide0
+            .shapes
+            .iter()
+            .filter_map(|s| s.text_body())
+            .map(|b| b.text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(slide_text.contains("概要紙用の要約ポイント（8,500万人）"), "{slide_text}");
+        assert!(!slide_text.contains("本編専用の詳細記述"), "{slide_text}");
+        let pptx_bytes = opened_pptx
+            .source
+            .save(&opened_pptx.presentation, crate::SaveOptions::default())
+            .unwrap();
+        assert!(pptx_bytes.starts_with(b"PK"));
+
+        // 3. RAG chunks JSON & JSONL path: footnote attached + policy expanded + metadata populated
+        let chunks_json =
+            export_markdown_chunks_json(main_md, Some(dir.path()), &[], Some(400)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&chunks_json).unwrap();
+        let chunks = parsed["chunks"].as_array().unwrap();
+        assert!(!chunks.is_empty());
+        let combined_text: String = chunks
+            .iter()
+            .filter_map(|c| c["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n---\n");
+        assert!(combined_text.contains("AIを前提として業務を見直すこと"), "{combined_text}");
+        assert!(combined_text.contains("施策 1-27: マイナンバーカードと在留カードとの一体化"), "{combined_text}");
+        assert!(
+            chunks
+                .iter()
+                .any(|c| c["metadata"]["lead_ministries"] == serde_json::json!(["デジタル庁"])),
+            "{chunks:#?}"
+        );
+
+        let jsonl = export_markdown_chunks_jsonl(
+            main_md,
+            Some(dir.path()),
+            &[],
+            Some(400),
+            Some("poc.md"),
+        )
+        .unwrap();
+        let first_line: serde_json::Value =
+            serde_json::from_str(jsonl.lines().next().unwrap()).unwrap();
+        assert_eq!(first_line["doc_id"], "poc.md");
     }
 }

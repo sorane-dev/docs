@@ -80,3 +80,4 @@ gpui-pre-web = { path = "forks/gpui-pre-web" }
 gpui-pre-windows = { path = "forks/gpui-pre-windows" }
 gpui-pre-linux = { path = "forks/gpui-pre-linux" }
 gpui-pre-wgpu = { path = "forks/gpui-pre-wgpu" }
+sorane-mark = { path = "../mark-single-source" }
