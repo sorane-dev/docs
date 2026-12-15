@@ -29,6 +29,8 @@ pub mod transition_plan;
 pub mod slide_comment;
 pub mod chart;
 pub mod chart_refresh;
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
+pub(crate) mod columnar_core;
 pub mod columnar_preview;
 pub mod command;
 pub mod compare;

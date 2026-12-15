@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use super::{QColumn, QTable, QType};
 use crate::CellValue;
-use arrow_array::*;
-use arrow_ipc::reader::{FileReader, StreamReader, read_footer_length};
-use arrow_schema::{DataType, Schema, TimeUnit};
+use crate::columnar_core::{
+    MAX_CELLS, MAX_COLUMNS, MAX_DECODED_BYTES, MAX_INPUT_BYTES as MAX_BYTES, MAX_ROWS,
+    MAX_TEXT_UNITS, columnar_value_to_cell, extract_arrow_text_list_json, extract_arrow_value,
+    inspect_arrow_ipc_bytes_envelope, inspect_arrow_ipc_message,
+};
+#[cfg(not(target_family = "wasm"))]
+use crate::columnar_core::MAX_IPC_MESSAGE;
+use arrow_array::{Array, RecordBatch};
+use arrow_ipc::reader::{FileReader, StreamReader};
+#[cfg(not(target_family = "wasm"))]
+use arrow_ipc::reader::read_footer_length;
+use arrow_schema::{DataType, Schema};
 use std::{collections::HashSet, io::Cursor};
 #[cfg(not(target_family = "wasm"))]
 use std::{
@@ -11,13 +20,6 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::Path,
 };
-
-const MAX_BYTES: usize = 64 * 1024 * 1024;
-const MAX_DECODED_BYTES: usize = 128 * 1024 * 1024;
-const MAX_ROWS: usize = 1_048_575;
-const MAX_COLUMNS: usize = 16_384;
-const MAX_CELLS: usize = 5_000_000;
-const MAX_TEXT_UNITS: usize = 32_767;
 
 /// Import a local Arrow IPC file or stream into a bounded spreadsheet table.
 #[cfg(not(target_family = "wasm"))]
@@ -173,7 +175,7 @@ pub(super) fn stream_arrow_ipc(path: &Path, on_event: &mut dyn FnMut(super::RowE
             buffer.resize((end - offset) as usize, 0);
             file.seek(SeekFrom::Start(offset)).and_then(|_| file.read_exact(&mut buffer)).map_err(|error| error.to_string())?;
             let mut budget = MAX_DECODED_BYTES;
-            let (message, remaining) = inspect_message(&buffer, &mut budget)?;
+            let (message, remaining) = inspect_arrow_ipc_message(&buffer, &mut budget, MAX_BYTES)?;
             if message.header_as_record_batch().is_none() || !remaining.is_empty() {
                 return Err("Invalid Arrow IPC file block".into());
             }
@@ -209,52 +211,8 @@ fn read_bytes(bytes: &[u8]) -> Result<QTable, String> {
 }
 
 fn read_bytes_with_options(bytes: &[u8], options: &ReadOptions<'_>) -> Result<QTable, String> {
-    let mut budget = MAX_DECODED_BYTES;
-    if bytes.starts_with(b"ARROW1") {
-        let (data, trailer) = bytes
-            .split_last_chunk::<10>()
-            .ok_or("Missing Arrow IPC footer")?;
-        let footer_len = read_footer_length(*trailer).map_err(|error| error.to_string())?;
-        let start = data
-            .len()
-            .checked_sub(footer_len)
-            .ok_or("Invalid Arrow IPC footer length")?;
-        let footer =
-            arrow_ipc::root_as_footer(&data[start..]).map_err(|error| error.to_string())?;
-        if footer
-            .dictionaries()
-            .is_some_and(|blocks| !blocks.is_empty())
-        {
-            return Err("Arrow IPC dictionary encoding is unsupported".into());
-        }
-        let blocks = footer
-            .recordBatches()
-            .ok_or("Missing Arrow IPC record batches")?;
-        let mut previous_end = 8;
-        for block in blocks {
-            let offset =
-                usize::try_from(block.offset()).map_err(|_| "Invalid Arrow IPC block offset")?;
-            let metadata = usize::try_from(block.metaDataLength())
-                .map_err(|_| "Invalid Arrow IPC metadata length")?;
-            let body =
-                usize::try_from(block.bodyLength()).map_err(|_| "Invalid Arrow IPC body length")?;
-            let end = offset
-                .checked_add(metadata)
-                .and_then(|end| end.checked_add(body))
-                .filter(|end| *end <= start)
-                .ok_or("Arrow IPC block exceeds the file bounds")?;
-            if offset < previous_end {
-                return Err("Overlapping or unordered Arrow IPC file blocks".into());
-            }
-            previous_end = end;
-            let (message, remaining) = inspect_message(&bytes[offset..end], &mut budget)?;
-            if message.header_as_record_batch().is_none() || !remaining.is_empty() {
-                return Err("Invalid Arrow IPC file block".into());
-            }
-            if usize::try_from(message.bodyLength()).ok() != Some(body) {
-                return Err("Arrow IPC file block lengths do not match its message".into());
-            }
-        }
+    let summary = inspect_arrow_ipc_bytes_envelope(bytes, MAX_DECODED_BYTES, MAX_BYTES, false)?;
+    if summary.is_file {
         let reader =
             FileReader::try_new(Cursor::new(bytes), None).map_err(|error| error.to_string())?;
         let reader = match options.projection(&reader.schema())? {
@@ -264,19 +222,6 @@ fn read_bytes_with_options(bytes: &[u8], options: &ReadOptions<'_>) -> Result<QT
         };
         collect_batches(&reader.schema(), reader, options)
     } else {
-        let (schema, mut rest) = inspect_message(bytes, &mut budget)?;
-        if schema.header_as_schema().is_none() {
-            return Err("Expected an Arrow IPC file or stream".into());
-        }
-        while !matches!(rest, [] | [0, 0, 0, 0] | [255, 255, 255, 255, 0, 0, 0, 0]) {
-            let (message, remaining) = inspect_message(rest, &mut budget)?;
-            if message.header_as_record_batch().is_none() {
-                return Err(
-                    "Expected an Arrow IPC record batch without dictionary encoding".into(),
-                );
-            }
-            rest = remaining;
-        }
         let reader = StreamReader::try_new(bytes, None).map_err(|error| error.to_string())?;
         let reader = match options.projection(&reader.schema())? {
             Some(projection) => {
@@ -286,64 +231,6 @@ fn read_bytes_with_options(bytes: &[u8], options: &ReadOptions<'_>) -> Result<QT
         };
         collect_batches(&reader.schema(), reader, options)
     }
-}
-
-/// Validate envelope and buffer ranges before handing the data to Arrow's decoder.
-fn inspect_message<'a>(
-    bytes: &'a [u8],
-    budget: &mut usize,
-) -> Result<(arrow_ipc::Message<'a>, &'a [u8]), String> {
-    let prefix = if bytes.starts_with(&[255; 4]) {
-        &bytes[4..]
-    } else {
-        bytes
-    };
-    let (len, rest) = prefix
-        .split_first_chunk::<4>()
-        .ok_or("Truncated Arrow IPC message length")?;
-    let len = usize::try_from(i32::from_le_bytes(*len))
-        .map_err(|_| "Invalid Arrow IPC message length")?;
-    let (metadata, rest) = rest
-        .split_at_checked(len)
-        .ok_or("Truncated Arrow IPC metadata")?;
-    let message = arrow_ipc::root_as_message(metadata).map_err(|error| error.to_string())?;
-    let body_len =
-        usize::try_from(message.bodyLength()).map_err(|_| "Invalid Arrow IPC body length")?;
-    let (body, rest) = rest
-        .split_at_checked(body_len)
-        .ok_or("Truncated Arrow IPC body")?;
-    if let Some(batch) = message.header_as_record_batch() {
-        if usize::try_from(batch.length()).map_or(true, |rows| rows > MAX_ROWS) {
-            return Err("Arrow IPC record batch exceeds the row limit".into());
-        }
-        if let Some(buffers) = batch.buffers() {
-            for buffer in buffers {
-                let offset = usize::try_from(buffer.offset())
-                    .map_err(|_| "Invalid Arrow IPC buffer offset")?;
-                let length = usize::try_from(buffer.length())
-                    .map_err(|_| "Invalid Arrow IPC buffer length")?;
-                if offset > body.len() || length > body.len() - offset {
-                    return Err("Arrow IPC buffer exceeds the message body".into());
-                }
-                let decoded = if batch.compression().is_some() && length != 0 {
-                    let prefix = body[offset..offset + length]
-                        .first_chunk::<8>()
-                        .ok_or("Missing Arrow IPC compression length")?;
-                    match i64::from_le_bytes(*prefix) {
-                        -1 => length - 8,
-                        size => usize::try_from(size)
-                            .map_err(|_| "Invalid Arrow IPC compression length")?,
-                    }
-                } else {
-                    length
-                };
-                *budget = budget
-                    .checked_sub(decoded)
-                    .ok_or("Arrow IPC decoded buffers exceed the 128 MiB limit")?;
-            }
-        }
-    }
-    Ok((message, rest))
 }
 
 fn ipc_columns(schema: &Schema, sql: bool) -> Result<Vec<QColumn>, String> {
@@ -438,9 +325,6 @@ fn collect_batches(
 
 // The disk path validates and decodes the very same bytes, one message at a time.
 #[cfg(not(target_family = "wasm"))]
-const MAX_IPC_MESSAGE: usize = 32 * 1024 * 1024;
-
-#[cfg(not(target_family = "wasm"))]
 fn ipc_read_at(file: &mut File, offset: u64, length: usize) -> Result<Vec<u8>, String> {
     if length > MAX_IPC_MESSAGE {
         return Err("Arrow IPC message exceeds the 32 MiB limit".into());
@@ -457,7 +341,8 @@ fn checked_ipc_message(
     buffer: &arrow_buffer::Buffer,
 ) -> Result<(arrow_ipc::Message<'_>, usize), String> {
     let mut budget = MAX_DECODED_BYTES;
-    let (message, rest) = inspect_message(buffer.as_slice(), &mut budget)?;
+    let (message, rest) =
+        inspect_arrow_ipc_message(buffer.as_slice(), &mut budget, MAX_IPC_MESSAGE)?;
     if !rest.is_empty() {
         return Err("Unexpected trailing bytes in Arrow IPC message".into());
     }
@@ -670,113 +555,34 @@ fn cell(
     if array.is_null(row) || matches!(array.data_type(), DataType::Null) {
         return Ok(CellValue::Empty);
     }
-    macro_rules! value {
-        ($array:ty) => {
-            array
-                .as_any()
-                .downcast_ref::<$array>()
-                .ok_or("Arrow IPC value does not match its type")?
-                .value(row)
+    if matches!(array.data_type(), DataType::List(_) | DataType::LargeList(_)) {
+        let Some(text) =
+            extract_arrow_text_list_json(array, row, (*text_budget).min(MAX_TEXT_UNITS * 3))?
+        else {
+            return Ok(CellValue::Empty);
         };
+        check_text(&text)?;
+        *text_budget -= text.len();
+        return Ok(CellValue::Text(text.into()));
     }
-    let number = match array.data_type() {
-        DataType::Boolean => return Ok(CellValue::Bool(value!(BooleanArray))),
-        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => {
-            let text = match array.data_type() {
-                DataType::Utf8 => value!(StringArray),
-                DataType::LargeUtf8 => value!(LargeStringArray),
-                _ => value!(StringViewArray),
-            };
-            check_text(text)?;
-            *text_budget = text_budget
-                .checked_sub(text.len())
-                .ok_or("Arrow IPC text exceeds the 128 MiB limit")?;
-            return Ok(CellValue::Text(text.into()));
-        }
-        DataType::List(_) | DataType::LargeList(_) => {
-            let items = match array.data_type() {
-                DataType::List(_) => value!(ListArray),
-                _ => value!(LargeListArray),
-            };
-            let text = text_list_json(items.as_ref(), (*text_budget).min(MAX_TEXT_UNITS * 3))?;
-            check_text(&text)?;
-            *text_budget -= text.len();
-            return Ok(CellValue::Text(text.into()));
-        }
-        DataType::Int8 => f64::from(value!(Int8Array)),
-        DataType::Int16 => f64::from(value!(Int16Array)),
-        DataType::Int32 => f64::from(value!(Int32Array)),
-        DataType::Int64 => value!(Int64Array) as f64,
-        DataType::UInt8 => f64::from(value!(UInt8Array)),
-        DataType::UInt16 => f64::from(value!(UInt16Array)),
-        DataType::UInt32 => f64::from(value!(UInt32Array)),
-        DataType::UInt64 => value!(UInt64Array) as f64,
-        DataType::Float32 => f64::from(value!(Float32Array)),
-        DataType::Float64 => value!(Float64Array),
-        DataType::Date32 => f64::from(value!(Date32Array)) + 25_569.,
-        DataType::Date64 => value!(Date64Array) as f64 / 86_400_000. + 25_569.,
-        DataType::Timestamp(unit, _) => {
-            let seconds = match unit {
-                TimeUnit::Second => value!(TimestampSecondArray) as f64,
-                TimeUnit::Millisecond => value!(TimestampMillisecondArray) as f64 / 1_000.,
-                TimeUnit::Microsecond => value!(TimestampMicrosecondArray) as f64 / 1_000_000.,
-                TimeUnit::Nanosecond => value!(TimestampNanosecondArray) as f64 / 1_000_000_000.,
-            };
-            seconds / 86_400. + 25_569.
-        }
-        _ => return Err("Unsupported Arrow IPC value".into()),
-    };
-    if !number.is_finite() || ty == QType::Whole && number.abs() >= (1u64 << 53) as f64 {
-        return Err("Number exceeds spreadsheet precision".into());
-    }
-    Ok(CellValue::Number(number))
-}
-
-fn text_list_json(items: &dyn Array, limit: usize) -> Result<String, String> {
-    let text_at = |row| match items.data_type() {
-        DataType::Utf8 => items
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .map(|a| a.value(row)),
-        DataType::LargeUtf8 => items
-            .as_any()
-            .downcast_ref::<LargeStringArray>()
-            .map(|a| a.value(row)),
-        DataType::Utf8View => items
-            .as_any()
-            .downcast_ref::<StringViewArray>()
-            .map(|a| a.value(row)),
-        _ => None,
-    };
-    let too_large = "Arrow IPC list exceeds the text budget";
-    let mut json = String::from("[");
-    for index in 0..items.len() {
-        if index != 0 {
-            json.push(',');
-        }
-        if items.is_null(index) {
-            json.push_str("null");
-        } else {
-            let text = text_at(index).ok_or("Unsupported Arrow IPC list element")?;
-            if text.len() > limit.saturating_sub(json.len()) {
-                return Err(too_large.into());
-            }
-            json.push_str(&serde_json::to_string(text).map_err(|error| error.to_string())?);
-        }
-        if json.len() >= limit {
-            return Err(too_large.into());
-        }
-    }
-    json.push(']');
-    if json.len() > limit {
-        return Err(too_large.into());
-    }
-    Ok(json)
+    let value = extract_arrow_value(array, row)?;
+    let (cell, _) = columnar_value_to_cell(
+        value,
+        Some(ty),
+        text_budget,
+        true,
+        "Number exceeds spreadsheet precision",
+        "Number exceeds spreadsheet precision",
+        "Arrow IPC text exceeds the 128 MiB limit",
+        "Unsupported Arrow IPC value",
+    )?;
+    Ok(cell)
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+    use arrow_array::*;
     use arrow_ipc::{
         CompressionType,
         writer::{FileWriter, IpcWriteOptions, StreamWriter},

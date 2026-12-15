@@ -592,5 +592,52 @@ fn reads_sarif_tfplan_and_hcl_for_govcloud_iac() {
     )));
 }
 
+#[test]
+fn reads_real_parquet_and_arrow_ipc_previews() {
+    use structured_preview::PreviewBlock;
 
+    const ARROW_FIXTURE: &[u8] = include_bytes!("../../ibis-office-xlsx/tests/data/sql-codes.arrow");
+    const PARQUET_FIXTURE: &[u8] = include_bytes!("../../ibis-office-xlsx/tests/data/sql-facts.parquet");
+    const NESTED_PARQUET_FIXTURE: &[u8] =
+        include_bytes!("../../ibis-doc-service/tests/fixtures/query-text-lists.parquet");
 
+    let arrow_prev = structured_preview::read("arrow", ARROW_FIXTURE).unwrap();
+    assert_eq!(arrow_prev.format, "Arrow IPC");
+    assert!(arrow_prev.blocks.iter().any(|b| matches!(
+        b,
+        PreviewBlock::Table { title: Some(t), headers, rows, .. }
+            if t.starts_with("Head Rows (") && !headers.is_empty() && !rows.is_empty()
+    )));
+
+    let pq_prev = structured_preview::read("parquet", PARQUET_FIXTURE).unwrap();
+    assert_eq!(pq_prev.format, "Parquet");
+    assert!(pq_prev.blocks.iter().any(|b| matches!(
+        b,
+        PreviewBlock::Table { title: Some(t), headers, rows, .. }
+            if t.starts_with("Head Rows (") && !headers.is_empty() && !rows.is_empty()
+    )));
+
+    let nested_prev = structured_preview::read("parquet", NESTED_PARQUET_FIXTURE).unwrap();
+    assert_eq!(nested_prev.format, "Parquet");
+    let schema_rows = nested_prev
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            PreviewBlock::Table { title: Some(t), rows, .. } if t.starts_with("Schema (") => {
+                Some(rows.len())
+            }
+            _ => None,
+        })
+        .expect("Schema table");
+    let sample_cols = nested_prev
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            PreviewBlock::Table { title: Some(t), headers, .. } if t.starts_with("Head Rows (") => {
+                Some(headers.len())
+            }
+            _ => None,
+        })
+        .expect("Head Rows table");
+    assert_eq!(schema_rows, sample_cols);
+}

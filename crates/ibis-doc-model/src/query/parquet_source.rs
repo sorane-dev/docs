@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use super::{QColumn, QTable, QType};
 use crate::CellValue;
+use crate::columnar_core::{
+    MAX_COLUMNS, MAX_DECODED_BYTES, MAX_ROWS, check_excel_safe_integer,
+    check_parquet_row_group_sizes, columnar_value_to_cell, parquet_field_into_value,
+};
 use parquet::basic::{ColumnOrder, ConvertedType, LogicalType, Repetition, SortOrder, Type as PhysicalType};
 use parquet::file::metadata::RowGroupMetaData;
 use parquet::file::statistics::Statistics;
@@ -21,35 +25,22 @@ fn number(value: f64, ty: QType) -> Result<(CellValue, QType), String> {
 }
 
 fn integer(value: i128) -> Result<(CellValue, QType), String> {
-    if value.unsigned_abs() >= 1 << 53 {
-        return Err("Parquet integer exceeds spreadsheet precision".into());
-    }
-    number(value as f64, QType::Whole)
+    let n = check_excel_safe_integer(value, "Parquet integer exceeds spreadsheet precision")?;
+    number(n, QType::Whole)
 }
 
 fn cell(field: Field) -> Result<(CellValue, QType), String> {
-    match field {
-        Field::Null => Ok((CellValue::Empty, QType::Any)),
-        Field::Bool(v) => Ok((CellValue::Bool(v), QType::Logical)),
-        Field::Str(v) => Ok((CellValue::Text(v), QType::Text)),
-        Field::Byte(v) => integer(v.into()),
-        Field::Short(v) => integer(v.into()),
-        Field::Int(v) => integer(v.into()),
-        Field::Long(v) => integer(v.into()),
-        Field::UByte(v) => integer(v.into()),
-        Field::UShort(v) => integer(v.into()),
-        Field::UInt(v) => integer(v.into()),
-        Field::ULong(v) => integer(v.into()),
-        Field::Float16(v) => number(v.to_f64(), QType::Decimal),
-        Field::Float(v) => number(v.into(), QType::Decimal),
-        Field::Double(v) => number(v, QType::Decimal),
-        Field::Date(v) => number(f64::from(v) + 25_569., QType::Date),
-        Field::TimeMillis(v) => number(f64::from(v) / 86_400_000., QType::Time),
-        Field::TimeMicros(v) => number(v as f64 / 86_400_000_000., QType::Time),
-        Field::TimestampMillis(v) => number(v as f64 / 86_400_000. + 25_569., QType::DateTime),
-        Field::TimestampMicros(v) => number(v as f64 / 86_400_000_000. + 25_569., QType::DateTime),
-        _ => Err("Unsupported Parquet value type".into()),
-    }
+    let mut unused_budget = usize::MAX;
+    columnar_value_to_cell(
+        parquet_field_into_value(field),
+        None,
+        &mut unused_budget,
+        false,
+        "Non-finite Parquet number",
+        "Parquet integer exceeds spreadsheet precision",
+        "Parquet text exceeds the import limit",
+        "Unsupported Parquet value type",
+    )
 }
 
 // Recognize the standard three-level LIST encoding for UTF-8 text.
@@ -626,11 +617,7 @@ pub fn read_parquet_multi_bytes(
     for (index, (name, data)) in files.iter().enumerate() {
         let reader = SerializedFileReader::new(bytes::Bytes::copy_from_slice(data))
             .map_err(|e| if files.len() == 1 { e.to_string() } else { format!("{name}: {e}") })?;
-        for group in reader.metadata().row_groups() {
-            if u64::try_from(group.total_byte_size()).map_or(true, |size| size > max_bytes as u64) {
-                return Err(over_limit.into());
-            }
-        }
+        check_parquet_row_group_sizes(&reader, max_bytes, over_limit)?;
         let expected = (index != 0).then_some(table.columns.as_slice());
         let rows_loaded = table.rows.len();
         let mut part_columns = Vec::new();
@@ -745,7 +732,7 @@ fn scan_columns(
     }
     let rows = (rows_loaded as u64).saturating_add(meta.num_rows() as u64);
     if let Some((max_cells, _)) = limits
-        && (width > 16_384 || rows >= 1_048_576
+        && (width > MAX_COLUMNS || rows > MAX_ROWS as u64
             || (filters.is_empty() && (width as u64).saturating_mul(rows) > max_cells as u64))
     {
         return Err("Parquet source exceeds the query editor's size limit".into());
@@ -755,7 +742,7 @@ fn scan_columns(
     }
     visit(&columns, None)?;
     let mut count = rows_loaded;
-    let mut max_text = limits.map_or(128 * 1024 * 1024, |(_, max_text)| max_text);
+    let mut max_text = limits.map_or(MAX_DECODED_BYTES, |(_, max_text)| max_text);
     let projection = Type::group_type_builder(schema.name())
         .with_fields(projected)
         .build()
@@ -785,7 +772,7 @@ fn scan_columns(
             }
             if limits.is_none() {
                 // Bound individual rows without imposing a cumulative text budget on disk staging.
-                max_text = 128 * 1024 * 1024;
+                max_text = MAX_DECODED_BYTES;
             }
             let mut values = Vec::with_capacity(width);
             for ((name, field), text_list) in fields.into_iter().zip(text_lists.iter().copied()) {
@@ -822,7 +809,7 @@ pub(super) fn stream_parquet(path: &Path, on_event: &mut dyn FnMut(super::RowEve
             Ok(QColumn { name, ty })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    if columns.is_empty() || columns.len() > 16_384 {
+    if columns.is_empty() || columns.len() > MAX_COLUMNS {
         return Err("The Parquet file has no columns or too many".into());
     }
     on_event(super::RowEvent::Columns(&columns))?;
