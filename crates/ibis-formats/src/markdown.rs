@@ -834,6 +834,12 @@ pub fn parse_markdown_fragment_blocks(
         defined_footnote_labels: None,
         comments: Vec::new(),
         policy_titles: None,
+        gov_cabinet: false,
+        indent_paragraphs: None,
+        hanging_indent: None,
+        cover: false,
+        doc_date: None,
+        has_explicit_footer: false,
         media,
         source: None,
         baseline_pres: None,
@@ -1920,6 +1926,12 @@ struct ParseContext<'a> {
     defined_footnote_labels: Option<std::collections::HashSet<String>>,
     comments: Vec<Comment>,
     policy_titles: Option<Box<HashMap<String, String>>>,
+    gov_cabinet: bool,
+    indent_paragraphs: Option<bool>,
+    hanging_indent: Option<bool>,
+    cover: bool,
+    doc_date: Option<String>,
+    has_explicit_footer: bool,
     media: &'a mut Vec<Media>,
     source: Option<&'a crate::Source>,
     baseline_pres: Option<&'a Presentation>,
@@ -2225,6 +2237,12 @@ fn parse_markdown_into(
         defined_footnote_labels: None,
         comments: Vec::new(),
         policy_titles: None,
+        gov_cabinet: false,
+        indent_paragraphs: None,
+        hanging_indent: None,
+        cover: false,
+        doc_date: None,
+        has_explicit_footer: false,
         media,
         source,
         baseline_pres,
@@ -2483,6 +2501,26 @@ fn parse_markdown_into(
         }
     }
 
+    if ctx.gov_cabinet && !ctx.has_explicit_footer && doc.footer.is_empty() {
+        let fp = build_header_footer_paragraph("{page}", true, &mut ctx);
+        doc.footer = vec![Block::Paragraph(fp)];
+        doc.linked[1] = false;
+    }
+
+    let indent_body = ctx.indent_paragraphs.unwrap_or(ctx.gov_cabinet);
+    let hanging = ctx.hanging_indent.unwrap_or(ctx.gov_cabinet);
+    if indent_body || hanging {
+        apply_gov_cabinet_indentation(&mut doc.body, &ctx.styles, indent_body, hanging);
+    }
+
+    if ctx.cover {
+        doc.title_page = true;
+        let cover_blocks = build_gov_cabinet_cover_blocks(doc, &mut ctx);
+        if !cover_blocks.is_empty() {
+            doc.body.splice(0..0, cover_blocks);
+        }
+    }
+
     doc.comments = ctx.comments;
     let mut next_media_id = ctx.next_media_id;
     let media = ctx.media;
@@ -2643,6 +2681,12 @@ fn unit_round_trips(unit: &str, definitions: &str, styles: &FlowStyles) -> bool 
         defined_footnote_labels: None,
         comments: Vec::new(),
         policy_titles: None,
+        gov_cabinet: false,
+        indent_paragraphs: None,
+        hanging_indent: None,
+        cover: false,
+        doc_date: None,
+        has_explicit_footer: false,
         media: &mut media,
         source: None,
         baseline_pres: None,
@@ -2697,8 +2741,42 @@ pub fn guideline_toc_entries(doc: &FlowDocument) -> Option<std::ops::RangeInclus
         if p.runs.iter().any(|run| matches!(run.kind, FlowRunKind::PageRef { .. })))).then_some(start..=end)
 }
 
+fn toc_max_depth(field: &str) -> u8 {
+    if let Some((_, after)) = field.split_once(r"\o") {
+        let after = after.trim_start().trim_start_matches('"');
+        if let Some(range) = after.split(['"', ' ']).next()
+            && let Some((_, end)) = range.split_once('-')
+            && let Ok(d) = end.parse::<u8>()
+            && (1..=6).contains(&d)
+        {
+            return d;
+        }
+    }
+    3
+}
+
+fn section_page_for_block(doc: &FlowDocument, block_idx: usize) -> PageSetup {
+    for block in &doc.body[block_idx..] {
+        if let Block::Paragraph(p) = block
+            && let Some(section) = &p.section
+        {
+            return section.page;
+        }
+    }
+    doc.page
+}
+
+fn effective_column_width(page: &PageSetup) -> Emu {
+    let usable = (page.size.width - page.left - page.right).max(EMU_PER_INCH);
+    let cols = Emu::from(page.columns.count.max(1));
+    let gap = page.columns.space.max(0);
+    ((usable - gap * (cols - 1)) / cols).max(EMU_PER_INCH / 2)
+}
+
+#[inline(never)]
 fn populate_toc_blocks(doc: &mut FlowDocument) {
-    // Collect headings in body.
+    use ibis_doc_model::{TabAlign, TabChange, TabLeader, TabStop};
+    // Collect headings in body (levels 1..=6; each TOC placeholder filters to its own depth).
     let mut headings: Vec<(u8, String, String)> = Vec::new();
     let mut bm_counter = 1usize;
     for block in &mut doc.body {
@@ -2708,7 +2786,7 @@ fn populate_toc_blocks(doc: &mut FlowDocument) {
                 .as_deref()
                 .and_then(|s| s.strip_prefix("Heading").or_else(|| s.strip_prefix("heading ")))
                 .and_then(|n| n.trim().parse::<u8>().ok());
-            if let Some(lvl) = level.filter(|&l| (1..=3).contains(&l)) {
+            if let Some(lvl) = level.filter(|&l| (1..=6).contains(&l)) {
                 let text = anchors::visible_text(p).trim().to_string();
                 if !text.is_empty() {
                     let bm = if let Some(existing) = p.bookmarks.first() {
@@ -2734,24 +2812,59 @@ fn populate_toc_blocks(doc: &mut FlowDocument) {
             && placeholder.field_start.as_deref().is_some_and(|f| f.trim_start().starts_with("TOC"))
             && placeholder.runs.is_empty()
         {
+            let field_instr = placeholder
+                .field_start
+                .clone()
+                .unwrap_or_else(|| r#"TOC \o "1-3" \h \z \u"#.to_string());
+            let max_depth = toc_max_depth(&field_instr);
+            let filtered: Vec<_> = headings
+                .iter()
+                .filter(|(lvl, _, _)| *lvl <= max_depth)
+                .collect();
+            if filtered.is_empty() {
+                idx += 1;
+                continue;
+            }
+            let col_width = effective_column_width(&section_page_for_block(doc, idx));
+            let placeholder_id = placeholder.id;
             let mut entries = Vec::new();
             let mut next_id = doc.new_id();
-            for (i, (lvl, title, bm)) in headings.iter().enumerate() {
+            for (i, (lvl, title, bm)) in filtered.iter().enumerate() {
                 let mut p = FlowParagraph {
-                    id: if i == 0 { placeholder.id } else { next_id },
+                    id: if i == 0 { placeholder_id } else { next_id },
                     style: doc.styles.default_paragraph.clone(),
                     direct: ParaFormat {
                         left: Some(((lvl.saturating_sub(1) as i64) * 12) * EMU_PER_PT),
+                        tabs: vec![TabChange {
+                            position: col_width,
+                            stop: Some(TabStop {
+                                position: col_width,
+                                align: TabAlign::Right,
+                                leader: TabLeader::Dot,
+                            }),
+                        }],
                         ..ParaFormat::default()
                     },
-                    field_start: (i == 0).then(|| "TOC \\o \"1-3\" \\h \\z \\u".to_string()),
-                    field_end: i + 1 == headings.len(),
+                    field_start: (i == 0).then(|| field_instr.clone()),
+                    field_end: i + 1 == filtered.len(),
                     ..FlowParagraph::default()
                 };
                 next_id += u32::from(i != 0);
                 let mut run = FlowRun::new(FlowRunKind::Text(title.clone()), FlowRunStyle::default());
-                run.link = Some(Link::Anchor(bm.clone()));
+                run.link = Some(Link::Anchor((*bm).clone()));
                 p.runs.push(run);
+                let mut tab_run = FlowRun::new(FlowRunKind::Tab, FlowRunStyle::default());
+                tab_run.link = Some(Link::Anchor((*bm).clone()));
+                p.runs.push(tab_run);
+                let mut page_run = FlowRun::new(
+                    FlowRunKind::PageRef {
+                        bookmark: (*bm).clone(),
+                        shown: String::new(),
+                    },
+                    FlowRunStyle::default(),
+                );
+                page_run.link = Some(Link::Anchor((*bm).clone()));
+                p.runs.push(page_run);
                 p.resolve(&doc.styles);
                 entries.push(Block::Paragraph(p));
             }
@@ -2830,6 +2943,8 @@ fn is_document_frontmatter_key(key: &str) -> bool {
         "classification_contact" | "contact" | "valid_until" | "label_placement" |
         "classification_placement" | "label_on_cover" | "classification_on_cover" |
         "show_label_on_cover" |
+        "document_profile" | "indent_paragraphs" | "hanging_indent" | "cover" | "date" |
+        "vars_file" | "vars_files" | "target" | "targets" |
         "機密区分" | "秘密度" | "機密レベル" | "分類" | "格付" | "取扱制限" |
         "配布範囲" | "配布先" | "共有範囲" | "配布目的" | "利用目的" | "目的" |
         "取扱注意" | "取扱条件" | "注意事項" | "管理部門" | "文書管理部門" |
@@ -3245,6 +3360,310 @@ fn apply_frontmatter(fm: &str, doc: &mut FlowDocument, ctx: &mut ParseContext<'_
     if let Some(tc) = map.get("track_changes") {
         doc.track_changes = parse_bool(tc);
     }
+
+    if let Some(v) = map.get("indent_paragraphs") {
+        ctx.indent_paragraphs = Some(parse_bool(v));
+    }
+    if let Some(v) = map.get("hanging_indent") {
+        ctx.hanging_indent = Some(parse_bool(v));
+    }
+    if let Some(v) = map.get("cover") {
+        ctx.cover = parse_bool(v);
+    }
+    if let Some(v) = map.get("date")
+        && !v.is_empty()
+    {
+        ctx.doc_date = Some(v.clone());
+    }
+    ctx.has_explicit_footer = has_explicit_footer;
+
+    let profile_name = map
+        .get("document_profile")
+        .or_else(|| map.get("style_set"))
+        .map(|s| s.trim().to_ascii_lowercase().replace('-', "_"));
+    if matches!(
+        profile_name.as_deref(),
+        Some("gov_cabinet" | "cabinet" | "koubunsho" | "公文書" | "閣議決定")
+    ) {
+        let has_explicit_margins = [
+            "margins",
+            "page.margins",
+            "margins.top",
+            "page.margins.top",
+            "margin_top",
+            "margins.bottom",
+            "page.margins.bottom",
+            "margin_bottom",
+            "margins.left",
+            "page.margins.left",
+            "margin_left",
+            "margins.right",
+            "page.margins.right",
+            "margin_right",
+        ]
+        .iter()
+        .any(|k| map.contains_key(*k));
+        let has_explicit_font = map.contains_key("font") || map.contains_key("font_family");
+        let has_explicit_ea_font = map.contains_key("east_asian_font");
+        let has_explicit_font_size = map.contains_key("font_size");
+        apply_gov_cabinet_profile(
+            doc,
+            ctx,
+            has_explicit_margins,
+            has_explicit_font,
+            has_explicit_ea_font,
+            has_explicit_font_size,
+        );
+    }
+}
+
+#[inline(never)]
+fn apply_gov_cabinet_profile(
+    doc: &mut FlowDocument,
+    ctx: &mut ParseContext<'_>,
+    has_explicit_margins: bool,
+    has_explicit_font: bool,
+    has_explicit_ea_font: bool,
+    has_explicit_font_size: bool,
+) {
+    use ibis_doc_model::{FlowStyle, LineHeight, StyleKind};
+    ctx.gov_cabinet = true;
+    if !has_explicit_margins {
+        let m = (25.0 * EMU_PER_MM).round() as Emu;
+        doc.page.top = m;
+        doc.page.bottom = m;
+        doc.page.left = m;
+        doc.page.right = m;
+    }
+
+    let mincho = "BIZ UDMincho";
+    let gothic = "BIZ UDGothic";
+    if !has_explicit_font {
+        ctx.styles.defaults_run.font = Some(mincho.to_string());
+        ctx.styles.defaults_run.h_ansi_font = Some(mincho.to_string());
+    }
+    if !has_explicit_font && !has_explicit_ea_font {
+        ctx.styles.defaults_run.east_asian_font = Some(mincho.to_string());
+    }
+    if !has_explicit_font_size {
+        ctx.styles.defaults_run.size = Some(1050);
+        ctx.styles.defaults_run.cs_size = Some(1050);
+    }
+
+    if let Some(normal_id) = ctx.styles.default_paragraph.clone()
+        && let Some(st) = ctx.styles.styles.get_mut(&normal_id)
+    {
+        if !has_explicit_font {
+            st.run.font = Some(mincho.to_string());
+            st.run.h_ansi_font = Some(mincho.to_string());
+        }
+        if !has_explicit_font && !has_explicit_ea_font {
+            st.run.east_asian_font = Some(mincho.to_string());
+        }
+        if !has_explicit_font_size {
+            st.run.size = Some(1050);
+            st.run.cs_size = Some(1050);
+        }
+        st.run.color = Some(Rgb::BLACK);
+        st.para.after = Some(0);
+        st.para.line = Some(LineHeight::Auto(276));
+    }
+
+    for level in 1u8..=6 {
+        let style_id = ctx.ensure_heading_style(level);
+        if let Some(st) = ctx.styles.styles.get_mut(&style_id) {
+            let size_hp = match level {
+                1 => 1400,
+                2 => 1200,
+                3 => 1100,
+                _ => 1050,
+            };
+            let (before_pt, after_pt) = match level {
+                1 => (14, 6),
+                2 => (10, 4),
+                3 => (8, 2),
+                _ => (4, 2),
+            };
+            st.run.font = Some(gothic.to_string());
+            st.run.h_ansi_font = Some(gothic.to_string());
+            st.run.east_asian_font = Some(gothic.to_string());
+            st.run.bold = Some(true);
+            st.run.color = Some(Rgb::BLACK);
+            st.run.size = Some(size_hp);
+            st.run.cs_size = Some(size_hp);
+            st.para.before = Some(before_pt * EMU_PER_PT);
+            st.para.after = Some(after_pt * EMU_PER_PT);
+            st.para.keep_next = Some(true);
+            st.para.keep_lines = Some(true);
+        }
+    }
+
+    let fn_id = ctx
+        .styles
+        .paragraph_style_named("footnote text")
+        .map(str::to_string)
+        .unwrap_or_else(|| "FootnoteText".to_string());
+    let fn_style = ctx
+        .styles
+        .styles
+        .entry(fn_id)
+        .or_insert_with(|| FlowStyle {
+            name: "footnote text".to_string(),
+            kind: StyleKind::Paragraph,
+            based_on: ctx.styles.default_paragraph.clone(),
+            next: None,
+            quick: false,
+            ui_priority: Some(99),
+            auto_update: false,
+            conditional: Vec::new(),
+            num_id: None,
+            para: ParaFormat::default(),
+            run: RunFormat::default(),
+        });
+    fn_style.run.font = Some(mincho.to_string());
+    fn_style.run.h_ansi_font = Some(mincho.to_string());
+    fn_style.run.east_asian_font = Some(mincho.to_string());
+    fn_style.run.size = Some(850);
+    fn_style.run.cs_size = Some(850);
+    fn_style.run.color = Some(Rgb::BLACK);
+    fn_style.para.left = Some(10 * EMU_PER_PT);
+    fn_style.para.first_line = Some(-10 * EMU_PER_PT);
+    fn_style.para.after = Some(2 * EMU_PER_PT);
+}
+
+#[inline(never)]
+fn japanese_hanging_indent_emu(text: &str) -> Option<Emu> {
+    if text.starts_with("（注）") || text.starts_with("(注)") {
+        return Some((31.5 * EMU_PER_PT as f64).round() as Emu);
+    }
+    let mut chars = text.chars();
+    let first = chars.next()?;
+    if matches!(first, '○' | '●' | '・' | '※') {
+        return Some((10.5 * EMU_PER_PT as f64).round() as Emu);
+    }
+    if ('①'..='⑳').contains(&first) {
+        return Some(16 * EMU_PER_PT);
+    }
+    if matches!(first, '（' | '(') {
+        let mut digit_count = 0usize;
+        for ch in chars {
+            if ch.is_ascii_digit() || ('０'..='９').contains(&ch) {
+                digit_count += 1;
+                if digit_count > 3 {
+                    break;
+                }
+            } else if matches!(ch, '）' | ')') && digit_count > 0 {
+                return Some(26 * EMU_PER_PT);
+            } else {
+                break;
+            }
+        }
+    }
+    if ('ア'..='ン').contains(&first)
+        && let Some(second) = text.chars().nth(1)
+        && matches!(second, '　' | ' ')
+    {
+        return Some(16 * EMU_PER_PT);
+    }
+    None
+}
+
+#[inline(never)]
+fn apply_gov_cabinet_indentation(
+    blocks: &mut [Block],
+    styles: &FlowStyles,
+    indent_body: bool,
+    hanging: bool,
+) {
+    let body_indent = (10.5 * EMU_PER_PT as f64).round() as Emu;
+    for block in blocks {
+        let Block::Paragraph(p) = block else { continue };
+        if p.style != styles.default_paragraph
+            || p.list.is_some()
+            || p.direct.left.is_some()
+            || p.direct.first_line.is_some()
+            || matches!(p.direct.align, Some(FlowAlign::Center | FlowAlign::Right))
+            || p.field_start.is_some()
+            || p.field_end
+            || p.runs
+                .iter()
+                .any(|r| matches!(r.kind, FlowRunKind::PageBreak | FlowRunKind::ColumnBreak))
+        {
+            continue;
+        }
+        let visible = anchors::visible_text(p);
+        let trimmed = visible.trim_start_matches([' ', '\t']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        if hanging && let Some(hang) = japanese_hanging_indent_emu(trimmed) {
+            p.direct.left = Some(hang);
+            p.direct.first_line = Some(-hang);
+            p.resolve(styles);
+        } else if indent_body
+            && !trimmed.starts_with(['　', '[', '(', '（', '<'])
+        {
+            p.direct.first_line = Some(body_indent);
+            p.resolve(styles);
+        }
+    }
+}
+
+#[inline(never)]
+fn build_gov_cabinet_cover_blocks(doc: &FlowDocument, ctx: &mut ParseContext<'_>) -> Vec<Block> {
+    let Some(title) = doc.properties.title.as_deref().filter(|s| !s.trim().is_empty()) else {
+        return Vec::new();
+    };
+    let gothic = "BIZ UDGothic";
+    let mut out = Vec::new();
+    let make_center_p = |text: &str, size_hp: u32, bold: bool, before_pt: i64, after_pt: i64, ctx: &mut ParseContext<'_>| {
+        let mut run = FlowRun::new(FlowRunKind::Text(text.to_string()), FlowRunStyle::default());
+        run.format = RunFormat {
+            font: Some(gothic.to_string()),
+            h_ansi_font: Some(gothic.to_string()),
+            east_asian_font: Some(gothic.to_string()),
+            bold: bold.then_some(true),
+            size: Some(size_hp),
+            cs_size: Some(size_hp),
+            color: Some(Rgb::BLACK),
+            ..RunFormat::default()
+        };
+        let mut p = FlowParagraph {
+            id: ctx.fresh_id(),
+            style: ctx.styles.default_paragraph.clone(),
+            direct: ParaFormat {
+                align: Some(FlowAlign::Center),
+                before: Some(before_pt * EMU_PER_PT),
+                after: Some(after_pt * EMU_PER_PT),
+                ..ParaFormat::default()
+            },
+            runs: vec![run],
+            ..FlowParagraph::default()
+        };
+        p.resolve(&ctx.styles);
+        Block::Paragraph(p)
+    };
+
+    out.push(make_center_p(title.trim(), 2000, true, 120, 12, ctx));
+    if let Some(sub) = doc.properties.subject.as_deref().filter(|s| !s.trim().is_empty()) {
+        out.push(make_center_p(sub.trim(), 1300, false, 6, 18, ctx));
+    }
+    let doc_date = ctx.doc_date.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    if let Some(date) = doc_date {
+        out.push(make_center_p(&date, 1100, false, 72, 6, ctx));
+    }
+    if let Some(author) = doc.properties.creator.as_deref().filter(|s| !s.trim().is_empty()) {
+        out.push(make_center_p(author.trim(), 1100, false, 6, 12, ctx));
+    }
+    let mut pb = FlowParagraph {
+        id: ctx.fresh_id(),
+        style: ctx.styles.default_paragraph.clone(),
+        runs: vec![FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default())],
+        ..FlowParagraph::default()
+    };
+    pb.resolve(&ctx.styles);
+    out.push(Block::Paragraph(pb));
+    out
 }
 
 fn build_classification_docx_paragraph(
@@ -3414,11 +3833,221 @@ const SECTION_PART_KEYS: [&str; 6] = [
     "header", "footer", "header_first", "footer_first", "header_even", "footer_even",
 ];
 
+#[inline(never)]
+fn tokenize_section_key_values(input: &str) -> Result<Vec<(String, String)>, Error> {
+    let mut pairs = Vec::new();
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i >= chars.len() {
+            break;
+        }
+        let key_start = i;
+        while i < chars.len() && chars[i] != '=' && !chars[i].is_whitespace() {
+            i += 1;
+        }
+        let token: String = chars[key_start..i].iter().collect();
+        if i < chars.len() && chars[i] == '=' {
+            i += 1;
+            let val = if i < chars.len() && (chars[i] == '"' || chars[i] == '\'') {
+                let quote = chars[i];
+                i += 1;
+                let mut buf = String::new();
+                let mut closed = false;
+                while i < chars.len() {
+                    if chars[i] == '\\' && i + 1 < chars.len() {
+                        i += 1;
+                        buf.push(chars[i]);
+                    } else if chars[i] == quote {
+                        i += 1;
+                        closed = true;
+                        break;
+                    } else {
+                        buf.push(chars[i]);
+                    }
+                    i += 1;
+                }
+                if !closed {
+                    return Err(Error::new("Markdown の section 指定で引用符が閉じていません"));
+                }
+                buf
+            } else {
+                let val_start = i;
+                while i < chars.len() && !chars[i].is_whitespace() {
+                    i += 1;
+                }
+                chars[val_start..i].iter().collect()
+            };
+            pairs.push((token.to_ascii_lowercase().replace('-', "_"), val));
+        } else if !token.is_empty() {
+            let low = token.to_ascii_lowercase();
+            match low.as_str() {
+                "landscape" | "portrait" => pairs.push(("orientation".to_string(), low)),
+                "end" | "next-page" | "continuous" | "next-column" | "odd-page" | "even-page" => {
+                    pairs.push(("break".to_string(), low));
+                }
+                _ => return Err(Error::new("Markdown の section 指定が不正です")),
+            }
+        }
+    }
+    Ok(pairs)
+}
+
+#[inline(never)]
+fn parse_section_key_value_marker(
+    input: &str,
+    ctx: &mut ParseContext<'_>,
+) -> Result<(ibis_doc_model::SectionBreak, ibis_doc_model::SectionSetup), Error> {
+    use ibis_doc_model::{PageColumns, SectionBreak, SectionSetup};
+    let invalid = || Error::new("Markdown の section 指定が不正です");
+    let pairs = tokenize_section_key_values(input)?;
+    if pairs.is_empty() {
+        return Err(invalid());
+    }
+    let mut kind = SectionBreak::NextPage;
+    let mut section = SectionSetup {
+        page: ctx.page,
+        ..SectionSetup::default()
+    };
+    section.page.columns = PageColumns::default();
+    section.page.direction = ctx.section_default_direction;
+    let mut orientation_arg: Option<String> = None;
+
+    for (key, val) in pairs {
+        match key.as_str() {
+            "break" => {
+                kind = match val.to_ascii_lowercase().as_str() {
+                    "end" => SectionBreak::None,
+                    "next-page" => SectionBreak::NextPage,
+                    "continuous" => SectionBreak::Continuous,
+                    "next-column" => SectionBreak::NextColumn,
+                    "odd-page" => SectionBreak::OddPage,
+                    "even-page" => SectionBreak::EvenPage,
+                    _ => return Err(invalid()),
+                };
+            }
+            "paper" | "size" => {
+                let (w, h) = parse_paper_size(&val).ok_or_else(invalid)?;
+                section.page.size = EmuSize::new(w, h);
+            }
+            "orientation" => {
+                orientation_arg = Some(val);
+            }
+            "margins" => match val.to_ascii_lowercase().as_str() {
+                "narrow" | "狭い" => {
+                    let m = (12.7 * EMU_PER_MM).round() as Emu;
+                    section.page.top = m;
+                    section.page.bottom = m;
+                    section.page.left = m;
+                    section.page.right = m;
+                }
+                "wide" | "広い" => {
+                    section.page.top = (25.4 * EMU_PER_MM).round() as Emu;
+                    section.page.bottom = (25.4 * EMU_PER_MM).round() as Emu;
+                    section.page.left = (50.8 * EMU_PER_MM).round() as Emu;
+                    section.page.right = (50.8 * EMU_PER_MM).round() as Emu;
+                }
+                "normal" | "標準" => {
+                    section.page.top = (35.0 * EMU_PER_MM).round() as Emu;
+                    section.page.bottom = (30.0 * EMU_PER_MM).round() as Emu;
+                    section.page.left = (30.0 * EMU_PER_MM).round() as Emu;
+                    section.page.right = (30.0 * EMU_PER_MM).round() as Emu;
+                }
+                other => {
+                    let m = parse_length_emu(other).ok_or_else(invalid)?;
+                    section.page.top = m;
+                    section.page.bottom = m;
+                    section.page.left = m;
+                    section.page.right = m;
+                }
+            },
+            "margin_top" | "top" => section.page.top = parse_length_emu(&val).ok_or_else(invalid)?,
+            "margin_bottom" | "bottom" => {
+                section.page.bottom = parse_length_emu(&val).ok_or_else(invalid)?
+            }
+            "margin_left" | "left" => {
+                section.page.left = parse_length_emu(&val).ok_or_else(invalid)?
+            }
+            "margin_right" | "right" => {
+                section.page.right = parse_length_emu(&val).ok_or_else(invalid)?
+            }
+            "margin_header" => section.page.header = parse_length_emu(&val).ok_or_else(invalid)?,
+            "margin_footer" => section.page.footer = parse_length_emu(&val).ok_or_else(invalid)?,
+            "margin_gutter" => section.page.gutter = parse_length_emu(&val).ok_or_else(invalid)?,
+            "columns" => {
+                let c = val
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|v| (1..=PageColumns::MAX).contains(v))
+                    .ok_or_else(invalid)?;
+                section.page.columns.count = c as u8;
+            }
+            "column_gap" => {
+                let g = parse_length_emu(&val).filter(|&v| v >= 0).ok_or_else(invalid)?;
+                section.page.columns.space = g;
+            }
+            "column_separator" => {
+                section.page.columns.separator = parse_bool(&val);
+            }
+            "direction" => {
+                section.page.direction = match val.as_str() {
+                    "vertical" | "縦書き" => CellDirection::TbRl,
+                    "horizontal" | "横書き" => CellDirection::LrTb,
+                    name @ ("tbRl" | "tbRlV" | "btLr" | "tbLrV" | "lrTbV" | "lrTb") => {
+                        CellDirection::from_section_name(name)
+                    }
+                    _ => return Err(invalid()),
+                };
+            }
+            "first_page" | "page_number" => {
+                section.page.first_page = val.parse::<u32>().map_err(|_| invalid())?;
+                section.restart_numbering = true;
+            }
+            "title_page" | "first_page_different" => {
+                section.title_page = parse_bool(&val);
+            }
+            other => {
+                if let Some((part_kind, _)) = ibis_doc_model::PartKind::ALL
+                    .into_iter()
+                    .zip(SECTION_PART_KEYS)
+                    .find(|(_, k)| *k == other)
+                {
+                    section.parts[part_kind.index()] = Some(vec![Block::Paragraph(
+                        build_header_footer_paragraph(&val, part_kind.is_footer(), ctx),
+                    )]);
+                } else {
+                    return Err(invalid());
+                }
+            }
+        }
+    }
+
+    if let Some(orient) = orientation_arg {
+        let (w, h) = (
+            section.page.size.width.min(section.page.size.height),
+            section.page.size.width.max(section.page.size.height),
+        );
+        match orient.to_ascii_lowercase().as_str() {
+            "landscape" | "横" => section.page.size = EmuSize::new(h, w),
+            "portrait" | "縦" => section.page.size = EmuSize::new(w, h),
+            _ => return Err(invalid()),
+        }
+    }
+
+    Ok((kind, section))
+}
+
 fn parse_section_marker(
     input: &str,
     ctx: &mut ParseContext<'_>,
 ) -> Result<(ibis_doc_model::SectionBreak, ibis_doc_model::SectionSetup), Error> {
     use ibis_doc_model::{PageColumns, SectionBreak, SectionSetup};
+    if !input.trim_start().starts_with('{') {
+        return parse_section_key_value_marker(input, ctx);
+    }
     let invalid = || Error::new("Markdown の section 指定が不正です");
     let data: serde_json::Value = serde_json::from_str(input).map_err(|_| invalid())?;
     let kind = match data["break"].as_str() {
@@ -3548,6 +4177,21 @@ fn myst_heading_target<'a>(lines: &[&'a str], index: usize) -> Option<&'a str> {
 fn document_block_field(line: &str) -> Option<String> {
     if matches!(line, "[TOC]" | "::: toc") {
         Some(r#"TOC \o "1-3" \h \z \u"#.to_owned())
+    } else if let Some(rest) = line
+        .strip_prefix("::: toc")
+        .or_else(|| line.strip_prefix("[TOC").and_then(|s| s.strip_suffix(']')))
+        && rest.starts_with(char::is_whitespace)
+    {
+        let mut depth = None;
+        for tok in rest.split_whitespace() {
+            if let Some(val) = tok.strip_prefix("depth=")
+                && let Ok(d) = val.parse::<u8>()
+                && (1..=6).contains(&d)
+            {
+                depth = Some(d);
+            }
+        }
+        depth.map(|d| format!(r#"TOC \o "1-{d}" \h \z \u"#))
     } else {
         markdown_bibliography_field(line)
     }
@@ -4124,6 +4768,7 @@ fn parse_blocks_at_quote_depth(
     let mut i = 0;
     let mut last_start_line = 0usize;
     let mut last_block_len = 0usize;
+    let mut pending_table_opts: Option<TableCommentOptions> = None;
 
     while i < lines.len() {
         if let Some(spans) = block_lines.as_deref_mut()
@@ -4141,6 +4786,13 @@ fn parse_blocks_at_quote_depth(
             i += 1;
             continue;
         }
+
+        if let Some(opts) = parse_table_comment_directive(trimmed) {
+            pending_table_opts = Some(opts);
+            i += 1;
+            continue;
+        }
+        let current_table_opts = pending_table_opts.take();
 
         let mut quote_end = None;
         if let Some((next, MarkdownContinuation::Quote)) = continuations.get(&i) {
@@ -4467,6 +5119,21 @@ fn parse_blocks_at_quote_depth(
             continue;
         }
 
+        if let Some((col_count, widths)) = parse_columns_directive_open(trimmed)
+            && let Some(close_idx) = find_columns_directive_close(&lines, i + 1)
+        {
+            let col_table = build_columns_container_block(
+                &lines[i + 1..close_idx],
+                col_count,
+                widths.as_deref(),
+                ctx,
+                footnote_defs,
+            )?;
+            blocks.push(col_table);
+            i = close_idx + 1;
+            continue;
+        }
+
         if let Some(input) = trimmed.strip_prefix(SECTION_MARKER) {
             let (kind, setup) = parse_section_marker(input, ctx)?;
             if kind != ibis_doc_model::SectionBreak::None
@@ -4733,7 +5400,14 @@ fn parse_blocks_at_quote_depth(
                 body_rows.push(split_table_row(row_trimmed));
                 i += 1;
             }
-            blocks.push(build_table_block(header_cells, alignments, body_rows, ctx, 0));
+            blocks.push(build_table_block_with_options(
+                header_cells,
+                alignments,
+                body_rows,
+                ctx,
+                0,
+                current_table_opts,
+            ));
             continue;
         }
 
@@ -4947,6 +5621,8 @@ fn starts_markdown_block(lines: &[&str], i: usize) -> bool {
         || l_trim == "\\pagebreak"
         || l_trim == "\\columnbreak"
         || document_block_field(l_trim).is_some()
+        || parse_table_comment_directive(l_trim).is_some()
+        || parse_columns_directive_open(l_trim).is_some()
         || myst_heading_target(lines, i).is_some()
         || myst::colon_directive(&lines[i..]).is_some()
         || (markdown_indent(l_raw) <= 3 && (is_horizontal_rule(l_trim) || parse_atx_heading(l_trim).is_some()))
@@ -5950,12 +6626,237 @@ fn form_field_id(run: &FlowRun) -> Option<&str> {
     crate::form_template::valid_field_id(id).then_some(id)
 }
 
+#[derive(Clone, Default)]
+struct TableCommentOptions {
+    cant_split: bool,
+    borderless: bool,
+    no_header: bool,
+    widths: Option<Vec<f64>>,
+}
+
+#[inline(never)]
+fn parse_table_comment_directive(trimmed: &str) -> Option<TableCommentOptions> {
+    let inner = trimmed
+        .strip_prefix("<!--")?
+        .strip_suffix("-->")?
+        .trim();
+    let spec = inner.strip_prefix("table:")?.trim();
+    let mut opts = TableCommentOptions::default();
+    for tok in spec.split_whitespace() {
+        let low = tok.to_ascii_lowercase();
+        match low.as_str() {
+            "cant-split" | "cant_split" | "no-split" => opts.cant_split = true,
+            "borderless" | "no-border" | "no-borders" => opts.borderless = true,
+            "no-header" | "no_header" => opts.no_header = true,
+            _ => {
+                if let Some(raw_w) = low.strip_prefix("widths=") {
+                    let parsed: Option<Vec<f64>> = raw_w
+                        .split(',')
+                        .map(|part| part.trim().trim_end_matches('%').parse::<f64>().ok())
+                        .collect();
+                    if let Some(ws) = parsed.filter(|v| !v.is_empty() && v.iter().all(|w| *w > 0.0)) {
+                        opts.widths = Some(ws);
+                    }
+                }
+            }
+        }
+    }
+    Some(opts)
+}
+
+#[inline(never)]
+fn parse_columns_directive_open(trimmed: &str) -> Option<(usize, Option<Vec<f64>>)> {
+    let rest = trimmed
+        .strip_prefix("::: columns")
+        .or_else(|| trimmed.strip_prefix(":::columns"))?;
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut count = 2usize;
+    let mut widths = None;
+    for tok in rest.split_whitespace() {
+        if let Ok(n) = tok.parse::<usize>()
+            && (1..=6).contains(&n)
+        {
+            count = n;
+        } else if let Some(raw_w) = tok.strip_prefix("widths=") {
+            let parsed: Option<Vec<f64>> = raw_w
+                .split(',')
+                .map(|part| part.trim().trim_end_matches('%').parse::<f64>().ok())
+                .collect();
+            if let Some(ws) = parsed.filter(|v| !v.is_empty() && v.iter().all(|w| *w > 0.0)) {
+                widths = Some(ws);
+            }
+        }
+    }
+    Some((count, widths))
+}
+
+#[inline(never)]
+fn find_columns_directive_close(lines: &[&str], start: usize) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut fence: Option<(char, usize)> = None;
+    for (offset, raw) in lines[start..].iter().enumerate() {
+        let trimmed = raw.trim();
+        if let Some((fc, flen)) = fence {
+            if trimmed.chars().take_while(|&c| c == fc).count() >= flen
+                && trimmed.chars().all(|c| c == fc || c.is_whitespace())
+            {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some((marker, _)) = opening_fence(trimmed) {
+            if let Some(fc) = marker.chars().next() {
+                fence = Some((fc, marker.chars().count()));
+            }
+            continue;
+        }
+        if trimmed == ":::" {
+            depth -= 1;
+            if depth == 0 {
+                return Some(start + offset);
+            }
+        } else if parse_columns_directive_open(trimmed).is_some() {
+            depth += 1;
+        }
+    }
+    None
+}
+
+#[inline(never)]
+fn build_columns_container_block(
+    inner_lines: &[&str],
+    declared_count: usize,
+    widths: Option<&[f64]>,
+    ctx: &mut ParseContext<'_>,
+    footnote_defs: &mut HashMap<String, String>,
+) -> Result<Block, Error> {
+    use ibis_doc_model::{CellAnchor, FlowCell, FlowRow, FlowTable, RowHeight, TableLook};
+    let mut chunks: Vec<Vec<&str>> = vec![Vec::new()];
+    let mut fence: Option<(char, usize)> = None;
+    for &line in inner_lines {
+        let trimmed = line.trim();
+        if let Some((fc, flen)) = fence {
+            if trimmed.chars().take_while(|&c| c == fc).count() >= flen
+                && trimmed.chars().all(|c| c == fc || c.is_whitespace())
+            {
+                fence = None;
+            }
+            chunks.last_mut().unwrap().push(line);
+            continue;
+        }
+        if let Some((marker, _)) = opening_fence(trimmed) {
+            if let Some(fc) = marker.chars().next() {
+                fence = Some((fc, marker.chars().count()));
+            }
+            chunks.last_mut().unwrap().push(line);
+            continue;
+        }
+        if matches!(trimmed, "|||" | "---col---") {
+            chunks.push(Vec::new());
+        } else {
+            chunks.last_mut().unwrap().push(line);
+        }
+    }
+
+    let col_count = declared_count.max(chunks.len()).clamp(1, 6);
+    while chunks.len() < col_count {
+        chunks.push(Vec::new());
+    }
+
+    let usable_width = (ctx.page.size.width - ctx.page.left - ctx.page.right).max(EMU_PER_INCH);
+    let columns = if let Some(ws) = widths.filter(|w| w.len() == col_count) {
+        let sum: f64 = ws.iter().sum();
+        ws.iter()
+            .map(|w| (((usable_width as f64) * (*w / sum)) / 635.0).round() as Emu * 635)
+            .collect()
+    } else {
+        let col_w = (usable_width / col_count as Emu) / 635 * 635;
+        vec![col_w; col_count]
+    };
+
+    let mut cells = Vec::with_capacity(col_count);
+    for chunk in chunks.into_iter().take(col_count) {
+        let col_md = chunk.join("\n");
+        let mut col_blocks = if col_md.trim().is_empty() {
+            Vec::new()
+        } else {
+            parse_blocks(&col_md, ctx, footnote_defs)?
+        };
+        if !matches!(col_blocks.last(), Some(Block::Paragraph(_))) {
+            let mut empty = FlowParagraph {
+                id: ctx.fresh_id(),
+                style: ctx.styles.default_paragraph.clone(),
+                ..FlowParagraph::default()
+            };
+            empty.resolve(&ctx.styles);
+            col_blocks.push(Block::Paragraph(empty));
+        }
+        cells.push(FlowCell {
+            id: ctx.fresh_id(),
+            blocks: col_blocks,
+            span: 1,
+            borders: [None; 4],
+            own_borders: [None; 4],
+            diagonals: [None; 2],
+            anchor: CellAnchor::Top,
+            direction: ibis_doc_model::CellDirection::LrTb,
+            margins: [40 * 635, 108 * 635, 40 * 635, 108 * 635],
+            ..FlowCell::default()
+        });
+    }
+
+    let row = FlowRow {
+        id: ctx.fresh_id(),
+        height: RowHeight::Auto,
+        header: false,
+        cant_split: true,
+        cells,
+        ..FlowRow::default()
+    };
+
+    Ok(Block::Table(FlowTable {
+        id: ctx.fresh_id(),
+        columns,
+        rows: vec![row],
+        indent: 0,
+        align: FlowAlign::Left,
+        cell_spacing: None,
+        borders: [Some(None); 6],
+        style: None,
+        look: TableLook {
+            first_row: false,
+            last_row: false,
+            first_column: false,
+            last_column: false,
+            no_hband: true,
+            no_vband: true,
+        },
+        autofit: None,
+        floating: None,
+        ..FlowTable::default()
+    }))
+}
+
 fn build_table_block(
+    header_cells: Vec<String>,
+    alignments: Vec<Option<FlowAlign>>,
+    body_rows: Vec<Vec<String>>,
+    ctx: &mut ParseContext<'_>,
+    depth: usize,
+) -> Block {
+    build_table_block_with_options(header_cells, alignments, body_rows, ctx, depth, None)
+}
+
+#[inline(never)]
+fn build_table_block_with_options(
     mut header_cells: Vec<String>,
     alignments: Vec<Option<FlowAlign>>,
     body_rows: Vec<Vec<String>>,
     ctx: &mut ParseContext<'_>,
     depth: usize,
+    table_opts: Option<TableCommentOptions>,
 ) -> Block {
     let gfm_col_count = (!header_cells.is_empty()
         && header_cells.len() == alignments.len()
@@ -5970,15 +6871,35 @@ fn build_table_block(
     });
 
     let layout = header_cells.first_mut().and_then(|cell| form_table_layout(cell, col_count));
-    let first_row_header = layout.as_ref().map(|layout| layout.first_row_header).unwrap_or_else(|| !header_cells.first_mut().is_some_and(|cell| {
-        let Some(text) = cell.strip_prefix(PPTX_NO_TABLE_HEADER) else { return false };
-        *cell = text.trim_start().to_owned();
-        true
-    }));
+    let first_row_header = if table_opts.as_ref().is_some_and(|o| o.no_header) {
+        false
+    } else {
+        layout.as_ref().map(|layout| layout.first_row_header).unwrap_or_else(|| !header_cells.first_mut().is_some_and(|cell| {
+            let Some(text) = cell.strip_prefix(PPTX_NO_TABLE_HEADER) else { return false };
+            *cell = text.trim_start().to_owned();
+            true
+        }))
+    };
 
-    let total_width: Emu = 6 * EMU_PER_INCH;
+    let borderless = table_opts.as_ref().is_some_and(|o| o.borderless);
+    let force_cant_split = table_opts.as_ref().is_some_and(|o| o.cant_split);
+    let total_width: Emu = if table_opts.as_ref().and_then(|o| o.widths.as_ref()).is_some() {
+        (ctx.page.size.width - ctx.page.left - ctx.page.right).max(EMU_PER_INCH)
+    } else {
+        6 * EMU_PER_INCH
+    };
     let col_w = (total_width / col_count as Emu) / 635 * 635;
-    let columns = layout.as_ref().map_or_else(|| vec![col_w; col_count], |layout| layout.columns.clone());
+    let columns = if let Some(ref opts) = table_opts
+        && let Some(ref ws) = opts.widths
+        && ws.len() == col_count
+    {
+        let sum: f64 = ws.iter().sum();
+        ws.iter()
+            .map(|w| (((total_width as f64) * (*w / sum)) / 635.0).round() as Emu * 635)
+            .collect()
+    } else {
+        layout.as_ref().map_or_else(|| vec![col_w; col_count], |layout| layout.columns.clone())
+    };
 
     let line = FlowBorder {
         width: 12_700 / 2,
@@ -6094,8 +7015,12 @@ fn build_table_block(
                 blocks,
                 span: span as u32,
                 merge,
-                shading: styled_header.then_some(Rgb(0xF2F4F8)),
-                borders: [Some(line), Some(line), Some(line), Some(line)],
+                shading: (!borderless && styled_header).then_some(Rgb(0xF2F4F8)),
+                borders: if borderless {
+                    [None; 4]
+                } else {
+                    [Some(line), Some(line), Some(line), Some(line)]
+                },
                 own_borders: [None; 4],
                 diagonals: [None; 2],
                 anchor,
@@ -6111,7 +7036,7 @@ fn build_table_block(
             id: ctx.fresh_id(),
             height,
             header: is_header,
-            cant_split: false,
+            cant_split: force_cant_split,
             cells,
             ..FlowRow::default()
         }
@@ -6130,14 +7055,24 @@ fn build_table_block(
         indent: 0,
         align: layout.as_ref().map_or(FlowAlign::Left, |layout| layout.align),
         cell_spacing: None,
-        borders: [Some(Some(line)); 6],
-        style: Some(TableStyleRef { id: "TableGrid".to_string(), row_band: 1, col_band: 1 }),
-        look: TableLook { first_row: first_row_header, last_row: false, first_column: false, last_column: false, no_hband: false, no_vband: true },
+        borders: if borderless {
+            [Some(None); 6]
+        } else {
+            [Some(Some(line)); 6]
+        },
+        style: if borderless {
+            None
+        } else {
+            Some(TableStyleRef { id: "TableGrid".to_string(), row_band: 1, col_band: 1 })
+        },
+        look: TableLook { first_row: first_row_header, last_row: false, first_column: false, last_column: false, no_hband: borderless, no_vband: true },
         autofit: None,
         floating: None,
         ..FlowTable::default()
     };
-    table.apply_style(&ctx.styles);
+    if !borderless {
+        table.apply_style(&ctx.styles);
+    }
     Block::Table(table)
 }
 

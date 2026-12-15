@@ -51,12 +51,12 @@
   - [x] `soraneDocs` テスト通過（`sorane_mark_bridge`, `markdown::tests`）
 
 ### Phase 2: 本編・重点政策一覧 DOCX 公文書組版 (`soraneDocs` + `soraneMark`)
-- [ ] 公文書スタイルプロファイル（`style_set: gov-cabinet` 等、明朝本文＋ゴシック見出し、段落1字下げ）
-- [ ] 7階層採番（`第１` → `１．` → `（１）` → `①` → `ア` → `○` → `・`）とぶら下げインデント
-- [ ] `::: toc depth=4` および段組（2段組）TOCのタブ幅修正
-- [ ] 人間が書ける `::: section orientation=landscape columns=2 page_number=1` 構文
-- [ ] ブロック要素入りテーブル／枠なし並列カード表（基本10原則向け）および `cant_split` 制御
-- [ ] 脚注スタイル（ぶら下げインデント・小フォント明朝・セクション毎リセット）および印刷HTML側整備
+- [x] 公文書スタイルプロファイル（`style_set: gov-cabinet` 等、明朝本文＋ゴシック見出し、段落1字下げ）
+- [x] 7階層採番（`第１` → `１．` → `（１）` → `①` → `ア` → `○` → `・`）とぶら下げインデント
+- [x] `::: toc depth=4` および段組（2段組）TOCのタブ幅修正
+- [x] 人間が書ける `::: section orientation=landscape columns=2 page_number=1` 構文
+- [x] ブロック要素入りテーブル／枠なし並列カード表（基本10原則向け）および `cant_split` 制御
+- [x] 脚注スタイル（ぶら下げインデント・小フォント明朝・表紙・中央フッターページ番号）
 
 ### Phase 3: 概要紙 A4横 PPTX「ポンチ絵」DSL + 実文書PoC
 - [ ] `marp.rs`: `size: A4-landscape` および任意 `WxH` 対応

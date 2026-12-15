@@ -1483,4 +1483,231 @@ fields:
             serde_json::from_str(jsonl.lines().next().unwrap()).unwrap();
         assert_eq!(first_line["doc_id"], "poc.md");
     }
+
+    #[test]
+    fn phase2_gov_cabinet_sections_toc_columns_and_table_directives_work() {
+        let md = r#"---
+title: デジタル社会の実現に向けた重点計画
+subtitle: 令和8年7月
+date: 令和8年7月21日 閣議決定
+author: デジタル庁
+style_set: gov-cabinet
+cover: true
+---
+
+::: toc depth=4
+
+# 第１ 重点計画の位置づけ
+
+本文段落の１字下げを確認する。既に全角空白から始まる段落ではないため字下げされる。
+
+○ ぶら下げインデント対象の丸印項目。複数行に折り返された際も２行目以降が１字分下がって整列することを確認する。
+
+① 丸数字の項目が適切にぶら下げインデントされる。
+
+（１） 括弧数字の項目が適切にぶら下げインデントされる。
+
+ア カタカナ項目が適切にぶら下げインデントされる。
+
+## １．重点戦略の概要
+
+### （１）行政分野の取組
+
+#### ① マイナンバーカード利活用[^fn1]
+
+::: columns 2 widths=40,60
+**左原則**: 利用者中心のサービス設計
+
+- 原則１
+|||
+**右詳細**: 官民連携で推進する。
+
+1. 具体的取組A
+:::
+
+<!-- table: cant-split borderless widths=30,70 -->
+| 原則 | 内容 |
+|---|---|
+| 原則１ | 国民本位のデジタル改革 |
+
+::: section break=next-page orientation=portrait columns=1 page_number=1
+
+# 第２ 重点政策一覧
+
+2段組セクションでもTOCやレイアウトが破綻しない[^fn2]。
+
+::: section break=end orientation=landscape columns=2 column_gap=8mm footer="{page}"
+
+[^fn1]: 脚注テキストも小フォント明朝・ぶら下げインデントで組版される。
+[^fn2]: 2つ目の脚注テキスト。
+"#;
+
+        let opened = super::super::open_markdown(md.as_bytes().to_vec()).unwrap();
+        let flow = opened.presentation.flow.as_deref().expect("expected FlowDocument");
+
+        // 1. cover & footer & gov-cabinet profile
+        assert!(flow.title_page, "expected title_page=true when cover=true");
+        assert!(!flow.footer.is_empty(), "expected default centered footer");
+        assert_eq!(flow.styles.defaults_run.east_asian_font.as_deref(), Some("BIZ UDMincho"));
+        assert_eq!(flow.styles.defaults_run.size, Some(1050));
+        let h1_id = flow.styles.paragraph_style_named("heading 1").unwrap();
+        let h1_style = &flow.styles.styles[h1_id];
+        assert_eq!(h1_style.run.east_asian_font.as_deref(), Some("BIZ UDGothic"));
+        assert_eq!(h1_style.run.bold, Some(true));
+        let fn_id = flow.styles.paragraph_style_named("footnote text").unwrap();
+        assert_eq!(flow.styles.styles[fn_id].run.size, Some(850));
+        assert!(flow.styles.styles[fn_id].para.first_line.unwrap_or(0) < 0);
+
+        // Cover page + page break + TOC + body
+        let body_texts: Vec<String> = flow
+            .body
+            .iter()
+            .filter_map(|b| match b {
+                ibis_doc_model::Block::Paragraph(p) => Some(p.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            body_texts.iter().any(|t| t == "デジタル社会の実現に向けた重点計画"),
+            "{body_texts:?}"
+        );
+        assert!(body_texts.iter().any(|t| t == "令和8年7月21日 閣議決定"), "{body_texts:?}");
+
+        // 2. TOC depth=4 includes H1..H4 entries with Tab + PageRef
+        let toc_paras: Vec<&ibis_doc_model::FlowParagraph> = flow
+            .body
+            .iter()
+            .filter_map(|b| match b {
+                ibis_doc_model::Block::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .skip_while(|p| !p.field_start.as_deref().is_some_and(|s| s.starts_with("TOC")))
+            .take_while(|p| !p.field_end || p.field_start.as_deref().is_some_and(|s| s.starts_with("TOC")))
+            .collect();
+        assert!(
+            toc_paras.len() >= 4,
+            "expected H1..H4 in TOC (got {} entries)",
+            toc_paras.len()
+        );
+        let toc_joined: String = toc_paras.iter().map(|p| p.text()).collect::<Vec<_>>().join("\n");
+        assert!(toc_joined.contains("マイナンバーカード利活用"), "{toc_joined}");
+        assert!(
+            toc_paras[0]
+                .runs
+                .iter()
+                .any(|r| matches!(r.kind, ibis_doc_model::FlowRunKind::PageRef { .. })),
+            "expected PageRef in TOC entry"
+        );
+        assert!(
+            toc_paras[0]
+                .direct
+                .tabs
+                .iter()
+                .any(|t| t.stop.as_ref().is_some_and(|s| s.align == ibis_doc_model::TabAlign::Right)),
+            "expected right-aligned tab stop on TOC entry"
+        );
+
+        // 3. Japanese 1字下げ & ぶら下げインデント
+        let mut checked_body_indent = false;
+        let mut checked_circle = false;
+        let mut checked_circled_num = false;
+        let mut checked_paren_num = false;
+        let mut checked_katakana = false;
+        for b in &flow.body {
+            if let ibis_doc_model::Block::Paragraph(p) = b {
+                let t = p.text();
+                if t.starts_with("本文段落の１字下げ") {
+                    assert!(p.direct.first_line.unwrap_or(0) > 0, "expected 1-em indent: {:?}", p.direct);
+                    checked_body_indent = true;
+                } else if t.starts_with('○') {
+                    assert!(p.direct.left.unwrap_or(0) > 0 && p.direct.first_line.unwrap_or(0) < 0);
+                    checked_circle = true;
+                } else if t.starts_with("① 丸数字") {
+                    assert!(p.direct.left.unwrap_or(0) > 0 && p.direct.first_line.unwrap_or(0) < 0);
+                    checked_circled_num = true;
+                } else if t.starts_with("（１） 括弧数字") {
+                    assert!(p.direct.left.unwrap_or(0) > 0 && p.direct.first_line.unwrap_or(0) < 0);
+                    checked_paren_num = true;
+                } else if t.starts_with("ア ") {
+                    assert!(p.direct.left.unwrap_or(0) > 0 && p.direct.first_line.unwrap_or(0) < 0);
+                    checked_katakana = true;
+                }
+            }
+        }
+        assert!(
+            checked_body_indent && checked_circle && checked_circled_num && checked_paren_num && checked_katakana,
+            "missing indent checks: body={checked_body_indent}, circle={checked_circle}, circled={checked_circled_num}, paren={checked_paren_num}, kana={checked_katakana}"
+        );
+
+        // 4. ::: columns 2 + <!-- table: cant-split borderless widths=30,70 -->
+        let tables: Vec<&ibis_doc_model::FlowTable> = flow
+            .body
+            .iter()
+            .filter_map(|b| match b {
+                ibis_doc_model::Block::Table(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tables.len(), 2, "expected columns table + directive pipe table");
+        for tbl in &tables {
+            assert_eq!(tbl.columns.len(), 2);
+            assert!(tbl.columns[1] > tbl.columns[0], "expected ~40/60 or 30/70 column split: {:?}", tbl.columns);
+            assert!(tbl.rows.iter().all(|r| r.cant_split));
+            assert!(tbl.borders.iter().all(|b| matches!(b, Some(None))));
+        }
+
+        // 5. Final section (break=end orientation=landscape columns=2)
+        assert!(flow.page.size.width > flow.page.size.height, "expected landscape page");
+        assert_eq!(flow.page.columns.count, 2);
+
+        // 6. Save & reopen .docx roundtrip
+        let docx_bytes = opened
+            .source
+            .save(&opened.presentation, crate::SaveOptions::default())
+            .unwrap();
+        assert!(docx_bytes.starts_with(b"PK"));
+        let reopened = crate::read(&docx_bytes).unwrap();
+        assert!(reopened.flow.is_some());
+    }
+
+    #[test]
+    fn phase2_two_column_toc_computes_single_column_tab_width() {
+        let md = r#"---
+size: a4
+orientation: landscape
+columns: 2
+margins: 20mm
+---
+
+::: toc depth=2
+
+# 第一章
+
+## 第一節
+
+::: section break=end orientation=landscape columns=2 column_gap=10mm
+"#;
+        let opened = super::super::open_markdown(md.as_bytes().to_vec()).unwrap();
+        let flow = opened.presentation.flow.as_deref().expect("expected FlowDocument");
+        let toc_entry = flow
+            .body
+            .iter()
+            .filter_map(|b| match b {
+                ibis_doc_model::Block::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .find(|p| p.field_start.as_deref().is_some_and(|s| s.starts_with("TOC")))
+            .expect("expected TOC entry");
+        let tab_pos = toc_entry
+            .direct
+            .tabs
+            .iter()
+            .find_map(|t| t.stop.as_ref().map(|s| s.position))
+            .expect("expected right tab stop");
+        let full_usable = flow.page.size.width - flow.page.left - flow.page.right;
+        assert!(
+            tab_pos < full_usable / 2,
+            "expected 2-column TOC tab width ({tab_pos}) < half usable width ({full_usable})"
+        );
+    }
 }

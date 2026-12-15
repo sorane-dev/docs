@@ -1068,6 +1068,19 @@ fn style_toc_section(
         .map(|rel| start_idx + rel)
         .unwrap_or(start_idx);
 
+    let toc_width = doc.body[start_idx..]
+        .iter()
+        .find_map(|b| match b {
+            Block::Paragraph(p) => p.section.as_ref().map(|s| s.page),
+            _ => None,
+        })
+        .map(|page| {
+            let usable = (page.size.width - page.left - page.right).max(super::EMU_PER_INCH);
+            let cols = Emu::from(page.columns.count.max(1));
+            let gap = page.columns.space.max(0);
+            ((usable - gap * (cols - 1)) / cols).max(super::EMU_PER_INCH / 2)
+        })
+        .unwrap_or(content_width);
     let dads_layout = rs.profile.chapter_heading == ChapterHeadingStyle::OversizedNumeralStack;
     for index in start_idx..=end_idx {
         let has_subsection = index < end_idx && matches!(
@@ -1136,7 +1149,12 @@ fn style_toc_section(
                     run.link = link.clone();
                 }
                 if let Some(ibis_doc_model::Link::Anchor(bookmark)) = link {
-                    p.direct.tabs.push(toc_tab(content_width, TabAlign::Right, TabLeader::Dot));
+                    p.direct.tabs.retain(|t| {
+                        !t.stop
+                            .as_ref()
+                            .is_some_and(|s| s.align == TabAlign::Right)
+                    });
+                    p.direct.tabs.push(toc_tab(toc_width, TabAlign::Right, TabLeader::Dot));
                     let mut leader = styled_run("", 900, false, rs.primary, rs, false);
                     if chapter_number {
                         leader.format.raise = Some(40);
