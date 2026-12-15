@@ -35,24 +35,11 @@ fn twips(s: &str) -> Option<i64> {
 
 /// `twips` without the rounding.
 fn twips_f(s: &str) -> Option<f64> {
-    let s = s.trim();
-    let split = s.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+'))?;
-    let (n, unit) = s.split_at(split);
-    let n: f64 = n.parse().ok()?;
-    let per = match unit {
-        "in" => 1440.0,
-        "cm" => 1440.0 / 2.54,
-        "mm" => 1440.0 / 25.4,
-        "pt" => 20.0,
-        "pc" => 240.0,
-        "px" => 15.0,
-        _ => return None,
-    };
-    Some(n * per)
+    ibis_doc_model::parse_odf_length_points(s).map(|pt| pt * 20.0)
 }
 
 fn emu(s: &str) -> Option<i64> {
-    twips(s).map(|t| t * 635)
+    ibis_doc_model::parse_odf_length_emu(s)
 }
 
 type Props = HashMap<String, String>;
@@ -4030,4 +4017,16 @@ fn is_plain_rect_path(eg: Node) -> bool {
     let toks: Vec<&str> = path.split_whitespace().collect();
     let expect = ["M", "0", "0", "L", &w.to_string(), "0", &w.to_string(), &h.to_string(), "0", &h.to_string(), "Z", "N"];
     toks == expect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lengths_avoid_twips_quantization_and_reject_unitless() {
+        assert_eq!(emu("0.01mm"), Some(360));
+        assert_eq!(emu("10 mm"), Some(360_000));
+        assert_eq!(emu("10"), None);
+    }
 }

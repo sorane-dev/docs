@@ -439,7 +439,7 @@ PPTX の表でも横結合・縦結合の印を使えます。横と縦を組み
 | 書体・段落 | `font` / `font_family`、`east_asian_font`、`font_size`、`style_set`、`paragraph_spacing`、`design_system` |
 | 文書の表示・編集 | `header`、`footer`（`{page}` と `{filename}`）、`watermark`、`page_color`、`track_changes` |
 
-代表値は次のとおりです。寸法には `mm`、`cm`、`in`、`pt` などの単位付き指定を使えます。
+代表値は次のとおりです。寸法には `mm`、`cm`、`in`、`pt`、`pc`、`px`、`emu` などの単位付き指定を使えます（単位を省略した数値は Markdown の frontmatter・画像属性では `mm` として解釈され、デザインシステム `tokens.yaml` の `slide_size` では EMU 整数として解釈されます）。
 
 - `orientation` は `portrait` / `landscape`。縦書きは `direction: vertical`（`tbrl`）、横書きは `horizontal`（`lrtb`）。
 - `margins` は `normal` / `narrow` / `wide` または寸法。各辺には `margins.top`（`page.margins.top`、`margin_top`）などを指定できます。辺の名前は `top` / `bottom` / `left` / `right` です。

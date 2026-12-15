@@ -28,7 +28,7 @@ use crate::design_system::{
 use crate::design_system_lint::wcag_contrast_ratio;
 use crate::sensitivity::SensitivityLabel;
 
-const EMU_PER_PT: i64 = 12_700;
+use ibis_doc_model::EMU_PER_POINT as EMU_PER_PT;
 
 // Neutral UI & Draft badge colours shared across design systems.
 // TABLE_BORDER (#8E95A0) achieves >= 3.0:1 against white (WCAG 2.1 SC 1.4.11 Non-text Contrast).

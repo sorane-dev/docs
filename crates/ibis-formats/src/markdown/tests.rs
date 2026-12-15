@@ -1925,8 +1925,8 @@ note right of E : 端末の更新手順は本文を参照
         let svg = &pres.media.iter().find(|part| part.id == *media).unwrap().data;
         let svg = std::str::from_utf8(svg).unwrap();
         let (width_px, height_px) = parse_svg_dimensions(svg);
-        let scale = (size.width as f64 / (width_px as i64 * DIAGRAM_EMU_PER_PX) as f64)
-            .min(size.height as f64 / (height_px as i64 * DIAGRAM_EMU_PER_PX) as f64);
+        let scale = (size.width as f64 / (width_px as i64 * EMU_PER_PX) as f64)
+            .min(size.height as f64 / (height_px as i64 * EMU_PER_PX) as f64);
         assert!(11.5 * 0.75 * scale >= 7.5, "{svg}");
 
         let docx = opened.source.save(pres, Default::default()).unwrap();

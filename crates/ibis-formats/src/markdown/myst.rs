@@ -108,7 +108,11 @@ pub(super) fn figure<'a>(info: &str, lines: &[&'a str]) -> Option<Figure<'a>> {
             "width" | "height"
                 if !value.ends_with('%')
                     && !value.contains(char::is_whitespace)
-                    && super::parse_length_emu(value).is_some_and(|size| size > 0) =>
+                    && ibis_doc_model::parse_length_emu(
+                        value,
+                        ibis_doc_model::UnitlessLength::Millimeters,
+                    )
+                    .is_some_and(|size| size > 0) =>
             {
                 sizes.push(format!("{key}={value}"));
             }

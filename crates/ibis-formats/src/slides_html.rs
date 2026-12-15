@@ -89,7 +89,7 @@ pub fn slides_to_html_with(presentation: &Presentation, title: &str, lang: &str,
         if let Some(media) = presentation.media(*id) {
             bytes += media.data.len();
             let _ = write!(styles, ".m{}{{background-image:url(data:{};base64,", id.0, mime);
-            base64(&media.data, &mut styles);
+            ibis_ooxml::base64::encode_into(&media.data, &mut styles);
             styles.push_str(")}\n");
         }
     }
@@ -382,7 +382,7 @@ impl Page<'_> {
             }
         };
         let _ = write!(out, "<img class=\"obj\" alt=\"{}\" src=\"data:image/png;base64,", escape(label, true));
-        base64(&png, out);
+        ibis_ooxml::base64::encode_into(&png, out);
         out.push_str("\">");
         true
     }
@@ -828,20 +828,6 @@ fn escape(text: &str, attribute: bool) -> String {
         }
     }
     out
-}
-
-fn base64(data: &[u8], out: &mut String) {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
-    out.reserve(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
-        out.push(TABLE[(n >> 18) as usize & 63] as char);
-        out.push(TABLE[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { TABLE[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[n as usize & 63] as char } else { '=' });
-    }
 }
 
 #[cfg(test)]

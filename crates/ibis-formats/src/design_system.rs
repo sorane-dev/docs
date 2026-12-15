@@ -37,8 +37,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use ibis_doc_model::{
-    Emu, EmuSize, FlowStyle, FlowStyles, FontSet, LineHeight, ParaFormat, Rgb, RunFormat, StyleKind,
-    ThemeFonts,
+    EMU_PER_MM, EMU_PER_POINT as EMU_PER_PT, Emu, EmuSize, FlowStyle, FlowStyles, FontSet,
+    LineHeight, ParaFormat, Rgb, RunFormat, StyleKind, ThemeFonts, UnitlessLength,
+    parse_length_emu,
 };
 use serde::Deserialize;
 
@@ -51,10 +52,6 @@ pub const LAYOUTS_FILE_NAME: &str = "layouts.yaml";
 pub const STYLES_FILE_NAME: &str = "styles.yaml";
 pub const BASE_PPTX_FILE_NAME: &str = "base.pptx";
 pub const BASE_DOCX_FILE_NAME: &str = "base.docx";
-
-const EMU_PER_PT: i64 = 12_700;
-const EMU_PER_INCH: i64 = 914_400;
-const EMU_PER_MM: f64 = 36_000.0;
 
 /// Where a design system was discovered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -406,7 +403,7 @@ impl Default for DocumentTemplateProfile {
 impl DocumentTemplateProfile {
     /// Built-in document template profile tailored to each design system preset.
     pub fn for_preset(name: &str) -> Self {
-        let mm = |v: f64| -> Emu { (v * EMU_PER_MM).round() as Emu };
+        let mm = |v: f64| -> Emu { (v * EMU_PER_MM as f64).round() as Emu };
         let default_logo_h = mm(12.0);
         match name.trim().to_ascii_lowercase().replace('_', "-").as_str() {
             "dads" | "digital-agency" => Self {
@@ -566,16 +563,16 @@ impl DocumentTemplateProfile {
             self.footer_page_prefix = v.clone();
         }
         if let Some(v) = cfg.margin_top_mm.filter(|&m| m >= 5.0 && m <= 60.0) {
-            self.margin_top_emu = (v * EMU_PER_MM).round() as Emu;
+            self.margin_top_emu = (v * EMU_PER_MM as f64).round() as Emu;
         }
         if let Some(v) = cfg.margin_bottom_mm.filter(|&m| m >= 5.0 && m <= 60.0) {
-            self.margin_bottom_emu = (v * EMU_PER_MM).round() as Emu;
+            self.margin_bottom_emu = (v * EMU_PER_MM as f64).round() as Emu;
         }
         if let Some(v) = cfg.margin_left_mm.filter(|&m| m >= 5.0 && m <= 60.0) {
-            self.margin_left_emu = (v * EMU_PER_MM).round() as Emu;
+            self.margin_left_emu = (v * EMU_PER_MM as f64).round() as Emu;
         }
         if let Some(v) = cfg.margin_right_mm.filter(|&m| m >= 5.0 && m <= 60.0) {
-            self.margin_right_emu = (v * EMU_PER_MM).round() as Emu;
+            self.margin_right_emu = (v * EMU_PER_MM as f64).round() as Emu;
         }
         if let Some(v) = cfg.body_size_pt.filter(|&p| p >= 6.0 && p <= 24.0) {
             self.body_size_hp = (v * 100.0).round() as u32;
@@ -584,7 +581,7 @@ impl DocumentTemplateProfile {
             self.line_height_240 = (v * 240.0).round() as u32;
         }
         if let Some(h) = cfg.cover_logo_height_mm.filter(|&mm| mm >= 4.0 && mm <= 40.0) {
-            self.cover_logo_height_emu = (h * EMU_PER_MM).round() as Emu;
+            self.cover_logo_height_emu = (h * EMU_PER_MM as f64).round() as Emu;
         }
         if let Some(rel) = cfg.cover_logo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             self.cover_logo = Some(resolve_design_system_asset(root, rel, "styles.yaml:document.cover_logo")?);
@@ -2113,31 +2110,12 @@ pub fn parse_size_pt(raw: &str) -> Option<f64> {
     val.is_finite().then_some(val)
 }
 
-fn parse_length_emu(raw: &str) -> Option<Emu> {
-    let s = raw.trim();
-    if let Some(v) = s.strip_suffix("mm") {
-        v.trim().parse::<f64>().ok().map(|n| (n * EMU_PER_MM).round() as Emu)
-    } else if let Some(v) = s.strip_suffix("cm") {
-        v.trim().parse::<f64>().ok().map(|n| (n * 10.0 * EMU_PER_MM).round() as Emu)
-    } else if let Some(v) = s.strip_suffix("in") {
-        v.trim().parse::<f64>().ok().map(|n| (n * EMU_PER_INCH as f64).round() as Emu)
-    } else if let Some(v) = s.strip_suffix("pt") {
-        v.trim().parse::<f64>().ok().map(|n| (n * EMU_PER_PT as f64).round() as Emu)
-    } else if let Some(v) = s.strip_suffix("px") {
-        v.trim().parse::<f64>().ok().map(|n| (n * 9_525.0).round() as Emu)
-    } else if let Some(v) = s.strip_suffix("emu") {
-        v.trim().parse::<i64>().ok()
-    } else {
-        s.parse::<i64>().ok()
-    }
-}
-
 fn parse_slide_size_token(sz: &SlideSizeToken) -> Result<EmuSize, Error> {
     if let (Some(w_raw), Some(h_raw)) = (&sz.width, &sz.height) {
-        let w = parse_length_emu(w_raw).ok_or_else(|| {
+        let w = parse_length_emu(w_raw, UnitlessLength::Emu).ok_or_else(|| {
             Error::new(format!("tokens.yaml の slide_size.width が不正です: '{w_raw}'"))
         })?;
-        let h = parse_length_emu(h_raw).ok_or_else(|| {
+        let h = parse_length_emu(h_raw, UnitlessLength::Emu).ok_or_else(|| {
             Error::new(format!("tokens.yaml の slide_size.height が不正です: '{h_raw}'"))
         })?;
         if !(1..=i64::from(i32::MAX)).contains(&w) || !(1..=i64::from(i32::MAX)).contains(&h) {
@@ -2619,6 +2597,35 @@ styles:
         assert!(validate_name("").is_err());
         assert!(validate_name("../escape").is_err());
         assert!(validate_name("a/b").is_err());
+    }
+
+    #[test]
+    fn parses_explicit_slide_size_tokens() {
+        let parse_size = |w: &str, h: &str| {
+            let yaml = format!("slide_size:\n  width: {w}\n  height: {h}\n");
+            DesignTokens::from_yaml(&yaml)?.to_theme().map(|t| t.slide_size)
+        };
+        assert_eq!(
+            parse_size("\"338.67mm\"", "\"190.5mm\"").unwrap(),
+            Some(EmuSize::new(12_192_120, 6_858_000))
+        );
+        assert_eq!(
+            parse_size("\"13.333in\"", "\"7.5in\"").unwrap(),
+            Some(EmuSize::new(12_191_695, 6_858_000))
+        );
+        assert_eq!(
+            parse_size("\"960pt\"", "\"540pt\"").unwrap(),
+            Some(EmuSize::new(12_192_000, 6_858_000))
+        );
+        assert_eq!(
+            parse_size("\"12192000emu\"", "\"6858000emu\"").unwrap(),
+            Some(EmuSize::new(12_192_000, 6_858_000))
+        );
+        assert_eq!(
+            parse_size("12192000", "6858000").unwrap(),
+            Some(EmuSize::new(12_192_000, 6_858_000))
+        );
+        assert!(parse_size("\"25.4\"", "\"10\"").is_err());
     }
 
     #[cfg(not(target_family = "wasm"))]

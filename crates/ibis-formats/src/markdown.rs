@@ -244,21 +244,20 @@ use std::sync::Arc;
 use ibis_doc_model::latex::parse_latex;
 use ibis_doc_model::{
     AxisKind, Block, BorderStyle, CellDirection, Chart, ChartGroup, ChartText, ChartTitle, ChartType,
-    Comment, DataLabels, DocProperties, EmphasisMark, Emu, EmuRect, EmuSize, Fill, FlowAlign, FlowBorder,
-    FlowCell, FlowDocument, FlowParagraph, FlowPos, FlowRow, FlowRun, FlowRunKind, FlowRunStyle,
-    FlowStyle, FlowStyles, FlowTable, Grouping, LineHeight, LineNumberRestart, LineNumbers, Link,
-    LabelPosition, LegendPosition, ListRef, Media, MediaFormat, MediaId, Note, Number, PageSetup, ParaFormat, ParagraphSpacingPreset,
-    PictureLook, Presentation, Revision, RevisionKind, Rgb, RowHeight, RubyAlign, RunFormat,
-    Series, Shape, ShapeId, ShapeKind, Side, StyleKind, StyleSetPreset, TableLook, TableStyleRef,
-    VerticalMerge, VerticalPosition, Watermark,
+    Comment, DataLabels, DocProperties, EMU_PER_INCH, EMU_PER_MM, EMU_PER_POINT as EMU_PER_PT,
+    EMU_PER_PX, EmphasisMark, Emu, EmuRect, EmuSize, Fill, FlowAlign, FlowBorder, FlowCell,
+    FlowDocument, FlowParagraph, FlowPos, FlowRow, FlowRun, FlowRunKind, FlowRunStyle, FlowStyle,
+    FlowStyles, FlowTable, Grouping, LineHeight, LineNumberRestart, LineNumbers, Link, LabelPosition,
+    LegendPosition, ListRef, Media, MediaFormat, MediaId, Note, Number, PageSetup, ParaFormat,
+    ParagraphSpacingPreset, PictureLook, Presentation, Revision, RevisionKind, Rgb, RowHeight,
+    RubyAlign, RunFormat, Series, Shape, ShapeId, ShapeKind, Side, StyleKind, StyleSetPreset,
+    TableLook, TableStyleRef, UnitlessLength, VerticalMerge, VerticalPosition, Watermark,
+    parse_length_emu,
 };
 
 use crate::save::pptx_new_chart::NewChartKind;
 use crate::{Error, Opened, SaveOptions};
 
-const EMU_PER_PT: i64 = 12_700;
-const EMU_PER_INCH: i64 = 914_400;
-const EMU_PER_MM: f64 = 36_000.0;
 const DEFAULT_CHART_SIZE: EmuSize = EmuSize::new(5_486_400, 3_200_400);
 
 /// Returns `true` when `data` looks like a UTF-8 Markdown document rather than a binary archive or plain CSV.
@@ -2960,26 +2959,26 @@ fn apply_frontmatter(fm: &str, doc: &mut FlowDocument, ctx: &mut ParseContext<'_
     if let Some(margin_preset) = map.get("margins").or_else(|| map.get("page.margins")) {
         match margin_preset.to_ascii_lowercase().as_str() {
             "narrow" | "狭い" => {
-                let m = (12.7 * EMU_PER_MM).round() as Emu;
+                let m = (12.7 * EMU_PER_MM as f64).round() as Emu;
                 doc.page.top = m;
                 doc.page.bottom = m;
                 doc.page.left = m;
                 doc.page.right = m;
             }
             "wide" | "広い" => {
-                doc.page.top = (25.4 * EMU_PER_MM).round() as Emu;
-                doc.page.bottom = (25.4 * EMU_PER_MM).round() as Emu;
-                doc.page.left = (50.8 * EMU_PER_MM).round() as Emu;
-                doc.page.right = (50.8 * EMU_PER_MM).round() as Emu;
+                doc.page.top = (25.4 * EMU_PER_MM as f64).round() as Emu;
+                doc.page.bottom = (25.4 * EMU_PER_MM as f64).round() as Emu;
+                doc.page.left = (50.8 * EMU_PER_MM as f64).round() as Emu;
+                doc.page.right = (50.8 * EMU_PER_MM as f64).round() as Emu;
             }
             "normal" | "標準" => {
-                doc.page.top = (35.0 * EMU_PER_MM).round() as Emu;
-                doc.page.bottom = (30.0 * EMU_PER_MM).round() as Emu;
-                doc.page.left = (30.0 * EMU_PER_MM).round() as Emu;
-                doc.page.right = (30.0 * EMU_PER_MM).round() as Emu;
+                doc.page.top = (35.0 * EMU_PER_MM as f64).round() as Emu;
+                doc.page.bottom = (30.0 * EMU_PER_MM as f64).round() as Emu;
+                doc.page.left = (30.0 * EMU_PER_MM as f64).round() as Emu;
+                doc.page.right = (30.0 * EMU_PER_MM as f64).round() as Emu;
             }
             other => {
-                if let Some(emu) = parse_length_emu(other) {
+                if let Some(emu) = parse_length_emu(other, UnitlessLength::Millimeters) {
                     doc.page.top = emu;
                     doc.page.bottom = emu;
                     doc.page.left = emu;
@@ -2995,7 +2994,10 @@ fn apply_frontmatter(fm: &str, doc: &mut FlowDocument, ctx: &mut ParseContext<'_
         (["margins.right", "page.margins.right", "margin_right"], &mut doc.page.right),
     ] {
         for k in keys {
-            if let Some(v) = map.get(k).and_then(|s| parse_length_emu(s)) {
+            if let Some(v) = map
+                .get(k)
+                .and_then(|s| parse_length_emu(s, UnitlessLength::Millimeters))
+            {
                 *field = v;
             }
         }
@@ -3009,7 +3011,9 @@ fn apply_frontmatter(fm: &str, doc: &mut FlowDocument, ctx: &mut ParseContext<'_
         _ => None,
     }) {
         doc.page.doc_grid_type = grid;
-        doc.page.line_pitch = map.get("page_line_pitch").and_then(|value| parse_length_emu(value));
+        doc.page.line_pitch = map
+            .get("page_line_pitch")
+            .and_then(|value| parse_length_emu(value, UnitlessLength::Millimeters));
         doc.page.char_space = map.get("page_char_space_4096pt")
             .and_then(|value| value.parse::<i32>().ok()).map(|units| i64::from(units) * 12700 / 4096);
     }
@@ -3374,7 +3378,7 @@ fn parse_bool(s: &str) -> bool {
 }
 
 fn parse_paper_size(name: &str) -> Option<(Emu, Emu)> {
-    let mm = |w: f64, h: f64| ((w * EMU_PER_MM).round() as Emu, (h * EMU_PER_MM).round() as Emu);
+    let mm = |w: f64, h: f64| ((w * EMU_PER_MM as f64).round() as Emu, (h * EMU_PER_MM as f64).round() as Emu);
     match name.trim().to_ascii_lowercase().as_str() {
         "a3" => Some(mm(297.0, 420.0)),
         "a4" => Some((11_906 * 635, 16_838 * 635)),
@@ -3384,40 +3388,6 @@ fn parse_paper_size(name: &str) -> Option<(Emu, Emu)> {
         "letter" => Some((8 * EMU_PER_INCH + EMU_PER_INCH / 2, 11 * EMU_PER_INCH)),
         "legal" => Some((8 * EMU_PER_INCH + EMU_PER_INCH / 2, 14 * EMU_PER_INCH)),
         _ => None,
-    }
-}
-
-fn parse_length_emu(s: &str) -> Option<Emu> {
-    let s = s.trim();
-    if let Some(v) = s.strip_suffix("mm") {
-        v.trim()
-            .parse::<f64>()
-            .ok()
-            .map(|n| (n * EMU_PER_MM).round() as Emu)
-    } else if let Some(v) = s.strip_suffix("cm") {
-        v.trim()
-            .parse::<f64>()
-            .ok()
-            .map(|n| (n * 10.0 * EMU_PER_MM).round() as Emu)
-    } else if let Some(v) = s.strip_suffix("in") {
-        v.trim()
-            .parse::<f64>()
-            .ok()
-            .map(|n| (n * EMU_PER_INCH as f64).round() as Emu)
-    } else if let Some(v) = s.strip_suffix("pt") {
-        v.trim()
-            .parse::<f64>()
-            .ok()
-            .map(|n| (n * EMU_PER_PT as f64).round() as Emu)
-    } else if let Some(v) = s.strip_suffix("px") {
-        v.trim()
-            .parse::<f64>()
-            .ok()
-            .map(|n| (n * 9_525.0).round() as Emu)
-    } else {
-        s.parse::<f64>()
-            .ok()
-            .map(|n| (n * EMU_PER_MM).round() as Emu)
     }
 }
 
@@ -6200,13 +6170,13 @@ fn build_chart_block(content: &str, ctx: &mut ParseContext<'_>) -> Result<Block,
                     continue;
                 }
                 "width" => {
-                    if let Some(w) = parse_length_emu(val) {
+                    if let Some(w) = parse_length_emu(val, UnitlessLength::Millimeters) {
                         size.width = w.max(EMU_PER_INCH);
                     }
                     continue;
                 }
                 "height" => {
-                    if let Some(h) = parse_length_emu(val) {
+                    if let Some(h) = parse_length_emu(val, UnitlessLength::Millimeters) {
                         size.height = h.max(EMU_PER_INCH);
                     }
                     continue;
@@ -6556,7 +6526,6 @@ struct PendingPlantUml {
     content: String,
 }
 
-const DIAGRAM_EMU_PER_PX: i64 = 9_525;
 const DIAGRAM_SPACING: i64 = 6 * EMU_PER_PT;
 
 fn plantuml_body_area(page: &PageSetup) -> EmuSize {
@@ -6608,7 +6577,7 @@ fn render_plantuml_block(
     area: Option<EmuSize>,
     ctx: &mut ParseContext<'_>,
 ) -> Block {
-    let to_px = |emu: i64| (emu / DIAGRAM_EMU_PER_PX).clamp(1, u32::MAX as i64) as u32;
+    let to_px = |emu: i64| (emu / EMU_PER_PX).clamp(1, u32::MAX as i64) as u32;
     let viewport = area.map(|area| (to_px(area.width), to_px(area.height)));
     let rendered = crate::mermaid::render_plantuml_in_viewport(content, viewport);
     let has_blocking = rendered.unsupported.iter().any(|u| matches!(u.kind, "macro" | "timing" | "diagram-type"));
@@ -6662,8 +6631,8 @@ fn build_picture_paragraph(
 }
 
 fn diagram_picture_size(width_px: u32, height_px: u32, area: Option<EmuSize>) -> EmuSize {
-    let raw_w = width_px.max(1) as i64 * DIAGRAM_EMU_PER_PX;
-    let raw_h = height_px.max(1) as i64 * DIAGRAM_EMU_PER_PX;
+    let raw_w = width_px.max(1) as i64 * EMU_PER_PX;
+    let raw_h = height_px.max(1) as i64 * EMU_PER_PX;
     if let Some(area) = area {
         let scale = (area.width as f64 / raw_w as f64).min(area.height as f64 / raw_h as f64).min(1.0);
         return EmuSize::new(((raw_w as f64 * scale).floor() as i64).max(1), ((raw_h as f64 * scale).floor() as i64).max(1));
@@ -8400,9 +8369,17 @@ fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &RunFormat) -
                 if let Some(attr_close) = attr_open.find('}') {
                     let attr_str = &attr_open[..attr_close];
                     for part in attr_str.split_whitespace() {
-                        if let Some(w) = part.strip_prefix("width=").and_then(parse_length_emu).filter(|w| *w > 0) {
+                        if let Some(w) = part
+                            .strip_prefix("width=")
+                            .and_then(|s| parse_length_emu(s, UnitlessLength::Millimeters))
+                            .filter(|w| *w > 0)
+                        {
                             explicit_w = Some(w);
-                        } else if let Some(h) = part.strip_prefix("height=").and_then(parse_length_emu).filter(|h| *h > 0) {
+                        } else if let Some(h) = part
+                            .strip_prefix("height=")
+                            .and_then(|s| parse_length_emu(s, UnitlessLength::Millimeters))
+                            .filter(|h| *h > 0)
+                        {
                             explicit_h = Some(h);
                         } else if let Some(encoded) = part.strip_prefix(picture_anchor::ATTRIBUTE) {
                             anchor = picture_anchor::decode(encoded);
@@ -9233,26 +9210,7 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
 }
 
 pub(crate) fn encode_base64(data: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0];
-        let b1 = chunk.get(1).copied().unwrap_or(0);
-        let b2 = chunk.get(2).copied().unwrap_or(0);
-        out.push(TABLE[(b0 >> 2) as usize] as char);
-        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(b2 & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
+    ibis_ooxml::base64::encode(data)
 }
 
 // ============================================================================
@@ -10608,7 +10566,7 @@ fn quote_yaml_if_needed(s: &str) -> String {
 
 fn paper_size_name(short: Emu, long: Emu) -> Option<&'static str> {
     let near = |a: Emu, b: Emu| (a - b).abs() < 50_000;
-    let mm = |v: f64| (v * EMU_PER_MM).round() as Emu;
+    let mm = |v: f64| (v * EMU_PER_MM as f64).round() as Emu;
     if near(short, mm(297.0)) && near(long, mm(420.0)) {
         Some("A3")
     } else if near(short, 11_906 * 635) && near(long, 16_838 * 635) {
@@ -11679,7 +11637,7 @@ fn serialize_picture(
     let alt = encode_picture_label(&alt_text.description);
     let b64 = encode_base64(&media.data);
     let mm = |length: Emu| {
-        let value = format!("{:.5}", length as f64 / EMU_PER_MM);
+        let value = format!("{:.5}", length as f64 / EMU_PER_MM as f64);
         value.trim_end_matches('0').trim_end_matches('.').to_owned()
     };
     let width = mm(size.width);

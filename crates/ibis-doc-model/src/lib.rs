@@ -116,7 +116,11 @@ pub use merge::{
     FieldMapData, StandardMergeField, STANDARD_MERGE_FIELDS, auto_match_fields, default_address_format_with_mapping,
     default_greeting_format_with_mapping, resolve_merge_value,
 };
-pub use geometry::{EMU_PER_INCH, EMU_PER_POINT, Emu, EmuPoint, EmuRect, EmuSize, ResizeHandle};
+pub use geometry::{
+    EMU_PER_CM, EMU_PER_INCH, EMU_PER_MM, EMU_PER_PICA, EMU_PER_POINT, EMU_PER_PX, EMU_PER_TWIP,
+    Emu, EmuPoint, EmuRect, EmuSize, ResizeHandle, UnitlessLength, parse_length_emu,
+    parse_length_points, parse_odf_length_emu, parse_odf_length_points,
+};
 pub use slide_comment::{Author, CommentReply, SlideComment};
 pub use cmyk::{Cmyk, CmykConverter, CmykMode, OpenCmykConverter};
 pub use animation_preset::{AnimBehavior, BehaviorKind};

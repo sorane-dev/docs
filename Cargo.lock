@@ -10126,6 +10126,7 @@ dependencies = [
 name = "ibis-emf"
 version = "0.8.0"
 dependencies = [
+ "base64 0.22.1",
  "encoding_rs",
  "miniz_oxide 0.8.9",
 ]

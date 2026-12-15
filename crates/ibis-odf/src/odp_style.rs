@@ -31,28 +31,14 @@ pub(crate) fn is(n: Node, ns: &str, local: &str) -> bool {
     n.is_element() && n.tag_name().namespace() == Some(ns) && n.tag_name().name() == local
 }
 
-/// A length in EMU: "2.5cm", "10mm", "1in", "12pt", "96px", "1pc" (a bare number is centimetres' hundredth? no: it is invalid and 0).
+/// A length in EMU: "2.5cm", "10mm", "1in", "12pt", "96px", "1pc" (bare numbers are invalid and return `None`).
 pub(crate) fn emu(text: &str) -> Option<i64> {
-    let t = text.trim();
-    let split = t.find(|c: char| c.is_ascii_alphabetic() || c == '%').unwrap_or(t.len());
-    let (num, unit) = t.split_at(split);
-    let v: f64 = num.trim().parse().ok()?;
-    let per = match unit.trim() {
-        "cm" => 360_000.0,
-        "mm" => 36_000.0,
-        "in" => 914_400.0,
-        "pt" => 12_700.0,
-        "pc" => 152_400.0,
-        "px" => 9_525.0,
-        "" => 360_000.0,
-        _ => return None,
-    };
-    Some((v * per).round() as i64)
+    ibis_doc_model::parse_odf_length_emu(text)
 }
 
 /// A length in points.
 pub(crate) fn points(text: &str) -> Option<f64> {
-    emu(text).map(|v| v as f64 / 12_700.0)
+    ibis_doc_model::parse_odf_length_points(text)
 }
 
 /// A percentage ("45%") as a fraction.
@@ -283,7 +269,10 @@ mod tests {
         assert_eq!(emu("2.54cm"), Some(914_400));
         assert_eq!(emu("1in"), Some(914_400));
         assert_eq!(emu("10mm"), Some(360_000));
+        assert_eq!(emu("10 mm"), Some(360_000));
+        assert_eq!(emu("0.01mm"), Some(360));
         assert_eq!(emu("12pt"), Some(152_400));
+        assert_eq!(emu("10"), None);
         assert_eq!(points("0.353cm").map(|p| (p * 10.0).round()), Some(100.0));
         assert_eq!(percent("45%"), Some(0.45));
         assert_eq!(color("#99cc00"), Some("99CC00".to_string()));

@@ -51,19 +51,7 @@ fn data_code(root: Node, name: &str) -> Option<String> {
 
 /// A length in points ("0.13889in", "10pt", "0.5cm").
 fn points(v: &str) -> Option<f64> {
-    let v = v.trim();
-    let (n, k) = if let Some(n) = v.strip_suffix("in") {
-        (n, 72.0)
-    } else if let Some(n) = v.strip_suffix("pt") {
-        (n, 1.0)
-    } else if let Some(n) = v.strip_suffix("cm") {
-        (n, 72.0 / 2.54)
-    } else if let Some(n) = v.strip_suffix("mm") {
-        (n, 72.0 / 25.4)
-    } else {
-        return None;
-    };
-    Some(n.trim().parse::<f64>().ok()? * k)
+    ibis_doc_model::parse_odf_length_points(v)
 }
 
 fn rgb(v: &str) -> Option<String> {

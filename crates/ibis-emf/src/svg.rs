@@ -6,6 +6,8 @@
 
 use std::fmt::Write as _;
 
+use base64::Engine as _;
+
 /// A matrix `[a, b, c, d, e, f]`: x' = a·x + c·y + e, y' = b·x + d·y + f (SVG's order).
 pub(crate) type Matrix = [f64; 6];
 
@@ -292,7 +294,7 @@ impl Canvas {
             num(w),
             num(h),
             mime,
-            base64(png),
+            base64::engine::general_purpose::STANDARD.encode(png),
             if wrap { "</g>" } else { "" }
         );
         self.drawn += 1;
@@ -333,20 +335,6 @@ fn escape(s: &str) -> String {
 fn family(face: &str) -> String {
     let face = face.replace('\'', "");
     if face.is_empty() { "sans-serif".to_string() } else { format!("'{face}', sans-serif") }
-}
-
-pub(crate) fn base64(data: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    // limit-ok: the pixels of an image whose data the check above found in memory (or `count` cut by the record's length)
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
 }
 
 fn u16_at(d: &[u8], at: usize) -> Option<u16> {

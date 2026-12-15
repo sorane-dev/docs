@@ -1520,7 +1520,7 @@ pub fn export_html_with(doc: &FlowDocument, raster: Raster<'_>) -> String {
                         out.push_str("<img alt=\"");
                         out.push_str(&xml_escape(&shape_alt(shape, &members)));
                         out.push_str("\" src=\"data:image/png;base64,");
-                        out.push_str(&base64_text(&png));
+                        ibis_ooxml::base64::encode_into(&png, out);
                         out.push_str("\">");
                     }
                     continue;
@@ -1634,20 +1634,6 @@ fn shape_alt(shape: &ibis_doc_model::Shape, members: &[ibis_doc_model::Shape]) -
         ibis_doc_model::ShapeKind::Placeholder(ibis_doc_model::Placeholder::Diagram) => "SmartArt".to_string(),
         _ => "Object".to_string(),
     })
-}
-
-fn base64_text(data: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for c in data.chunks(3) {
-        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
 }
 
 /// Export a `Presentation` (Word `.docx`) as HTML bytes.

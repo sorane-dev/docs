@@ -63,26 +63,14 @@ fn children<'a, 'i>(n: Node<'a, 'i>, ns: &'static str, local: &'static str) -> i
 
 // ------------------------------------------------------------------ lengths
 
-/// A length (`2.5cm`, `0.9in`, `12pt`, `10mm`, `20px`) in points.
+/// A length (`2.5cm`, `0.9in`, `12pt`, `10mm`, `20px`, `1pc`) in points.
 fn points(text: &str) -> Option<f64> {
-    let t = text.trim();
-    let split = t.find(|c: char| c.is_ascii_alphabetic() || c == '%').unwrap_or(t.len());
-    let (number, unit) = t.split_at(split);
-    let v: f64 = number.trim().parse().ok()?;
-    Some(match unit {
-        "cm" => v / 2.54 * 72.0,
-        "mm" => v / 25.4 * 72.0,
-        "in" => v * 72.0,
-        "pt" => v,
-        "pc" => v * 12.0,
-        "px" => v * 0.75,
-        _ => return None,
-    })
+    ibis_doc_model::parse_odf_length_points(text)
 }
 
 /// A length in EMU (914 400 to the inch).
 fn emu(text: &str) -> Option<i64> {
-    points(text).map(|p| (p * 12700.0).round() as i64)
+    ibis_doc_model::parse_odf_length_emu(text)
 }
 
 /// A cell address such as `.E24` or `Sheet1.$E$24` as (column, row), both from 0.

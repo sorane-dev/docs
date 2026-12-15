@@ -63,34 +63,6 @@ impl SlsaAuditReport {
     }
 }
 
-fn decode_base64(input: &str) -> Option<Vec<u8>> {
-    const TABLE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut rev = [255u8; 256];
-    for (i, &b) in TABLE.iter().enumerate() {
-        rev[b as usize] = i as u8;
-    }
-    let mut out = Vec::new();
-    let mut buf = 0u32;
-    let mut bits = 0u8;
-    for &b in input.as_bytes() {
-        if b == b'=' || b.is_ascii_whitespace() {
-            continue;
-        }
-        let val = rev[b as usize];
-        if val == 255 {
-            return None;
-        }
-        buf = (buf << 6) | (val as u32);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((buf >> bits) & 0xff) as u8);
-        }
-    }
-    Some(out)
-}
-
 fn extract_in_toto_statement(bytes: &[u8]) -> Result<(Value, bool), String> {
     let text = std::str::from_utf8(bytes).map_err(|e| format!("UTF-8 error: {e}"))?;
     let first_line = text
@@ -102,7 +74,8 @@ fn extract_in_toto_statement(bytes: &[u8]) -> Result<(Value, bool), String> {
 
     // Sigstore bundle / DSSE envelope
     if let Some(payload_b64) = val["dsseEnvelope"]["payload"].as_str() {
-        let decoded = decode_base64(payload_b64).ok_or("Invalid DSSE base64 payload")?;
+        let decoded =
+            ibis_ooxml::base64::decode(payload_b64).ok_or("Invalid DSSE base64 payload")?;
         let stmt: Value =
             serde_json::from_slice(&decoded).map_err(|e| format!("DSSE payload JSON: {e}"))?;
         let has_sig = val["dsseEnvelope"]["signatures"]
