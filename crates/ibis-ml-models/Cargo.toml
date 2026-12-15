@@ -1,0 +1,13 @@
+[package]
+name = "ibis-ml-models"
+description = "Shared OCR and ASR model manifests and SHA-256 verification helpers."
+license = "AGPL-3.0-only"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+sha2 = "0.10"
+
+[build-dependencies]
+serde_json = "1"

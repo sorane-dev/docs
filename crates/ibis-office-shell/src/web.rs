@@ -1043,8 +1043,8 @@ extern "C" {
     fn ocr_recognize_rgba_js(width: u32, height: u32, rgba: &[u8]) -> Result<js_sys::Promise, JsValue>;
 }
 
-pub async fn ocr_models_installed() -> Vec<String> {
-    let Ok(promise) = ocr_models_installed_js() else {
+async fn js_models_installed(call: fn() -> Result<js_sys::Promise, JsValue>) -> Vec<String> {
+    let Ok(promise) = call() else {
         return Vec::new();
     };
     let Ok(value) = wasm_bindgen_futures::JsFuture::from(promise).await else {
@@ -1056,12 +1056,53 @@ pub async fn ocr_models_installed() -> Vec<String> {
         .collect()
 }
 
-pub async fn ocr_check_quota(required_bytes: u64) -> Result<(), String> {
-    let promise = ocr_check_quota_js(required_bytes as f64).map_err(describe)?;
+async fn js_check_quota(
+    call: impl FnOnce() -> Result<js_sys::Promise, JsValue>,
+) -> Result<(), String> {
+    let promise = call().map_err(describe)?;
     wasm_bindgen_futures::JsFuture::from(promise)
         .await
         .map_err(describe)?;
     Ok(())
+}
+
+async fn js_model_download(
+    call: impl FnOnce() -> Result<js_sys::Promise, JsValue>,
+) -> Result<u64, String> {
+    let promise = call().map_err(describe)?;
+    let value = wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map_err(describe)?;
+    Ok(value.as_f64().unwrap_or(0.0).max(0.0) as u64)
+}
+
+async fn js_model_import(
+    call: impl FnOnce() -> Result<js_sys::Promise, JsValue>,
+    invalid_msg: &str,
+) -> Result<String, String> {
+    let promise = call().map_err(describe)?;
+    let value = wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map_err(describe)?;
+    value
+        .as_string()
+        .ok_or_else(|| invalid_msg.to_string())
+}
+
+async fn js_models_remove(call: fn() -> Result<js_sys::Promise, JsValue>) -> Result<(), String> {
+    let promise = call().map_err(describe)?;
+    wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map_err(describe)?;
+    Ok(())
+}
+
+pub async fn ocr_models_installed() -> Vec<String> {
+    js_models_installed(ocr_models_installed_js).await
+}
+
+pub async fn ocr_check_quota(required_bytes: u64) -> Result<(), String> {
+    js_check_quota(|| ocr_check_quota_js(required_bytes as f64)).await
 }
 
 pub async fn ocr_model_download(
@@ -1069,12 +1110,7 @@ pub async fn ocr_model_download(
     expected_sha256: &str,
     approx_size: u64,
 ) -> Result<u64, String> {
-    let promise =
-        ocr_model_download_js(file, expected_sha256, approx_size as f64).map_err(describe)?;
-    let value = wasm_bindgen_futures::JsFuture::from(promise)
-        .await
-        .map_err(describe)?;
-    Ok(value.as_f64().unwrap_or(0.0).max(0.0) as u64)
+    js_model_download(|| ocr_model_download_js(file, expected_sha256, approx_size as f64)).await
 }
 
 pub fn ocr_download_progress() -> u64 {
@@ -1086,21 +1122,15 @@ pub fn ocr_download_cancel() {
 }
 
 pub async fn ocr_model_import(raw_name: &str, bytes: &[u8]) -> Result<String, String> {
-    let promise = ocr_model_import_js(raw_name, bytes).map_err(describe)?;
-    let value = wasm_bindgen_futures::JsFuture::from(promise)
-        .await
-        .map_err(describe)?;
-    value
-        .as_string()
-        .ok_or_else(|| "invalid imported OCR model filename".to_string())
+    js_model_import(
+        || ocr_model_import_js(raw_name, bytes),
+        "invalid imported OCR model filename",
+    )
+    .await
 }
 
 pub async fn ocr_models_remove() -> Result<(), String> {
-    let promise = ocr_models_remove_js().map_err(describe)?;
-    wasm_bindgen_futures::JsFuture::from(promise)
-        .await
-        .map_err(describe)?;
-    Ok(())
+    js_models_remove(ocr_models_remove_js).await
 }
 
 #[derive(serde::Deserialize)]
@@ -1186,24 +1216,11 @@ extern "C" {
 }
 
 pub async fn asr_models_installed() -> Vec<String> {
-    let Ok(promise) = asr_models_installed_js() else {
-        return Vec::new();
-    };
-    let Ok(value) = wasm_bindgen_futures::JsFuture::from(promise).await else {
-        return Vec::new();
-    };
-    js_sys::Array::from(&value)
-        .iter()
-        .filter_map(|item| item.as_string())
-        .collect()
+    js_models_installed(asr_models_installed_js).await
 }
 
 pub async fn asr_check_quota(required_bytes: u64) -> Result<(), String> {
-    let promise = asr_check_quota_js(required_bytes as f64).map_err(describe)?;
-    wasm_bindgen_futures::JsFuture::from(promise)
-        .await
-        .map_err(describe)?;
-    Ok(())
+    js_check_quota(|| asr_check_quota_js(required_bytes as f64)).await
 }
 
 pub async fn asr_model_download(
@@ -1211,12 +1228,7 @@ pub async fn asr_model_download(
     expected_sha256: &str,
     approx_size: u64,
 ) -> Result<u64, String> {
-    let promise =
-        asr_model_download_js(file, expected_sha256, approx_size as f64).map_err(describe)?;
-    let value = wasm_bindgen_futures::JsFuture::from(promise)
-        .await
-        .map_err(describe)?;
-    Ok(value.as_f64().unwrap_or(0.0).max(0.0) as u64)
+    js_model_download(|| asr_model_download_js(file, expected_sha256, approx_size as f64)).await
 }
 
 pub fn asr_download_progress() -> u64 {
@@ -1228,21 +1240,15 @@ pub fn asr_download_cancel() {
 }
 
 pub async fn asr_model_import(raw_name: &str, bytes: &[u8]) -> Result<String, String> {
-    let promise = asr_model_import_js(raw_name, bytes).map_err(describe)?;
-    let value = wasm_bindgen_futures::JsFuture::from(promise)
-        .await
-        .map_err(describe)?;
-    value
-        .as_string()
-        .ok_or_else(|| "invalid imported ASR model filename".to_string())
+    js_model_import(
+        || asr_model_import_js(raw_name, bytes),
+        "invalid imported ASR model filename",
+    )
+    .await
 }
 
 pub async fn asr_models_remove() -> Result<(), String> {
-    let promise = asr_models_remove_js().map_err(describe)?;
-    wasm_bindgen_futures::JsFuture::from(promise)
-        .await
-        .map_err(describe)?;
-    Ok(())
+    js_models_remove(asr_models_remove_js).await
 }
 
 #[derive(serde::Deserialize)]

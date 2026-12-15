@@ -7085,10 +7085,7 @@ impl BaseEditor {
             }
             // The settings dialog (modal) over the start view: its panel is built, and drawn, by the sidebar's code as in a document.
             // The セットアップ dialog (K0001) is shown the same way: the first window at launch is often this one.
-            #[cfg(not(target_family = "wasm"))]
             let ocr_setup_open = self.ocr_setup_is_open() || self.asr_setup_is_open();
-            #[cfg(target_family = "wasm")]
-            let ocr_setup_open = self.ocr_setup_is_open();
             let password_dialog_open = self.password_dialog.is_some();
             let distribution_open = self.distribution_dialog_is_open();
             let pdf_redaction_open = self.pdf_redaction_dialog_is_open()

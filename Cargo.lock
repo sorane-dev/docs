@@ -9983,10 +9983,10 @@ dependencies = [
 name = "ibis-asr"
 version = "0.8.0"
 dependencies = [
+ "ibis-ml-models",
  "rustfft",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "symphonia",
  "tract-onnx",
 ]
@@ -10320,15 +10320,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ibis-ml-models"
+version = "0.8.0"
+dependencies = [
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "ibis-ocr"
 version = "0.8.0"
 dependencies = [
  "burn 0.23.0-pre.3",
  "burn-store 0.23.0-pre.3",
  "getrandom 0.4.3",
+ "ibis-ml-models",
  "image",
  "rayon",
- "sha2 0.10.9",
  "tract-onnx",
 ]
 
@@ -10607,6 +10615,7 @@ dependencies = [
  "ibis-jtd",
  "ibis-lawtext",
  "ibis-mcp",
+ "ibis-ml-models",
  "ibis-ocr",
  "ibis-odf",
  "ibis-ofd",

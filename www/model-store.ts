@@ -10,65 +10,31 @@ export const MODEL_META_STORE = 'meta';
 export const MODEL_CHUNK_STORE = 'chunks';
 export const MODEL_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB chunks (safe on Safari/iOS IndexedDB)
 
-export const NDL_DIRECT_BASE_URL = 'https://lab.ndl.go.jp/dataset/ndlocr-lite/onnx/v2';
+import {
+  ASR_PROXY_PREFIX,
+  CORE_ASR_LICENSES,
+  CORE_ASR_MODELS,
+  CORE_OCR_LICENSES,
+  CORE_OCR_MODELS,
+  NDL_DIRECT_BASE_URL,
+  OCR_PROXY_PREFIX,
+  type MlLicenseAssetEntry,
+  type MlModelManifestEntry,
+} from './ml-models.js';
 
-export interface OcrModelSpec {
-  readonly id: string;
-  readonly filename: string;
-  readonly sha256: string;
-  readonly approxSizeBytes: number;
-}
+export {
+  ASR_PROXY_PREFIX,
+  CORE_ASR_LICENSES,
+  CORE_ASR_MODELS,
+  CORE_OCR_LICENSES,
+  CORE_OCR_MODELS,
+  NDL_DIRECT_BASE_URL,
+  OCR_PROXY_PREFIX,
+  type MlLicenseAssetEntry,
+  type MlModelManifestEntry,
+};
 
-export const CORE_OCR_MODELS: readonly OcrModelSpec[] = Object.freeze([
-  {
-    id: 'ndlocr-det-v2',
-    filename: 'deim-s-1024x1024-261124.onnx',
-    sha256: 'f9a41c8453dd687f370bee199fd6d47ecf583cc14f1d839a0b416db39b356e8c',
-    approxSizeBytes: 39_000_000,
-  },
-  {
-    id: 'ndlocr-rec30-v2',
-    filename: 'parseq-ndl-24x256-30-tiny-499epoch-261124.onnx',
-    sha256: '063ec5b3201bce79d56c3ad73b5726cf76ec6a82f42e11a89466ae683755296c',
-    approxSizeBytes: 36_000_000,
-  },
-  {
-    id: 'ndlocr-rec50-v2',
-    filename: 'parseq-ndl-24x384-50-tiny-278epoch-261124.onnx',
-    sha256: 'd3dd9e7733aeff5c9f50687c7da6e8d01915a0bf07cfbefe1d9ac58241c61471',
-    approxSizeBytes: 37_000_000,
-  },
-  {
-    id: 'ndlocr-rec100-v2',
-    filename: 'parseq-ndl-24x768-100-tiny-153epoch-261124.onnx',
-    sha256: '06462b0dbd5b0b8508545c8c3d485cf20dbf4ffa652fe145e69c9e7457080602',
-    approxSizeBytes: 41_000_000,
-  },
-]);
-
-export const CORE_ASR_MODELS: readonly (OcrModelSpec & { readonly directUrl: string })[] = Object.freeze([
-  {
-    id: 'whisper-tiny-encoder',
-    filename: 'whisper_tiny_encoder.onnx',
-    sha256: '6642befb640f950d4a8cbbd17834d59e7e75f575b81ccf213e06b050623ab1dd',
-    approxSizeBytes: 33_500_000,
-    directUrl: 'https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/encoder_model.onnx',
-  },
-  {
-    id: 'whisper-tiny-decoder',
-    filename: 'whisper_tiny_decoder.onnx',
-    sha256: 'ab79e3f2a9a3d98f159f853a3172120a38af7eb5f7863d706aa7d39c228f009e',
-    approxSizeBytes: 118_500_000,
-    directUrl: 'https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/decoder_model.onnx',
-  },
-  {
-    id: 'whisper-tiny-tokenizer',
-    filename: 'tokenizer.json',
-    sha256: '27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566',
-    approxSizeBytes: 2_500_000,
-    directUrl: 'https://huggingface.co/onnx-community/whisper-tiny/resolve/main/tokenizer.json',
-  },
-]);
+export type OcrModelSpec = MlModelManifestEntry;
 
 export interface ModelRecordMeta {
   namespace: string;
@@ -235,7 +201,10 @@ export async function storeVerifiedModelBytes(
   return meta;
 }
 
-export async function importLocalOcrModel(
+export async function importLocalModel(
+  namespace: string,
+  specs: readonly MlModelManifestEntry[],
+  label: string,
   rawName: string,
   bytes: Uint8Array,
   options: {
@@ -243,15 +212,32 @@ export async function importLocalOcrModel(
     subtle?: SubtleCrypto;
   } = {},
 ): Promise<ModelRecordMeta> {
+  const base = rawName.split(/[\\/]/).pop() ?? rawName;
+  const byName = specs.find((spec) => spec.filename === base);
+  if (byName) {
+    return storeVerifiedModelBytes(namespace, byName.filename, bytes, byName.sha256, options);
+  }
   const actualSha256 = await computeSha256Hex(bytes, options.subtle);
-  const matched = CORE_OCR_MODELS.find(
+  const matched = specs.find(
     (spec) => spec.sha256.toLowerCase() === actualSha256.toLowerCase(),
   );
   if (!matched) {
-    const base = rawName.split(/[\\/]/).pop() ?? rawName;
-    throw new Error(`Unrecognized NDLOCR-Lite v2 model file or SHA-256 mismatch (${base})`);
+    throw new Error(
+      `Unrecognized ${label} model file or SHA-256 mismatch (${base}, sha256=${actualSha256.slice(0, 12)}…)`,
+    );
   }
-  return storeVerifiedModelBytes('ocr', matched.filename, bytes, matched.sha256, options);
+  return storeVerifiedModelBytes(namespace, matched.filename, bytes, matched.sha256, options);
+}
+
+export function importLocalOcrModel(
+  rawName: string,
+  bytes: Uint8Array,
+  options: {
+    api?: ModelStoreIdb;
+    subtle?: SubtleCrypto;
+  } = {},
+): Promise<ModelRecordMeta> {
+  return importLocalModel('ocr', CORE_OCR_MODELS, 'NDLOCR-Lite v2', rawName, bytes, options);
 }
 
 export async function listInstalledModels(
@@ -444,39 +430,57 @@ export async function downloadAndStoreModel(options: DownloadModelOptions): Prom
   throw lastError ?? new Error(`Failed to download model ${options.file}`);
 }
 
-export function buildOcrModelUrls(filename: string, customBaseUrl?: string): string[] {
+export function buildModelUrls(
+  proxyPrefix: string,
+  models: readonly MlModelManifestEntry[],
+  licenses: readonly MlLicenseAssetEntry[],
+  filename: string,
+  defaultModelBaseUrl?: string,
+  customBaseUrl?: string,
+): string[] {
   if (customBaseUrl && customBaseUrl.trim() !== '') {
     const base = customBaseUrl.trim().replace(/\/+$/, '');
     return [`${base}/${filename}`];
   }
-  return [`/api/ocr-models/${filename}`, `${NDL_DIRECT_BASE_URL}/${filename}`];
+  const lic = licenses.find((entry) => entry.filename === filename);
+  if (lic) {
+    return [`${proxyPrefix}${filename}`, lic.upstreamUrl];
+  }
+  const spec = models.find((entry) => entry.filename === filename);
+  if (spec) {
+    return [`${proxyPrefix}${filename}`, spec.directUrl];
+  }
+  return defaultModelBaseUrl
+    ? [`${proxyPrefix}${filename}`, `${defaultModelBaseUrl}/${filename}`]
+    : [`${proxyPrefix}${filename}`];
+}
+
+export function buildOcrModelUrls(filename: string, customBaseUrl?: string): string[] {
+  return buildModelUrls(
+    OCR_PROXY_PREFIX,
+    CORE_OCR_MODELS,
+    CORE_OCR_LICENSES,
+    filename,
+    NDL_DIRECT_BASE_URL,
+    customBaseUrl,
+  );
 }
 
 export function buildAsrModelUrls(filename: string, customBaseUrl?: string): string[] {
-  if (customBaseUrl && customBaseUrl.trim() !== '') {
-    const base = customBaseUrl.trim().replace(/\/+$/, '');
-    return [`${base}/${filename}`];
-  }
-  const spec = CORE_ASR_MODELS.find((m) => m.filename === filename);
-  return spec ? [`/api/asr-models/${filename}`, spec.directUrl] : [`/api/asr-models/${filename}`];
+  return buildModelUrls(
+    ASR_PROXY_PREFIX,
+    CORE_ASR_MODELS,
+    CORE_ASR_LICENSES,
+    filename,
+    undefined,
+    customBaseUrl,
+  );
 }
 
 export async function importLocalAsrModel(
   rawFilename: string,
   bytes: Uint8Array,
-  options?: { api?: ModelStoreIdb; subtle?: SubtleCrypto },
+  options: { api?: ModelStoreIdb; subtle?: SubtleCrypto } = {},
 ): Promise<ModelRecordMeta> {
-  const baseName = rawFilename.split(/[/\\]/).pop() ?? rawFilename;
-  const spec = CORE_ASR_MODELS.find((m) => m.filename === baseName);
-  if (spec) {
-    return storeVerifiedModelBytes('asr', spec.filename, bytes, spec.sha256, options);
-  }
-  const actualSha = await computeSha256Hex(bytes, options?.subtle);
-  const byHash = CORE_ASR_MODELS.find((m) => m.sha256.toLowerCase() === actualSha.toLowerCase());
-  if (!byHash) {
-    throw new Error(
-      `Unrecognized Whisper-tiny model file (${baseName}, sha256=${actualSha.slice(0, 12)}…)`,
-    );
-  }
-  return storeVerifiedModelBytes('asr', byHash.filename, bytes, byHash.sha256, options);
+  return importLocalModel('asr', CORE_ASR_MODELS, 'Whisper-tiny', rawFilename, bytes, options);
 }

@@ -31,6 +31,7 @@ ibis-jtd.workspace = true
 ibis-lawtext.workspace = true
 ibis-odf.workspace = true
 ibis-pdf = { path = "../ibis-pdf", features = ["interpret"] }
+ibis-ml-models.workspace = true
 ibis-ocr = { workspace = true, default-features = false }
 ibis-asr = { workspace = true, default-features = false }
 ibis-ofd.workspace = true

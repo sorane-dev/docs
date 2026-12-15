@@ -1,0 +1,114 @@
+{
+  "ocr": {
+    "licenseName": "CC BY 4.0 + DINOv3 License",
+    "licenseUrl": "https://github.com/ndl-lab/ndlocr-lite/blob/master/LICENCE",
+    "dinov3LicenseUrl": "https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md",
+    "proxyPrefix": "/api/ocr-models/",
+    "baseUrl": "https://lab.ndl.go.jp/dataset/ndlocr-lite/onnx/v2",
+    "licenses": [
+      {
+        "filename": "LICENCE-NDLOCR.txt",
+        "upstreamUrl": "https://raw.githubusercontent.com/ndl-lab/ndlocr-lite/master/LICENCE",
+        "contentType": "text/plain; charset=utf-8"
+      },
+      {
+        "filename": "LICENCE-DINOV3.md",
+        "upstreamUrl": "https://raw.githubusercontent.com/facebookresearch/dinov3/main/LICENSE.md",
+        "contentType": "text/plain; charset=utf-8"
+      }
+    ],
+    "models": [
+      {
+        "kind": "Det",
+        "id": "ndlocr-det-v2",
+        "filename": "deim-s-1024x1024-261124.onnx",
+        "url": "https://lab.ndl.go.jp/dataset/ndlocr-lite/onnx/v2/deim-s-1024x1024-261124.onnx",
+        "sha256": "f9a41c8453dd687f370bee199fd6d47ecf583cc14f1d839a0b416db39b356e8c",
+        "approxSizeBytes": 39000000,
+        "contentType": "application/octet-stream",
+        "descriptionJa": "レイアウト・行領域検出モデル (DEIMv2)",
+        "descriptionEn": "Layout and text line detection model (DEIMv2)"
+      },
+      {
+        "kind": "Rec30",
+        "id": "ndlocr-rec30-v2",
+        "filename": "parseq-ndl-24x256-30-tiny-499epoch-261124.onnx",
+        "url": "https://lab.ndl.go.jp/dataset/ndlocr-lite/onnx/v2/parseq-ndl-24x256-30-tiny-499epoch-261124.onnx",
+        "sha256": "063ec5b3201bce79d56c3ad73b5726cf76ec6a82f42e11a89466ae683755296c",
+        "approxSizeBytes": 36000000,
+        "contentType": "application/octet-stream",
+        "descriptionJa": "文字列認識モデル・短行用 (PARSeq ≤30文字)",
+        "descriptionEn": "Text recognition model for short lines (PARSeq ≤30 chars)"
+      },
+      {
+        "kind": "Rec50",
+        "id": "ndlocr-rec50-v2",
+        "filename": "parseq-ndl-24x384-50-tiny-278epoch-261124.onnx",
+        "url": "https://lab.ndl.go.jp/dataset/ndlocr-lite/onnx/v2/parseq-ndl-24x384-50-tiny-278epoch-261124.onnx",
+        "sha256": "d3dd9e7733aeff5c9f50687c7da6e8d01915a0bf07cfbefe1d9ac58241c61471",
+        "approxSizeBytes": 37000000,
+        "contentType": "application/octet-stream",
+        "descriptionJa": "文字列認識モデル・標準行用 (PARSeq ≤50文字)",
+        "descriptionEn": "Text recognition model for medium lines (PARSeq ≤50 chars)"
+      },
+      {
+        "kind": "Rec100",
+        "id": "ndlocr-rec100-v2",
+        "filename": "parseq-ndl-24x768-100-tiny-153epoch-261124.onnx",
+        "url": "https://lab.ndl.go.jp/dataset/ndlocr-lite/onnx/v2/parseq-ndl-24x768-100-tiny-153epoch-261124.onnx",
+        "sha256": "06462b0dbd5b0b8508545c8c3d485cf20dbf4ffa652fe145e69c9e7457080602",
+        "approxSizeBytes": 41000000,
+        "contentType": "application/octet-stream",
+        "descriptionJa": "文字列認識モデル・長行用 (PARSeq ≤100文字)",
+        "descriptionEn": "Text recognition model for long lines (PARSeq ≤100 chars)"
+      }
+    ]
+  },
+  "asr": {
+    "licenseName": "MIT",
+    "licenseUrl": "https://huggingface.co/openai/whisper-tiny/blob/main/LICENSE",
+    "proxyPrefix": "/api/asr-models/",
+    "licenses": [
+      {
+        "filename": "LICENCE-WHISPER.txt",
+        "upstreamUrl": "https://huggingface.co/openai/whisper-tiny/raw/main/LICENSE",
+        "contentType": "text/plain; charset=utf-8"
+      }
+    ],
+    "models": [
+      {
+        "kind": "Encoder",
+        "id": "whisper-tiny-encoder",
+        "filename": "whisper_tiny_encoder.onnx",
+        "url": "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/encoder_model.onnx",
+        "sha256": "6642befb640f950d4a8cbbd17834d59e7e75f575b81ccf213e06b050623ab1dd",
+        "approxSizeBytes": 33500000,
+        "contentType": "application/octet-stream",
+        "descriptionJa": "Whisper-tiny 音声エンコーダ (ONNX)",
+        "descriptionEn": "Whisper-tiny audio encoder (ONNX)"
+      },
+      {
+        "kind": "Decoder",
+        "id": "whisper-tiny-decoder",
+        "filename": "whisper_tiny_decoder.onnx",
+        "url": "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/decoder_model.onnx",
+        "sha256": "ab79e3f2a9a3d98f159f853a3172120a38af7eb5f7863d706aa7d39c228f009e",
+        "approxSizeBytes": 118500000,
+        "contentType": "application/octet-stream",
+        "descriptionJa": "Whisper-tiny テキストデコーダ (ONNX)",
+        "descriptionEn": "Whisper-tiny text decoder (ONNX)"
+      },
+      {
+        "kind": "Tokenizer",
+        "id": "whisper-tiny-tokenizer",
+        "filename": "tokenizer.json",
+        "url": "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/tokenizer.json",
+        "sha256": "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566",
+        "approxSizeBytes": 2500000,
+        "contentType": "application/json; charset=utf-8",
+        "descriptionJa": "Whisper 多言語トークナイザ (JSON)",
+        "descriptionEn": "Whisper multilingual tokenizer (JSON)"
+      }
+    ]
+  }
+}

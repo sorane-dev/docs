@@ -11,7 +11,7 @@ import init, {
   asr_transcribe_audio,
 } from './pkg/asr/ibis_asr_web.js';
 import { CORE_ASR_MODELS, loadModelBytes } from './model-store.js';
-import type { WorkerInboundMessage, WorkerOutboundMessage } from './worker-pool.js';
+import { registerWasmWorker, type WasmWorkerContext } from './wasm-worker-host.js';
 
 interface TranscribeAudioParams {
   bytes: Uint8Array;
@@ -24,27 +24,9 @@ interface TranscribePcmParams {
   language?: string;
 }
 
-let wasmInitPromise: Promise<unknown> | null = null;
-let queue: Promise<void> = Promise.resolve();
-const cancelledIds = new Set<number>();
-
-function ensureWasm(): Promise<unknown> {
-  if (!wasmInitPromise) {
-    wasmInitPromise = init().catch((err) => {
-      wasmInitPromise = null;
-      throw err;
-    });
-  }
-  return wasmInitPromise;
-}
-
-function send(msg: WorkerOutboundMessage): void {
-  self.postMessage(msg);
-}
-
-async function ensureModelsLoaded(id: number): Promise<void> {
+async function ensureModelsLoaded(ctx: WasmWorkerContext, id: number): Promise<void> {
   if (asr_is_initialized()) return;
-  send({ id, type: 'progress', progress: { stage: 'loading-models' } });
+  ctx.sendProgress(id, { stage: 'loading-models' });
   const [encSpec, decSpec, tokSpec] = CORE_ASR_MODELS;
   const [encBytes, decBytes, tokBytes] = await Promise.all([
     loadModelBytes('asr', encSpec.filename),
@@ -57,11 +39,15 @@ async function ensureModelsLoaded(id: number): Promise<void> {
   asr_init_models(encBytes, decBytes, tokBytes);
 }
 
-async function handleTranscribeAudio(id: number, params: TranscribeAudioParams): Promise<string> {
-  await ensureWasm();
-  if (cancelledIds.has(id)) throw new Error('Cancelled');
-  await ensureModelsLoaded(id);
-  if (cancelledIds.has(id)) throw new Error('Cancelled');
+async function handleTranscribeAudio(
+  ctx: WasmWorkerContext,
+  id: number,
+  params: TranscribeAudioParams,
+): Promise<string> {
+  await ctx.ensureWasm();
+  if (ctx.isCancelled(id)) throw new Error('Cancelled');
+  await ensureModelsLoaded(ctx, id);
+  if (ctx.isCancelled(id)) throw new Error('Cancelled');
 
   const bytes =
     params.bytes instanceof Uint8Array
@@ -70,11 +56,15 @@ async function handleTranscribeAudio(id: number, params: TranscribeAudioParams):
   return asr_transcribe_audio(bytes, params.extHint ?? '', params.language ?? '');
 }
 
-async function handleTranscribePcm(id: number, params: TranscribePcmParams): Promise<string> {
-  await ensureWasm();
-  if (cancelledIds.has(id)) throw new Error('Cancelled');
-  await ensureModelsLoaded(id);
-  if (cancelledIds.has(id)) throw new Error('Cancelled');
+async function handleTranscribePcm(
+  ctx: WasmWorkerContext,
+  id: number,
+  params: TranscribePcmParams,
+): Promise<string> {
+  await ctx.ensureWasm();
+  if (ctx.isCancelled(id)) throw new Error('Cancelled');
+  await ensureModelsLoaded(ctx, id);
+  if (ctx.isCancelled(id)) throw new Error('Cancelled');
 
   const samples =
     params.samples instanceof Float32Array
@@ -83,42 +73,17 @@ async function handleTranscribePcm(id: number, params: TranscribePcmParams): Pro
   return asr_transcribe_16k_mono(samples, params.language ?? '');
 }
 
-self.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
-  const msg = event.data;
-  if (!msg || typeof msg !== 'object' || typeof msg.id !== 'number') return;
-  if (msg.type === 'cancel') {
-    cancelledIds.add(msg.id);
-    return;
+registerWasmWorker('ASR', init, async (ctx, id, method, params) => {
+  if (method === 'transcribeAudio') {
+    return handleTranscribeAudio(ctx, id, params as TranscribeAudioParams);
   }
-  if (msg.type !== 'call') return;
-
-  queue = queue.then(async () => {
-    if (cancelledIds.has(msg.id)) {
-      cancelledIds.delete(msg.id);
-      return;
-    }
-    try {
-      let result: unknown;
-      if (msg.method === 'transcribeAudio') {
-        result = await handleTranscribeAudio(msg.id, msg.params as TranscribeAudioParams);
-      } else if (msg.method === 'transcribePcm16k') {
-        result = await handleTranscribePcm(msg.id, msg.params as TranscribePcmParams);
-      } else if (msg.method === 'reset') {
-        await ensureWasm();
-        asr_reset();
-        result = true;
-      } else {
-        throw new Error(`Unknown ASR worker method: ${msg.method}`);
-      }
-      cancelledIds.delete(msg.id);
-      send({ id: msg.id, type: 'result', result });
-    } catch (err) {
-      cancelledIds.delete(msg.id);
-      send({
-        id: msg.id,
-        type: 'error',
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  });
-};
+  if (method === 'transcribePcm16k') {
+    return handleTranscribePcm(ctx, id, params as TranscribePcmParams);
+  }
+  if (method === 'reset') {
+    await ctx.ensureWasm();
+    asr_reset();
+    return true;
+  }
+  throw new Error(`Unknown ASR worker method: ${method}`);
+});
