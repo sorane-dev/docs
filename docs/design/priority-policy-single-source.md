@@ -59,9 +59,22 @@
 - [x] 脚注スタイル（ぶら下げインデント・小フォント明朝・表紙・中央フッターページ番号）
 
 ### Phase 3: 概要紙 A4横 PPTX「ポンチ絵」DSL + 実文書PoC
-- [ ] `marp.rs`: `size: A4-landscape` および任意 `WxH` 対応
-- [ ] `slide_layout.rs`: `density: sheet` 高密度レイアウト・右下ページ番号・枠内 `※` 注釈・PPTXルビ上付き配置
-- [ ] 複合ネストシートDSL（`sheet` / `row` / `col` / `legend-frame` / `banner` / `arrow-flow` / 2段4列マトリクス / サイドバー+複数パネル）
-- [ ] `roadmap` 拡張（複数行シェブロン矢印・縦リリース線＋★・L字依存矢印）
-- [ ] `arch` 拡張（`gov:*` 行政アイコン群・雲型吹き出し・赤破線矢印・図中脚注）
-- [ ] **実文書PoC検証**: 令和8年重点計画の抜粋（概要p.1〜4＋本文抜粋＋施策複数件）をシングルソースでDOCX・PPTX・RAG JSONLへ変換し、目視・テスト・RAG検索クエリを検証
+- [x] `marp.rs`: `size: A4-landscape` および任意 `WxH` 対応（`A4-landscape` / `960pt x 680.4pt`）
+- [x] `slide_layout.rs`: `density: sheet` 高密度レイアウト・PPTXルビ上付き配置
+- [x] 複合ネストシートDSL（`sheet` / `overview-sheet` / `policy-sheet`: `legend_frame`・`banner`・`arrow_between`・2段4列 `matrix`・`sidebar`・`callout-cloud`・`notes`）
+- [x] `roadmap` 拡張（`chevron` 矢羽・多段 `row`・縦リリース線 `★`・L字依存矢印 `dependencies`）
+- [x] `arch` 拡張（`gov:*` 行政アイコン群・雲型吹き出し `shape: cloud`・赤破線矢印・図中 `notes`）
+- [x] **実文書PoC検証**: 令和8年重点計画ベースのシングルソース（共有 `facts.yaml`＋章別 `include`）から 本編DOCX・重点政策一覧DOCX・概要紙A4横PPTX・RAG JSONL の4成果物を同時生成・検証
+
+---
+
+## 4. 実装・検証ログ
+
+- `soraneMark` (`feat/single-source-policy-publishing`, worktree `/Users/masanork/repo/mark-single-source`):
+  - Phase 1A (`24b081e`): `targets`, `vars`, `includes`, `policy` / `policy-list` / `policy-refs` / `@policy:ID`, lint, RAG chunking (`attach_referenced_footnotes`, 句点境界・オーバーラップ・表ヘッダー再送・フェンス展開・JSONL CLI).
+  - Phase 2-1 (`c6a34e1`): `::: section` パススルー・`::: toc depth=N`.
+  - Phase 3A (`2880289`): `src/sheet.rs` (`sheet` / `overview-sheet` / `policy-sheet` HTML＆RAG展開).
+- `soraneDocs` (`feat/priority-policy-single-source`):
+  - Phase 1B (`c48beaa3`): `sorane_mark_bridge.rs` 統合・DOCX/PPTX前処理共通化・DOCX施策カード・RAG出力.
+  - Phase 2 (`9cf56a8b`): `style_set: gov-cabinet` / `公文書`（明朝本文+ゴシック見出し+表紙+中央頁番号+脚注小フォントぶら下げ+1字下げ＆7階層ぶら下げインデント）、`::: section key=value`、`::: toc depth=4` ＆ 2段組タブ幅、`::: columns N`、`<!-- table: ... -->`.
+  - Phase 3: `marp.rs` (`A4-landscape`, `WxH`, `density: sheet`), `slide_layout.rs` (シート密度・上付きルビ), `overview_sheet.rs`, `tech_slides.rs` (`roadmap`・`arch` 行政拡張), および4成果物同時生成E2Eテスト。

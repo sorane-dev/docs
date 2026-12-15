@@ -887,11 +887,21 @@ pub(super) fn convert_flow_paragraph(
             }
             FlowRunKind::Ruby { base, text, .. } => {
                 runs.push(Run {
-                    text: format!("{base}({text})"),
+                    text: base.clone(),
                     style: RunStyle {
                         font_size: Some(base_size),
                         font: body_font.clone(),
                         color: default_color,
+                        ..RunStyle::default()
+                    },
+                });
+                runs.push(Run {
+                    text: format!("({text})"),
+                    style: RunStyle {
+                        font_size: Some((base_size * 55 / 100).max(600)),
+                        baseline: 30_000,
+                        font: body_font.clone(),
+                        color: Some(palette.muted),
                         ..RunStyle::default()
                     },
                 });
@@ -3542,6 +3552,7 @@ pub(super) struct AutoLayoutContext<'a> {
     pub slide_size: EmuSize,
     pub slide_title: Option<String>,
     pub layout_hint: LayoutHint,
+    pub density_sheet: bool,
     pub animate_mode: AnimateMode,
     pub chart_hint: Option<&'a str>,
     pub palette: &'a SlidePalette,
@@ -3555,9 +3566,25 @@ pub(super) struct AutoLayoutContext<'a> {
     pub in_memory_icons: Option<&'a std::collections::BTreeMap<String, Vec<u8>>>,
 }
 
+fn is_sheet_mode(ctx: &AutoLayoutContext<'_>, blocks: &[RichBlock<'_>]) -> bool {
+    ctx.density_sheet
+        || blocks.iter().any(|b| match b {
+            RichBlock::Code { language, .. } => matches!(
+                super::tech_slides::parse_code_fence_meta(language.as_deref())
+                    .lang
+                    .as_str(),
+                "sheet" | "overview-sheet" | "policy-sheet"
+            ),
+            _ => false,
+        })
+}
+
 /// Returns true if the slide will be rendered as a Cover or Section divider
 /// (used to suppress deck-wide header/footer/page chrome on title slides).
 pub(super) fn is_cover_or_section_slide(ctx: &AutoLayoutContext<'_>, blocks: &[RichBlock<'_>]) -> bool {
+    if is_sheet_mode(ctx, blocks) {
+        return false;
+    }
     let has_split_bg = blocks.iter().any(|b| {
         matches!(
             b,
@@ -3712,16 +3739,19 @@ pub(super) fn layout_auto_slide(
         }
     }
 
-    // 1. Cover / Section divider handling (skipped when split-background is active)
+    // 1. Cover / Section divider handling (skipped when split-background or sheet mode is active)
+    let sheet_mode = is_sheet_mode(ctx, &blocks);
     let is_split_bg = matches!(bg_image, Some((BgKind::SplitLeft(_) | BgKind::SplitRight(_), ..)));
     let is_title_only = blocks.is_empty();
     let is_cover = !is_split_bg
+        && !sheet_mode
         && (ctx.layout_hint == LayoutHint::Cover
             || (ctx.layout_hint == LayoutHint::Auto
                 && idx == 0
                 && ctx.slide_title.is_some()
                 && (is_title_only || is_short_cover_or_section_body(&blocks))));
     let is_section = !is_split_bg
+        && !sheet_mode
         && !is_cover
         && (ctx.layout_hint == LayoutHint::Section
             || ctx.layout_hint == LayoutHint::Center
@@ -3746,13 +3776,30 @@ pub(super) fn layout_auto_slide(
     }
 
     // 2. Compute horizontal bounds (narrowed when split background is active)
-    let top_offset = if ctx.has_header { 180_000 } else { 0 };
-    let bottom_margin = if ctx.has_footer { 620_000 } else { CONTENT_BOTTOM_MARGIN };
-    let content_y = if ctx.slide_title.is_some() {
+    let top_offset = if ctx.has_header {
+        if sheet_mode { 140_000 } else { 180_000 }
+    } else {
+        0
+    };
+    let bottom_margin = if sheet_mode {
+        if ctx.has_footer { 420_000 } else { 220_000 }
+    } else if ctx.has_footer {
+        620_000
+    } else {
+        CONTENT_BOTTOM_MARGIN
+    };
+    let content_y = if sheet_mode {
+        if ctx.slide_title.is_some() {
+            600_000 + top_offset
+        } else {
+            240_000 + top_offset
+        }
+    } else if ctx.slide_title.is_some() {
         CONTENT_TOP + top_offset
     } else {
         480_000 + top_offset
     };
+    let active_margin_x = if sheet_mode { 240_000 } else { MARGIN_X };
 
     let (area_x, area_w, split_bg_shape) = match &bg_image {
         Some((BgKind::SplitLeft(pct), media, size, alt_text)) => {
@@ -3765,7 +3812,7 @@ pub(super) fn layout_auto_slide(
                 bg_rect
             };
             let pad = scale_x(420_000, slide_size);
-            let margin_r = scale_x(MARGIN_X, slide_size);
+            let margin_r = scale_x(active_margin_x, slide_size);
             (
                 bg_w + pad,
                 (slide_size.width - bg_w - pad - margin_r).max(2_000_000),
@@ -3781,7 +3828,7 @@ pub(super) fn layout_auto_slide(
             } else {
                 bg_rect
             };
-            let margin_l = scale_x(MARGIN_X, slide_size);
+            let margin_l = scale_x(active_margin_x, slide_size);
             let pad = scale_x(420_000, slide_size);
             (
                 margin_l,
@@ -3790,8 +3837,8 @@ pub(super) fn layout_auto_slide(
             )
         }
         _ => (
-            scale_x(MARGIN_X, slide_size),
-            slide_size.width - scale_x(MARGIN_X * 2, slide_size),
+            scale_x(active_margin_x, slide_size),
+            slide_size.width - scale_x(active_margin_x * 2, slide_size),
             None,
         ),
     };
@@ -3806,15 +3853,21 @@ pub(super) fn layout_auto_slide(
     if let Some(title_text) = &ctx.slide_title {
         let title_frame = EmuRect::new(
             area_x,
-            scale_y(TITLE_Y + top_offset, slide_size),
+            scale_y((if sheet_mode { 140_000 } else { TITLE_Y }) + top_offset, slide_size),
             area_w,
-            scale_y(TITLE_H, slide_size),
+            scale_y(if sheet_mode { 400_000 } else { TITLE_H }, slide_size),
         );
         place_standard_title(
             &mut presentation.slides[idx],
             title_text,
             title_frame,
-            if idx == 0 { palette.cover_title_hp } else { palette.title_hp },
+            if sheet_mode {
+                1700
+            } else if idx == 0 {
+                palette.cover_title_hp
+            } else {
+                palette.title_hp
+            },
             palette,
             ctx.explicit_text,
             ctx.ds_theme,
@@ -4691,6 +4744,7 @@ fn layout_vertical_stack(
                         let count = code.lines().filter(|l| !l.trim().is_empty()).count().max(1) as i64;
                         (count * 900_000).clamp(1_200_000, area.height)
                     }
+                    "sheet" | "overview-sheet" | "policy-sheet" => area.height,
                     "arch" | "c4" | "adr" | "bitfield" | "packet" | "api" | "http" | "agenda"
                     | "incident" | "postmortem" | "roadmap" | "gantt" | "wordcloud"
                     | "tagcloud" | "bar-race" | "bar-race-frame" | "animated-chart"
@@ -4975,6 +5029,25 @@ fn layout_vertical_stack(
                             for (sid, name) in dyn_out.morph_names {
                                 slide.shape_names.insert(sid, name);
                             }
+                        } else {
+                            let shapes = super::tech_slides::build_enhanced_code_shapes(
+                                frame,
+                                language.as_deref(),
+                                &code,
+                                palette,
+                                fresh_shape_id,
+                            );
+                            presentation.slides[idx].shapes.extend(shapes);
+                        }
+                    }
+                    "sheet" | "overview-sheet" | "policy-sheet" => {
+                        if let Some(shapes) = super::overview_sheet::build_overview_sheet_shapes(
+                            frame,
+                            &code,
+                            palette,
+                            fresh_shape_id,
+                        ) {
+                            presentation.slides[idx].shapes.extend(shapes);
                         } else {
                             let shapes = super::tech_slides::build_enhanced_code_shapes(
                                 frame,

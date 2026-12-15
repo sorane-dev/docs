@@ -809,6 +809,9 @@ pub(super) fn is_dialect_fence(info: &str) -> bool {
                 | "policy"
                 | "policy-list"
                 | "policy-refs"
+                | "sheet"
+                | "overview-sheet"
+                | "policy-sheet"
         )
     )
 }
@@ -1709,5 +1712,413 @@ margins: 20mm
             tab_pos < full_usable / 2,
             "expected 2-column TOC tab width ({tab_pos}) < half usable width ({full_usable})"
         );
+    }
+
+    #[test]
+    fn phase3_a4_landscape_sheet_roadmap_arch_and_ruby_pptx() {
+        let md = r#"---
+marp: true
+size: A4-landscape
+density: sheet
+paginate: true
+---
+
+# 重点計画の概要（全体像）
+
+{強靭|きょうじん}なデジタル基盤と{利便|りべん}性の向上。
+
+```sheet
+legend_frame: 令和8年 重点計画 全体像
+banner:
+  text: 国民本位のデジタル社会の実現
+  sub: AIを前提とした業務改革（AI-Ready）
+  color: navy
+sidebar:
+  title: 共通基盤
+  badge: 基盤
+  color: teal
+  items:
+    - ガバメントクラウド
+    - ベース・レジストリ
+rows:
+  - height_ratio: 1.0
+    arrow_between: true
+    cols:
+      - title: 国民向けサービス
+        badge: Pillar 1
+        color: blue
+        items:
+          - マイナンバーカード搭載
+      - title: 重点分野マトリクス
+        kind: matrix
+        color: green
+        panels:
+          - title: 医療
+            items:
+              - 電子カルテ共有
+          - title: 防災
+            items:
+              - 避難行動支援
+          - title: 交通
+            items:
+              - 自動運転移動サービス
+          - title: 教育
+            items:
+              - 校務DX推進
+      - kind: callout-cloud
+        title: 目指す姿
+        color: purple
+        items:
+          - 誰一人取り残されない
+notes:
+  - "※ 令和8年度末を目標に各府省庁が順次展開。"
+```
+
+---
+
+# 重点政策の工程表
+
+```roadmap
+title: 地方システム標準化・マイナ移行スケジュール
+periods: [2025, 2026, 2027, 2028]
+releases:
+  - period: 2
+    label: R8閣議決定
+    color: red
+dependencies:
+  - from_lane: 1
+    from_period: 2
+    to_lane: 2
+    to_period: 3
+lanes:
+  - label: 自治体標準化
+    color: blue
+    items:
+      - label: 基準適合移行
+        start: 1
+        span: 2
+        row: 1
+        style: chevron
+      - label: 特定移行フォロー
+        start: 3
+        span: 2
+        row: 2
+        style: chevron
+  - label: マイナンバー利活用
+    color: teal
+    items:
+      - label: 在留カード一体化
+        start: 2
+        span: 2
+        milestone: true
+        style: chevron
+```
+
+---
+
+# 官民連携データ連携アーキテクチャ
+
+```arch
+title: 行政・民間データ連携基盤
+direction: LR
+zones:
+  - label: 国民・民間
+    nodes:
+      - id: user
+        label: 国民・利用者
+        icon: gov:citizen
+      - id: cloud_note
+        label: 申請手続ゼロ
+        shape: cloud
+        icon: gov:mynumber
+  - label: 政府共通基盤
+    nodes:
+      - id: da
+        label: デジタル庁連携基盤
+        icon: gov:agency
+edges:
+  - from: user
+    to: da
+    label: TLS 1.3
+    style: dashed
+    color: red
+notes:
+  - "※ ガバメントクラウド上の共通API経由で連携。"
+```
+"#;
+        let opened = super::super::open_markdown_presentation(md.as_bytes().to_vec()).unwrap();
+        assert_eq!(opened.presentation.slide_size.width, 10_692_000);
+        assert_eq!(opened.presentation.slide_size.height, 7_560_000);
+        assert_eq!(opened.presentation.slides.len(), 3);
+
+        // Slide 1: ruby superscript annotation + nested overview sheet shapes + legend frame + note
+        let slide0_text: String = opened.presentation.slides[0]
+            .shapes
+            .iter()
+            .filter_map(|s| s.text_body())
+            .map(|b| b.text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(slide0_text.contains("令和8年 重点計画 全体像"), "{slide0_text}");
+        assert!(slide0_text.contains("国民本位のデジタル社会の実現"), "{slide0_text}");
+        assert!(slide0_text.contains("ガバメントクラウド"), "{slide0_text}");
+        assert!(slide0_text.contains("電子カルテ共有"), "{slide0_text}");
+        assert!(slide0_text.contains("令和8年度末を目標"), "{slide0_text}");
+        let has_raised_ruby = opened.presentation.slides[0]
+            .shapes
+            .iter()
+            .filter_map(|s| s.text_body())
+            .flat_map(|b| &b.paragraphs)
+            .flat_map(|p| &p.runs)
+            .any(|r| r.text == "(きょうじん)" && r.style.baseline > 0);
+        assert!(has_raised_ruby, "expected superscript ruby annotation in PPTX");
+
+        // Slide 2 & 3: enhanced roadmap + arch
+        let slide1_text: String = opened.presentation.slides[1]
+            .shapes
+            .iter()
+            .filter_map(|s| s.text_body())
+            .map(|b| b.text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(slide1_text.contains("★ R8閣議決定"), "{slide1_text}");
+        assert!(slide1_text.contains("特定移行フォロー"), "{slide1_text}");
+
+        let slide2_text: String = opened.presentation.slides[2]
+            .shapes
+            .iter()
+            .filter_map(|s| s.text_body())
+            .map(|b| b.text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(slide2_text.contains("[庁]"), "{slide2_text}");
+        assert!(slide2_text.contains("ガバメントクラウド上の共通API経由"), "{slide2_text}");
+
+        // Custom arbitrary WxH preset (`960pt x 680.4pt`)
+        let custom_md = "---\nsize: 960pt x 680.4pt\n---\n\n# カスタムA4横\n";
+        let custom_pres = super::super::open_markdown_presentation(custom_md.as_bytes().to_vec()).unwrap();
+        assert_eq!(custom_pres.presentation.slide_size.width, 12_192_000);
+        assert_eq!(custom_pres.presentation.slide_size.height, 8_641_080);
+
+        let pptx_bytes = opened
+            .source
+            .save(&opened.presentation, crate::SaveOptions::default())
+            .unwrap();
+        assert!(pptx_bytes.starts_with(b"PK"));
+        let reopened = crate::read(&pptx_bytes).unwrap();
+        assert_eq!(reopened.slides.len(), 3);
+    }
+
+    #[test]
+    fn phase3_priority_policy_program_four_deliverables_e2e() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("chapters")).unwrap();
+
+        std::fs::write(
+            dir.path().join("facts.yaml"),
+            concat!(
+                "cabinet_date: \"令和8年7月21日 閣議決定\"\n",
+                "myportal_users: \"8,500万人\"\n",
+                "cloud_deadline: \"令和8年度末\"\n",
+            ),
+        )
+        .unwrap();
+
+        std::fs::write(
+            dir.path().join("chapters/ch01.md"),
+            concat!(
+                ":::only[doc,full,rag]\n",
+                "# 第１ デジタル社会の実現に向けた基本的な考え方\n\n",
+                "国民本位のAIを前提とした業務改革[^ai]を推進し、マイナポータル利用登録者{{vars.myportal_users}}の基盤を活かす。\n\n",
+                "○ 行政手続のオンライン完結を原則とする。\n\n",
+                "```policy-refs\n",
+                "- id: \"1-27\"\n",
+                "- id: \"2-1\"\n",
+                "```\n",
+                ":::\n\n",
+                ":::only[slides,summary]\n",
+                "# 令和8年 重点計画の全体像（{{vars.cabinet_date}}）\n\n",
+                "```sheet\n",
+                "legend_frame: 第１章 全体戦略\n",
+                "banner:\n",
+                "  text: AI-Readyな行政基盤と{{vars.myportal_users}}規模の国民接点\n",
+                "  color: navy\n",
+                "cols:\n",
+                "  - title: マイナ・在留カード一体化\n",
+                "    badge: \"1-27\"\n",
+                "    items:\n",
+                "      - オンライン完結手続の維持\n",
+                "  - title: 自治体システム標準化\n",
+                "    badge: \"2-1\"\n",
+                "    items:\n",
+                "      - \"目標: {{vars.cloud_deadline}}\"\n",
+                "```\n",
+                ":::\n\n",
+                ":::notes\n",
+                "閣議決定日 {{vars.cabinet_date}} に基づく概要説明用スクリプト。\n",
+                ":::\n",
+            ),
+        )
+        .unwrap();
+
+        std::fs::write(
+            dir.path().join("chapters/policies.md"),
+            concat!(
+                ":::only[doc,full,rag]\n",
+                "::: section break=next-page orientation=landscape columns=1 page_number=1\n\n",
+                "# 第２ 重点政策一覧\n\n",
+                "```policy-list\n",
+                "- id: \"1-27\"\n",
+                "  title: \"マイナンバーカードと在留カードとの一体化\"\n",
+                "  pillar: 行政DX\n",
+                "  overview:\n",
+                "    - \"{強靭|きょうじん}な在留管理基盤とオンライン手続を実現（{{vars.myportal_users}}基盤連携）。\"\n",
+                "  goals:\n",
+                "    - \"{{vars.cloud_deadline}}までに機能提供。\"\n",
+                "  lead_ministry: デジタル庁\n",
+                "  related_ministries: [法務省]\n",
+                "  deadline: \"{{vars.cloud_deadline}}\"\n",
+                "- id: \"2-1\"\n",
+                "  title: \"地方公共団体情報システムの統一・標準化\"\n",
+                "  pillar: 自治体DX\n",
+                "  overview:\n",
+                "    - \"ガバメントクラウド移行と特定移行フォローを実施。\"\n",
+                "  goals:\n",
+                "    - \"{{vars.cloud_deadline}}目標の達成。\"\n",
+                "  lead_ministry: デジタル庁\n",
+                "  related_ministries: [総務省]\n",
+                "  deadline: \"{{vars.cloud_deadline}}\"\n",
+                "```\n",
+                ":::\n",
+            ),
+        )
+        .unwrap();
+
+        let main_md = concat!(
+            "---\n",
+            "title: デジタル社会の実現に向けた重点計画\n",
+            "date: \"{{vars.cabinet_date}}\"\n",
+            "author: デジタル庁\n",
+            "style_set: gov-cabinet\n",
+            "cover: true\n",
+            "marp: true\n",
+            "size: A4-landscape\n",
+            "density: sheet\n",
+            "vars_file: facts.yaml\n",
+            "---\n\n",
+            "::: toc depth=2\n\n",
+            "::: include chapters/ch01.md\n\n",
+            "::: include chapters/policies.md\n\n",
+            "::: section break=end orientation=landscape\n\n",
+            "[^ai]: 業務プロセスそのものをAI活用前提で見直す考え方（AI-Ready）。\n",
+        );
+
+        // Deliverable 1 & 2: 本編 + 重点政策一覧 DOCX (contains both portrait body & landscape policy-list section)
+        let opened_docx = super::super::open_markdown_with_base_dir(
+            main_md.as_bytes().to_vec(),
+            Some(dir.path()),
+        )
+        .unwrap();
+        let flow = opened_docx.presentation.flow.as_deref().unwrap();
+        assert!(flow.title_page, "expected cover page");
+        assert!(!flow.footnotes.is_empty(), "expected footnote");
+        assert!(flow.page.size.width > flow.page.size.height, "expected landscape ending section");
+        let policy_tables: Vec<_> = flow
+            .body
+            .iter()
+            .filter_map(|b| match b {
+                ibis_doc_model::Block::Table(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(policy_tables.len(), 1, "expected policy-list table");
+        assert_eq!(policy_tables[0].columns.len(), 2);
+        assert_eq!(policy_tables[0].rows.len(), 1, "expected 1 side-by-side row of 2 policy cards");
+        assert_eq!(policy_tables[0].rows[0].cells.len(), 2);
+        assert!(policy_tables[0].rows.iter().all(|r| r.cant_split));
+        let docx_text: String = ibis_doc_model::flow_command::all_paragraphs(flow)
+            .into_iter()
+            .map(|p| p.text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(docx_text.contains("8,500万人"), "{docx_text}");
+        assert!(docx_text.contains("1-27\u{3000}マイナンバーカードと在留カードとの一体化"), "{docx_text}");
+        assert!(!docx_text.contains("概要説明用スクリプト"), "{docx_text}");
+        let docx_bytes = opened_docx
+            .source
+            .save(&opened_docx.presentation, crate::SaveOptions::default())
+            .unwrap();
+        assert!(docx_bytes.starts_with(b"PK"));
+
+        // Deliverable 3: 概要紙 A4-landscape PPTX
+        let opened_pptx = super::super::open_markdown_presentation_with_base_dir(
+            main_md.as_bytes().to_vec(),
+            Some(dir.path()),
+        )
+        .unwrap();
+        assert_eq!(opened_pptx.presentation.slide_size.width, 10_692_000);
+        assert_eq!(opened_pptx.presentation.slide_size.height, 7_560_000);
+        assert_eq!(opened_pptx.presentation.slides.len(), 1);
+        let slide0 = &opened_pptx.presentation.slides[0];
+        assert!(slide0.notes.contains("令和8年7月21日 閣議決定"), "notes={:?}", slide0.notes);
+        let slide0_text: String = slide0
+            .shapes
+            .iter()
+            .filter_map(|s| s.text_body())
+            .map(|b| b.text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(slide0_text.contains("8,500万人規模の国民接点"), "{slide0_text}");
+        assert!(slide0_text.contains("令和8年度末"), "{slide0_text}");
+        let pptx_bytes = opened_pptx
+            .source
+            .save(&opened_pptx.presentation, crate::SaveOptions::default())
+            .unwrap();
+        assert!(pptx_bytes.starts_with(b"PK"));
+
+        // Deliverable 4: RAG JSONL Corpus + simulated retrieval query (policy 1-27 + footnote + shared facts)
+        let jsonl = export_markdown_chunks_jsonl(
+            main_md,
+            Some(dir.path()),
+            &[],
+            Some(500),
+            Some("priority-policy-r8.md"),
+        )
+        .unwrap();
+        let records: Vec<serde_json::Value> = jsonl
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(!records.is_empty());
+
+        let policy_hits: Vec<&serde_json::Value> = records
+            .iter()
+            .filter(|rec| {
+                rec["metadata"]["policy_ids"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|v| v == "1-27"))
+                    && rec["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("在留カード") && t.contains("8,500万人"))
+            })
+            .collect();
+        assert_eq!(policy_hits.len(), 1, "expected unique hybrid RAG hit for 1-27: {records:#?}");
+        assert_eq!(policy_hits[0]["metadata"]["lead_ministries"], serde_json::json!(["デジタル庁"]));
+        assert_eq!(policy_hits[0]["metadata"]["deadlines"], serde_json::json!(["令和8年度末"]));
+
+        assert!(
+            records.iter().any(|rec| rec["text"].as_str().is_some_and(|t| t.contains("[概要シート]"))),
+            "expected expanded overview sheet chunk in RAG JSONL: {records:#?}"
+        );
+
+        let fn_hit = records
+            .iter()
+            .find(|rec| {
+                rec["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("8,500万人") && t.contains("AI-Ready"))
+            })
+            .expect("expected body chunk with attached AI-Ready footnote");
+        assert_eq!(fn_hit["doc_id"], "priority-policy-r8.md");
     }
 }

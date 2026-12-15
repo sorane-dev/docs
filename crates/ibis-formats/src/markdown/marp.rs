@@ -13,18 +13,43 @@ pub(super) fn enabled(metadata: &str) -> bool {
         .any(|(key, value)| key.eq_ignore_ascii_case("marp") && value.eq_ignore_ascii_case("true"))
 }
 
+fn parse_slide_length_emu(raw: &str) -> Option<i64> {
+    let s = raw.trim().to_ascii_lowercase();
+    if let Some(v) = s.strip_suffix("pt") {
+        v.trim().parse::<f64>().ok().filter(|n| *n > 0.0).map(|n| (n * 12_700.0).round() as i64)
+    } else if let Some(v) = s.strip_suffix("mm") {
+        v.trim().parse::<f64>().ok().filter(|n| *n > 0.0).map(|n| (n * 36_000.0).round() as i64)
+    } else if let Some(v) = s.strip_suffix("cm") {
+        v.trim().parse::<f64>().ok().filter(|n| *n > 0.0).map(|n| (n * 360_000.0).round() as i64)
+    } else if let Some(v) = s.strip_suffix("in") {
+        v.trim().parse::<f64>().ok().filter(|n| *n > 0.0).map(|n| (n * 914_400.0).round() as i64)
+    } else if let Some(v) = s.strip_suffix("px") {
+        v.trim().parse::<f64>().ok().filter(|n| *n > 0.0).map(|n| (n * 9_525.0).round() as i64)
+    } else {
+        s.parse::<f64>().ok().filter(|n| *n > 0.0).map(|n| (n * 9_525.0).round() as i64)
+    }
+}
+
 pub(super) fn size(metadata: &str) -> Option<EmuSize> {
     // 96 CSS pixels per inch, 914400 EMU per inch.
     let (_, preset) = metadata
         .lines()
         .filter_map(setting)
         .find(|(key, _)| *key == "size")?;
-    let width = match preset {
-        "16:9" => 1280,
-        "4:3" => 960,
-        _ => return None,
-    };
-    Some(EmuSize::new(width * 9525, 720 * 9525))
+    let low = preset.trim().to_ascii_lowercase().replace('_', "-");
+    match low.as_str() {
+        "16:9" => Some(EmuSize::new(1280 * 9525, 720 * 9525)),
+        "4:3" => Some(EmuSize::new(960 * 9525, 720 * 9525)),
+        "a4" | "a4-landscape" => Some(EmuSize::new(10_692_000, 7_560_000)),
+        "a4-portrait" => Some(EmuSize::new(7_560_000, 10_692_000)),
+        "b4-landscape" => Some(EmuSize::new(13_104_000, 9_252_000)),
+        _ => {
+            let (rw, rh) = preset.split_once(['x', '×', 'X'])?;
+            let w = parse_slide_length_emu(rw)?;
+            let h = parse_slide_length_emu(rh)?;
+            (w <= i64::from(i32::MAX) && h <= i64::from(i32::MAX)).then_some(EmuSize::new(w, h))
+        }
+    }
 }
 
 pub(super) fn comment_size(body: &str) -> Option<EmuSize> {
@@ -92,7 +117,11 @@ pub(super) fn heading_dividers(metadata: &str, body: &str) -> Vec<u8> {
 
 pub(super) fn size_preset(size: EmuSize) -> Option<&'static str> {
     let (width, height) = (i128::from(size.width), i128::from(size.height));
-    if width * 9 == height * 16 {
+    if size.width == 10_692_000 && size.height == 7_560_000 {
+        Some("A4-landscape")
+    } else if size.width == 7_560_000 && size.height == 10_692_000 {
+        Some("A4-portrait")
+    } else if width * 9 == height * 16 {
         Some("16:9")
     } else if width * 3 == height * 4 {
         Some("4:3")
@@ -163,6 +192,7 @@ fn is_directive(text: &str) -> bool {
                 | "lang"
                 | "transition"
                 | "layout"
+                | "density"
                 | "animate"
                 | "chart"
                 | "sensitivity"
@@ -362,6 +392,7 @@ pub(super) struct SlideDirectives {
     pub footer: Option<String>,
     pub theme: Option<String>,
     pub layout: Option<String>,
+    pub density: Option<String>,
     pub animate: Option<String>,
     pub chart: Option<String>,
     pub classes: Vec<String>,
@@ -382,6 +413,8 @@ pub(super) struct Directives {
     theme: Option<String>,
     layout: Option<String>,
     first_layout: Option<Option<String>>,
+    density: Option<String>,
+    first_density: Option<Option<String>>,
     animate: Option<String>,
     first_animate: Option<Option<String>>,
     chart: Option<String>,
@@ -407,6 +440,8 @@ impl Directives {
             theme: None,
             layout: None,
             first_layout: None,
+            density: None,
+            first_density: None,
             animate: None,
             first_animate: None,
             chart: None,
@@ -431,6 +466,8 @@ impl Directives {
                 "theme" => directives.theme = non_empty_opt(value),
                 "layout" => directives.layout = non_empty_opt(value),
                 "_layout" => directives.first_layout = Some(non_empty_opt(value)),
+                "density" => directives.density = non_empty_opt(value),
+                "_density" => directives.first_density = Some(non_empty_opt(value)),
                 "animate" => directives.animate = non_empty_opt(value),
                 "_animate" => directives.first_animate = Some(non_empty_opt(value)),
                 "chart" => directives.chart = non_empty_opt(value),
@@ -457,6 +494,7 @@ impl Directives {
         let mut spot_header = self.first_header.take();
         let mut spot_footer = self.first_footer.take();
         let mut spot_layout = self.first_layout.take();
+        let mut spot_density = self.first_density.take();
         let mut spot_animate = self.first_animate.take();
         let mut spot_chart = self.first_chart.take();
         let mut spot_classes = self.first_classes.take();
@@ -513,7 +551,7 @@ impl Directives {
                 }
                 let directive = (is_marp && is_directive(text))
                     || (!is_marp && text.lines().filter_map(setting).any(|(key, _)| {
-                        matches!(key.trim_start_matches('_'), "layout" | "class" | "header" | "footer" | "animate" | "chart")
+                        matches!(key.trim_start_matches('_'), "layout" | "density" | "class" | "header" | "footer" | "animate" | "chart")
                     }));
                 let note = text.strip_prefix("notes:").or_else(|| {
                     (is_marp && !text.starts_with("pptx-") && !directive).then_some(text)
@@ -538,6 +576,8 @@ impl Directives {
                             "theme" => self.theme = non_empty_opt(value),
                             "layout" => self.layout = non_empty_opt(value),
                             "_layout" => spot_layout = Some(non_empty_opt(value)),
+                            "density" => self.density = non_empty_opt(value),
+                            "_density" => spot_density = Some(non_empty_opt(value)),
                             "animate" => self.animate = non_empty_opt(value),
                             "_animate" => spot_animate = Some(non_empty_opt(value)),
                             "chart" => self.chart = non_empty_opt(value),
@@ -581,6 +621,7 @@ impl Directives {
             footer: spot_footer.unwrap_or_else(|| self.footer.clone()),
             theme: self.theme.clone(),
             layout: spot_layout.unwrap_or_else(|| self.layout.clone()),
+            density: spot_density.unwrap_or_else(|| self.density.clone()),
             animate: spot_animate.unwrap_or_else(|| self.animate.clone()),
             chart: spot_chart.unwrap_or_else(|| self.chart.clone()),
             classes,

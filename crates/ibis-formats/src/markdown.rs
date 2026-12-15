@@ -49,6 +49,7 @@ mod qr;
 mod shape_text;
 pub mod sorane_mark_bridge;
 pub(crate) mod slide_layout;
+mod overview_sheet;
 mod ascii_art;
 mod dynamic_slides;
 pub mod academic;
@@ -13540,6 +13541,11 @@ pub fn open_markdown_presentation_with_in_memory_assets(
         && let Some(size) = marp::comment_size(body).or_else(|| frontmatter.and_then(marp::size))
     {
         opened.presentation.slide_size = size;
+    } else if let Some(size) = frontmatter
+        .and_then(marp::size)
+        .filter(|s| s.width != 10_692_000 || frontmatter.is_some_and(|fm| fm.to_ascii_lowercase().contains("landscape") || fm.contains('x') || fm.contains('×')))
+    {
+        opened.presentation.slide_size = size;
     } else if let Some(size) = ds_theme.as_ref().and_then(|theme| theme.slide_size) {
         opened.presentation.slide_size = size;
     }
@@ -13627,6 +13633,7 @@ pub fn open_markdown_presentation_with_in_memory_assets(
             footer,
             theme,
             layout,
+            density,
             animate,
             chart,
             classes,
@@ -13763,6 +13770,9 @@ pub fn open_markdown_presentation_with_in_memory_assets(
                 slide_size,
                 slide_title,
                 layout_hint,
+                density_sheet: density
+                    .as_deref()
+                    .is_some_and(|d| matches!(d.trim().to_ascii_lowercase().as_str(), "sheet" | "high" | "dense" | "overview")),
                 animate_mode,
                 chart_hint: chart.as_deref(),
                 palette: &palette,
