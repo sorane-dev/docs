@@ -33,6 +33,8 @@ pub struct ToolDef {
 pub struct Backend {
     /// The tools for a screen: `"docx"`, `"xlsx"` or `"pptx"`.
     pub definitions: fn(&str) -> Vec<ToolDef>,
+    /// Look up one tool by its name (used to re-attach discovered or previously called tools to `Target.tools`).
+    pub definition: fn(&str) -> Option<ToolDef>,
     /// The lines that tell the AI the tools of a screen it was not given with their arguments (the category in brackets, the name, one sentence): they go with the system words.
     pub guide: fn(&str) -> String,
     /// The names of every tool that changes something (the AI is told about the two that find tools; it calls the others by the names it found, and they wait for 適用 as well).
@@ -52,6 +54,11 @@ pub fn register(backend: Backend) {
 /// The tools for a screen (none until the app has registered).
 pub fn definitions(screen: &str) -> Vec<ToolDef> {
     BACKEND.get().map(|b| (b.definitions)(screen)).unwrap_or_default()
+}
+
+/// Look up a single tool's definition by name (`None` if unregistered or unavailable to the AI).
+pub fn definition(name: &str) -> Option<ToolDef> {
+    BACKEND.get().and_then(|b| (b.definition)(name))
 }
 
 /// The guide to a screen's tools (none until the app has registered).

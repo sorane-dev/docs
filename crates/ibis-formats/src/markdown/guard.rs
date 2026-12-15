@@ -85,7 +85,9 @@ fn is_dialect(events: &[Event<'_>], unit: &str, images_load: bool) -> bool {
             Event::Start(Tag::BlockQuote(Some(_))) => return true,
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
                 let lang = info.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-                if matches!(lang.as_str(), "math" | "latex" | "tex" | "chart" | "mermaid" | "plantuml" | "puml") {
+                if matches!(lang.as_str(), "math" | "latex" | "tex" | "chart" | "mermaid" | "plantuml" | "puml")
+                    || super::sorane_mark_bridge::is_dialect_fence(info)
+                {
                     return true;
                 }
             }

@@ -35,6 +35,9 @@ impl BaseEditor {
         if format == DocxConvertFormat::Docx && !self.sync_markdown_source_if_dirty(cx) {
             return;
         }
+        if format == DocxConvertFormat::Html && self.is_markdown_path() {
+            let _ = self.sync_markdown_source_if_dirty(cx);
+        }
         #[cfg(not(target_family = "wasm"))]
         if format == DocxConvertFormat::Docx {
             let (stem, _) = self.name_parts();
@@ -55,17 +58,20 @@ impl BaseEditor {
             cx.spawn_in(window, async move |editor, cx| {
                 let Ok(Ok(Some(path))) = picked.await else { return };
                 if format == DocxConvertFormat::Html {
-                    // The page with its charts and SmartArt as pictures: `--export html` of the document (#208), the way of the presentation and the workbook; without the program, the text page below.
-                    let job = editor.update(cx, |editor, _| editor.write_html_with_pictures(path.clone(), None)).ok().and_then(Result::ok);
-                    if let Some(job) = job {
-                        let result = cx.background_executor().spawn(async move { job() }).await;
-                        let _ = editor.update_in(cx, |editor, _, cx| {
-                            match result {
-                                Ok(written) => editor.set_status(format!("{}: {}", text("docx.convert.exported"), written.display()), cx),
-                                Err(error) => editor.tell_save_failure(&error, cx),
-                            }
-                        });
-                        return;
+                    let is_markdown = editor.update(cx, |editor, _| editor.is_markdown_path()).unwrap_or(false);
+                    if !is_markdown {
+                        // The page with its charts and SmartArt as pictures: `--export html` of the document (#208), the way of the presentation and the workbook; without the program, the text page below.
+                        let job = editor.update(cx, |editor, _| editor.write_html_with_pictures(path.clone(), None)).ok().and_then(Result::ok);
+                        if let Some(job) = job {
+                            let result = cx.background_executor().spawn(async move { job() }).await;
+                            let _ = editor.update_in(cx, |editor, _, cx| {
+                                match result {
+                                    Ok(written) => editor.set_status(format!("{}: {}", text("docx.convert.exported"), written.display()), cx),
+                                    Err(error) => editor.tell_save_failure(&error, cx),
+                                }
+                            });
+                            return;
+                        }
                     }
                 }
                 let _ = editor.update_in(cx, |editor, _, cx| {
@@ -85,7 +91,7 @@ impl BaseEditor {
                 DocxConvertFormat::Docx => crate::shell::web::mime_for_file_name(&name),
                 _ => "application/octet-stream",
             };
-            if format == DocxConvertFormat::Html && self.presentation().flow.is_some() {
+            if format == DocxConvertFormat::Html && !self.is_markdown_path() && self.presentation().flow.is_some() {
                 // The charts and SmartArt as pictures drawn in this window into textures (`shell::html_raster`, #208).
                 let presentation = self.presentation().clone();
                 self.html_with_pictures(
@@ -140,6 +146,37 @@ impl BaseEditor {
     fn document_export_bytes(&self, format: DocxConvertFormat) -> Result<Vec<u8>, String> {
         match format {
             DocxConvertFormat::Markdown if self.is_markdown_path() => self.current_bytes(),
+            DocxConvertFormat::Html if self.is_markdown_path() => {
+                let bytes = self.current_bytes()?;
+                if !ibis_formats::markdown::is_presentation_markdown(&bytes)
+                    && !ibis_formats::markdown::is_workbook_markdown(&bytes)
+                    && let Ok(source) = std::str::from_utf8(&bytes)
+                {
+                    let (stem, _) = self.name_parts();
+                    #[cfg(not(target_family = "wasm"))]
+                    let file_path = self.file_path();
+                    #[cfg(not(target_family = "wasm"))]
+                    let base_dir = file_path.as_deref().and_then(Path::parent);
+                    #[cfg(target_family = "wasm")]
+                    let base_dir: Option<&Path> = None;
+                    #[cfg(not(target_family = "wasm"))]
+                    let system_dir = ibis_office_base::app_data::design_systems_dir();
+                    #[cfg(target_family = "wasm")]
+                    let system_dir: Option<std::path::PathBuf> = None;
+                    let out = ibis_formats::markdown::render_markdown_to_html(
+                        source,
+                        &ibis_formats::markdown::MarkdownHtmlOptions {
+                            title: Some(&stem),
+                            base_dir,
+                            system_design_systems_dir: system_dir.as_deref(),
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(|error| error.to_string())?;
+                    return Ok(out.html.into_bytes());
+                }
+                export_docx_format(self.presentation(), format).map_err(|error| error.to_string())
+            }
             DocxConvertFormat::Docx if self.is_markdown_path() => {
                 let source = self.source.as_ref().ok_or_else(|| text("_shell.this-file-cannot-be-saved-yet").to_string())?;
                 let mut presentation = self.presentation().clone();

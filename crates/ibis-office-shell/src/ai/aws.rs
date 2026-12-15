@@ -1301,10 +1301,12 @@ pub fn save_sso_token(
 // ---------------------------------------------------------------------------------------------------------------------------------
 // The answer
 
-/// One frame of `application/vnd.amazon.eventstream`: the `:event-type` (or `:exception-type`) header and the payload.
+/// One frame of `application/vnd.amazon.eventstream`: the `:event-type` (or `:exception-type` / `:error-code`), `:message-type`, `:error-message` headers and the payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
     pub kind: String,
+    pub message_type: String,
+    pub error_message: Option<String>,
     pub payload: Vec<u8>,
 }
 
@@ -1318,31 +1320,85 @@ pub fn take_frames(buffer: &mut Vec<u8>) -> Vec<Frame> {
         }
         let total = u32::from_be_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]) as usize;
         let headers_len = u32::from_be_bytes([buffer[4], buffer[5], buffer[6], buffer[7]]) as usize;
-        if total < 16 || buffer.len() < total {
+        if total < 16 || headers_len > total - 16 || buffer.len() < total {
             break;
         }
-        let headers = &buffer[12..12 + headers_len.min(total - 16)];
-        let payload = buffer[12 + headers_len.min(total - 16)..total - 4].to_vec();
+        let headers = &buffer[12..12 + headers_len];
+        let payload = buffer[12 + headers_len..total - 4].to_vec();
         let mut kind = String::new();
-        let mut at = 0;
+        let mut message_type = String::new();
+        let mut error_message = None;
+        let mut at = 0usize;
         while at < headers.len() {
             let name_len = headers[at] as usize;
-            let name = String::from_utf8_lossy(headers.get(at + 1..at + 1 + name_len).unwrap_or_default()).into_owned();
-            at += 1 + name_len;
-            let value_type = headers.get(at).copied().unwrap_or(0);
             at += 1;
-            // Type 7 is a string (a 16-bit length, then the bytes); the other types are not read: the frame's headers are strings.
-            if value_type != 7 {
-                break;
-            }
-            let len = headers.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize).unwrap_or(0);
-            let value = String::from_utf8_lossy(headers.get(at + 2..at + 2 + len).unwrap_or_default()).into_owned();
-            at += 2 + len;
-            if name == ":event-type" || name == ":exception-type" {
-                kind = value;
+            let Some(name_end) = at.checked_add(name_len) else { break };
+            let Some(name_bytes) = headers.get(at..name_end) else { break };
+            let name = String::from_utf8_lossy(name_bytes).into_owned();
+            at = name_end;
+            let Some(&value_type) = headers.get(at) else { break };
+            at += 1;
+            match value_type {
+                // 0: bool true, 1: bool false (0-byte payload)
+                0 | 1 => {}
+                // 2: int8
+                2 => {
+                    let Some(next) = at.checked_add(1).filter(|&n| n <= headers.len()) else { break };
+                    at = next;
+                }
+                // 3: int16
+                3 => {
+                    let Some(next) = at.checked_add(2).filter(|&n| n <= headers.len()) else { break };
+                    at = next;
+                }
+                // 4: int32
+                4 => {
+                    let Some(next) = at.checked_add(4).filter(|&n| n <= headers.len()) else { break };
+                    at = next;
+                }
+                // 5: int64, 8: timestamp
+                5 | 8 => {
+                    let Some(next) = at.checked_add(8).filter(|&n| n <= headers.len()) else { break };
+                    at = next;
+                }
+                // 9: uuid
+                9 => {
+                    let Some(next) = at.checked_add(16).filter(|&n| n <= headers.len()) else { break };
+                    at = next;
+                }
+                // 6: byte array (2-byte big-endian length + bytes)
+                6 => {
+                    let Some(len_end) = at.checked_add(2) else { break };
+                    let Some(len_bytes) = headers.get(at..len_end) else { break };
+                    let len = u16::from_be_bytes([len_bytes[0], len_bytes[1]]) as usize;
+                    let Some(next) = len_end.checked_add(len).filter(|&n| n <= headers.len()) else { break };
+                    at = next;
+                }
+                // 7: UTF-8 string (2-byte big-endian length + bytes)
+                7 => {
+                    let Some(len_end) = at.checked_add(2) else { break };
+                    let Some(len_bytes) = headers.get(at..len_end) else { break };
+                    let len = u16::from_be_bytes([len_bytes[0], len_bytes[1]]) as usize;
+                    let Some(next) = len_end.checked_add(len) else { break };
+                    let Some(val_bytes) = headers.get(len_end..next) else { break };
+                    let value = String::from_utf8_lossy(val_bytes).into_owned();
+                    at = next;
+                    match name.as_str() {
+                        ":event-type" | ":exception-type" => kind = value,
+                        ":message-type" => message_type = value,
+                        ":error-code" => {
+                            if kind.is_empty() {
+                                kind = value;
+                            }
+                        }
+                        ":error-message" => error_message = Some(value),
+                        _ => {}
+                    }
+                }
+                _ => break,
             }
         }
-        out.push(Frame { kind, payload });
+        out.push(Frame { kind, message_type, error_message, payload });
         buffer.drain(..total);
     }
     out
@@ -1357,10 +1413,30 @@ pub fn converse_text(frame: &Frame) -> Option<String> {
     value.pointer("/delta/text").and_then(|t| t.as_str()).map(str::to_string)
 }
 
+fn format_stream_error(kind: &str, msg: &str) -> String {
+    if !kind.is_empty() && msg != kind && !msg.contains(kind) {
+        format!("{kind}: {msg}")
+    } else {
+        msg.to_string()
+    }
+}
+
 /// What a frame of `converse-stream` says, as the pieces of the answer (`chat.rs`).
 pub fn converse_pieces(frame: &Frame) -> Vec<super::chat::Piece> {
     use super::chat::Piece;
     let value: serde_json::Value = serde_json::from_slice(&frame.payload).unwrap_or_default();
+    let payload_msg = value
+        .get("message")
+        .or_else(|| value.get("Message"))
+        .and_then(|m| m.as_str())
+        .filter(|s| !s.is_empty());
+    if frame.message_type == "exception" || frame.message_type == "error" {
+        let msg = payload_msg
+            .or_else(|| frame.error_message.as_deref().filter(|s| !s.is_empty()))
+            .or_else(|| (!frame.kind.is_empty()).then_some(frame.kind.as_str()))
+            .unwrap_or("Bedrock stream error");
+        return vec![Piece::Failed(format_stream_error(&frame.kind, msg))];
+    }
     let index = value.get("contentBlockIndex").and_then(|i| i.as_u64()).unwrap_or(0) as usize;
     match frame.kind.as_str() {
         "contentBlockDelta" => {
@@ -1368,8 +1444,12 @@ pub fn converse_pieces(frame: &Frame) -> Vec<super::chat::Piece> {
             if let Some(text) = value.pointer("/delta/text").and_then(|t| t.as_str()).filter(|t| !t.is_empty()) {
                 out.push(Piece::Text(text.to_string()));
             }
-            if let Some(input) = value.pointer("/delta/toolUse/input").and_then(|t| t.as_str()) {
-                out.push(Piece::Call { index, id: None, name: None, args: input.to_string() });
+            if let Some(tool_input) = value.pointer("/delta/toolUse/input") {
+                if let Some(input) = tool_input.as_str() {
+                    out.push(Piece::Call { index, id: None, name: None, args: input.to_string() });
+                } else if tool_input.is_object() {
+                    out.push(Piece::Call { index, id: None, name: None, args: tool_input.to_string() });
+                }
             }
             out
         }
@@ -1377,8 +1457,18 @@ pub fn converse_pieces(frame: &Frame) -> Vec<super::chat::Piece> {
             Some(tool) => vec![Piece::Call { index, id: tool.get("toolUseId").and_then(|t| t.as_str()).map(str::to_string), name: tool.get("name").and_then(|t| t.as_str()).map(str::to_string), args: String::new() }],
             None => Vec::new(),
         },
-        "messageStop" => vec![Piece::Done],
-        kind if kind.ends_with("Exception") => vec![Piece::Failed(value.get("message").and_then(|m| m.as_str()).unwrap_or(kind).to_string())],
+        "messageStop" => match value.get("stopReason").and_then(|s| s.as_str()) {
+            Some(reason @ ("malformed_tool_use" | "malformed_model_output" | "content_filtered" | "guardrail_intervened" | "model_context_window_exceeded")) => {
+                vec![Piece::Failed(format!("Bedrock stopped generating (stopReason: {reason})"))]
+            }
+            _ => vec![Piece::Done],
+        },
+        kind if kind.ends_with("Exception") || kind.ends_with("Error") => {
+            let msg = payload_msg
+                .or_else(|| frame.error_message.as_deref().filter(|s| !s.is_empty()))
+                .unwrap_or(kind);
+            vec![Piece::Failed(format_stream_error(kind, msg))]
+        }
         _ => Vec::new(),
     }
 }
@@ -1386,6 +1476,12 @@ pub fn converse_pieces(frame: &Frame) -> Vec<super::chat::Piece> {
 /// The region a Bedrock connection signs for: the one typed, else `AWS_REGION` or `AWS_DEFAULT_REGION`, else the profile's `region`, else `us-east-1`.
 pub fn region_or_default(typed: &str, source: &dyn AwsSource) -> String {
     region_for_profile(typed, "", source)
+}
+
+fn base_path_prefix(base: &super::connection::CheckedUrl) -> &str {
+    let after_scheme = base.url.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+    let tail = after_scheme.strip_prefix(&base.host_port).unwrap_or("");
+    tail.split(['?', '#']).next().unwrap_or("").trim_end_matches('/')
 }
 
 /// The signed request of one Bedrock operation (`converse-stream`, `converse`): the credentials are resolved now (the environment, the profile, STS `AssumeRole`, the SSO login),
@@ -1402,14 +1498,20 @@ pub(crate) fn bedrock_request(
     now_secs: u64,
     source: &dyn AwsSource,
 ) -> Result<super::client::Request, CredentialsError> {
+    let op_path = format!("/model/{}/{operation}", encode_segment(model));
+    let prefix = base.url.trim_end_matches('/');
     // A Bedrock API key (`AWS_BEARER_TOKEN_BEDROCK`): sent as a bearer token when no explicit profile is selected.
     if profile.trim().is_empty()
         && let Some(token) = source.var("AWS_BEARER_TOKEN_BEDROCK")
     {
-        let path = format!("/model/{}/{operation}", encode_segment(model));
-        let headers = vec![("Content-Type".to_string(), "application/json".to_string()), ("Authorization".to_string(), format!("Bearer {token}"))];
-        let prefix = base.url.trim_end_matches('/').to_string();
-        return Ok(super::client::Request { method: "POST", url: format!("{prefix}{path}"), headers, body: Some(body), max_seconds: 300, stream });
+        let mut headers = vec![
+            ("Content-Type".to_string(), "application/json".to_string()),
+            ("Authorization".to_string(), format!("Bearer {token}")),
+        ];
+        if stream {
+            headers.push(("Accept".to_string(), "application/vnd.amazon.eventstream".to_string()));
+        }
+        return Ok(super::client::Request { method: "POST", url: format!("{prefix}{op_path}"), headers, body: Some(body), max_seconds: 300, stream });
     }
     let http = |method: &str, url: &str, headers: &[(String, String)], req_body: Option<&[u8]>| -> Result<(u32, String), String> {
         #[cfg(not(target_family = "wasm"))]
@@ -1424,13 +1526,39 @@ pub(crate) fn bedrock_request(
     };
     let explicit = (!profile.trim().is_empty()).then_some(profile);
     let credentials = resolve_for_profile(source, explicit, &http, now_secs)?;
-    let path = format!("/model/{}/{operation}", encode_segment(model));
+    let full_path = format!("{}{op_path}", base_path_prefix(base));
     let host = canonical_host(base);
-    let signed = sign_v4("POST", &host, &path, "", &[("content-type", "application/json")], body.as_bytes(), region, "bedrock", &credentials, &amz_date(now_secs));
     let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+    let signed = if stream {
+        headers.push(("Accept".to_string(), "application/vnd.amazon.eventstream".to_string()));
+        sign_v4(
+            "POST",
+            &host,
+            &full_path,
+            "",
+            &[("accept", "application/vnd.amazon.eventstream"), ("content-type", "application/json")],
+            body.as_bytes(),
+            region,
+            "bedrock",
+            &credentials,
+            &amz_date(now_secs),
+        )
+    } else {
+        sign_v4(
+            "POST",
+            &host,
+            &full_path,
+            "",
+            &[("content-type", "application/json")],
+            body.as_bytes(),
+            region,
+            "bedrock",
+            &credentials,
+            &amz_date(now_secs),
+        )
+    };
     headers.extend(signed);
-    let prefix = base.url.trim_end_matches('/').to_string();
-    Ok(super::client::Request { method: "POST", url: format!("{prefix}{path}"), headers, body: Some(body), max_seconds: 300, stream })
+    Ok(super::client::Request { method: "POST", url: format!("{prefix}{op_path}"), headers, body: Some(body), max_seconds: 300, stream })
 }
 
 #[cfg(test)]
@@ -1611,9 +1739,10 @@ mod tests {
         assert_eq!(request.path, "/model/anthropic.claude-test-v1%3A0/converse-stream");
         let header = |name: &str| request.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone());
         assert_eq!(header("x-amz-security-token").as_deref(), Some("TOKEN-TEST"));
+        assert_eq!(header("accept").as_deref(), Some("application/vnd.amazon.eventstream"));
         // The signature is the one the keys make for what was received.
         let credentials = AwsCredentials { access_key: "AKIDTEST".into(), secret_key: "SECRET-TEST-KEY-9".into(), session_token: Some("TOKEN-TEST".into()) };
-        let expected = sign_v4("POST", &header("host").unwrap(), &request.path, "", &[("content-type", "application/json")], request.body.as_bytes(), "ap-northeast-1", "bedrock", &credentials, &header("x-amz-date").unwrap());
+        let expected = sign_v4("POST", &header("host").unwrap(), &request.path, "", &[("accept", "application/vnd.amazon.eventstream"), ("content-type", "application/json")], request.body.as_bytes(), "ap-northeast-1", "bedrock", &credentials, &header("x-amz-date").unwrap());
         assert_eq!(header("authorization"), expected.iter().find(|(k, _)| k == "Authorization").map(|(_, v)| v.clone()), "the signature");
         assert!(!request.headers.iter().any(|(_, v)| v.contains("SECRET-TEST-KEY-9")) && !request.body.contains("SECRET-TEST-KEY-9"), "the secret key is nowhere in the request");
         // A tool call.
@@ -2115,5 +2244,285 @@ sso_region = ap-northeast-1
         assert_eq!(cache["accessToken"], "final-tok");
         assert_eq!(cache["refreshToken"], "final-ref");
         assert_eq!(cache["clientId"], "cid");
+    }
+
+    #[test]
+    fn take_frames_skips_non_string_header_value_types() {
+        fn push_header(headers: &mut Vec<u8>, name: &str, value_type: u8, value_bytes: &[u8]) {
+            headers.push(name.len() as u8);
+            headers.extend_from_slice(name.as_bytes());
+            headers.push(value_type);
+            headers.extend_from_slice(value_bytes);
+        }
+        fn build(headers: &[u8], payload: &str) -> Vec<u8> {
+            let total = 12 + headers.len() + payload.len() + 4;
+            let mut out = Vec::new();
+            out.extend_from_slice(&(total as u32).to_be_bytes());
+            out.extend_from_slice(&(headers.len() as u32).to_be_bytes());
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            out.extend_from_slice(headers);
+            out.extend_from_slice(payload.as_bytes());
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            out
+        }
+        let mut h1 = Vec::new();
+        push_header(&mut h1, ":btrue", 0, &[]);
+        push_header(&mut h1, ":bfalse", 1, &[]);
+        push_header(&mut h1, ":i8", 2, &[7]);
+        push_header(&mut h1, ":i16", 3, &[0, 9]);
+        push_header(&mut h1, ":i32", 4, &[0, 0, 0, 11]);
+        push_header(&mut h1, ":i64", 5, &[0, 0, 0, 0, 0, 0, 0, 12]);
+        push_header(&mut h1, ":bytes", 6, &[0, 2, 0xaa, 0xbb]);
+        push_header(&mut h1, ":ts", 8, &[0, 0, 0, 0, 0, 0, 0, 13]);
+        push_header(&mut h1, ":uuid", 9, &[1u8; 16]);
+        for (name, val) in [(":message-type", "event"), (":event-type", "contentBlockDelta")] {
+            let mut v = Vec::new();
+            v.extend_from_slice(&(val.len() as u16).to_be_bytes());
+            v.extend_from_slice(val.as_bytes());
+            push_header(&mut h1, name, 7, &v);
+        }
+        let mut h2 = Vec::new();
+        push_header(&mut h2, ":ts", 8, &[0u8; 8]);
+        for (name, val) in [(":message-type", "error"), (":error-code", "throttlingException"), (":error-message", "slow down")] {
+            let mut v = Vec::new();
+            v.extend_from_slice(&(val.len() as u16).to_be_bytes());
+            v.extend_from_slice(val.as_bytes());
+            push_header(&mut h2, name, 7, &v);
+        }
+        let mut buf = build(&h1, r#"{"delta":{"text":"ok"}}"#);
+        buf.extend(build(&h2, "{}"));
+        let frames = take_frames(&mut buf);
+        assert!(buf.is_empty());
+        assert_eq!(frames.len(), 2);
+        assert_eq!((frames[0].message_type.as_str(), frames[0].kind.as_str()), ("event", "contentBlockDelta"));
+        assert_eq!(converse_text(&frames[0]).as_deref(), Some("ok"));
+        assert_eq!(
+            (frames[1].message_type.as_str(), frames[1].kind.as_str(), frames[1].error_message.as_deref()),
+            ("error", "throttlingException", Some("slow down"))
+        );
+    }
+
+    #[test]
+    fn converse_pieces_handles_errors_abnormal_stops_and_object_tool_input() {
+        use super::super::chat::Piece;
+        let err_frame = Frame {
+            kind: "throttlingException".into(),
+            message_type: "error".into(),
+            error_message: Some("slow down".into()),
+            payload: b"{}".to_vec(),
+        };
+        assert_eq!(converse_pieces(&err_frame), vec![Piece::Failed("throttlingException: slow down".into())]);
+
+        let exc_frame = Frame {
+            kind: "validationException".into(),
+            message_type: "exception".into(),
+            error_message: None,
+            payload: br#"{"message":"bad turn order"}"#.to_vec(),
+        };
+        assert_eq!(converse_pieces(&exc_frame), vec![Piece::Failed("validationException: bad turn order".into())]);
+
+        for reason in ["malformed_tool_use", "malformed_model_output", "content_filtered", "guardrail_intervened", "model_context_window_exceeded"] {
+            let stop = Frame {
+                kind: "messageStop".into(),
+                message_type: "event".into(),
+                error_message: None,
+                payload: format!(r#"{{"stopReason":"{reason}"}}"#).into_bytes(),
+            };
+            match converse_pieces(&stop).as_slice() {
+                [Piece::Failed(msg)] => assert!(msg.contains(reason), "{msg}"),
+                other => panic!("expected failure for {reason}, got {other:?}"),
+            }
+        }
+        for ok_reason in ["end_turn", "tool_use"] {
+            let stop = Frame {
+                kind: "messageStop".into(),
+                message_type: "event".into(),
+                error_message: None,
+                payload: format!(r#"{{"stopReason":"{ok_reason}"}}"#).into_bytes(),
+            };
+            assert_eq!(converse_pieces(&stop), vec![Piece::Done]);
+        }
+
+        let obj_delta = Frame {
+            kind: "contentBlockDelta".into(),
+            message_type: "event".into(),
+            error_message: None,
+            payload: br#"{"contentBlockIndex":2,"delta":{"toolUse":{"input":{"sheet":"S1"}}}}"#.to_vec(),
+        };
+        assert_eq!(
+            converse_pieces(&obj_delta),
+            vec![Piece::Call { index: 2, id: None, name: None, args: r#"{"sheet":"S1"}"#.into() }]
+        );
+    }
+
+    #[test]
+    fn bedrock_request_signs_custom_path_prefix_and_stream_accept() {
+        let _env = crate::test_env::settings_folder();
+        let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let src = MemAws::new(
+            vec![("AWS_ACCESS_KEY_ID", "AKIDPREFIX"), ("AWS_SECRET_ACCESS_KEY", "SECRET-PREFIX-KEY")],
+            vec![],
+        );
+        let base = super::super::connection::CheckedUrl {
+            url: "https://proxy.example.com/bedrock/prod".into(),
+            host_port: "proxy.example.com".into(),
+            host: "proxy.example.com".into(),
+            private_network: false,
+        };
+        let req_stream = bedrock_request(&base, "m:1", "converse-stream", "us-east-1", "", "{}".into(), true, 1_767_225_600, &src).unwrap();
+        assert_eq!(req_stream.url, "https://proxy.example.com/bedrock/prod/model/m%3A1/converse-stream");
+        let h_stream = |name: &str| req_stream.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone());
+        assert_eq!(h_stream("accept").as_deref(), Some("application/vnd.amazon.eventstream"));
+        let creds = AwsCredentials { access_key: "AKIDPREFIX".into(), secret_key: "SECRET-PREFIX-KEY".into(), session_token: None };
+        let expected_stream = sign_v4(
+            "POST",
+            "proxy.example.com",
+            "/bedrock/prod/model/m%3A1/converse-stream",
+            "",
+            &[("accept", "application/vnd.amazon.eventstream"), ("content-type", "application/json")],
+            b"{}",
+            "us-east-1",
+            "bedrock",
+            &creds,
+            &h_stream("x-amz-date").unwrap(),
+        );
+        assert_eq!(h_stream("authorization"), expected_stream.iter().find(|(k, _)| k == "Authorization").map(|(_, v)| v.clone()));
+
+        let req_sync = bedrock_request(&base, "m:1", "converse", "us-east-1", "", "{}".into(), false, 1_767_225_600, &src).unwrap();
+        assert!(!req_sync.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("accept")));
+        let h_sync = |name: &str| req_sync.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone());
+        let expected_sync = sign_v4(
+            "POST",
+            "proxy.example.com",
+            "/bedrock/prod/model/m%3A1/converse",
+            "",
+            &[("content-type", "application/json")],
+            b"{}",
+            "us-east-1",
+            "bedrock",
+            &creds,
+            &h_sync("x-amz-date").unwrap(),
+        );
+        assert_eq!(h_sync("authorization"), expected_sync.iter().find(|(k, _)| k == "Authorization").map(|(_, v)| v.clone()));
+    }
+
+    #[test]
+    fn chat_start_bedrock_stream_failures_surface_explicit_errors() {
+        let _env = crate::test_env::settings_folder();
+        let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::ai::chat::{self, ChatMsg, Item, Target};
+        use crate::ai::client::fake::{FakeAi, Recorded};
+        use crate::ai::connection::Service;
+        use std::sync::Arc;
+        // SAFETY: tests mutating AWS_* environment variables hold `ENV`.
+        unsafe {
+            std::env::set_var("AWS_ACCESS_KEY_ID", "AKIDERR");
+            std::env::set_var("AWS_SECRET_ACCESS_KEY", "SECRET-ERR-KEY");
+            std::env::set_var("AWS_SESSION_TOKEN", "TOK-ERR");
+            std::env::remove_var("AWS_PROFILE");
+            std::env::remove_var("AWS_BEARER_TOKEN_BEDROCK");
+        }
+        let header_frame = |headers: &[(&str, &str)], payload: &str| {
+            let mut raw_h = Vec::new();
+            for (name, val) in headers {
+                raw_h.push(name.len() as u8);
+                raw_h.extend_from_slice(name.as_bytes());
+                raw_h.push(7);
+                raw_h.extend_from_slice(&(val.len() as u16).to_be_bytes());
+                raw_h.extend_from_slice(val.as_bytes());
+            }
+            let total = 12 + raw_h.len() + payload.len() + 4;
+            let mut out = Vec::new();
+            out.extend_from_slice(&(total as u32).to_be_bytes());
+            out.extend_from_slice(&(raw_h.len() as u32).to_be_bytes());
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            out.extend_from_slice(&raw_h);
+            out.extend_from_slice(payload.as_bytes());
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            out
+        };
+        let run_case = |bytes: Vec<u8>| {
+            let fake = FakeAi::start_bytes(Arc::new(move |_: &Recorded| (200, bytes.clone(), vec![])));
+            let target = Target {
+                service: Service::Bedrock,
+                base_url: fake.url(),
+                model: "anthropic.claude-test-v1:0".into(),
+                key: String::new(),
+                tools: Vec::new(),
+                guide: String::new(),
+                web_search: false,
+                region: "ap-northeast-1".into(),
+                aws_profile: String::new(),
+                openai: Default::default(),
+                host: None,
+            };
+            let stream = chat::start(&target, &[ChatMsg::user("hello")]).unwrap();
+            let mut texts = String::new();
+            let mut saw_done = false;
+            let mut err = None;
+            while let Ok(item) = stream.rx.recv_timeout(std::time::Duration::from_secs(20)) {
+                match item {
+                    Item::Text(t) => texts.push_str(&t),
+                    Item::Done(_) => {
+                        saw_done = true;
+                        break;
+                    }
+                    Item::Error(e) => {
+                        err = Some(e);
+                        break;
+                    }
+                }
+            }
+            (texts, saw_done, err)
+        };
+
+        // 1) Truncated / non-eventstream 200 body.
+        let (_, done, err) = run_case(b"not-eventstream".to_vec());
+        assert!(!done);
+        let err = err.expect("truncated body must error");
+        assert_eq!(err.summary, "shell.ai.error.service");
+        assert!(err.detail.contains("before messageStop"), "{}", err.detail);
+
+        // 2) Empty messageStop without text or tool calls.
+        let (_, done, err) = run_case(event_frame("messageStop", r#"{"stopReason":"end_turn"}"#));
+        assert!(!done);
+        let err = err.expect("empty stream must error");
+        assert_eq!(err.summary, "shell.ai.error.service");
+        assert!(err.detail.contains("empty response"), "{}", err.detail);
+
+        // 3) Partial text + truncated tool call without messageStop must error rather than emit incomplete Item::Done.
+        let mut partial = event_frame("contentBlockDelta", r#"{"contentBlockIndex":0,"delta":{"text":"途中"}}"#);
+        partial.extend(event_frame("contentBlockStart", r#"{"contentBlockIndex":1,"start":{"toolUse":{"toolUseId":"tu-1","name":"docx_replace_text"}}}"#));
+        partial.extend(event_frame("contentBlockDelta", r#"{"contentBlockIndex":1,"delta":{"toolUse":{"input":"{\"old\":"}}}"#));
+        let (texts, done, err) = run_case(partial);
+        assert_eq!(texts, "途中");
+        assert!(!done);
+        assert_eq!(err.expect("missing messageStop must error").summary, "shell.ai.error.service");
+
+        // 4) Abnormal messageStop stopReason.
+        let mut malformed = event_frame("contentBlockStart", r#"{"contentBlockIndex":0,"start":{"toolUse":{"toolUseId":"tu-1","name":"docx_replace_text"}}}"#);
+        malformed.extend(event_frame("messageStop", r#"{"stopReason":"malformed_tool_use"}"#));
+        let (_, done, err) = run_case(malformed);
+        assert!(!done);
+        let err = err.expect("malformed_tool_use must error");
+        assert!(err.detail.contains("malformed_tool_use"), "{}", err.detail);
+
+        // 5) `:message-type = error` frame.
+        let err_frame = header_frame(
+            &[(":message-type", "error"), (":error-code", "throttlingException"), (":error-message", "Rate exceeded")],
+            "{}",
+        );
+        let (_, done, err) = run_case(err_frame);
+        assert!(!done);
+        let err = err.expect(":message-type error must surface");
+        assert_eq!(err.summary, "shell.ai.error.service");
+        assert!(err.detail.contains("throttlingException") && err.detail.contains("Rate exceeded"), "{}", err.detail);
+
+        // SAFETY: as above.
+        unsafe {
+            for name in ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"] {
+                std::env::remove_var(name);
+            }
+        }
     }
 }

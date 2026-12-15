@@ -415,7 +415,13 @@ fn fake_seeing(brain: Arc<dyn Fn(&Value, &str, &[String]) -> Option<(String, Val
 fn route(body: &Value, results: &[String], target: &str, args: &Value) -> Option<(String, Value)> {
     let told = body["tools"].as_array().is_some_and(|t| t.iter().any(|t| t["function"]["name"] == target));
     if told {
-        return results.is_empty().then(|| (target.to_string(), args.clone()));
+        let messages = body["messages"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let last_user = messages.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
+        let already_called = messages[last_user..].iter().any(|m| {
+            m["role"] == "assistant"
+                && m["tool_calls"].as_array().is_some_and(|calls| calls.iter().any(|c| c["function"]["name"] == target))
+        });
+        return (!already_called).then(|| (target.to_string(), args.clone()));
     }
     let system = body["messages"][0]["content"].as_str().unwrap_or("");
     let named = system.lines().find(|l| l.contains(&format!(" {target}:"))).and_then(|l| l.strip_prefix('[')).and_then(|l| l.split(']').next()).map(str::to_string);

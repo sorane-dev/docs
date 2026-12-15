@@ -123,9 +123,19 @@ fn order_categories(result: &mut Value, screen: Option<&str>) {
     list.sort_by_key(rank);
 }
 
+fn definition(name: &str) -> Option<ToolDef> {
+    let tool = catalog().iter().find(|t| t.name == name).filter(|t| !NOT_FOR_THE_AI.contains(&t.name))?;
+    Some(ToolDef {
+        name: tool.name.to_string(),
+        description: tool.description.to_string(),
+        parameters: schema_for_ai((tool.schema)()),
+        edits: matches!(tool.access, Access::Edit | Access::File),
+    })
+}
+
 /// Hand the tools to the shell.
 pub(crate) fn register() {
-    ibis_office_shell::ai::tools::register(Backend { definitions, guide, edit_names, call });
+    ibis_office_shell::ai::tools::register(Backend { definitions, definition, guide, edit_names, call });
 }
 
 #[cfg(test)]
@@ -219,5 +229,28 @@ mod tests {
         walk(&out, "root", &mut problems);
         assert!(problems.is_empty(), "{problems:?}");
         assert!(out.get("additionalProperties").is_none() && out.get("$schema").is_none());
+    }
+
+    #[test]
+    fn definition_lookup_and_bedrock_tool_spec_constraints() {
+        let replace = definition("docx_replace_text").expect("docx_replace_text should be available to AI");
+        assert!(replace.edits);
+        let props = replace.parameters.get("properties").and_then(Value::as_object);
+        assert!(props.is_some_and(|p| !p.contains_key("document_id") && !p.contains_key("expected_revision")));
+
+        assert!(definition("app_add_assistant_prompt").is_none(), "NOT_FOR_THE_AI tools must be excluded");
+
+        for tool in catalog() {
+            if NOT_FOR_THE_AI.contains(&tool.name) {
+                continue;
+            }
+            assert!(!tool.name.is_empty() && tool.name.len() <= 64, "{} exceeds Bedrock 64-char limit", tool.name);
+            assert!(
+                tool.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
+                "{} contains characters disallowed by Bedrock toolSpec.name",
+                tool.name
+            );
+            assert!(!tool.description.trim().is_empty(), "{} has empty description", tool.name);
+        }
     }
 }

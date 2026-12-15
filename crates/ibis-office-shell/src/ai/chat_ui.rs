@@ -122,6 +122,8 @@ pub struct AiChat {
     pub glide: crate::scroll_glide::Glide,
     /// The words selected by a drag of the pointer (K0193).
     pub select: super::select::Shared,
+    /// Tools discovered via `app_list_category_tools` during this session so strict APIs like Bedrock can invoke them on later rounds.
+    discovered_tools: Vec<ToolDef>,
 }
 
 impl AiChat {
@@ -145,6 +147,13 @@ impl AiChat {
     /// How many runs of the link wait.
     pub fn queued(&self) -> usize {
         self.queue.len()
+    }
+    fn merge_discovered(&mut self, tools: Vec<ToolDef>) {
+        for tool in tools {
+            if !self.discovered_tools.iter().any(|existing| existing.name == tool.name) {
+                self.discovered_tools.push(tool);
+            }
+        }
     }
 }
 
@@ -218,15 +227,52 @@ fn shown_to_ai(name: &str, result: Result<serde_json::Value, String>) -> String 
     }
 }
 
+pub(crate) fn extract_discovered_tools(value: &serde_json::Value) -> Vec<ToolDef> {
+    let Some(list) = value.get("tools").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for tool in list {
+        let Some(name) = tool.get("name").and_then(serde_json::Value::as_str).map(str::trim).filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        let Some(parameters) = tool.get("inputSchema").filter(|v| v.is_object()).cloned() else {
+            continue;
+        };
+        let description = tool.get("description").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+        let read_only = tool.get("readOnly").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        out.push(ToolDef { name: name.to_string(), description, parameters, edits: !read_only });
+    }
+    out
+}
+
 impl BaseEditor {
     /// The id the tools name this window's document by.
     pub(crate) fn ai_window_id(&self, cx: &Context<Self>) -> String {
         format!("w{}", cx.entity_id().as_u64())
     }
 
-    /// The tools this screen gives the AI.
+    /// The tools this screen gives the AI (initial screen tools, plus any tools discovered or already called in this session).
     fn ai_tool_defs(&self) -> Vec<ToolDef> {
-        tools::screen_of(self.kind()).map(tools::definitions).unwrap_or_default()
+        let mut defs = tools::screen_of(self.kind()).map(tools::definitions).unwrap_or_default();
+        for def in &self.ai_chat.discovered_tools {
+            if !defs.iter().any(|existing| existing.name == def.name) {
+                defs.push(def.clone());
+            }
+        }
+        for msg in &self.ai_chat.messages {
+            if msg.role == Role::Assistant {
+                for call in &msg.calls {
+                    if !call.name.is_empty()
+                        && !defs.iter().any(|existing| existing.name == call.name)
+                        && let Some(def) = tools::definition(&call.name)
+                    {
+                        defs.push(def);
+                    }
+                }
+            }
+        }
+        defs
     }
 
     /// The guide to the tools of this window's screen that goes with the system words (K0194).
@@ -395,6 +441,9 @@ impl BaseEditor {
         for (name, body) in &self.ai_chat.attachments {
             words.push_str(&format!("\n\n[{name}]\n{body}"));
         }
+        if let Some(panel) = self.ai_panel.as_mut() {
+            panel.commit_custom_model(cx);
+        }
         let Some(via) = self.ai_via() else { return };
         chat::shrink_exploration(&mut self.ai_chat.messages);
         let mut messages = self.ai_chat.messages.clone();
@@ -447,6 +496,9 @@ impl BaseEditor {
         if self.ai_chat.is_busy() || self.ai_chat.messages.last().is_none_or(|m| m.role == Role::Assistant) {
             return;
         }
+        if let Some(panel) = self.ai_panel.as_mut() {
+            panel.commit_custom_model(cx);
+        }
         let Some(via) = self.ai_via() else { return };
         match self.ai_target_via(&via) {
             Ok(target) => {
@@ -470,7 +522,11 @@ impl BaseEditor {
         // K0212: a document the host gave reads the host's folder (the browser has no other).
         super::host_folder::set_place(cx, self.is_host_bound(), self.host.binding.as_ref().and_then(|b| b.folder_id.clone()));
         match chat::start(&target, &self.ai_chat.messages) {
-            Err(error) => self.ai_chat.error = Some(error),
+            Err(error) => {
+                self.ai_link_event(cx, serde_json::json!({"type": "error", "summary": error.summary, "detail": error.detail}));
+                self.ai_chat.error = Some(error);
+                self.ai_end_run("failed", cx);
+            }
             Ok(stream) => {
                 // The send log is of the desktop's connections; a send through the host is the host's to record.
                 if target.host.is_none() {
@@ -499,11 +555,15 @@ impl BaseEditor {
     fn ai_poll(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(current) = self.ai_chat.streaming.as_mut() else { return false };
         let mut ended: Option<Result<Vec<ToolCall>, TestError>> = None;
-        while let Ok(item) = current.stream.rx.try_recv() {
-            match item {
-                Item::Text(piece) => current.text.push_str(&piece),
-                Item::Done(calls) => ended = Some(Ok(calls)),
-                Item::Error(error) => ended = Some(Err(error)),
+        loop {
+            match current.stream.rx.try_recv() {
+                Ok(Item::Text(piece)) => current.text.push_str(&piece),
+                Ok(Item::Done(calls)) => ended = Some(Ok(calls)),
+                Ok(Item::Error(error)) => ended = Some(Err(error)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    ended = Some(Err(TestError { models: Vec::new(), summary: "shell.ai.error.network", detail: "AI response stream closed unexpectedly".to_string() }));
+                }
             }
             if ended.is_some() {
                 break;
@@ -582,7 +642,7 @@ impl BaseEditor {
         let stops = self.ai_chat.stops;
         cx.spawn(async move |this, cx| {
             let to_run: Vec<usize> = (0..calls.len()).filter(|i| !waiting.contains(i)).collect();
-            let (results, notes, applied) = run_calls(cx, &window_id, &calls, results, &edit_names, &to_run).await;
+            let (results, notes, applied, discovered) = run_calls(cx, &window_id, &calls, results, &edit_names, &to_run).await;
             // What is there now, for the change that waits (read with the reading tool; the AI is not told).
             let mut current: Vec<Option<String>> = vec![None; calls.len()];
             for &i in &waiting {
@@ -603,6 +663,7 @@ impl BaseEditor {
                     return;
                 }
                 this.ai_chat.working = false;
+                this.ai_chat.merge_discovered(discovered);
                 for n in &notes {
                     this.ai_link_event(cx, serde_json::json!({"type": "tool", "text": n}));
                 }
@@ -721,9 +782,10 @@ impl BaseEditor {
             let Proposal { calls, results, .. } = proposal;
             // Only the calls that wait are run now (the others ran and have their results).
             let pending: Vec<usize> = (0..calls.len()).filter(|i| results[*i].is_none()).collect();
-            let (results, notes, applied) = run_calls(cx, &window_id, &calls, results, &edit_names, &pending).await;
+            let (results, notes, applied, discovered) = run_calls(cx, &window_id, &calls, results, &edit_names, &pending).await;
             this.update(cx, |this, cx| {
                 this.ai_chat.working = false;
+                this.ai_chat.merge_discovered(discovered);
                 if let Some(run) = this.ai_chat.run.clone() {
                     if applied > 0 {
                         super::link::note_decision(cx, &run, true);
@@ -789,6 +851,7 @@ impl BaseEditor {
         chat.proposal = None;
         chat.folder_question = None;
         chat.attachments.clear();
+        chat.discovered_tools.clear();
         chat.shortened = false;
         chat.progress = None;
         cx.notify();
@@ -977,8 +1040,9 @@ fn progress_row(progress: &Progress, accent: Hsla) -> AnyElement {
 
 /// Run the calls `run` names, each in an update of the app (where a window's document can be taken). The results are put in place; the lines say
 /// what was read or done.
-async fn run_calls(cx: &mut AsyncApp, window_id: &str, calls: &[ToolCall], mut results: Vec<Option<ChatMsg>>, edit_names: &[String], run: &[usize]) -> (Vec<Option<ChatMsg>>, Vec<String>, usize) {
+async fn run_calls(cx: &mut AsyncApp, window_id: &str, calls: &[ToolCall], mut results: Vec<Option<ChatMsg>>, edit_names: &[String], run: &[usize]) -> (Vec<Option<ChatMsg>>, Vec<String>, usize, Vec<ToolDef>) {
     let mut notes = Vec::new();
+    let mut discovered = Vec::new();
     // What this answer changes is one Undo step.
     let from = cx.update(|app| crate::live_access::undo_len(app, window_id));
     let mut changes = 0;
@@ -992,6 +1056,11 @@ async fn run_calls(cx: &mut AsyncApp, window_id: &str, calls: &[ToolCall], mut r
         } else {
             cx.update(|app| tools::call(app, window_id, &call.name, &args))
         };
+        if call.name == "app_list_category_tools"
+            && let Ok(ref value) = result
+        {
+            discovered.extend(extract_discovered_tools(value));
+        }
         let changed = edit_names.contains(&call.name) && result.is_ok();
         changes += usize::from(changed);
         applied += usize::from(changed);
@@ -1001,5 +1070,38 @@ async fn run_calls(cx: &mut AsyncApp, window_id: &str, calls: &[ToolCall], mut r
     if let (Some(from), true) = (from, changes > 1) {
         cx.update(|app| crate::live_access::merge_undo_since(app, window_id, from));
     }
-    (results, notes, applied)
+    (results, notes, applied, discovered)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_discovered_tools;
+
+    #[test]
+    fn extract_discovered_tools_parses_valid_entries_and_skips_invalid() {
+        let value = serde_json::json!({
+            "category": "docx-text",
+            "tools": [
+                {
+                    "name": "docx_replace_text",
+                    "description": "Replace text",
+                    "inputSchema": {"type": "object", "properties": {"old": {"type": "string"}}},
+                    "readOnly": false
+                },
+                {
+                    "name": "docx_get_text",
+                    "description": "Read text",
+                    "inputSchema": {"type": "object", "properties": {}},
+                    "readOnly": true
+                },
+                {"name": "   ", "inputSchema": {"type": "object"}},
+                {"name": "missing_schema"},
+                {"name": "non_object_schema", "inputSchema": "object"}
+            ]
+        });
+        let defs = extract_discovered_tools(&value);
+        assert_eq!(defs.len(), 2);
+        assert_eq!((defs[0].name.as_str(), defs[0].description.as_str(), defs[0].edits), ("docx_replace_text", "Replace text", true));
+        assert_eq!((defs[1].name.as_str(), defs[1].description.as_str(), defs[1].edits), ("docx_get_text", "Read text", false));
+    }
 }

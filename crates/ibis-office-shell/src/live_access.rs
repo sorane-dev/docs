@@ -78,10 +78,8 @@ pub fn take(cx: &mut App, id: &str) -> Result<TakenDocument, Refused> {
                 let Some(source) = editor.source.as_deref().cloned() else {
                     return Err(("unsupported_operation", "this document was never saved: save it in its window first".to_string()));
                 };
-                // What is being typed in the window is part of the document.
-                editor.commit_edit(window, cx);
-                // The sheets whose rows opening left for later are fitted first (#418).
-                editor.confirm_rows(None);
+                // What is being typed in the window (including pending source-mode edits) is part of the document.
+                editor.commit_pending_edit(window, cx);
                 let path = editor.file_path();
                 let document = std::mem::take(&mut editor.document);
                 Ok(TakenDocument { document, source, path, name, kind })
@@ -196,8 +194,7 @@ pub fn begin_save(cx: &mut App, id: &str, target_name: &str) -> Result<WindowSav
                 let Some(source) = editor.source.as_deref().cloned() else {
                     return Err(("unsupported_operation", "this document was never saved: save it in its window first".to_string()));
                 };
-                editor.commit_edit(window, cx);
-                editor.confirm_rows(None);
+                editor.commit_pending_edit(window, cx);
                 let path = editor.file_path();
                 let document = editor.document.clone();
                 editor.begin_busy(label, window, cx);

@@ -1391,6 +1391,12 @@ impl FormatEditor for Document {
         editor.sync_markdown_source_if_dirty(cx);
     }
 
+    fn history_applied_early(editor: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>) {
+        if editor.is_markdown_source_mode() {
+            editor.sync_visual_to_markdown_source(window, cx);
+        }
+    }
+
     fn view_from_model(editor: &mut BaseEditor) {
         editor.sync_document_view_mode();
     }

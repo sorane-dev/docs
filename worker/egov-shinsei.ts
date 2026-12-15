@@ -43,6 +43,49 @@ function isAllowedV2Route(method: string, v2Rest: string): boolean {
   return false;
 }
 
+// RFC 7636: code_verifier = 43*128 unreserved characters.
+const PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9\-._~]{43,128}$/;
+
+const ALLOWED_TOKEN_PARAMS: Record<'authorization_code' | 'refresh_token', ReadonlySet<string>> = {
+  authorization_code: new Set(['grant_type', 'code', 'redirect_uri', 'code_verifier', 'client_id', 'client_secret']),
+  refresh_token: new Set(['grant_type', 'refresh_token', 'scope', 'client_id', 'client_secret']),
+};
+
+function tokenError(status: number, error: string, description?: string): Response {
+  const body: Record<string, string> = { error };
+  if (description) body.error_description = description;
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+  });
+}
+
+/** Returns a description of the problem, or null when the token request is acceptable. */
+function validateTokenParams(
+  grantType: 'authorization_code' | 'refresh_token',
+  params: URLSearchParams,
+): string | null {
+  const allowed = ALLOWED_TOKEN_PARAMS[grantType];
+  const seen = new Set<string>();
+  for (const key of params.keys()) {
+    if (!allowed.has(key)) return `unexpected parameter: ${key}`;
+    if (seen.has(key)) return `duplicate parameter: ${key}`;
+    seen.add(key);
+  }
+  if (grantType === 'authorization_code') {
+    if (!params.get('code')) return 'code is required';
+    if (!params.get('redirect_uri')) return 'redirect_uri is required';
+    // PKCE is mandatory: an intercepted authorization code alone must not be
+    // redeemable through this proxy with the server-held client secret.
+    if (!PKCE_VERIFIER_PATTERN.test(params.get('code_verifier') ?? '')) {
+      return 'a valid PKCE code_verifier is required';
+    }
+  } else if (!params.get('refresh_token')) {
+    return 'refresh_token is required';
+  }
+  return null;
+}
+
 async function handleTokenExchange(
   request: Request,
   env: EgovShinseiEnv,
@@ -50,6 +93,13 @@ async function handleTokenExchange(
 ): Promise<Response> {
   if (request.method !== 'POST') {
     return new Response(null, { status: 405, headers: { Allow: 'POST' } });
+  }
+  // The confidential client secret is attached server-side, so a web page on
+  // another origin must not be able to drive this endpoint from a browser.
+  // Native clients (the Rust desktop client) send no Origin header.
+  const origin = request.headers.get('Origin');
+  if (origin !== null && origin !== new URL(request.url).origin) {
+    return tokenError(403, 'invalid_request', 'cross-origin token requests are not allowed');
   }
   let rawBytes: ArrayBuffer;
   try {
@@ -61,10 +111,11 @@ async function handleTokenExchange(
   const params = new URLSearchParams(new TextDecoder().decode(rawBytes));
   const grantType = params.get('grant_type');
   if (grantType !== 'authorization_code' && grantType !== 'refresh_token') {
-    return new Response(JSON.stringify({ error: 'unsupported_grant_type' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-    });
+    return tokenError(400, 'unsupported_grant_type');
+  }
+  const invalid = validateTokenParams(grantType, params);
+  if (invalid) {
+    return tokenError(400, 'invalid_request', invalid);
   }
 
   if (env.EGOV_CLIENT_ID) {

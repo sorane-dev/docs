@@ -782,9 +782,26 @@ pub fn parse_responses_event(data: &str) -> Vec<Piece> {
 fn bedrock_body(messages: &[ChatMsg], tools: &[ToolDef], guide: &str) -> String {
     use serde_json::{Value, json};
     let mut turns: Vec<Value> = Vec::new();
+    let push_turn = |turns: &mut Vec<Value>, role: &str, new_blocks: Vec<Value>| {
+        if new_blocks.is_empty() {
+            return;
+        }
+        if let Some(last) = turns.last_mut()
+            && last["role"] == role
+            && let Some(content) = last["content"].as_array_mut()
+        {
+            content.extend(new_blocks);
+        } else {
+            turns.push(json!({"role": role, "content": new_blocks}));
+        }
+    };
     for m in messages {
         match m.role {
-            Role::User => turns.push(json!({"role": "user", "content": [{"text": m.text}]})),
+            Role::User => {
+                if !m.text.is_empty() {
+                    push_turn(&mut turns, "user", vec![json!({"text": m.text})]);
+                }
+            }
             Role::Assistant => {
                 let mut blocks: Vec<Value> = Vec::new();
                 if !m.text.is_empty() {
@@ -793,20 +810,33 @@ fn bedrock_body(messages: &[ChatMsg], tools: &[ToolDef], guide: &str) -> String 
                 for c in &m.calls {
                     blocks.push(json!({"toolUse": {"toolUseId": c.id, "name": c.name, "input": args_value(c)}}));
                 }
-                turns.push(json!({"role": "assistant", "content": blocks}));
+                push_turn(&mut turns, "assistant", blocks);
             }
             Role::Tool => {
-                let block = json!({"toolResult": {"toolUseId": m.call_id, "content": [{"text": m.text}]}});
-                match turns.last_mut() {
-                    Some(last) if last["role"] == "user" && last["content"][0].get("toolResult").is_some() => last["content"].as_array_mut().map(|a| a.push(block)).unwrap_or(()),
-                    _ => turns.push(json!({"role": "user", "content": [block]})),
-                }
+                let text = if m.text.is_empty() { "(empty)" } else { m.text.as_str() };
+                let block = json!({"toolResult": {"toolUseId": m.call_id.as_deref().unwrap_or(""), "content": [{"text": text}]}});
+                push_turn(&mut turns, "user", vec![block]);
             }
         }
     }
     let mut body = json!({"system": [{"text": system_prompt(guide)}], "messages": turns});
     if !tools.is_empty() {
-        body["toolConfig"] = json!({"tools": tools.iter().map(|t| json!({"toolSpec": {"name": t.name, "description": t.description, "inputSchema": {"json": t.parameters}}})).collect::<Vec<_>>()});
+        let tool_list: Vec<Value> = tools
+            .iter()
+            .map(|t| {
+                let schema = if t.parameters.is_object() {
+                    t.parameters.clone()
+                } else {
+                    json!({"type": "object", "properties": {}})
+                };
+                if t.description.trim().is_empty() {
+                    json!({"toolSpec": {"name": t.name, "inputSchema": {"json": schema}}})
+                } else {
+                    json!({"toolSpec": {"name": t.name, "description": t.description, "inputSchema": {"json": schema}}})
+                }
+            })
+            .collect();
+        body["toolConfig"] = json!({"tools": tool_list});
     }
     body.to_string()
 }
@@ -951,6 +981,13 @@ fn run(service: Service, model: &str, key: &str, plan: Plan, tx: Sender<Item>, c
 }
 
 #[cfg(not(target_family = "wasm"))]
+fn bedrock_stream_error(model: &str, summary: &'static str, detail: String) -> TestError {
+    let model = model.trim();
+    let detail = if !model.is_empty() && !detail.is_empty() { format!("{model}: {detail}") } else { detail };
+    TestError { models: Vec::new(), summary, detail }
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bool, tx: &Sender<Item>, cancel: &Arc<AtomicBool>, shared: &Arc<Mutex<Option<std::process::Child>>>) -> Attempt {
     if let Plan::Bedrock { base, model: bedrock_model, region, aws_profile, body } = plan {
         use super::aws::{self, CredentialsError, SystemSource};
@@ -1001,9 +1038,9 @@ fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bo
         let mut frames: Vec<u8> = Vec::new();
         let mut finished = false;
         let mut failed = false;
+        let mut had_text = false;
         let mut chunk = [0u8; 4096];
         let mut calls: Vec<ToolCall> = Vec::new();
-        let mut emitted = false;
         loop {
             if cancel.load(Ordering::SeqCst) {
                 return Attempt::Done;
@@ -1011,8 +1048,8 @@ fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bo
             match response.read(&mut chunk) {
                 Ok(0) => break,
                 Err(error) => {
-                    if !finished && !emitted {
-                        let _ = tx.send(Item::Error(TestError { models: Vec::new(), summary: "shell.ai.error.network", detail: error.to_string() }));
+                    if !finished {
+                        let _ = tx.send(Item::Error(bedrock_stream_error(bedrock_model, "shell.ai.error.network", error.to_string())));
                         return Attempt::Done;
                     }
                     break;
@@ -1023,11 +1060,10 @@ fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bo
                     for piece in pieces {
                         match piece {
                             Piece::Text(text) => {
-                                emitted = true;
+                                had_text = true;
                                 let _ = tx.send(Item::Text(text));
                             }
                             Piece::Call { index, id, name, args } => {
-                                emitted = true;
                                 while calls.len() <= index {
                                     calls.push(ToolCall { id: String::new(), name: String::new(), args: String::new() });
                                 }
@@ -1042,11 +1078,14 @@ fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bo
                             }
                             Piece::Done => finished = true,
                             Piece::Failed(message) => {
-                                let _ = tx.send(Item::Error(TestError { models: Vec::new(), summary: "shell.ai.error.service", detail: super::client::redact(&message, key) }));
-                                finished = true;
+                                let _ = tx.send(Item::Error(bedrock_stream_error(bedrock_model, "shell.ai.error.service", super::client::redact(&message, key))));
                                 failed = true;
+                                break;
                             }
                         }
+                    }
+                    if failed {
+                        break;
                     }
                 }
             }
@@ -1054,13 +1093,25 @@ fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bo
         if cancel.load(Ordering::SeqCst) || failed {
             return Attempt::Done;
         }
-        let _ = finished;
+        if !finished {
+            let reason = if !frames.is_empty() {
+                format!("Bedrock Converse stream ended before messageStop ({} unparsed bytes)", frames.len())
+            } else {
+                "Bedrock Converse stream ended before messageStop".to_string()
+            };
+            let _ = tx.send(Item::Error(bedrock_stream_error(bedrock_model, "shell.ai.error.service", reason)));
+            return Attempt::Done;
+        }
         for (n, call) in calls.iter_mut().enumerate() {
             if call.id.is_empty() {
                 call.id = format!("call_{n}");
             }
         }
         calls.retain(|c| !c.name.is_empty());
+        if !had_text && calls.is_empty() {
+            let _ = tx.send(Item::Error(bedrock_stream_error(bedrock_model, "shell.ai.error.service", "Bedrock Converse stream returned an empty response".to_string())));
+            return Attempt::Done;
+        }
         let _ = tx.send(Item::Done(calls));
         return Attempt::Answered;
     }
@@ -1131,7 +1182,6 @@ fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bo
             }
         }
     };
-    let mut frames: Vec<u8> = Vec::new();
     if let Some(out) = stdout.as_mut() {
         loop {
             match out.read(&mut chunk) {
@@ -1140,18 +1190,12 @@ fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bo
                     if raw.len() < 65_536 {
                         raw.extend_from_slice(&chunk[..n]);
                     }
-                    if service == Service::Bedrock {
-                        frames.extend_from_slice(&chunk[..n]);
-                        let pieces: Vec<Piece> = super::aws::take_frames(&mut frames).iter().flat_map(super::aws::converse_pieces).collect();
-                        handle(pieces, &mut finished);
-                    } else {
-                        let datas = parser.feed(&chunk[..n]);
-                        if service == Service::Claude {
-                            datas.iter().for_each(|d| turn.feed(d));
-                        }
-                        let pieces: Vec<Piece> = datas.into_iter().flat_map(|data| if responses { parse_responses_event(&data) } else { parse_event(service, &data) }).collect();
-                        handle(pieces, &mut finished);
+                    let datas = parser.feed(&chunk[..n]);
+                    if service == Service::Claude {
+                        datas.iter().for_each(|d| turn.feed(d));
                     }
+                    let pieces: Vec<Piece> = datas.into_iter().flat_map(|data| if responses { parse_responses_event(&data) } else { parse_event(service, &data) }).collect();
+                    handle(pieces, &mut finished);
                 }
             }
         }
@@ -1911,5 +1955,49 @@ mod tests {
         let (_, _, error) = drain(&start(&t, &[ChatMsg::user("x")]).unwrap());
         assert!(error.is_some());
         assert_eq!(fake.count(), 2);
+    }
+
+    #[test]
+    fn bedrock_body_normalizes_turns_empty_blocks_and_tool_specs() {
+        let call = ToolCall { id: "c1".into(), name: "docx_get_text".into(), args: r#"{"offset":0}"#.into() };
+        let empty_call = ToolCall { id: "c2".into(), name: "docx_replace_text".into(), args: "not-json".into() };
+        let messages = vec![
+            ChatMsg::user(""),
+            ChatMsg::user("first"),
+            ChatMsg::user("second"),
+            ChatMsg::assistant(""),
+            ChatMsg::assistant_calls("thinking", vec![call.clone()]),
+            ChatMsg::tool_result(&call, ""),
+            ChatMsg::user("follow-up"),
+            ChatMsg::assistant_calls("", vec![empty_call]),
+        ];
+        let tools = vec![
+            ToolDef { name: "docx_get_text".into(), description: "   ".into(), parameters: serde_json::json!(null), edits: false },
+            ToolDef {
+                name: "docx_replace_text".into(),
+                description: "Replace text".into(),
+                parameters: serde_json::json!({"type": "object", "properties": {}}),
+                edits: true,
+            },
+        ];
+        let parsed: serde_json::Value = serde_json::from_str(&bedrock_body(&messages, &tools, "guide")).unwrap();
+        let turns = parsed["messages"].as_array().unwrap();
+        // Empty user turn and empty assistant turn are skipped; consecutive user and toolResult+user turns are merged.
+        assert_eq!(turns.len(), 4, "{parsed}");
+        assert_eq!(turns[0]["role"], "user");
+        assert_eq!(turns[0]["content"], serde_json::json!([{"text": "first"}, {"text": "second"}]));
+        assert_eq!(turns[1]["role"], "assistant");
+        assert_eq!(turns[1]["content"][0]["text"], "thinking");
+        assert_eq!(turns[1]["content"][1]["toolUse"]["name"], "docx_get_text");
+        assert_eq!(turns[2]["role"], "user");
+        assert_eq!(turns[2]["content"][0]["toolResult"]["content"][0]["text"], "(empty)");
+        assert_eq!(turns[2]["content"][1]["text"], "follow-up");
+        assert_eq!(turns[3]["role"], "assistant");
+        assert_eq!(turns[3]["content"][0]["toolUse"]["input"], serde_json::json!({}));
+
+        let specs = parsed["toolConfig"]["tools"].as_array().unwrap();
+        assert!(specs[0]["toolSpec"].get("description").is_none(), "empty description must be omitted: {}", specs[0]);
+        assert!(specs[0]["toolSpec"]["inputSchema"]["json"].is_object());
+        assert_eq!(specs[1]["toolSpec"]["description"], "Replace text");
     }
 }
