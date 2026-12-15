@@ -2516,6 +2516,12 @@ fn parse_markdown_into(
 
     if ctx.cover {
         doc.title_page = true;
+        if let Some(first_sec) = doc.body.iter_mut().find_map(|b| match b {
+            Block::Paragraph(p) => p.section.as_mut(),
+            _ => None,
+        }) {
+            Arc::make_mut(first_sec).title_page = true;
+        }
         let cover_blocks = build_gov_cabinet_cover_blocks(doc, &mut ctx);
         if !cover_blocks.is_empty() {
             doc.body.splice(0..0, cover_blocks);
@@ -3430,7 +3436,7 @@ fn apply_gov_cabinet_profile(
     use ibis_doc_model::{FlowStyle, LineHeight, StyleKind};
     ctx.gov_cabinet = true;
     if !has_explicit_margins {
-        let m = (25.0 * EMU_PER_MM).round() as Emu;
+        let m = (25.0 * EMU_PER_MM as f64).round() as Emu;
         doc.page.top = m;
         doc.page.bottom = m;
         doc.page.left = m;
@@ -3939,45 +3945,61 @@ fn parse_section_key_value_marker(
             }
             "margins" => match val.to_ascii_lowercase().as_str() {
                 "narrow" | "狭い" => {
-                    let m = (12.7 * EMU_PER_MM).round() as Emu;
+                    let m = (12.7 * EMU_PER_MM as f64).round() as Emu;
                     section.page.top = m;
                     section.page.bottom = m;
                     section.page.left = m;
                     section.page.right = m;
                 }
                 "wide" | "広い" => {
-                    section.page.top = (25.4 * EMU_PER_MM).round() as Emu;
-                    section.page.bottom = (25.4 * EMU_PER_MM).round() as Emu;
-                    section.page.left = (50.8 * EMU_PER_MM).round() as Emu;
-                    section.page.right = (50.8 * EMU_PER_MM).round() as Emu;
+                    section.page.top = (25.4 * EMU_PER_MM as f64).round() as Emu;
+                    section.page.bottom = (25.4 * EMU_PER_MM as f64).round() as Emu;
+                    section.page.left = (50.8 * EMU_PER_MM as f64).round() as Emu;
+                    section.page.right = (50.8 * EMU_PER_MM as f64).round() as Emu;
                 }
                 "normal" | "標準" => {
-                    section.page.top = (35.0 * EMU_PER_MM).round() as Emu;
-                    section.page.bottom = (30.0 * EMU_PER_MM).round() as Emu;
-                    section.page.left = (30.0 * EMU_PER_MM).round() as Emu;
-                    section.page.right = (30.0 * EMU_PER_MM).round() as Emu;
+                    section.page.top = (35.0 * EMU_PER_MM as f64).round() as Emu;
+                    section.page.bottom = (30.0 * EMU_PER_MM as f64).round() as Emu;
+                    section.page.left = (30.0 * EMU_PER_MM as f64).round() as Emu;
+                    section.page.right = (30.0 * EMU_PER_MM as f64).round() as Emu;
                 }
                 other => {
-                    let m = parse_length_emu(other).ok_or_else(invalid)?;
+                    let m = parse_length_emu(other, UnitlessLength::Millimeters)
+                        .ok_or_else(invalid)?;
                     section.page.top = m;
                     section.page.bottom = m;
                     section.page.left = m;
                     section.page.right = m;
                 }
             },
-            "margin_top" | "top" => section.page.top = parse_length_emu(&val).ok_or_else(invalid)?,
+            "margin_top" | "top" => {
+                section.page.top =
+                    parse_length_emu(&val, UnitlessLength::Millimeters).ok_or_else(invalid)?
+            }
             "margin_bottom" | "bottom" => {
-                section.page.bottom = parse_length_emu(&val).ok_or_else(invalid)?
+                section.page.bottom =
+                    parse_length_emu(&val, UnitlessLength::Millimeters).ok_or_else(invalid)?
             }
             "margin_left" | "left" => {
-                section.page.left = parse_length_emu(&val).ok_or_else(invalid)?
+                section.page.left =
+                    parse_length_emu(&val, UnitlessLength::Millimeters).ok_or_else(invalid)?
             }
             "margin_right" | "right" => {
-                section.page.right = parse_length_emu(&val).ok_or_else(invalid)?
+                section.page.right =
+                    parse_length_emu(&val, UnitlessLength::Millimeters).ok_or_else(invalid)?
             }
-            "margin_header" => section.page.header = parse_length_emu(&val).ok_or_else(invalid)?,
-            "margin_footer" => section.page.footer = parse_length_emu(&val).ok_or_else(invalid)?,
-            "margin_gutter" => section.page.gutter = parse_length_emu(&val).ok_or_else(invalid)?,
+            "margin_header" => {
+                section.page.header =
+                    parse_length_emu(&val, UnitlessLength::Millimeters).ok_or_else(invalid)?
+            }
+            "margin_footer" => {
+                section.page.footer =
+                    parse_length_emu(&val, UnitlessLength::Millimeters).ok_or_else(invalid)?
+            }
+            "margin_gutter" => {
+                section.page.gutter =
+                    parse_length_emu(&val, UnitlessLength::Millimeters).ok_or_else(invalid)?
+            }
             "columns" => {
                 let c = val
                     .parse::<usize>()
@@ -3987,7 +4009,9 @@ fn parse_section_key_value_marker(
                 section.page.columns.count = c as u8;
             }
             "column_gap" => {
-                let g = parse_length_emu(&val).filter(|&v| v >= 0).ok_or_else(invalid)?;
+                let g = parse_length_emu(&val, UnitlessLength::Millimeters)
+                    .filter(|&v| v >= 0)
+                    .ok_or_else(invalid)?;
                 section.page.columns.space = g;
             }
             "column_separator" => {

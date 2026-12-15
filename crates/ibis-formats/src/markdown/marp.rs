@@ -652,9 +652,9 @@ pub(super) fn page_number_shape(
     };
     let frame = EmuRect::new(
         size.width * 85 / 100,
-        size.height * 91 / 100,
+        size.height * 935 / 1000,
         size.width / 8,
-        size.height * 7 / 100,
+        size.height * 5 / 100,
     );
     let body = TextBody {
         paragraphs: vec![Paragraph {
@@ -662,7 +662,7 @@ pub(super) fn page_number_shape(
             runs: vec![Run {
                 text: number.to_string(),
                 style: RunStyle {
-                    font_size: Some(1200),
+                    font_size: Some(1000),
                     color,
                     ..Default::default()
                 },

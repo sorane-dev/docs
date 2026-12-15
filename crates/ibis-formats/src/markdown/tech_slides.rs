@@ -4411,7 +4411,7 @@ pub(super) fn build_roadmap_shapes(
                     None,
                 )),
             ));
-            let badge_w = 1_150_000.min(col_w.max(700_000));
+            let badge_w = 1_450_000.min((col_w * 3 / 2).max(800_000));
             let badge_x = (rx - badge_w / 2).clamp(grid_x, grid_x + grid_w - badge_w);
             let mut badge = AutoShape::new(
                 Geometry::RoundRect { radius: 8_000 },

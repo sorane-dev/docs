@@ -277,9 +277,53 @@ pub struct PublicationSelectionOptions<'a> {
     pub base_dir: Option<&'a Path>,
 }
 
+fn expand_frontmatter_vars(
+    prefix: &str,
+    vars: &BTreeMap<String, serde_json::Value>,
+) -> String {
+    fn collect_scalars<'a, I>(
+        prefix_key: &str,
+        entries: I,
+        out: &mut Vec<(String, String)>,
+    ) where
+        I: Iterator<Item = (&'a String, &'a serde_json::Value)>,
+    {
+        for (k, v) in entries {
+            let full = if prefix_key.is_empty() {
+                k.clone()
+            } else {
+                format!("{prefix_key}.{k}")
+            };
+            match v {
+                serde_json::Value::String(s) => out.push((full, s.clone())),
+                serde_json::Value::Number(n) => out.push((full, n.to_string())),
+                serde_json::Value::Bool(b) => out.push((full, b.to_string())),
+                serde_json::Value::Object(nested) => {
+                    collect_scalars(&full, nested.iter(), out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if vars.is_empty() || !prefix.contains("{{vars.") {
+        return prefix.to_owned();
+    }
+    let mut pairs = Vec::new();
+    collect_scalars("", vars.iter(), &mut pairs);
+    let mut out = prefix.to_owned();
+    for (key, val) in pairs {
+        let needle = format!("{{{{vars.{key}}}}}");
+        if out.contains(&needle) {
+            out = out.replace(&needle, &val);
+        }
+    }
+    out
+}
+
 /// Select a publication edition (`targets`, `audience`, `manual_profile`, `critic_markup`,
 /// `vars_file:` + `vars:` expansion, and `::: include` resolution) while preserving the
-/// original front matter block verbatim.
+/// original front matter block verbatim (expanding any `{{vars.*}}` references inside frontmatter).
 pub fn select_publication_markdown_with_options(
     source: &str,
     opts: &PublicationSelectionOptions<'_>,
@@ -287,12 +331,13 @@ pub fn select_publication_markdown_with_options(
     let render_opts = build_render_options(source, opts);
     let selected =
         select_body(source, &render_opts).map_err(|e| crate::Error::new(e.to_string()))?;
-    let prefix = frontmatter_prefix(source);
-    if prefix.is_empty() {
+    let raw_prefix = frontmatter_prefix(source);
+    if raw_prefix.is_empty() {
         Ok(selected.text.into_owned())
     } else {
+        let prefix = expand_frontmatter_vars(raw_prefix, &render_opts.vars);
         let mut out = String::with_capacity(prefix.len() + selected.text.len() + 1);
-        out.push_str(prefix);
+        out.push_str(&prefix);
         if !prefix.ends_with('\n') && !selected.text.starts_with('\n') {
             out.push('\n');
         }

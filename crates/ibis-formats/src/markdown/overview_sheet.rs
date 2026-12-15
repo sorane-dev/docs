@@ -595,7 +595,13 @@ fn draw_panels_grid(
     if panels.is_empty() {
         return;
     }
-    let cols = if matrix_grid && panels.len() >= 2 { 2 } else { 1 };
+    let cols = if matrix_grid && panels.len() == 3 {
+        3
+    } else if matrix_grid && panels.len() >= 2 {
+        2
+    } else {
+        1
+    };
     let rows = panels.len().div_ceil(cols);
     let gap_x = if cols > 1 { 55_000 } else { 0 };
     let gap_y = if rows > 1 { 55_000 } else { 0 };
@@ -612,6 +618,81 @@ fn draw_panels_grid(
         );
         draw_panel_box(rect, panel, base_idx + i, palette, shapes, fresh_shape_id);
     }
+}
+
+fn parse_sheet_inline_runs(
+    text: &str,
+    font_size: u32,
+    bold: Option<bool>,
+    color: Option<Rgb>,
+    palette: &SlidePalette,
+) -> Vec<Run> {
+    let mut runs = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        if open > 0 {
+            runs.push(Run {
+                text: rest[..open].to_string(),
+                style: RunStyle {
+                    font_size: Some(font_size),
+                    bold,
+                    color,
+                    ..RunStyle::default()
+                },
+            });
+        }
+        let after_open = &rest[open + 1..];
+        if let Some(close) = after_open.find('}')
+            && let Some((base, ruby)) = after_open[..close].split_once('|')
+            && !base.is_empty()
+            && !ruby.is_empty()
+            && !base.contains('\n')
+            && !ruby.contains('\n')
+        {
+            runs.push(Run {
+                text: base.to_string(),
+                style: RunStyle {
+                    font_size: Some(font_size),
+                    bold,
+                    color,
+                    ..RunStyle::default()
+                },
+            });
+            runs.push(Run {
+                text: format!("({ruby})"),
+                style: RunStyle {
+                    font_size: Some((font_size * 55 / 100).max(550)),
+                    baseline: 30_000,
+                    color: color.or(Some(palette.muted)),
+                    ..RunStyle::default()
+                },
+            });
+            rest = &after_open[close + 1..];
+        } else {
+            runs.push(Run {
+                text: "{".to_string(),
+                style: RunStyle {
+                    font_size: Some(font_size),
+                    bold,
+                    color,
+                    ..RunStyle::default()
+                },
+            });
+            rest = after_open;
+        }
+    }
+    if !rest.is_empty() || runs.is_empty() {
+        runs.push(Run {
+            text: rest.to_string(),
+            style: RunStyle {
+                font_size: Some(font_size),
+                bold,
+                color,
+                ..RunStyle::default()
+            },
+        });
+    }
+    runs
 }
 
 fn draw_panel_box(
@@ -653,15 +734,17 @@ fn draw_panel_box(
         });
     }
     for item in &panel.items {
+        let mut runs = vec![Run {
+            text: "・".to_string(),
+            style: RunStyle {
+                font_size: Some(850),
+                color: Some(palette.text),
+                ..RunStyle::default()
+            },
+        }];
+        runs.extend(parse_sheet_inline_runs(item, 850, None, Some(palette.text), palette));
         paras.push(Paragraph {
-            runs: vec![Run {
-                text: format!("・{item}"),
-                style: RunStyle {
-                    font_size: Some(850),
-                    color: Some(palette.text),
-                    ..RunStyle::default()
-                },
-            }],
+            runs,
             ..Paragraph::default()
         });
     }
@@ -700,15 +783,17 @@ fn draw_leaf_body(
 ) {
     let mut paras = Vec::new();
     for item in items {
+        let mut runs = vec![Run {
+            text: "・".to_string(),
+            style: RunStyle {
+                font_size: Some(900),
+                color: Some(palette.text),
+                ..RunStyle::default()
+            },
+        }];
+        runs.extend(parse_sheet_inline_runs(item, 900, None, Some(palette.text), palette));
         paras.push(Paragraph {
-            runs: vec![Run {
-                text: format!("・{item}"),
-                style: RunStyle {
-                    font_size: Some(900),
-                    color: Some(palette.text),
-                    ..RunStyle::default()
-                },
-            }],
+            runs,
             ..Paragraph::default()
         });
     }

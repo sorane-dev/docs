@@ -3782,7 +3782,7 @@ pub(super) fn layout_auto_slide(
         0
     };
     let bottom_margin = if sheet_mode {
-        if ctx.has_footer { 420_000 } else { 220_000 }
+        if ctx.has_footer { 460_000 } else { 420_000 }
     } else if ctx.has_footer {
         620_000
     } else {
