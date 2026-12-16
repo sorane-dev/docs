@@ -146,6 +146,20 @@ export const OPEN_EXTENSIONS: readonly string[] = Array.from(
   ),
 );
 
+// File System Access rejects the entire picker configuration for an invalid
+// suffix. Its filters accept up to 16 ASCII characters, including the leading
+// dot, and allow only letters, digits, dots and '+', never a trailing dot.
+// Keep other suffixes in the HTML input filter and the native "All files" view.
+const NATIVE_OPEN_FILE_GROUPS = OPEN_FILE_GROUPS.flatMap(({ description, accept }) => {
+  const entries = Object.entries(accept).flatMap(([mime, suffixes]) => {
+    const supported = suffixes.filter((suffix) =>
+      suffix.startsWith('.') && !suffix.endsWith('.') && suffix.length <= 16 && !/[^a-z0-9.+]/i.test(suffix),
+    );
+    return supported.length ? [[mime, supported] as const] : [];
+  });
+  return entries.length ? [{ description, accept: Object.fromEntries(entries) }] : [];
+});
+
 const MIME_BY_EXT: Record<string, string> = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   docm: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -231,7 +245,7 @@ export async function pickLocalFile(
       const [handle] = await api.showOpenFilePicker({
         id: 'sorane-docs-open',
         multiple: false,
-        types: OPEN_FILE_GROUPS,
+        types: NATIVE_OPEN_FILE_GROUPS,
         excludeAcceptAllOption: false,
       });
       return await fileFromHandle(handle);
