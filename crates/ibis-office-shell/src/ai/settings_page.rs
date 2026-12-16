@@ -108,6 +108,12 @@ pub struct AiEdit {
     reasoning: String,
     /// The name the dialog put in the name field by itself (a name the user typed over is not replaced when the service changes).
     auto_name: String,
+    /// The region the dialog filled in by itself for a new Bedrock connection.
+    auto_region: String,
+    /// Working Bedrock model resolved during testing, saved once the connection entry exists.
+    tested_model: Option<String>,
+    /// Model requested at the start of the active connection test.
+    tested_asked_model: String,
     /// The choices of the model: the service's own list once a test connection read it.
     models: Vec<String>,
     test: TestState,
@@ -123,6 +129,26 @@ pub struct AiEdit {
     key_saved: bool,
     /// The saved key as the eye showed it (opened when the eye was pressed, and only then; gone when the eye is pressed again, and with the dialog): the field holding it is no new key.
     key_real: Option<String>,
+}
+
+/// Resolve the default region for a new Bedrock connection from `AWS_REGION` / `AWS_DEFAULT_REGION` (or the selected/default AWS profile),
+/// only when the region field is empty or still holds a previously auto-filled value.
+fn next_auto_bedrock_region(
+    is_new: bool,
+    current: &str,
+    previous_auto: &str,
+    aws_profile: &str,
+    source: &dyn super::aws::AwsSource,
+) -> Option<String> {
+    if !is_new {
+        return None;
+    }
+    let current = current.trim();
+    if !current.is_empty() && current != previous_auto {
+        return None;
+    }
+    super::aws::env_region(source)
+        .or_else(|| super::aws::resolve_profile_region(None, Some(aws_profile), source))
 }
 
 /// Whether the key field has an eye: there is something to see (a saved key, or what is typed).
@@ -523,7 +549,7 @@ impl BaseEditor {
             state.focus(window, cx);
             state.select_all(window, cx);
         });
-        let edit = AiEdit { id, is_new, source, env, name: name_input, url: url_input, key: key_input, model: model_input, region: region_input, aws_profile, aws_profiles, aws_sso_info, aws_sso_state: AwsSsoState::Idle, aws_sso_generation: 0, api_format, reasoning, auto_name: if is_new { name } else { String::new() }, models: Vec::new(), test: TestState::Idle, generation: 0, status, reveal: false, key_placeholder, key_saved: key_placeholder, key_real: None };
+        let edit = AiEdit { id, is_new, source, env, name: name_input, url: url_input, key: key_input, model: model_input, region: region_input, aws_profile, aws_profiles, aws_sso_info, aws_sso_state: AwsSsoState::Idle, aws_sso_generation: 0, api_format, reasoning, auto_name: if is_new { name } else { String::new() }, auto_region: String::new(), tested_model: None, tested_asked_model: String::new(), models: Vec::new(), test: TestState::Idle, generation: 0, status, reveal: false, key_placeholder, key_saved: key_placeholder, key_real: None };
         if let Some(settings) = self.settings.as_mut() {
             settings.ai_edit = Some(edit);
         }
@@ -642,6 +668,8 @@ impl BaseEditor {
         edit.source = source;
         edit.models.clear();
         edit.test = TestState::Idle;
+        edit.tested_model = None;
+        edit.tested_asked_model.clear();
         edit.generation += 1;
         edit.aws_sso_generation = edit.aws_sso_generation.wrapping_add(1);
         edit.aws_sso_state = AwsSsoState::Idle;
@@ -654,6 +682,12 @@ impl BaseEditor {
             Source::Env => edit.env.service(),
         };
         let (name, url, previous_auto) = (edit.name.clone(), edit.url.clone(), edit.auto_name.clone());
+        let (is_new, aws_profile, region_input, previous_auto_region) = (
+            edit.is_new,
+            edit.aws_profile.clone(),
+            edit.region.clone(),
+            edit.auto_region.clone(),
+        );
         let id = edit.id.clone();
         if let Some(fixed) = service.fixed_url() {
             url.update(cx, |state, cx| state.set_value(fixed, window, cx));
@@ -661,6 +695,15 @@ impl BaseEditor {
             || (source == Source::Service(Service::Bedrock) && previous_source != source)
         {
             url.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        if source == Source::Service(Service::Bedrock) {
+            let current_region = region_input.read(cx).value().to_string();
+            if let Some(detected) = next_auto_bedrock_region(is_new, &current_region, &previous_auto_region, &aws_profile, &super::aws::SystemSource) {
+                region_input.update(cx, |state, cx| state.set_value(detected.clone(), window, cx));
+                if let Some(edit) = self.ai_edit_mut() {
+                    edit.auto_region = detected;
+                }
+            }
         }
         // A name the dialog gave itself follows the service; one the user typed stays.
         if name.read(cx).value().as_ref() == previous_auto.as_str() || name.read(cx).value().is_empty() {
@@ -673,14 +716,31 @@ impl BaseEditor {
         cx.notify();
     }
 
-    pub(crate) fn ai_edit_set_aws_profile(&mut self, profile: String, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ai_edit_set_aws_profile(&mut self, profile: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = self.ai_edit_mut() else { return };
         edit.aws_profile = profile.clone();
+        edit.tested_model = None;
+        edit.tested_asked_model.clear();
         edit.aws_sso_generation = edit.aws_sso_generation.wrapping_add(1);
         edit.aws_sso_state = AwsSsoState::Idle;
+        let (is_new, is_bedrock, region_input, previous_auto_region) = (
+            edit.is_new,
+            edit.source == Source::Service(Service::Bedrock),
+            edit.region.clone(),
+            edit.auto_region.clone(),
+        );
         #[cfg(not(target_family = "wasm"))]
         {
             edit.aws_sso_info = super::aws::sso_profile_info(&super::aws::SystemSource, &profile);
+        }
+        if is_bedrock {
+            let current_region = region_input.read(cx).value().to_string();
+            if let Some(detected) = next_auto_bedrock_region(is_new, &current_region, &previous_auto_region, &profile, &super::aws::SystemSource) {
+                region_input.update(cx, |state, cx| state.set_value(detected.clone(), window, cx));
+                if let Some(edit) = self.ai_edit_mut() {
+                    edit.auto_region = detected;
+                }
+            }
         }
         cx.notify();
     }
@@ -912,6 +972,8 @@ impl BaseEditor {
         } else {
             connection::last_model(&connection.id)
         };
+        edit.tested_model = None;
+        edit.tested_asked_model = model.clone();
         let target = super::client::TestTarget { service: connection.service, base_url: connection.base_url.clone(), model, key, region: connection.region.clone(), aws_profile: connection.aws_profile.clone(), format: connection.api_format, connection_id: Some(connection.id.clone()), max_seconds: super::client::TEST_TIMEOUT_SECONDS };
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -939,6 +1001,15 @@ impl BaseEditor {
                 edit.test = TestState::Done(shown.into());
                 if !ok.models.is_empty() {
                     edit.models = ok.models;
+                }
+                let worked = ok.model.trim().to_string();
+                let asked = edit.tested_asked_model.trim().to_string();
+                let bedrock_default = Service::Bedrock.builtin_models().first().copied().unwrap_or_default();
+                if edit.source == Source::Service(Service::Bedrock)
+                    && !worked.is_empty()
+                    && ((asked.is_empty() && worked != bedrock_default) || (!asked.is_empty() && worked != asked))
+                {
+                    edit.tested_model = Some(worked);
                 }
                 edit.status = Status::Connected;
                 if purpose == TestFor::Save {
@@ -974,8 +1045,18 @@ impl BaseEditor {
     pub(crate) fn ai_edit_finish_save(&mut self, cx: &mut Context<Self>) {
         let intent = self.ai_edit_key_intent(cx);
         let Ok((connection, typed)) = self.ai_edit_collect(cx) else { return };
-        let is_new = self.settings.as_ref().and_then(|s| s.ai_edit.as_ref()).is_some_and(|e| e.is_new);
+        let (is_new, tested_model) = self
+            .settings
+            .as_ref()
+            .and_then(|s| s.ai_edit.as_ref())
+            .map_or((false, None), |e| (e.is_new, e.tested_model.clone()));
         connection::save(&connection);
+        super::models::forget(&connection.id);
+        if connection.service == Service::Bedrock
+            && let Some(model) = tested_model
+        {
+            connection::set_last_model(&connection.id, &model);
+        }
         if connection.env.is_some() {
             // The key is read from the variable when the connection is used; none is kept.
             connection::delete_key(&connection.id);
@@ -1207,7 +1288,7 @@ fn folder_button_id() -> &'static str {
 #[cfg(test)]
 mod key_intent_tests {
     // Not `super::*`: it holds gpui's own `test` attribute, which `#[test]` would then be.
-    use super::{key_intent, KeyIntent, KEY_PLACEHOLDER};
+    use super::{key_intent, next_auto_bedrock_region, KeyIntent, KEY_PLACEHOLDER};
 
     /// K0138 N1/N2 (written, not run yet): the three notes of the connection's edit (the key is kept, the key is sealed, the format's note) are neither drawn nor in the 19 tables; the saved key is still the dots (KEY_PLACEHOLDER, K0146).
     #[test]
@@ -1238,5 +1319,41 @@ mod key_intent_tests {
         assert_eq!(key_intent("sk-real", true, false, Some("sk-real")), KeyIntent::Unchanged);
         assert_eq!(key_intent("sk-other", true, false, Some("sk-real")), KeyIntent::Set("sk-other".into()));
         assert_eq!(key_intent("", true, false, Some("sk-real")), KeyIntent::Clear);
+    }
+
+    #[test]
+    fn default_bedrock_region_from_env_and_profile() {
+        struct StubAws {
+            vars: Vec<(&'static str, &'static str)>,
+            config: Option<&'static str>,
+        }
+        impl super::super::aws::AwsSource for StubAws {
+            fn var(&self, name: &str) -> Option<String> {
+                self.vars.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
+            }
+            fn aws_file(&self, name: &str) -> Option<String> {
+                (name == "config").then_some(self.config).flatten().map(str::to_string)
+            }
+        }
+
+        let cfg = Some("[default]\nregion = eu-west-1\n\n[profile work]\nregion = eu-central-1\n");
+        let both_env = StubAws { vars: vec![("AWS_REGION", " ap-northeast-1 "), ("AWS_DEFAULT_REGION", "us-west-2")], config: cfg };
+        let default_env = StubAws { vars: vec![("AWS_REGION", "  "), ("AWS_DEFAULT_REGION", "us-west-2")], config: cfg };
+        let profile_only = StubAws { vars: vec![], config: cfg };
+        let empty = StubAws { vars: vec![], config: None };
+
+        // New connection reads AWS_REGION first, then AWS_DEFAULT_REGION, then profile region.
+        assert_eq!(next_auto_bedrock_region(true, "", "", "", &both_env).as_deref(), Some("ap-northeast-1"));
+        assert_eq!(next_auto_bedrock_region(true, "", "", "", &default_env).as_deref(), Some("us-west-2"));
+        assert_eq!(next_auto_bedrock_region(true, "", "", "", &profile_only).as_deref(), Some("eu-west-1"));
+        assert_eq!(next_auto_bedrock_region(true, "", "", "work", &profile_only).as_deref(), Some("eu-central-1"));
+        assert_eq!(next_auto_bedrock_region(true, "", "", "", &empty), None);
+
+        // User-typed region stays untouched, while still-auto region updates on profile switch.
+        assert_eq!(next_auto_bedrock_region(true, "us-east-2", "ap-northeast-1", "work", &profile_only), None);
+        assert_eq!(next_auto_bedrock_region(true, "ap-northeast-1", "ap-northeast-1", "work", &profile_only).as_deref(), Some("eu-central-1"));
+
+        // Existing connections are never overwritten even when region is blank.
+        assert_eq!(next_auto_bedrock_region(false, "", "", "", &both_env), None);
     }
 }

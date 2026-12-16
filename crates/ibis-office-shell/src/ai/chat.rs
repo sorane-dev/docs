@@ -596,6 +596,8 @@ pub struct OpenAiOptions {
     pub reasoning: String,
     /// The connection, to remember what was learned.
     pub connection_id: Option<String>,
+    /// Keep an environmental Bedrock model unpersisted unless fallback switched to a working profile.
+    pub inherit_model: bool,
 }
 
 /// Why a send cannot start (nothing was sent).
@@ -638,9 +640,12 @@ pub fn start(target: &Target, messages: &[ChatMsg]) -> Result<Stream, TestError>
             region: target.region.clone(),
             aws_profile: target.aws_profile.clone(),
             body: bedrock_body(messages, &target.tools, &target.guide),
+            inherit_model: target.openai.inherit_model,
             fallback_models: Vec::new(),
             tried_fallbacks: false,
-            first_failure: None,
+            profile_required: false,
+            initial_failure: None,
+            fallback_failures: Vec::new(),
         }
     } else {
         Plan::Ready(stream_request(target.service, &checked.url, &target.model, &target.key, messages, &target.tools, &target.guide, web))
@@ -686,9 +691,12 @@ enum Plan {
         region: String,
         aws_profile: String,
         body: String,
+        inherit_model: bool,
         fallback_models: Vec<String>,
         tried_fallbacks: bool,
-        first_failure: Option<(String, u32, String)>,
+        profile_required: bool,
+        initial_failure: Option<TestError>,
+        fallback_failures: Vec<(String, TestError)>,
     },
 }
 
@@ -979,7 +987,7 @@ fn run(service: Service, model: &str, key: &str, plan: Plan, tx: Sender<Item>, c
     let mut plan = plan;
     let mut busy = 0;
     let mut pauses = 0;
-    for _ in 0..5 + super::client::BUSY_RETRIES + MAX_PAUSES {
+    for _ in 0..8 + super::client::BUSY_RETRIES + MAX_PAUSES {
         let responses = matches!(&plan, Plan::OpenAi(spec) if spec.options.responses);
         match run_once(service, model, key, &plan, responses, &tx, &cancel, &shared) {
             Attempt::Done => return,
@@ -1002,9 +1010,10 @@ fn run(service: Service, model: &str, key: &str, plan: Plan, tx: Sender<Item>, c
                 return;
             }
             Attempt::BedrockAnswered { reasoning, calls } => {
-                if let Some((id, _)) = &learn
-                    && let Plan::Bedrock { model: active, .. } = &plan
+                if let Some((id, asked)) = &learn
+                    && let Plan::Bedrock { model: active, inherit_model, .. } = &plan
                     && !active.is_empty()
+                    && (!*inherit_model || active != asked)
                     && super::connection::last_model(id) != *active
                 {
                     super::connection::set_last_model(id, active);
@@ -1041,23 +1050,35 @@ fn run(service: Service, model: &str, key: &str, plan: Plan, tx: Sender<Item>, c
                         continue;
                     }
                 }
-                if let Plan::Bedrock { model: bedrock_model, region, aws_profile, fallback_models, tried_fallbacks, first_failure, .. } = &mut plan {
-                    if !*tried_fallbacks && super::aws::is_bedrock_inference_profile_required(status, &body) {
-                        *tried_fallbacks = true;
-                        let resolved_region = super::aws::region_for_profile(region, aws_profile, &super::aws::SystemSource);
-                        *fallback_models = super::connection::bedrock_inference_profile_candidates(bedrock_model, &resolved_region);
-                        if !fallback_models.is_empty() {
-                            *first_failure = Some((bedrock_model.clone(), status, body.clone()));
+                if let Plan::Bedrock { base, model: bedrock_model, region, aws_profile, fallback_models, tried_fallbacks, profile_required, initial_failure, fallback_failures, .. } = &mut plan {
+                    if !*tried_fallbacks {
+                        let need_profile = super::aws::is_bedrock_inference_profile_required(status, &body);
+                        let try_global_swap = matches!(status, 400 | 403) && bedrock_model.starts_with("global.");
+                        if need_profile || try_global_swap {
+                            *tried_fallbacks = true;
+                            *profile_required = need_profile;
+                            let resolved_region = super::aws::resolve_bedrock_region(region, &base.url, aws_profile, &super::aws::SystemSource);
+                            let catalog = super::client::discover_bedrock_profile_summaries(&base.url, &resolved_region, aws_profile, 10);
+                            *fallback_models = super::connection::bedrock_inference_profile_candidates_from_catalog(bedrock_model, &resolved_region, &catalog);
+                            if !fallback_models.is_empty() {
+                                *initial_failure = Some(http_failure_for(status, &body, key, bedrock_model));
+                            }
                         }
+                    } else if initial_failure.is_some() {
+                        fallback_failures.push((bedrock_model.clone(), http_failure_for(status, &body, key, bedrock_model)));
                     }
                     if !fallback_models.is_empty() {
                         *bedrock_model = fallback_models.remove(0);
+                        busy = 0;
                         continue;
                     }
-                    if let Some((orig_model, orig_status, orig_body)) = first_failure.take() {
-                        let _ = tx.send(Item::Error(http_failure_for(orig_status, &orig_body, key, &orig_model)));
+                    if let Some(orig_err) = initial_failure.take() {
+                        let combined = super::client::combine_bedrock_retry_errors(orig_err, *profile_required, std::mem::take(fallback_failures));
+                        let _ = tx.send(Item::Error(combined));
                         return;
                     }
+                    let _ = tx.send(Item::Error(http_failure_for(status, &body, key, bedrock_model)));
+                    return;
                 }
                 if service == Service::Gemini && status == 400 && super::client::is_interactions_only(&body) {
                     if let Some((id, model)) = &learn {
@@ -1084,7 +1105,7 @@ fn bedrock_stream_error(model: &str, summary: &'static str, detail: String) -> T
 fn run_once(service: Service, model: &str, key: &str, plan: &Plan, responses: bool, tx: &Sender<Item>, cancel: &Arc<AtomicBool>, shared: &Arc<Mutex<Option<std::process::Child>>>) -> Attempt {
     if let Plan::Bedrock { base, model: bedrock_model, region, aws_profile, body, .. } = plan {
         use super::aws::{self, CredentialsError, SystemSource};
-        let region = aws::region_for_profile(region, aws_profile, &SystemSource);
+        let region = aws::resolve_bedrock_region(region, &base.url, aws_profile, &SystemSource);
         if super::connection::is_bedrock_control_plane_host(&base.host) {
             let _ = tx.send(Item::Error(bedrock_stream_error(
                 bedrock_model,

@@ -295,13 +295,13 @@ impl BaseEditor {
         let base_url = connection.base_url.clone();
         #[cfg(not(target_family = "wasm"))]
         let base_url = if connection.service == connection::Service::Bedrock {
-            let region = super::aws::region_for_profile(&connection.region, &connection.aws_profile, &super::aws::SystemSource);
+            let region = super::aws::resolve_bedrock_region(&connection.region, &base_url, &connection.aws_profile, &super::aws::SystemSource);
             connection::bedrock_endpoint(&base_url, &region)
         } else {
             base_url
         };
         let model = super::models::model_in_use(connection, &credentials.model);
-        // Keep an environmental Bedrock model as a runtime default, even after a successful reply.
+        // Keep an environmental Bedrock model as a runtime default, unless fallback switched it.
         let inherited_model = connection.service == connection::Service::Bedrock
             && !credentials.model.is_empty()
             && model == credentials.model
@@ -309,7 +309,7 @@ impl BaseEditor {
         Ok(Target { service: connection.service, base_url, model, key: credentials.key, tools: self.ai_tool_defs(), guide: self.ai_guide(), web_search: connection::web_search_enabled(),
             region: connection.region.clone(),
             aws_profile: connection.aws_profile.clone(),
-            openai: super::chat::OpenAiOptions { responses: connection::uses_responses(connection), auto: connection.api_format == connection::ApiFormat::Auto, reasoning: connection.reasoning.clone(), connection_id: (!inherited_model).then(|| connection.id.clone()) },
+            openai: super::chat::OpenAiOptions { responses: connection::uses_responses(connection), auto: connection.api_format == connection::ApiFormat::Auto, reasoning: connection.reasoning.clone(), connection_id: Some(connection.id.clone()), inherit_model: inherited_model },
             host: None,
         })
     }
