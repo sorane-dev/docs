@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
+use sorane_format_kit::escape_xml;
 
 use crate::error::FilingError;
 use crate::preflight::{IssueSeverity, PreflightIssue};
@@ -335,14 +336,6 @@ impl JpoPatentDraft {
         out.push_str("</body>\n</html>\n");
         out
     }
-}
-
-fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
 }
 
 #[cfg(test)]

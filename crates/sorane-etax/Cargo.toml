@@ -10,6 +10,7 @@ publish.workspace = true
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 sorane-egov-filing.workspace = true
+sorane-format-kit.workspace = true
 
 [dev-dependencies]
 ibis-ooxml.workspace = true

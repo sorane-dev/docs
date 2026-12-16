@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 use sorane_egov_filing::{FilingError, XmlSigner, iso_to_wareki, sign_xml_sha256_with_target};
+use sorane_format_kit::escape_xml;
 
 /// NTA e-Tax XML namespace domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,21 +225,6 @@ fn strip_xml_decl(s: &str) -> &str {
         return rest[end + 2..].trim();
     }
     trimmed
-}
-
-fn escape_xml(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            _ => out.push(ch),
-        }
-    }
-    out
 }
 
 #[cfg(test)]
