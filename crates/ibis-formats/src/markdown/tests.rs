@@ -7369,3 +7369,349 @@ Digital Agency Sample
             );
         }
     }
+
+    #[test]
+    fn slide_auto_layout_dads_phase3_native_charts_combo_badges_and_kpi_dashboard() {
+        let result = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(check_dads_phase3_charts_and_dashboard)
+            .expect("spawn dads phase3 test thread")
+            .join();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn check_dads_phase3_charts_and_dashboard() {
+        let md = r##"---
+marp: true
+theme: dads
+paginate: true
+organization: "デジタル庁（サンプル）"
+footer: "© Sample Agency"
+---
+
+# データ可視化と調査ダッシュボード
+
+Phase 3 拡張チャート実証
+
+---
+
+# 申請件数の内訳推移（積み上げ縦棒＋傾向バッジ）
+
+```chart
+type: stacked-column
+title: オンライン申請件数推移
+unit: "（単位：千件）"
+badge: "4年連続増加（+42%）"
+trend: up
+note: "※ 令和8年度調査集計値"
+data_labels: true
+categories: [R4, R5, R6, R7]
+series:
+  - name: 国税
+    values: [120, 145, 170, 210]
+  - name: 地方税
+    values: [80, 95, 115, 140]
+  - name: 社会保険
+    values: [60, 75, 92, 118]
+  - name: その他手続
+    values: [40, 48, 55, 72]
+```
+
+---
+
+# 構成比の推移（100%積み上げ横棒＋配色）
+
+```chart
+type: percent-stacked-bar
+title: チャネル別比率
+colors: ["#0017C1", "#638BF0", "#C5D7FB"]
+legend: top
+data_labels: true
+categories: [R5, R6, R7]
+series:
+  - name: オンライン
+    values: [45, 62, 78]
+  - name: 郵便・郵送
+    values: [30, 22, 13]
+  - name: 窓口対面
+    values: [25, 16, 9]
+```
+
+---
+
+# 予算執行額と達成率の推移（2軸複合チャート）
+
+```chart
+type: combo-secondary
+title: 執行額と達成率
+y_range: [0, 200]
+y2_range: [0, 100]
+data_labels: true
+categories: [R4, R5, R6, R7]
+series:
+  - name: 当初予算（億円）
+    type: bar
+    values: [100, 120, 140, 160]
+  - name: 執行実績（億円）
+    type: bar
+    values: [82, 108, 128, 152]
+  - name: 達成率（%）
+    type: line
+    axis: secondary
+    values: [82, 90, 91, 95]
+```
+
+---
+
+<!-- _chart: stacked-column labels "表からの積み上げ" -->
+
+# 表記法からの積み上げ変換
+
+| 年度 | 基盤整備 | 利用支援 |
+| --- | ---: | ---: |
+| R5 | 30 | 20 |
+| R6 | 45 | 35 |
+| R7 | 60 | 50 |
+
+---
+
+<!-- _layout: kpi-charts -->
+
+# 利用者満足度調査サマリー
+
+### ① 総合満足度
+**85.2%**
+前年比 +4.8pt
+
+```chart
+type: column
+legend: none
+data_labels: true
+categories: [R5, R6, R7]
+series:
+  - name: 満足度
+    values: [76, 80, 85]
+```
+※ 回答数 n=2,400
+
+### ② 申請完了率
+**91.4%**
+前年比 +6.1pt
+
+```chart
+type: column
+legend: none
+data_labels: true
+categories: [R5, R6, R7]
+series:
+  - name: 完了率
+    values: [81, 85, 91]
+```
+※ ログ計測値
+
+### ③ 継続意向
+**88.0%**
+高評価維持
+
+```chart
+type: column
+legend: none
+data_labels: true
+categories: [R5, R6, R7]
+series:
+  - name: 継続
+    values: [82, 86, 88]
+```
+※ 利用者アンケート
+
+### ④ 問い合わせ削減
+**▲34%**
+チャット導入効果
+
+```chart
+type: line
+legend: none
+data_labels: true
+categories: [R5, R6, R7]
+series:
+  - name: 比率
+    values: [100, 79, 66]
+```
+※ R5基準=100
+
+### ⑤ モバイル比率
+**74.5%**
+前年比 +9.2pt
+
+```chart
+type: pie
+legend: none
+data_labels: true
+categories: [携帯, PC]
+series:
+  - name: 比率
+    values: [75, 25]
+```
+※ アクセス解析
+"##;
+
+        let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("convert dads phase3 deck");
+        let deck = crate::read(&pptx).expect("read dads phase3 pptx");
+        assert_eq!(deck.slides.len(), 6);
+
+        let slide_text = |idx: usize| -> String {
+            deck.slides[idx]
+                .shapes
+                .iter()
+                .filter_map(|s| s.text_body())
+                .map(|b| b.text())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        // Slide 2: Stacked column (4 series), Center data labels on all 4, upArrow, badge & note
+        let s2 = &deck.slides[1];
+        let s2_chart = s2
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.kind {
+                ShapeKind::Chart(c) => Some(c.as_ref()),
+                _ => None,
+            })
+            .expect("slide 2 chart");
+        assert_eq!(s2_chart.groups.len(), 1);
+        assert_eq!(s2_chart.groups[0].grouping, ibis_doc_model::Grouping::Stacked);
+        assert_eq!(s2_chart.groups[0].series.len(), 4);
+        assert!(
+            s2_chart.groups[0].series.iter().all(|s| {
+                s.labels.as_ref().is_some_and(|l| {
+                    l.show_value && l.position == Some(ibis_doc_model::LabelPosition::Center)
+                })
+            }),
+            "expected Center value data labels on all 4 stacked series"
+        );
+        assert!(
+            s2.shapes.iter().any(|sh| matches!(
+                &sh.kind,
+                ShapeKind::Auto(a) if a.text.is_none() && a.geometry.preset_name() == Some("upArrow")
+            )),
+            "expected upArrow shape on chart overlay"
+        );
+        let s2_txt = slide_text(1);
+        assert!(
+            s2_txt.contains("4年連続増加（+42%）")
+                && s2_txt.contains("（単位：千件）")
+                && s2_txt.contains("※ 令和8年度調査集計値"),
+            "missing chart overlay annotations: {s2_txt}"
+        );
+
+        // Slide 3: 100% stacked horizontal bar + custom RGB palette + top legend
+        let s3_chart = deck.slides[2]
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.kind {
+                ShapeKind::Chart(c) => Some(c.as_ref()),
+                _ => None,
+            })
+            .expect("slide 3 chart");
+        assert_eq!(s3_chart.groups[0].grouping, ibis_doc_model::Grouping::PercentStacked);
+        assert!(matches!(
+            s3_chart.groups[0].kind,
+            ibis_doc_model::ChartType::Bar { horizontal: true, .. }
+        ));
+        assert_eq!(
+            s3_chart.legend.as_ref().and_then(|l| l.source_position),
+            Some(ibis_doc_model::chart::LegendPosition::Top)
+        );
+        assert_eq!(
+            s3_chart.groups[0].series[0].fill,
+            Fill::Solid(ibis_doc_model::Color::opaque(Rgb(0x0017C1)))
+        );
+        assert_eq!(
+            s3_chart.groups[0].series[1].fill,
+            Fill::Solid(ibis_doc_model::Color::opaque(Rgb(0x638BF0)))
+        );
+
+        // Slide 4: 2-axis combo (2 bars + 1 line on secondary axis with custom y/y2 ranges + labels)
+        let s4_chart = deck.slides[3]
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.kind {
+                ShapeKind::Chart(c) => Some(c.as_ref()),
+                _ => None,
+            })
+            .expect("slide 4 combo chart");
+        assert_eq!(s4_chart.groups.len(), 2);
+        assert!(matches!(
+            s4_chart.groups[0].kind,
+            ibis_doc_model::ChartType::Bar { horizontal: false, .. }
+        ));
+        assert_eq!(s4_chart.groups[0].series.len(), 2);
+        assert!(matches!(s4_chart.groups[1].kind, ibis_doc_model::ChartType::Line));
+        assert_eq!(s4_chart.groups[1].series.len(), 1);
+        let val_axes: Vec<_> = s4_chart
+            .axes
+            .iter()
+            .filter(|a| a.kind == ibis_doc_model::chart::AxisKind::Value)
+            .collect();
+        assert_eq!(val_axes.len(), 2, "expected 2 value axes in combo-secondary");
+        assert_eq!(val_axes[0].max, Some(ibis_doc_model::Number(200.0)));
+        assert_eq!(val_axes[1].max, Some(ibis_doc_model::Number(100.0)));
+        assert!(
+            s4_chart.groups[0].series.iter().all(|s| s.labels.as_ref().is_some_and(|l| l.show_value))
+                && s4_chart.groups[1].series[0].labels.as_ref().is_some_and(|l| l.show_value),
+            "expected data labels on combo bar and line groups"
+        );
+
+        // Slide 5: table-to-chart stacked-column with labels
+        let s5_chart = deck.slides[4]
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.kind {
+                ShapeKind::Chart(c) => Some(c.as_ref()),
+                _ => None,
+            })
+            .expect("slide 5 table-to-chart");
+        assert_eq!(s5_chart.groups[0].grouping, ibis_doc_model::Grouping::Stacked);
+        assert!(
+            s5_chart.groups[0].series.iter().all(|s| s.labels.as_ref().is_some_and(|l| l.show_value)),
+            "expected data labels on _chart stacked-column"
+        );
+
+        // Slide 6: 5-column kpi-charts dashboard
+        let s6 = &deck.slides[5];
+        let s6_charts: Vec<_> = s6
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.kind {
+                ShapeKind::Chart(c) => Some(c.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(s6_charts.len(), 5, "expected 5 charts in 5-col kpi-charts dashboard");
+        assert!(
+            s6_charts.iter().all(|c| c.legend.is_none()),
+            "expected legend: none respected across kpi-charts"
+        );
+        let s6_txt = slide_text(5);
+        assert!(
+            s6_txt.contains("85.2%") && s6_txt.contains("91.4%") && s6_txt.contains("74.5%"),
+            "missing kpi-charts hero numbers: {s6_txt}"
+        );
+
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
+            let geom_issues: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(
+                geom_issues.is_empty(),
+                "DADS phase3 slide {} has geometric layout issues: {:?}",
+                idx + 1,
+                geom_issues
+            );
+        }
+    }

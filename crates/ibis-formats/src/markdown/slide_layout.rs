@@ -16,19 +16,20 @@ use std::collections::HashMap;
 use ibis_doc_model::{
     AltText, Animation, AnimationAfterEffect, AnimationClass, AnimationLook, AnimationRepeat,
     AnimationStart, AnimationTrigger, AutoShape, Block, Bullet, CellBorders, Chart, ChartGroup,
-    ChartText, ChartTitle, ChartType, Color, Emu, EmuRect, EmuSize, Fill, FlowAlign, FlowParagraph,
-    FlowRunKind, FlowTable, FontSet, Geometry, GradientStop, Grouping, Insets, LineAlignment,
-    LineCap, LineCompound, LineDash, LineEnd, LineJoin, ListRef, MediaId, Number, Paragraph,
-    Picture, Presentation, Rgb, Run, RunStyle, Series, Shadow, Shape, ShapeId, ShapeKind, SlideId,
-    SlideLink, Strike, Stroke, Table, TableCell, TableRow, TableStyleOptions, TextAlign,
-    TextAutofit, TextBody, ThemeFonts, TileAlign, VerticalAnchor, VerticalKind, VerticalMerge,
+    ChartText, ChartTitle, ChartType, Color, DataLabels, Emu, EmuRect, EmuSize, Fill, FlowAlign,
+    FlowParagraph, FlowRunKind, FlowTable, FontSet, Geometry, GradientStop, Grouping, Insets,
+    LabelPosition, LineAlignment, LineCap, LineCompound, LineDash, LineEnd, LineJoin, ListRef,
+    MediaId, Number, Paragraph, Picture, Presentation, Rgb, Run, RunStyle, Series, Shadow, Shape,
+    ShapeId, ShapeKind, SlideId, SlideLink, Strike, Stroke, Table, TableCell, TableRow,
+    TableStyleOptions, TextAlign, TextAutofit, TextBody, ThemeFonts, TileAlign, VerticalAnchor,
+    VerticalKind, VerticalMerge,
 };
 
 use crate::design_system::{
     DesignSystemTheme, PresentationTemplateProfile, SlideBackcoverStyle, SlideContentChrome,
     SlideCoverStyle, SlideSectionStyle,
 };
-use crate::save::{NewChartKind, Source};
+use crate::save::Source;
 
 const EMU_PER_HP: i64 = 127; // 1 pt = 12_700 EMU, 1 hp (1/100 pt) = 127 EMU
 const STANDARD_W: i64 = EmuSize::WIDESCREEN.width; // 12_192_000
@@ -542,6 +543,7 @@ pub(super) enum LayoutHint {
     Mvv,
     QuoteCase,
     PolicyClauses,
+    KpiCharts,
 }
 
 impl LayoutHint {
@@ -571,6 +573,8 @@ impl LayoutHint {
                 "mvv" | "mission" | "vision" => return Self::Mvv,
                 "quote-case" | "quote" | "citation" => return Self::QuoteCase,
                 "policy-clauses" | "clauses" | "statute" => return Self::PolicyClauses,
+                "kpi-charts" | "kpi-chart" | "survey-dashboard" | "chart-cards"
+                | "dashboard-charts" => return Self::KpiCharts,
                 _ => {}
             }
         }
@@ -597,6 +601,8 @@ impl LayoutHint {
                 "mvv" | "mission" | "vision" => return Self::Mvv,
                 "quote-case" | "quote" | "citation" => return Self::QuoteCase,
                 "policy-clauses" | "clauses" | "statute" => return Self::PolicyClauses,
+                "kpi-charts" | "kpi-chart" | "survey-dashboard" | "chart-cards"
+                | "dashboard-charts" => return Self::KpiCharts,
                 _ => {}
             }
         }
@@ -1277,7 +1283,7 @@ pub(super) fn extract_rich_blocks<'a>(
 // CJK-aware text measurement & autofit
 // ============================================================================
 
-fn text_display_units(text: &str) -> f64 {
+pub(super) fn text_display_units(text: &str) -> f64 {
     text.chars()
         .map(|c| {
             if ibis_doc_model::text::is_east_asian(c) {
@@ -1686,25 +1692,66 @@ fn parse_table_number(raw: &str) -> Option<f64> {
 /// the slide specifies `<!-- _chart: bar | column | line | pie ["Title"] -->`.
 fn flow_table_to_chart(tbl: &FlowTable, spec: &str) -> Option<Chart> {
     let mut tokens = spec.trim().splitn(2, char::is_whitespace);
-    let kind_token = tokens.next()?.trim().to_ascii_lowercase();
-    let title_text = tokens
-        .next()
-        .map(|s| s.trim().trim_matches(['"', '\'']).to_string())
-        .filter(|s| !s.is_empty());
+    let kind_token = tokens.next()?.trim().to_ascii_lowercase().replace('_', "-");
+    let mut rest = tokens.next().unwrap_or("").trim();
+    let mut show_labels = false;
+    if let Some(after) = rest
+        .strip_prefix("labels")
+        .or_else(|| rest.strip_prefix("data-labels"))
+        .filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+    {
+        show_labels = true;
+        rest = after.trim();
+    }
+    let title_text = Some(rest.trim_matches(['"', '\'']).to_string()).filter(|s| !s.is_empty());
 
-    let chart_type = match kind_token.as_str() {
-        "bar" | "hbar" => ChartType::Bar {
-            horizontal: true,
-            gap_width: 150,
-            overlap: 0,
-        },
-        "col" | "column" | "vbar" => ChartType::Bar {
-            horizontal: false,
-            gap_width: 150,
-            overlap: 0,
-        },
-        "line" => ChartType::Line,
-        "pie" => ChartType::Pie { first_angle: 0 },
+    let mut is_combo = false;
+    let mut is_secondary = false;
+    let (chart_type, grouping) = match kind_token.as_str() {
+        "bar" | "hbar" | "clustered-bar" => (
+            ChartType::Bar { horizontal: true, gap_width: 150, overlap: 0 },
+            Grouping::Standard,
+        ),
+        "stacked-bar" | "stacked-hbar" => (
+            ChartType::Bar { horizontal: true, gap_width: 150, overlap: 100 },
+            Grouping::Stacked,
+        ),
+        "percent-stacked-bar" | "100%-stacked-bar" => (
+            ChartType::Bar { horizontal: true, gap_width: 150, overlap: 100 },
+            Grouping::PercentStacked,
+        ),
+        "col" | "column" | "vbar" | "clustered-column" => (
+            ChartType::Bar { horizontal: false, gap_width: 150, overlap: 0 },
+            Grouping::Standard,
+        ),
+        "stacked" | "stacked-col" | "stacked-column" => (
+            ChartType::Bar { horizontal: false, gap_width: 150, overlap: 100 },
+            Grouping::Stacked,
+        ),
+        "percent-stacked" | "100%-stacked" | "percent-stacked-col" | "percent-stacked-column" | "100%-stacked-column" => (
+            ChartType::Bar { horizontal: false, gap_width: 150, overlap: 100 },
+            Grouping::PercentStacked,
+        ),
+        "line" => (ChartType::Line, Grouping::Standard),
+        "area" => (ChartType::Area, Grouping::Standard),
+        "stacked-area" => (ChartType::Area, Grouping::Stacked),
+        "pie" => (ChartType::Pie { first_angle: 0 }, Grouping::Standard),
+        "doughnut" | "donut" => (ChartType::Doughnut { first_angle: 0, hole: 55 }, Grouping::Standard),
+        "combo" | "bar-line" | "combo-column-line" => {
+            is_combo = true;
+            (
+                ChartType::Bar { horizontal: false, gap_width: 219, overlap: -27 },
+                Grouping::Standard,
+            )
+        }
+        "combo-secondary" | "combo-2axis" | "combo-dual" => {
+            is_combo = true;
+            is_secondary = true;
+            (
+                ChartType::Bar { horizontal: false, gap_width: 219, overlap: -27 },
+                Grouping::Standard,
+            )
+        }
         _ => return None,
     };
 
@@ -1718,7 +1765,7 @@ fn flow_table_to_chart(tbl: &FlowTable, spec: &str) -> Option<Chart> {
         return None;
     }
     let num_series = tbl.columns.len() - 1;
-    let series_limit = if matches!(chart_type, ChartType::Pie { .. }) {
+    let series_limit = if matches!(chart_type, ChartType::Pie { .. } | ChartType::Doughnut { .. }) {
         1
     } else {
         num_series
@@ -1753,7 +1800,14 @@ fn flow_table_to_chart(tbl: &FlowTable, spec: &str) -> Option<Chart> {
         return None;
     }
 
-    let series: Vec<Series> = series_values
+    let label_pos_for = |ct: ChartType, grp: Grouping| match (ct, grp) {
+        (ChartType::Pie { .. } | ChartType::Doughnut { .. }, _) => LabelPosition::BestFit,
+        (_, Grouping::Stacked | Grouping::PercentStacked) => LabelPosition::Center,
+        (ChartType::Line | ChartType::Area, _) => LabelPosition::Above,
+        _ => LabelPosition::OutsideEnd,
+    };
+
+    let mut series: Vec<Series> = series_values
         .into_iter()
         .enumerate()
         .map(|(s_idx, values)| {
@@ -1788,15 +1842,67 @@ fn flow_table_to_chart(tbl: &FlowTable, spec: &str) -> Option<Chart> {
         })
         .collect();
 
-    Some(Chart {
-        groups: vec![ChartGroup {
+    let groups = if is_combo && series.len() >= 2 {
+        let mut line_s = series.pop().unwrap();
+        if show_labels {
+            line_s.labels = Some(DataLabels {
+                show_value: true,
+                position: Some(LabelPosition::Above),
+                ..DataLabels::default()
+            });
+        }
+        if show_labels {
+            for s in &mut series {
+                s.labels = Some(DataLabels {
+                    show_value: true,
+                    position: Some(LabelPosition::OutsideEnd),
+                    ..DataLabels::default()
+                });
+            }
+        }
+        vec![
+            ChartGroup {
+                kind: chart_type,
+                of_pie: None,
+                grouping: Grouping::Standard,
+                series,
+                axes: vec![100_000_001, 100_000_002],
+                three_d: None,
+            },
+            ChartGroup {
+                kind: ChartType::Line,
+                of_pie: None,
+                grouping: Grouping::Standard,
+                series: vec![line_s],
+                axes: vec![100_000_001, if is_secondary { 100_000_003 } else { 100_000_002 }],
+                three_d: None,
+            },
+        ]
+    } else {
+        if show_labels {
+            let is_pie = matches!(chart_type, ChartType::Pie { .. } | ChartType::Doughnut { .. });
+            let pos = label_pos_for(chart_type, grouping);
+            for s in &mut series {
+                s.labels = Some(DataLabels {
+                    show_value: true,
+                    show_percent: is_pie,
+                    position: Some(pos),
+                    ..DataLabels::default()
+                });
+            }
+        }
+        vec![ChartGroup {
             kind: chart_type,
             of_pie: None,
-            grouping: Grouping::Standard,
+            grouping,
             series,
             axes: Vec::new(),
             three_d: None,
-        }],
+        }]
+    };
+
+    Some(Chart {
+        groups,
         title: title_text.map(|text| ChartTitle {
             text,
             style: ChartText::default(),
@@ -4329,6 +4435,14 @@ pub(super) fn layout_auto_slide(
             presentation,
             fresh_shape_id,
         )?,
+        LayoutHint::KpiCharts => super::dads_layouts::layout_kpi_charts(
+            blocks,
+            content_rect,
+            ctx,
+            presentation,
+            source,
+            fresh_shape_id,
+        )?,
         LayoutHint::Auto if super::dads_layouts::looks_like_policy_brief(ctx, &blocks) => {
             super::dads_layouts::layout_policy_brief(
                 blocks,
@@ -6143,28 +6257,30 @@ pub(super) fn emit_visual_block(
         }
         RichBlock::Chart(src_chart) => {
             let src_chart = src_chart.as_ref();
-            let sid = fresh_shape_id();
-            let kind = match src_chart.groups.as_slice() {
-                [group]
-                    if matches!(group.kind, ChartType::Pie { .. } | ChartType::Doughnut { .. }) =>
-                {
-                    NewChartKind::Pie
-                }
-                [group] if matches!(group.kind, ChartType::Bar { horizontal: true, .. }) => {
-                    NewChartKind::ClusteredBar
-                }
-                [group] if matches!(group.kind, ChartType::Line) => NewChartKind::Line,
-                _ => NewChartKind::ClusteredColumn,
+            let chart_frame = if let Some(src_text) = src_chart.mermaid_source.as_str() {
+                let meta = super::dads_layouts::parse_chart_overlay_meta(src_text);
+                super::dads_layouts::emit_chart_overlay(
+                    &meta,
+                    visual_frame,
+                    ctx,
+                    presentation,
+                    fresh_shape_id,
+                )
+            } else {
+                visual_frame
             };
+            let sid = fresh_shape_id();
+            let kind = super::infer_new_chart_kind(src_chart);
             let mut chart_shape = source.new_chart_kind(
                 presentation,
                 ctx.slide_id,
                 sid,
-                visual_frame,
+                chart_frame,
                 kind,
             )?;
             if let ShapeKind::Chart(cbox) = &mut chart_shape.kind {
                 let mut chart = (**cbox).clone();
+                super::prepare_chart_group_sizes(&mut chart, src_chart);
                 let is_mermaid = src_chart.mermaid_source.as_str().is_some();
                 let chart_data = if is_mermaid {
                     crate::save::pptx_chart_data::workbook_from_mermaid_chart(src_chart)
@@ -6187,21 +6303,7 @@ pub(super) fn emit_visual_block(
                         }
                         (_, other) => other.clone(),
                     };
-                    super::copy_chart_group_topology(&mut chart, src_chart);
-                    if is_mermaid && kind == NewChartKind::Pie {
-                        chart.legend = match (chart.legend.take(), &src_chart.legend) {
-                            (Some(mut existing), Some(src_l)) => {
-                                existing.side = src_l.side;
-                                existing.source_position = src_l.source_position;
-                                existing.layout = None;
-                                Some(existing)
-                            }
-                            (_, other) => other.clone(),
-                        };
-                    }
-                    if is_mermaid || kind == NewChartKind::ClusteredBar {
-                        super::apply_mermaid_value_range(&mut chart, super::chart_value_range(src_chart));
-                    }
+                    super::apply_source_chart_formatting(&mut chart, src_chart);
                     source.set_chart_data(sid, chart.clone(), chart_data);
                 }
                 chart.mermaid_source = src_chart.mermaid_source.clone();

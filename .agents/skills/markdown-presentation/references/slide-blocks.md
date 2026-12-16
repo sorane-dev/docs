@@ -23,6 +23,7 @@ Write paired `Before` / `After` (or `課題` / `解決策`) headings for an arro
 
 ## Shared diagrams, tables, and embedded visuals
 Wide diagrams (`flowchart LR`, `sequenceDiagram`, PlantUML, Graphviz DOT, D2) automatically expand to full width when paired with a 1-line lead takeaway. Mermaid `pie` and `xychart-beta` fences compile into **native editable PowerPoint charts**. Beyond Mermaid/PlantUML:
+- ```` ```chart ```` — YAML-declarative **native editable PowerPoint chart** (`type: column | stacked-column | percent-stacked-column | stacked-bar | percent-stacked-bar | line | area | stacked-area | pie | doughnut | combo | combo-secondary`, per-series `type: bar|line`, `axis: secondary` / `y2: true`, `color`, `colors`, `data_labels`, `label_position`, `legend: bottom|top|left|right|none`, `y_range`, `y2_range`) with optional non-overlapping header/footer annotations (`unit`, `badge`, `trend: up|down|flat`, `note`)
 - ```` ```dot ```` / ```` ```graphviz ```` — pure-Rust Graphviz DOT renderer (`digraph`/`graph`, `rankdir`, `subgraph cluster_*`, `shape`, edge labels/styles)
 - ```` ```d2 ```` — pure-Rust D2 architecture diagram renderer (`direction`, nested containers `{ ... }`, `shape: cylinder|diamond|circle`, labeled/chained edges)
 - ```` ```svg ```` — embed custom vector SVG diagrams/icons directly (auto-upscaled cleanly, with automatic light backing card on dark slides)

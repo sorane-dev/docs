@@ -9,6 +9,8 @@
 //! - `mvv`: 2-pane Mission / Vision / Values layout
 //! - `quote-case`: photo + oversized `“` quote + attribution + optional bottom reference cards
 //! - `policy-clauses`: 2–3 column solid-header statute/clause cards OR Issue → Measure pairs
+//! - `kpi-charts`: 2–5 column survey/KPI chart dashboard cards + optional hero figure & footnote
+//! - Chart overlays: optional top `unit` / vector `trend` arrow + `badge` pill & bottom `note`
 
 use ibis_doc_model::{
     AutoShape, Color, Emu, EmuRect, Fill, Geometry, Insets, Paragraph, Presentation, Rgb, Run,
@@ -17,8 +19,9 @@ use ibis_doc_model::{
 
 use super::slide_layout::{
     AutoLayoutContext, COLUMN_GAP, RichBlock, autofit_paragraphs, blend_rgb, emit_visual_block,
-    emit_visual_code_block, fit_picture_in_rect, is_visual_code_lang, make_picture_shape,
-    make_text_body, scale_x, scale_y, solid_stroke, subtle_card_shadow,
+    emit_visual_code_block, estimate_paragraphs_height, fit_picture_in_rect, is_visual_code_lang,
+    make_picture_shape, make_text_body, scale_x, scale_y, solid_stroke, subtle_card_shadow,
+    text_display_units,
 };
 use crate::save::Source;
 
@@ -1704,6 +1707,509 @@ pub(super) fn layout_policy_clauses<'a>(
                 ));
             }
             cur_y += ch + c_gap;
+        }
+    }
+
+    Ok(None)
+}
+
+// ============================================================================
+// 7. Native Chart Trend / Growth Badge / Unit / Note Overlay
+// ============================================================================
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TrendDir {
+    Up,
+    Down,
+    Flat,
+}
+
+#[derive(Default)]
+pub(super) struct ChartOverlayMeta {
+    pub unit: Option<String>,
+    pub badge: Option<String>,
+    pub trend_dir: Option<TrendDir>,
+    pub note: Option<String>,
+}
+
+fn parse_trend_dir(s: &str) -> Option<TrendDir> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "up" | "increase" | "increasing" | "rising" | "growth" | "+" | "↑" => Some(TrendDir::Up),
+        "down" | "decrease" | "decreasing" | "falling" | "decline" | "-" | "↓" => Some(TrendDir::Down),
+        "flat" | "steady" | "stable" | "right" | "neutral" | "→" => Some(TrendDir::Flat),
+        _ => None,
+    }
+}
+
+/// Extract optional DADS chart annotation metadata (`unit`, `badge`, `trend`, `note`)
+/// stored alongside a ` ```chart ` YAML block.
+pub(super) fn parse_chart_overlay_meta(source: &str) -> ChartOverlayMeta {
+    let trimmed = source.trim_start();
+    if trimmed.is_empty()
+        || trimmed.starts_with("pie")
+        || trimmed.starts_with("xychart")
+        || trimmed.starts_with("%%")
+        || trimmed.starts_with("graph")
+        || trimmed.starts_with("flowchart")
+    {
+        return ChartOverlayMeta::default();
+    }
+    let Ok(serde_json::Value::Object(map)) = serde_saphyr::from_str::<serde_json::Value>(source) else {
+        return ChartOverlayMeta::default();
+    };
+    let as_non_empty = |v: &serde_json::Value| -> Option<String> {
+        match v {
+            serde_json::Value::String(s) => {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_string())
+            }
+            serde_json::Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        }
+    };
+
+    let unit = map
+        .get("unit")
+        .or_else(|| map.get("y_unit"))
+        .and_then(as_non_empty);
+    let mut badge = map
+        .get("badge")
+        .or_else(|| map.get("callout"))
+        .or_else(|| map.get("trend_label"))
+        .and_then(as_non_empty);
+    let mut trend_dir = None;
+    if let Some(tv) = map.get("trend") {
+        match tv {
+            serde_json::Value::String(s) => {
+                trend_dir = parse_trend_dir(s);
+            }
+            serde_json::Value::Object(obj) => {
+                trend_dir = obj
+                    .get("direction")
+                    .or_else(|| obj.get("dir"))
+                    .and_then(|v| v.as_str())
+                    .and_then(parse_trend_dir);
+                if badge.is_none() {
+                    badge = obj.get("label").and_then(as_non_empty);
+                }
+            }
+            _ => {}
+        }
+    }
+    if trend_dir.is_none() && badge.is_some() {
+        trend_dir = Some(TrendDir::Up);
+    }
+    let note = map
+        .get("note")
+        .or_else(|| map.get("source"))
+        .and_then(as_non_empty);
+
+    ChartOverlayMeta {
+        unit,
+        badge,
+        trend_dir,
+        note,
+    }
+}
+
+/// Reserve non-overlapping header (`unit` / arrow / `badge`) and footer (`note`) strips
+/// around a chart frame, emit those vector/text shapes, and return the inner chart rect.
+pub(super) fn emit_chart_overlay(
+    meta: &ChartOverlayMeta,
+    frame: EmuRect,
+    ctx: &AutoLayoutContext<'_>,
+    presentation: &mut Presentation,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> EmuRect {
+    let mut inner = frame;
+    let idx = ctx.slide_index;
+    let slide_size = ctx.slide_size;
+    let palette = ctx.palette;
+
+    if meta.unit.is_some() || meta.badge.is_some() || meta.trend_dir.is_some() {
+        let strip_h = scale_y(300_000, slide_size).min(frame.height * 18 / 100).max(200_000);
+        let gap_y = scale_y(45_000, slide_size);
+        if inner.height > strip_h + gap_y + 650_000 {
+            let strip_y = inner.y;
+            inner.y += strip_h + gap_y;
+            inner.height -= strip_h + gap_y;
+
+            let accent = match meta.trend_dir {
+                Some(TrendDir::Down) => Rgb(0xB45309),
+                Some(TrendDir::Flat) => Rgb(0x475569),
+                Some(TrendDir::Up) | None => palette.primary,
+            };
+
+            let arrow_w = if meta.trend_dir.is_some() {
+                scale_x(200_000, slide_size).min(strip_h * 90 / 100)
+            } else {
+                0
+            };
+            let arrow_h = (strip_h - 30_000).max(160_000);
+            let arrow_gap = if meta.trend_dir.is_some() && meta.badge.is_some() {
+                scale_x(40_000, slide_size)
+            } else {
+                0
+            };
+
+            let mut badge_left = inner.x + inner.width;
+            if let Some(badge_text) = &meta.badge {
+                let units = text_display_units(badge_text).max(3.0);
+                let base_hp: i64 = if inner.width < 3_000_000 { 880 } else { 1000 };
+                let max_ratio = if meta.unit.is_some() { 60 } else { 82 };
+                let max_badge_w =
+                    ((inner.width * max_ratio / 100) - arrow_w - arrow_gap).max(520_000);
+                let est_w = (units * base_hp as f64 * 127.0 * 1.12) as i64 + 170_000;
+                let badge_w = est_w.clamp(520_000, max_badge_w);
+                let badge_x = inner.x + inner.width - badge_w;
+                badge_left = badge_x;
+
+                let pill_insets = Insets {
+                    left: 80_000,
+                    right: 80_000,
+                    top: 15_000,
+                    bottom: 15_000,
+                };
+                let mut pill_paras = vec![Paragraph {
+                    align: Some(TextAlign::Center),
+                    runs: vec![Run {
+                        text: badge_text.clone(),
+                        style: RunStyle {
+                            font_size: Some(base_hp as u32),
+                            bold: Some(true),
+                            font: palette.heading_font.clone(),
+                            color: Some(Rgb::WHITE),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                }];
+                autofit_paragraphs(&mut pill_paras, badge_w, strip_h, pill_insets, 700);
+                let mut pill = AutoShape::new(
+                    Geometry::RoundRect { radius: 45_000 },
+                    Fill::Solid(Color::opaque(accent)),
+                    None,
+                );
+                pill.text = Some(make_text_body(pill_paras, VerticalAnchor::Middle, pill_insets));
+                presentation.slides[idx].shapes.push(Shape::new(
+                    fresh_shape_id(),
+                    EmuRect::new(badge_x, strip_y, badge_w, strip_h),
+                    ShapeKind::Auto(pill),
+                ));
+            }
+
+            if let Some(dir) = meta.trend_dir {
+                let preset_name = match dir {
+                    TrendDir::Up => "upArrow",
+                    TrendDir::Down => "downArrow",
+                    TrendDir::Flat => "rightArrow",
+                };
+                let geom = crate::geometry::preset(preset_name).unwrap_or(Geometry::Rect);
+                let arrow_x = badge_left - arrow_gap - arrow_w;
+                badge_left = arrow_x;
+                let arrow_shape = AutoShape::new(geom, Fill::Solid(Color::opaque(accent)), None);
+                presentation.slides[idx].shapes.push(Shape::new(
+                    fresh_shape_id(),
+                    EmuRect::new(arrow_x, strip_y + (strip_h - arrow_h) / 2, arrow_w, arrow_h),
+                    ShapeKind::Auto(arrow_shape),
+                ));
+            }
+
+            if let Some(unit_text) = &meta.unit {
+                let avail_w = badge_left - inner.x - 50_000;
+                if avail_w >= 360_000 {
+                    let u_insets = Insets {
+                        left: 10_000,
+                        right: 10_000,
+                        top: 10_000,
+                        bottom: 10_000,
+                    };
+                    let mut u_paras = vec![Paragraph {
+                        align: Some(TextAlign::Left),
+                        runs: vec![Run {
+                            text: unit_text.clone(),
+                            style: RunStyle {
+                                font_size: Some(900),
+                                color: Some(palette.muted),
+                                font: palette.body_font.clone(),
+                                ..RunStyle::default()
+                            },
+                        }],
+                        ..Paragraph::default()
+                    }];
+                    autofit_paragraphs(&mut u_paras, avail_w, strip_h, u_insets, 700);
+                    presentation.slides[idx].shapes.push(Shape::new(
+                        fresh_shape_id(),
+                        EmuRect::new(inner.x, strip_y, avail_w, strip_h),
+                        ShapeKind::TextBox(make_text_body(u_paras, VerticalAnchor::Bottom, u_insets)),
+                    ));
+                }
+            }
+        }
+    }
+
+    if let Some(note_text) = &meta.note {
+        let note_h = scale_y(240_000, slide_size);
+        let note_gap = scale_y(30_000, slide_size);
+        if inner.height > note_h + note_gap + 650_000 {
+            inner.height -= note_h + note_gap;
+            let note_y = inner.y + inner.height + note_gap;
+            let n_insets = Insets {
+                left: 20_000,
+                right: 20_000,
+                top: 10_000,
+                bottom: 10_000,
+            };
+            let mut n_paras = vec![Paragraph {
+                align: Some(TextAlign::Left),
+                runs: vec![Run {
+                    text: note_text.clone(),
+                    style: RunStyle {
+                        font_size: Some(850),
+                        color: Some(palette.muted),
+                        font: palette.body_font.clone(),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }];
+            autofit_paragraphs(&mut n_paras, inner.width, note_h, n_insets, 680);
+            presentation.slides[idx].shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(inner.x, note_y, inner.width, note_h),
+                ShapeKind::TextBox(make_text_body(n_paras, VerticalAnchor::Top, n_insets)),
+            ));
+        }
+    }
+
+    inner
+}
+
+// ============================================================================
+// 8. KPI Charts Survey Dashboard (`_layout: kpi-charts`)
+// ============================================================================
+
+#[inline(never)]
+pub(super) fn layout_kpi_charts<'a>(
+    blocks: Vec<RichBlock<'a>>,
+    content_rect: EmuRect,
+    ctx: &AutoLayoutContext<'_>,
+    presentation: &mut Presentation,
+    source: &mut Source,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Result<Option<Vec<RichBlock<'a>>>, crate::Error> {
+    struct KpiChartCol<'c> {
+        heading: Paragraph,
+        hero_texts: Vec<Paragraph>,
+        notes: Vec<Paragraph>,
+        visual: Option<RichBlock<'c>>,
+    }
+
+    if blocks
+        .iter()
+        .filter(|b| matches!(b, RichBlock::Subheading { .. }))
+        .count()
+        < 2
+    {
+        return Ok(Some(blocks));
+    }
+
+    let mut cols: Vec<KpiChartCol<'a>> = Vec::new();
+    for b in blocks {
+        match b {
+            RichBlock::Subheading { paragraph, .. } => {
+                cols.push(KpiChartCol {
+                    heading: paragraph,
+                    hero_texts: Vec::new(),
+                    notes: Vec::new(),
+                    visual: None,
+                });
+            }
+            other if is_visual_or_diagram(&other) => {
+                if let Some(last) = cols.last_mut()
+                    && last.visual.is_none()
+                {
+                    last.visual = Some(other);
+                }
+            }
+            other => {
+                if let Some(last) = cols.last_mut() {
+                    let mut tmp = Vec::new();
+                    append_block_to_paras(other, &mut tmp);
+                    for p in tmp {
+                        let txt = p.text();
+                        let t = txt.trim_start();
+                        if t.starts_with('※') || t.starts_with("出典") || t.starts_with("注:") || t.starts_with("注：") {
+                            last.notes.push(p);
+                        } else if !t.is_empty() {
+                            last.hero_texts.push(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    cols.truncate(5);
+    let n = cols.len();
+    if n < 2 {
+        return Ok(None);
+    }
+
+    let idx = ctx.slide_index;
+    let slide_size = ctx.slide_size;
+    let palette = ctx.palette;
+
+    let col_gap = if n >= 4 {
+        scale_x(130_000, slide_size)
+    } else {
+        scale_x(190_000, slide_size)
+    };
+    let col_w = ((content_rect.width - col_gap * (n as i64 - 1)) / n as i64).max(1_400_000);
+    let hdr_h = scale_y(370_000, slide_size);
+    let pad_x = scale_x(70_000, slide_size);
+    let pad_y = scale_y(70_000, slide_size);
+    let card_bg = if palette.is_dark {
+        palette.surface_subtle
+    } else {
+        palette.surface
+    };
+
+    for (c_idx, mut col) in cols.into_iter().enumerate() {
+        let cx = content_rect.x + (c_idx as i64) * (col_w + col_gap);
+
+        // Column card container (`text: None`)
+        let mut card = AutoShape::new(
+            Geometry::RoundRect { radius: 8_000 },
+            Fill::Solid(Color::opaque(card_bg)),
+            Some(solid_stroke(palette.card_border, 6_350)),
+        );
+        card.shadow = Some(subtle_card_shadow(palette.is_dark));
+        presentation.slides[idx].shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(cx, content_rect.y, col_w, content_rect.height),
+            ShapeKind::Auto(card),
+        ));
+
+        // Top solid header band
+        col.heading.align = Some(TextAlign::Center);
+        col.heading.space_before = 0;
+        col.heading.space_after = 0;
+        let hdr_hp = if n >= 4 { 1020 } else { 1150 };
+        for r in &mut col.heading.runs {
+            r.style.font_size = Some(hdr_hp);
+            r.style.bold = Some(true);
+            r.style.font = palette.heading_font.clone();
+            r.style.color = Some(Rgb::WHITE);
+        }
+        let h_insets = Insets {
+            left: 50_000,
+            right: 50_000,
+            top: 20_000,
+            bottom: 20_000,
+        };
+        let mut h_paras = vec![col.heading];
+        autofit_paragraphs(&mut h_paras, col_w, hdr_h, h_insets, 780);
+        let mut hdr_bar = AutoShape::new(
+            Geometry::Rect,
+            Fill::Solid(Color::opaque(palette.primary)),
+            None,
+        );
+        hdr_bar.text = Some(make_text_body(h_paras, VerticalAnchor::Middle, h_insets));
+        presentation.slides[idx].shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(cx, content_rect.y, col_w, hdr_h),
+            ShapeKind::Auto(hdr_bar),
+        ));
+
+        let inner_x = cx + pad_x;
+        let inner_w = (col_w - pad_x * 2).max(600_000);
+        let mut cur_y = content_rect.y + hdr_h + pad_y;
+        let bottom_limit = content_rect.y + content_rect.height - pad_y;
+
+        // Reserve optional bottom note per column
+        let vis_bottom = if !col.notes.is_empty() {
+            let note_h = scale_y(280_000, slide_size);
+            let note_gap = scale_y(45_000, slide_size);
+            if bottom_limit - cur_y > note_h + note_gap + 900_000 {
+                let note_y = bottom_limit - note_h;
+                for p in &mut col.notes {
+                    p.bullet = None;
+                    p.margin_left = 0;
+                    p.indent = 0;
+                    p.space_before = 0;
+                    p.space_after = 20;
+                    for r in &mut p.runs {
+                        r.style.color = Some(palette.muted);
+                        r.style.font_size = Some(820);
+                    }
+                }
+                let n_insets = Insets {
+                    left: 15_000,
+                    right: 15_000,
+                    top: 10_000,
+                    bottom: 10_000,
+                };
+                autofit_paragraphs(&mut col.notes, inner_w, note_h, n_insets, 660);
+                presentation.slides[idx].shapes.push(Shape::new(
+                    fresh_shape_id(),
+                    EmuRect::new(inner_x, note_y, inner_w, note_h),
+                    ShapeKind::TextBox(make_text_body(col.notes, VerticalAnchor::Top, n_insets)),
+                ));
+                note_y - note_gap
+            } else {
+                bottom_limit
+            }
+        } else {
+            bottom_limit
+        };
+
+        // Hero KPI readout + optional delta line
+        if !col.hero_texts.is_empty() {
+            let hero_hp = if n >= 4 { 1800 } else { 2100 };
+            let sub_hp = if n >= 4 { 880 } else { 960 };
+            for (p_idx, p) in col.hero_texts.iter_mut().enumerate() {
+                p.bullet = None;
+                p.margin_left = 0;
+                p.indent = 0;
+                p.align = Some(TextAlign::Center);
+                p.space_before = 0;
+                p.space_after = if p_idx == 0 { 30 } else { 20 };
+                for r in &mut p.runs {
+                    if p_idx == 0 {
+                        r.style.font_size = Some(hero_hp);
+                        r.style.bold = Some(true);
+                        r.style.font = palette.heading_font.clone();
+                        r.style.color = Some(palette.primary);
+                    } else {
+                        r.style.font_size = Some(sub_hp);
+                        r.style.color = Some(palette.muted);
+                    }
+                }
+            }
+            let kpi_insets = Insets {
+                left: 15_000,
+                right: 15_000,
+                top: 10_000,
+                bottom: 10_000,
+            };
+            let est_h = estimate_paragraphs_height(&col.hero_texts, inner_w, kpi_insets);
+            let kpi_h = est_h.clamp(scale_y(360_000, slide_size), scale_y(720_000, slide_size));
+            if vis_bottom - cur_y > kpi_h + 650_000 {
+                autofit_paragraphs(&mut col.hero_texts, inner_w, kpi_h, kpi_insets, 900);
+                presentation.slides[idx].shapes.push(Shape::new(
+                    fresh_shape_id(),
+                    EmuRect::new(inner_x, cur_y, inner_w, kpi_h),
+                    ShapeKind::TextBox(make_text_body(col.hero_texts, VerticalAnchor::Middle, kpi_insets)),
+                ));
+                cur_y += kpi_h + scale_y(50_000, slide_size);
+            }
+        }
+
+        if let Some(vis) = col.visual {
+            let vis_h = (vis_bottom - cur_y).max(550_000);
+            let vis_frame = EmuRect::new(inner_x, cur_y, inner_w, vis_h);
+            emit_any_visual(vis, vis_frame, ctx, presentation, source, fresh_shape_id)?;
         }
     }
 
