@@ -81,7 +81,7 @@ pub(crate) fn export_html(presentation: &Presentation, out_dir: &Path, name: &st
         ibis_formats::docx_convert::export_html_with(presentation.flow.as_ref().expect("a document"), &raster)
     } else if presentation.workbook.is_some() {
         let index = sheet.unwrap_or(1).saturating_sub(1);
-        crate::xlsx::sheet_html::sheet_to_html_with(presentation, index, &raster).map_err(|e| format!("{e:?}"))?
+        ibis_formats::html_export::export_sheet_html_with(presentation, index, &raster).map_err(|e| format!("{e:?}"))?
     } else {
         let labels = ibis_formats::slides_html::Labels::default();
         ibis_formats::slides_html::slides_to_html_with(presentation, name, if english { "en" } else { "ja" }, &labels, &raster).map_err(|e| format!("{e:?}"))?

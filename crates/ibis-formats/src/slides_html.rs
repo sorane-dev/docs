@@ -811,23 +811,7 @@ fn num(v: f64) -> String {
 }
 
 fn escape(text: &str, attribute: bool) -> String {
-    // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' if attribute => out.push_str("&quot;"),
-            '\'' if attribute => out.push_str("&#39;"),
-            '\r' => {}
-            '\n' if attribute => out.push(' '),
-            '\u{b}' => out.push('\n'),
-            c if (c as u32) < 0x20 && c != '\n' && c != '\t' => {}
-            c => out.push(c),
-        }
-    }
-    out
+    crate::html_export::escape_html_with_breaks(text, attribute, false)
 }
 
 #[cfg(test)]

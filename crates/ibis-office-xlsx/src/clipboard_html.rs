@@ -28,23 +28,7 @@ pub(crate) struct HtmlCell {
 
 // ---------------------------------------------------------------- writing
 
-// limit-ok: sized by the text, list or cells already held, not by a number read from a file
-fn escape(text: &str, attribute: bool) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' if attribute => out.push_str("&quot;"),
-            '\'' if attribute => out.push_str("&#39;"),
-            '\r' => {}
-            '\n' if !attribute => out.push_str("<br>"),
-            c => out.push(c),
-        }
-    }
-    out
-}
+use ibis_formats::html_export::escape_html as escape;
 
 fn hex(rgb: Rgb) -> String {
     format!("#{:06X}", rgb.0 & 0xFF_FFFF)
