@@ -304,6 +304,9 @@ impl BaseEditor {
         if let Some(why) = crate::format::with_format!(self, save_refused(self)) {
             return Err(why);
         }
+        if let Some(bytes) = self.structured_code_save_bytes() {
+            return Ok(bytes);
+        }
         if self.visio_draft {
             return self.visio_bytes();
         }
