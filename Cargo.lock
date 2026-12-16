@@ -18332,6 +18332,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sorane-format-kit",
  "sorane-http",
  "ua-cryptography-xml-c14n",
  "x509-cert",
@@ -18357,6 +18358,7 @@ dependencies = [
  "serde",
  "sha2 0.10.9",
  "sorane-egov-filing",
+ "sorane-format-kit",
 ]
 
 [[package]]
