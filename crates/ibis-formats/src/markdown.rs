@@ -13598,13 +13598,6 @@ pub fn open_markdown_presentation_with_in_memory_assets(
         .map(|l| l.id)
         .unwrap_or(title_layout);
 
-    enum SlideBlock<'a> {
-        Text(Vec<ibis_doc_model::Paragraph>),
-        Table(&'a FlowTable),
-        Picture(MediaId, EmuSize, &'a ibis_doc_model::AltText),
-        Chart(&'a Chart),
-    }
-
     let mut fm_class = frontmatter
         .map(crate::sensitivity::parse_frontmatter_classification)
         .unwrap_or_default();
@@ -13640,11 +13633,12 @@ pub fn open_markdown_presentation_with_in_memory_assets(
         .and_then(|t| t.presentation_profile.clone())
         .unwrap_or_default();
 
-    let mut directives = marp::Directives::new(frontmatter.unwrap_or_default());
+    let mut directives = Box::new(marp::Directives::new(frontmatter.unwrap_or_default()));
     let mut outgoing_transition = None;
     for (idx, chunk) in slide_chunks.iter().enumerate() {
         let positioned = chunk.starts_with(PPTX_SLIDE_MARKER);
         let chunk = chunk.strip_prefix(PPTX_SLIDE_MARKER).unwrap_or(chunk);
+        let slide_dir = Box::new(directives.parse_slide(chunk, is_marp)?);
         let marp::SlideDirectives {
             body,
             notes,
@@ -13660,8 +13654,14 @@ pub fn open_markdown_presentation_with_in_memory_assets(
             density,
             animate,
             chart,
+            sidebar,
+            kicker,
+            organization,
+            presenter,
+            date,
+            event,
             classes,
-        } = directives.parse_slide(chunk, is_marp)?;
+        } = *slide_dir;
         let header = header.map(|h| match fm_class.label.as_ref() {
             Some(label) => label.expand_template(&h),
             None => h,
@@ -13745,535 +13745,695 @@ pub fn open_markdown_presentation_with_in_memory_assets(
         let slide_size = opened.presentation.slide_size;
 
         if !positioned {
-            let rich_blocks = slide_layout::extract_rich_blocks(
-                &body_blocks,
-                &media_remap,
-                &palette,
-                ds_theme.as_ref(),
-                text_color,
-            );
-            let layout_hint = slide_layout::LayoutHint::resolve(layout.as_deref(), &classes);
-            let animate_mode = slide_layout::AnimateMode::resolve(animate.as_deref());
-            let has_explicit_theme = effective_theme.is_some_and(slide_layout::is_builtin_theme_name);
-            let will_have_auto_class_header = fm_class.label.is_some()
-                && effective_placement.renders_visual()
-                && matches!(
-                    effective_placement,
-                    crate::sensitivity::LabelPlacement::Auto
-                        | crate::sensitivity::LabelPlacement::Badge
-                        | crate::sensitivity::LabelPlacement::Header
-                        | crate::sensitivity::LabelPlacement::HeaderAndFooter
-                );
-            let will_have_auto_class_footer = fm_class.label.as_ref().is_some_and(|l| {
-                effective_placement.renders_visual()
-                    && matches!(
-                        effective_placement,
-                        crate::sensitivity::LabelPlacement::Auto
-                            | crate::sensitivity::LabelPlacement::Footer
-                            | crate::sensitivity::LabelPlacement::HeaderAndFooter
-                    )
-                    && (l.format_scope_purpose_line().is_some()
-                        || ds_class.and_then(|c| c.footer_template.as_ref()).is_some()
-                        || matches!(
-                            effective_placement,
-                            crate::sensitivity::LabelPlacement::Footer
-                                | crate::sensitivity::LabelPlacement::HeaderAndFooter
-                        ))
-            });
-            let mut icon_pack_dirs: Vec<std::path::PathBuf> = Vec::new();
-            if let Some(dir) = base_dir {
-                icon_pack_dirs.push(dir.join(".sorane").join("icons"));
-                icon_pack_dirs.push(dir.join("icons"));
-            }
-            if let Some(d) = system_design_systems_dir {
-                icon_pack_dirs.push(d.join("icons"));
-            }
-            let ctx = slide_layout::AutoLayoutContext {
-                slide_index: idx,
+            run_auto_layout_slide(
+                idx,
                 slide_id,
                 slide_size,
                 slide_title,
-                layout_hint,
-                density_sheet: density
-                    .as_deref()
-                    .is_some_and(|d| matches!(d.trim().to_ascii_lowercase().as_str(), "sheet" | "high" | "dense" | "overview")),
-                animate_mode,
-                chart_hint: chart.as_deref(),
-                palette: &palette,
-                ds_theme: ds_theme.as_ref(),
-                explicit_bg: background_color,
-                explicit_text: text_color,
-                has_explicit_theme,
-                has_header: header.is_some() || will_have_auto_class_header,
-                has_footer: footer.is_some() || will_have_auto_class_footer,
-                icon_pack_dirs: &icon_pack_dirs,
-                in_memory_icons,
-            };
-            let suppress_chrome = (has_explicit_theme
-                || matches!(layout_hint, slide_layout::LayoutHint::Cover | slide_layout::LayoutHint::Section))
-                && slide_layout::is_cover_or_section_slide(&ctx, &rich_blocks);
-            slide_layout::layout_auto_slide(
-                &ctx,
-                rich_blocks,
-                &mut opened.presentation,
-                &mut opened.source,
+                &body_blocks,
+                &media_remap,
+                &mut opened,
                 &mut fresh_shape_id,
+                base_dir,
+                system_design_systems_dir,
+                in_memory_icons,
+                &palette,
+                ds_theme.as_ref(),
+                ds_class,
+                &fm_class,
+                effective_placement,
+                show_label_on_cover,
+                doc_meta.as_ref(),
+                &pres_profile,
+                effective_theme,
+                background_color,
+                text_color,
+                header.as_deref(),
+                footer.as_deref(),
+                page,
+                notes,
+                layout.as_deref(),
+                density.as_deref(),
+                animate.as_deref(),
+                chart.as_deref(),
+                sidebar.as_deref(),
+                kicker.as_deref(),
+                organization.as_deref(),
+                presenter.as_deref(),
+                date.as_deref(),
+                event.as_deref(),
+                &classes,
             )?;
-            if opened.presentation.slides[idx].animations.is_empty() {
-                slide_layout::apply_slide_animations(
-                    &mut opened.presentation.slides[idx],
-                    animate_mode,
-                );
-            }
-            slide_layout::assign_auto_morph_names(&mut opened.presentation.slides, idx);
-            if !suppress_chrome && let Some(header_text) = &header {
-                opened.presentation.slides[idx].shapes.push(slide_layout::header_shape(
-                    header_text,
-                    slide_size,
-                    &palette,
-                    fresh_shape_id(),
-                ));
-            }
-            if !suppress_chrome {
-                if let Some(footer_text) = &footer {
-                    opened.presentation.slides[idx].shapes.push(slide_layout::footer_shape(
-                        footer_text,
-                        slide_size,
-                        &palette,
-                        fresh_shape_id(),
-                    ));
-                } else if pres_profile.footer_doc_title
-                    && let Some(ref meta) = doc_meta
-                {
-                    let doc_footer = meta.running_doc_title();
-                    if !doc_footer.is_empty() {
-                        opened.presentation.slides[idx].shapes.push(slide_layout::footer_shape(
-                            &doc_footer,
-                            slide_size,
-                            &palette,
-                            fresh_shape_id(),
-                        ));
-                    }
-                }
-            }
-            if let Some(ref meta) = doc_meta
-                && meta.has_slide_badges()
-            {
-                let is_cover_slide = idx == 0;
-                for (badge_id, badge_shape) in slide_layout::document_meta_badge_shapes(
-                    meta,
-                    &pres_profile,
-                    &palette,
-                    slide_size,
-                    is_cover_slide,
-                    &mut fresh_shape_id,
-                ) {
-                    opened.presentation.slides[idx].shapes.push(badge_shape);
-                    opened.presentation.slides[idx].shape_names.insert(
-                        badge_id,
-                        slide_layout::DOCUMENT_META_BADGE_SHAPE_NAME.to_string(),
-                    );
-                }
-            }
-            if idx == 0
-                && let Some(logo_path) = pres_profile.cover_logo.as_deref()
-            {
-                let logo_id = fresh_shape_id();
-                if let Some(logo_shape) = slide_layout::cover_logo_shape(
-                    logo_path,
-                    slide_size,
-                    &mut opened.presentation.media,
-                    logo_id,
-                ) {
-                    opened.presentation.slides[idx].shapes.push(logo_shape);
-                    opened.presentation.slides[idx].shape_names.insert(
-                        logo_id,
-                        slide_layout::COVER_LOGO_SHAPE_NAME.to_string(),
-                    );
-                }
-            }
-            if let Some(ref label) = fm_class.label
-                && effective_placement.renders_visual()
-                && (!suppress_chrome || show_label_on_cover)
-            {
-                use crate::sensitivity::LabelPlacement;
-                let bg_override = ds_class
-                    .and_then(|c| c.badge_bg_overrides.get(&label.level).copied());
-                let font_ref = palette.body_font.as_deref();
-                if matches!(
-                    effective_placement,
-                    LabelPlacement::Auto
-                        | LabelPlacement::Badge
-                        | LabelPlacement::Header
-                        | LabelPlacement::HeaderAndFooter
-                ) {
-                    let badge_id = fresh_shape_id();
-                    opened.presentation.slides[idx].shapes.push(
-                        slide_layout::classification_badge_shape(
-                            label,
-                            slide_size,
-                            font_ref,
-                            bg_override,
-                            badge_id,
-                        ),
-                    );
-                    opened.presentation.slides[idx].shape_names.insert(
-                        badge_id,
-                        slide_layout::CLASSIFICATION_BADGE_SHAPE_NAME.to_string(),
-                    );
-                }
-                if header.is_none()
-                    && matches!(
-                        effective_placement,
-                        LabelPlacement::Header | LabelPlacement::HeaderAndFooter
-                    )
-                {
-                    let hdr_text = ds_class
-                        .and_then(|c| c.header_template.as_deref())
-                        .map(|t| label.expand_template(t))
-                        .or_else(|| label.format_scope_purpose_line())
-                        .unwrap_or_else(|| label.format_banner_text());
-                    if !hdr_text.trim().is_empty() {
-                        let hdr_id = fresh_shape_id();
-                        let color = bg_override.unwrap_or_else(|| label.badge_colors().bg);
-                        opened.presentation.slides[idx].shapes.push(
-                            slide_layout::classification_banner_shape(
-                                &hdr_text,
-                                true,
-                                slide_size,
-                                font_ref,
-                                color,
-                                hdr_id,
-                            ),
-                        );
-                        opened.presentation.slides[idx].shape_names.insert(
-                            hdr_id,
-                            slide_layout::CLASSIFICATION_HEADER_SHAPE_NAME.to_string(),
-                        );
-                    }
-                }
-                if footer.is_none()
-                    && matches!(
-                        effective_placement,
-                        LabelPlacement::Auto
-                            | LabelPlacement::Footer
-                            | LabelPlacement::HeaderAndFooter
-                    )
-                {
-                    let ftr_text = ds_class
-                        .and_then(|c| c.footer_template.as_deref())
-                        .map(|t| label.expand_template(t))
-                        .or_else(|| {
-                            if effective_placement == LabelPlacement::Footer {
-                                Some(label.format_banner_text())
-                            } else {
-                                label.format_scope_purpose_line()
-                            }
-                        });
-                    if let Some(ftr_text) = ftr_text.filter(|s| !s.trim().is_empty()) {
-                        let ftr_id = fresh_shape_id();
-                        opened.presentation.slides[idx].shapes.push(
-                            slide_layout::classification_banner_shape(
-                                &ftr_text,
-                                false,
-                                slide_size,
-                                font_ref,
-                                palette.muted,
-                                ftr_id,
-                            ),
-                        );
-                        opened.presentation.slides[idx].shape_names.insert(
-                            ftr_id,
-                            slide_layout::CLASSIFICATION_FOOTER_SHAPE_NAME.to_string(),
-                        );
-                    }
-                }
-            }
-            if !suppress_chrome && let Some(page) = page {
-                let page_color = text_color.or_else(|| palette.is_dark.then_some(palette.text));
-                opened.presentation.slides[idx].shapes.push(marp::page_number_shape(
-                    page,
-                    slide_size,
-                    fresh_shape_id(),
-                    page_color,
-                ));
-            }
-            if let Some(notes) = notes {
-                opened.presentation.slides[idx].notes = notes;
-            }
             continue;
         }
 
         // Positioned slide (`<!-- pptx-slide -->`): keep exact explicit shape coordinates and stack order.
-        let mut blocks: Vec<(SlideBlock<'_>, Option<MarkdownShapePlacement>)> = Vec::new();
-        for b in body_blocks {
-            let mut visuals = Vec::new();
-            match b {
-                Block::Paragraph(p) => {
-                    let text = flow_paragraph_plain_text(p);
-                    if text.starts_with(PPTX_SHAPE_MARKER) {
-                        blocks.push((SlideBlock::Text(Vec::new()), Some(parse_markdown_shape_placement(&text)?)));
-                        continue;
-                    }
-                    for r in &p.runs {
-                        match &r.kind {
-                            FlowRunKind::Picture { media, size, look } => {
-                                if let Some(&new_mid) = media_remap.get(media) {
-                                    visuals.push(SlideBlock::Picture(new_mid, *size, &look.alt_text));
-                                }
-                            }
-                            FlowRunKind::Shape(shape) => {
-                                match &shape.kind {
-                                    ShapeKind::Chart(chart) => visuals.push(SlideBlock::Chart(chart)),
-                                    ShapeKind::Picture(picture) => {
-                                        if let Some(&media) = media_remap.get(&picture.media) {
-                                            let size = EmuSize::new(shape.frame.width, shape.frame.height);
-                                            visuals.push(SlideBlock::Picture(media, size, &picture.alt_text));
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    if visuals.is_empty()
-                        && let Some(paragraph) = flow_paragraph_to_slide_paragraph(p, ds_theme.as_ref(), text_color)
-                    {
-                        if let Some((SlideBlock::Text(paragraphs), _)) = blocks.last_mut() {
-                            paragraphs.push(paragraph);
-                        } else {
-                            blocks.push((SlideBlock::Text(vec![paragraph]), None));
-                        }
-                    }
-                }
-                Block::Table(tbl) => visuals.push(SlideBlock::Table(tbl)),
-            }
-            for visual in visuals {
-                match blocks.last_mut() {
-                    Some((slot @ SlideBlock::Text(_), Some(placement)))
-                        if matches!(&*slot, SlideBlock::Text(text) if text.is_empty())
-                            && placement.auto_shape.is_none() => *slot = visual,
-                    _ => blocks.push((visual, None)),
-                }
-            }
-        }
-
-        let line_count = |paragraphs: &[ibis_doc_model::Paragraph]| -> i64 {
-            paragraphs
-                .iter()
-                .map(|para| 1 + para.runs.iter().map(|run| run.text.matches('\n').count()).sum::<usize>())
-                .sum::<usize>() as i64
-        };
-        let text_lines: i64 = blocks
-            .iter()
-            .filter_map(|(block, _)| match block {
-                SlideBlock::Text(paragraphs) => Some(line_count(paragraphs)),
-                _ => None,
-            })
-            .sum();
-        let visual_count = blocks.iter().filter(|(block, placement)| {
-            placement.is_none() && !matches!(block, SlideBlock::Text(_))
-        }).count() as i64;
-
-        let text_width = if visual_count > 0 { 5_100_000 } else { 10_668_000 };
-        let visual_column = scale_auto_slide_frame(if text_lines == 0 {
-            EmuRect::new(762_000, 1_550_000, 10_668_000, 4_750_000)
-        } else {
-            EmuRect::new(6_160_000, 1_550_000, 5_270_000, 4_750_000)
-        }, slide_size);
-        let visual_count = visual_count.max(1);
-        let visual_gap = (visual_column.height / 25).min(visual_column.height / visual_count / 4);
-        let visual_height = visual_column.height - visual_gap * (visual_count - 1);
-        let mut used_lines = 0;
-        let mut visual_index = 0;
-        for (block, mut placement) in blocks {
-            let before = opened.presentation.slides[idx].shapes.len();
-            let visual_frame = if let Some(placement) = &placement {
-                placement.frame
-            } else if matches!(block, SlideBlock::Text(_)) {
-                visual_column
-            } else {
-                let top = visual_height * visual_index / visual_count;
-                visual_index += 1;
-                let bottom = visual_height * visual_index / visual_count;
-                EmuRect::new(
-                    visual_column.x, visual_column.y + top + visual_gap * (visual_index - 1),
-                    visual_column.width, bottom - top,
-                )
-            };
-            match block {
-                SlideBlock::Text(paragraphs) => {
-                    let top = 4_750_000 * used_lines / text_lines.max(1);
-                    used_lines += line_count(&paragraphs);
-                    let bottom = 4_750_000 * used_lines / text_lines.max(1);
-                    let frame = scale_auto_slide_frame(
-                        EmuRect::new(762_000, 1_550_000 + top, text_width, bottom - top),
-                        slide_size,
-                    );
-                    let mut shape = ibis_doc_model::Shape {
-                        id: fresh_shape_id(),
-                        frame,
-                        rotation: 0,
-                        flip_h: false,
-                        flip_v: false,
-                        kind: ShapeKind::TextBox(Default::default()),
-                        floating: None,
-                    };
-                    if let Some(mut auto) = placement.as_mut().and_then(|place| place.auto_shape.take()) {
-                        if !paragraphs.is_empty() {
-                            auto.text = Some(ibis_doc_model::TextBody { paragraphs, ..Default::default() });
-                        }
-                        shape.kind = ShapeKind::Auto(auto);
-                    } else if let Some(body) = shape_text_body_mut(&mut shape.kind) {
-                        body.paragraphs = paragraphs;
-                    }
-                    opened.presentation.slides[idx].shapes.push(shape);
-                }
-                SlideBlock::Table(tbl) => {
-                    let sid = fresh_shape_id();
-                    let slide_tbl = flow_table_to_slide_table(tbl, visual_frame.width, ds_theme.as_ref());
-                    opened.presentation.slides[idx].shapes.push(ibis_doc_model::Shape {
-                        id: sid,
-                        frame: visual_frame,
-                        rotation: 0,
-                        flip_h: false,
-                        flip_v: false,
-                        kind: ShapeKind::Table(Box::new(slide_tbl)),
-                        floating: None,
-                    });
-                }
-                SlideBlock::Picture(mid, size, alt_text) => {
-                    let sid = fresh_shape_id();
-                    let frame = fit_size_in_rect(size, visual_frame);
-                    if !alt_text.title.is_empty() || !alt_text.description.is_empty() {
-                        opened.presentation.slides[idx]
-                            .shape_alt_texts
-                            .insert(sid, alt_text.clone());
-                    }
-                    opened.presentation.slides[idx].shapes.push(ibis_doc_model::Shape {
-                        id: sid,
-                        frame,
-                        rotation: 0,
-                        flip_h: false,
-                        flip_v: false,
-                        kind: ShapeKind::Picture(ibis_doc_model::Picture {
-                            media: mid,
-                            crop: ibis_doc_model::Crop::default(),
-                            stroke: None,
-                            corner: 0,
-                            duotone: None,
-                            clear: None,
-                            luminance: None,
-                            clip: None,
-                            shadow: None,
-                            reflection: None,
-                            soft_edge: None,
-                            alt_text: alt_text.clone(),
-                            decorative: false,
-                            name: format!("Picture {}", sid.0),
-                            geometry: None,
-                            effects: ibis_doc_model::BlipEffects::default(),
-                            tile: None,
-                            fill_rect: None,
-                            artistic_effect: None,
-                        }),
-                        floating: None,
-                    });
-                }
-                SlideBlock::Chart(src_chart) => {
-                    let sid = fresh_shape_id();
-                    let kind = match src_chart.groups.as_slice() {
-                        [group] if matches!(group.kind, ChartType::Pie { .. } | ChartType::Doughnut { .. }) => NewChartKind::Pie,
-                        [group] if matches!(group.kind, ChartType::Bar { horizontal: true, .. }) => NewChartKind::ClusteredBar,
-                        [group] if matches!(group.kind, ChartType::Line) => NewChartKind::Line,
-                        _ => NewChartKind::ClusteredColumn,
-                    };
-                    let mut chart_shape = opened.source.new_chart_kind(
-                        &opened.presentation,
-                        slide_id,
-                        sid,
-                        visual_frame,
-                        kind,
-                    )?;
-                    if let ShapeKind::Chart(cbox) = &mut chart_shape.kind {
-                        let mut chart = (**cbox).clone();
-                        let is_mermaid = src_chart.mermaid_source.as_str().is_some();
-                        let chart_data = if is_mermaid {
-                            crate::save::pptx_chart_data::workbook_from_mermaid_chart(src_chart)
-                        } else {
-                            crate::save::pptx_chart_data::workbook_from_chart(src_chart)
-                        };
-                        if let Ok(chart_data) = chart_data {
-                            if let Ok(wb_pres) = crate::read(&chart_data.workbook) {
-                                chart = crate::save::pptx_chart_data::chart_from_data(
-                                    &chart,
-                                    &wb_pres,
-                                    &chart_data.series,
-                                );
-                                chart.title = match (chart.title.take(), &src_chart.title) {
-                                    (Some(mut existing), Some(src_t)) => {
-                                        existing.text = src_t.text.clone();
-                                        existing.at = src_t.at;
-                                        Some(existing)
-                                    }
-                                    (_, other) => other.clone(),
-                                };
-                                copy_chart_group_topology(&mut chart, src_chart);
-                                if is_mermaid && kind == NewChartKind::Pie {
-                                    chart.legend = match (chart.legend.take(), &src_chart.legend) {
-                                        (Some(mut existing), Some(src_l)) => {
-                                            existing.side = src_l.side;
-                                            existing.source_position = src_l.source_position;
-                                            existing.layout = None;
-                                            Some(existing)
-                                        }
-                                        (_, other) => other.clone(),
-                                    };
-                                }
-                                if is_mermaid || kind == NewChartKind::ClusteredBar {
-                                    apply_mermaid_value_range(&mut chart, chart_value_range(src_chart));
-                                }
-                                opened.source.set_chart_data(sid, chart.clone(), chart_data);
-                            }
-                        }
-                        chart.mermaid_source = src_chart.mermaid_source.clone();
-                        *cbox = Box::new(chart);
-                    }
-                    if let ShapeKind::Chart(chart) = &chart_shape.kind
-                        && let Some(source) = chart.mermaid_source.as_str()
-                    {
-                        opened.presentation.slides[idx].shape_alt_texts.insert(
-                            sid,
-                            ibis_doc_model::AltText {
-                                title: "__mermaid__".to_string(),
-                                description: source.to_string(),
-                            },
-                        );
-                    }
-                    opened.presentation.slides[idx].shapes.push(chart_shape);
-                }
-            }
-            if let Some(placement) = placement {
-                let slide = &mut opened.presentation.slides[idx];
-                let shape = &mut slide.shapes[before];
-                if let Some(name) = placement.morph_name {
-                    slide.shape_names.insert(shape.id, name);
-                }
-                shape.frame = placement.frame;
-                shape.rotation = placement.rotation;
-                shape.flip_h = placement.flip_h;
-                shape.flip_v = placement.flip_v;
-            }
-        }
-
-        if let Some(notes) = notes {
-            opened.presentation.slides[idx].notes = notes;
-        }
+        run_positioned_slide(
+            idx,
+            slide_id,
+            slide_size,
+            &body_blocks,
+            &media_remap,
+            &mut opened,
+            &mut fresh_shape_id,
+            ds_theme.as_ref(),
+            text_color,
+            notes,
+        )?;
     }
 
     opened.source.mark_generated_from_markdown();
     Ok(opened)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn run_auto_layout_slide(
+    idx: usize,
+    slide_id: ibis_doc_model::SlideId,
+    slide_size: EmuSize,
+    slide_title: Option<String>,
+    body_blocks: &[&Block],
+    media_remap: &HashMap<MediaId, MediaId>,
+    opened: &mut Opened,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+    base_dir: Option<&std::path::Path>,
+    system_design_systems_dir: Option<&std::path::Path>,
+    in_memory_icons: Option<&std::collections::BTreeMap<String, Vec<u8>>>,
+    palette: &slide_layout::SlidePalette,
+    ds_theme: Option<&crate::design_system::DesignSystemTheme>,
+    ds_class: Option<&crate::design_system::ClassificationThemeStyle>,
+    fm_class: &crate::sensitivity::FrontmatterClassification,
+    effective_placement: crate::sensitivity::LabelPlacement,
+    show_label_on_cover: bool,
+    doc_meta: Option<&document_template::DocumentMeta>,
+    pres_profile: &crate::design_system::PresentationTemplateProfile,
+    effective_theme: Option<&str>,
+    background_color: Option<Rgb>,
+    text_color: Option<Rgb>,
+    header: Option<&str>,
+    footer: Option<&str>,
+    page: Option<usize>,
+    notes: Option<String>,
+    layout: Option<&str>,
+    density: Option<&str>,
+    animate: Option<&str>,
+    chart: Option<&str>,
+    sidebar: Option<&str>,
+    kicker: Option<&str>,
+    organization: Option<&str>,
+    presenter: Option<&str>,
+    date: Option<&str>,
+    event: Option<&str>,
+    classes: &[String],
+) -> Result<(), Error> {
+    let rich_blocks = slide_layout::extract_rich_blocks(
+        body_blocks,
+        media_remap,
+        palette,
+        ds_theme,
+        text_color,
+    );
+    let layout_hint = slide_layout::LayoutHint::resolve(layout, classes);
+    let animate_mode = slide_layout::AnimateMode::resolve(animate);
+    let has_explicit_theme = effective_theme.is_some_and(slide_layout::is_builtin_theme_name);
+    let will_have_auto_class_header = fm_class.label.is_some()
+        && effective_placement.renders_visual()
+        && matches!(
+            effective_placement,
+            crate::sensitivity::LabelPlacement::Auto
+                | crate::sensitivity::LabelPlacement::Badge
+                | crate::sensitivity::LabelPlacement::Header
+                | crate::sensitivity::LabelPlacement::HeaderAndFooter
+        );
+    let will_have_auto_class_footer = fm_class.label.as_ref().is_some_and(|l| {
+        effective_placement.renders_visual()
+            && matches!(
+                effective_placement,
+                crate::sensitivity::LabelPlacement::Auto
+                    | crate::sensitivity::LabelPlacement::Footer
+                    | crate::sensitivity::LabelPlacement::HeaderAndFooter
+            )
+            && (l.format_scope_purpose_line().is_some()
+                || ds_class.and_then(|c| c.footer_template.as_ref()).is_some()
+                || matches!(
+                    effective_placement,
+                    crate::sensitivity::LabelPlacement::Footer
+                        | crate::sensitivity::LabelPlacement::HeaderAndFooter
+                ))
+    });
+    let mut icon_pack_dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(dir) = base_dir {
+        icon_pack_dirs.push(dir.join(".sorane").join("icons"));
+        icon_pack_dirs.push(dir.join("icons"));
+    }
+    if let Some(d) = system_design_systems_dir {
+        icon_pack_dirs.push(d.join("icons"));
+    }
+    let effective_profile = ds_theme
+        .and_then(|t| t.presentation_profile.clone())
+        .or_else(|| {
+            effective_theme.map(crate::design_system::PresentationTemplateProfile::for_preset)
+        })
+        .unwrap_or_default();
+    let effective_org = organization
+        .or_else(|| doc_meta.and_then(|m| m.organization.as_deref()));
+    let has_classification_badge = fm_class.label.is_some()
+        && effective_placement.renders_visual()
+        && matches!(
+            effective_placement,
+            crate::sensitivity::LabelPlacement::Auto
+                | crate::sensitivity::LabelPlacement::Badge
+                | crate::sensitivity::LabelPlacement::Header
+                | crate::sensitivity::LabelPlacement::HeaderAndFooter
+        );
+    let ctx = slide_layout::AutoLayoutContext {
+        slide_index: idx,
+        slide_id,
+        slide_size,
+        slide_title,
+        layout_hint,
+        density_sheet: density.is_some_and(|d| {
+            matches!(
+                d.trim().to_ascii_lowercase().as_str(),
+                "sheet" | "high" | "dense" | "overview"
+            )
+        }),
+        animate_mode,
+        chart_hint: chart,
+        palette,
+        ds_theme,
+        pres_profile: &effective_profile,
+        sidebar,
+        kicker,
+        organization: effective_org,
+        cover_presenter: presenter,
+        cover_date: date,
+        cover_event: event,
+        has_classification_badge,
+        explicit_bg: background_color,
+        explicit_text: text_color,
+        has_explicit_theme,
+        has_header: header.is_some() || will_have_auto_class_header,
+        has_footer: footer.is_some() || will_have_auto_class_footer,
+        icon_pack_dirs: &icon_pack_dirs,
+        in_memory_icons,
+    };
+    let suppress_chrome = (has_explicit_theme
+        || matches!(
+            layout_hint,
+            slide_layout::LayoutHint::Cover
+                | slide_layout::LayoutHint::Section
+                | slide_layout::LayoutHint::Backcover
+        ))
+        && slide_layout::is_cover_or_section_slide(&ctx, &rich_blocks);
+    slide_layout::layout_auto_slide(
+        &ctx,
+        rich_blocks,
+        &mut opened.presentation,
+        &mut opened.source,
+        fresh_shape_id,
+    )?;
+    if opened.presentation.slides[idx].animations.is_empty() {
+        slide_layout::apply_slide_animations(
+            &mut opened.presentation.slides[idx],
+            animate_mode,
+        );
+    }
+    slide_layout::assign_auto_morph_names(&mut opened.presentation.slides, idx);
+    let chrome_left_x = sidebar
+        .is_some()
+        .then(|| slide_layout::sidebar_content_left_x(slide_size));
+    let has_top_right_org = effective_org.is_some() && !has_classification_badge;
+    if !suppress_chrome && let Some(header_text) = header {
+        opened.presentation.slides[idx].shapes.push(slide_layout::header_shape(
+            header_text,
+            slide_size,
+            palette,
+            chrome_left_x,
+            has_top_right_org,
+            fresh_shape_id(),
+        ));
+    }
+    if !suppress_chrome {
+        if let Some(footer_text) = footer {
+            opened.presentation.slides[idx].shapes.push(slide_layout::footer_shape(
+                footer_text,
+                slide_size,
+                palette,
+                chrome_left_x,
+                fresh_shape_id(),
+            ));
+        } else if pres_profile.footer_doc_title
+            && let Some(meta) = doc_meta
+        {
+            let doc_footer = meta.running_doc_title();
+            if !doc_footer.is_empty() {
+                opened.presentation.slides[idx].shapes.push(slide_layout::footer_shape(
+                    &doc_footer,
+                    slide_size,
+                    palette,
+                    chrome_left_x,
+                    fresh_shape_id(),
+                ));
+            }
+        }
+    }
+    if let Some(meta) = doc_meta
+        && meta.has_slide_badges()
+    {
+        let is_cover_slide = idx == 0;
+        for (badge_id, badge_shape) in slide_layout::document_meta_badge_shapes(
+            meta,
+            pres_profile,
+            palette,
+            slide_size,
+            is_cover_slide,
+            fresh_shape_id,
+        ) {
+            opened.presentation.slides[idx].shapes.push(badge_shape);
+            opened.presentation.slides[idx].shape_names.insert(
+                badge_id,
+                slide_layout::DOCUMENT_META_BADGE_SHAPE_NAME.to_string(),
+            );
+        }
+    }
+    if idx == 0
+        && let Some(logo_path) = pres_profile.cover_logo.as_deref()
+    {
+        let logo_id = fresh_shape_id();
+        if let Some(logo_shape) = slide_layout::cover_logo_shape(
+            logo_path,
+            slide_size,
+            &mut opened.presentation.media,
+            logo_id,
+        ) {
+            opened.presentation.slides[idx].shapes.push(logo_shape);
+            opened.presentation.slides[idx].shape_names.insert(
+                logo_id,
+                slide_layout::COVER_LOGO_SHAPE_NAME.to_string(),
+            );
+        }
+    }
+    if let Some(ref label) = fm_class.label
+        && effective_placement.renders_visual()
+        && (!suppress_chrome || show_label_on_cover)
+    {
+        use crate::sensitivity::LabelPlacement;
+        let bg_override = ds_class
+            .and_then(|c| c.badge_bg_overrides.get(&label.level).copied());
+        let font_ref = palette.body_font.as_deref();
+        if matches!(
+            effective_placement,
+            LabelPlacement::Auto
+                | LabelPlacement::Badge
+                | LabelPlacement::Header
+                | LabelPlacement::HeaderAndFooter
+        ) {
+            let badge_id = fresh_shape_id();
+            opened.presentation.slides[idx].shapes.push(
+                slide_layout::classification_badge_shape(
+                    label,
+                    slide_size,
+                    font_ref,
+                    bg_override,
+                    badge_id,
+                ),
+            );
+            opened.presentation.slides[idx].shape_names.insert(
+                badge_id,
+                slide_layout::CLASSIFICATION_BADGE_SHAPE_NAME.to_string(),
+            );
+        }
+        if header.is_none()
+            && matches!(
+                effective_placement,
+                LabelPlacement::Header | LabelPlacement::HeaderAndFooter
+            )
+        {
+            let hdr_text = ds_class
+                .and_then(|c| c.header_template.as_deref())
+                .map(|t| label.expand_template(t))
+                .or_else(|| label.format_scope_purpose_line())
+                .unwrap_or_else(|| label.format_banner_text());
+            if !hdr_text.trim().is_empty() {
+                let hdr_id = fresh_shape_id();
+                let color = bg_override.unwrap_or_else(|| label.badge_colors().bg);
+                opened.presentation.slides[idx].shapes.push(
+                    slide_layout::classification_banner_shape(
+                        &hdr_text,
+                        true,
+                        slide_size,
+                        font_ref,
+                        color,
+                        hdr_id,
+                    ),
+                );
+                opened.presentation.slides[idx].shape_names.insert(
+                    hdr_id,
+                    slide_layout::CLASSIFICATION_HEADER_SHAPE_NAME.to_string(),
+                );
+            }
+        }
+        if footer.is_none()
+            && matches!(
+                effective_placement,
+                LabelPlacement::Auto
+                    | LabelPlacement::Footer
+                    | LabelPlacement::HeaderAndFooter
+            )
+        {
+            let ftr_text = ds_class
+                .and_then(|c| c.footer_template.as_deref())
+                .map(|t| label.expand_template(t))
+                .or_else(|| {
+                    if effective_placement == LabelPlacement::Footer {
+                        Some(label.format_banner_text())
+                    } else {
+                        label.format_scope_purpose_line()
+                    }
+                });
+            if let Some(ftr_text) = ftr_text.filter(|s| !s.trim().is_empty()) {
+                let ftr_id = fresh_shape_id();
+                opened.presentation.slides[idx].shapes.push(
+                    slide_layout::classification_banner_shape(
+                        &ftr_text,
+                        false,
+                        slide_size,
+                        font_ref,
+                        palette.muted,
+                        ftr_id,
+                    ),
+                );
+                opened.presentation.slides[idx].shape_names.insert(
+                    ftr_id,
+                    slide_layout::CLASSIFICATION_FOOTER_SHAPE_NAME.to_string(),
+                );
+            }
+        }
+    }
+    if !suppress_chrome && let Some(page) = page {
+        let page_color = text_color.or_else(|| palette.is_dark.then_some(palette.text));
+        opened.presentation.slides[idx].shapes.push(marp::page_number_shape(
+            page,
+            slide_size,
+            fresh_shape_id(),
+            page_color,
+        ));
+    }
+    if let Some(notes) = notes {
+        opened.presentation.slides[idx].notes = notes;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn run_positioned_slide(
+    idx: usize,
+    slide_id: ibis_doc_model::SlideId,
+    slide_size: EmuSize,
+    body_blocks: &[&Block],
+    media_remap: &HashMap<MediaId, MediaId>,
+    opened: &mut Opened,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+    ds_theme: Option<&crate::design_system::DesignSystemTheme>,
+    text_color: Option<Rgb>,
+    notes: Option<String>,
+) -> Result<(), Error> {
+    enum SlideBlock<'a> {
+        Text(Vec<ibis_doc_model::Paragraph>),
+        Table(&'a FlowTable),
+        Picture(MediaId, EmuSize, &'a ibis_doc_model::AltText),
+        Chart(&'a Chart),
+    }
+
+    let mut blocks: Vec<(SlideBlock<'_>, Option<MarkdownShapePlacement>)> = Vec::new();
+    for b in body_blocks {
+        let mut visuals = Vec::new();
+        match b {
+            Block::Paragraph(p) => {
+                let text = flow_paragraph_plain_text(p);
+                if text.starts_with(PPTX_SHAPE_MARKER) {
+                    blocks.push((SlideBlock::Text(Vec::new()), Some(parse_markdown_shape_placement(&text)?)));
+                    continue;
+                }
+                for r in &p.runs {
+                    match &r.kind {
+                        FlowRunKind::Picture { media, size, look } => {
+                            if let Some(&new_mid) = media_remap.get(media) {
+                                visuals.push(SlideBlock::Picture(new_mid, *size, &look.alt_text));
+                            }
+                        }
+                        FlowRunKind::Shape(shape) => {
+                            match &shape.kind {
+                                ShapeKind::Chart(chart) => visuals.push(SlideBlock::Chart(chart)),
+                                ShapeKind::Picture(picture) => {
+                                    if let Some(&media) = media_remap.get(&picture.media) {
+                                        let size = EmuSize::new(shape.frame.width, shape.frame.height);
+                                        visuals.push(SlideBlock::Picture(media, size, &picture.alt_text));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if visuals.is_empty()
+                    && let Some(paragraph) = flow_paragraph_to_slide_paragraph(p, ds_theme, text_color)
+                {
+                    if let Some((SlideBlock::Text(paragraphs), _)) = blocks.last_mut() {
+                        paragraphs.push(paragraph);
+                    } else {
+                        blocks.push((SlideBlock::Text(vec![paragraph]), None));
+                    }
+                }
+            }
+            Block::Table(tbl) => visuals.push(SlideBlock::Table(tbl)),
+        }
+        for visual in visuals {
+            match blocks.last_mut() {
+                Some((slot @ SlideBlock::Text(_), Some(placement)))
+                    if matches!(&*slot, SlideBlock::Text(text) if text.is_empty())
+                        && placement.auto_shape.is_none() => *slot = visual,
+                _ => blocks.push((visual, None)),
+            }
+        }
+    }
+
+    let line_count = |paragraphs: &[ibis_doc_model::Paragraph]| -> i64 {
+        paragraphs
+            .iter()
+            .map(|para| 1 + para.runs.iter().map(|run| run.text.matches('\n').count()).sum::<usize>())
+            .sum::<usize>() as i64
+    };
+    let text_lines: i64 = blocks
+        .iter()
+        .filter_map(|(block, _)| match block {
+            SlideBlock::Text(paragraphs) => Some(line_count(paragraphs)),
+            _ => None,
+        })
+        .sum();
+    let visual_count = blocks.iter().filter(|(block, placement)| {
+        placement.is_none() && !matches!(block, SlideBlock::Text(_))
+    }).count() as i64;
+
+    let text_width = if visual_count > 0 { 5_100_000 } else { 10_668_000 };
+    let visual_column = scale_auto_slide_frame(if text_lines == 0 {
+        EmuRect::new(762_000, 1_550_000, 10_668_000, 4_750_000)
+    } else {
+        EmuRect::new(6_160_000, 1_550_000, 5_270_000, 4_750_000)
+    }, slide_size);
+    let visual_count = visual_count.max(1);
+    let visual_gap = (visual_column.height / 25).min(visual_column.height / visual_count / 4);
+    let visual_height = visual_column.height - visual_gap * (visual_count - 1);
+    let mut used_lines = 0;
+    let mut visual_index = 0;
+    for (block, mut placement) in blocks {
+        let before = opened.presentation.slides[idx].shapes.len();
+        let visual_frame = if let Some(placement) = &placement {
+            placement.frame
+        } else if matches!(block, SlideBlock::Text(_)) {
+            visual_column
+        } else {
+            let top = visual_height * visual_index / visual_count;
+            visual_index += 1;
+            let bottom = visual_height * visual_index / visual_count;
+            EmuRect::new(
+                visual_column.x, visual_column.y + top + visual_gap * (visual_index - 1),
+                visual_column.width, bottom - top,
+            )
+        };
+        match block {
+            SlideBlock::Text(paragraphs) => {
+                let top = 4_750_000 * used_lines / text_lines.max(1);
+                used_lines += line_count(&paragraphs);
+                let bottom = 4_750_000 * used_lines / text_lines.max(1);
+                let frame = scale_auto_slide_frame(
+                    EmuRect::new(762_000, 1_550_000 + top, text_width, bottom - top),
+                    slide_size,
+                );
+                let mut shape = ibis_doc_model::Shape {
+                    id: fresh_shape_id(),
+                    frame,
+                    rotation: 0,
+                    flip_h: false,
+                    flip_v: false,
+                    kind: ShapeKind::TextBox(Default::default()),
+                    floating: None,
+                };
+                if let Some(mut auto) = placement.as_mut().and_then(|place| place.auto_shape.take()) {
+                    if !paragraphs.is_empty() {
+                        auto.text = Some(ibis_doc_model::TextBody { paragraphs, ..Default::default() });
+                    }
+                    shape.kind = ShapeKind::Auto(auto);
+                } else if let Some(body) = shape_text_body_mut(&mut shape.kind) {
+                    body.paragraphs = paragraphs;
+                }
+                opened.presentation.slides[idx].shapes.push(shape);
+            }
+            SlideBlock::Table(tbl) => {
+                let sid = fresh_shape_id();
+                let slide_tbl = flow_table_to_slide_table(tbl, visual_frame.width, ds_theme);
+                opened.presentation.slides[idx].shapes.push(ibis_doc_model::Shape {
+                    id: sid,
+                    frame: visual_frame,
+                    rotation: 0,
+                    flip_h: false,
+                    flip_v: false,
+                    kind: ShapeKind::Table(Box::new(slide_tbl)),
+                    floating: None,
+                });
+            }
+            SlideBlock::Picture(mid, size, alt_text) => {
+                let sid = fresh_shape_id();
+                let frame = fit_size_in_rect(size, visual_frame);
+                if !alt_text.title.is_empty() || !alt_text.description.is_empty() {
+                    opened.presentation.slides[idx]
+                        .shape_alt_texts
+                        .insert(sid, alt_text.clone());
+                }
+                opened.presentation.slides[idx].shapes.push(ibis_doc_model::Shape {
+                    id: sid,
+                    frame,
+                    rotation: 0,
+                    flip_h: false,
+                    flip_v: false,
+                    kind: ShapeKind::Picture(ibis_doc_model::Picture {
+                        media: mid,
+                        crop: ibis_doc_model::Crop::default(),
+                        stroke: None,
+                        corner: 0,
+                        duotone: None,
+                        clear: None,
+                        luminance: None,
+                        clip: None,
+                        shadow: None,
+                        reflection: None,
+                        soft_edge: None,
+                        alt_text: alt_text.clone(),
+                        decorative: false,
+                        name: format!("Picture {}", sid.0),
+                        geometry: None,
+                        effects: ibis_doc_model::BlipEffects::default(),
+                        tile: None,
+                        fill_rect: None,
+                        artistic_effect: None,
+                    }),
+                    floating: None,
+                });
+            }
+            SlideBlock::Chart(src_chart) => {
+                let sid = fresh_shape_id();
+                let kind = match src_chart.groups.as_slice() {
+                    [group] if matches!(group.kind, ChartType::Pie { .. } | ChartType::Doughnut { .. }) => NewChartKind::Pie,
+                    [group] if matches!(group.kind, ChartType::Bar { horizontal: true, .. }) => NewChartKind::ClusteredBar,
+                    [group] if matches!(group.kind, ChartType::Line) => NewChartKind::Line,
+                    _ => NewChartKind::ClusteredColumn,
+                };
+                let mut chart_shape = opened.source.new_chart_kind(
+                    &opened.presentation,
+                    slide_id,
+                    sid,
+                    visual_frame,
+                    kind,
+                )?;
+                if let ShapeKind::Chart(cbox) = &mut chart_shape.kind {
+                    let mut chart = (**cbox).clone();
+                    let is_mermaid = src_chart.mermaid_source.as_str().is_some();
+                    let chart_data = if is_mermaid {
+                        crate::save::pptx_chart_data::workbook_from_mermaid_chart(src_chart)
+                    } else {
+                        crate::save::pptx_chart_data::workbook_from_chart(src_chart)
+                    };
+                    if let Ok(chart_data) = chart_data {
+                        if let Ok(wb_pres) = crate::read(&chart_data.workbook) {
+                            chart = crate::save::pptx_chart_data::chart_from_data(
+                                &chart,
+                                &wb_pres,
+                                &chart_data.series,
+                            );
+                            chart.title = match (chart.title.take(), &src_chart.title) {
+                                (Some(mut existing), Some(src_t)) => {
+                                    existing.text = src_t.text.clone();
+                                    existing.at = src_t.at;
+                                    Some(existing)
+                                }
+                                (_, other) => other.clone(),
+                            };
+                            copy_chart_group_topology(&mut chart, src_chart);
+                            if is_mermaid && kind == NewChartKind::Pie {
+                                chart.legend = match (chart.legend.take(), &src_chart.legend) {
+                                    (Some(mut existing), Some(src_l)) => {
+                                        existing.side = src_l.side;
+                                        existing.source_position = src_l.source_position;
+                                        existing.layout = None;
+                                        Some(existing)
+                                    }
+                                    (_, other) => other.clone(),
+                                };
+                            }
+                            if is_mermaid || kind == NewChartKind::ClusteredBar {
+                                apply_mermaid_value_range(&mut chart, chart_value_range(src_chart));
+                            }
+                            opened.source.set_chart_data(sid, chart.clone(), chart_data);
+                        }
+                    }
+                    chart.mermaid_source = src_chart.mermaid_source.clone();
+                    *cbox = Box::new(chart);
+                }
+                if let ShapeKind::Chart(chart) = &chart_shape.kind
+                    && let Some(source) = chart.mermaid_source.as_str()
+                {
+                    opened.presentation.slides[idx].shape_alt_texts.insert(
+                        sid,
+                        ibis_doc_model::AltText {
+                            title: "__mermaid__".to_string(),
+                            description: source.to_string(),
+                        },
+                    );
+                }
+                opened.presentation.slides[idx].shapes.push(chart_shape);
+            }
+        }
+        if let Some(placement) = placement {
+            let slide = &mut opened.presentation.slides[idx];
+            let shape = &mut slide.shapes[before];
+            if let Some(name) = placement.morph_name {
+                slide.shape_names.insert(shape.id, name);
+            }
+            shape.frame = placement.frame;
+            shape.rotation = placement.rotation;
+            shape.flip_h = placement.flip_h;
+            shape.flip_v = placement.flip_v;
+        }
+    }
+
+    if let Some(notes) = notes {
+        opened.presentation.slides[idx].notes = notes;
+    }
+    Ok(())
 }
 
 /// Export a PowerPoint `Presentation` to Markdown (`---`-separated slides).

@@ -20,7 +20,7 @@ transition: fade 350ms # fade | push | wipe | morph
 
 | Preset (`theme:` / `design_system:`) | Inspiration / Best For |
 | :--- | :--- |
-| `dads` (`digital-agency`) | **Digital Agency Design System (DADS v2.1.0)** — civic blue `#0017C1`, Noto Sans JP, crisp accessible hierarchy |
+| `dads` (`digital-agency`) | **Digital Agency Design System (DADS v2.1.0)** — civic blue `#0017C1`, Noto Sans JP, split-band cover, `#F3EEE5` section dividers, editorial chrome, circular agenda, bottom-gradient backcover |
 | `gov-uk` (`govuk`) | **GOV.UK Design System** — ultra-high-contrast civic standard (`#0B0C0C` / `#1D70B8` / `#00703C`) |
 | `uswds` | **U.S. Web Design System** — deep navy `#162E51`, blue `#005EA2`, red accent `#D83933` |
 | `carbon` | **IBM Carbon Design System** — enterprise blue `#0F62FE`, charcoal `#161616`, teal `#007D79` |
@@ -59,10 +59,15 @@ Separate slides with `---`. For each slide, the engine inspects the semantic blo
 
 Override automatic detection on a single slide (`_`) or from that slide onward (no `_`):
 
-- `<!-- _layout: cover | section | kpi | matrix | layers | funnel | timeline | compare | cards | columns | split | visual-left | visual-top | grid | center | vertical -->`
+- `<!-- _layout: cover | section | backcover | kpi | matrix | layers | funnel | timeline | compare | cards | columns | split | visual-left | visual-top | grid | center | vertical -->`
+  - `backcover` (`end` / `closing`) renders a closing slide with centered organization/title and a bottom gradient accent band (on `dads` or `backcover_style: bottom_gradient`)
   - `matrix` (or 4 `###` SWOT headings `強み/弱み/機会/脅威` / `Strengths/Weaknesses/Opportunities/Threats`) creates a color-coded 2×2 quadrant grid
   - `layers` creates full-width horizontal architectural bands stacked top-to-bottom
   - `funnel` creates centered tapered conversion/pyramid bands narrowing from top to bottom
+- `<!-- _sidebar: "Category\nTopic" -->` — adds a full-height left category band in the theme primary color (use `\n` for line breaks) and shifts content, headers, and footers cleanly to the right across any theme
+- `<!-- _kicker: "Agenda" -->` — adds a muted subtitle/kicker directly beneath the slide title
+- `organization: "Digital Agency"` / `presenter: "..."` / `date: "..."` / `event: "..."` — frontmatter (or `_organization` / `_presenter` / `_date` / `_event` slide overrides) for top-right organization labels and split-band cover metadata (`presenter` falls back to `author`)
+- Lead summary bar: on DADS editorial or `_sidebar` slides, a short `>` blockquote immediately below the title (without `— Author` attribution) automatically renders as a compact lead bar with a primary left accent stripe
 - `<!-- _animate: bullets | cards | fade | none -->`
 - `<!-- _chart: column | bar | line | pie ["Title"] -->`
 - `<!-- _class: lead | invert | kpi | matrix | layers | funnel | timeline | compare | cards | columns | vertical -->`

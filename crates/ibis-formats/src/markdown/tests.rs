@@ -6819,3 +6819,245 @@ remediation: Allowlist outbound hosts and block link-local metadata IPs.
             inspected.tags
         );
     }
+
+    #[test]
+    fn slide_auto_layout_dads_phase1_chrome_sidebar_agenda_and_backcover() {
+        let result = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(check_dads_phase1_chrome_sidebar_agenda_and_backcover)
+            .expect("spawn dads phase1 test thread")
+            .join();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn check_dads_phase1_chrome_sidebar_agenda_and_backcover() {
+        let md = r#"---
+marp: true
+theme: dads
+paginate: true
+organization: "デジタル庁（サンプル）"
+presenter: "登壇者 太郎"
+date: "2026年8月1日"
+event: "サンプルフォーラム"
+footer: "© Sample Organization"
+---
+
+# 安心・便利で強靱なデジタル社会
+
+～AX／DXによる社会変革の実現～
+
+---
+
+<!-- _kicker: Agenda -->
+
+# 本日のながれ
+
+<!-- _agenda: 1 -->
+
+---
+
+# 第1章　国の基盤強化と課題
+
+---
+
+<!-- _sidebar: "カテゴリA\n施策テーマ" -->
+
+# 政府自らが生成AIを先導的に利活用する
+
+> ガバメントAIの実現に向けた取組として、職員がセキュアに利用できる基盤を整備します。
+
+### これまでの主な取組
+- 大規模実証事業を展開
+- ガイドラインの整備
+
+### 今後の主な取組
+- 全機関への段階的展開
+- 活用事例の横展開
+
+---
+
+<!-- _layout: backcover -->
+
+# デジタル庁（サンプル）
+
+お問い合わせは公式サイトまで
+"#;
+        let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("convert dads phase1 deck");
+        let deck = crate::read(&pptx).expect("read dads phase1 pptx");
+        assert_eq!(deck.slides.len(), 5);
+
+        let slide_text = |idx: usize| -> String {
+            deck.slides[idx]
+                .shapes
+                .iter()
+                .filter_map(|s| s.text_body())
+                .map(|b| b.text())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        // Slide 1: SplitBand cover (left primary panel at x=0, white title, presenter, date/event, org, footer suppressed)
+        let s1 = &deck.slides[0];
+        let has_split_panel = s1.shapes.iter().any(|sh| {
+            matches!(
+                &sh.kind,
+                ShapeKind::Auto(a)
+                    if a.text.is_none()
+                        && sh.frame.x == 0
+                        && sh.frame.y == 0
+                        && sh.frame.height == deck.slide_size.height
+                        && matches!(&a.fill, Fill::Solid(c) if c.rgb == Rgb(0x0017C1))
+            )
+        });
+        assert!(has_split_panel, "expected DADS SplitBand left primary panel on cover");
+        let s1_txt = slide_text(0);
+        assert!(
+            s1_txt.contains("登壇者 太郎")
+                && s1_txt.contains("2026年8月1日")
+                && s1_txt.contains("サンプルフォーラム")
+                && s1_txt.contains("デジタル庁（サンプル）"),
+            "missing cover metadata in s1={s1_txt}"
+        );
+        assert!(!s1_txt.contains("© Sample Organization"), "cover should suppress footer: {s1_txt}");
+
+        // Slide 2: DADS circular agenda + kicker + top-right organization + editorial stripe
+        let s2 = &deck.slides[1];
+        let ellipse_nums: Vec<String> = s2
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.kind {
+                ShapeKind::Auto(a) if matches!(a.geometry, ibis_doc_model::Geometry::Ellipse) => {
+                    a.text.as_ref().map(|t| t.text().trim().to_string())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            ellipse_nums.contains(&"1".to_string()),
+            "expected DADS circular agenda badge '1': {ellipse_nums:?}"
+        );
+        let s2_txt = slide_text(1);
+        assert!(
+            s2_txt.contains("Agenda") && s2_txt.contains("デジタル庁（サンプル）"),
+            "expected kicker and organization on slide 2: {s2_txt}"
+        );
+
+        // Slide 3: WarmBand section divider (#F3EEE5)
+        let s3 = &deck.slides[2];
+        assert!(
+            matches!(s3.background, Fill::Solid(c) if c.rgb == Rgb(0xF3EEE5)),
+            "expected WarmBand #F3EEE5 background on section divider, got {:?}",
+            s3.background
+        );
+
+        // Slide 4: Full-height _sidebar + lead summary bar + body cards + shifted footer
+        let s4 = &deck.slides[3];
+        let sb_shape = s4
+            .shapes
+            .iter()
+            .find(|sh| {
+                sh.frame.x == 0
+                    && sh.frame.y == 0
+                    && sh.frame.height == deck.slide_size.height
+                    && sh.text_body().is_some_and(|b| b.text().contains("カテゴリA"))
+            })
+            .expect("expected full-height left _sidebar shape");
+        let sb_right = sb_shape.frame.x + sb_shape.frame.width;
+        let has_shifted_content = s4
+            .shapes
+            .iter()
+            .filter(|sh| sh.id != sb_shape.id && sh.text_body().is_some())
+            .all(|sh| sh.frame.x >= sb_right);
+        assert!(has_shifted_content, "all text shapes must sit cleanly right of _sidebar");
+        let s4_txt = slide_text(3);
+        assert!(
+            s4_txt.contains("ガバメントAIの実現に向けた取組として")
+                && s4_txt.contains("© Sample Organization"),
+            "expected lead summary bar and shifted footer in s4={s4_txt}"
+        );
+
+        // Slide 5: Backcover with bottom gradient
+        let s5 = &deck.slides[4];
+        let has_bottom_gradient = s5.shapes.iter().any(|sh| {
+            matches!(
+                &sh.kind,
+                ShapeKind::Auto(a)
+                    if a.text.is_none()
+                        && matches!(&a.fill, Fill::Linear { .. })
+                        && sh.frame.y + sh.frame.height == deck.slide_size.height
+            )
+        });
+        assert!(has_bottom_gradient, "expected bottom linear gradient band on backcover");
+
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
+            let geom_issues: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(
+                geom_issues.is_empty(),
+                "DADS phase1 slide {} has geometric layout issues: {:?}",
+                idx + 1,
+                geom_issues
+            );
+        }
+
+        // Generic theme (`carbon`) also supports `_sidebar` cleanly with zero overlap
+        let carbon_md = r#"---
+marp: true
+theme: carbon
+footer: "Carbon Deck"
+---
+
+# Overview
+
+Subtitle line
+
+---
+
+<!-- _sidebar: "Platform\nReliability" -->
+
+# Architecture Summary
+
+> Multi-region active-active failover across three zones.
+
+### Compute
+- Edge workers
+
+### Storage
+- Replicated SQL
+"#;
+        let carbon_pptx =
+            import_markdown_to_pptx_bytes(carbon_md.as_bytes()).expect("convert carbon sidebar deck");
+        let carbon_deck = crate::read(&carbon_pptx).expect("read carbon pptx");
+        assert_eq!(carbon_deck.slides.len(), 2);
+        let c_s2 = &carbon_deck.slides[1];
+        assert!(
+            c_s2.shapes.iter().any(|sh| {
+                sh.frame.x == 0
+                    && sh.frame.height == carbon_deck.slide_size.height
+                    && sh.text_body().is_some_and(|b| b.text().contains("Platform"))
+            }),
+            "expected theme-agnostic _sidebar on carbon slide"
+        );
+        for (idx, slide) in carbon_deck.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(
+                slide,
+                idx,
+                carbon_deck.slide_size,
+            );
+            let geom_issues: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(
+                geom_issues.is_empty(),
+                "carbon sidebar slide {} has geometric issues: {:?}",
+                idx + 1,
+                geom_issues
+            );
+        }
+    }

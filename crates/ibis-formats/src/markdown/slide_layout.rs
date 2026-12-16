@@ -24,7 +24,10 @@ use ibis_doc_model::{
     TextAutofit, TextBody, ThemeFonts, TileAlign, VerticalAnchor, VerticalKind, VerticalMerge,
 };
 
-use crate::design_system::DesignSystemTheme;
+use crate::design_system::{
+    DesignSystemTheme, PresentationTemplateProfile, SlideBackcoverStyle, SlideContentChrome,
+    SlideCoverStyle, SlideSectionStyle,
+};
 use crate::save::{NewChartKind, Source};
 
 const EMU_PER_HP: i64 = 127; // 1 pt = 12_700 EMU, 1 hp (1/100 pt) = 127 EMU
@@ -497,7 +500,7 @@ pub(crate) fn builtin_design_system_theme(name: &str) -> DesignSystemTheme {
         slide_size: None,
         classification: None,
         document_profile: Some(crate::design_system::DocumentTemplateProfile::for_preset(name)),
-        presentation_profile: Some(crate::design_system::PresentationTemplateProfile::default()),
+        presentation_profile: Some(crate::design_system::PresentationTemplateProfile::for_preset(name)),
     }
 }
 
@@ -532,6 +535,7 @@ pub(super) enum LayoutHint {
     Grid,
     Center,
     Vertical,
+    Backcover,
 }
 
 impl LayoutHint {
@@ -554,6 +558,7 @@ impl LayoutHint {
                 "grid" => return Self::Grid,
                 "center" | "centered" => return Self::Center,
                 "vertical" | "tategaki" => return Self::Vertical,
+                "backcover" | "end" | "closing" => return Self::Backcover,
                 _ => {}
             }
         }
@@ -573,6 +578,7 @@ impl LayoutHint {
                 "grid" => return Self::Grid,
                 "center" => return Self::Center,
                 "vertical" | "tategaki" => return Self::Vertical,
+                "backcover" | "end" | "closing" => return Self::Backcover,
                 _ => {}
             }
         }
@@ -2415,13 +2421,30 @@ fn build_card_shapes(
     ]
 }
 
+pub(super) fn sidebar_width(slide_size: EmuSize) -> Emu {
+    scale_x(1_800_000, slide_size)
+}
+
+pub(super) fn sidebar_content_left_x(slide_size: EmuSize) -> Emu {
+    sidebar_width(slide_size) + scale_x(280_000, slide_size)
+}
+
 pub(super) fn header_shape(
     text: &str,
     slide_size: EmuSize,
     palette: &SlidePalette,
+    left_x: Option<Emu>,
+    has_top_right_org: bool,
     id: ShapeId,
 ) -> Shape {
-    let frame = scale_rect(EmuRect::new(MARGIN_X, 60_000, STANDARD_W - MARGIN_X * 2, 280_000), slide_size);
+    let x = left_x.unwrap_or_else(|| scale_x(MARGIN_X, slide_size));
+    let right_reserve = if has_top_right_org {
+        scale_x(2_680_000 + MARGIN_X, slide_size)
+    } else {
+        scale_x(MARGIN_X, slide_size)
+    };
+    let w = (slide_size.width - x - right_reserve).max(1_500_000);
+    let frame = EmuRect::new(x, scale_y(60_000, slide_size), w, scale_y(280_000, slide_size));
     let body = TextBody {
         paragraphs: vec![Paragraph {
             align: Some(TextAlign::Left),
@@ -2446,11 +2469,17 @@ pub(super) fn footer_shape(
     text: &str,
     slide_size: EmuSize,
     palette: &SlidePalette,
+    left_x: Option<Emu>,
     id: ShapeId,
 ) -> Shape {
-    let frame = scale_rect(
-        EmuRect::new(MARGIN_X, STANDARD_H - 420_000, STANDARD_W * 70 / 100, 280_000),
-        slide_size,
+    let x = left_x.unwrap_or_else(|| scale_x(MARGIN_X, slide_size));
+    let max_right = slide_size.width * 83 / 100;
+    let w = (max_right - x).max(2_000_000);
+    let frame = EmuRect::new(
+        x,
+        scale_y(STANDARD_H - 420_000, slide_size),
+        w,
+        scale_y(280_000, slide_size),
     );
     let body = TextBody {
         paragraphs: vec![Paragraph {
@@ -3557,6 +3586,14 @@ pub(super) struct AutoLayoutContext<'a> {
     pub chart_hint: Option<&'a str>,
     pub palette: &'a SlidePalette,
     pub ds_theme: Option<&'a DesignSystemTheme>,
+    pub pres_profile: &'a PresentationTemplateProfile,
+    pub sidebar: Option<&'a str>,
+    pub kicker: Option<&'a str>,
+    pub organization: Option<&'a str>,
+    pub cover_presenter: Option<&'a str>,
+    pub cover_date: Option<&'a str>,
+    pub cover_event: Option<&'a str>,
+    pub has_classification_badge: bool,
     pub explicit_bg: Option<Rgb>,
     pub explicit_text: Option<Rgb>,
     pub has_explicit_theme: bool,
@@ -3611,8 +3648,10 @@ pub(super) fn is_cover_or_section_slide(ctx: &AutoLayoutContext<'_>, blocks: &[R
             })
             .sum::<usize>()
             <= 3;
-    matches!(ctx.layout_hint, LayoutHint::Cover | LayoutHint::Section | LayoutHint::Center)
-        || (ctx.layout_hint == LayoutHint::Auto && ctx.slide_title.is_some() && (is_title_only || is_short))
+    matches!(
+        ctx.layout_hint,
+        LayoutHint::Cover | LayoutHint::Section | LayoutHint::Center | LayoutHint::Backcover
+    ) || (ctx.layout_hint == LayoutHint::Auto && ctx.slide_title.is_some() && (is_title_only || is_short))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3704,7 +3743,178 @@ fn fit_picture_in_rect(size: EmuSize, rect: EmuRect, max_scale: f64) -> EmuRect 
     )
 }
 
+#[inline(never)]
+fn apply_sidebar_and_chrome(
+    ctx: &AutoLayoutContext<'_>,
+    is_split_bg: bool,
+    sheet_mode: bool,
+    slide: &mut ibis_doc_model::Slide,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    let slide_size = ctx.slide_size;
+    let palette = ctx.palette;
+    if let Some(sidebar_text) = ctx.sidebar.filter(|_| !is_split_bg) {
+        let sb_rect = EmuRect::new(0, 0, sidebar_width(slide_size), slide_size.height);
+        let sb_insets = Insets {
+            left: 140_000,
+            right: 120_000,
+            top: 320_000,
+            bottom: 320_000,
+        };
+        let mut sb_paras: Vec<Paragraph> = sidebar_text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|line| Paragraph {
+                space_after: 80,
+                runs: vec![Run {
+                    text: line.trim().to_string(),
+                    style: RunStyle {
+                        font_size: Some(1750),
+                        bold: Some(true),
+                        font: palette.heading_font.clone(),
+                        color: Some(Rgb::WHITE),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            })
+            .collect();
+        if sb_paras.is_empty() {
+            sb_paras.push(Paragraph::default());
+        }
+        autofit_paragraphs(&mut sb_paras, sb_rect.width, sb_rect.height, sb_insets, 1050);
+        let mut sb_shape = AutoShape::new(
+            Geometry::Rect,
+            Fill::Solid(Color::opaque(palette.primary)),
+            None,
+        );
+        sb_shape.text = Some(make_text_body(sb_paras, VerticalAnchor::Top, sb_insets));
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            sb_rect,
+            ShapeKind::Auto(sb_shape),
+        ));
+    } else if ctx.pres_profile.content_chrome == SlideContentChrome::DadsEditorial
+        && !palette.is_dark
+        && !is_split_bg
+        && !sheet_mode
+    {
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(0, 0, scale_x(55_000, slide_size), slide_size.height),
+            ShapeKind::Auto(AutoShape::new(
+                Geometry::Rect,
+                Fill::Solid(Color::opaque(palette.primary)),
+                None,
+            )),
+        ));
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(0, 0, scale_x(480_000, slide_size), scale_y(120_000, slide_size)),
+            ShapeKind::Auto(AutoShape::new(
+                Geometry::Rect,
+                Fill::Solid(Color::opaque(palette.primary)),
+                None,
+            )),
+        ));
+    }
+
+    if let Some(org_text) = ctx.organization
+        && !ctx.has_classification_badge
+        && !sheet_mode
+    {
+        let org_w = scale_x(2_400_000, slide_size);
+        let org_x = slide_size.width - scale_x(MARGIN_X, slide_size) - org_w;
+        let org_rect = EmuRect::new(
+            org_x,
+            scale_y(55_000, slide_size),
+            org_w,
+            scale_y(260_000, slide_size),
+        );
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            org_rect,
+            ShapeKind::TextBox(make_text_body(
+                vec![Paragraph {
+                    align: Some(TextAlign::Right),
+                    runs: vec![Run {
+                        text: org_text.to_string(),
+                        style: RunStyle {
+                            font_size: Some(1050),
+                            bold: Some(true),
+                            font: palette.body_font.clone(),
+                            color: Some(palette.muted),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                }],
+                VerticalAnchor::Middle,
+                Insets::default(),
+            )),
+        ));
+    }
+}
+
+#[inline(never)]
+fn extract_lead_summary_bar(
+    ctx: &AutoLayoutContext<'_>,
+    has_sidebar: bool,
+    blocks: &mut Vec<RichBlock<'_>>,
+    content_rect: &mut EmuRect,
+    slide: &mut ibis_doc_model::Slide,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    let palette = ctx.palette;
+    let slide_size = ctx.slide_size;
+    if blocks.len() >= 2
+        && (has_sidebar || ctx.pres_profile.content_chrome == SlideContentChrome::DadsEditorial)
+        && matches!(&blocks[0], RichBlock::Quote { paragraphs } if is_lead_summary_quote(paragraphs))
+        && let RichBlock::Quote { mut paragraphs } = blocks.remove(0)
+    {
+        let lead_insets = Insets {
+            left: 60_000,
+            right: 60_000,
+            top: 30_000,
+            bottom: 30_000,
+        };
+        let bar_w: Emu = 45_000;
+        let text_x = content_rect.x + bar_w + 80_000;
+        let text_w = (content_rect.width - bar_w - 80_000).max(1_000_000);
+        for p in &mut paragraphs {
+            p.space_before = 0;
+            p.space_after = 60;
+            for r in &mut p.runs {
+                r.style.italic = None;
+                r.style.color = Some(palette.text);
+                r.style.font_size = Some(1200);
+            }
+        }
+        let est_h = estimate_paragraphs_height(&paragraphs, text_w, lead_insets);
+        let summary_h = est_h.clamp(460_000, 860_000).min(content_rect.height / 3);
+        autofit_paragraphs(&mut paragraphs, text_w, summary_h, lead_insets, 950);
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(content_rect.x, content_rect.y, bar_w, summary_h),
+            ShapeKind::Auto(AutoShape::new(
+                Geometry::Rect,
+                Fill::Solid(Color::opaque(palette.primary)),
+                None,
+            )),
+        ));
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(text_x, content_rect.y, text_w, summary_h),
+            ShapeKind::TextBox(make_text_body(paragraphs, VerticalAnchor::Middle, lead_insets)),
+        ));
+        let advance = summary_h + scale_y(110_000, slide_size);
+        content_rect.y += advance;
+        content_rect.height = (content_rect.height - advance).max(1_000_000);
+    }
+}
+
 /// Lay out a non-positioned slide using the full-stack automatic layout engine.
+#[inline(never)]
 pub(super) fn layout_auto_slide(
     ctx: &AutoLayoutContext<'_>,
     mut blocks: Vec<RichBlock<'_>>,
@@ -3739,9 +3949,23 @@ pub(super) fn layout_auto_slide(
         }
     }
 
-    // 1. Cover / Section divider handling (skipped when split-background or sheet mode is active)
+    // 1. Cover / Section / Backcover handling (skipped when split-background or sheet mode is active)
     let sheet_mode = is_sheet_mode(ctx, &blocks);
     let is_split_bg = matches!(bg_image, Some((BgKind::SplitLeft(_) | BgKind::SplitRight(_), ..)));
+    if !is_split_bg && !sheet_mode && ctx.layout_hint == LayoutHint::Backcover {
+        layout_backcover(ctx, blocks, presentation, fresh_shape_id);
+        if let Some((BgKind::Full, media, _size, alt_text)) = bg_image {
+            apply_full_bg_with_scrim(
+                &mut presentation.slides[idx],
+                slide_size,
+                media,
+                &alt_text,
+                fresh_shape_id,
+            );
+        }
+        apply_slide_animations(&mut presentation.slides[idx], ctx.animate_mode);
+        return Ok(());
+    }
     let is_title_only = blocks.is_empty();
     let is_cover = !is_split_bg
         && !sheet_mode
@@ -3775,7 +3999,7 @@ pub(super) fn layout_auto_slide(
         return Ok(());
     }
 
-    // 2. Compute horizontal bounds (narrowed when split background is active)
+    // 2. Compute horizontal bounds (narrowed when split background or left sidebar is active)
     let top_offset = if ctx.has_header {
         if sheet_mode { 140_000 } else { 180_000 }
     } else {
@@ -3788,6 +4012,11 @@ pub(super) fn layout_auto_slide(
     } else {
         CONTENT_BOTTOM_MARGIN
     };
+    let kicker_offset = if ctx.kicker.is_some() && ctx.slide_title.is_some() && !sheet_mode {
+        250_000
+    } else {
+        0
+    };
     let content_y = if sheet_mode {
         if ctx.slide_title.is_some() {
             600_000 + top_offset
@@ -3795,11 +4024,12 @@ pub(super) fn layout_auto_slide(
             240_000 + top_offset
         }
     } else if ctx.slide_title.is_some() {
-        CONTENT_TOP + top_offset
+        CONTENT_TOP + top_offset + kicker_offset
     } else {
         480_000 + top_offset
     };
     let active_margin_x = if sheet_mode { 240_000 } else { MARGIN_X };
+    let has_sidebar = ctx.sidebar.is_some() && !is_split_bg;
 
     let (area_x, area_w, split_bg_shape) = match &bg_image {
         Some((BgKind::SplitLeft(pct), media, size, alt_text)) => {
@@ -3836,6 +4066,15 @@ pub(super) fn layout_auto_slide(
                 Some(make_picture_shape(fresh_shape_id(), frame, *media, alt_text)),
             )
         }
+        _ if has_sidebar => {
+            let left_x = sidebar_content_left_x(slide_size);
+            let right_m = scale_x(active_margin_x, slide_size);
+            (
+                left_x,
+                (slide_size.width - left_x - right_m).max(2_000_000),
+                None,
+            )
+        }
         _ => (
             scale_x(active_margin_x, slide_size),
             slide_size.width - scale_x(active_margin_x * 2, slide_size),
@@ -3843,7 +4082,7 @@ pub(super) fn layout_auto_slide(
         ),
     };
 
-    let content_rect = EmuRect::new(
+    let mut content_rect = EmuRect::new(
         area_x,
         scale_y(content_y, slide_size),
         area_w,
@@ -3872,33 +4111,72 @@ pub(super) fn layout_auto_slide(
             ctx.explicit_text,
             ctx.ds_theme,
         );
-        // Subtle accent divider bar beneath the content title
-        let div_frame = EmuRect::new(
-            area_x,
-            title_frame.y + title_frame.height + scale_y(30_000, slide_size),
-            scale_x(960_000, slide_size).min(area_w / 3),
-            scale_y(36_000, slide_size).max(24_000),
-        );
-        presentation.slides[idx].shapes.push(Shape::new(
-            fresh_shape_id(),
-            div_frame,
-            ShapeKind::Auto(AutoShape::new(
-                Geometry::Rect,
-                Fill::Solid(Color::opaque(palette.primary)),
-                None,
-            )),
-        ));
+        if let Some(kicker_text) = ctx.kicker.filter(|_| !sheet_mode) {
+            let kicker_frame = EmuRect::new(
+                area_x,
+                title_frame.y + title_frame.height + scale_y(10_000, slide_size),
+                area_w,
+                scale_y(280_000, slide_size),
+            );
+            presentation.slides[idx].shapes.push(Shape::new(
+                fresh_shape_id(),
+                kicker_frame,
+                ShapeKind::TextBox(make_text_body(
+                    vec![Paragraph {
+                        runs: vec![Run {
+                            text: kicker_text.to_string(),
+                            style: RunStyle {
+                                font_size: Some(1050),
+                                bold: Some(true),
+                                font: palette.body_font.clone(),
+                                color: Some(palette.muted),
+                                ..RunStyle::default()
+                            },
+                        }],
+                        ..Paragraph::default()
+                    }],
+                    VerticalAnchor::Middle,
+                    Insets { left: 0, right: 0, top: 0, bottom: 0 },
+                )),
+            ));
+            let div_frame = EmuRect::new(
+                area_x,
+                kicker_frame.y + kicker_frame.height + scale_y(15_000, slide_size),
+                scale_x(960_000, slide_size).min(area_w / 3),
+                scale_y(28_000, slide_size).max(22_000),
+            );
+            presentation.slides[idx].shapes.push(Shape::new(
+                fresh_shape_id(),
+                div_frame,
+                ShapeKind::Auto(AutoShape::new(
+                    Geometry::Rect,
+                    Fill::Solid(Color::opaque(palette.primary)),
+                    None,
+                )),
+            ));
+        } else {
+            // Subtle accent divider bar beneath the content title
+            let div_frame = EmuRect::new(
+                area_x,
+                title_frame.y + title_frame.height + scale_y(30_000, slide_size),
+                scale_x(960_000, slide_size).min(area_w / 3),
+                scale_y(36_000, slide_size).max(24_000),
+            );
+            presentation.slides[idx].shapes.push(Shape::new(
+                fresh_shape_id(),
+                div_frame,
+                ShapeKind::Auto(AutoShape::new(
+                    Geometry::Rect,
+                    Fill::Solid(Color::opaque(palette.primary)),
+                    None,
+                )),
+            ));
+        }
     }
 
     if let Some(bg_sh) = split_bg_shape {
         presentation.slides[idx].shapes.push(bg_sh);
     }
-
-    // Full-slide background image + scrim for non-cover slides
-    let apply_full_bg = match bg_image {
-        Some((BgKind::Full, media, _size, alt_text)) => Some((media, alt_text)),
-        _ => None,
-    };
 
     // Remove unused body placeholder so we manage clean shapes
     let mut body_placeholder = {
@@ -3907,6 +4185,21 @@ pub(super) fn layout_auto_slide(
             slide.placeholders.contains_key(&sh.id).then_some(i)
         });
         ph_pos.map(|i| slide.shapes.remove(i))
+    };
+
+    // Apply left full-height category sidebar or DADS editorial chrome + top-right org label
+    apply_sidebar_and_chrome(
+        ctx,
+        is_split_bg,
+        sheet_mode,
+        &mut presentation.slides[idx],
+        fresh_shape_id,
+    );
+
+    // Full-slide background image + scrim for non-cover slides
+    let apply_full_bg = match bg_image {
+        Some((BgKind::Full, media, _size, alt_text)) => Some((media, alt_text)),
+        _ => None,
     };
 
     if let Some((media, alt_text)) = apply_full_bg {
@@ -3918,6 +4211,16 @@ pub(super) fn layout_auto_slide(
             fresh_shape_id,
         );
     }
+
+    // Extract optional lead summary bar (`>` quote at blocks[0] followed by more content)
+    extract_lead_summary_bar(
+        ctx,
+        has_sidebar,
+        &mut blocks,
+        &mut content_rect,
+        &mut presentation.slides[idx],
+        fresh_shape_id,
+    );
 
     // 3. Vertical Japanese writing mode (`layout: vertical`)
     if ctx.layout_hint == LayoutHint::Vertical {
@@ -4401,6 +4704,468 @@ pub(super) fn layout_auto_slide(
     Ok(())
 }
 
+fn is_lead_summary_quote(paragraphs: &[Paragraph]) -> bool {
+    if paragraphs.is_empty() || paragraphs.len() > 2 {
+        return false;
+    }
+    let full: String = paragraphs
+        .iter()
+        .flat_map(|p| p.runs.iter())
+        .map(|r| r.text.as_str())
+        .collect();
+    let trimmed = full.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 260 {
+        return false;
+    }
+    !["\n—", "\n―", "\n--", " — ", " ― ", " -- "]
+        .iter()
+        .any(|sep| trimmed.contains(sep))
+}
+
+#[inline(never)]
+fn layout_backcover(
+    ctx: &AutoLayoutContext<'_>,
+    blocks: Vec<RichBlock<'_>>,
+    presentation: &mut Presentation,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    let idx = ctx.slide_index;
+    let slide_size = ctx.slide_size;
+    let palette = ctx.palette;
+    let slide = &mut presentation.slides[idx];
+
+    if ctx.explicit_bg.is_none() {
+        slide.background = Fill::Solid(Color::opaque(palette.surface));
+    }
+
+    let mut body_ph = (slide.shapes.len() > 1).then(|| slide.shapes.remove(1));
+
+    if ctx.pres_profile.backcover_style == SlideBackcoverStyle::BottomGradient
+        && ctx.explicit_bg.is_none()
+    {
+        let band_y = slide_size.height * 74 / 100;
+        let band_rect = EmuRect::new(0, band_y, slide_size.width, slide_size.height - band_y);
+        let grad_fill = Fill::Linear {
+            angle: 5_400_000, // 90 deg top -> bottom
+            scaled: true,
+            stops: vec![
+                GradientStop {
+                    position: 0,
+                    color: Color::opaque(palette.surface),
+                },
+                GradientStop {
+                    position: 100_000,
+                    color: Color::opaque(palette.primary),
+                },
+            ],
+        };
+        slide.shapes.insert(
+            0,
+            Shape::new(
+                fresh_shape_id(),
+                band_rect,
+                ShapeKind::Auto(AutoShape::new(Geometry::Rect, grad_fill, None)),
+            ),
+        );
+    }
+
+    let heading_text = ctx
+        .slide_title
+        .as_deref()
+        .or(ctx.organization)
+        .unwrap_or("")
+        .to_string();
+    let title_rect = EmuRect::new(
+        scale_x(MARGIN_X * 2, slide_size),
+        slide_size.height * 26 / 100,
+        slide_size.width - scale_x(MARGIN_X * 4, slide_size),
+        scale_y(1_300_000, slide_size),
+    );
+    let title_idx = usize::from(
+        ctx.pres_profile.backcover_style == SlideBackcoverStyle::BottomGradient
+            && ctx.explicit_bg.is_none(),
+    );
+    if !heading_text.is_empty()
+        && let Some(sh) = slide.shapes.get_mut(title_idx)
+    {
+        sh.frame = title_rect;
+        if let Some(ph) = slide.placeholders.get_mut(&sh.id) {
+            ph.own_frame = true;
+        }
+        if let Some(body) = super::shape_text_body_mut(&mut sh.kind) {
+            let mut paras = vec![Paragraph {
+                align: Some(TextAlign::Center),
+                runs: vec![Run {
+                    text: heading_text,
+                    style: RunStyle {
+                        font_size: Some(3000),
+                        bold: Some(true),
+                        font: palette.heading_font.clone(),
+                        color: Some(ctx.explicit_text.unwrap_or(palette.text)),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }];
+            autofit_paragraphs(&mut paras, title_rect.width, title_rect.height, Insets::default(), 1600);
+            body.anchor = VerticalAnchor::Middle;
+            body.autofit = TextAutofit::Shrink;
+            body.paragraphs = paras;
+        }
+    } else if title_idx < slide.shapes.len() {
+        slide.shapes.remove(title_idx);
+    }
+
+    let mut sub_paras: Vec<Paragraph> = Vec::new();
+    for b in blocks {
+        if let RichBlock::Text(ps) = b {
+            for mut p in ps {
+                p.align = Some(TextAlign::Center);
+                for r in &mut p.runs {
+                    if r.style.color.is_none() {
+                        r.style.color = Some(palette.muted);
+                    }
+                }
+                sub_paras.push(p);
+            }
+        }
+    }
+    if !sub_paras.is_empty() {
+        let sub_rect = EmuRect::new(
+            scale_x(MARGIN_X * 2, slide_size),
+            title_rect.y + title_rect.height + scale_y(120_000, slide_size),
+            slide_size.width - scale_x(MARGIN_X * 4, slide_size),
+            scale_y(1_100_000, slide_size),
+        );
+        autofit_paragraphs(&mut sub_paras, sub_rect.width, sub_rect.height, Insets::default(), 1100);
+        let sub_shape = take_or_new_textbox(
+            &mut body_ph,
+            sub_rect,
+            make_text_body(sub_paras, VerticalAnchor::Top, Insets::default()),
+            slide,
+            fresh_shape_id,
+        );
+        slide.shapes.push(sub_shape);
+    }
+}
+
+#[inline(never)]
+fn layout_split_band_cover(
+    ctx: &AutoLayoutContext<'_>,
+    blocks: Vec<RichBlock<'_>>,
+    presentation: &mut Presentation,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    let idx = ctx.slide_index;
+    let slide_size = ctx.slide_size;
+    let palette = ctx.palette;
+    let slide = &mut presentation.slides[idx];
+
+    slide.background = Fill::Solid(Color::opaque(palette.surface));
+    let mut body_ph = (slide.shapes.len() > 1).then(|| slide.shapes.remove(1));
+
+    let split_w = slide_size.width * 46 / 100;
+    let left_pad = scale_x(420_000, slide_size);
+    let inner_w = (split_w - left_pad * 2).max(2_000_000);
+
+    // Full-height left primary panel inserted at index 0 behind title placeholder
+    slide.shapes.insert(
+        0,
+        Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(0, 0, split_w, slide_size.height),
+            ShapeKind::Auto(AutoShape::new(
+                Geometry::Rect,
+                Fill::Solid(Color::opaque(palette.primary)),
+                None,
+            )),
+        ),
+    );
+    // Thin vertical accent rule outside the right edge of the primary band
+    slide.shapes.push(Shape::new(
+        fresh_shape_id(),
+        EmuRect::new(split_w + scale_x(45_000, slide_size), 0, 18_000, slide_size.height),
+        ShapeKind::Auto(AutoShape::new(
+            Geometry::Rect,
+            Fill::Solid(Color::opaque(palette.primary)),
+            None,
+        )),
+    ));
+    // Short white accent rule near top-left
+    slide.shapes.push(Shape::new(
+        fresh_shape_id(),
+        EmuRect::new(
+            left_pad,
+            scale_y(680_000, slide_size),
+            scale_x(920_000, slide_size).min(inner_w / 2),
+            scale_y(42_000, slide_size).max(28_000),
+        ),
+        ShapeKind::Auto(AutoShape::new(
+            Geometry::Rect,
+            Fill::Solid(Color::opaque(Rgb::WHITE)),
+            None,
+        )),
+    ));
+
+    // Title inside left primary band (now at slide.shapes[1])
+    let title_frame = EmuRect::new(
+        left_pad,
+        scale_y(1_020_000, slide_size),
+        inner_w,
+        scale_y(2_200_000, slide_size),
+    );
+    if let Some(title_text) = &ctx.slide_title
+        && let Some(sh) = slide.shapes.get_mut(1)
+    {
+        sh.frame = title_frame;
+        if let Some(ph) = slide.placeholders.get_mut(&sh.id) {
+            ph.own_frame = true;
+        }
+        if let Some(body) = super::shape_text_body_mut(&mut sh.kind) {
+            let mut paras = vec![Paragraph {
+                align: Some(TextAlign::Left),
+                runs: vec![Run {
+                    text: title_text.clone(),
+                    style: RunStyle {
+                        font_size: Some(palette.cover_title_hp.min(3400)),
+                        bold: Some(true),
+                        font: palette.heading_font.clone(),
+                        color: Some(ctx.explicit_text.unwrap_or(Rgb::WHITE)),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }];
+            autofit_paragraphs(&mut paras, title_frame.width, title_frame.height, Insets::default(), 1800);
+            body.anchor = VerticalAnchor::Top;
+            body.autofit = TextAutofit::Shrink;
+            body.paragraphs = paras;
+        }
+    }
+
+    // Subtitle paragraphs below title inside left band
+    let mut sub_paras: Vec<Paragraph> = Vec::new();
+    for b in blocks {
+        if let RichBlock::Text(ps) = b {
+            for mut p in ps {
+                p.align = Some(TextAlign::Left);
+                for r in &mut p.runs {
+                    r.style.color = Some(Rgb(0xE8F1FE));
+                    if r.style.font_size.is_none() {
+                        r.style.font_size = Some(1650);
+                    } else if let Some(sz) = r.style.font_size {
+                        r.style.font_size = Some(sz.min(1800));
+                    }
+                }
+                sub_paras.push(p);
+            }
+        }
+    }
+    if !sub_paras.is_empty() {
+        let sub_frame = EmuRect::new(
+            left_pad,
+            scale_y(3_380_000, slide_size),
+            inner_w,
+            scale_y(1_950_000, slide_size),
+        );
+        autofit_paragraphs(&mut sub_paras, sub_frame.width, sub_frame.height, Insets::default(), 1050);
+        let sub_shape = take_or_new_textbox(
+            &mut body_ph,
+            sub_frame,
+            make_text_body(sub_paras, VerticalAnchor::Top, Insets::default()),
+            slide,
+            fresh_shape_id,
+        );
+        slide.shapes.push(sub_shape);
+    }
+
+    // Optional cover date / event at bottom-left inside primary band
+    let mut meta_lines: Vec<Paragraph> = Vec::new();
+    for line in [ctx.cover_date, ctx.cover_event].into_iter().flatten() {
+        meta_lines.push(Paragraph {
+            align: Some(TextAlign::Left),
+            space_after: 40,
+            runs: vec![Run {
+                text: line.to_string(),
+                style: RunStyle {
+                    font_size: Some(1350),
+                    font: palette.body_font.clone(),
+                    color: Some(Rgb::WHITE),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        });
+    }
+    if !meta_lines.is_empty() {
+        let meta_frame = EmuRect::new(
+            left_pad,
+            scale_y(5_520_000, slide_size),
+            inner_w,
+            scale_y(920_000, slide_size),
+        );
+        autofit_paragraphs(&mut meta_lines, meta_frame.width, meta_frame.height, Insets::default(), 950);
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            meta_frame,
+            ShapeKind::TextBox(make_text_body(meta_lines, VerticalAnchor::Bottom, Insets::default())),
+        ));
+    }
+
+    // Right white panel: presenter & organization
+    let right_x = split_w + scale_x(420_000, slide_size);
+    let right_w = (slide_size.width - right_x - scale_x(480_000, slide_size)).max(1_500_000);
+    if let Some(presenter) = ctx.cover_presenter {
+        let pres_frame = EmuRect::new(
+            right_x,
+            scale_y(3_850_000, slide_size),
+            right_w,
+            scale_y(900_000, slide_size),
+        );
+        let mut paras = vec![Paragraph {
+            align: Some(TextAlign::Center),
+            runs: vec![Run {
+                text: presenter.to_string(),
+                style: RunStyle {
+                    font_size: Some(2400),
+                    bold: Some(true),
+                    font: palette.heading_font.clone(),
+                    color: Some(palette.text),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }];
+        autofit_paragraphs(&mut paras, pres_frame.width, pres_frame.height, Insets::default(), 1400);
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            pres_frame,
+            ShapeKind::TextBox(make_text_body(paras, VerticalAnchor::Middle, Insets::default())),
+        ));
+    }
+    if let Some(org) = ctx.organization
+        && ctx.pres_profile.cover_logo.is_none()
+    {
+        let org_frame = EmuRect::new(
+            right_x,
+            scale_y(5_400_000, slide_size),
+            right_w,
+            scale_y(720_000, slide_size),
+        );
+        let mut paras = vec![Paragraph {
+            align: Some(TextAlign::Center),
+            runs: vec![Run {
+                text: org.to_string(),
+                style: RunStyle {
+                    font_size: Some(1800),
+                    bold: Some(true),
+                    font: palette.heading_font.clone(),
+                    color: Some(palette.text),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }];
+        autofit_paragraphs(&mut paras, org_frame.width, org_frame.height, Insets::default(), 1200);
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            org_frame,
+            ShapeKind::TextBox(make_text_body(paras, VerticalAnchor::Middle, Insets::default())),
+        ));
+    }
+}
+
+#[inline(never)]
+fn layout_warm_band_section(
+    ctx: &AutoLayoutContext<'_>,
+    blocks: Vec<RichBlock<'_>>,
+    presentation: &mut Presentation,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    let idx = ctx.slide_index;
+    let slide_size = ctx.slide_size;
+    let palette = ctx.palette;
+    let slide = &mut presentation.slides[idx];
+
+    slide.background = Fill::Solid(Color::opaque(ctx.pres_profile.surface_warm));
+    let mut body_ph = (slide.shapes.len() > 1).then(|| slide.shapes.remove(1));
+
+    // Top-left primary accent tab (`text: None`)
+    slide.shapes.push(Shape::new(
+        fresh_shape_id(),
+        EmuRect::new(0, 0, scale_x(540_000, slide_size), scale_y(140_000, slide_size)),
+        ShapeKind::Auto(AutoShape::new(
+            Geometry::Rect,
+            Fill::Solid(Color::opaque(palette.primary)),
+            None,
+        )),
+    ));
+
+    let title_frame = scale_rect(
+        EmuRect::new(1_100_000, 2_200_000, STANDARD_W - 2_200_000, 1_700_000),
+        slide_size,
+    );
+    if let Some(title_text) = &ctx.slide_title
+        && let Some(sh) = slide.shapes.first_mut()
+    {
+        sh.frame = title_frame;
+        if let Some(ph) = slide.placeholders.get_mut(&sh.id) {
+            ph.own_frame = true;
+        }
+        if let Some(body) = super::shape_text_body_mut(&mut sh.kind) {
+            let mut paras = vec![Paragraph {
+                align: Some(TextAlign::Left),
+                runs: vec![Run {
+                    text: title_text.clone(),
+                    style: RunStyle {
+                        font_size: Some(3000),
+                        bold: Some(true),
+                        font: palette.heading_font.clone(),
+                        color: Some(ctx.explicit_text.unwrap_or(palette.text)),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }];
+            autofit_paragraphs(&mut paras, title_frame.width, title_frame.height, Insets::default(), 1600);
+            body.anchor = VerticalAnchor::Middle;
+            body.autofit = TextAutofit::Shrink;
+            body.paragraphs = paras;
+        }
+    }
+
+    let mut sub_paras: Vec<Paragraph> = Vec::new();
+    for b in blocks {
+        if let RichBlock::Text(ps) = b {
+            for mut p in ps {
+                p.align = Some(TextAlign::Left);
+                for r in &mut p.runs {
+                    if r.style.color.is_none() {
+                        r.style.color = Some(palette.muted);
+                    }
+                }
+                sub_paras.push(p);
+            }
+        }
+    }
+    if !sub_paras.is_empty() {
+        let sub_frame = scale_rect(
+            EmuRect::new(1_100_000, 4_050_000, STANDARD_W - 2_200_000, 1_400_000),
+            slide_size,
+        );
+        autofit_paragraphs(&mut sub_paras, sub_frame.width, sub_frame.height, Insets::default(), 1200);
+        let sub_shape = take_or_new_textbox(
+            &mut body_ph,
+            sub_frame,
+            make_text_body(sub_paras, VerticalAnchor::Top, Insets::default()),
+            slide,
+            fresh_shape_id,
+        );
+        slide.shapes.push(sub_shape);
+    }
+}
+
+#[inline(never)]
 fn layout_cover_or_section(
     ctx: &AutoLayoutContext<'_>,
     blocks: Vec<RichBlock<'_>>,
@@ -4411,6 +5176,28 @@ fn layout_cover_or_section(
     let idx = ctx.slide_index;
     let slide_size = ctx.slide_size;
     let palette = ctx.palette;
+
+    // 1. DADS-style SplitBand Cover (`cover_style: split_band`)
+    if is_cover
+        && ctx.pres_profile.cover_style == SlideCoverStyle::SplitBand
+        && !palette.is_dark
+        && ctx.explicit_bg.is_none()
+    {
+        layout_split_band_cover(ctx, blocks, presentation, fresh_shape_id);
+        return;
+    }
+
+    // 2. DADS-style WarmBand Section Divider (`section_style: warm_band`)
+    if !is_cover
+        && ctx.layout_hint != LayoutHint::Center
+        && ctx.pres_profile.section_style == SlideSectionStyle::WarmBand
+        && !palette.is_dark
+        && ctx.explicit_bg.is_none()
+    {
+        layout_warm_band_section(ctx, blocks, presentation, fresh_shape_id);
+        return;
+    }
+
     let slide = &mut presentation.slides[idx];
 
     // Apply a subtle linear gradient backdrop on themed covers/sections when
@@ -4632,6 +5419,7 @@ fn take_or_new_textbox(
     }
 }
 
+#[inline(never)]
 fn layout_vertical_stack(
     blocks: Vec<RichBlock<'_>>,
     area: EmuRect,
@@ -5121,6 +5909,7 @@ fn layout_vertical_stack(
                             frame,
                             &code,
                             palette,
+                            ctx.pres_profile.agenda_style,
                             fresh_shape_id,
                         ) {
                             presentation.slides[idx].shapes.extend(shapes);
@@ -5246,6 +6035,7 @@ fn layout_vertical_stack(
     }
 }
 
+#[inline(never)]
 fn layout_visual_grid(
     visuals: Vec<RichBlock<'_>>,
     area: EmuRect,
@@ -5288,6 +6078,7 @@ fn layout_visual_grid(
     Ok(())
 }
 
+#[inline(never)]
 fn emit_visual_block(
     block: RichBlock<'_>,
     visual_frame: EmuRect,

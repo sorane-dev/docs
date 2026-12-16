@@ -597,6 +597,51 @@ impl DocumentTemplateProfile {
     }
 }
 
+/// Cover slide layout style for PPTX presentations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlideCoverStyle {
+    #[default]
+    Centered,
+    SplitBand,
+}
+
+/// Section divider slide layout style for PPTX presentations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlideSectionStyle {
+    #[default]
+    Centered,
+    WarmBand,
+}
+
+/// Content slide chrome decoration style for PPTX presentations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlideContentChrome {
+    #[default]
+    Underline,
+    DadsEditorial,
+}
+
+/// Backcover slide layout style for PPTX presentations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlideBackcoverStyle {
+    #[default]
+    Minimal,
+    BottomGradient,
+}
+
+/// Agenda slide visual style for `<!-- _agenda -->` / ```` ```agenda ````.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlideAgendaStyle {
+    #[default]
+    PillCards,
+    DadsCircles,
+}
+
 /// Declarative PPTX presentation template profile in `layouts.yaml` (`presentation:` section).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct PresentationProfileConfig {
@@ -611,6 +656,18 @@ pub struct PresentationProfileConfig {
     /// Optional relative path (inside the design system directory) to a cover logo image (PNG/JPEG).
     #[serde(default)]
     pub cover_logo: Option<String>,
+    #[serde(default)]
+    pub cover_style: Option<SlideCoverStyle>,
+    #[serde(default)]
+    pub section_style: Option<SlideSectionStyle>,
+    #[serde(default)]
+    pub content_chrome: Option<SlideContentChrome>,
+    #[serde(default)]
+    pub backcover_style: Option<SlideBackcoverStyle>,
+    #[serde(default)]
+    pub agenda_style: Option<SlideAgendaStyle>,
+    #[serde(default)]
+    pub surface_warm: Option<String>,
 }
 
 /// Resolved PPTX presentation template profile combining defaults and `layouts.yaml` overrides.
@@ -621,6 +678,12 @@ pub struct PresentationTemplateProfile {
     pub show_draft_badge: bool,
     pub footer_doc_title: bool,
     pub cover_logo: Option<PathBuf>,
+    pub cover_style: SlideCoverStyle,
+    pub section_style: SlideSectionStyle,
+    pub content_chrome: SlideContentChrome,
+    pub backcover_style: SlideBackcoverStyle,
+    pub agenda_style: SlideAgendaStyle,
+    pub surface_warm: Rgb,
 }
 
 impl Default for PresentationTemplateProfile {
@@ -631,11 +694,33 @@ impl Default for PresentationTemplateProfile {
             show_draft_badge: true,
             footer_doc_title: true,
             cover_logo: None,
+            cover_style: SlideCoverStyle::Centered,
+            section_style: SlideSectionStyle::Centered,
+            content_chrome: SlideContentChrome::Underline,
+            backcover_style: SlideBackcoverStyle::Minimal,
+            agenda_style: SlideAgendaStyle::PillCards,
+            surface_warm: Rgb(0xF3EEE5),
         }
     }
 }
 
 impl PresentationTemplateProfile {
+    /// Built-in presentation chrome profile tailored to each design system preset.
+    pub fn for_preset(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "dads" | "digital-agency" => Self {
+                cover_style: SlideCoverStyle::SplitBand,
+                section_style: SlideSectionStyle::WarmBand,
+                content_chrome: SlideContentChrome::DadsEditorial,
+                backcover_style: SlideBackcoverStyle::BottomGradient,
+                agenda_style: SlideAgendaStyle::DadsCircles,
+                surface_warm: Rgb(0xF3EEE5),
+                ..Self::default()
+            },
+            _ => Self::default(),
+        }
+    }
+
     pub fn apply_override_with_root(
         &mut self,
         cfg: &PresentationProfileConfig,
@@ -659,6 +744,28 @@ impl PresentationTemplateProfile {
                 rel,
                 "layouts.yaml:presentation.cover_logo",
             )?);
+        }
+        if let Some(v) = cfg.cover_style {
+            self.cover_style = v;
+        }
+        if let Some(v) = cfg.section_style {
+            self.section_style = v;
+        }
+        if let Some(v) = cfg.content_chrome {
+            self.content_chrome = v;
+        }
+        if let Some(v) = cfg.backcover_style {
+            self.backcover_style = v;
+        }
+        if let Some(v) = cfg.agenda_style {
+            self.agenda_style = v;
+        }
+        if let Some(hex) = cfg.surface_warm.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            self.surface_warm = parse_hex_color(hex).ok_or_else(|| {
+                Error::new(format!(
+                    "layouts.yaml:presentation.surface_warm の色指定が不正です: '{hex}'"
+                ))
+            })?;
         }
         Ok(())
     }
@@ -1111,7 +1218,7 @@ impl DesignSystem {
         }
         theme.document_profile = Some(doc_profile);
 
-        let mut pres_profile = PresentationTemplateProfile::default();
+        let mut pres_profile = PresentationTemplateProfile::for_preset(&self.name);
         if let Some(cfg) = self.layouts.as_ref().and_then(|l| l.presentation.as_ref()) {
             pres_profile.apply_override_with_root(cfg, &self.root)?;
         }

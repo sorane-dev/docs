@@ -195,6 +195,12 @@ fn is_directive(text: &str) -> bool {
                 | "density"
                 | "animate"
                 | "chart"
+                | "sidebar"
+                | "kicker"
+                | "organization"
+                | "presenter"
+                | "date"
+                | "event"
                 | "sensitivity"
                 | "confidentiality"
                 | "classification"
@@ -380,6 +386,11 @@ fn non_empty_opt(value: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+fn unescape_sidebar_opt(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.replace("\\n", "\n"))
+}
+
 pub(super) struct SlideDirectives {
     pub body: String,
     pub notes: Option<String>,
@@ -395,6 +406,12 @@ pub(super) struct SlideDirectives {
     pub density: Option<String>,
     pub animate: Option<String>,
     pub chart: Option<String>,
+    pub sidebar: Option<String>,
+    pub kicker: Option<String>,
+    pub organization: Option<String>,
+    pub presenter: Option<String>,
+    pub date: Option<String>,
+    pub event: Option<String>,
     pub classes: Vec<String>,
 }
 
@@ -419,6 +436,19 @@ pub(super) struct Directives {
     first_animate: Option<Option<String>>,
     chart: Option<String>,
     first_chart: Option<Option<String>>,
+    sidebar: Option<String>,
+    first_sidebar: Option<Option<String>>,
+    kicker: Option<String>,
+    first_kicker: Option<Option<String>>,
+    organization: Option<String>,
+    first_organization: Option<Option<String>>,
+    presenter: Option<String>,
+    first_presenter: Option<Option<String>>,
+    author: Option<String>,
+    date: Option<String>,
+    first_date: Option<Option<String>>,
+    event: Option<String>,
+    first_event: Option<Option<String>>,
     classes: Vec<String>,
     first_classes: Option<Vec<String>>,
 }
@@ -446,6 +476,19 @@ impl Directives {
             first_animate: None,
             chart: None,
             first_chart: None,
+            sidebar: None,
+            first_sidebar: None,
+            kicker: None,
+            first_kicker: None,
+            organization: None,
+            first_organization: None,
+            presenter: None,
+            first_presenter: None,
+            author: None,
+            date: None,
+            first_date: None,
+            event: None,
+            first_event: None,
             classes: Vec::new(),
             first_classes: None,
         };
@@ -472,6 +515,19 @@ impl Directives {
                 "_animate" => directives.first_animate = Some(non_empty_opt(value)),
                 "chart" => directives.chart = non_empty_opt(value),
                 "_chart" => directives.first_chart = Some(non_empty_opt(value)),
+                "sidebar" => directives.sidebar = unescape_sidebar_opt(value),
+                "_sidebar" => directives.first_sidebar = Some(unescape_sidebar_opt(value)),
+                "kicker" => directives.kicker = non_empty_opt(value),
+                "_kicker" => directives.first_kicker = Some(non_empty_opt(value)),
+                "organization" => directives.organization = non_empty_opt(value),
+                "_organization" => directives.first_organization = Some(non_empty_opt(value)),
+                "presenter" => directives.presenter = non_empty_opt(value),
+                "_presenter" => directives.first_presenter = Some(non_empty_opt(value)),
+                "author" => directives.author = non_empty_opt(value),
+                "date" => directives.date = non_empty_opt(value),
+                "_date" => directives.first_date = Some(non_empty_opt(value)),
+                "event" => directives.event = non_empty_opt(value),
+                "_event" => directives.first_event = Some(non_empty_opt(value)),
                 "class" => directives.classes = parse_classes(value),
                 "_class" => directives.first_classes = Some(parse_classes(value)),
                 _ => apply_color_directive(&mut directives.colors, &mut directives.first_colors, key, value),
@@ -497,6 +553,12 @@ impl Directives {
         let mut spot_density = self.first_density.take();
         let mut spot_animate = self.first_animate.take();
         let mut spot_chart = self.first_chart.take();
+        let mut spot_sidebar = self.first_sidebar.take();
+        let mut spot_kicker = self.first_kicker.take();
+        let mut spot_organization = self.first_organization.take();
+        let mut spot_presenter = self.first_presenter.take();
+        let mut spot_date = self.first_date.take();
+        let mut spot_event = self.first_event.take();
         let mut spot_classes = self.first_classes.take();
         let mut fence = None;
         let mut in_notes_block = false;
@@ -551,7 +613,19 @@ impl Directives {
                 }
                 let directive = (is_marp && is_directive(text))
                     || (!is_marp && text.lines().filter_map(setting).any(|(key, _)| {
-                        matches!(key.trim_start_matches('_'), "layout" | "density" | "class" | "header" | "footer" | "animate" | "chart")
+                        matches!(
+                            key.trim_start_matches('_'),
+                            "layout"
+                                | "density"
+                                | "class"
+                                | "header"
+                                | "footer"
+                                | "animate"
+                                | "chart"
+                                | "sidebar"
+                                | "kicker"
+                                | "organization"
+                        )
                     }));
                 let note = text.strip_prefix("notes:").or_else(|| {
                     (is_marp && !text.starts_with("pptx-") && !directive).then_some(text)
@@ -582,6 +656,18 @@ impl Directives {
                             "_animate" => spot_animate = Some(non_empty_opt(value)),
                             "chart" => self.chart = non_empty_opt(value),
                             "_chart" => spot_chart = Some(non_empty_opt(value)),
+                            "sidebar" => self.sidebar = unescape_sidebar_opt(value),
+                            "_sidebar" => spot_sidebar = Some(unescape_sidebar_opt(value)),
+                            "kicker" => self.kicker = non_empty_opt(value),
+                            "_kicker" => spot_kicker = Some(non_empty_opt(value)),
+                            "organization" => self.organization = non_empty_opt(value),
+                            "_organization" => spot_organization = Some(non_empty_opt(value)),
+                            "presenter" => self.presenter = non_empty_opt(value),
+                            "_presenter" => spot_presenter = Some(non_empty_opt(value)),
+                            "date" => self.date = non_empty_opt(value),
+                            "_date" => spot_date = Some(non_empty_opt(value)),
+                            "event" => self.event = non_empty_opt(value),
+                            "_event" => spot_event = Some(non_empty_opt(value)),
                             "class" => self.classes = parse_classes(value),
                             "_class" => spot_classes = Some(parse_classes(value)),
                             _ => apply_color_directive(&mut self.colors, &mut spot_colors, key, value),
@@ -624,6 +710,12 @@ impl Directives {
             density: spot_density.unwrap_or_else(|| self.density.clone()),
             animate: spot_animate.unwrap_or_else(|| self.animate.clone()),
             chart: spot_chart.unwrap_or_else(|| self.chart.clone()),
+            sidebar: spot_sidebar.unwrap_or_else(|| self.sidebar.clone()),
+            kicker: spot_kicker.unwrap_or_else(|| self.kicker.clone()),
+            organization: spot_organization.unwrap_or_else(|| self.organization.clone()),
+            presenter: spot_presenter.unwrap_or_else(|| self.presenter.clone().or_else(|| self.author.clone())),
+            date: spot_date.unwrap_or_else(|| self.date.clone()),
+            event: spot_event.unwrap_or_else(|| self.event.clone()),
             classes,
         })
     }

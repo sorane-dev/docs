@@ -3022,11 +3022,13 @@ enum AgendaItemInput {
 }
 
 /// Renders a native numbered agenda list (` ```agenda ` or expanded `<!-- _agenda -->`)
-/// with numbered pill badges and optional active-section highlighting.
+/// with numbered pill badges or DADS circular step badges and optional active-section highlighting.
+#[inline(never)]
 pub(super) fn build_agenda_shapes(
     frame: EmuRect,
     yaml: &str,
     palette: &SlidePalette,
+    agenda_style: crate::design_system::SlideAgendaStyle,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
 ) -> Option<Vec<Shape>> {
     let spec: AgendaSpec = serde_saphyr::from_str(yaml).ok()?;
@@ -3035,6 +3037,124 @@ pub(super) fn build_agenda_shapes(
     }
 
     let n = spec.items.len();
+    if agenda_style == crate::design_system::SlideAgendaStyle::DadsCircles {
+        let gap: Emu = if n > 1 { 120_000 } else { 0 };
+        let row_h = ((frame.height - gap * (n as i64 - 1)) / n as i64).clamp(440_000, 860_000);
+        let used_h = row_h * n as i64 + gap * (n as i64 - 1);
+        let start_y = frame.y + ((frame.height - used_h) / 2).max(0);
+        let circle_d: Emu = (row_h * 68 / 100).clamp(320_000, 500_000);
+        let title_x = frame.x + circle_d + 220_000;
+        let title_w = (frame.width - circle_d - 220_000).max(800_000);
+        let inactive_bg = if palette.is_dark {
+            palette.surface_subtle
+        } else {
+            Rgb::from_rgb(229, 231, 235)
+        };
+        let inactive_fg = Rgb::from_rgb(156, 163, 175);
+
+        let mut shapes = Vec::new();
+        for (i, item) in spec.items.into_iter().enumerate() {
+            let num = i + 1;
+            let is_active = spec.active.is_none() || spec.active == Some(num);
+            let ry = start_y + (i as i64) * (row_h + gap);
+            let (title, sub) = match item {
+                AgendaItemInput::Detailed { title, sub } => (title, sub),
+                AgendaItemInput::Plain(t) => (t, None),
+            };
+
+            let circle_y = ry + (row_h - circle_d) / 2;
+            let mut circle = AutoShape::new(
+                Geometry::Ellipse,
+                Fill::Solid(Color::opaque(if is_active {
+                    palette.primary
+                } else {
+                    inactive_bg
+                })),
+                None,
+            );
+            circle.text = Some(make_text_body(
+                vec![Paragraph {
+                    align: Some(TextAlign::Center),
+                    runs: vec![Run {
+                        text: num.to_string(),
+                        style: RunStyle {
+                            font_size: Some(1550),
+                            bold: Some(true),
+                            font: palette.heading_font.clone(),
+                            color: Some(if is_active { Rgb::WHITE } else { inactive_fg }),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                }],
+                VerticalAnchor::Middle,
+                Insets::default(),
+            ));
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(frame.x, circle_y, circle_d, circle_d),
+                ShapeKind::Auto(circle),
+            ));
+
+            let mut paras = vec![Paragraph {
+                runs: vec![Run {
+                    text: title,
+                    style: RunStyle {
+                        font_size: Some(1750),
+                        bold: Some(is_active),
+                        font: palette.heading_font.clone(),
+                        color: Some(if is_active { palette.text } else { inactive_fg }),
+                        ..RunStyle::default()
+                    },
+                }],
+                space_after: if sub.is_some() { 30 } else { 0 },
+                ..Paragraph::default()
+            }];
+            if let Some(sub_txt) = sub {
+                paras.push(Paragraph {
+                    runs: vec![Run {
+                        text: sub_txt,
+                        style: RunStyle {
+                            font_size: Some(1050),
+                            color: Some(if is_active { palette.muted } else { inactive_fg }),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                });
+            }
+            let text_h = (row_h - 60_000).max(280_000);
+            let insets = Insets {
+                left: 0,
+                right: 40_000,
+                top: 15_000,
+                bottom: 15_000,
+            };
+            autofit_paragraphs(&mut paras, title_w, text_h, insets, 1050);
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(title_x, ry, title_w, text_h),
+                ShapeKind::TextBox(make_text_body(paras, VerticalAnchor::Middle, insets)),
+            ));
+
+            // Horizontal underline below each agenda row (`text: None`)
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(title_x, ry + text_h + 15_000, title_w, 22_000),
+                ShapeKind::Auto(AutoShape::new(
+                    Geometry::Rect,
+                    Fill::Solid(Color::opaque(if is_active {
+                        palette.primary
+                    } else {
+                        inactive_bg
+                    })),
+                    None,
+                )),
+            ));
+        }
+        return Some(shapes);
+    }
+
     let gap: Emu = if n > 1 { 95_000 } else { 0 };
     let row_h = ((frame.height - gap * (n as i64 - 1)) / n as i64).clamp(380_000, 740_000);
     let used_h = row_h * n as i64 + gap * (n as i64 - 1);
