@@ -36,7 +36,6 @@ pub(crate) mod sidebars;
 pub mod cell_edit;
 pub(crate) mod clipboard;
 pub(crate) mod clipboard_html;
-pub mod sheet_html;
 pub(crate) mod clipboard_native;
 pub(crate) mod clipboard_xmlss;
 mod function_dialog;
