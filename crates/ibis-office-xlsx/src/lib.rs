@@ -106,7 +106,6 @@ pub(crate) mod pivot_protect;
 mod prefill_panel;
 mod prefill_copy;
 
-pub(crate) mod sd_jwt_panel;
 pub mod row_fit;
 pub(crate) mod table_design;
 pub(crate) mod table_style_preview;

@@ -1310,24 +1310,26 @@ pub struct GetVcPublicKeysArgs {
     pub which: Option<String>,
 }
 
-fn resolve_vc_key(setting_key: &str, demo: fn() -> Es256KeyPair) -> (Es256KeyPair, &'static str) {
+fn resolve_vc_key(setting_key: &str) -> Result<(Es256KeyPair, &'static str), String> {
     if let Some(raw) = crate::settings::get(setting_key) {
         let trimmed = raw.trim();
         if !trimmed.is_empty()
             && let Some(kp) = Es256KeyPair::from_jwk_json(trimmed)
         {
-            return (kp, "settings");
+            return Ok((kp, "settings"));
         }
     }
-    (demo(), "demo")
+    Err(format!(
+        "VC signing key '{setting_key}' is not configured. Configure a P-256 JWK in settings before issuing or presenting credentials."
+    ))
 }
 
-pub fn resolve_vc_issuer_key() -> (Es256KeyPair, &'static str) {
-    resolve_vc_key("vc.issuer_jwk", sorane_vc::demo_issuer_key)
+pub fn resolve_vc_issuer_key() -> Result<(Es256KeyPair, &'static str), String> {
+    resolve_vc_key("vc.issuer_jwk")
 }
 
-pub fn resolve_vc_holder_key() -> (Es256KeyPair, &'static str) {
-    resolve_vc_key("vc.holder_jwk", sorane_vc::demo_holder_key)
+pub fn resolve_vc_holder_key() -> Result<(Es256KeyPair, &'static str), String> {
+    resolve_vc_key("vc.holder_jwk")
 }
 
 pub(crate) fn claim_value_to_json(val: &ClaimValue) -> Value {
@@ -1361,12 +1363,12 @@ pub fn vc_public_keys_json(which: &str) -> Result<Value, String> {
     let mut out = serde_json::Map::new();
     out.insert("ok".to_string(), json!(true));
     if include_issuer {
-        let (kp, src) = resolve_vc_issuer_key();
+        let (kp, src) = resolve_vc_issuer_key()?;
         out.insert("issuer_source".to_string(), json!(src));
         out.insert("issuer_public_jwk".to_string(), claim_value_to_json(&kp.to_public_jwk()));
     }
     if include_holder {
-        let (kp, src) = resolve_vc_holder_key();
+        let (kp, src) = resolve_vc_holder_key()?;
         out.insert("holder_source".to_string(), json!(src));
         out.insert("holder_public_jwk".to_string(), claim_value_to_json(&kp.to_public_jwk()));
     }
@@ -1740,6 +1742,14 @@ A --> C
         let keys_args: GetVcPublicKeysArgs = serde_json::from_str(r#"{"which":"issuer"}"#).unwrap();
         assert_eq!(keys_args.which.as_deref(), Some("issuer"));
 
+        assert!(vc_public_keys_json("invalid").is_err());
+        let prev_issuer = crate::settings::get("vc.issuer_jwk");
+        let prev_holder = crate::settings::get("vc.holder_jwk");
+        if prev_issuer.is_none() || prev_holder.is_none() {
+            assert!(vc_public_keys_json("all").is_err(), "unconfigured VC keys must fail instead of falling back to demo keys");
+        }
+        crate::settings::set("vc.issuer_jwk", &sorane_vc::demo_issuer_key().to_private_jwk_json());
+        crate::settings::set("vc.holder_jwk", &sorane_vc::demo_holder_key().to_private_jwk_json());
         let val = vc_public_keys_json("all").unwrap();
         assert_eq!(val["ok"], true);
         let issuer = val["issuer_public_jwk"].as_object().unwrap();
@@ -1748,7 +1758,16 @@ A --> C
         assert!(holder.get("d").is_none(), "holder public JWK must not contain private 'd'");
         assert_eq!(issuer.get("kty").and_then(|v| v.as_str()), Some("EC"));
         assert_eq!(holder.get("crv").and_then(|v| v.as_str()), Some("P-256"));
-        assert!(vc_public_keys_json("invalid").is_err());
+        if let Some(v) = prev_issuer {
+            crate::settings::set("vc.issuer_jwk", &v);
+        } else {
+            crate::settings::remove("vc.issuer_jwk");
+        }
+        if let Some(v) = prev_holder {
+            crate::settings::set("vc.holder_jwk", &v);
+        } else {
+            crate::settings::remove("vc.holder_jwk");
+        }
     }
 
     #[test]

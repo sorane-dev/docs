@@ -517,7 +517,16 @@ impl BaseEditor {
                     if let Some(ns) = arg.name_space.filter(|s| !s.trim().is_empty()) {
                         mdoc_opts.name_space = ns;
                     }
-                    let (issuer_key, _) = resolve_vc_issuer_key();
+                    let (issuer_key, _) = match resolve_vc_issuer_key() {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            return (
+                                json!({ "ok": false, "error": err }).to_string(),
+                                None,
+                                format!("✗ issue_vc_preview: {err}"),
+                            );
+                        }
+                    };
                     let mdoc = issue_mdoc(&bindings, &mdoc_opts, &issuer_key);
                     return (
                         json!({
@@ -546,7 +555,16 @@ impl BaseEditor {
                 if let Some(iss) = arg.iss.filter(|s| !s.trim().is_empty()) {
                     options.default_iss = Some(iss);
                 }
-                let (issuer_key, _) = resolve_vc_issuer_key();
+                let (issuer_key, _) = match resolve_vc_issuer_key() {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        return (
+                            json!({ "ok": false, "error": err }).to_string(),
+                            None,
+                            format!("✗ issue_vc_preview: {err}"),
+                        );
+                    }
+                };
                 let output = issue_sd_jwt(&bindings, &options, &issuer_key);
                 let disc_count = output.disclosures.len();
                 (
@@ -752,7 +770,16 @@ impl BaseEditor {
                     .map(|c| c.path_str.clone())
                     .collect();
                 let req_count = req.requested_claims.len();
-                let (issuer_key, _) = resolve_vc_issuer_key();
+                let (issuer_key, _) = match resolve_vc_issuer_key() {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        return (
+                            json!({ "ok": false, "error": err }).to_string(),
+                            None,
+                            format!("✗ prepare_oid4vp_presentation: {err}"),
+                        );
+                    }
+                };
 
                 if use_mdoc {
                     let mut mdoc_opts = MdocOptions::default();
@@ -797,7 +824,16 @@ impl BaseEditor {
                     );
                 }
 
-                let (holder_key, _) = resolve_vc_holder_key();
+                let (holder_key, _) = match resolve_vc_holder_key() {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        return (
+                            json!({ "ok": false, "error": err }).to_string(),
+                            None,
+                            format!("✗ prepare_oid4vp_presentation: {err}"),
+                        );
+                    }
+                };
                 let mut options = SdJwtOptions::default();
                 options.holder_public_jwk = Some(holder_key.to_public_jwk());
                 let output = issue_sd_jwt(&bindings, &options, &issuer_key);
