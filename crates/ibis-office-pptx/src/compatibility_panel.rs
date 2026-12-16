@@ -7,8 +7,6 @@
 //! カスタム図形、高度な視覚効果等）を検出し、
 //! 重大な機能低下と軽微な精度の低下に分類して該当スライド・図形へのジャンプや再チェックを提供する。
 
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ibis_doc_model::{ChartType, Geometry, Presentation, ShapeId, ShapeKind, SlideId};
 
@@ -17,14 +15,7 @@ use crate::shell::editor::BaseEditor;
 use crate::shell::i18n::text;
 use crate::ext::*;
 
-/// 互換性問題の重大度
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CompatibilitySeverity {
-    /// 重大な機能低下 (Significant loss of functionality: 表示不可、再生不可、編集不可等)
-    SignificantLoss,
-    /// 軽微な精度の低下 (Minor loss of fidelity: 効果の簡略化、フォールバック表示等)
-    MinorLoss,
-}
+pub(crate) use crate::shell::compatibility_panel::CompatibilitySeverity;
 
 /// 検出された互換性の問題
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,27 +30,8 @@ pub(crate) struct CompatibilityIssue {
 }
 
 /// プレゼンテーションの互換性検査結果
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CompatibilityReport {
-    pub(crate) significant: Vec<CompatibilityIssue>,
-    pub(crate) minor: Vec<CompatibilityIssue>,
-}
-
-impl CompatibilityReport {
-    pub(crate) fn is_clean(&self) -> bool {
-        self.significant.is_empty() && self.minor.is_empty()
-    }
-
-    pub(crate) fn total_issues(&self) -> usize {
-        self.significant.len() + self.minor.len()
-    }
-
-    pub(crate) fn all_issues(&self) -> Vec<CompatibilityIssue> {
-        let mut all = self.significant.clone();
-        all.extend(self.minor.clone());
-        all
-    }
-}
+pub(crate) type CompatibilityReport =
+    crate::shell::compatibility_panel::CompatibilityReport<CompatibilityIssue>;
 
 /// プレゼンテーションをスキャンして互換性問題を検査する
 pub(crate) fn check_presentation_compatibility(p: &Presentation) -> CompatibilityReport {
@@ -388,224 +360,88 @@ impl BaseEditor {
         let report = panel.report.clone();
         let msg = panel.message.clone().unwrap_or_default();
 
-        let header = v_flex()
-            .gap_1()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(text("pptx.compat.summary-hint").to_string()),
-            );
-
-        let clean_box = report.is_clean().then(|| {
-            v_flex()
-                .p_4()
-                .gap_2()
-                .items_center()
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().background)
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(cx.theme().primary)
-                        .child(text("pptx.compat.no-issues").to_string()),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(text("pptx.compat.clean-desc").to_string()),
-                )
-        });
-
-        let mut issues_list = v_flex().gap_2();
-
-        // 1. 重大な機能低下
-        if !report.significant.is_empty() {
-            let sig_header = div()
-                .text_sm()
-                .font_weight(FontWeight::BOLD)
-                .text_color(cx.theme().danger)
-                .child(format!(
-                    "{} ({} {})",
-                    text("pptx.compat.significant-loss"),
-                    report.significant.len(),
-                    text("_pptx.items")
-                ));
-            issues_list = issues_list.child(sig_header);
-
-            for (ix, issue) in report.significant.iter().enumerate() {
-                let slide_num = issue.slide_number;
-                let shape_name = issue.shape_name.clone().unwrap_or_else(|| crate::shell::i18n::text("insert.shape").to_string());
-                let jump_label = crate::shell::i18n::format("_pptx.slide-slide-num-shape-name", &[("slide_num", &slide_num), ("shape_name", &shape_name)]);
-
-                let card = v_flex()
-                    .id(("compat-issue-card", ix))
-                    .p_2()
-                    .gap_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().danger.opacity(0.3))
-                    .bg(cx.theme().danger.opacity(0.04))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.jump_to_pptx_compatibility_issue(ix, cx);
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, w, cx| {
-                            cx.stop_propagation();
-                            this.open_compatibility_issue_context_menu(ix, event.position, w, cx);
-                        }),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(issue.title.clone()),
-                            )
-                            .child(
-                                crate::shell::chrome::action_button(("jump-compat-sig", ix))
-                                    .xsmall()
-                                    .outline()
-                                    .label(jump_label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.jump_to_pptx_compatibility_issue(ix, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(issue.description.clone()),
+        let make_cards = |issues: &[CompatibilityIssue], offset: usize, id_prefix: &'static str, allow_resolve: bool| {
+            issues
+                .iter()
+                .enumerate()
+                .map(|(ix, issue)| {
+                    let global_ix = offset + ix;
+                    let slide_num = issue.slide_number;
+                    let shape_name = issue
+                        .shape_name
+                        .clone()
+                        .unwrap_or_else(|| crate::shell::i18n::text("insert.shape").to_string());
+                    let jump_label = crate::shell::i18n::format(
+                        "_pptx.slide-slide-num-shape-name",
+                        &[("slide_num", &slide_num), ("shape_name", &shape_name)],
                     );
-
-                issues_list = issues_list.child(card);
-            }
-        }
-
-        // 2. 軽微な精度の低下
-        if !report.minor.is_empty() {
-            let minor_header = div()
-                .text_sm()
-                .font_weight(FontWeight::BOLD)
-                .text_color(cx.theme().accent)
-                .child(format!(
-                    "{} ({} {})",
-                    text("pptx.compat.minor-loss"),
-                    report.minor.len(),
-                    text("_pptx.items")
-                ));
-            issues_list = issues_list.child(minor_header);
-
-            let offset = report.significant.len();
-            for (ix, issue) in report.minor.iter().enumerate() {
-                let global_ix = offset + ix;
-                let slide_num = issue.slide_number;
-                let shape_name = issue.shape_name.clone().unwrap_or_else(|| crate::shell::i18n::text("insert.shape").to_string());
-                let jump_label = crate::shell::i18n::format("_pptx.slide-slide-num-shape-name", &[("slide_num", &slide_num), ("shape_name", &shape_name)]);
-
-                let card = v_flex()
-                    .id(("compat-issue-card", global_ix))
-                    .p_2()
-                    .gap_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().accent.opacity(0.3))
-                    .bg(cx.theme().accent.opacity(0.04))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.jump_to_pptx_compatibility_issue(global_ix, cx);
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, w, cx| {
-                            cx.stop_propagation();
-                            this.open_compatibility_issue_context_menu(global_ix, event.position, w, cx);
+                    let extra_action = if allow_resolve {
+                        Some((
+                            text("_shell.clear-formatting").into(),
+                            Box::new(move |this: &mut BaseEditor, _: &mut Window, cx: &mut Context<BaseEditor>| {
+                                this.resolve_pptx_compatibility_issue(global_ix, cx);
+                            }) as Box<dyn Fn(&mut BaseEditor, &mut Window, &mut Context<BaseEditor>)>,
+                        ))
+                    } else {
+                        None
+                    };
+                    crate::shell::compatibility_panel::CompatibilityCard {
+                        id_prefix,
+                        index: ix,
+                        severity: issue.severity,
+                        title: issue.title.clone(),
+                        badge: None,
+                        description: issue.description.clone(),
+                        location: jump_label.clone(),
+                        selected: false,
+                        jump_label: jump_label.into(),
+                        on_jump: Box::new(move |this, _, cx| {
+                            this.jump_to_pptx_compatibility_issue(global_ix, cx);
                         }),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(issue.title.clone()),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_1()
-                                    .child(
-                                        crate::shell::chrome::action_button(("fix-compat-minor", ix))
-                                            .xsmall()
+                        extra_action,
+                        on_right_click: Some(Box::new(move |this, pos, w, cx| {
+                            this.open_compatibility_issue_context_menu(global_ix, pos, w, cx);
+                        })),
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
 
-                                            .label(text("_shell.clear-formatting"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.resolve_pptx_compatibility_issue(global_ix, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        crate::shell::chrome::action_button(("jump-compat-minor", ix))
-                                            .xsmall()
-                                            .outline()
-                                            .label(jump_label)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.jump_to_pptx_compatibility_issue(global_ix, cx);
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(issue.description.clone()),
-                    );
+        let significant_heading = format!(
+            "{} ({} {})",
+            text("pptx.compat.significant-loss"),
+            report.significant.len(),
+            text("_pptx.items")
+        )
+        .into();
+        let minor_heading = format!(
+            "{} ({} {})",
+            text("pptx.compat.minor-loss"),
+            report.minor.len(),
+            text("_pptx.items")
+        )
+        .into();
 
-                issues_list = issues_list.child(card);
-            }
-        }
-
-        let bottom_actions = crate::shell::chrome::action_bar()
-            .action(
-                crate::shell::chrome::ActionDefinition::new("compat-recheck", text("pptx.compat.recheck"), crate::shell::chrome::ActionButtonKind::Normal)
-                    .on_click(cx.listener(|this, _, _, cx| this.recheck_pptx_compatibility(cx))),
-            )
-
-            .action(crate::shell::chrome::dialog_cancel_definition(cx));
-
-        let content = v_flex()
-            .p_4()
-            .gap_3()
-            .p_0().child(header)
-            .when(!msg.is_empty(), |el| {
-                el.child(
-                    div()
-                        .p_2()
-                        .rounded_md()
-                        .bg(cx.theme().primary.opacity(0.1))
-                        .text_sm()
-                        .text_color(cx.theme().primary)
-                        .child(msg),
-                )
-            })
-            .children(clean_box)
-            .child(issues_list)
-            .child(div().h_2())
-            ;
-
-        let panel_terminal_actions = bottom_actions;
-        Some(SidebarPanel::with_footer(text("review.compatibility-check"), content.into_any_element(), panel_terminal_actions))
+        Some(crate::shell::compatibility_panel::render_compatibility_panel(
+            crate::shell::compatibility_panel::CompatibilityPanelConfig {
+                title: text("review.compatibility-check").into(),
+                summary_hint: text("pptx.compat.summary-hint").into(),
+                header_extra: None,
+                no_issues_title: text("pptx.compat.no-issues").into(),
+                clean_desc: text("pptx.compat.clean-desc").into(),
+                significant_heading,
+                minor_heading,
+                recheck_label: text("pptx.compat.recheck").into(),
+                close_label: text("_shell.close").into(),
+                message: msg,
+                is_clean: report.is_clean(),
+                significant_cards: make_cards(&report.significant, 0, "jump-compat-sig", false),
+                minor_cards: make_cards(&report.minor, report.significant.len(), "jump-compat-minor", true),
+                on_recheck: |this, _, cx| this.recheck_pptx_compatibility(cx),
+                on_close: |this, w, cx| this.close_pptx_compatibility_panel(w, cx),
+            },
+            cx,
+        ))
     }
 }
 
