@@ -39,8 +39,8 @@ const TITLE_Y: i64 = 320_000;
 const TITLE_H: i64 = 960_000;
 const CONTENT_TOP: i64 = 1_440_000;
 const CONTENT_BOTTOM_MARGIN: i64 = 520_000;
-const BLOCK_GAP: i64 = 180_000;
-const COLUMN_GAP: i64 = 260_000;
+pub(super) const BLOCK_GAP: i64 = 180_000;
+pub(super) const COLUMN_GAP: i64 = 260_000;
 
 /// Built-in visual palette resolved from design system tokens, theme presets,
 /// and per-slide color/invert overrides.
@@ -509,7 +509,7 @@ fn is_rgb_dark(rgb: Rgb) -> bool {
     luma < 128_000
 }
 
-fn blend_rgb(a: Rgb, b: Rgb, pct_b: u32) -> Rgb {
+pub(super) fn blend_rgb(a: Rgb, b: Rgb, pct_b: u32) -> Rgb {
     let pct_a = 100 - pct_b.min(100);
     let mix = |ca: u8, cb: u8| ((u32::from(ca) * pct_a + u32::from(cb) * pct_b) / 100) as u8;
     Rgb::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
@@ -536,6 +536,12 @@ pub(super) enum LayoutHint {
     Center,
     Vertical,
     Backcover,
+    PolicyBrief,
+    PointRows,
+    Profile,
+    Mvv,
+    QuoteCase,
+    PolicyClauses,
 }
 
 impl LayoutHint {
@@ -559,6 +565,12 @@ impl LayoutHint {
                 "center" | "centered" => return Self::Center,
                 "vertical" | "tategaki" => return Self::Vertical,
                 "backcover" | "end" | "closing" => return Self::Backcover,
+                "policy-brief" | "brief" | "policy" => return Self::PolicyBrief,
+                "point-rows" | "points" | "summary-rows" => return Self::PointRows,
+                "profile" | "bio" | "speaker" => return Self::Profile,
+                "mvv" | "mission" | "vision" => return Self::Mvv,
+                "quote-case" | "quote" | "citation" => return Self::QuoteCase,
+                "policy-clauses" | "clauses" | "statute" => return Self::PolicyClauses,
                 _ => {}
             }
         }
@@ -579,6 +591,12 @@ impl LayoutHint {
                 "center" => return Self::Center,
                 "vertical" | "tategaki" => return Self::Vertical,
                 "backcover" | "end" | "closing" => return Self::Backcover,
+                "policy-brief" | "brief" | "policy" => return Self::PolicyBrief,
+                "point-rows" | "points" | "summary-rows" => return Self::PointRows,
+                "profile" | "bio" | "speaker" => return Self::Profile,
+                "mvv" | "mission" | "vision" => return Self::Mvv,
+                "quote-case" | "quote" | "citation" => return Self::QuoteCase,
+                "policy-clauses" | "clauses" | "statute" => return Self::PolicyClauses,
                 _ => {}
             }
         }
@@ -609,6 +627,7 @@ impl AnimateMode {
 /// Rich semantic block extracted from a slide's parsed `FlowDocument`.
 pub(super) enum RichBlock<'a> {
     Subheading {
+        level: u8,
         paragraph: Paragraph,
     },
     Text(Vec<Paragraph>),
@@ -677,11 +696,11 @@ fn scale_rect(frame: EmuRect, slide: EmuSize) -> EmuRect {
     EmuRect::new(sx(frame.x), sy(frame.y), sx(frame.width), sy(frame.height))
 }
 
-fn scale_x(v: i64, slide: EmuSize) -> Emu {
+pub(super) fn scale_x(v: i64, slide: EmuSize) -> Emu {
     v * slide.width / STANDARD_W
 }
 
-fn scale_y(v: i64, slide: EmuSize) -> Emu {
+pub(super) fn scale_y(v: i64, slide: EmuSize) -> Emu {
     v * slide.height / STANDARD_H
 }
 
@@ -1230,7 +1249,7 @@ pub(super) fn extract_rich_blocks<'a>(
                     ) {
                         hp.space_before = 400;
                         hp.space_after = 350;
-                        blocks.push(RichBlock::Subheading { paragraph: hp });
+                        blocks.push(RichBlock::Subheading { level, paragraph: hp });
                     }
                     i += 1;
                     continue;
@@ -1315,7 +1334,7 @@ fn estimate_paragraph_height(para: &Paragraph, box_width: Emu) -> Emu {
     total_lines * line_height + spacing
 }
 
-fn estimate_paragraphs_height(paragraphs: &[Paragraph], box_width: Emu, insets: Insets) -> Emu {
+pub(super) fn estimate_paragraphs_height(paragraphs: &[Paragraph], box_width: Emu, insets: Insets) -> Emu {
     let inner_w = (box_width - insets.left - insets.right).max(500_000);
     let content_h: Emu = paragraphs
         .iter()
@@ -3689,7 +3708,7 @@ fn parse_bg_directive(alt_text: &AltText) -> Option<BgKind> {
     Some(kind)
 }
 
-fn make_picture_shape(
+pub(super) fn make_picture_shape(
     id: ShapeId,
     frame: EmuRect,
     media: MediaId,
@@ -3727,7 +3746,7 @@ fn make_picture_shape(
 }
 
 /// Fit `size` inside `rect`, allowing vector SVGs to scale up cleanly up to `max_scale`.
-fn fit_picture_in_rect(size: EmuSize, rect: EmuRect, max_scale: f64) -> EmuRect {
+pub(super) fn fit_picture_in_rect(size: EmuSize, rect: EmuRect, max_scale: f64) -> EmuRect {
     let w = size.width.max(1) as f64;
     let h = size.height.max(1) as f64;
     let rw = rect.width.max(1) as f64;
@@ -4264,7 +4283,70 @@ pub(super) fn layout_auto_slide(
         return Ok(());
     }
 
-    // 4. Structured multi-section layouts: KPI / Matrix / Layers / Timeline / Compare / Auto-Cards / Columns
+    // 4. Phase 2 DADS executive/policy slide layouts (explicit or auto-detected)
+    let fallback_blocks = match ctx.layout_hint {
+        LayoutHint::PolicyBrief => super::dads_layouts::layout_policy_brief(
+            blocks,
+            content_rect,
+            ctx,
+            presentation,
+            source,
+            fresh_shape_id,
+        )?,
+        LayoutHint::PointRows => super::dads_layouts::layout_point_rows(
+            blocks,
+            content_rect,
+            ctx,
+            presentation,
+            source,
+            fresh_shape_id,
+        )?,
+        LayoutHint::Profile => super::dads_layouts::layout_profile(
+            blocks,
+            content_rect,
+            ctx,
+            presentation,
+            fresh_shape_id,
+        )?,
+        LayoutHint::Mvv => super::dads_layouts::layout_mvv(
+            blocks,
+            content_rect,
+            ctx,
+            presentation,
+            fresh_shape_id,
+        )?,
+        LayoutHint::QuoteCase => super::dads_layouts::layout_quote_case(
+            blocks,
+            content_rect,
+            ctx,
+            presentation,
+            fresh_shape_id,
+        )?,
+        LayoutHint::PolicyClauses => super::dads_layouts::layout_policy_clauses(
+            blocks,
+            content_rect,
+            ctx,
+            presentation,
+            fresh_shape_id,
+        )?,
+        LayoutHint::Auto if super::dads_layouts::looks_like_policy_brief(ctx, &blocks) => {
+            super::dads_layouts::layout_policy_brief(
+                blocks,
+                content_rect,
+                ctx,
+                presentation,
+                source,
+                fresh_shape_id,
+            )?
+        }
+        _ => Some(blocks),
+    };
+    let Some(blocks) = fallback_blocks else {
+        apply_slide_animations(&mut presentation.slides[idx], ctx.animate_mode);
+        return Ok(());
+    };
+
+    // 5. Structured multi-section layouts: KPI / Matrix / Layers / Timeline / Compare / Auto-Cards / Columns
     if matches!(
         ctx.layout_hint,
         LayoutHint::Auto
@@ -5605,413 +5687,14 @@ fn layout_vertical_stack(
                 presentation.slides[idx].shapes.extend(shapes);
             }
             FlowItem::Code { language, code } => {
-                let meta = super::tech_slides::parse_code_fence_meta(language.as_deref());
-                match meta.lang.as_str() {
-                    "chat" => {
-                        let shapes = build_chat_shapes(frame, &code, palette, fresh_shape_id);
-                        presentation.slides[idx].shapes.extend(shapes);
-                    }
-                    "progress" => {
-                        let shapes = build_progress_shapes(frame, &code, palette, fresh_shape_id);
-                        presentation.slides[idx].shapes.extend(shapes);
-                    }
-                    "terminal" | "console" | "shell-session" => {
-                        let (shapes, animations) = super::tech_slides::build_terminal_shapes(
-                            frame,
-                            language.as_deref(),
-                            &code,
-                            fresh_shape_id,
-                        );
-                        presentation.slides[idx].shapes.extend(shapes);
-                        presentation.slides[idx].animations.extend(animations);
-                    }
-                    "code-morph-frame" => {
-                        if let Some(dyn_out) =
-                            super::dynamic_slides::build_code_morph_frame_shapes(
-                                frame,
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            )
-                        {
-                            let slide = &mut presentation.slides[idx];
-                            slide.shapes.extend(dyn_out.shapes);
-                            slide.animations.extend(dyn_out.animations);
-                            for (sid, name) in dyn_out.morph_names {
-                                slide.shape_names.insert(sid, name);
-                            }
-                            if dyn_out.morph_transition_ms.is_some()
-                                || dyn_out.auto_advance_ms.is_some()
-                            {
-                                let tr = slide.transition.get_or_insert_with(|| {
-                                    ibis_doc_model::model::Transition::new("")
-                                });
-                                if let Some(dur) = dyn_out.morph_transition_ms {
-                                    tr.effect = "morph".to_owned();
-                                    tr.duration = dur;
-                                }
-                                if let Some(ms) = dyn_out.auto_advance_ms {
-                                    tr.after = Some(ms);
-                                }
-                            }
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "quiz" => {
-                        if let Some(dyn_out) = super::dynamic_slides::build_quiz_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            let slide = &mut presentation.slides[idx];
-                            slide.shapes.extend(dyn_out.shapes);
-                            slide.animations.extend(dyn_out.animations);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "sankey" => {
-                        if let Some(dyn_out) = super::dynamic_slides::build_sankey_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            let slide = &mut presentation.slides[idx];
-                            slide.shapes.extend(dyn_out.shapes);
-                            slide.animations.extend(dyn_out.animations);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "arch" | "c4" => {
-                        if let Some(dyn_out) = super::tech_slides::build_arch_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            ctx.icon_pack_dirs,
-                            ctx.in_memory_icons,
-                            presentation,
-                            fresh_shape_id,
-                        ) {
-                            let slide = &mut presentation.slides[idx];
-                            slide.shapes.extend(dyn_out.shapes);
-                            slide.animations.extend(dyn_out.animations);
-                            for (sid, name) in dyn_out.morph_names {
-                                slide.shape_names.insert(sid, name);
-                            }
-                            if let Some(dur) = dyn_out.morph_transition_ms {
-                                let tr = slide.transition.get_or_insert_with(|| {
-                                    ibis_doc_model::model::Transition::new("")
-                                });
-                                tr.effect = "morph".to_owned();
-                                tr.duration = dur;
-                            }
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "wordcloud" | "tagcloud" => {
-                        if let Some(dyn_out) = super::dynamic_slides::build_wordcloud_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            let slide = &mut presentation.slides[idx];
-                            slide.shapes.extend(dyn_out.shapes);
-                            slide.animations.extend(dyn_out.animations);
-                            for (sid, name) in dyn_out.morph_names {
-                                slide.shape_names.insert(sid, name);
-                            }
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "bar-race-frame" => {
-                        if let Some(dyn_out) = super::dynamic_slides::build_bar_race_frame_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            let slide = &mut presentation.slides[idx];
-                            slide.shapes.extend(dyn_out.shapes);
-                            slide.animations.extend(dyn_out.animations);
-                            for (sid, name) in dyn_out.morph_names {
-                                slide.shape_names.insert(sid, name);
-                            }
-                            if dyn_out.morph_transition_ms.is_some()
-                                || dyn_out.auto_advance_ms.is_some()
-                            {
-                                let tr = slide.transition.get_or_insert_with(|| {
-                                    ibis_doc_model::model::Transition::new("")
-                                });
-                                if let Some(dur) = dyn_out.morph_transition_ms {
-                                    tr.effect = "morph".to_owned();
-                                    tr.duration = dur;
-                                }
-                                if let Some(ms) = dyn_out.auto_advance_ms {
-                                    tr.after = Some(ms);
-                                }
-                            }
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "animated-chart" | "waterfall" => {
-                        if let Some(dyn_out) = super::dynamic_slides::build_animated_chart_shapes(
-                            frame,
-                            &meta.lang,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            let slide = &mut presentation.slides[idx];
-                            slide.shapes.extend(dyn_out.shapes);
-                            slide.animations.extend(dyn_out.animations);
-                            for (sid, name) in dyn_out.morph_names {
-                                slide.shape_names.insert(sid, name);
-                            }
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "sheet" | "overview-sheet" | "policy-sheet" => {
-                        if let Some(shapes) = super::overview_sheet::build_overview_sheet_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "roadmap" | "gantt" => {
-                        if let Some(shapes) = super::tech_slides::build_roadmap_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "bitfield" | "packet" => {
-                        if let Some(shapes) = super::tech_slides::build_bitfield_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "api" | "http" => {
-                        if let Some(shapes) = super::tech_slides::build_api_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "agenda" => {
-                        if let Some(shapes) = super::tech_slides::build_agenda_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            ctx.pres_profile.agenda_style,
-                            fresh_shape_id,
-                        ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "tree" | "filetree" => {
-                        if let Some(shapes) = super::tech_slides::build_tree_shapes(
-                            frame,
-                            language.as_deref(),
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "incident" | "postmortem" => {
-                        if let Some(shapes) = super::tech_slides::build_incident_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "adr" => {
-                        if let Some(shapes) = super::tech_slides::build_adr_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "bench" => {
-                        if let Some(shapes) = super::tech_slides::build_bench_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    _ => {
-                        let shapes = super::tech_slides::build_enhanced_code_shapes(
-                            frame,
-                            language.as_deref(),
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        );
-                        presentation.slides[idx].shapes.extend(shapes);
-                    }
-                }
+                emit_visual_code_block(
+                    language.as_deref(),
+                    &code,
+                    frame,
+                    ctx,
+                    presentation,
+                    fresh_shape_id,
+                );
             }
             FlowItem::DisplayMath { mut paragraph } => {
                 let math_hp = paragraph
@@ -6079,7 +5762,309 @@ fn layout_visual_grid(
 }
 
 #[inline(never)]
-fn emit_visual_block(
+pub(super) fn is_visual_code_lang(lang: &str) -> bool {
+    matches!(
+        lang,
+        "arch"
+            | "c4"
+            | "roadmap"
+            | "gantt"
+            | "sheet"
+            | "overview-sheet"
+            | "policy-sheet"
+            | "sankey"
+            | "animated-chart"
+            | "waterfall"
+            | "progress"
+            | "bench"
+            | "wordcloud"
+            | "tagcloud"
+            | "bitfield"
+            | "packet"
+            | "api"
+            | "http"
+            | "adr"
+            | "incident"
+            | "postmortem"
+            | "tree"
+            | "filetree"
+            | "chat"
+    )
+}
+
+#[inline(never)]
+pub(super) fn emit_visual_code_block(
+    language: Option<&str>,
+    code: &str,
+    frame: EmuRect,
+    ctx: &AutoLayoutContext<'_>,
+    presentation: &mut Presentation,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    let idx = ctx.slide_index;
+    let palette = ctx.palette;
+    let meta = super::tech_slides::parse_code_fence_meta(language);
+    let push_fallback = |presentation: &mut Presentation, fresh_shape_id: &mut _| {
+        let shapes = super::tech_slides::build_enhanced_code_shapes(
+            frame,
+            language,
+            code,
+            palette,
+            fresh_shape_id,
+        );
+        presentation.slides[idx].shapes.extend(shapes);
+    };
+    match meta.lang.as_str() {
+        "chat" => {
+            let shapes = build_chat_shapes(frame, code, palette, fresh_shape_id);
+            presentation.slides[idx].shapes.extend(shapes);
+        }
+        "progress" => {
+            let shapes = build_progress_shapes(frame, code, palette, fresh_shape_id);
+            presentation.slides[idx].shapes.extend(shapes);
+        }
+        "terminal" | "console" | "shell-session" => {
+            let (shapes, animations) = super::tech_slides::build_terminal_shapes(
+                frame,
+                language,
+                code,
+                fresh_shape_id,
+            );
+            presentation.slides[idx].shapes.extend(shapes);
+            presentation.slides[idx].animations.extend(animations);
+        }
+        "code-morph-frame" => {
+            if let Some(dyn_out) = super::dynamic_slides::build_code_morph_frame_shapes(
+                frame,
+                code,
+                palette,
+                fresh_shape_id,
+            ) {
+                let slide = &mut presentation.slides[idx];
+                slide.shapes.extend(dyn_out.shapes);
+                slide.animations.extend(dyn_out.animations);
+                for (sid, name) in dyn_out.morph_names {
+                    slide.shape_names.insert(sid, name);
+                }
+                if dyn_out.morph_transition_ms.is_some() || dyn_out.auto_advance_ms.is_some() {
+                    let tr = slide
+                        .transition
+                        .get_or_insert_with(|| ibis_doc_model::model::Transition::new(""));
+                    if let Some(dur) = dyn_out.morph_transition_ms {
+                        tr.effect = "morph".to_owned();
+                        tr.duration = dur;
+                    }
+                    if let Some(ms) = dyn_out.auto_advance_ms {
+                        tr.after = Some(ms);
+                    }
+                }
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "quiz" => {
+            if let Some(dyn_out) =
+                super::dynamic_slides::build_quiz_shapes(frame, code, palette, fresh_shape_id)
+            {
+                let slide = &mut presentation.slides[idx];
+                slide.shapes.extend(dyn_out.shapes);
+                slide.animations.extend(dyn_out.animations);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "sankey" => {
+            if let Some(dyn_out) =
+                super::dynamic_slides::build_sankey_shapes(frame, code, palette, fresh_shape_id)
+            {
+                let slide = &mut presentation.slides[idx];
+                slide.shapes.extend(dyn_out.shapes);
+                slide.animations.extend(dyn_out.animations);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "arch" | "c4" => {
+            if let Some(dyn_out) = super::tech_slides::build_arch_shapes(
+                frame,
+                code,
+                palette,
+                ctx.icon_pack_dirs,
+                ctx.in_memory_icons,
+                presentation,
+                fresh_shape_id,
+            ) {
+                let slide = &mut presentation.slides[idx];
+                slide.shapes.extend(dyn_out.shapes);
+                slide.animations.extend(dyn_out.animations);
+                for (sid, name) in dyn_out.morph_names {
+                    slide.shape_names.insert(sid, name);
+                }
+                if let Some(dur) = dyn_out.morph_transition_ms {
+                    let tr = slide
+                        .transition
+                        .get_or_insert_with(|| ibis_doc_model::model::Transition::new(""));
+                    tr.effect = "morph".to_owned();
+                    tr.duration = dur;
+                }
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "wordcloud" | "tagcloud" => {
+            if let Some(dyn_out) =
+                super::dynamic_slides::build_wordcloud_shapes(frame, code, palette, fresh_shape_id)
+            {
+                let slide = &mut presentation.slides[idx];
+                slide.shapes.extend(dyn_out.shapes);
+                slide.animations.extend(dyn_out.animations);
+                for (sid, name) in dyn_out.morph_names {
+                    slide.shape_names.insert(sid, name);
+                }
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "bar-race-frame" => {
+            if let Some(dyn_out) = super::dynamic_slides::build_bar_race_frame_shapes(
+                frame,
+                code,
+                palette,
+                fresh_shape_id,
+            ) {
+                let slide = &mut presentation.slides[idx];
+                slide.shapes.extend(dyn_out.shapes);
+                slide.animations.extend(dyn_out.animations);
+                for (sid, name) in dyn_out.morph_names {
+                    slide.shape_names.insert(sid, name);
+                }
+                if dyn_out.morph_transition_ms.is_some() || dyn_out.auto_advance_ms.is_some() {
+                    let tr = slide
+                        .transition
+                        .get_or_insert_with(|| ibis_doc_model::model::Transition::new(""));
+                    if let Some(dur) = dyn_out.morph_transition_ms {
+                        tr.effect = "morph".to_owned();
+                        tr.duration = dur;
+                    }
+                    if let Some(ms) = dyn_out.auto_advance_ms {
+                        tr.after = Some(ms);
+                    }
+                }
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "animated-chart" | "waterfall" => {
+            if let Some(dyn_out) = super::dynamic_slides::build_animated_chart_shapes(
+                frame,
+                &meta.lang,
+                code,
+                palette,
+                fresh_shape_id,
+            ) {
+                let slide = &mut presentation.slides[idx];
+                slide.shapes.extend(dyn_out.shapes);
+                slide.animations.extend(dyn_out.animations);
+                for (sid, name) in dyn_out.morph_names {
+                    slide.shape_names.insert(sid, name);
+                }
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "sheet" | "overview-sheet" | "policy-sheet" => {
+            if let Some(shapes) =
+                super::overview_sheet::build_overview_sheet_shapes(frame, code, palette, fresh_shape_id)
+            {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "roadmap" | "gantt" => {
+            if let Some(shapes) =
+                super::tech_slides::build_roadmap_shapes(frame, code, palette, fresh_shape_id)
+            {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "bitfield" | "packet" => {
+            if let Some(shapes) =
+                super::tech_slides::build_bitfield_shapes(frame, code, palette, fresh_shape_id)
+            {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "api" | "http" => {
+            if let Some(shapes) =
+                super::tech_slides::build_api_shapes(frame, code, palette, fresh_shape_id)
+            {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "agenda" => {
+            if let Some(shapes) = super::tech_slides::build_agenda_shapes(
+                frame,
+                code,
+                palette,
+                ctx.pres_profile.agenda_style,
+                fresh_shape_id,
+            ) {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "tree" | "filetree" => {
+            if let Some(shapes) =
+                super::tech_slides::build_tree_shapes(frame, language, code, palette, fresh_shape_id)
+            {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "incident" | "postmortem" => {
+            if let Some(shapes) =
+                super::tech_slides::build_incident_shapes(frame, code, palette, fresh_shape_id)
+            {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "adr" => {
+            if let Some(shapes) =
+                super::tech_slides::build_adr_shapes(frame, code, palette, fresh_shape_id)
+            {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "bench" => {
+            if let Some(shapes) =
+                super::tech_slides::build_bench_shapes(frame, code, palette, fresh_shape_id)
+            {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        _ => {
+            push_fallback(presentation, fresh_shape_id);
+        }
+    }
+}
+
+#[inline(never)]
+pub(super) fn emit_visual_block(
     block: RichBlock<'_>,
     visual_frame: EmuRect,
     ctx: &AutoLayoutContext<'_>,

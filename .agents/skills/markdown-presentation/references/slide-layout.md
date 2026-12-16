@@ -59,8 +59,14 @@ Separate slides with `---`. For each slide, the engine inspects the semantic blo
 
 Override automatic detection on a single slide (`_`) or from that slide onward (no `_`):
 
-- `<!-- _layout: cover | section | backcover | kpi | matrix | layers | funnel | timeline | compare | cards | columns | split | visual-left | visual-top | grid | center | vertical -->`
+- `<!-- _layout: cover | section | backcover | policy-brief | point-rows | profile | mvv | quote-case | policy-clauses | kpi | matrix | layers | funnel | timeline | compare | cards | columns | split | visual-left | visual-top | grid | center | vertical -->`
   - `backcover` (`end` / `closing`) renders a closing slide with centered organization/title and a bottom gradient accent band (on `dads` or `backcover_style: bottom_gradient`)
+  - `policy-brief` (`brief` / `policy`, also auto-selected when `_sidebar` has 2 `###` sections + visual(s)) stacks soft-tinted past and solid-accent future bands on the left with visuals on the right, highlighting bold numeric KPIs (`**10.5万人**`, `**99%**`)
+  - `point-rows` (`points`) renders 2–4 horizontal rows of `[Heading Card | ✓ Bullets + ※ Footnotes | Optional Visual + ▲ Caption]`
+  - `profile` (`bio`) places a left portrait (or monogram) beside `{漢字|かな}` ruby-parsed name, role, and a 2-column badge grid
+  - `mvv` (`mission`) renders a left hero Mission panel beside right stacked Vision/Values blocks
+  - `quote-case` (`quote`) pairs an optional photo + oversized `“` quote + attribution with 1–2 bottom reference/case-study cards
+  - `policy-clauses` (`clauses`) arranges `##` groups + `###` sub-clauses as solid-header columns, or as Challenge ▶ Measure rows when paired headings match `課題/施策` (`Issue/Measure`)
   - `matrix` (or 4 `###` SWOT headings `強み/弱み/機会/脅威` / `Strengths/Weaknesses/Opportunities/Threats`) creates a color-coded 2×2 quadrant grid
   - `layers` creates full-width horizontal architectural bands stacked top-to-bottom
   - `funnel` creates centered tapered conversion/pyramid bands narrowing from top to bottom

@@ -49,6 +49,7 @@ mod qr;
 mod shape_text;
 pub mod sorane_mark_bridge;
 pub(crate) mod slide_layout;
+mod dads_layouts;
 mod overview_sheet;
 mod ascii_art;
 mod dynamic_slides;

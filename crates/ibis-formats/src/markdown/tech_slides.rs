@@ -2952,6 +2952,19 @@ fn find_agenda_directive(chunk: &str) -> Option<(String, Option<usize>)> {
     None
 }
 
+fn is_backcover_chunk(chunk: &str) -> bool {
+    chunk.lines().any(|line| {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        lower.contains("_layout: backcover")
+            || lower.contains("layout: backcover")
+            || lower.contains("_layout: end")
+            || lower.contains("layout: end")
+            || lower.contains("_layout: closing")
+            || lower.contains("layout: closing")
+    })
+}
+
 /// Expands `<!-- _agenda -->` / `<!-- _agenda: N -->` directives across slide chunks
 /// into native ` ```agenda ` YAML blocks populated from the deck's section headings.
 pub(super) fn expand_agenda_directives(chunks: &mut [String]) {
@@ -2959,7 +2972,7 @@ pub(super) fn expand_agenda_directives(chunks: &mut [String]) {
         return;
     }
 
-    // Prefer explicit `_layout: section` slides if present; otherwise collect all non-cover, non-agenda H1 slides.
+    // Prefer explicit `_layout: section` slides if present; otherwise collect all non-cover, non-agenda, non-backcover H1 slides.
     let explicit_sections: Vec<(usize, String)> = chunks
         .iter()
         .enumerate()
@@ -2974,7 +2987,7 @@ pub(super) fn expand_agenda_directives(chunks: &mut [String]) {
             .iter()
             .enumerate()
             .skip(1) // skip cover slide
-            .filter(|(_, c)| find_agenda_directive(c).is_none())
+            .filter(|(_, c)| find_agenda_directive(c).is_none() && !is_backcover_chunk(c))
             .filter_map(|(i, c)| first_h1_in_chunk(c).map(|t| (i, t)))
             .take(8)
             .collect()

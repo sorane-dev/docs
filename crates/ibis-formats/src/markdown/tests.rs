@@ -7061,3 +7061,311 @@ Subtitle line
             );
         }
     }
+
+    #[test]
+    fn slide_auto_layout_dads_phase2_policy_brief_point_rows_profile_mvv_quote_and_clauses() {
+        let result = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(check_dads_phase2_layouts)
+            .expect("spawn dads phase2 test thread")
+            .join();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn check_dads_phase2_layouts() {
+        const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let md = r#"---
+marp: true
+theme: dads
+paginate: true
+organization: "デジタル庁（サンプル）"
+presenter: "山田 花子"
+footer: "© Sample Agency"
+---
+
+# 安心・便利なデジタル社会
+
+Phase 2 レイアウト実証デッキ
+
+---
+
+<!-- _kicker: Agenda -->
+
+# 本日のながれ
+
+<!-- _agenda: 1 -->
+
+---
+
+<!-- _layout: profile -->
+<!-- _kicker: Profile -->
+
+# 自己紹介
+
+![portrait](data:image/png;base64,{TINY_PNG_B64})
+
+## {山田|やまだ} {花子|はなこ}
+
+デジタル推進担当
+
+### 兼務 ｜ Concurrent Positions
+- 行政改革担当
+- 制度見直し担当
+- サイバー安全保障担当
+- 人材育成担当
+
+---
+
+<!-- _layout: mvv -->
+
+# 理念と価値観
+
+## ミッション
+誰一人取り残されないデジタル化を
+
+一人ひとりの多様な幸せを実現するデジタル社会を目指します。
+
+## ビジョン
+- 優しいサービスのつくり手へ
+- 大胆に革新していく行政へ
+
+## バリュー
+- 一人ひとりのために
+- 常に目的を問い
+
+---
+
+<!-- _layout: point-rows -->
+
+# これまでの主な取組
+
+### 国のクラウド基盤整備
+- 共通クラウド基盤を整備し **12府省庁** が利用開始
+- 監視体制の強化により重大インシデントを抑制
+※ 運用実績は令和8年時点の集計
+
+![図1: クラウド構成イメージ](data:image/png;base64,{TINY_PNG_B64})
+
+### 自治体システムの標準化
+- **70%以上** の団体が標準準拠システムへ移行
+- 窓口手続の簡素化モデルを全国展開
+
+![図2: 窓口改革イメージ](data:image/png;base64,{TINY_PNG_B64})
+
+---
+
+<!-- _sidebar: "政府における\nAX／DX推進\n基盤の高度化" -->
+
+# 政府自らが生成AIを先導的に利活用する
+
+> ガバメントAIの実現に向けた取組として、職員がセキュアに利用できる共通環境を整備します。
+
+### これまでの主な取組
+- 大規模実証事業により **10.5万人** が利用可能
+- 約 **30個** のAIアプリを開発・提供
+
+### 今後の主な取組
+- 全府省庁の **約18万人** へ段階的展開
+- 公開を通じて自治体での活用を支援
+
+```arch
+direction: lr
+zones:
+  - id: gov
+    label: 政府利用環境
+    nodes:
+      - { id: user, label: 政府職員, icon: browser }
+      - { id: app, label: 生成AI基盤, icon: api }
+edges:
+  - from: user
+    to: app
+```
+
+---
+
+<!-- _layout: quote-case -->
+
+# 創設の背景と事例
+
+![創設時](data:image/png;base64,{TINY_PNG_B64})
+
+> 思い切ってデジタル化を進めなければ、日本を変えることはできない。強力にリードする司令塔が必要である。 — 2021年 設立挨拶要旨
+
+### 制度見直しの事例
+- 書面・対面を前提とする規制を見直し、オンライン実施を拡大。
+
+### 現場業務の効率化
+- 自治体窓口における手続時間と書類確認負担を大幅に削減。
+
+---
+
+<!-- _layout: policy-clauses -->
+
+# データ利活用に向けた制度整備
+
+## デジタル行政推進法等改正法
+
+### 1 認定制度の創設
+国の保有データの活用を通じた重点分野と安全管理指針を策定。
+
+### 2 データの共同整備
+官民が共同で整備する公的基礎情報データベースの計画を規定。
+
+## 個人情報保護法等改正法
+
+### 1 適正なデータ利活用
+統計作成等のみに利用される場合の同意要件を整理。
+
+### 2 リスク対応の規律
+未成年者の個人情報や生体データに関する規律を明確化。
+
+---
+
+<!-- _layout: policy-clauses -->
+
+# 自動運転の社会実装に向けた課題と施策
+
+## 開発環境の整備
+
+### 主な課題（ボトルネック）
+- 開発に必要な計算基盤・学習データの不足
+
+### 講じるべき施策
+- 計算基盤整備とデータエコシステムの構築を支援
+
+## 導入環境の整備
+
+### 主な課題（ボトルネック）
+- 安全基準の明確化と通信環境の確保
+
+### 講じるべき施策
+- 優良認定制度の創設と通信インフラ整備を推進
+
+---
+
+<!-- _layout: backcover -->
+
+# お問い合わせ（裏表紙）
+
+Digital Agency Sample
+"#
+        .replace("{TINY_PNG_B64}", TINY_PNG_B64);
+
+        let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("convert dads phase2 deck");
+        let deck = crate::read(&pptx).expect("read dads phase2 pptx");
+        assert_eq!(deck.slides.len(), 10);
+
+        let slide_text = |idx: usize| -> String {
+            deck.slides[idx]
+                .shapes
+                .iter()
+                .filter_map(|s| s.text_body())
+                .map(|b| b.text())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        // Slide 2: Agenda should exclude backcover
+        let s2_txt = slide_text(1);
+        assert!(!s2_txt.contains("お問い合わせ（裏表紙）"), "agenda must exclude backcover: {s2_txt}");
+
+        // Slide 3: Profile has portrait, separated ruby reading, and 4 position pills
+        let s3 = &deck.slides[2];
+        assert!(s3.shapes.iter().any(|sh| matches!(sh.kind, ShapeKind::Picture(_))));
+        let s3_txt = slide_text(2);
+        assert!(
+            s3_txt.contains("山田 花子")
+                && s3_txt.contains("やまだ はなこ")
+                && s3_txt.contains("行政改革担当")
+                && s3_txt.contains("人材育成担当"),
+            "missing profile fields: {s3_txt}"
+        );
+
+        // Slide 4: MVV has Mission + Vision + Values
+        let s4_txt = slide_text(3);
+        assert!(
+            s4_txt.contains("誰一人取り残されないデジタル化を")
+                && s4_txt.contains("優しいサービスのつくり手へ")
+                && s4_txt.contains("常に目的を問い"),
+            "missing mvv content: {s4_txt}"
+        );
+
+        // Slide 5: Point-rows has ✓ bullets, ※ footnote, ▲ caption, and highlighted metric
+        let s5_txt = slide_text(4);
+        assert!(
+            s5_txt.contains("✓") && s5_txt.contains("※") && s5_txt.contains("▲ 図1: クラウド構成イメージ"),
+            "missing point-rows markers: {s5_txt}"
+        );
+
+        // Slide 6: Auto-detected policy-brief on _sidebar + right arch diagram + primary-colored KPI run
+        let s6 = &deck.slides[5];
+        let has_solid_future_band = s6.shapes.iter().any(|sh| {
+            matches!(
+                &sh.kind,
+                ShapeKind::Auto(a)
+                    if a.text.as_ref().is_some_and(|t| t.text().contains("今後の主な取組"))
+                        && matches!(&a.fill, Fill::Solid(c) if c.rgb == Rgb(0x0017C1))
+            )
+        });
+        assert!(has_solid_future_band, "expected solid primary future header in policy-brief");
+        let has_highlighted_kpi_run = s6.shapes.iter().any(|sh| {
+            sh.text_body().is_some_and(|tb| {
+                tb.paragraphs.iter().any(|p| {
+                    let kpi_text: String = p
+                        .runs
+                        .iter()
+                        .filter(|r| r.style.color == Some(Rgb(0x0017C1)))
+                        .map(|r| r.text.as_str())
+                        .collect();
+                    kpi_text.contains("10.5") && kpi_text.contains("万人")
+                })
+            })
+        });
+        assert!(has_highlighted_kpi_run, "expected primary-highlighted inline numeric KPI '10.5万人'");
+
+        // Slide 7: Quote-case has oversized “ glyph, attribution, and 2 bottom reference cards
+        let s7_txt = slide_text(6);
+        assert!(
+            s7_txt.contains("“") && s7_txt.contains("2021年 設立挨拶要旨") && s7_txt.contains("制度見直しの事例"),
+            "missing quote-case elements: {s7_txt}"
+        );
+
+        // Slide 8: Policy-clauses Mode A has 2 solid-primary header bars
+        let s8 = &deck.slides[7];
+        let solid_hdr_count = s8
+            .shapes
+            .iter()
+            .filter(|sh| {
+                matches!(
+                    &sh.kind,
+                    ShapeKind::Auto(a)
+                        if a.text.is_some()
+                            && matches!(&a.fill, Fill::Solid(c) if c.rgb == Rgb(0x0017C1))
+                )
+            })
+            .count();
+        assert!(solid_hdr_count >= 2, "expected 2 solid primary column headers in policy-clauses Mode A");
+
+        // Slide 9: Policy-clauses Mode B has rightArrow connectors
+        let s9 = &deck.slides[8];
+        let has_arrows = s9.shapes.iter().any(|sh| {
+            matches!(&sh.kind, ShapeKind::Auto(a) if a.text.is_none() && a.geometry.preset_name() == Some("rightArrow"))
+        });
+        assert!(has_arrows, "expected arrow connectors in policy-clauses Mode B");
+
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
+            let geom_issues: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(
+                geom_issues.is_empty(),
+                "DADS phase2 slide {} has geometric layout issues: {:?}",
+                idx + 1,
+                geom_issues
+            );
+        }
+    }
