@@ -265,8 +265,6 @@ pub mod dock_menu;
 pub mod live_access;
 pub mod assistant_access;
 #[cfg(not(target_family = "wasm"))]
-pub mod xml_preview;
-#[cfg(not(target_family = "wasm"))]
 pub mod folder_access;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod window_switcher;
