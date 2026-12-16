@@ -377,6 +377,13 @@ pub fn view_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
                 cx.notify();
             })
             .into(),
+        MenuItem::tr("view.read-only")
+            .checked(editor.is_read_only())
+            .disabled(!editor.can_toggle_view_read_only())
+            .on(|this, window, cx| {
+                this.toggle_view_read_only(window, cx);
+            })
+            .into(),
         SEP,
         sub("view.zoom", "zoom_in", vec![
             item("view.zoom-in", "zoom_in").shortcut("⌘+").on(|this, window, cx| this.step_zoom(true, window, cx)).into(),

@@ -820,7 +820,7 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
             "--" => files_only = true,
             // The Finder of old macOS passed `-psn_<number>` to a program it started: not an option and not a file.
             _ if arg.starts_with("-psn_") => {}
-            "--read-only" => args.read_only = true,
+            "--read-only" | "--view" => args.read_only = true,
             "--background" => args.background = true,
             "--slide" => args.slide = Some(value()?.parse().map_err(|_| "--slide needs a slide number".to_string())?),
             "--export" => args.export = Some(value()?),
@@ -2846,6 +2846,7 @@ pub fn run_native() {
             let read_only = args.read_only;
             open_window_with(cx, move |editor, window, cx| {
                 editor.read_only = read_only;
+                editor.locked_read_only = read_only;
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 if let Some(socket) = assistant_socket {
                     shell::assistant_socket::start(socket, editor, window, cx);
