@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
+use sorane_format_kit::escape_xml;
 
 use crate::error::FilingError;
 use crate::mapping::infer_vc_claim;
@@ -394,7 +395,7 @@ fn collect_fill_targets(
         if let Some(new_val) = values.get(current_xpath) {
             let range = node.range();
             let raw = &xml_str[range.clone()];
-            let escaped = escape_xml_text(new_val);
+            let escaped = escape_xml(new_val);
             if raw.ends_with("/>") {
                 let tag_name = raw[1..raw.len() - 2]
                     .split(|c: char| c.is_whitespace())
@@ -553,19 +554,6 @@ fn infer_field_type(name: &str, explicit_type: Option<&str>) -> FieldType {
     } else {
         FieldType::Text
     }
-}
-
-fn escape_xml_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            _ => out.push(ch),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

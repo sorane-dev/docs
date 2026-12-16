@@ -36,7 +36,6 @@ pub(crate) mod sidebars;
 pub mod cell_edit;
 pub(crate) mod clipboard;
 pub(crate) mod clipboard_html;
-pub mod sheet_html;
 pub(crate) mod clipboard_native;
 pub(crate) mod clipboard_xmlss;
 mod function_dialog;
@@ -107,7 +106,6 @@ pub(crate) mod pivot_protect;
 mod prefill_panel;
 mod prefill_copy;
 
-pub(crate) mod sd_jwt_panel;
 pub mod row_fit;
 pub(crate) mod table_design;
 pub(crate) mod table_style_preview;
@@ -2283,14 +2281,11 @@ impl FormatEditor for Workbook {
             .is_some_and(|s| !std::mem::replace(&mut s.auto_split_initialized, true));
         if needs_auto_split
             && !BaseEditor::is_compact_viewport(window)
-            && editor.should_auto_open_markdown_split()
             && !editor.xlsx_is_markdown_source_mode()
         {
-            editor.xlsx_set_markdown_view_mode(
-                crate::shell::markdown_split::MarkdownViewMode::Split,
-                window,
-                cx,
-            );
+            if let Some(mode) = editor.initial_markdown_view_mode() {
+                editor.xlsx_set_markdown_view_mode(mode, window, cx);
+            }
         }
         editor.poll_xlsx_markdown_bidirectional_sync(window, cx);
         let warmup_presentation = editor

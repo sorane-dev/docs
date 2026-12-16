@@ -12,7 +12,7 @@ for (const ext of ['xlsx', 'pptx']) {
   const browser = await chromium.launch({ executablePath, headless: true, args: ['--disable-webgpu', '--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--disable-gpu-sandbox'] });
   try {
     const errors = [];
-    const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1, locale: 'ja-JP', acceptDownloads: true });
+    const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1, locale: 'ja-JP', acceptDownloads: true, serviceWorkers: 'block' });
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error' && /panicked|RuntimeError|RefCell already borrowed/.test(message.text())) errors.push(message.text()); });
     await page.addInitScript(version => {
@@ -22,7 +22,7 @@ for (const ext of ['xlsx', 'pptx']) {
       delete window.showSaveFilePicker;
       delete Window.prototype.showSaveFilePicker;
     }, wasmVersion);
-    await page.goto(`${root}/www/editor.html?open=../test/web/fixtures/html-export.${ext}`);
+    await page.goto(`${root}/www/editor.html?open=../test/web/fixtures/html-export.${ext}`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => !document.querySelector('#status'), null, { timeout: 180_000 });
     await page.waitForTimeout(3000);
     console.log(`Editing and exporting ${ext}`);

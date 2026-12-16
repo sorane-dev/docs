@@ -18,14 +18,7 @@ use crate::shell::editor::BaseEditor;
 use crate::shell::i18n::text;
 use crate::ext::*;
 
-/// 互換性問題の重大度
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CompatibilitySeverity {
-    /// 重大な機能低下 (Significant loss of functionality: 画像化、編集不可等)
-    SignificantLoss,
-    /// 軽微な精度の低下 (Minor loss of fidelity: 効果の簡略化、フォールバック等)
-    MinorLoss,
-}
+pub(crate) use crate::shell::compatibility_panel::CompatibilitySeverity;
 
 /// 検出された互換性の問題
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,29 +31,8 @@ pub(crate) struct CompatibilityIssue {
 }
 
 /// 文書の互換性検査結果
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CompatibilityReport {
-    pub(crate) significant: Vec<CompatibilityIssue>,
-    pub(crate) minor: Vec<CompatibilityIssue>,
-}
-
-impl CompatibilityReport {
-    pub(crate) fn is_clean(&self) -> bool {
-        self.significant.is_empty() && self.minor.is_empty()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn total_issues(&self) -> usize {
-        self.significant.len() + self.minor.len()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn all_issues(&self) -> Vec<CompatibilityIssue> {
-        let mut all = self.significant.clone();
-        all.extend(self.minor.clone());
-        all
-    }
-}
+pub(crate) type CompatibilityReport =
+    crate::shell::compatibility_panel::CompatibilityReport<CompatibilityIssue>;
 
 /// 文書をスキャンして互換性問題を検査する
 pub(crate) fn check_docx_compatibility(doc: &FlowDocument) -> CompatibilityReport {
@@ -292,190 +264,66 @@ impl BaseEditor {
                 );
         }
 
-        let header = v_flex()
-            .gap_2()
-            .child(mode_card)
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(text("docx.compat.summary-hint").to_string()),
-            );
+        let make_cards = |issues: &[CompatibilityIssue], id_prefix: &'static str| {
+            issues
+                .iter()
+                .enumerate()
+                .map(|(ix, issue)| {
+                    let pos = issue.pos;
+                    crate::shell::compatibility_panel::CompatibilityCard {
+                        id_prefix,
+                        index: ix,
+                        severity: issue.severity,
+                        title: issue.title.clone(),
+                        badge: None,
+                        description: issue.description.clone(),
+                        location: crate::shell::i18n::format("_docx.para-item", &[("para", &pos.para)]),
+                        selected: false,
+                        jump_label: text("docx.compat.jump").into(),
+                        on_jump: Box::new(move |this, _, cx| {
+                            this.jump_to_docx_compatibility_issue(pos, cx);
+                        }),
+                        extra_action: None,
+                        on_right_click: None,
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
 
-        let clean_box = report.is_clean().then(|| {
-            v_flex()
-                .p_4()
-                .gap_2()
-                .items_center()
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().background)
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(cx.theme().primary)
-                        .child(text("docx.compat.no-issues").to_string()),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(text("docx.compat.clean-desc").to_string()),
-                )
-        });
+        let significant_heading = format!(
+            "{} ({} {})",
+            text("docx.compat.significant-loss"),
+            report.significant.len(),
+            text("_docx.items")
+        )
+        .into();
+        let minor_heading = format!(
+            "{} ({} {})",
+            text("docx.compat.minor-loss"),
+            report.minor.len(),
+            text("_docx.items")
+        )
+        .into();
 
-        let mut issues_list = v_flex().gap_2();
-
-        // 1. 重大な機能低下
-        if !report.significant.is_empty() {
-            let sig_header = div()
-                .text_sm()
-                .font_weight(FontWeight::BOLD)
-                .text_color(cx.theme().danger)
-                .child(format!(
-                    "{} ({} {})",
-                    text("docx.compat.significant-loss"),
-                    report.significant.len(),
-                    text("_docx.items")
-                ));
-            issues_list = issues_list.child(sig_header);
-
-            for (ix, issue) in report.significant.iter().enumerate() {
-                let pos = issue.pos;
-                let card = v_flex()
-                    .p_2()
-                    .gap_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().danger.opacity(0.3))
-                    .bg(cx.theme().danger.opacity(0.05))
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_sm()
-                                    .child(issue.title.clone()),
-                            )
-                            .child(
-                                crate::shell::chrome::action_button(("compat-jump-sig", ix))
-                                    .label(text("docx.compat.jump"))
-                                    .small()
-                                    .outline()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.jump_to_docx_compatibility_issue(pos, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(issue.description.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(crate::shell::i18n::format("_docx.para-item", &[("para", &pos.para)])),
-                    );
-
-                issues_list = issues_list.child(card);
-            }
-        }
-
-        // 2. 軽微な精度の低下
-        if !report.minor.is_empty() {
-            let minor_header = div()
-                .text_sm()
-                .font_weight(FontWeight::BOLD)
-                .text_color(cx.theme().warning)
-                .child(format!(
-                    "{} ({} {})",
-                    text("docx.compat.minor-loss"),
-                    report.minor.len(),
-                    text("_docx.items")
-                ));
-            issues_list = issues_list.child(minor_header);
-
-            for (ix, issue) in report.minor.iter().enumerate() {
-                let pos = issue.pos;
-                let card = v_flex()
-                    .p_2()
-                    .gap_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().warning.opacity(0.3))
-                    .bg(cx.theme().warning.opacity(0.05))
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_sm()
-                                    .child(issue.title.clone()),
-                            )
-                            .child(
-                                crate::shell::chrome::action_button(("compat-jump-minor", ix))
-                                    .label(text("docx.compat.jump"))
-                                    .small()
-                                    .outline()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.jump_to_docx_compatibility_issue(pos, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(issue.description.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(crate::shell::i18n::format("_docx.para-item", &[("para", &pos.para)])),
-                    );
-
-                issues_list = issues_list.child(card);
-            }
-        }
-
-        let message_box = (!msg.is_empty()).then(|| {
-            div()
-                .p_2()
-                .text_sm()
-                .rounded_md()
-                .bg(cx.theme().primary.opacity(0.1))
-                .text_color(cx.theme().primary)
-                .child(msg)
-        });
-
-        let footer = crate::shell::chrome::action_bar()
-            .action(
-                crate::shell::chrome::ActionDefinition::new("compat-recheck", text("docx.compat.recheck"), crate::shell::chrome::ActionButtonKind::Normal)
-                    .on_click(cx.listener(|this, _, _, cx| this.recheck_doc_compatibility(cx))),
-            )
-
-            .action(crate::shell::chrome::ActionDefinition::new("compat-close", text("_shell.close"), crate::shell::chrome::ActionButtonKind::Normal).on_click(cx.listener(|e,_,w,cx| e.close_dialog(w,cx))));
-
-        let body = v_flex()
-            .p_4()
-            .gap_3()
-            .p_0().child(header)
-            .children(message_box)
-            .children(clean_box)
-            .child(issues_list)
-            ;
-
-        let panel_terminal_actions = footer;
-        Some(SidebarPanel::with_footer(text("docx.compat.title"), body.into_any_element(), panel_terminal_actions))
+        Some(crate::shell::compatibility_panel::render_compatibility_panel(
+            crate::shell::compatibility_panel::CompatibilityPanelConfig {
+                title: text("docx.compat.title").into(),
+                summary_hint: text("docx.compat.summary-hint").into(),
+                header_extra: Some(mode_card.into_any_element()),
+                no_issues_title: text("docx.compat.no-issues").into(),
+                clean_desc: text("docx.compat.clean-desc").into(),
+                significant_heading,
+                minor_heading,
+                recheck_label: text("docx.compat.recheck").into(),
+                close_label: text("_shell.close").into(),
+                message: msg,
+                is_clean: report.is_clean(),
+                significant_cards: make_cards(&report.significant, "compat-jump-sig"),
+                minor_cards: make_cards(&report.minor, "compat-jump-minor"),
+                on_recheck: |this, _, cx| this.recheck_doc_compatibility(cx),
+                on_close: |this, w, cx| this.close_dialog(w, cx),
+            },
+            cx,
+        ))
     }
 }

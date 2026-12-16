@@ -384,12 +384,22 @@ pub(crate) fn partition_suffix(region: &str) -> &'static str {
     }
 }
 
+/// Read the AWS region configured via `AWS_REGION` or `AWS_DEFAULT_REGION`.
+pub fn env_region(source: &dyn AwsSource) -> Option<String> {
+    ["AWS_REGION", "AWS_DEFAULT_REGION"].into_iter().find_map(|name| {
+        source
+            .var(name)
+            .map(|v| v.trim().to_string())
+            .filter(|s| !s.is_empty())
+    })
+}
+
 /// Resolve the AWS region from explicit input, environment variables, or the selected/default profile (`None` if none set).
 pub fn resolve_profile_region(typed: Option<&str>, profile: Option<&str>, source: &dyn AwsSource) -> Option<String> {
     if let Some(typed) = typed.map(str::trim).filter(|s| !s.is_empty()) {
         return Some(typed.to_string());
     }
-    if let Some(region) = source.var("AWS_REGION").or_else(|| source.var("AWS_DEFAULT_REGION")) {
+    if let Some(region) = env_region(source) {
         return Some(region);
     }
     let effective_profile = profile
@@ -405,6 +415,17 @@ pub fn resolve_profile_region(typed: Option<&str>, profile: Option<&str>, source
 /// The region a Bedrock connection signs for: `typed`, else `AWS_REGION` / `AWS_DEFAULT_REGION`, else the named/environment profile's `region`, else `us-east-1`.
 pub fn region_for_profile(typed: &str, profile: &str, source: &dyn AwsSource) -> String {
     resolve_profile_region(Some(typed), Some(profile), source).unwrap_or_else(|| "us-east-1".to_string())
+}
+
+/// Resolve Bedrock's signing region: explicit region, else explicit `bedrock-runtime.<region>.amazonaws.com[.cn]` host, else `AWS_REGION` / `AWS_DEFAULT_REGION` / profile `region`, else `us-east-1`.
+pub fn resolve_bedrock_region(typed: &str, base_url: &str, profile: &str, source: &dyn AwsSource) -> String {
+    if let Some(region) = Some(typed.trim()).filter(|s| !s.is_empty()) {
+        return region.to_string();
+    }
+    if let Some(region) = super::connection::bedrock_region_from_url(base_url) {
+        return region;
+    }
+    region_for_profile("", profile, source)
 }
 
 /// The credentials a connection is used with, read now: the keys of the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`), else those of the
@@ -1502,28 +1523,91 @@ pub(crate) fn is_bedrock_inference_profile_required(status: u32, body: &str) -> 
     if status != 400 {
         return false;
     }
-    let lower = body.to_ascii_lowercase();
-    lower.contains("on-demand throughput isn't supported")
-        || (lower.contains("on-demand throughput") && lower.contains("inference profile"))
+    let normalized = body.replace(['\u{2019}', '\u{2018}'], "'").to_ascii_lowercase();
+    normalized.contains("on-demand throughput isn't supported")
+        || (normalized.contains("on-demand throughput") && normalized.contains("inference profile"))
 }
 
-/// Parse an AWS Bedrock `ListInferenceProfiles` (`GET /inference-profiles`) response into active profile IDs and next pagination token.
+/// Active AWS Bedrock inference profile metadata from `ListInferenceProfiles`.
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn parse_bedrock_inference_profiles(body: &str) -> (Vec<String>, Option<String>) {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BedrockInferenceProfile {
+    pub id: String,
+    pub arn: String,
+    pub profile_type: String,
+    pub model_ids: Vec<String>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl BedrockInferenceProfile {
+    /// Model identifier expected by Bedrock Runtime Converse (`inferenceProfileArn` for application profiles, `inferenceProfileId` for system-defined profiles).
+    pub fn invocable_id(&self) -> &str {
+        if self.profile_type.eq_ignore_ascii_case("APPLICATION") && !self.arn.is_empty() {
+            &self.arn
+        } else if !self.id.is_empty() {
+            &self.id
+        } else {
+            &self.arn
+        }
+    }
+}
+
+/// Parse an AWS Bedrock `ListInferenceProfiles` (`GET /inference-profiles`) response into active profile summaries and next pagination token.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn parse_bedrock_inference_profile_summaries(body: &str) -> (Vec<BedrockInferenceProfile>, Option<String>) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
         return (Vec::new(), None);
     };
-    let ids = value
+    let profiles = value
         .get("inferenceProfileSummaries")
         .and_then(|s| s.as_array())
         .map(|items| {
             items
                 .iter()
                 .filter(|item| item.get("status").and_then(|s| s.as_str()).is_none_or(|s| s == "ACTIVE"))
-                .filter_map(|item| item.get("inferenceProfileId").and_then(|id| id.as_str()))
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
+                .filter_map(|item| {
+                    let id = item
+                        .get("inferenceProfileId")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .unwrap_or_default()
+                        .to_string();
+                    let arn = item
+                        .get("inferenceProfileArn")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .unwrap_or_default()
+                        .to_string();
+                    if id.is_empty() && arn.is_empty() {
+                        return None;
+                    }
+                    let profile_type = item
+                        .get("type")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("SYSTEM_DEFINED")
+                        .to_string();
+                    let mut model_ids = Vec::new();
+                    if let Some(models) = item.get("models").and_then(|m| m.as_array()) {
+                        for entry in models {
+                            if let Some(model_arn) = entry.get("modelArn").and_then(|a| a.as_str())
+                                && let Some((_, model_id)) = model_arn.split_once("foundation-model/")
+                            {
+                                let model_id = model_id.trim();
+                                if !model_id.is_empty() && !model_ids.iter().any(|m| m == model_id) {
+                                    model_ids.push(model_id.to_string());
+                                }
+                            }
+                        }
+                    }
+                    Some(BedrockInferenceProfile {
+                        id,
+                        arn,
+                        profile_type,
+                        model_ids,
+                    })
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -1533,6 +1617,18 @@ pub(crate) fn parse_bedrock_inference_profiles(body: &str) -> (Vec<String>, Opti
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    (profiles, next)
+}
+
+/// Parse an AWS Bedrock `ListInferenceProfiles` (`GET /inference-profiles`) response into active invocable profile IDs/ARNs and next pagination token.
+#[cfg(all(test, not(target_family = "wasm")))]
+pub(crate) fn parse_bedrock_inference_profiles(body: &str) -> (Vec<String>, Option<String>) {
+    let (profiles, next) = parse_bedrock_inference_profile_summaries(body);
+    let ids = profiles
+        .into_iter()
+        .map(|p| p.invocable_id().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
     (ids, next)
 }
 
@@ -2868,6 +2964,257 @@ sso_region = ap-northeast-1
                 redacted: None,
             }]
         );
+        assert_eq!(connection::last_model(&conn.id), "jp.anthropic.claude-opus-5-5");
+
+        // SAFETY: as above.
+        unsafe {
+            for name in ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"] {
+                std::env::remove_var(name);
+            }
+        }
+    }
+
+    #[test]
+    fn bedrock_curly_apostrophe_application_profiles_and_error_propagation() {
+        let _env = crate::ai::connection::tests::isolated("bedrock-opus-55-fixes");
+        let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::ai::chat::{self, ChatMsg, Item, OpenAiOptions, Target};
+        use crate::ai::client::{self, TestTarget, fake::{FakeAi, Recorded}};
+        use crate::ai::connection::{self, ApiFormat, Connection, Service, Status};
+        use std::sync::Arc;
+
+        // SAFETY: tests mutating AWS_* environment variables hold `ENV`.
+        unsafe {
+            std::env::set_var("AWS_ACCESS_KEY_ID", "AKIDOPUS55");
+            std::env::set_var("AWS_SECRET_ACCESS_KEY", "SECRET-OPUS55");
+            std::env::set_var("AWS_SESSION_TOKEN", "TOK-OPUS55");
+            std::env::remove_var("AWS_PROFILE");
+            std::env::remove_var("AWS_BEARER_TOKEN_BEDROCK");
+        }
+
+        // 1) Unicode right single quotation mark (U+2019) from live AWS Bedrock error body.
+        assert!(is_bedrock_inference_profile_required(
+            400,
+            "Invocation of model ID anthropic.claude-opus-5-5 with on-demand throughput isn\u{2019}t supported. Retry your request with the ID or ARN of an inference profile that contains this model."
+        ));
+        assert!(is_bedrock_inference_profile_required(
+            400,
+            "Invocation of model ID anthropic.claude-opus-5-5 with on-demand throughput isn\u{2019}t supported."
+        ));
+
+        // 2) Parse both SYSTEM_DEFINED and APPLICATION inference profile summaries with underlying foundation model IDs.
+        let (summaries, _) = parse_bedrock_inference_profile_summaries(
+            r#"{"inferenceProfileSummaries":[
+                {"inferenceProfileId":"jp.anthropic.claude-opus-5-5","inferenceProfileArn":"arn:aws:bedrock:ap-northeast-1::inference-profile/jp.anthropic.claude-opus-5-5","type":"SYSTEM_DEFINED","status":"ACTIVE","models":[{"modelArn":"arn:aws:bedrock:ap-northeast-1::foundation-model/anthropic.claude-opus-5-5"}]},
+                {"inferenceProfileId":"abc123456789","inferenceProfileArn":"arn:aws:bedrock:ap-northeast-1:111122223333:application-inference-profile/abc123456789","type":"APPLICATION","status":"ACTIVE","models":[{"modelArn":"arn:aws:bedrock:ap-northeast-1::foundation-model/anthropic.claude-opus-5-5"}]}
+            ]}"#,
+        );
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0].invocable_id(), "jp.anthropic.claude-opus-5-5");
+        assert_eq!(summaries[0].model_ids, vec!["anthropic.claude-opus-5-5"]);
+        assert_eq!(
+            summaries[1].invocable_id(),
+            "arn:aws:bedrock:ap-northeast-1:111122223333:application-inference-profile/abc123456789"
+        );
+
+        // 3) resolve_bedrock_region precedence: typed > URL > AWS_REGION > AWS_DEFAULT_REGION > profile > us-east-1.
+        let env_and_profile = Counting {
+            vars: vec![("AWS_REGION", "ap-northeast-1"), ("AWS_DEFAULT_REGION", "us-west-2")],
+            file: Some("[default]\nregion = eu-west-1\n"),
+            asked: Cell::new(0),
+        };
+        assert_eq!(
+            resolve_bedrock_region("eu-central-1", "https://bedrock-runtime.us-east-2.amazonaws.com", "", &env_and_profile),
+            "eu-central-1"
+        );
+        assert_eq!(
+            resolve_bedrock_region("", "https://bedrock-runtime.us-east-2.amazonaws.com", "", &env_and_profile),
+            "us-east-2"
+        );
+        assert_eq!(resolve_bedrock_region("", "", "", &env_and_profile), "ap-northeast-1");
+        let default_only = Counting {
+            vars: vec![("AWS_DEFAULT_REGION", "ap-south-1")],
+            file: Some("[default]\nregion = eu-west-1\n"),
+            asked: Cell::new(0),
+        };
+        assert_eq!(resolve_bedrock_region("", "", "", &default_only), "ap-south-1");
+
+        // 4) ListInferenceProfiles fetches both default SYSTEM_DEFINED and alphabetically-signed type=APPLICATION profiles.
+        let list_fake = FakeAi::start(Arc::new(|r: &Recorded| {
+            if r.path == "/inference-profiles?maxResults=200&type=APPLICATION" {
+                (
+                    200,
+                    r#"{"inferenceProfileSummaries":[{"inferenceProfileId":"app987","inferenceProfileArn":"arn:aws:bedrock:ap-northeast-1:111122223333:application-inference-profile/app987","type":"APPLICATION","status":"ACTIVE","models":[{"modelArn":"arn:aws:bedrock:ap-northeast-1::foundation-model/anthropic.claude-opus-5-5"}]}]}"#
+                        .into(),
+                    vec![],
+                )
+            } else {
+                (
+                    200,
+                    r#"{"inferenceProfileSummaries":[{"inferenceProfileId":"jp.anthropic.claude-opus-5-5","type":"SYSTEM_DEFINED","status":"ACTIVE"}]}"#
+                        .into(),
+                    vec![],
+                )
+            }
+        }));
+        let discovered = client::list_bedrock_inference_profiles_from(&list_fake.url(), "ap-northeast-1", "", 5).unwrap();
+        assert!(discovered.iter().any(|m| m == "jp.anthropic.claude-opus-5-5"), "{discovered:?}");
+        assert!(
+            discovered.iter().any(|m| m == "arn:aws:bedrock:ap-northeast-1:111122223333:application-inference-profile/app987"),
+            "{discovered:?}"
+        );
+
+        // 5) test_bedrock surfaces retry candidate failure instead of stale bare-model HTTP 400 when all fallbacks fail.
+        let all_fail_fake = FakeAi::start(Arc::new(|r: &Recorded| {
+            if r.path.contains("/model/anthropic.claude-opus-5-5/converse") {
+                (
+                    400,
+                    r#"{"message":"Invocation of model ID anthropic.claude-opus-5-5 with on-demand throughput isn\u2019t supported. Retry your request with the ID or ARN of an inference profile that contains this model."}"#
+                        .into(),
+                    vec![],
+                )
+            } else if r.path.contains("/model/global.anthropic.claude-opus-5-5/converse") {
+                (
+                    403,
+                    r#"{"__type":"AccessDeniedException","message":"User is not authorized to invoke global.anthropic.claude-opus-5-5"}"#
+                        .into(),
+                    vec![],
+                )
+            } else {
+                (
+                    400,
+                    r#"{"__type":"ValidationException","message":"The provided model identifier is invalid."}"#
+                        .into(),
+                    vec![],
+                )
+            }
+        }));
+        let err = client::test_connection(&TestTarget {
+            service: Service::Bedrock,
+            base_url: all_fail_fake.url(),
+            model: "anthropic.claude-opus-5-5".into(),
+            key: String::new(),
+            region: "ap-northeast-1".into(),
+            aws_profile: String::new(),
+            format: ApiFormat::Chat,
+            connection_id: None,
+            max_seconds: 5,
+        })
+        .unwrap_err();
+        assert_eq!(err.summary, "shell.ai.error.key", "must surface AccessDenied candidate failure: {}", err.detail);
+        assert!(err.detail.contains("global.anthropic.claude-opus-5-5"), "{}", err.detail);
+        assert!(err.detail.contains("HTTP 403"), "{}", err.detail);
+        assert!(!err.detail.contains("on-demand throughput isn\u{2019}t supported"), "stale bare 400 hidden: {}", err.detail);
+
+        // 6) chat::start also surfaces retry candidate failure instead of stale bare-model HTTP 400 when all fallbacks fail.
+        let chat_fail_stream = chat::start(
+            &Target {
+                service: Service::Bedrock,
+                base_url: all_fail_fake.url(),
+                model: "anthropic.claude-opus-5-5".into(),
+                key: String::new(),
+                tools: Vec::new(),
+                guide: String::new(),
+                web_search: false,
+                region: "ap-northeast-1".into(),
+                aws_profile: String::new(),
+                openai: Default::default(),
+                host: None,
+            },
+            &[ChatMsg::user("hello")],
+        )
+        .unwrap();
+        let mut chat_err = None;
+        while let Ok(item) = chat_fail_stream.rx.recv_timeout(std::time::Duration::from_secs(20)) {
+            if let Item::Error(e) = item {
+                chat_err = Some(e);
+                break;
+            }
+        }
+        let chat_err = chat_err.expect("expected surfaced fallback error");
+        assert_eq!(chat_err.summary, "shell.ai.error.key", "{}", chat_err.detail);
+        assert!(chat_err.detail.contains("global.anthropic.claude-opus-5-5"), "{}", chat_err.detail);
+
+        // 7) inherit_model keeps working model unpersisted unless fallback switched to a working inference profile.
+        let conn = Connection {
+            id: "bedrock-inherit-fallback".into(),
+            name: "Bedrock Inherit".into(),
+            service: Service::Bedrock,
+            base_url: String::new(),
+            env: None,
+            status: Status::Connected,
+            region: "ap-northeast-1".into(),
+            aws_profile: String::new(),
+            api_format: ApiFormat::Chat,
+            reasoning: String::new(),
+        };
+        connection::save(&conn);
+        connection::set_last_model(&conn.id, "");
+        let ok_stream_bytes = {
+            let mut v = Vec::new();
+            v.extend(event_frame("contentBlockDelta", r#"{"contentBlockIndex":0,"delta":{"text":"ok"}}"#));
+            v.extend(event_frame("messageStop", r#"{"stopReason":"end_turn"}"#));
+            v
+        };
+        let inherit_fake = FakeAi::start_bytes(Arc::new(move |r: &Recorded| {
+            if r.path.contains("/model/anthropic.claude-opus-5-5/converse-stream") {
+                (
+                    400,
+                    b"Invocation of model ID anthropic.claude-opus-5-5 with on-demand throughput isn\xE2\x80\x99t supported.".to_vec(),
+                    vec![],
+                )
+            } else {
+                (200, ok_stream_bytes.clone(), vec![])
+            }
+        }));
+        // Works unchanged with inherit_model=true -> last_model stays empty.
+        let unchanged = chat::start(
+            &Target {
+                service: Service::Bedrock,
+                base_url: inherit_fake.url(),
+                model: "global.anthropic.claude-sonnet-5-5".into(),
+                key: String::new(),
+                tools: Vec::new(),
+                guide: String::new(),
+                web_search: false,
+                region: "ap-northeast-1".into(),
+                aws_profile: String::new(),
+                openai: OpenAiOptions { connection_id: Some(conn.id.clone()), inherit_model: true, ..Default::default() },
+                host: None,
+            },
+            &[ChatMsg::user("hello")],
+        )
+        .unwrap();
+        while let Ok(item) = unchanged.rx.recv_timeout(std::time::Duration::from_secs(20)) {
+            if matches!(item, Item::Done(_)) {
+                break;
+            }
+        }
+        assert_eq!(connection::last_model(&conn.id), "");
+
+        // Fallback switched from bare anthropic.claude-opus-5-5 -> jp.anthropic.claude-opus-5-5 IS persisted!
+        let switched = chat::start(
+            &Target {
+                service: Service::Bedrock,
+                base_url: inherit_fake.url(),
+                model: "anthropic.claude-opus-5-5".into(),
+                key: String::new(),
+                tools: Vec::new(),
+                guide: String::new(),
+                web_search: false,
+                region: "ap-northeast-1".into(),
+                aws_profile: String::new(),
+                openai: OpenAiOptions { connection_id: Some(conn.id.clone()), inherit_model: true, ..Default::default() },
+                host: None,
+            },
+            &[ChatMsg::user("hello")],
+        )
+        .unwrap();
+        while let Ok(item) = switched.rx.recv_timeout(std::time::Duration::from_secs(20)) {
+            if matches!(item, Item::Done(_)) {
+                break;
+            }
+        }
         assert_eq!(connection::last_model(&conn.id), "jp.anthropic.claude-opus-5-5");
 
         // SAFETY: as above.

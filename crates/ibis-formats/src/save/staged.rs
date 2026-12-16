@@ -253,6 +253,7 @@ impl BookRest {
             original_csv_format: None,
             original_csv_bytes: None,
             generated_from_markdown: false,
+            format_preview: false,
             original_markdown: None,
             package: self.package,
             baseline: presentation.clone(),
@@ -280,12 +281,12 @@ pub(crate) fn open_staged(data: Arc<[u8]>) -> Result<(super::Opened, Option<Book
     loop {
         if let Poll::Ready(end) = reading.as_mut().poll(&mut cx) {
             let (presentation, map, _) = end?;
-            let source = Source { kind: Kind::Workbook, original_csv_format: None, original_csv_bytes: None, generated_from_markdown: false, original_markdown: None, package, baseline: presentation.clone(), map: SourceMap::Workbook(map), new_slides: Default::default(), new_charts: Default::default(), chart_data: Default::default() };
+            let source = Source { kind: Kind::Workbook, original_csv_format: None, original_csv_bytes: None, generated_from_markdown: false, format_preview: false, original_markdown: None, package, baseline: presentation.clone(), map: SourceMap::Workbook(map), new_slides: Default::default(), new_charts: Default::default(), chart_data: Default::default() };
             return Ok((super::Opened { presentation, source, import_warning: None }, None));
         }
         let first = staging.lock().first.take();
         if let Some((presentation, map)) = first {
-            let source = Source { kind: Kind::Workbook, original_csv_format: None, original_csv_bytes: None, generated_from_markdown: false, original_markdown: None, package: package.clone(), baseline: presentation.clone(), map: SourceMap::Workbook(map), new_slides: Default::default(), new_charts: Default::default(), chart_data: Default::default() };
+            let source = Source { kind: Kind::Workbook, original_csv_format: None, original_csv_bytes: None, generated_from_markdown: false, format_preview: false, original_markdown: None, package: package.clone(), baseline: presentation.clone(), map: SourceMap::Workbook(map), new_slides: Default::default(), new_charts: Default::default(), chart_data: Default::default() };
             let rest = BookRest { staging, reading: Some(reading), end: None, package };
             return Ok((super::Opened { presentation, source, import_warning: None }, Some(rest)));
         }

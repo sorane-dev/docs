@@ -156,7 +156,7 @@ fn svg_groups_nested() {
 fn xml_preview_nested() {
     let xml = format!("<?xml version=\"1.0\"?>{}", nest("<a>", "</a>", "x"));
     in_a_thread("xml preview", move || {
-        let _ = ibis_formats::xml_preview::read(xml.as_bytes());
+        let _ = ibis_formats::structured_preview::read("xml", xml.as_bytes());
     });
 }
 // Note: law_xml_nested moved to crates/ibis-lawtext/src/tests.rs after ibis-lawtext extraction.

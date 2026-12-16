@@ -172,3 +172,23 @@ fn workbook_html_rasterizes_charts_deduplicates_pictures_and_notes_omissions() {
     );
     assert!(rasterized.contains("data-omitted-objects=\"1\""), "{rasterized}");
 }
+
+#[test]
+fn single_sheet_html_escapes_text_and_handles_empty_or_missing_sheet() {
+    use ibis_formats::html_export::{SheetHtmlError, export_sheet_html};
+
+    let book = |csv: &str| {
+        let bytes = ibis_formats::csv::workbook_from(csv, "Data").expect("a workbook");
+        ibis_formats::open(bytes).expect("opens").presentation
+    };
+
+    let html = export_sheet_html(&book("品名,数量\n\"a<b & \"\"c\"\"\nline2\",1234.5\n"), 0).unwrap();
+    assert!(html.starts_with("<!DOCTYPE html>"));
+    assert!(html.contains("品名"));
+    assert!(html.contains("a&lt;b &amp; \"c\"<br>line2"), "{html}");
+    assert!(!html.contains("mso-") && !html.contains("x:num"));
+
+    let empty = export_sheet_html(&book(""), 0).unwrap();
+    assert!(!empty.contains("<tr>"));
+    assert_eq!(export_sheet_html(&book(""), 5), Err(SheetHtmlError::NoSheet));
+}

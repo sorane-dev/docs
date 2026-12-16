@@ -36,6 +36,16 @@ def main():
             "| arrow-array |",
             "| ttf-parser |",
             "| rustls |",
+            "Apache Arrow\nCopyright",
+            "Apache Avro\nCopyright",
+            "This product includes software developed at The Apache Software Foundation",
+            "Code from ttf-parser was used/adapted",
+            "Copyright (c) 2017 Just van Rossum",
+            " / LICENSE-BoringSSL",
+            " / LICENSE-other-bits",
+            "Copyright (c) 2009 The Go Authors",
+            "Copyright 2015 The Chromium Authors",
+            "Copyright 2015-2025 Brian Smith",
         ]
     if args.web:
         required += [

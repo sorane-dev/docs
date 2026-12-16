@@ -15,18 +15,17 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui_kit::component::input::{EditorState, InputEvent};
 use gpui_kit::*;
-use ibis_doc_model::{Command, SheetState, SlideId};
+use ibis_doc_model::{SheetState, SlideId};
 
 use crate::ext::*;
 use crate::shell::editor::BaseEditor;
 use crate::shell::markdown_split::{
     DEFAULT_SPLIT_RATIO, MarkdownModeBarOptions, MarkdownSplitHost, MarkdownViewMode,
-    SOURCE_TO_VISUAL_DEBOUNCE_MS, SplitViewCallbacks, SyncAuthority, VISUAL_TO_SOURCE_DEBOUNCE_MS,
-    clamp_split_ratio, markdown_highlighter_factory, section_for_line, workbook_sheet_spans,
+    SplitViewCallbacks, SyncAuthority, clamp_split_ratio, markdown_highlighter_factory,
+    section_for_line, workbook_sheet_spans,
 };
 
 #[ibis_office_macros::editor_ext(XlsxMarkdown)]
@@ -256,74 +255,79 @@ impl BaseEditor {
     }
 
     fn xlsx_initial_markdown_text(&self) -> String {
-        #[cfg(not(target_family = "wasm"))]
-        if !self.document.is_dirty()
-            && self.is_markdown_path()
-            && let Some(path) = self.path.as_deref()
-            && let Ok(raw) = std::fs::read_to_string(path)
-        {
-            return raw;
-        }
-        ibis_formats::markdown::export_workbook_markdown(self.presentation()).unwrap_or_default()
+        crate::shell::markdown_split::read_unmodified_markdown_or_export(self, |this| {
+            ibis_formats::markdown::export_workbook_markdown(this.presentation())
+                .map_err(|err| err.to_string())
+        })
+        .unwrap_or_default()
+    }
+
+    fn xlsx_sync_adapter() -> &'static crate::shell::markdown_split::MarkdownSplitSyncAdapter {
+        static ADAPTER: crate::shell::markdown_split::MarkdownSplitSyncAdapter =
+            crate::shell::markdown_split::MarkdownSplitSyncAdapter {
+                get: |e| e.sheet_state().and_then(|s| s.markdown_source.as_ref()),
+                get_mut: |e| e.sheet_state_mut().and_then(|s| s.markdown_source.as_mut()),
+                clear: |e| {
+                    if let Some(state) = e.sheet_state_mut() {
+                        state.markdown_source = None;
+                    }
+                },
+                export_markdown: |e, prev_text| {
+                    ibis_formats::markdown::export_workbook_markdown(e.presentation())
+                        .map(|md| crate::shell::markdown_split::preserve_workbook_frontmatter(prev_text, md))
+                        .map_err(|err| err.to_string())
+                },
+                compute_sections: workbook_sheet_spans,
+                parse_presentation: |_, text| {
+                    ibis_formats::markdown::open_markdown_workbook(text.as_bytes().to_vec())
+                        .map_err(|err| err.to_string())
+                },
+                before_replace: |e, cx| {
+                    if e.cell_edit().is_some() {
+                        e.commit_cell_edit(cx);
+                    }
+                },
+                preserve_active_index: |e| e.xlsx_active_visible_sheet_index().unwrap_or(0),
+                restore_after_replace: |e, prev_sheet_idx, _| {
+                    let visible = e.xlsx_visible_sheet_slides();
+                    if !visible.is_empty() {
+                        let next_idx = prev_sheet_idx.min(visible.len() - 1);
+                        let next_id = visible[next_idx].0;
+                        e.set_current_slide(next_id);
+                    } else if let Some(first) = e.presentation().slides.first().map(|s| s.id) {
+                        e.set_current_slide(first);
+                    }
+                    let valid_ids: std::collections::HashSet<SlideId> =
+                        e.presentation().slides.iter().map(|s| s.id).collect();
+                    if let Some(state) = e.sheet_state_mut() {
+                        state.cells.retain(|id, _| valid_ids.contains(id));
+                        state.cell_ends.retain(|id, _| valid_ids.contains(id));
+                        state.sheet_scrolls.retain(|id, _| valid_ids.contains(id));
+                        state.group.retain(|id| valid_ids.contains(id));
+                    }
+                },
+                sync_split_cursor: |e, source_focused, cx| {
+                    e.xlsx_sync_split_cursor_and_sheet(source_focused, cx);
+                },
+            };
+        &ADAPTER
     }
 
     fn xlsx_schedule_source_to_visual_sync(&mut self, cx: &mut Context<Self>) {
-        let Some(expected_gen) = self
-            .sheet_state()
-            .and_then(|s| s.markdown_source.as_ref())
-            .map(|ms| ms.sync_generation)
-        else {
-            return;
-        };
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(SOURCE_TO_VISUAL_DEBOUNCE_MS))
-                .await;
-            let _ = this.update(cx, |editor, cx| {
-                let should_sync = editor
-                    .sheet_state()
-                    .and_then(|s| s.markdown_source.as_ref())
-                    .is_some_and(|ms| {
-                        ms.mode == MarkdownViewMode::Split
-                            && ms.dirty
-                            && ms.sync_generation == expected_gen
-                    });
-                if should_sync {
-                    let _ = editor.xlsx_sync_markdown_source_if_dirty(cx);
-                }
-            });
-        })
-        .detach();
+        crate::shell::markdown_split::schedule_split_source_to_visual_sync(
+            self,
+            Self::xlsx_sync_adapter(),
+            cx,
+        );
     }
 
     fn xlsx_schedule_visual_to_source_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(expected_gen) = self
-            .sheet_state()
-            .and_then(|s| s.markdown_source.as_ref())
-            .map(|ms| ms.sync_generation)
-        else {
-            return;
-        };
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(VISUAL_TO_SOURCE_DEBOUNCE_MS))
-                .await;
-            let _ = this.update_in(cx, |editor, window, cx| {
-                let should_sync = editor
-                    .sheet_state()
-                    .and_then(|s| s.markdown_source.as_ref())
-                    .is_some_and(|ms| {
-                        ms.mode == MarkdownViewMode::Split
-                            && ms.visual_dirty
-                            && !ms.dirty
-                            && ms.sync_generation == expected_gen
-                    });
-                if should_sync {
-                    editor.xlsx_sync_visual_to_markdown_source(window, cx);
-                }
-            });
-        })
-        .detach();
+        crate::shell::markdown_split::schedule_split_visual_to_source_sync(
+            self,
+            Self::xlsx_sync_adapter(),
+            window,
+            cx,
+        );
     }
 
     /// Called from `Workbook::before_render`: flushes focus-transition syncs, detects
@@ -334,65 +338,12 @@ impl BaseEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.xlsx_is_markdown_split_mode() {
-            return;
-        }
-        let source_focused = self.xlsx_is_markdown_source_focused(window, cx);
-        let current_rev = self.document.revision();
-        let (was_focused, source_dirty, visual_dirty, rev_changed, rev_newly_mutated) = {
-            let Some(ms) = self.sheet_state().and_then(|s| s.markdown_source.as_ref()) else {
-                return;
-            };
-            (
-                ms.source_was_focused,
-                ms.dirty,
-                ms.visual_dirty,
-                current_rev != ms.last_synced_revision,
-                current_rev != ms.last_seen_revision,
-            )
-        };
-
-        if let Some(ms) = self
-            .sheet_state_mut()
-            .and_then(|s| s.markdown_source.as_mut())
-        {
-            ms.source_was_focused = source_focused;
-        }
-
-        // Focus left Source -> Visual while Source has unsynced edits: flush immediately.
-        if was_focused && !source_focused && source_dirty {
-            let _ = self.xlsx_sync_markdown_source_if_dirty(cx);
-            return;
-        }
-
-        // Focus entered Visual -> Source while Visual has newer edits: flush immediately.
-        if !was_focused && source_focused && !source_dirty && (visual_dirty || rev_changed) {
-            self.xlsx_sync_visual_to_markdown_source(window, cx);
-            return;
-        }
-
-        // Visual side mutated while Source is clean: schedule debounced Visual -> Source export.
-        if !source_dirty && rev_changed && rev_newly_mutated {
-            let scheduled = if let Some(ms) = self
-                .sheet_state_mut()
-                .and_then(|s| s.markdown_source.as_mut())
-            {
-                ms.visual_dirty = true;
-                ms.authority = SyncAuthority::Visual;
-                ms.last_seen_revision = current_rev;
-                ms.sync_generation = ms.sync_generation.wrapping_add(1);
-                true
-            } else {
-                false
-            };
-            if scheduled {
-                self.xlsx_schedule_visual_to_source_sync(window, cx);
-            }
-            return;
-        }
-
-        // Keep active worksheet tab and Markdown sheet section aligned across the Split divider.
-        self.xlsx_sync_split_cursor_and_sheet(source_focused, cx);
+        crate::shell::markdown_split::poll_split_bidirectional_sync(
+            self,
+            Self::xlsx_sync_adapter(),
+            window,
+            cx,
+        );
     }
 
     fn xlsx_sync_split_cursor_and_sheet(
@@ -496,173 +447,31 @@ impl BaseEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((editor_entity, prev_text)) = self
-            .sheet_state()
-            .and_then(|s| s.markdown_source.as_ref())
-            .map(|ms| (ms.editor.clone(), ms.current_text.clone()))
-        else {
-            return;
-        };
-
-        let exported = match ibis_formats::markdown::export_workbook_markdown(self.presentation()) {
-            Ok(md) => crate::shell::markdown_split::preserve_workbook_frontmatter(&prev_text, md),
-            Err(err) => {
-                let msg: SharedString = err.to_string().into();
-                if let Some(ms) = self
-                    .sheet_state_mut()
-                    .and_then(|s| s.markdown_source.as_mut())
-                {
-                    ms.last_error = Some(msg);
-                    ms.visual_dirty = false;
-                    ms.authority = SyncAuthority::Idle;
-                }
-                cx.notify();
-                return;
-            }
-        };
-        let rev = self.document.revision();
-        let next_sections = workbook_sheet_spans(&exported);
-
-        if exported == prev_text {
-            if let Some(ms) = self
-                .sheet_state_mut()
-                .and_then(|s| s.markdown_source.as_mut())
-            {
-                ms.sections = next_sections;
-                ms.last_synced_revision = rev;
-                ms.last_seen_revision = rev;
-                ms.visual_dirty = false;
-                ms.authority = SyncAuthority::Idle;
-            }
-            return;
-        }
-
-        let prev_scroll = editor_entity.read(cx).scroll_offset();
-        if let Some(ms) = self
-            .sheet_state_mut()
-            .and_then(|s| s.markdown_source.as_mut())
-        {
-            ms.suppress_source_event = true;
-        }
-        editor_entity.update(cx, |state, cx| {
-            state.set_value(exported.clone(), window, cx);
-            state.set_scroll_offset(prev_scroll, cx);
-        });
-        if let Some(ms) = self
-            .sheet_state_mut()
-            .and_then(|s| s.markdown_source.as_mut())
-        {
-            ms.current_text = exported;
-            ms.sections = next_sections;
-            ms.dirty = false;
-            ms.visual_dirty = false;
-            ms.authority = SyncAuthority::Idle;
-            ms.last_error = None;
-            ms.last_synced_revision = rev;
-            ms.last_seen_revision = rev;
-            ms.last_synced_slide_id = None;
-            ms.suppress_source_event = false;
-        }
-        cx.notify();
+        crate::shell::markdown_split::sync_split_visual_to_markdown_source(
+            self,
+            &Self::xlsx_sync_adapter(),
+            window,
+            cx,
+        );
     }
 
     /// Re-parse dirty Workbook Markdown source edits into the live workbook model without leaving
     /// Split/Source view. Returns `true` on success, `false` on parse error (preserving last valid workbook).
     pub(crate) fn xlsx_sync_markdown_source_if_dirty(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some((text, dirty)) = self
-            .sheet_state()
-            .and_then(|s| s.markdown_source.as_ref())
-            .map(|ms| (ms.current_text.clone(), ms.dirty))
-        else {
-            return true;
-        };
-        if !dirty {
-            return true;
-        }
-
-        let applied = self.xlsx_replace_markdown_text(&text, cx);
-        if applied {
-            let rev = self.document.revision();
-            let sections = workbook_sheet_spans(&text);
-            let current_slide = self.current_slide;
-            if let Some(ms) = self
-                .sheet_state_mut()
-                .and_then(|s| s.markdown_source.as_mut())
-            {
-                ms.sections = sections;
-                ms.dirty = false;
-                ms.visual_dirty = false;
-                ms.authority = SyncAuthority::Idle;
-                ms.last_synced_revision = rev;
-                ms.last_seen_revision = rev;
-                ms.last_error = None;
-                ms.last_synced_source_line = None;
-                ms.last_synced_slide_id = Some(current_slide);
-            }
-        }
-        applied
+        crate::shell::markdown_split::sync_split_markdown_source_if_dirty(
+            self,
+            &Self::xlsx_sync_adapter(),
+            cx,
+        )
     }
 
     pub(crate) fn xlsx_replace_markdown_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
-        if self.cell_edit().is_some() {
-            self.commit_cell_edit(cx);
-        }
-
-        let opened = match ibis_formats::markdown::open_markdown_workbook(text.as_bytes().to_vec()) {
-            Ok(opened) => opened,
-            Err(err) => {
-                let msg: SharedString = err.to_string().into();
-                if let Some(ms) = self
-                    .sheet_state_mut()
-                    .and_then(|s| s.markdown_source.as_mut())
-                {
-                    ms.last_error = Some(msg.clone());
-                }
-                self.set_status(msg.to_string(), cx);
-                cx.notify();
-                return false;
-            }
-        };
-
-        let prev_sheet_idx = self.xlsx_active_visible_sheet_index().unwrap_or(0);
-
-        if let Err(err) = self
-            .document
-            .execute(vec![Command::ReplacePresentation(Box::new(opened.presentation))])
-        {
-            let msg: SharedString = format!("{err:?}").into();
-            if let Some(ms) = self
-                .sheet_state_mut()
-                .and_then(|s| s.markdown_source.as_mut())
-            {
-                ms.last_error = Some(msg);
-            }
-            cx.notify();
-            return false;
-        }
-
-        let visible = self.xlsx_visible_sheet_slides();
-        if !visible.is_empty() {
-            let next_idx = prev_sheet_idx.min(visible.len() - 1);
-            let next_id = visible[next_idx].0;
-            self.set_current_slide(next_id);
-        } else if let Some(first) = self.presentation().slides.first().map(|s| s.id) {
-            self.set_current_slide(first);
-        }
-
-        let valid_ids: std::collections::HashSet<SlideId> =
-            self.presentation().slides.iter().map(|s| s.id).collect();
-        if let Some(state) = self.sheet_state_mut() {
-            state.cells.retain(|id, _| valid_ids.contains(id));
-            state.cell_ends.retain(|id, _| valid_ids.contains(id));
-            state.sheet_scrolls.retain(|id, _| valid_ids.contains(id));
-            state.group.retain(|id| valid_ids.contains(id));
-        }
-
-        self.set_selection(Vec::new());
-        self.register_missing_media_images();
-        cx.notify();
-        true
+        crate::shell::markdown_split::replace_split_markdown_text(
+            self,
+            &Self::xlsx_sync_adapter(),
+            text,
+            cx,
+        )
     }
 
     /// Exit Markdown Split/Source view and return to the rendered Visual workbook grid.
@@ -671,19 +480,12 @@ impl BaseEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.xlsx_is_markdown_source_mode() {
-            return true;
-        }
-        if !self.xlsx_sync_markdown_source_if_dirty(cx) {
-            return false;
-        }
-        if let Some(state) = self.sheet_state_mut() {
-            state.markdown_source = None;
-        }
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
-        window.refresh();
-        true
+        crate::shell::markdown_split::exit_split_markdown_source_mode(
+            self,
+            &Self::xlsx_sync_adapter(),
+            window,
+            cx,
+        )
     }
 
     fn xlsx_split_callbacks() -> SplitViewCallbacks {

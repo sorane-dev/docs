@@ -428,6 +428,7 @@ pub(super) const DOC: &[MenuSpec] = &[
         LayoutItem::Cmd("docx.view.dark-page"),
         LayoutItem::Cmd("view.print-colors"),
         LayoutItem::Cmd("view.menus"),
+        LayoutItem::Cmd("view.read-only"),
     ] },
     MenuSpec { id: MenuId::Window, items: &[
         LayoutItem::Cmd("window.list"),
@@ -1061,6 +1062,7 @@ pub(super) const SHEET: &[MenuSpec] = &[
         LayoutItem::Sep,
         LayoutItem::Cmd("view.print-colors"),
         LayoutItem::Cmd("view.menus"),
+        LayoutItem::Cmd("view.read-only"),
     ] },
     MenuSpec { id: MenuId::Window, items: &[
         LayoutItem::Cmd("window.list"),
@@ -1608,6 +1610,7 @@ pub(super) const SLIDE: &[MenuSpec] = &[
         LayoutItem::Sep,
         LayoutItem::Cmd("view.print-colors"),
         LayoutItem::Cmd("view.menus"),
+        LayoutItem::Cmd("view.read-only"),
     ] },
     MenuSpec { id: MenuId::Window, items: &[
         LayoutItem::Cmd("window.list"),

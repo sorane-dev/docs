@@ -105,8 +105,6 @@ fn stream_profile_to_base(
     } else {
         checked.host_port.clone()
     };
-    let path = format!("/model/{}/invoke-with-response-stream", percent_encode_component(model));
-    let url = format!("{}{path}", checked.url.trim_end_matches('/'));
 
     let mut request: serde_json::Value = serde_json::from_slice(payload)
         .map_err(|error| format!("Bedrock のリクエストを読み取れませんでした: {error}"))?;
@@ -119,42 +117,80 @@ fn stream_profile_to_base(
     let body_bytes = serde_json::to_vec(&request)
         .map_err(|error| format!("Bedrock のリクエストを構築できませんでした: {error}"))?;
 
-    let amz_date = aws::amz_date(crate::clock::unix_millis() / 1000);
-    let signed = aws::sign_v4(
-        "POST",
-        &host,
-        &path,
-        "",
-        &[
-            ("accept", "application/vnd.amazon.eventstream"),
-            ("content-type", "application/json"),
-            ("x-amzn-bedrock-accept", "application/json"),
-        ],
-        &body_bytes,
-        region,
-        "bedrock",
-        credentials,
-        &amz_date,
-    );
-
     let client = aws::http_client(Duration::from_secs(180))?;
-    let mut builder = client
-        .post(&url)
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/vnd.amazon.eventstream")
-        .header("X-Amzn-Bedrock-Accept", "application/json");
-    for (name, value) in &signed {
-        builder = builder.header(name.as_str(), value.as_str());
+    enum SendOnce {
+        Ok(reqwest::blocking::Response),
+        Http(u16, String),
     }
-    let response = builder
-        .body(body_bytes)
-        .send()
-        .map_err(|error| format!("Bedrock に接続できませんでした: {error}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        let err_body = response.text().unwrap_or_default();
-        return Err(format_bedrock_http_error(status.as_u16(), &err_body));
-    }
+    let send_once = |candidate: &str| -> Result<SendOnce, String> {
+        let path = format!("/model/{}/invoke-with-response-stream", percent_encode_component(candidate));
+        let url = format!("{}{path}", checked.url.trim_end_matches('/'));
+        let amz_date = aws::amz_date(crate::clock::unix_millis() / 1000);
+        let signed = aws::sign_v4(
+            "POST",
+            &host,
+            &path,
+            "",
+            &[
+                ("accept", "application/vnd.amazon.eventstream"),
+                ("content-type", "application/json"),
+                ("x-amzn-bedrock-accept", "application/json"),
+            ],
+            &body_bytes,
+            region,
+            "bedrock",
+            credentials,
+            &amz_date,
+        );
+        let mut builder = client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/vnd.amazon.eventstream")
+            .header("X-Amzn-Bedrock-Accept", "application/json");
+        for (name, value) in &signed {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+        let response = builder
+            .body(body_bytes.clone())
+            .send()
+            .map_err(|error| format!("Bedrock に接続できませんでした: {error}"))?;
+        let status = response.status();
+        if status.is_success() {
+            Ok(SendOnce::Ok(response))
+        } else {
+            let err_body = response.text().unwrap_or_default();
+            Ok(SendOnce::Http(status.as_u16(), err_body))
+        }
+    };
+
+    let response = match send_once(model)? {
+        SendOnce::Ok(resp) => resp,
+        SendOnce::Http(status, err_body) => {
+            if status == 400 && aws::is_bedrock_inference_profile_required(400, &err_body) {
+                let cands = crate::ai::connection::bedrock_inference_profile_candidates(model, region);
+                let mut found = None;
+                let mut cand_errors = Vec::new();
+                for cand in cands {
+                    match send_once(&cand)? {
+                        SendOnce::Ok(resp) => {
+                            found = Some(resp);
+                            break;
+                        }
+                        SendOnce::Http(s, b) => {
+                            cand_errors.push(format!("{cand}: {}", format_bedrock_http_error(s, &b)));
+                        }
+                    }
+                }
+                match found {
+                    Some(resp) => resp,
+                    None if !cand_errors.is_empty() => return Err(cand_errors.join(" / ")),
+                    None => return Err(format_bedrock_http_error(status, &err_body)),
+                }
+            } else {
+                return Err(format_bedrock_http_error(status, &err_body));
+            }
+        }
+    };
 
     let mut reader = std::io::BufReader::new(response);
     while let Some(event) = read_event(&mut reader)? {
@@ -280,5 +316,56 @@ mod tests {
         assert!(rec.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("authorization") && v.contains("SignedHeaders=accept;content-type;host;x-amz-date;x-amz-security-token;x-amzn-bedrock-accept")));
         assert!(rec.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("x-amz-security-token") && v == "SESS-TOKEN"));
         assert!(!rec.headers.iter().any(|(_, v)| v.contains("SECRET-NEVER-LEAK")) && !rec.body.contains("SECRET-NEVER-LEAK"));
+    }
+
+    #[test]
+    fn stream_profile_to_base_retries_inference_profile_on_demand_error() {
+        use crate::ai::client::fake::{FakeAi, Recorded};
+        use std::sync::Arc;
+
+        let ok_bytes = encode_test_event(r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"retried"}}"#);
+        let fake = FakeAi::start_bytes(Arc::new(move |r: &Recorded| {
+            if r.path.contains("/model/anthropic.claude-opus-5-5/") {
+                (
+                    400,
+                    "Invocation of model ID anthropic.claude-opus-5-5 with on-demand throughput isn\u{2019}t supported. Retry with an inference profile."
+                        .into(),
+                    vec![],
+                )
+            } else {
+                (200, ok_bytes.clone(), vec![])
+            }
+        }));
+        let creds = AwsCredentials {
+            access_key: "AKIDRETRY".into(),
+            secret_key: "SECRET-RETRY".into(),
+            session_token: None,
+        };
+        let req_payload = br#"{"model":"ignored","stream":true,"max_tokens":16,"messages":[]}"#;
+        let mut events = Vec::new();
+        stream_profile_to_base(
+            &fake.url(),
+            "ap-northeast-1",
+            &creds,
+            "anthropic.claude-opus-5-5",
+            req_payload,
+            |line| {
+                events.push(line);
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            events,
+            vec![r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"retried"}}"#]
+        );
+        let paths: Vec<String> = fake.all().into_iter().map(|r| r.path).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/model/anthropic.claude-opus-5-5/invoke-with-response-stream",
+                "/model/jp.anthropic.claude-opus-5-5/invoke-with-response-stream",
+            ]
+        );
     }
 }

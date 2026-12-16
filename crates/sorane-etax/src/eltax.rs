@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 use roxmltree::Document;
 use serde::{Deserialize, Serialize};
 use sorane_egov_filing::{FilingError, XmlSigner, iso_to_wareki, sign_xml_sha256_with_target};
+use sorane_format_kit::escape_xml;
 
 use crate::deduction::WithholdingSummary;
 use crate::validate::{IssueSeverity, XtxValidationIssue, XtxValidationReport};
@@ -285,14 +286,6 @@ pub fn validate_eltax_xml(xml: &[u8]) -> Result<XtxValidationReport, FilingError
         form_tags,
         issues,
     })
-}
-
-fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
 }
 
 #[cfg(test)]

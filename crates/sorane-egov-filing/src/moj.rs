@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 
 use ibis_ooxml::zip::{EntryMeta, Writer as ZipWriter};
 use serde::{Deserialize, Serialize};
+use sorane_format_kit::escape_xml;
 
 use crate::error::FilingError;
 use crate::preflight::{
@@ -187,14 +188,6 @@ impl MojRegistrationDraft {
         }
         writer.finish().map_err(|e| FilingError::Zip(e.to_string()))
     }
-}
-
-fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
 }
 
 #[cfg(test)]

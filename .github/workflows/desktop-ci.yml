@@ -348,6 +348,7 @@ jobs:
           import plistlib
           import sys
 
+          # codesign writes to a pipe, which plistlib.load cannot seek.
           entitlements = plistlib.loads(sys.stdin.buffer.read())
           if entitlements.get("com.apple.security.app-sandbox"):
               sys.exit("The direct distribution must run without App Sandbox.")

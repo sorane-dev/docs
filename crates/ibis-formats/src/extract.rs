@@ -26,6 +26,23 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
         return Ok(extracted);
     }
 
+    if ext.as_deref() == Some("xml")
+        && data
+            .strip_prefix(b"\xef\xbb\xbf")
+            .unwrap_or(data)
+            .iter()
+            .copied()
+            .find(|byte| !byte.is_ascii_whitespace())
+            == Some(b'<')
+    {
+        let markdown = crate::structured_preview::to_markdown("xml", data)?;
+        return Ok(ExtractedMarkdown {
+            format: "xml",
+            markdown,
+            page_count: None,
+        });
+    }
+
     if ext.as_deref() == Some("zip") {
         return Err(Error::new("ZIP archive does not match a supported extraction format"));
     }

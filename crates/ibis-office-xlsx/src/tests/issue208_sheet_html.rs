@@ -22,9 +22,9 @@ pub(super) fn run() {
     });
     let html = s.with(|e, _| {
         let index = e.presentation().slide_index(e.current_slide).unwrap_or(0);
-        crate::sheet_html::sheet_to_html(e.presentation(), index).unwrap()
+        ibis_formats::html_export::export_sheet_html(e.presentation(), index).unwrap()
     });
-    assert!(html.contains("font-weight:700"), "{html}");
-    assert!(html.contains("background:#336699"), "{html}");
+    assert!(html.contains("font-weight:bold"), "{html}");
+    assert!(html.contains("background-color:#336699"), "{html}");
     assert!(!html.contains("mso-"), "no Excel-only declarations");
 }

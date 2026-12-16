@@ -1,6 +1,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use sha2::{Digest, Sha256};
+use sorane_format_kit::escape_xml;
 use ua_cryptography_xml_c14n::{Algorithm, DocumentText, canonicalize};
 
 use crate::error::FilingError;
@@ -95,7 +96,7 @@ pub fn sign_xml_sha256_with_target(
         ds = DS_NS,
         c14n = C14N_ALG,
         sig_alg = RSA_SHA256_ALG,
-        ref_uri = escape_xml_attr(&ref_uri),
+        ref_uri = escape_xml(&ref_uri),
         transforms = transforms_xml,
         dig_alg = SHA256_ALG,
         digest = digest_b64,
@@ -131,14 +132,14 @@ pub fn sign_xml_sha256_with_target(
         ),
         c14n = C14N_ALG,
         sig_alg = RSA_SHA256_ALG,
-        ref_uri = escape_xml_attr(&ref_uri),
+        ref_uri = escape_xml(&ref_uri),
         transforms = transforms_xml,
         dig_alg = SHA256_ALG,
         digest = digest_b64,
     );
 
     let id_attr = match signature_id {
-        Some(id) if !id.trim().is_empty() => format!(" Id=\"{}\"", escape_xml_attr(id.trim())),
+        Some(id) if !id.trim().is_empty() => format!(" Id=\"{}\"", escape_xml(id.trim())),
         _ => String::new(),
     };
 
@@ -160,21 +161,6 @@ pub fn sign_xml_sha256_with_target(
     out.push_str(&signature_block);
     out.push_str(&xml_str[close_pos..]);
     Ok(out.into_bytes())
-}
-
-fn escape_xml_attr(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            _ => out.push(ch),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

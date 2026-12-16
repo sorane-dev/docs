@@ -11,7 +11,6 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{EditorState, InputEvent};
@@ -24,9 +23,8 @@ use crate::ext::*;
 use crate::shell::editor::BaseEditor;
 pub use crate::shell::markdown_split::MarkdownViewMode;
 pub(crate) use crate::shell::markdown_split::{
-    DEFAULT_SPLIT_RATIO, MarkdownModeBarOptions, MarkdownSplitHostRef,
-    SOURCE_TO_VISUAL_DEBOUNCE_MS, SectionSpan, SourceDialect, SplitViewCallbacks, SyncAuthority,
-    VISUAL_TO_SOURCE_DEBOUNCE_MS, clamp_split_ratio, law_section_spans,
+    DEFAULT_SPLIT_RATIO, MarkdownModeBarOptions, MarkdownSplitHostRef, SectionSpan,
+    SourceDialect, SplitViewCallbacks, SyncAuthority, clamp_split_ratio, law_section_spans,
     multi_source_highlighter_factory, section_for_line,
 };
 
@@ -401,7 +399,7 @@ impl BaseEditor {
         self.enter_markdown_view_mode(MarkdownViewMode::Split, window, cx);
     }
 
-    fn enter_markdown_view_mode(
+    pub(crate) fn enter_markdown_view_mode(
         &mut self,
         mode: MarkdownViewMode,
         window: &mut Window,
@@ -630,30 +628,26 @@ impl BaseEditor {
     }
 
     fn schedule_source_to_visual_sync(&mut self, cx: &mut Context<Self>) {
-        let Some((expected_gen, source_editor)) = self
+        let Some(expected_gen) = self
             .doc_state()
             .and_then(|s| s.markdown_source.as_ref())
-            .map(|ms| (ms.sync_generation, ms.editor.entity_id()))
+            .map(|ms| ms.sync_generation)
         else {
             return;
         };
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(SOURCE_TO_VISUAL_DEBOUNCE_MS))
-                .await;
-            let _ = this.update(cx, |editor, cx| {
-                let should_sync = editor
+        crate::shell::markdown_split::spawn_debounced_source_sync(
+            |editor, generation| {
+                editor
                     .doc_state()
                     .and_then(|s| s.markdown_source.as_ref())
-                    .is_some_and(|ms| {
-                        ms.dirty && ms.sync_generation == expected_gen && ms.editor.entity_id() == source_editor
-                    });
-                if should_sync {
-                    let _ = editor.sync_markdown_source_if_dirty(cx);
-                }
-            });
-        })
-        .detach();
+                    .is_some_and(|ms| ms.dirty && ms.sync_generation == generation)
+            },
+            |editor, cx| {
+                let _ = editor.sync_markdown_source_if_dirty(cx);
+            },
+            expected_gen,
+            cx,
+        );
     }
 
     fn schedule_visual_to_source_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -664,26 +658,25 @@ impl BaseEditor {
         else {
             return;
         };
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(VISUAL_TO_SOURCE_DEBOUNCE_MS))
-                .await;
-            let _ = this.update_in(cx, |editor, window, cx| {
-                let should_sync = editor
+        crate::shell::markdown_split::spawn_debounced_visual_sync(
+            |editor, generation| {
+                editor
                     .doc_state()
                     .and_then(|s| s.markdown_source.as_ref())
                     .is_some_and(|ms| {
                         ms.mode == MarkdownViewMode::Split
                             && ms.visual_dirty
                             && !ms.dirty
-                            && ms.sync_generation == expected_gen
-                    });
-                if should_sync {
-                    editor.sync_visual_to_markdown_source(window, cx);
-                }
-            });
-        })
-        .detach();
+                            && ms.sync_generation == generation
+                    })
+            },
+            |editor, window, cx| {
+                editor.sync_visual_to_markdown_source(window, cx);
+            },
+            expected_gen,
+            window,
+            cx,
+        );
     }
 
     fn scroll_visual_to_paragraph_preserving_focus(

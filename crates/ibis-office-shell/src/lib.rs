@@ -253,6 +253,7 @@ pub(crate) mod modify_password;
 pub mod password_window;
 pub mod icons;
 pub mod palette;
+pub mod compatibility_panel;
 #[cfg(target_os = "macos")]
 pub mod macos_menu;
 pub mod menu_bar;
@@ -264,8 +265,6 @@ pub mod open_documents;
 pub mod dock_menu;
 pub mod live_access;
 pub mod assistant_access;
-#[cfg(not(target_family = "wasm"))]
-pub mod xml_preview;
 #[cfg(not(target_family = "wasm"))]
 pub mod folder_access;
 #[cfg(not(target_family = "wasm"))]

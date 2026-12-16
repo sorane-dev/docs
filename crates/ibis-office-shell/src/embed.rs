@@ -8,7 +8,8 @@
 //! event (`www/main.ts`: `ibisOfficeEmbedAction`), which does the closing or
 //! the saving itself. The desktop apps have neither button.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 #[cfg(target_arch = "wasm32")]
 use gpui_kit::*;
@@ -91,6 +92,7 @@ static VIEW_ONLY: AtomicBool = AtomicBool::new(false);
 static SHOW_MENU_BAR: AtomicBool = AtomicBool::new(true);
 static SHOW_TOOL_BAR: AtomicBool = AtomicBool::new(true);
 static PHONE_VIEWER: AtomicBool = AtomicBool::new(false);
+static EMBEDDED_FRAME: AtomicBool = AtomicBool::new(false);
 #[cfg(target_family = "wasm")]
 static PHONE_EDITOR: AtomicBool = AtomicBool::new(false);
 static FONT_PROMPT: AtomicBool = AtomicBool::new(true);
@@ -184,6 +186,15 @@ pub fn show_tool_bar() -> bool {
     SHOW_TOOL_BAR.load(Ordering::Relaxed)
 }
 
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn set_embedded_frame(embedded: bool) {
+    EMBEDDED_FRAME.store(embedded, Ordering::Relaxed);
+}
+
+pub fn is_embedded_mode() -> bool {
+    is_view_only() || show_close() || show_download() || EMBEDDED_FRAME.load(Ordering::Relaxed)
+}
+
 /// Parse URL query parameters (`?view=1`, `?menuBar=0`, `?toolBar=0`, `?close=1`, `?download=1`)
 /// using the exact default rules of `www/main.ts` (`menuBar` and `toolBar` default to `true` even when `view=1`).
 #[allow(dead_code)]
@@ -204,6 +215,141 @@ pub fn resolve_embed_query_options(query: &str) -> (bool, bool, bool, bool, bool
     let menu_bar = get("menuBar").or_else(|| get("menubar")).unwrap_or(true);
     let tool_bar = get("toolBar").or_else(|| get("toolbar")).unwrap_or(true);
     (close, download, view, menu_bar, tool_bar)
+}
+
+/// Initial Markdown view mode requested by URL query (`?md=visual|split|source` or `?split=0|1`)
+/// or `window.ibisOfficeOptions.md`. `Auto` keeps the existing default (`Visual` when `view=1`,
+/// otherwise `Split` on desktop/web standalone).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum InitialMarkdownMode {
+    Auto = 0,
+    Visual = 1,
+    Split = 2,
+    Source = 3,
+}
+
+impl InitialMarkdownMode {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Visual,
+            2 => Self::Split,
+            3 => Self::Source,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "visual" | "preview" => Self::Visual,
+            "split" => Self::Split,
+            "source" => Self::Source,
+            _ => Self::Auto,
+        }
+    }
+}
+
+static INITIAL_MD_MODE: AtomicU8 = AtomicU8::new(0);
+static BRAND_LABEL: RwLock<Option<String>> = RwLock::new(None);
+static BRAND_URL: RwLock<Option<String>> = RwLock::new(None);
+
+const MAX_BRAND_LABEL_CHARS: usize = 40;
+
+/// Set the initial Markdown view mode (`"visual"`, `"split"`, `"source"`, or `""` for auto).
+/// Called by `www/main.ts` before `run`.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn set_markdown_initial_mode(mode: &str) {
+    INITIAL_MD_MODE.store(InitialMarkdownMode::parse(mode) as u8, Ordering::Relaxed);
+}
+
+pub fn initial_markdown_mode() -> InitialMarkdownMode {
+    InitialMarkdownMode::from_u8(INITIAL_MD_MODE.load(Ordering::Relaxed))
+}
+
+/// Parse `?md=visual|split|source` or `?split=0|1` from a query string.
+#[allow(dead_code)]
+pub fn resolve_markdown_mode_query(query: &str) -> InitialMarkdownMode {
+    let q = query.strip_prefix('?').unwrap_or(query);
+    let mut split_flag: Option<bool> = None;
+    for pair in q.split('&').filter(|s| !s.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if k == "md" {
+            let parsed = InitialMarkdownMode::parse(v);
+            if parsed != InitialMarkdownMode::Auto || v.trim().eq_ignore_ascii_case("auto") {
+                return parsed;
+            }
+        } else if k == "split" {
+            split_flag = Some(!matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"));
+        }
+    }
+    match split_flag {
+        Some(false) => InitialMarkdownMode::Visual,
+        Some(true) => InitialMarkdownMode::Split,
+        None => InitialMarkdownMode::Auto,
+    }
+}
+
+/// Sanitize a custom menu-bar brand label: strip control chars, collapse whitespace, cap length.
+pub fn sanitize_brand_label(raw: &str) -> Option<String> {
+    let mut collapsed = String::new();
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_space {
+                collapsed.push(' ');
+                prev_space = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let capped: String = trimmed.chars().take(MAX_BRAND_LABEL_CHARS).collect();
+    Some(capped)
+}
+
+/// Sanitize a custom brand click URL: allow `http://`, `https://`, or relative `/...` (not `//`).
+pub fn sanitize_brand_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || (trimmed.starts_with('/') && !trimmed.starts_with("//"))
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+/// Set custom menu-bar brand label and optional click URL (empty string clears).
+/// Called by `www/main.ts` before `run`.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn set_brand_options(label: &str, url: &str) {
+    if let Ok(mut guard) = BRAND_LABEL.write() {
+        *guard = sanitize_brand_label(label);
+    }
+    if let Ok(mut guard) = BRAND_URL.write() {
+        *guard = sanitize_brand_url(url);
+    }
+}
+
+pub fn brand_label() -> Option<String> {
+    BRAND_LABEL.read().ok().and_then(|g| g.clone())
+}
+
+pub fn brand_url() -> Option<String> {
+    BRAND_URL.read().ok().and_then(|g| g.clone())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -389,5 +535,38 @@ mod tests {
 
         // Reset defaults
         set_embed_options(false, false, false, true, true);
+    }
+
+    #[test]
+    fn markdown_mode_query_and_brand_sanitization() {
+        assert_eq!(resolve_markdown_mode_query(""), InitialMarkdownMode::Auto);
+        assert_eq!(resolve_markdown_mode_query("?md=visual"), InitialMarkdownMode::Visual);
+        assert_eq!(resolve_markdown_mode_query("?md=preview"), InitialMarkdownMode::Visual);
+        assert_eq!(resolve_markdown_mode_query("?md=split"), InitialMarkdownMode::Split);
+        assert_eq!(resolve_markdown_mode_query("?md=source"), InitialMarkdownMode::Source);
+        assert_eq!(resolve_markdown_mode_query("?split=0"), InitialMarkdownMode::Visual);
+        assert_eq!(resolve_markdown_mode_query("?split=1"), InitialMarkdownMode::Split);
+        assert_eq!(resolve_markdown_mode_query("?split=0&md=split"), InitialMarkdownMode::Split);
+
+        set_markdown_initial_mode("visual");
+        assert_eq!(initial_markdown_mode(), InitialMarkdownMode::Visual);
+        set_markdown_initial_mode("");
+        assert_eq!(initial_markdown_mode(), InitialMarkdownMode::Auto);
+
+        assert_eq!(sanitize_brand_label("  デジタル庁 \n\t ").as_deref(), Some("デジタル庁"));
+        assert_eq!(sanitize_brand_label("   \u{0007} "), None);
+        assert_eq!(sanitize_brand_label(&"あ".repeat(60)).map(|s| s.chars().count()), Some(40));
+
+        assert_eq!(sanitize_brand_url("https://pp2026.sorane.dev/").as_deref(), Some("https://pp2026.sorane.dev/"));
+        assert_eq!(sanitize_brand_url("/docs").as_deref(), Some("/docs"));
+        assert_eq!(sanitize_brand_url("//evil.example"), None);
+        assert_eq!(sanitize_brand_url("javascript:alert(1)"), None);
+
+        set_brand_options("デジタル庁", "https://www.digital.go.jp/");
+        assert_eq!(brand_label().as_deref(), Some("デジタル庁"));
+        assert_eq!(brand_url().as_deref(), Some("https://www.digital.go.jp/"));
+        set_brand_options("", "");
+        assert_eq!(brand_label(), None);
+        assert_eq!(brand_url(), None);
     }
 }

@@ -3489,6 +3489,12 @@ xlsx.verifiable-credential.tab-verify	Verify
 xlsx.verifiable-credential.template	Template
 xlsx.verifiable-credential.template-pid	PID (identity)
 xlsx.verifiable-credential.template-mdl	mDL (driving licence)
+xlsx.verifiable-credential.template-employee	Employee ID
+xlsx.verifiable-credential.template-enrollment	Enrollment certificate
+xlsx.verifiable-credential.template-completion	Completion certificate
+xlsx.verifiable-credential.template-mynumber	My Number Card
+xlsx.verifiable-credential.template-drivers-license	Driver's licence
+xlsx.verifiable-credential.template-passport	Passport
 xlsx.verifiable-credential.template-applied	The template is on the sheet.
 xlsx.verifiable-credential.claim-name	Claim name
 xlsx.verifiable-credential.bind-selective	Disclose the selection selectively

@@ -820,7 +820,7 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
             "--" => files_only = true,
             // The Finder of old macOS passed `-psn_<number>` to a program it started: not an option and not a file.
             _ if arg.starts_with("-psn_") => {}
-            "--read-only" => args.read_only = true,
+            "--read-only" | "--view" => args.read_only = true,
             "--background" => args.background = true,
             "--slide" => args.slide = Some(value()?.parse().map_err(|_| "--slide needs a slide number".to_string())?),
             "--export" => args.export = Some(value()?),
@@ -1863,7 +1863,18 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                             "J-LandXML has no visible TIN faces or alignment elements",
                         ))
                     }
-                    Ok(None) => ibis_formats::cad::to_svg(&raw_data),
+                    Ok(None) => {
+                        if let Some(id) = ibis_formats::format_registry::non_svg_format_id(
+                            ext.as_deref(),
+                            &raw_data,
+                        ) {
+                            Err(ibis_formats::Error::new(format!(
+                                "Format '{id}' does not support SVG export"
+                            )))
+                        } else {
+                            ibis_formats::cad::to_svg(&raw_data)
+                        }
+                    }
                 }
             }
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1892,9 +1903,34 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 let res = ibis_formats::access::to_markdown(&raw_data);
                 Some(res)
             } else if !matches!(ext.as_deref(), Some("md" | "markdown")) {
-                ibis_formats::format_registry::extract_registered(ext.as_deref(), &raw_data)
-                    .map(|opt| opt.map(|extracted| extracted.markdown))
-                    .transpose()
+                match ibis_formats::format_registry::extract_registered(ext.as_deref(), &raw_data) {
+                    Ok(Some(extracted)) => Some(Ok(extracted.markdown)),
+                    Ok(None) if ext.as_deref() == Some("xml") => {
+                        match ibis_lawtext::input_to_markdown(&raw_data)
+                            .map_err(|e| ibis_formats::Error::new(e.to_string()))
+                        {
+                            Ok(Some(md)) => Some(Ok(md)),
+                            Ok(None)
+                                if raw_data
+                                    .strip_prefix(b"\xef\xbb\xbf")
+                                    .unwrap_or(&raw_data)
+                                    .iter()
+                                    .copied()
+                                    .find(|b| !b.is_ascii_whitespace())
+                                    == Some(b'<') =>
+                            {
+                                Some(ibis_formats::structured_preview::to_markdown(
+                                    "xml",
+                                    &raw_data,
+                                ))
+                            }
+                            Ok(None) => None,
+                            Err(e) => Some(Err(e)),
+                        }
+                    }
+                    Ok(None) => None,
+                    Err(e) => Some(Err(e)),
+                }
             } else {
                 None
             };
@@ -2810,6 +2846,7 @@ pub fn run_native() {
             let read_only = args.read_only;
             open_window_with(cx, move |editor, window, cx| {
                 editor.read_only = read_only;
+                editor.locked_read_only = read_only;
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 if let Some(socket) = assistant_socket {
                     shell::assistant_socket::start(socket, editor, window, cx);
@@ -3571,7 +3608,8 @@ mod web {
         let _ = ibis_formats::register_pdf_banner_font("IBM Plex Sans", UI_FONT.to_vec(), 0);
         let app = Application::with_platform(platform)
             .with_http_client(http_client)
-            .with_assets(crate::shell::icons::Assets::new(asset_base.unwrap_or_default()));
+            .with_assets(crate::shell::icons::Assets::new(asset_base.unwrap_or_default()))
+            .with_svg_fonts(font_data.clone());
         app.text_system().add_fonts(font_data).map_err(|err| JsValue::from_str(&format!("Could not load the UI font: {err}")))?;
         let handle = app.run_embedded(|cx| {
             // The letters of hi, th, ar and he (K0129 Q3): the browser has no fonts of its own.

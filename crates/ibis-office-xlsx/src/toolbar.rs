@@ -1125,13 +1125,13 @@ impl BaseEditor {
     pub(crate) fn export_html(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_cell_edit(cx);
         let index = self.presentation().slide_index(self.current_slide).unwrap_or(0);
-        let html = match crate::sheet_html::sheet_to_html(self.presentation(), index) {
+        let html = match ibis_formats::html_export::export_sheet_html(self.presentation(), index) {
             Ok(html) => html,
-            Err(crate::sheet_html::SheetHtmlError::TooLarge { .. }) => {
+            Err(ibis_formats::html_export::SheetHtmlError::TooLarge { .. }) => {
                 self.status = Some(crate::shell::i18n::text("_xlsx.html-export-too-large"));
                 return cx.notify();
             }
-            Err(crate::sheet_html::SheetHtmlError::NoSheet) => return,
+            Err(ibis_formats::html_export::SheetHtmlError::NoSheet) => return,
         };
         let stem = self.name_parts().0;
         let name = format!("{}.html", if stem.is_empty() { "Sheet1" } else { stem.as_str() });
@@ -1165,7 +1165,7 @@ impl BaseEditor {
             let _ = html;
             let presentation = self.presentation().clone();
             self.html_with_pictures(
-                move |raster| crate::sheet_html::sheet_to_html_with(&presentation, index, raster).unwrap_or_default(),
+                move |raster| ibis_formats::html_export::export_sheet_html_with(&presentation, index, raster).unwrap_or_default(),
                 move |this, html, window, cx| {
                     // A host that keeps the files takes the export in its file window; else it is downloaded.
                     if !this.browser_export(name.clone(), "text/html;charset=utf-8", html.into_bytes(), window, cx) {
@@ -5166,20 +5166,9 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
                 .on(|this, window, cx| this.open_prefill_preview(window, cx))
                 .into(),
         );
-        data.push(
-            MenuItem::tr("xlsx.sd-jwt")
-                .icon("verified_user")
-                .on(|this, window, cx| {
-                    this.open_sd_jwt_panel(window, cx);
-                })
-                .into(),
-        );
     }
     menus.connect("xlsx.prefill.title", |this, window, cx| {
         this.open_prefill_preview(window, cx)
-    });
-    menus.connect("xlsx.sd-jwt", |this, window, cx| {
-        this.open_sd_jwt_panel(window, cx);
     });
     let sel_pane_open = editor.sheet_state().is_some_and(|s| s.panels.selection_pane.is_some());
     menus.items_mut(crate::shell::chrome::MenuId::Format).push(

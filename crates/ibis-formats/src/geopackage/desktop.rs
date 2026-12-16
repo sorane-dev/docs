@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
-use std::fmt::Write;
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags, config::DbConfig, types::ValueRef};
 
-use super::{MAX_DRAW_LAYERS, MAX_LAYERS, MAX_ROWS, MAX_VERTICES, cell, format_crs, geometry};
+use super::{
+    GeoPackageContentEntry, GeoPackageLayerRaw, GeoPackageSnapshotRaw, MAX_DRAW_LAYERS,
+    MAX_LAYERS, MAX_ROWS, render_raw_snapshot,
+};
 use crate::Error;
-use crate::gis::{GisDataset, GisFeature, dataset_to_svg};
 
 const MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_BLOB_BYTES: usize = 512 * 1024;
@@ -18,6 +19,11 @@ fn error(message: impl std::fmt::Display) -> Error {
 }
 
 pub(super) fn preview(data: &[u8]) -> Result<(String, Option<String>), Error> {
+    let snapshot = inspect_snapshot(data)?;
+    render_raw_snapshot(&snapshot)
+}
+
+pub(super) fn inspect_snapshot(data: &[u8]) -> Result<GeoPackageSnapshotRaw, Error> {
     if data.len() > MAX_FILE_BYTES {
         return Err(error("file exceeds the 256 MiB preview limit"));
     }
@@ -43,84 +49,60 @@ pub(super) fn preview(data: &[u8]) -> Result<(String, Option<String>), Error> {
          ORDER BY c.table_name LIMIT 129",
         )
         .map_err(error)?;
-    let mut contents = statement.query([]).map_err(error)?;
-    let mut markdown = String::from(
-        "# GeoPackage プレビュー\n\n| テーブル | 識別名 | 種別 | 座標参照系 | 登録範囲 (min X, min Y, max X, max Y) |\n| --- | --- | --- | --- | --- |\n",
-    );
-    let mut layers = Vec::new();
+    let mut content_rows = statement.query([]).map_err(error)?;
+    let mut contents = Vec::new();
+    let mut candidate_layers = Vec::new();
     for _ in 0..MAX_LAYERS {
-        let Some(row) = contents.next().map_err(error)? else {
+        let Some(row) = content_rows.next().map_err(error)? else {
             break;
         };
-        let name: &str = row.get_ref(0).map_err(error)?.as_str().map_err(error)?;
-        let kind: &str = row.get_ref(1).map_err(error)?.as_str().map_err(error)?;
+        let name = row.get_ref(0).map_err(error)?.as_str().map_err(error)?.to_owned();
+        let kind = row.get_ref(1).map_err(error)?.as_str().map_err(error)?.to_owned();
         let identifier: Option<String> = row.get(2).map_err(error)?;
-        let id: Option<i64> = row.get(3).map_err(error)?;
+        let srs_id: Option<i64> = row.get(3).map_err(error)?;
         let authority: Option<String> = row.get(4).map_err(error)?;
         let code: Option<i64> = row.get(5).map_err(error)?;
-        let crs = format_crs(id, authority.as_deref(), code);
         let bounds = [6, 7, 8, 9].map(|column| row.get::<_, f64>(column).ok());
-        let extent = match bounds {
-            [Some(x1), Some(y1), Some(x2), Some(y2)] => format!("{x1}, {y1}, {x2}, {y2}"),
-            _ => "—".to_owned(),
-        };
-        let _ = writeln!(
-            markdown,
-            "| {} | {} | {} | {crs} | {extent} |",
-            cell(name),
-            cell(identifier.as_deref().unwrap_or_default()),
-            cell(kind)
-        );
-        if kind == "features" && layers.len() < MAX_DRAW_LAYERS && name.len() <= 1024 {
-            layers.push((name.to_owned(), id));
+        if kind == "features" && candidate_layers.len() < MAX_DRAW_LAYERS && name.len() <= 1024 {
+            candidate_layers.push((name.clone(), srs_id));
+        }
+        contents.push(GeoPackageContentEntry {
+            name,
+            kind,
+            identifier,
+            srs_id,
+            authority,
+            code,
+            bounds,
+        });
+    }
+    let contents_truncated = content_rows.next().map_err(error)?.is_some();
+    let mut layers = Vec::with_capacity(candidate_layers.len());
+    for (name, srs_id) in candidate_layers {
+        match layer(&database, &name) {
+            Ok((geometry_type, blobs, truncated)) => layers.push(GeoPackageLayerRaw {
+                name,
+                srs_id,
+                geometry_type: Some(geometry_type),
+                error: false,
+                blobs,
+                truncated,
+            }),
+            Err(_) => layers.push(GeoPackageLayerRaw {
+                name,
+                srs_id,
+                geometry_type: None,
+                error: true,
+                blobs: Vec::new(),
+                truncated: false,
+            }),
         }
     }
-    if contents.next().map_err(error)?.is_some() {
-        let _ = writeln!(
-            markdown,
-            "\nレイヤー一覧は先頭の最大 {MAX_LAYERS} 件を表示しています。"
-        );
-    }
-    for (name, id) in layers {
-        match layer(&database, &name, id) {
-            Ok((dataset, geometry_type, skipped, truncated)) if !dataset.features.is_empty() => {
-                let count = dataset.features.len();
-                let svg = dataset_to_svg(&dataset)?;
-                let _ = writeln!(
-                    markdown,
-                    "\n平面図は **{}**（{}）の {count} 地物を元の座標系で表示しています。",
-                    cell(&name),
-                    cell(&geometry_type)
-                );
-                if skipped > 0 {
-                    let _ = writeln!(
-                        markdown,
-                        "空・未対応・上限を超えるジオメトリを {skipped} 件省略しました。"
-                    );
-                }
-                if truncated {
-                    let _ = writeln!(
-                        markdown,
-                        "表示は先頭の最大 {MAX_ROWS} 地物または {MAX_VERTICES} 頂点までです。"
-                    );
-                }
-                return Ok((markdown, Some(svg)));
-            }
-            Ok(_) => {}
-            Err(_) => {
-                let _ = writeln!(
-                    markdown,
-                    "\n**{}** のジオメトリを読み込めませんでした。",
-                    cell(&name)
-                );
-            }
-        }
-    }
-    let _ = writeln!(
-        markdown,
-        "\n候補の先頭 {MAX_DRAW_LAYERS} ベクターレイヤーに表示できる地物がありません。タイルと属性テーブルは一覧に表示します。"
-    );
-    Ok((markdown, None))
+    Ok(GeoPackageSnapshotRaw {
+        contents,
+        contents_truncated,
+        layers,
+    })
 }
 
 fn identifier(name: &str) -> String {
@@ -130,8 +112,7 @@ fn identifier(name: &str) -> String {
 fn layer(
     database: &Connection,
     name: &str,
-    srs_id: Option<i64>,
-) -> Result<(GisDataset, String, usize, bool), Error> {
+) -> Result<(String, Vec<Option<Vec<u8>>>, bool), Error> {
     // Metadata names are parameters until they have to be used as identifiers.
     let (column, geometry_type): (String, String) = database
         .query_row(
@@ -154,32 +135,24 @@ fn layer(
         ))
         .map_err(error)?;
     let mut rows = statement.query([]).map_err(error)?;
-    let mut dataset = GisDataset::default();
-    let mut vertices = MAX_VERTICES;
-    let mut skipped = 0;
+    let mut blobs = Vec::new();
     for _ in 0..MAX_ROWS {
         let Some(row) = rows.next().map_err(error)? else {
             break;
         };
-        let decoded = match row.get_ref(0).map_err(error)? {
-            ValueRef::Blob(blob) => geometry(blob, srs_id, &mut vertices),
+        let blob = match row.get_ref(0).map_err(error)? {
+            ValueRef::Blob(blob) => Some(blob.to_vec()),
             _ => None,
         };
-        match decoded {
-            Some(geometries) if !geometries.is_empty() => dataset.features.push(GisFeature {
-                geometries,
-                ..GisFeature::default()
-            }),
-            _ => skipped += 1,
-        }
+        blobs.push(blob);
     }
     let truncated = rows.next().map_err(error)?.is_some();
-    Ok((dataset, geometry_type, skipped, truncated))
+    Ok((geometry_type, blobs, truncated))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::geopackage::geometry;
     use crate::gis::GisGeometry;
 
     #[test]
@@ -228,5 +201,38 @@ mod tests {
             ])]),
         );
         assert_eq!(budget, 0);
+    }
+
+    #[test]
+    fn desktop_preview_matches_web_render_snapshot_exactly() {
+        use base64::Engine as _;
+        let data = include_bytes!("../../tests/data/preview.gpkg");
+        let raw = super::inspect_snapshot(data).unwrap();
+        let payload = crate::geopackage::GeoPackageSnapshotPayload {
+            contents: raw.contents.clone(),
+            contents_truncated: raw.contents_truncated,
+            layers: raw
+                .layers
+                .iter()
+                .map(|layer| crate::geopackage::GeoPackageLayerPayload {
+                    name: layer.name.clone(),
+                    srs_id: layer.srs_id,
+                    geometry_type: layer.geometry_type.clone(),
+                    error: layer.error,
+                    blobs: layer
+                        .blobs
+                        .iter()
+                        .map(|b| {
+                            b.as_ref()
+                                .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+                        })
+                        .collect(),
+                    truncated: layer.truncated,
+                })
+                .collect(),
+        };
+        let web_rendered = crate::geopackage::render_snapshot(&payload).unwrap();
+        let desktop_rendered = super::preview(data).unwrap();
+        assert_eq!(desktop_rendered, web_rendered);
     }
 }

@@ -5,12 +5,76 @@
 //! word not known, its suggestions and the buttons 変更, すべて変更, 無視,
 //! すべて無視, 辞書に追加. What a format does with a button is given in
 //! [`SpellActions`]; where the words are and how they are changed stays with the format.
+use std::collections::HashSet;
+
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use crate::palette::rgb;
 
 use crate::chrome::SidebarPanel;
 use crate::editor::BaseEditor;
+
+/// 形式横断で共有するスペルチェックパネルの状態機械。
+#[derive(Clone, Debug)]
+pub struct SpellState<I> {
+    pub issues: Vec<I>,
+    pub current: usize,
+    /// Words skipped for this check (すべて無視).
+    pub ignored: HashSet<String>,
+    pub suggestions: Vec<String>,
+}
+
+impl<I> SpellState<I> {
+    pub fn new(issues: Vec<I>, ignored: HashSet<String>) -> Self {
+        Self { issues, current: 0, ignored, suggestions: Vec::new() }
+    }
+
+    pub fn current_issue(&self) -> Option<&I> {
+        self.issues.get(self.current)
+    }
+
+    pub fn step_index(&self, forward: bool) -> Option<usize> {
+        let n = self.issues.len();
+        if n == 0 {
+            return None;
+        }
+        Some(if forward { (self.current + 1) % n } else { (self.current + n - 1) % n })
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.current = 0;
+        self.suggestions.clear();
+    }
+
+    pub fn set_at(&mut self, index: usize, suggestions: Vec<String>) {
+        self.current = index;
+        self.suggestions = suggestions;
+    }
+
+    pub fn clamped_index(&self, near: usize) -> usize {
+        near.min(self.issues.len().saturating_sub(1))
+    }
+
+    pub fn ignore_word(&mut self, word: String, all: bool) -> usize {
+        let at = self.current;
+        if all {
+            self.ignored.insert(word);
+        } else if self.current < self.issues.len() {
+            self.issues.remove(self.current);
+        }
+        at
+    }
+
+    pub fn view<'a>(&'a self, prefix: &'static str, word: Option<&'a str>) -> SpellView<'a> {
+        SpellView {
+            prefix,
+            current: self.current,
+            total: self.issues.len(),
+            word,
+            suggestions: &self.suggestions,
+        }
+    }
+}
 
 type Act = fn(&mut BaseEditor, &mut Window, &mut Context<BaseEditor>);
 

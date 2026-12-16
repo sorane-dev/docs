@@ -849,8 +849,10 @@ pub struct BaseEditor {
     pub repair_report: Option<ibis_formats::repair::RepairReport>,
     /// The open file was read from an old binary format (.xls, .ppt, .doc) and not yet saved in a current one: the compatibility bar is shown.
     pub opened_from_legacy: bool,
-    /// Whether this document is opened in read-only / viewing mode (--read-only or ?view=1).
+    /// Whether this document is opened in read-only / viewing mode (--read-only, --view, ?view=1, or toggled).
     pub read_only: bool,
+    /// True when launched in viewing mode (?view=1, --read-only, --view) so editing cannot be re-enabled.
+    pub locked_read_only: bool,
     vsdx_viewer: bool,
     pub(crate) visio_draft: bool,
     pub(crate) resumable_visio: std::sync::OnceLock<bool>,
@@ -1314,10 +1316,8 @@ impl BaseEditor {
             is_repaired: false,
             repair_summary: None,
             repair_report: None,
-            #[cfg(target_arch = "wasm32")]
             read_only: crate::embed::is_view_only(),
-            #[cfg(not(target_arch = "wasm32"))]
-            read_only: false,
+            locked_read_only: crate::embed::is_view_only(),
             #[cfg(any(target_os = "android", target_os = "ios", target_family = "wasm"))]
             phone_editing: false,
             #[cfg(any(target_os = "android", target_os = "ios", target_family = "wasm"))]
@@ -1442,7 +1442,49 @@ impl BaseEditor {
     }
 
     pub(crate) fn file_is_read_only(&self) -> bool {
-        self.read_only || self.standard_read_only || self.structured_preview || self.is_fixed_layout_read_only() || self.is_foreign_read_only() || self.is_xdw() || self.is_csv_streaming || self.is_xlsx_mark_as_final() || self.is_modify_locked()
+        self.read_only || self.locked_read_only || crate::embed::is_view_only() || self.standard_read_only || self.structured_preview || self.is_fixed_layout_read_only() || self.is_foreign_read_only() || self.is_xdw() || self.is_csv_streaming || self.is_xlsx_mark_as_final() || self.is_modify_locked()
+    }
+
+    pub(crate) fn sync_document_read_only(&mut self) {
+        let model_read_only = self.phone_view_only()
+            || self.read_only
+            || self.locked_read_only
+            || crate::embed::is_view_only()
+            || self.standard_read_only
+            || self.structured_preview
+            || self.is_foreign_read_only()
+            || self.is_fixed_layout_read_only()
+            || self.host.read_only.is_some();
+        self.document.set_read_only(model_read_only);
+    }
+
+    /// True when the user can toggle between editing and viewing mode (disabled when launched with `?view=1`, `--view`, or `--read-only`).
+    pub fn can_toggle_view_read_only(&self) -> bool {
+        !self.locked_read_only
+            && !crate::embed::is_view_only()
+            && self.host.read_only.is_none()
+            && !self.standard_read_only
+            && !self.structured_preview
+            && !self.is_foreign_read_only()
+            && !self.is_fixed_layout_read_only()
+            && !self.is_xdw()
+            && !self.is_csv_streaming
+            && !self.is_xlsx_mark_as_final()
+            && !self.is_modify_locked()
+    }
+
+    /// Toggle viewing (read-only) mode from the View menu when not locked at launch.
+    pub fn toggle_view_read_only(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_toggle_view_read_only() {
+            return;
+        }
+        let next = !self.read_only;
+        if next {
+            self.commit_pending_edit(window, cx);
+        }
+        self.read_only = next;
+        self.sync_document_read_only();
+        cx.notify();
     }
 
     fn is_fixed_layout_read_only(&self) -> bool {
@@ -1536,8 +1578,7 @@ impl BaseEditor {
             self.stop_read_aloud(cx);
         }
         self.phone_view_only = viewing;
-        let model_read_only = viewing || self.read_only || self.standard_read_only || self.structured_preview || self.is_foreign_read_only();
-        self.document.set_read_only(model_read_only);
+        self.sync_document_read_only();
     }
 
     /// Whether the open file is a DocuWorks or Visio document (shown, never edited or saved).
@@ -1907,7 +1948,7 @@ impl BaseEditor {
         // fitted to the width without it): `FormatEditor::sidebar_on_request`.
         self.sidebar_open = !self.is_read_only() && !with_format!(self, sidebar_on_request());
         self.document = Document::new(presentation);
-        self.document.set_read_only(self.read_only || self.phone_view_only() || self.is_fixed_layout_read_only());
+        self.sync_document_read_only();
         self.reflow_chains_on_load();
         self.document_memory = Default::default();
         self.source = None;
@@ -2180,7 +2221,10 @@ impl BaseEditor {
     pub(crate) fn open_file_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(not(target_family = "wasm"))]
         {
-            let extensions = ibis_formats::Kind::OPENABLE_EXTENSIONS.iter().copied();
+            let extensions = ibis_formats::Kind::OPENABLE_EXTENSIONS
+                .iter()
+                .copied()
+                .chain(ibis_formats::production_image::DIALOG_ONLY_EXTENSIONS.iter().copied());
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             let extensions = extensions
                 .chain(Self::ANALYSIS_LOG_EXTENSIONS.iter().copied())
@@ -2643,51 +2687,35 @@ impl BaseEditor {
                     Ok((opened, None))
                 }
                 Ok(Some(CommonOpen::StructuredPreview(opened))) => {
-                    if let Some(ext) = extension {
-                        let modes = Self::available_structured_modes(ext, &data);
-                        if modes.contains(&crate::structured_code_view::StructuredViewMode::Table) {
-                            let source = crate::structured_code_view::StructuredSource {
-                                name: name.clone(),
-                                extension: ext.to_string(),
-                                bytes: std::sync::Arc::new(data),
-                                document_preview: None,
-                                available_modes: modes,
-                                active_mode: crate::structured_code_view::StructuredViewMode::Table,
-                            };
-                            return this.update_in(cx, |this, window, cx| {
-                                if this.closed != closed || this.web.open_generation != generation {
-                                    return Err(cancelled());
-                                }
-                                this.open_structured_table_source(source, window, cx)
-                                    .map_err(|err| fail_open(this, &name, &err, cx))
-                            }).map_err(|_| cancelled())?;
-                        }
-                        if ibis_formats::structured_preview::code_tree::CodeFormat::from_extension(ext).is_some() {
-                            let source = crate::structured_code_view::StructuredSource {
-                                name: name.clone(),
-                                extension: ext.to_string(),
-                                bytes: std::sync::Arc::new(data),
-                                document_preview: None,
-                                available_modes: modes,
-                                active_mode: crate::structured_code_view::StructuredViewMode::Code,
-                            };
-                            return this.update_in(cx, |this, window, cx| {
-                                if this.closed != closed || this.web.open_generation != generation {
-                                    return Err(cancelled());
-                                }
-                                this.open_structured_code_view(source, window, cx)
-                                    .map_err(|err| fail_open(this, &name, &err, cx))
-                            }).map_err(|_| cancelled())?;
-                        }
-                        if modes.len() > 1 {
-                            structured_source = Some(crate::structured_code_view::StructuredSource {
-                                name: name.clone(),
-                                extension: ext.to_string(),
-                                bytes: std::sync::Arc::new(data),
-                                document_preview: None,
-                                available_modes: modes,
-                                active_mode: crate::structured_code_view::StructuredViewMode::Document,
-                            });
+                    if let Some(ext) = extension
+                        && let Some(source) = Self::select_structured_preview_target(
+                            name.clone(),
+                            ext,
+                            std::sync::Arc::new(data),
+                        )
+                    {
+                        match source.active_mode {
+                            crate::structured_code_view::StructuredViewMode::Table => {
+                                return this.update_in(cx, |this, window, cx| {
+                                    if this.closed != closed || this.web.open_generation != generation {
+                                        return Err(cancelled());
+                                    }
+                                    this.open_structured_table_source(source, window, cx)
+                                        .map_err(|err| fail_open(this, &name, &err, cx))
+                                }).map_err(|_| cancelled())?;
+                            }
+                            crate::structured_code_view::StructuredViewMode::Code => {
+                                return this.update_in(cx, |this, window, cx| {
+                                    if this.closed != closed || this.web.open_generation != generation {
+                                        return Err(cancelled());
+                                    }
+                                    this.open_structured_code_view(source, window, cx)
+                                        .map_err(|err| fail_open(this, &name, &err, cx))
+                                }).map_err(|_| cancelled())?;
+                            }
+                            crate::structured_code_view::StructuredViewMode::Document => {
+                                structured_source = Some(source);
+                            }
                         }
                     }
                     read_only_preview = true;
@@ -2885,6 +2913,7 @@ impl BaseEditor {
                         this.document.set_read_only(true);
                     }
                     this.web.device_file = device_file;
+                    let read_only_preview = read_only_preview || opened.source.is_format_preview();
                     if read_only_preview {
                         this.structured_preview = true;
                         this.document.set_read_only(true);
@@ -2906,7 +2935,7 @@ impl BaseEditor {
                     this.set_production_image_view(production_image, exposure);
                     this.image_provenance = image_provenance;
                     this.set_opened_source(std::sync::Arc::new(opened.source), production_image);
-                    if !is_tmpl && !production_image && opened_import.is_none() && !sqlite_workbook_import {
+                    if !is_tmpl && !production_image && opened_import.is_none() && !sqlite_workbook_import && !read_only_preview {
                         this.web.local_file_handle = handle;
                     }
                     // (A presentation opens without the speaker notes, as a new one does.)
@@ -2954,6 +2983,44 @@ impl BaseEditor {
             .text_color(theme.foreground)
             .child(crate::i18n::text("file.device-browser-processing"))
             .child(crate::i18n::text(save_message)))
+    }
+
+    pub(crate) fn select_structured_preview_target(
+        name: SharedString,
+        extension: &str,
+        bytes: std::sync::Arc<Vec<u8>>,
+    ) -> Option<crate::structured_code_view::StructuredSource> {
+        use crate::structured_code_view::{StructuredSource, StructuredViewMode};
+        use ibis_formats::structured_preview::code_tree::CodeFormat;
+        let available_modes = Self::available_structured_modes(extension, &bytes);
+        if available_modes.contains(&StructuredViewMode::Table) {
+            return Some(StructuredSource {
+                name,
+                extension: extension.to_string(),
+                bytes,
+                document_preview: None,
+                available_modes,
+                active_mode: StructuredViewMode::Table,
+            });
+        }
+        if CodeFormat::from_extension(extension).is_some() {
+            return Some(StructuredSource {
+                name,
+                extension: extension.to_string(),
+                bytes,
+                document_preview: None,
+                available_modes,
+                active_mode: StructuredViewMode::Code,
+            });
+        }
+        (available_modes.len() > 1).then(|| StructuredSource {
+            name,
+            extension: extension.to_string(),
+            bytes,
+            document_preview: None,
+            available_modes,
+            active_mode: StructuredViewMode::Document,
+        })
     }
 
     pub(crate) fn available_structured_modes(
@@ -3583,44 +3650,24 @@ impl BaseEditor {
                         };
                         if !loaded.xml_document_preview
                             && let Some(bytes) = loaded.structured_bytes.clone()
+                            && let Some(source) =
+                                Self::select_structured_preview_target(name.clone(), ext, bytes)
                         {
-                            let modes = Self::available_structured_modes(ext, &bytes);
-                            if modes.contains(&crate::structured_code_view::StructuredViewMode::Table) {
-                                let source = crate::structured_code_view::StructuredSource {
-                                    name: name.clone(),
-                                    extension: ext.to_string(),
-                                    bytes,
-                                    document_preview: None,
-                                    available_modes: modes,
-                                    active_mode: crate::structured_code_view::StructuredViewMode::Table,
-                                };
-                                let _ = this.open_structured_table_source(source, window, cx);
-                                this.watch.known = stamp_before_read;
-                                return;
-                            }
-                            if ibis_formats::structured_preview::code_tree::CodeFormat::from_extension(ext).is_some() {
-                                let source = crate::structured_code_view::StructuredSource {
-                                    name: name.clone(),
-                                    extension: ext.to_string(),
-                                    bytes,
-                                    document_preview: None,
-                                    available_modes: modes,
-                                    active_mode: crate::structured_code_view::StructuredViewMode::Code,
-                                };
-                                let _ = this.open_structured_code_view(source, window, cx);
-                                this.set_file_path(Some(path.clone()));
-                                this.watch.known = stamp_before_read;
-                                return;
-                            }
-                            if modes.len() > 1 {
-                                this.structured_source = Some(crate::structured_code_view::StructuredSource {
-                                    name: name.clone(),
-                                    extension: ext.to_string(),
-                                    bytes,
-                                    document_preview: None,
-                                    available_modes: modes,
-                                    active_mode: crate::structured_code_view::StructuredViewMode::Document,
-                                });
+                            match source.active_mode {
+                                crate::structured_code_view::StructuredViewMode::Table => {
+                                    let _ = this.open_structured_table_source(source, window, cx);
+                                    this.watch.known = stamp_before_read;
+                                    return;
+                                }
+                                crate::structured_code_view::StructuredViewMode::Code => {
+                                    let _ = this.open_structured_code_view(source, window, cx);
+                                    this.set_file_path(Some(path.clone()));
+                                    this.watch.known = stamp_before_read;
+                                    return;
+                                }
+                                crate::structured_code_view::StructuredViewMode::Document => {
+                                    this.structured_source = Some(source);
+                                }
                             }
                         }
                         this.load(loaded.presentation, name, window, cx);

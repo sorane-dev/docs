@@ -423,8 +423,9 @@ pub(crate) fn connection_from_upstream(
         }
         Service::Bedrock => {
             let aws_profile = conn.aws_profile.trim().to_string();
-            let region = crate::ai::aws::region_for_profile(
+            let region = crate::ai::aws::resolve_bedrock_region(
                 &conn.region,
+                &conn.base_url,
                 &aws_profile,
                 &crate::ai::aws::SystemSource,
             );
@@ -606,14 +607,16 @@ async fn stream_bedrock_converse(
     region: String,
     aws_profile: String,
     model: String,
+    upstream_id: Option<String>,
     body: String,
     on_delta: &mut impl FnMut(&str),
 ) -> Result<CompletionOutcome, String> {
-    stream_bedrock_converse_with_source(
+    stream_bedrock_converse_inner(
         base_url,
         region,
         aws_profile,
         model,
+        upstream_id,
         body,
         crate::ai::aws::SystemSource,
         on_delta,
@@ -621,7 +624,7 @@ async fn stream_bedrock_converse(
     .await
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(test, not(target_family = "wasm")))]
 async fn stream_bedrock_converse_with_source<S: crate::ai::aws::AwsSource + Send + 'static>(
     base_url: String,
     region: String,
@@ -631,10 +634,36 @@ async fn stream_bedrock_converse_with_source<S: crate::ai::aws::AwsSource + Send
     source: S,
     on_delta: &mut impl FnMut(&str),
 ) -> Result<CompletionOutcome, String> {
+    stream_bedrock_converse_inner(
+        base_url,
+        region,
+        aws_profile,
+        model,
+        None,
+        body,
+        source,
+        on_delta,
+    )
+    .await
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[allow(clippy::too_many_arguments)]
+async fn stream_bedrock_converse_inner<S: crate::ai::aws::AwsSource + Send + 'static>(
+    base_url: String,
+    region: String,
+    aws_profile: String,
+    model: String,
+    upstream_id: Option<String>,
+    body: String,
+    source: S,
+    on_delta: &mut impl FnMut(&str),
+) -> Result<CompletionOutcome, String> {
     use std::io::Read as _;
     use futures::StreamExt as _;
 
-    if model.trim().is_empty() {
+    let initial_model = model.trim().to_string();
+    if initial_model.is_empty() {
         return Err("Bedrock の使用モデルが設定されていません。".into());
     }
     let checked = crate::ai::connection::check_base_url(&base_url)
@@ -646,7 +675,7 @@ async fn stream_bedrock_converse_with_source<S: crate::ai::aws::AwsSource + Send
         let result = (|| -> Result<(), String> {
             use crate::ai::aws::{self, CredentialsError};
 
-            let region = aws::region_for_profile(&region, &aws_profile, &source);
+            let region = aws::resolve_bedrock_region(&region, &checked.url, &aws_profile, &source);
             if crate::ai::connection::is_bedrock_control_plane_host(&checked.host) {
                 return Err(format!(
                     "Bedrock のエンドポイント URL が管理用エンドポイントです（{}）。空欄にするか {} を使用してください。",
@@ -654,43 +683,44 @@ async fn stream_bedrock_converse_with_source<S: crate::ai::aws::AwsSource + Send
                     crate::ai::connection::bedrock_url(&region),
                 ));
             }
-            let request = aws::bedrock_request(
-                &checked,
-                &model,
-                "converse-stream",
-                &region,
-                &aws_profile,
-                body,
-                true,
-                crate::clock::unix_millis() / 1000,
-                &source,
-            )
-            .map_err(|err| match err {
-                CredentialsError::SsoLoginNeeded(p) => format!(
-                    "AWS SSO セッションの有効期限が切れています（プロファイル: {p}）。設定 > AI から AWS SSO にサインインしてください。"
-                ),
-                CredentialsError::NotFound(p) => format!(
-                    "AWS プロファイル（{p}）の認証情報を取得できませんでした。設定 > AI または ~/.aws/credentials / ~/.aws/config を確認してください。"
-                ),
-                CredentialsError::Network(msg) => {
-                    format!("AWS 認証情報の取得中に通信エラーが発生しました: {msg}")
+            enum OpenStream {
+                Ok(reqwest::blocking::Response),
+                Http(u16, String),
+            }
+            let open_once = |candidate: &str| -> Result<OpenStream, String> {
+                let request = aws::bedrock_request(
+                    &checked,
+                    candidate,
+                    "converse-stream",
+                    &region,
+                    &aws_profile,
+                    body.clone(),
+                    true,
+                    crate::clock::unix_millis() / 1000,
+                    &source,
+                )
+                .map_err(|err| match err {
+                    CredentialsError::SsoLoginNeeded(p) => format!(
+                        "AWS SSO セッションの有効期限が切れています（プロファイル: {p}）。設定 > AI から AWS SSO にサインインしてください。"
+                    ),
+                    CredentialsError::NotFound(p) => format!(
+                        "AWS プロファイル（{p}）の認証情報を取得できませんでした。設定 > AI または ~/.aws/credentials / ~/.aws/config を確認してください。"
+                    ),
+                    CredentialsError::Network(msg) => {
+                        format!("AWS 認証情報の取得中に通信エラーが発生しました: {msg}")
+                    }
+                })?;
+                let mut response = aws::open_stream(&request).map_err(|err| {
+                    if err.detail.is_empty() {
+                        format!("Bedrock API エラー ({})", err.summary)
+                    } else {
+                        format!("Bedrock API エラー: {}", err.detail)
+                    }
+                })?;
+                let status = response.status().as_u16();
+                if (200..300).contains(&status) {
+                    return Ok(OpenStream::Ok(response));
                 }
-            })?;
-            let mut response = aws::open_stream(&request).map_err(|err| {
-                if err.detail.is_empty() {
-                    format!("Bedrock API エラー ({})", err.summary)
-                } else {
-                    format!("Bedrock API エラー: {}", err.detail)
-                }
-            })?;
-            let status = response.status().as_u16();
-            let content_type = response
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_string();
-            if !(200..300).contains(&status) {
                 let mut raw = Vec::new();
                 let mut chunk = [0u8; 4096];
                 loop {
@@ -705,9 +735,76 @@ async fn stream_bedrock_converse_with_source<S: crate::ai::aws::AwsSource + Send
                         }
                     }
                 }
-                let text = String::from_utf8_lossy(&raw);
-                return Err(bedrock::format_bedrock_http_error(status, &text));
-            }
+                let text = String::from_utf8_lossy(&raw).into_owned();
+                Ok(OpenStream::Http(status, text))
+            };
+
+            let mut active_model = initial_model.clone();
+            let mut response = match open_once(&active_model)? {
+                OpenStream::Ok(resp) => resp,
+                OpenStream::Http(status, text) => {
+                    let profile_required = aws::is_bedrock_inference_profile_required(status as u32, &text);
+                    let global_retry = matches!(status, 400 | 403) && initial_model.starts_with("global.");
+                    if profile_required || global_retry {
+                        let catalog = crate::ai::client::discover_bedrock_profile_summaries_with_source(
+                            &checked.url,
+                            &region,
+                            &aws_profile,
+                            10,
+                            &source,
+                        );
+                        let candidates = crate::ai::connection::bedrock_inference_profile_candidates_from_catalog(
+                            &initial_model,
+                            &region,
+                            &catalog,
+                        );
+                        let mut found = None;
+                        let mut cand_errors = Vec::new();
+                        for cand in candidates {
+                            match open_once(&cand)? {
+                                OpenStream::Ok(resp) => {
+                                    active_model = cand;
+                                    found = Some(resp);
+                                    break;
+                                }
+                                OpenStream::Http(s, b) => {
+                                    cand_errors.push(format!("{cand}: {}", bedrock::format_bedrock_http_error(s, &b)));
+                                }
+                            }
+                        }
+                        match found {
+                            Some(resp) => resp,
+                            None if !cand_errors.is_empty() && profile_required => {
+                                return Err(cand_errors.join(" / "));
+                            }
+                            None if !cand_errors.is_empty() => {
+                                return Err(format!(
+                                    "{initial_model}: {} ({})",
+                                    bedrock::format_bedrock_http_error(status, &text),
+                                    cand_errors.join(" / "),
+                                ));
+                            }
+                            None => {
+                                return Err(format!(
+                                    "{initial_model}: {}",
+                                    bedrock::format_bedrock_http_error(status, &text)
+                                ));
+                            }
+                        }
+                    } else {
+                        return Err(format!(
+                            "{initial_model}: {}",
+                            bedrock::format_bedrock_http_error(status, &text)
+                        ));
+                    }
+                }
+            };
+            let content_type = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
             let mut frames = Vec::new();
             let mut finished = false;
             let mut chunk = [0u8; 4096];
@@ -755,6 +852,11 @@ async fn stream_bedrock_converse_with_source<S: crate::ai::aws::AwsSource + Send
                     });
                 }
                 return Err("Bedrock Converse ストリームが完了前に終了しました。".into());
+            }
+            if active_model != initial_model
+                && let Some(id) = upstream_id.as_deref()
+            {
+                crate::ai::connection::set_last_model(id, &active_model);
             }
             Ok(())
         })();
@@ -1867,8 +1969,9 @@ impl NativeConnection {
                 region,
                 aws_profile,
             } => {
-                let resolved_region = crate::ai::aws::region_for_profile(
+                let resolved_region = crate::ai::aws::resolve_bedrock_region(
                     region,
+                    base_url,
                     aws_profile,
                     &crate::ai::aws::SystemSource,
                 );
@@ -2381,13 +2484,17 @@ pub(crate) async fn stream_chat_completion(
         aws_profile,
     } = provider
     {
+        let resolved_region = crate::ai::aws::resolve_bedrock_region(
+            &region,
+            &base_url,
+            &aws_profile,
+            &crate::ai::aws::SystemSource,
+        );
         let model = if config.model.trim().is_empty() {
-            crate::ai::connection::Service::Bedrock
-                .builtin_models()
-                .first()
-                .copied()
+            crate::ai::connection::bedrock_builtin_models_for_region(&resolved_region)
+                .into_iter()
+                .next()
                 .unwrap_or_default()
-                .to_string()
         } else {
             config.model
         };
@@ -2397,6 +2504,7 @@ pub(crate) async fn stream_chat_completion(
             region,
             aws_profile,
             model,
+            upstream_id,
             body,
             &mut on_delta,
         )
@@ -4407,6 +4515,26 @@ mod tests {
             }
         }
 
+        fn aws_event_frame(kind: &str, payload: &str) -> Vec<u8> {
+            let mut headers = Vec::new();
+            for (name, value) in [(":event-type", kind), (":content-type", "application/json")] {
+                headers.push(name.len() as u8);
+                headers.extend_from_slice(name.as_bytes());
+                headers.push(7);
+                headers.extend_from_slice(&(value.len() as u16).to_be_bytes());
+                headers.extend_from_slice(value.as_bytes());
+            }
+            let total = 12 + headers.len() + payload.len() + 4;
+            let mut out = Vec::new();
+            out.extend_from_slice(&(total as u32).to_be_bytes());
+            out.extend_from_slice(&(headers.len() as u32).to_be_bytes());
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            out.extend_from_slice(&headers);
+            out.extend_from_slice(payload.as_bytes());
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            out
+        }
+
         let stream_cp_err = futures::executor::block_on(stream_bedrock_converse_with_source(
             "https://bedrock.ap-northeast-1.amazonaws.com".into(),
             "ap-northeast-1".into(),
@@ -4433,5 +4561,65 @@ mod tests {
         .unwrap_err();
         assert!(coral_err.contains("UnknownOperationException"), "{coral_err}");
         assert!(coral_err.contains("bedrock-runtime.ap-northeast-1.amazonaws.com"), "{coral_err}");
+
+        let ok_stream = {
+            let mut out = Vec::new();
+            out.extend(aws_event_frame("contentBlockDelta", r#"{"contentBlockIndex":0,"delta":{"text":"retried-ok"}}"#));
+            out.extend(aws_event_frame("messageStop", r#"{"stopReason":"end_turn"}"#));
+            out
+        };
+        let retry_fake = FakeAi::start_bytes(Arc::new(move |r: &Recorded| {
+            if r.path.contains("/model/anthropic.claude-opus-5-5/") {
+                (
+                    400,
+                    b"{\"message\":\"Invocation of model ID anthropic.claude-opus-5-5 with on-demand throughput isn\xE2\x80\x99t supported.\"}".to_vec(),
+                    vec![],
+                )
+            } else {
+                (200, ok_stream.clone(), vec![])
+            }
+        }));
+        let mut streamed = String::new();
+        let retried_outcome = futures::executor::block_on(stream_bedrock_converse_with_source(
+            retry_fake.url(),
+            "ap-northeast-1".into(),
+            String::new(),
+            "anthropic.claude-opus-5-5".into(),
+            "{}".into(),
+            TestAwsSource,
+            &mut |d| streamed.push_str(d),
+        ))
+        .unwrap();
+        assert_eq!(retried_outcome.content, "retried-ok");
+
+        let fail_fake = FakeAi::start(Arc::new(|r: &Recorded| {
+            if r.path.contains("/model/anthropic.claude-opus-5-5/") {
+                (
+                    400,
+                    "Invocation of model ID anthropic.claude-opus-5-5 with on-demand throughput isn\u{2019}t supported."
+                        .into(),
+                    vec![],
+                )
+            } else {
+                (
+                    403,
+                    r#"{"message":"AccessDenied to profile"}"#.into(),
+                    vec![],
+                )
+            }
+        }));
+        let err = futures::executor::block_on(stream_bedrock_converse_with_source(
+            fail_fake.url(),
+            "ap-northeast-1".into(),
+            String::new(),
+            "anthropic.claude-opus-5-5".into(),
+            "{}".into(),
+            TestAwsSource,
+            &mut |_| {},
+        ))
+        .unwrap_err();
+        assert!(err.contains("jp.anthropic.claude-opus-5-5"), "{err}");
+        assert!(err.contains("HTTP 403"), "{err}");
+        assert!(!err.contains("on-demand throughput isn\u{2019}t supported"), "{err}");
     }
 }

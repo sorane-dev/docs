@@ -18,11 +18,13 @@ pub enum CodeFormat {
 
 impl CodeFormat {
     pub fn from_extension(extension: &str) -> Option<Self> {
+        if crate::format_registry::is_xml_document_extension(extension) {
+            return Some(Self::Xml);
+        }
         match extension.to_ascii_lowercase().as_str() {
             "json" | "jsonld" => Some(Self::Json),
             "jsonl" | "ndjson" => Some(Self::Jsonl),
-            "xml" | "bpmn" | "xbrl" | "mspdi" | "etax" | "xtx" | "gml" | "citygml" | "kml" | "gpx"
-            | "rdf" | "owl" => Some(Self::Xml),
+            "rdf" | "owl" => Some(Self::Xml),
             "yaml" | "yml" => Some(Self::Yaml),
             "toml" => Some(Self::Toml),
             "md" | "markdown" => Some(Self::Markdown),

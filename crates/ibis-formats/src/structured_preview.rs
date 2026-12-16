@@ -385,7 +385,66 @@ fn json_fields(
     Ok(())
 }
 
+fn md_cell(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars().take(512) {
+        match ch {
+            '|' => out.push_str("&#124;"),
+            '\\' => out.push_str("&#92;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            c if c.is_control() => out.push(' '),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub fn preview_to_markdown(preview: &Preview) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = format!("# {} プレビュー\n\n", preview.format);
+    if let Some(schema) = &preview.summary.detected_schema {
+        let _ = writeln!(out, "- 種別: {}", md_cell(schema));
+    }
+    let _ = writeln!(
+        out,
+        "- サイズ: {} B · 項目数: {} · 最大深さ: {} · 表数: {}",
+        preview.summary.byte_size,
+        preview.summary.field_count,
+        preview.summary.max_depth,
+        preview.summary.table_count
+    );
+    for warning in &preview.summary.warnings {
+        let _ = writeln!(out, "- 注意: {}", md_cell(warning));
+    }
+    if !preview.fields.is_empty() {
+        out.push_str("\n| パス | 項目 | 値 |\n| --- | --- | --- |\n");
+        for field in &preview.fields {
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} |",
+                md_cell(&field.path),
+                md_cell(&field.name),
+                md_cell(&field.value)
+            );
+        }
+    }
+    out.push_str("\n読み取り専用の構造プレビューです（上限: 1 MiB、1,000 項目、深さ 32）。\n");
+    out
+}
+
+pub fn to_markdown(extension: &str, bytes: &[u8]) -> Result<String, crate::Error> {
+    let preview = read(extension, bytes).map_err(crate::Error::new)?;
+    Ok(preview_to_markdown(&preview))
+}
+
 fn parse_xml(bytes: &[u8]) -> Result<roxmltree::Document<'_>, String> {
+    if ibis_ooxml::nesting::element_nesting_exceeds(bytes, ibis_ooxml::nesting::MAX_ELEMENT_NESTING)
+    {
+        return Err("XML の要素の入れ子が深すぎます".into());
+    }
     crate::xml::parse(bytes, 8_000).map_err(|error| match error {
         crate::xml::ParseError::Encoding => "The preview requires UTF-8 text".into(),
         crate::xml::ParseError::Xml(_) => "Invalid or unsupported XML".into(),

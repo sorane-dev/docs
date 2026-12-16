@@ -33,6 +33,14 @@ pub enum DpxColor {
 /// A supported DPX layout whose missing color tags require a user choice.
 pub const DPX_NEEDS_COLOR: &str = "DPX preview requires an explicit Rec.709 color interpretation";
 
+pub const EXTENSIONS: &[&str] = &[
+    "heic", "heif", "cin", "dpx", "exr", "psd", "jpg", "jpeg", "png", "tga", "tif", "tiff",
+    "jp2", "j2k", "j2c", "jxl",
+];
+
+/// Raster formats accepted in File -> Open dialogs and Web picker without registering OS Open-With associations.
+pub const DIALOG_ONLY_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png"];
+
 enum Format {
     Raster(ImageFormat),
     Jpeg2000,

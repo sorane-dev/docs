@@ -161,6 +161,10 @@ fn extract_markdown(service: &mut Service, args: &Value) -> Result<Value, ToolEr
             let md = ibis_formats::markdown::export_presentation_to_markdown(&pres)
                 .map_err(|e| ToolError::new("extract_error", e.to_string()))?;
             ("jtd", md, None)
+        } else if let Some(md) = ibis_lawtext::path_input_to_markdown(&path, &data)
+            .map_err(|e| ToolError::new("extract_error", e.to_string()))?
+        {
+            ("lawtext", md, None)
         } else {
             let extracted = ibis_formats::extract::extract_to_markdown(ext, &data)
                 .map_err(|e| ToolError::new("extract_error", e.to_string()))?;
@@ -433,6 +437,16 @@ fn inspect_structured(service: &mut Service, args: &Value) -> Result<Value, Tool
         }));
     }
 
+    if let Some(md) = ibis_lawtext::path_input_to_markdown(&path, &data)
+        .map_err(|e| ToolError::new("inspect_error", e.to_string()))?
+    {
+        return Ok(json!({
+            "format": "lawtext",
+            "page_count": Value::Null,
+            "markdown": md.chars().take(32_000).collect::<String>(),
+        }));
+    }
+
     let extracted = ibis_formats::extract::extract_to_markdown(ext, &data)
         .map_err(|e| ToolError::new("inspect_error", e.to_string()))?;
     Ok(json!({
@@ -595,5 +609,65 @@ mod tests {
         assert!(xlsx_out.is_file());
         let opened = ibis_formats::open(std::fs::read(&xlsx_out).unwrap()).unwrap();
         assert_eq!(ibis_formats::Kind::of(&opened.presentation), ibis_formats::Kind::Workbook);
+    }
+
+    #[test]
+    fn extracts_representative_hdf5_geopackage_geotiff_and_xml_through_public_tools() {
+        const SYNTHETIC_HDF5: [u8; 398] = [
+            137, 72, 68, 70, 13, 10, 26, 10, 3, 8, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255,
+            255, 255, 255, 255, 142, 1, 0, 0, 0, 0, 0, 0, 48, 0, 0, 0, 0, 0, 0, 0, 26, 12, 107, 104,
+            79, 72, 68, 82, 2, 0, 115, 2, 18, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 10, 2, 0, 0, 0, 0, 6, 21, 0, 0, 1, 0, 10, 73, 109, 97,
+            103, 101, 95, 100, 97, 116, 97, 174, 0, 0, 0, 0, 0, 0, 0, 21, 18, 0, 0, 0, 0, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 12, 36, 0, 0, 2, 0,
+            10, 0, 8, 0, 4, 0, 83, 97, 116, 101, 108, 108, 105, 116, 101, 0, 19, 17, 0, 0, 6, 0, 0,
+            0, 2, 0, 0, 0, 71, 67, 79, 77, 45, 67, 32, 135, 147, 200, 79, 72, 68, 82, 2, 0, 46, 2,
+            18, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 10, 2, 0, 0, 0, 0, 6, 14, 0, 0, 1, 0, 3, 83, 83, 84, 231, 0, 0, 0, 0, 0, 0, 0, 103,
+            116, 46, 140, 79, 72, 68, 82, 2, 0, 140, 3, 12, 0, 1, 16, 8, 0, 0, 4, 0, 0, 0, 0, 0, 32,
+            0, 1, 20, 0, 0, 2, 2, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 5, 2, 0, 1,
+            3, 10, 8, 18, 0, 0, 4, 1, 126, 1, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 21, 18, 0,
+            0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            12, 46, 0, 0, 2, 0, 6, 0, 20, 0, 4, 0, 83, 108, 111, 112, 101, 0, 17, 32, 63, 0, 8, 0, 0,
+            0, 0, 0, 64, 0, 52, 11, 0, 52, 255, 3, 0, 0, 2, 0, 0, 0, 123, 20, 174, 71, 225, 122, 132,
+            63, 134, 191, 100, 14, 100, 0, 0, 0, 200, 0, 0, 0, 44, 1, 0, 0, 144, 1, 0, 0,
+        ];
+        const MINIMAL_GEOTIFF: [u8; 250] = [
+            73, 73, 42, 0, 8, 0, 0, 0, 12, 0, 0, 1, 4, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 1, 4, 0, 1, 0,
+            0, 0, 2, 0, 0, 0, 2, 1, 3, 0, 1, 0, 0, 0, 8, 0, 0, 0, 3, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0,
+            6, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0, 17, 1, 4, 0, 1, 0, 0, 0, 246, 0, 0, 0, 21, 1, 3, 0,
+            1, 0, 0, 0, 1, 0, 0, 0, 22, 1, 4, 0, 1, 0, 0, 0, 2, 0, 0, 0, 23, 1, 4, 0, 1, 0, 0, 0, 4,
+            0, 0, 0, 14, 131, 12, 0, 3, 0, 0, 0, 158, 0, 0, 0, 130, 132, 12, 0, 6, 0, 0, 0, 182, 0,
+            0, 0, 175, 135, 3, 0, 8, 0, 0, 0, 230, 0, 0, 0, 0, 0, 0, 0, 252, 169, 241, 210, 77, 98,
+            80, 63, 252, 169, 241, 210, 77, 98, 80, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 96, 97, 64, 0, 0, 0, 0,
+            0, 128, 65, 64, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 8, 0, 0, 1, 0, 230,
+            16, 10, 80, 160, 240,
+        ];
+        let gpkg: &[u8] = include_bytes!("../../ibis-formats/tests/data/preview.gpkg");
+        let law_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Law Era="Reiwa" Year="1" Num="1"><LawNum>令和元年法律第一号</LawNum><LawBody><LawTitle>試験法</LawTitle><MainProvision><Article Num="1"><ArticleTitle>第一条</ArticleTitle><Paragraph Num="1"><ParagraphNum/><ParagraphSentence><Sentence>目的を定める。</Sentence></ParagraphSentence></Paragraph></Article></MainProvision></LawBody></Law>"#.as_bytes();
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = Service::new(&[dir.path().to_path_buf()], false, crate::Limits::default());
+        let cases: &[(&str, &[u8], &str, &str)] = &[
+            ("obs.h5", &SYNTHETIC_HDF5, "hdf5", "/Image\\_data/SST"),
+            ("roads.gpkg", gpkg, "geopackage", "Road &#124; lines"),
+            ("ortho.tif", &MINIMAL_GEOTIFF, "geotiff", "EPSG:4326"),
+            ("note.xml", br#"<?xml version="1.0"?><note><title>Greeting</title></note>"#, "xml", "Greeting"),
+            ("statute.xml", law_xml, "lawtext", "第一条"),
+        ];
+        for (filename, content, format, expected) in cases {
+            let path = dir.path().join(filename);
+            std::fs::write(&path, content).unwrap();
+            for tool in ["app_get_document_markdown", "app_get_document_structure"] {
+                let result = service.call(tool, &json!({ "path": path })).unwrap();
+                assert_eq!(result["format"], *format, "{filename} via {tool}");
+                assert!(
+                    result["markdown"].as_str().unwrap().contains(expected),
+                    "{filename} via {tool} missing {expected}"
+                );
+            }
+        }
     }
 }

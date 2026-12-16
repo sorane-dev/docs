@@ -976,15 +976,35 @@ impl BaseEditor {
                     let bounds = self.logo_bounds.clone();
                     crate::editor::bounds_observer(move |b, _, _| bounds.set(Some(b)))
                 }).child({
-                    let logo = menu_bar_button("editor-app-logo".into()).child(crate::chrome::brand_logo("editor-app-logo-image", logo_height, false));
+                    let custom_brand = crate::embed::brand_label();
+                    let make_brand = || match custom_brand.as_deref() {
+                        Some(label) => crate::chrome::custom_brand_logo("editor-app-logo-image", logo_height, label),
+                        None => crate::chrome::brand_logo("editor-app-logo-image", logo_height, false),
+                    };
+                    let logo = menu_bar_button("editor-app-logo".into()).child(make_brand());
                     // With a host (ibisWorks) the logo opens the start view the host gave (`startUrl`) in a new tab; a host without one
                     // has a logo that does nothing (no cursor, no tooltip). K0037.
                     if crate::host::is_connected() {
-                        match crate::host::options().start_url {
+                        match crate::host::options().start_url.or_else(crate::embed::brand_url) {
                             Some(url) => logo.cursor_pointer().tooltip(crate::i18n::text("shell.start-window")).on_click(cx.listener(move |_, _, _, cx| crate::external::open_url(&url, cx))).into_any_element(),
                             // No start view: the logo is only a picture, not a button (no highlight under the pointer, no click; K0037).
-                            None => div().h(px(menu_bar_button_height())).px(px(MENU_BAR_BUTTON_PADDING)).flex().items_center().child(crate::chrome::brand_logo("editor-app-logo-image", logo_height, false)).into_any_element(),
+                            None => div().h(px(menu_bar_button_height())).px(px(MENU_BAR_BUTTON_PADDING)).flex().items_center().child(make_brand()).into_any_element(),
                         }
+                    } else if let Some(url) = crate::embed::brand_url() {
+                        logo.cursor_pointer()
+                            .tooltip(crate::i18n::text("shell.start-window"))
+                            .on_click(cx.listener(move |_, _, _, cx| crate::external::open_url(&url, cx)))
+                            .into_any_element()
+                    } else if crate::embed::is_embedded_mode() || self.locked_read_only {
+                        // In embedded or viewing-locked mode without an explicit brandUrl, keep the logo non-interactive
+                        // so clicking it does not navigate away or open a blank start screen.
+                        div()
+                            .h(px(menu_bar_button_height()))
+                            .px(px(MENU_BAR_BUTTON_PADDING))
+                            .flex()
+                            .items_center()
+                            .child(make_brand())
+                            .into_any_element()
                     } else {
                         #[cfg(not(target_arch = "wasm32"))]
                         let logo = logo.cursor_pointer().tooltip(crate::i18n::text("shell.start-window")).on_click(cx.listener(|_, _, _, cx| crate::app::open_editor(None, None, cx)));
@@ -1064,7 +1084,15 @@ impl BaseEditor {
     pub(crate) fn bar_layout_menus(&self, menus: &[BarMenu], window: &Window) -> BarLayout {
         let slots = bar_slots(menus, self.kind(), window);
         let viewport = f32::from(window.viewport_size().width);
-        let logo_width = LOGO_HEIGHT_IN_BAR * crate::chrome::LOGO_ASPECT + 2.0 * MENU_BAR_BUTTON_PADDING;
+        let logo_width = match crate::embed::brand_label() {
+            Some(label) => {
+                let icon_w = LOGO_HEIGHT_IN_BAR * 0.9;
+                let gap = LOGO_HEIGHT_IN_BAR * 0.22;
+                let text_w = bold_label_width(window, &label, LOGO_HEIGHT_IN_BAR * 0.62);
+                icon_w + gap + text_w + 2.0 * MENU_BAR_BUTTON_PADDING
+            }
+            None => LOGO_HEIGHT_IN_BAR * crate::chrome::LOGO_ASPECT + 2.0 * MENU_BAR_BUTTON_PADDING,
+        };
         // Keep the brand logo visible on all desktop/tablet/web windows (>= 600px); overflow menus
         // fold into ▾ instead of hiding the logo. Phone-narrow viewports (< 600px) keep the menu bar compact.
         let show_logo = viewport >= 600.0;

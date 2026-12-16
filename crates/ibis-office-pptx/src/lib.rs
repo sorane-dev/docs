@@ -1083,14 +1083,11 @@ impl FormatEditor for Presentation {
             .is_some_and(|s| !std::mem::replace(&mut s.auto_split_initialized, true));
         if needs_auto_split
             && !BaseEditor::is_compact_viewport(window)
-            && editor.should_auto_open_markdown_split()
             && !editor.pptx_is_markdown_source_mode()
         {
-            editor.pptx_set_markdown_view_mode(
-                crate::shell::markdown_split::MarkdownViewMode::Split,
-                window,
-                cx,
-            );
+            if let Some(mode) = editor.initial_markdown_view_mode() {
+                editor.pptx_set_markdown_view_mode(mode, window, cx);
+            }
         }
         editor.poll_pptx_markdown_bidirectional_sync(window, cx);
     }

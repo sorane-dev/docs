@@ -89,6 +89,44 @@ test('OASYS documents are selectable in both Web file pickers', () => {
   }
 });
 
+test('supported suffixes that native filters reject do not disable the native picker', async () => {
+  const inputOnlySuffixes = ['.acrobatsecuritysettings', '.sd-jwt'];
+  const handle = {
+    getFile: async () => ({ name: 'memo.md', arrayBuffer: async () => new Uint8Array([65]).buffer }),
+  };
+  let fallbackUsed = false;
+  let nativeOptions;
+  const picked = await pickLocalFile({}, {
+    showOpenFilePicker: async (options) => {
+      nativeOptions = options;
+      const extensions = options.types.flatMap((group) => Object.values(group.accept).flat());
+      // Model Chromium's validation at the native picker boundary: one invalid
+      // suffix makes the whole call fail before a file can be selected.
+      for (const suffix of extensions) {
+        if (!suffix.startsWith('.') || suffix.endsWith('.') || suffix.length > 16 || /[^a-z0-9.+]/i.test(suffix)) {
+          throw new TypeError(`Invalid picker extension: ${suffix}`);
+        }
+      }
+      return [handle];
+    },
+    document: {
+      createElement: () => {
+        fallbackUsed = true;
+        return { addEventListener: (event, fn) => { if (event === 'cancel') fn(); }, click() {} };
+      },
+    },
+  });
+  assert.equal(fallbackUsed, false);
+  assert.equal(picked?.handle, handle);
+  assert.equal(nativeOptions.excludeAcceptAllOption, false);
+  assert.ok(nativeOptions.types.some((group) => group.accept['text/markdown']?.includes('.md')));
+  assert.deepEqual(picked.bytes, new Uint8Array([65]));
+  for (const suffix of inputOnlySuffixes) {
+    assert.ok(acceptAttribute().split(',').includes(suffix), suffix);
+    assert.ok(!nativeOptions.types.some((group) => Object.values(group.accept).flat().includes(suffix)), suffix);
+  }
+});
+
 test('OpenDocument text, Lawtext, DICOM, Access, and structured preview formats are selectable in Web pickers', async () => {
   let pickerOptions;
   await pickLocalFile({}, {
@@ -98,13 +136,21 @@ test('OpenDocument text, Lawtext, DICOM, Access, and structured preview formats 
     },
   });
   const offered = pickerOptions.types.flatMap((group) => Object.values(group.accept).flat());
-  for (const extension of ['odt', 'ott', 'dcm', 'dicom', 'mdb', 'accdb', 'mdbx', 'sqlite', 'sqlite3', 'db', 'gpkg', 'yaml', 'yml', 'toml', 'jsonl', 'parquet', 'jpg', 'jpeg', 'png', 'heic', 'psd', 'exr', 'jxl', 'lzh', '7z', 'jtd', 'hwp', 'hwpx', 'uot', 'wpd']) {
+  assert.deepEqual(
+    [...new Set(offered.map((ext) => ext.replace(/^\./, '')))].sort(),
+    OPEN_EXTENSIONS.filter((ext) => !['acrobatsecuritysettings', 'sd-jwt'].includes(ext)).sort(),
+  );
+  for (const extension of ['odt', 'ott', 'dcm', 'dicom', 'mdb', 'accdb', 'mdbx', 'sqlite', 'sqlite3', 'db', 'gpkg', 'sim', 'fgb', 'pmtiles', 'pb', 'rdf', 'owl', 'ttl', 'nt', 'nq', 'trig', 'h5', 'hdf5', 'he5', 'yaml', 'yml', 'toml', 'jsonl', 'parquet', 'jpg', 'jpeg', 'png', 'tif', 'tiff', 'heic', 'heif', 'cin', 'dpx', 'psd', 'exr', 'tga', 'jp2', 'j2k', 'j2c', 'jxl', 'lzh', '7z', 'jtd', 'hwp', 'hwpx', 'uot', 'wpd']) {
     assert.ok(OPEN_EXTENSIONS.includes(extension), `OPEN_EXTENSIONS missing ${extension}`);
     assert.ok(acceptAttribute().split(',').includes(`.${extension}`), `acceptAttribute missing .${extension}`);
     assert.ok(offered.includes(`.${extension}`), `picker types missing .${extension}`);
   }
   assert.ok(OPEN_EXTENSIONS.includes('lawtext'));
   assert.ok(FILE_HANDLER_GROUPS.some((g) => Object.values(g.accept).flat().includes('.lawtext')));
+  assert.equal(mimeForFileName('sample.gpkg'), 'application/geopackage+sqlite3');
+  assert.equal(mimeForFileName('sample.h5'), 'application/x-hdf');
+  assert.equal(mimeForFileName('sample.hdf5'), 'application/x-hdf');
+  assert.equal(mimeForFileName('sample.he5'), 'application/x-hdf');
 });
 
 test('XML, XBRL and Project XML can be selected in both Web file pickers', () => {

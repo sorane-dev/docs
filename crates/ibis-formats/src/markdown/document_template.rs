@@ -421,6 +421,62 @@ pub(super) fn parse_presentation_meta(fm: &str, ds_name: Option<&str>) -> Option
     parse_frontmatter(fm, Some("default"))
 }
 
+pub(super) fn contains_cjk_char(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c,
+            '\u{3000}'..='\u{30FF}'
+                | '\u{3400}'..='\u{9FFF}'
+                | '\u{AC00}'..='\u{D7AF}'
+                | '\u{F900}'..='\u{FAFF}'
+                | '\u{FF00}'..='\u{FFEF}'
+        )
+    })
+}
+
+fn flow_body_has_cjk(blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| match block {
+        Block::Paragraph(p) => contains_cjk_char(&p.text()),
+        Block::Table(t) => t
+            .rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .any(|c| flow_body_has_cjk(&c.blocks)),
+    })
+}
+
+fn effective_body_line_height_240(
+    meta: &DocumentMeta,
+    doc: &FlowDocument,
+    rs: &ResolvedStyle<'_>,
+    body_has_cjk: bool,
+) -> u32 {
+    if rs.profile.line_height_explicit {
+        return rs.profile.line_height_240;
+    }
+    let is_cjk_tag = |s: &str| {
+        let low = s.trim().to_ascii_lowercase();
+        low.starts_with("ja") || low.starts_with("zh") || low.starts_with("ko")
+    };
+    let title_has_cjk = meta.title.as_deref().is_some_and(contains_cjk_char);
+    let doc_lang_cjk = doc
+        .theme_font_lang
+        .as_ref()
+        .and_then(|l| l.val.as_deref())
+        .is_some_and(is_cjk_tag);
+    let uses_east_asian = crate::design_system::is_east_asian_font_name(&rs.body_font)
+        || meta.lang.as_deref().is_some_and(is_cjk_tag)
+        || doc_lang_cjk
+        || (meta.lang.is_none()
+            && (body_has_cjk || title_has_cjk)
+            && crate::design_system::is_east_asian_font_name(&rs.east_asian_font));
+    if uses_east_asian {
+        rs.profile.line_height_240.min(240)
+    } else {
+        rs.profile.line_height_240
+    }
+}
+
 /// Apply page geometry, typography, heading rules, and optional draft watermark from
 /// [`DesignSystemTheme`] + [`DocumentTemplateProfile`].
 pub(super) fn apply_page_and_styles(
@@ -428,6 +484,7 @@ pub(super) fn apply_page_and_styles(
     theme: &DesignSystemTheme,
     doc: &mut FlowDocument,
     styles: &mut FlowStyles,
+    body_has_cjk: bool,
 ) {
     let default_profile = DocumentTemplateProfile::default();
     let profile = theme.document_profile.as_ref().unwrap_or(&default_profile);
@@ -479,6 +536,7 @@ pub(super) fn apply_page_and_styles(
 
     // Body defaults
     let body_hp = profile.body_size_hp;
+    let body_line_height_240 = effective_body_line_height_240(meta, doc, &rs, body_has_cjk);
     styles.defaults_run.font = Some(rs.body_font.clone());
     styles.defaults_run.h_ansi_font = Some(rs.body_font.clone());
     styles.defaults_run.east_asian_font = Some(rs.east_asian_font.clone());
@@ -499,7 +557,7 @@ pub(super) fn apply_page_and_styles(
         st.run.cs_size = Some(body_hp);
         st.run.color = Some(rs.text);
         st.run.theme_color = None;
-        st.para.line = Some(LineHeight::Auto(profile.line_height_240));
+        st.para.line = Some(LineHeight::Auto(body_line_height_240));
         st.para.after = Some(6 * EMU_PER_PT);
     }
 
@@ -686,9 +744,18 @@ pub(super) fn apply_postprocess(
     // Use the effective mark here: a custom watermark can be present on a
     // published document, and a draft can explicitly suppress its mark.
     let transparent_tables = meta.transparent_tables.unwrap_or(doc.watermark.is_some());
+    let body_line_height_240 =
+        effective_body_line_height_240(meta, doc, &rs, flow_body_has_cjk(&doc.body));
     for block in &mut doc.body {
         if let Block::Table(table) = block {
-            style_table(table, &rs, &doc.styles, true, transparent_tables);
+            style_table(
+                table,
+                &rs,
+                &doc.styles,
+                true,
+                transparent_tables,
+                body_line_height_240,
+            );
         }
     }
 
@@ -844,6 +911,7 @@ fn style_table(
     styles: &FlowStyles,
     update_table_borders: bool,
     transparent: bool,
+    body_line_height_240: u32,
 ) {
     let thin_border = FlowBorder {
         width: (0.5 * EMU_PER_PT as f64) as Emu,
@@ -1019,8 +1087,8 @@ fn style_table(
                 if let Block::Paragraph(p) = blk {
                     p.direct.before = Some(0);
                     p.direct.after = Some(0);
-                    // 1.45x line height (348/240) for WCAG 1.4.12 / DADS Japanese readability in cells
-                    p.direct.line = Some(LineHeight::Auto(348));
+                    // Match the profile's body line height (already avoiding East Asian double-multiplication).
+                    p.direct.line = Some(LineHeight::Auto(body_line_height_240));
                     if is_header {
                         let hdr_color = match rs.profile.table_style {
                             TableVisualStyle::MinimalHorizontal => rs.text,
@@ -2317,7 +2385,10 @@ pub(crate) fn restyle_flow_document_with_theme(
         has_explicit_footer: true,
         has_explicit_watermark: true,
     };
-    apply_page_and_styles(&synthetic_meta, theme, doc, &mut styles);
+    let body_has_cjk = flow_body_has_cjk(&doc.body);
+    apply_page_and_styles(&synthetic_meta, theme, doc, &mut styles, body_has_cjk);
+    let body_line_height_240 =
+        effective_body_line_height_240(&synthetic_meta, doc, &rs, body_has_cjk);
     doc.styles = std::sync::Arc::new(styles);
 
     let mut tables_restyled = 0usize;
@@ -2325,7 +2396,14 @@ pub(crate) fn restyle_flow_document_with_theme(
     for block in &mut doc.body {
         match block {
             Block::Table(table) => {
-                style_table(table, &rs, &doc.styles, false, doc.watermark.is_some());
+                style_table(
+                    table,
+                    &rs,
+                    &doc.styles,
+                    false,
+                    doc.watermark.is_some(),
+                    body_line_height_240,
+                );
                 tables_restyled += 1;
             }
             Block::Paragraph(p) => {

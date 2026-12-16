@@ -103,8 +103,9 @@ wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_heic_web.wasm" \
   --out-dir "$PKG/heic" --target web
 RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo build --locked -p ibis-ocr-web --lib \
   --target wasm32-unknown-unknown ${FLAGS[@]+"${FLAGS[@]}"}
+# Strip symbol names so the OCR worker fits the static asset limit in debug builds too.
 wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_ocr_web.wasm" \
-  --out-dir "$PKG/ocr" --target web
+  --out-dir "$PKG/ocr" --target web --remove-name-section
 RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo build --locked -p ibis-codec-web --lib \
   --target wasm32-unknown-unknown ${FLAGS[@]+"${FLAGS[@]}"}
 wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_codec_web.wasm" \

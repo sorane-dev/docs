@@ -63,7 +63,7 @@ WPG 図は DOCX 内で PNG 画像になります。未対応レコードがあ�
 
 ### GeoPackage の閲覧
 
-デスクトップ版では、単体の GeoPackage（`.gpkg`、256 MiB まで）からレイヤー名、データ種別、座標参照系、登録範囲を表示します。平面図には、先頭の最大8ベクターレイヤーのうち描画できる最初のレイヤーを元の座標系で表示します。対象は基本の WKB 地物で、最大128地物・20,000頂点をプレビューします。属性テーブルやタイルレイヤーは一覧で確認できます。CLI は Markdown／SVG 出力、MCP は Markdown／構造抽出に対応します。
+デスクトップ版と Web 版（SQLite Worker）の両方で、単体の GeoPackage（`.gpkg`、256 MiB まで）からレイヤー名、データ種別、座標参照系、登録範囲を表示できます。平面図には先頭の最大 8 ベクターレイヤーのうち描画できる最初のレイヤーを元の座標系で表示し（最大 128 地物・20,000 頂点）、属性テーブルやタイルレイヤーも一覧できます。さらに Web Worker・CLI・MCP を通じて Markdown／SVG 出力や編集可能な XLSX ブック変換（`open_workbook_from_snapshot` 等）に対応します。
 
 ## 確認方法
 
@@ -83,3 +83,14 @@ git diff --stat upstream/main origin/sorane
 ## HDF5 の閲覧
 
 デスクトップと Web で HDF5（`.h5`、`.hdf5`、`.he5`、128 MiB まで）を開き、グループとデータセットのパス、配列形状、型、保存方式を一覧表示できます。衛星名、観測時刻、単位、スケール、欠損値など、選択した属性を記録値のまま表示します。CLI の Markdown 出力と MCP の抽出にも対応します。HDF4、配列データの展開、画像化、物理量への換算は対象外です。
+
+## 形式別の閲覧・抽出・編集・保存対応表（共通マトリクス）
+
+代表 4 形式群の対応範囲は [`crates/ibis-formats/src/format_registry.rs`](../crates/ibis-formats/src/format_registry.rs) の `capabilities_for_extension`・`www/local-file.ts` のピッカー定義・`ibis-doc-service` / CLI に集約しています。
+
+| 形式群 | Desktop 開く | Web 開く | GUI 編集・保存挙動 | CLI・MCP Markdown 抽出 | SVG 出力 |
+| --- | --- | --- | --- | --- | --- |
+| HDF5 (`.h5`/`.hdf5`/`.he5`) | 対応 | 対応 | 読み取り専用プレビュー | 対応 | 非対応（明示エラー） |
+| GeoPackage (`.gpkg`) | 対応 | 対応（SQLite Worker） | 読み取り専用プレビュー（XLSX 変換保存に対応） | 対応 | 対応（2D ベクター） |
+| 制作・業務画像 (PNG/JPEG/TIFF/GeoTIFF/HEIC/EXR/PSD/DPX/JXL 等) | 対応 | 対応 | 確認用 DOCX として開き保存可（EXR は露出調整、PSD は互換コンポジット必須） | GeoTIFF のみメタデータ抽出に対応 | 非対応（明示エラー） |
+| XML（汎用 XML・法令 XML・専用スキーマ） | 対応 | 対応 | 読み取り専用プレビュー（Code／Table 切替・`xml_view` 対応；法令 XML は Lawtext Markdown 編集可） | 対応（専用スキーマ優先、汎用 XML 時は構造化サマリー；深度/DTD 制限あり） | 専用描画形式（BPMN/LandXML/e-Tax 等）のみ対応 |
