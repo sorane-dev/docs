@@ -1499,6 +1499,30 @@ pub(crate) fn brand_logo(id: &'static str, height: f32, full_width: bool) -> Sta
     root
 }
 
+/// Menu bar brand logo with a custom text label while preserving the app icon mark.
+pub(crate) fn custom_brand_logo(id: &'static str, height: f32, label: &str) -> Stateful<Div> {
+    let wordmark_size = height * 0.62;
+    let root = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(height * 0.22))
+        .h(px(height))
+        .flex_none()
+        .child(img(docs_mark()).size(px(height * 0.9)).flex_none())
+        .child(
+            div()
+                .text_size(px(wordmark_size))
+                .line_height(px(wordmark_size * 1.05))
+                .font_weight(FontWeight::SEMIBOLD)
+                .whitespace_nowrap()
+                .child(label.to_string()),
+        );
+    #[cfg(all(feature="scenarios",any(target_os="macos",target_os="linux")))]
+    let root = super::scenario::button_probe::observe_control(root, id.into());
+    root
+}
+
 pub const LOGO_ASPECT: f32 = 5.4;
 
 fn docs_mark() -> std::sync::Arc<Image> {

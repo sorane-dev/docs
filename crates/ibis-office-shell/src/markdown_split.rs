@@ -2035,18 +2035,37 @@ impl BaseEditor {
         }
     }
 
+    /// Initial Markdown/Lawtext/XML view mode to enter on first render, if any.
+    /// Respects `?md=visual|split|source`, `?split=0|1`, and defaults `?view=1` to `Visual` (`None`).
+    pub fn initial_markdown_view_mode(&self) -> Option<MarkdownViewMode> {
+        if !(self.is_markdown_path() || self.is_law_path()) {
+            return None;
+        }
+        match crate::embed::initial_markdown_mode() {
+            crate::embed::InitialMarkdownMode::Visual => None,
+            crate::embed::InitialMarkdownMode::Split => Some(MarkdownViewMode::Split),
+            crate::embed::InitialMarkdownMode::Source => Some(MarkdownViewMode::Source),
+            crate::embed::InitialMarkdownMode::Auto => {
+                if crate::embed::is_view_only() {
+                    return None;
+                }
+                let auto_by_chrome = self
+                    .embedded_chrome
+                    .is_some_and(|policy| policy.default_markdown_split);
+                #[cfg(target_family = "wasm")]
+                let auto_on_web = !crate::host::is_connected();
+                #[cfg(not(target_family = "wasm"))]
+                let auto_on_web = false;
+                (auto_by_chrome || auto_on_web).then_some(MarkdownViewMode::Split)
+            }
+        }
+    }
+
     /// True when this editor should automatically enter bidirectional Source `Split`
     /// view on initial open (e.g. `.md` notes, Marp decks, workbooks, and `.lawtext`/e-Gov `.xml`
     /// inside `SoraneWorkspace` or standalone Web mode).
     pub fn should_auto_open_markdown_split(&self) -> bool {
-        let auto_by_chrome = self
-            .embedded_chrome
-            .is_some_and(|policy| policy.default_markdown_split);
-        #[cfg(target_family = "wasm")]
-        let auto_on_web = !crate::host::is_connected();
-        #[cfg(not(target_family = "wasm"))]
-        let auto_on_web = false;
-        (auto_by_chrome || auto_on_web) && (self.is_markdown_path() || self.is_law_path())
+        self.initial_markdown_view_mode().is_some()
     }
 
     /// Ensure all raster/SVG media embedded in `self.presentation().media` (including Marp Mermaid
