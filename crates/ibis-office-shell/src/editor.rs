@@ -2615,19 +2615,21 @@ impl BaseEditor {
                         }
                         if let Some(ext) = extension {
                             let modes = Self::available_structured_modes(ext, raw.as_slice());
-                            let active_mode = if bom_format.is_some() {
-                                crate::structured_code_view::StructuredViewMode::Table
-                            } else {
-                                crate::structured_code_view::StructuredViewMode::Document
-                            };
-                            structured_source = Some(crate::structured_code_view::StructuredSource {
-                                name: name.clone(),
-                                extension: ext.to_string(),
-                                bytes: raw,
-                                document_preview: None,
-                                available_modes: modes,
-                                active_mode,
-                            });
+                            if modes.len() > 1 {
+                                let active_mode = if bom_format.is_some() {
+                                    crate::structured_code_view::StructuredViewMode::Table
+                                } else {
+                                    crate::structured_code_view::StructuredViewMode::Document
+                                };
+                                structured_source = Some(crate::structured_code_view::StructuredSource {
+                                    name: name.clone(),
+                                    extension: ext.to_string(),
+                                    bytes: raw,
+                                    document_preview: None,
+                                    available_modes: modes,
+                                    active_mode,
+                                });
+                            }
                         }
                     }
                     Ok((opened, None))
@@ -2962,7 +2964,9 @@ impl BaseEditor {
                 active_mode: StructuredViewMode::Table,
             });
         }
-        if CodeFormat::from_extension(extension).is_some() {
+        if CodeFormat::from_extension(extension).is_some()
+            && available_modes.contains(&StructuredViewMode::Code)
+        {
             return Some(StructuredSource {
                 name,
                 extension: extension.to_string(),
@@ -2989,7 +2993,7 @@ impl BaseEditor {
         use crate::structured_code_view::StructuredViewMode;
         use ibis_formats::structured_preview::code_tree::CodeFormat;
         if extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown") {
-            return vec![StructuredViewMode::Document, StructuredViewMode::Code];
+            return Vec::new();
         }
         let mut modes = Vec::new();
         if CodeFormat::from_extension(extension).is_some() {
@@ -3664,24 +3668,19 @@ impl BaseEditor {
                         this.set_opened_source(loaded.source, production_image);
                         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
                         if let Some(bytes) = loaded.structured_bytes
-                            && (loaded.bom_source.is_some()
-                                || ext.eq_ignore_ascii_case("md")
-                                || ext.eq_ignore_ascii_case("markdown"))
+                            && loaded.bom_source.is_some()
                         {
                             let modes = Self::available_structured_modes(ext, &bytes);
-                            let active_mode = if loaded.bom_source.is_some() {
-                                crate::structured_code_view::StructuredViewMode::Table
-                            } else {
-                                crate::structured_code_view::StructuredViewMode::Document
-                            };
-                            this.structured_source = Some(crate::structured_code_view::StructuredSource {
-                                name: structured_name,
-                                extension: ext.to_string(),
-                                bytes,
-                                document_preview: None,
-                                available_modes: modes,
-                                active_mode,
-                            });
+                            if modes.len() > 1 {
+                                this.structured_source = Some(crate::structured_code_view::StructuredSource {
+                                    name: structured_name,
+                                    extension: ext.to_string(),
+                                    bytes,
+                                    document_preview: None,
+                                    available_modes: modes,
+                                    active_mode: crate::structured_code_view::StructuredViewMode::Table,
+                                });
+                            }
                         }
                         this.bom_source = loaded.bom_source;
                         this.path = None;
@@ -3695,7 +3694,6 @@ impl BaseEditor {
                             this.document.set_read_only(true);
                         }
                     } else {
-                        let structured_name = name.clone();
                         this.load(loaded.presentation, name, window, cx);
                         // A sheet read in chunks is saved as changes from the empty sheet it starts as.
                         if loaded.csv_stream.is_some() {
@@ -3705,20 +3703,6 @@ impl BaseEditor {
                             this.source = Some(loaded.source);
                         } else {
                             this.set_loaded_source(loaded.source);
-                        }
-                        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
-                        if let Some(bytes) = loaded.structured_bytes
-                            && (ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
-                        {
-                            let modes = Self::available_structured_modes(ext, &bytes);
-                            this.structured_source = Some(crate::structured_code_view::StructuredSource {
-                                name: structured_name,
-                                extension: ext.to_string(),
-                                bytes,
-                                document_preview: None,
-                                available_modes: modes,
-                                active_mode: crate::structured_code_view::StructuredViewMode::Document,
-                            });
                         }
                         this.set_file_path(Some(path.clone()));
                         this.refresh_window_title(window);
@@ -7115,6 +7099,7 @@ impl BaseEditor {
             return d
                 .child(self.render_title_row(window, cx))
                 .when(!narrow_phone && self.show_menu_bar, |d| d.child(self.render_menu_bar(window, cx)))
+                .children(self.render_structured_mode_bar(cx))
                 .child(div().flex_1().min_h_0().w_full().child(view));
         }
         #[cfg(target_family = "wasm")]
@@ -8094,6 +8079,30 @@ mod tests {
         assert!(wheel_zooms(&cmd, false));
         assert!(!wheel_zooms(&Modifiers::default(), false));
         assert!(!wheel_zooms(&Modifiers::default(), true));
+    }
+
+    #[test]
+    fn markdown_does_not_duplicate_structured_modes() {
+        assert!(super::BaseEditor::available_structured_modes("md", b"# Title").is_empty());
+        assert!(super::BaseEditor::available_structured_modes("markdown", b"# Title").is_empty());
+        assert!(super::BaseEditor::select_structured_preview_target(
+            "note.md".into(),
+            "md",
+            std::sync::Arc::new(b"# Title".to_vec()),
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn structured_formats_keep_code_and_document_modes() {
+        use crate::structured_code_view::StructuredViewMode;
+        let xml_modes = super::BaseEditor::available_structured_modes("xml", b"<root><item>1</item></root>");
+        assert!(xml_modes.contains(&StructuredViewMode::Code));
+        assert!(xml_modes.contains(&StructuredViewMode::Document));
+
+        let json_modes = super::BaseEditor::available_structured_modes("json", br#"{"a": 1}"#);
+        assert!(json_modes.contains(&StructuredViewMode::Code));
+        assert!(json_modes.contains(&StructuredViewMode::Document));
     }
 }
 
