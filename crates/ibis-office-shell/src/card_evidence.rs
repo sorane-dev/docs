@@ -1015,7 +1015,7 @@ pub fn read_card_to_sd_jwt_native(
     };
     let holder = crate::vc_transport::load_or_create_holder_key();
     let issuer = crate::vc_transport::load_issuer_key()
-        .unwrap_or_else(crate::vc_transport::LoadedKey::sandbox_issuer);
+        .ok_or_else(|| "VC issuer key is not configured".to_string())?;
     let now = OffsetDateTime::now_utc().unix_timestamp();
     Ok(issue_sd_jwt_from_card_claims(claims, &holder, &issuer, now))
 }

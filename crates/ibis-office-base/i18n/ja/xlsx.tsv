@@ -3460,6 +3460,12 @@ xlsx.verifiable-credential.tab-verify	検証
 xlsx.verifiable-credential.template	ひな形
 xlsx.verifiable-credential.template-pid	PID（本人確認）
 xlsx.verifiable-credential.template-mdl	mDL（運転免許証）
+xlsx.verifiable-credential.template-employee	社員証
+xlsx.verifiable-credential.template-enrollment	在学証明書
+xlsx.verifiable-credential.template-completion	修了証明書
+xlsx.verifiable-credential.template-mynumber	マイナンバーカード
+xlsx.verifiable-credential.template-drivers-license	運転免許証
+xlsx.verifiable-credential.template-passport	パスポート
 xlsx.verifiable-credential.template-applied	ひな形をシートに入れました。
 xlsx.verifiable-credential.claim-name	クレーム名
 xlsx.verifiable-credential.bind-selective	選択範囲を選択的に開示

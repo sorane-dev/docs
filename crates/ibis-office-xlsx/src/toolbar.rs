@@ -5166,20 +5166,9 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
                 .on(|this, window, cx| this.open_prefill_preview(window, cx))
                 .into(),
         );
-        data.push(
-            MenuItem::tr("xlsx.sd-jwt")
-                .icon("verified_user")
-                .on(|this, window, cx| {
-                    this.open_sd_jwt_panel(window, cx);
-                })
-                .into(),
-        );
     }
     menus.connect("xlsx.prefill.title", |this, window, cx| {
         this.open_prefill_preview(window, cx)
-    });
-    menus.connect("xlsx.sd-jwt", |this, window, cx| {
-        this.open_sd_jwt_panel(window, cx);
     });
     let sel_pane_open = editor.sheet_state().is_some_and(|s| s.panels.selection_pane.is_some());
     menus.items_mut(crate::shell::chrome::MenuId::Format).push(

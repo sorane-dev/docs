@@ -661,6 +661,18 @@ impl BaseEditor {
                                 .on_click(cx.listener(|this, _, _, cx| this.apply_verifiable_credential_template(SdJwtTemplateKind::Pid, cx))),
                             ButtonGroupItem::new("vc-template-mdl", text("xlsx.verifiable-credential.template-mdl"))
                                 .on_click(cx.listener(|this, _, _, cx| this.apply_verifiable_credential_template(SdJwtTemplateKind::Iso18013Mdl, cx))),
+                            ButtonGroupItem::new("vc-template-employee", text("xlsx.verifiable-credential.template-employee"))
+                                .on_click(cx.listener(|this, _, _, cx| this.apply_verifiable_credential_template(SdJwtTemplateKind::EmployeeId, cx))),
+                            ButtonGroupItem::new("vc-template-enrollment", text("xlsx.verifiable-credential.template-enrollment"))
+                                .on_click(cx.listener(|this, _, _, cx| this.apply_verifiable_credential_template(SdJwtTemplateKind::EnrollmentCert, cx))),
+                            ButtonGroupItem::new("vc-template-completion", text("xlsx.verifiable-credential.template-completion"))
+                                .on_click(cx.listener(|this, _, _, cx| this.apply_verifiable_credential_template(SdJwtTemplateKind::CompletionCert, cx))),
+                            ButtonGroupItem::new("vc-template-mynumber", text("xlsx.verifiable-credential.template-mynumber"))
+                                .on_click(cx.listener(|this, _, _, cx| this.apply_verifiable_credential_template(SdJwtTemplateKind::MyNumberCard, cx))),
+                            ButtonGroupItem::new("vc-template-drivers-license", text("xlsx.verifiable-credential.template-drivers-license"))
+                                .on_click(cx.listener(|this, _, _, cx| this.apply_verifiable_credential_template(SdJwtTemplateKind::DriversLicense, cx))),
+                            ButtonGroupItem::new("vc-template-passport", text("xlsx.verifiable-credential.template-passport"))
+                                .on_click(cx.listener(|this, _, _, cx| this.apply_verifiable_credential_template(SdJwtTemplateKind::Passport, cx))),
                         ])
                         .stacked(),
                     ))

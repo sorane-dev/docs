@@ -1185,14 +1185,25 @@ impl SheetClaimBindings {
     }
 }
 
-/// Built-in credential profile templates for one-click worksheet scaffolding (K0072 stage 2: the two the panel offers; the identity
-/// documents are another request, D1-A).
+/// Built-in credential profile templates for one-click worksheet scaffolding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SdJwtTemplateKind {
     /// EUDI PID-style Person Identification Data (flat claims + `address.*` 1-level group + `nationalities` 1D array).
     Pid,
     /// ISO/IEC 18013-5 mDL Driving Licence (flat elements + `driving_privileges` 2D object table).
     Iso18013Mdl,
+    /// Japanese Corporate Employee ID Card (社員証 VC).
+    EmployeeId,
+    /// Japanese University Student Enrollment Certificate (在学証明書 VC).
+    EnrollmentCert,
+    /// Japanese Course Completion / Qualification Certificate (修了証明書 VC).
+    CompletionCert,
+    /// マイナンバーカード VC (JPKI / 券面4情報 + Passkey 所持証明).
+    MyNumberCard,
+    /// 運転免許証 VC (道路交通法準拠 + 電子署名).
+    DriversLicense,
+    /// パスポート VC (ICAO Doc 9303 DG1/DG2/SOD).
+    Passport,
 }
 
 /// The words a template writes in the sheet, in the user's language (K0072 R15): the crate names them by key and the screen looks them up.
@@ -1409,6 +1420,26 @@ pub fn build_sd_jwt_template_commands(
                 ("age-over-18", "age_over_18", CellInput::Value(CellValue::Bool(true)), Some(checkbox_style.clone()), true),
             ],
         ),
+        SdJwtTemplateKind::EmployeeId
+        | SdJwtTemplateKind::EnrollmentCert
+        | SdJwtTemplateKind::CompletionCert
+        | SdJwtTemplateKind::MyNumberCard
+        | SdJwtTemplateKind::DriversLicense
+        | SdJwtTemplateKind::Passport => {
+            return build_japanese_preset_commands(
+                presentation,
+                slide_id,
+                kind,
+                date1904,
+                &sheet_prefix,
+                header_style,
+                date_style,
+                text_style,
+                checkbox_style,
+                cells,
+                name_cmds,
+            );
+        }
     };
     put(&mut cells, 0, 0, text(words.word(head_key)), Some(header_style.clone()));
     put(&mut cells, 0, 1, text(words.word("header-value")), Some(header_style.clone()));
@@ -1458,6 +1489,325 @@ pub fn build_sd_jwt_template_commands(
             name_cmds.push(name_at("sd.driving_privileges", format!("{}:{}", abs_cell_ref(0, head + 1), abs_cell_ref(2, head + 3))));
             name_cmds.push(name_at("disclose.driving_privileges", abs_cell_ref(2, head)));
         }
+        _ => {}
+    }
+
+    // limit-ok: sized from data already in memory (the string or bytes given), not from a number read from a file
+    let mut commands = Vec::with_capacity(1 + name_cmds.len());
+    commands.push(Command::Sheet(SheetCommand::PasteCells { sheet: slide_id, cells }));
+    commands.extend(name_cmds);
+    commands
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_japanese_preset_commands(
+    _presentation: &Presentation,
+    slide_id: SlideId,
+    kind: SdJwtTemplateKind,
+    date1904: bool,
+    sheet_prefix: &str,
+    header_style: ibis_doc_model::sheet::CellStyle,
+    date_style: ibis_doc_model::sheet::CellStyle,
+    text_style: ibis_doc_model::sheet::CellStyle,
+    checkbox_style: ibis_doc_model::sheet::CellStyle,
+    mut cells: Vec<ibis_doc_model::sheet_command::PutCell>,
+    mut name_cmds: Vec<Command>,
+) -> Vec<Command> {
+    fn put_text(
+        cells: &mut Vec<ibis_doc_model::sheet_command::PutCell>,
+        r: u32,
+        c: u32,
+        s: &str,
+        style: Option<ibis_doc_model::sheet::CellStyle>,
+    ) {
+        cells.push(ibis_doc_model::sheet_command::PutCell {
+            row: r,
+            column: c,
+            input: CellInput::Value(CellValue::Text(s.to_string())),
+            style,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_sd_row(
+        cells: &mut Vec<ibis_doc_model::sheet_command::PutCell>,
+        name_cmds: &mut Vec<Command>,
+        sheet_prefix: &str,
+        checkbox_style: &ibis_doc_model::sheet::CellStyle,
+        r: u32,
+        label: &str,
+        path: &str,
+        val_input: CellInput,
+        val_style: Option<ibis_doc_model::sheet::CellStyle>,
+        disclose_default: bool,
+    ) {
+        cells.push(ibis_doc_model::sheet_command::PutCell {
+            row: r,
+            column: 0,
+            input: CellInput::Value(CellValue::Text(label.to_string())),
+            style: None,
+        });
+        cells.push(ibis_doc_model::sheet_command::PutCell {
+            row: r,
+            column: 1,
+            input: val_input,
+            style: val_style,
+        });
+        cells.push(ibis_doc_model::sheet_command::PutCell {
+            row: r,
+            column: 2,
+            input: CellInput::Value(CellValue::Bool(disclose_default)),
+            style: Some(checkbox_style.clone()),
+        });
+        name_cmds.push(Command::Sheet(SheetCommand::SetName {
+            name: format!("sd.{path}"),
+            sheet: None,
+            formula: Some(format!("{sheet_prefix}{}", abs_cell_ref(1, r))),
+        }));
+        name_cmds.push(Command::Sheet(SheetCommand::SetName {
+            name: format!("disclose.{path}"),
+            sheet: None,
+            formula: Some(format!("{sheet_prefix}{}", abs_cell_ref(2, r))),
+        }));
+    }
+
+    match kind {
+        SdJwtTemplateKind::EmployeeId => {
+            put_text(&mut cells, 0, 0, "属性 (社員証 Claim)", Some(header_style.clone()));
+            put_text(&mut cells, 0, 1, "値 (Value)", Some(header_style.clone()));
+            put_text(&mut cells, 0, 2, "開示 (Disclose)", Some(header_style.clone()));
+
+            put_text(&mut cells, 1, 0, "クレデンシャル種別 (vct)", None);
+            put_text(&mut cells, 1, 1, "urn:jp:business:employee_id:1", None);
+            put_text(&mut cells, 1, 2, "常時 (claim.vct)", None);
+            name_cmds.push(Command::Sheet(SheetCommand::SetName {
+                name: "claim.vct".into(),
+                sheet: None,
+                formula: Some(format!("{sheet_prefix}{}", abs_cell_ref(1, 1))),
+            }));
+
+            put_text(&mut cells, 2, 0, "発行者 (iss)", None);
+            put_text(&mut cells, 2, 1, "https://hr.example.co.jp", None);
+            put_text(&mut cells, 2, 2, "常時 (claim.iss)", None);
+            name_cmds.push(Command::Sheet(SheetCommand::SetName {
+                name: "claim.iss".into(),
+                sheet: None,
+                formula: Some(format!("{sheet_prefix}{}", abs_cell_ref(1, 2))),
+            }));
+
+            let hire = ibis_calc::eval::convert::serial_from_date(2020, 4, 1, date1904) as f64;
+            let rows: [(&str, &str, CellInput, Option<ibis_doc_model::sheet::CellStyle>, bool); 9] = [
+                ("社員番号 (employee_id)", "employee_id", CellInput::Value(CellValue::Text("EMP-001234".into())), Some(text_style.clone()), false),
+                ("姓 (family_name)", "family_name", CellInput::Value(CellValue::Text("山田".into())), None, true),
+                ("名 (given_name)", "given_name", CellInput::Value(CellValue::Text("太郎".into())), None, true),
+                ("会社名 (company_name)", "company_name", CellInput::Value(CellValue::Text("株式会社サンプル".into())), None, true),
+                ("所属部署 (department)", "department", CellInput::Value(CellValue::Text("デジタル推進部".into())), None, true),
+                ("役職 (title)", "title", CellInput::Value(CellValue::Text("シニアエンジニア".into())), None, false),
+                ("メールアドレス (email)", "email", CellInput::Value(CellValue::Text("taro.yamada@example.co.jp".into())), None, false),
+                ("入社日 (hire_date)", "hire_date", CellInput::Value(CellValue::Number(hire)), Some(date_style.clone()), false),
+                ("在籍中 (is_active)", "is_active", CellInput::Value(CellValue::Bool(true)), Some(checkbox_style.clone()), true),
+            ];
+            for (idx, (label, path, val_input, val_style, disclose)) in rows.into_iter().enumerate() {
+                add_sd_row(&mut cells, &mut name_cmds, sheet_prefix, &checkbox_style, 3 + idx as u32, label, path, val_input, val_style, disclose);
+            }
+        }
+        SdJwtTemplateKind::EnrollmentCert => {
+            put_text(&mut cells, 0, 0, "属性 (在学証明書 Claim)", Some(header_style.clone()));
+            put_text(&mut cells, 0, 1, "値 (Value)", Some(header_style.clone()));
+            put_text(&mut cells, 0, 2, "開示 (Disclose)", Some(header_style.clone()));
+
+            put_text(&mut cells, 1, 0, "クレデンシャル種別 (vct)", None);
+            put_text(&mut cells, 1, 1, "urn:jp:edu:enrollment_cert:1", None);
+            put_text(&mut cells, 1, 2, "常時 (claim.vct)", None);
+            name_cmds.push(Command::Sheet(SheetCommand::SetName {
+                name: "claim.vct".into(),
+                sheet: None,
+                formula: Some(format!("{sheet_prefix}{}", abs_cell_ref(1, 1))),
+            }));
+
+            put_text(&mut cells, 2, 0, "発行者 (iss)", None);
+            put_text(&mut cells, 2, 1, "https://univ.example.ac.jp", None);
+            put_text(&mut cells, 2, 2, "常時 (claim.iss)", None);
+            name_cmds.push(Command::Sheet(SheetCommand::SetName {
+                name: "claim.iss".into(),
+                sheet: None,
+                formula: Some(format!("{sheet_prefix}{}", abs_cell_ref(1, 2))),
+            }));
+
+            let bday = ibis_calc::eval::convert::serial_from_date(2004, 8, 20, date1904) as f64;
+            let enrolled = ibis_calc::eval::convert::serial_from_date(2023, 4, 1, date1904) as f64;
+            let expiry = ibis_calc::eval::convert::serial_from_date(2027, 3, 31, date1904) as f64;
+            let rows: [(&str, &str, CellInput, Option<ibis_doc_model::sheet::CellStyle>, bool); 9] = [
+                ("学籍番号 (student_id)", "student_id", CellInput::Value(CellValue::Text("2023-1042".into())), Some(text_style.clone()), false),
+                ("姓 (family_name)", "family_name", CellInput::Value(CellValue::Text("佐藤".into())), None, true),
+                ("名 (given_name)", "given_name", CellInput::Value(CellValue::Text("花子".into())), None, true),
+                ("生年月日 (birth_date)", "birth_date", CellInput::Value(CellValue::Number(bday)), Some(date_style.clone()), false),
+                ("大学名 (university_name)", "university_name", CellInput::Value(CellValue::Text("サンプル大学".into())), None, true),
+                ("学部・学科 (faculty)", "faculty", CellInput::Value(CellValue::Text("情報工学部".into())), None, true),
+                ("学年 (grade)", "grade", CellInput::Value(CellValue::Number(3.0)), None, false),
+                ("入学年月日 (enrollment_date)", "enrollment_date", CellInput::Value(CellValue::Number(enrolled)), Some(date_style.clone()), false),
+                ("有効期限 (expiry_date)", "expiry_date", CellInput::Value(CellValue::Number(expiry)), Some(date_style.clone()), true),
+            ];
+            for (idx, (label, path, val_input, val_style, disclose)) in rows.into_iter().enumerate() {
+                add_sd_row(&mut cells, &mut name_cmds, sheet_prefix, &checkbox_style, 3 + idx as u32, label, path, val_input, val_style, disclose);
+            }
+        }
+        SdJwtTemplateKind::CompletionCert => {
+            put_text(&mut cells, 0, 0, "属性 (修了証明書 Claim)", Some(header_style.clone()));
+            put_text(&mut cells, 0, 1, "値 (Value)", Some(header_style.clone()));
+            put_text(&mut cells, 0, 2, "開示 (Disclose)", Some(header_style.clone()));
+
+            put_text(&mut cells, 1, 0, "クレデンシャル種別 (vct)", None);
+            put_text(&mut cells, 1, 1, "urn:jp:edu:completion_cert:1", None);
+            put_text(&mut cells, 1, 2, "常時 (claim.vct)", None);
+            name_cmds.push(Command::Sheet(SheetCommand::SetName {
+                name: "claim.vct".into(),
+                sheet: None,
+                formula: Some(format!("{sheet_prefix}{}", abs_cell_ref(1, 1))),
+            }));
+
+            put_text(&mut cells, 2, 0, "発行者 (iss)", None);
+            put_text(&mut cells, 2, 1, "https://academy.example.or.jp", None);
+            put_text(&mut cells, 2, 2, "常時 (claim.iss)", None);
+            name_cmds.push(Command::Sheet(SheetCommand::SetName {
+                name: "claim.iss".into(),
+                sheet: None,
+                formula: Some(format!("{sheet_prefix}{}", abs_cell_ref(1, 2))),
+            }));
+
+            let completed = ibis_calc::eval::convert::serial_from_date(2025, 9, 30, date1904) as f64;
+            let rows: [(&str, &str, CellInput, Option<ibis_doc_model::sheet::CellStyle>, bool); 7] = [
+                ("証明書番号 (certificate_id)", "certificate_id", CellInput::Value(CellValue::Text("CERT-2025-0881".into())), Some(text_style.clone()), true),
+                ("受講者氏名 (recipient_name)", "recipient_name", CellInput::Value(CellValue::Text("鈴木 一郎".into())), None, true),
+                ("プログラム名 (program_name)", "program_name", CellInput::Value(CellValue::Text("AIガバナンス実践講座".into())), None, true),
+                ("発行機関名 (issuer_name)", "issuer_name", CellInput::Value(CellValue::Text("一般社団法人デジタル研修協会".into())), None, true),
+                ("修了日 (completion_date)", "completion_date", CellInput::Value(CellValue::Number(completed)), Some(date_style.clone()), true),
+                ("成績評価 (grade_or_score)", "grade_or_score", CellInput::Value(CellValue::Text("A+".into())), None, false),
+                ("修得単位数 (credits)", "credits", CellInput::Value(CellValue::Number(4.0)), None, false),
+            ];
+            for (idx, (label, path, val_input, val_style, disclose)) in rows.into_iter().enumerate() {
+                add_sd_row(&mut cells, &mut name_cmds, sheet_prefix, &checkbox_style, 3 + idx as u32, label, path, val_input, val_style, disclose);
+            }
+        }
+        SdJwtTemplateKind::MyNumberCard => {
+            put_text(&mut cells, 0, 0, "属性 (マイナンバーカード Claim)", Some(header_style.clone()));
+            put_text(&mut cells, 0, 1, "値 (Value)", Some(header_style.clone()));
+            put_text(&mut cells, 0, 2, "開示 (Disclose)", Some(header_style.clone()));
+
+            put_text(&mut cells, 1, 0, "クレデンシャル種別 (vct)", None);
+            put_text(&mut cells, 1, 1, "urn:jp:go:digital:mynumber-card:v1", None);
+            put_text(&mut cells, 1, 2, "常時 (claim.vct)", None);
+            name_cmds.push(Command::Sheet(SheetCommand::SetName {
+                name: "claim.vct".into(),
+                sheet: None,
+                formula: Some(format!("{sheet_prefix}{}", abs_cell_ref(1, 1))),
+            }));
+
+            put_text(&mut cells, 2, 0, "発行者 (iss)", None);
+            put_text(&mut cells, 2, 1, "https://issuer.example.go.jp", None);
+            put_text(&mut cells, 2, 2, "常時 (claim.iss)", None);
+            name_cmds.push(Command::Sheet(SheetCommand::SetName {
+                name: "claim.iss".into(),
+                sheet: None,
+                formula: Some(format!("{sheet_prefix}{}", abs_cell_ref(1, 2))),
+            }));
+
+            let rows: [(&str, &str, CellInput, Option<ibis_doc_model::sheet::CellStyle>, bool); 11] = [
+                ("氏名 (name)", "name", CellInput::Value(CellValue::Text(String::new())), None, true),
+                ("住所 (address)", "address", CellInput::Value(CellValue::Text(String::new())), None, false),
+                ("生年月日 (birth_date)", "birth_date", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), true),
+                ("性別 (gender)", "gender", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), false),
+                ("マイナンバー (my_number)", "my_number", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), false),
+                ("顔写真 (face_photo)", "face_photo", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), false),
+                ("券面公開鍵 (surface_public_key)", "surface_public_key", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), false),
+                ("券面署名 (surface_signature)", "surface_signature", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), false),
+                ("利用者証明用証明書 (jpki_auth_cert)", "jpki_auth_cert", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), false),
+                ("署名用電子証明書 (jpki_sign_cert)", "jpki_sign_cert", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), false),
+                ("Passkey所持証明 (holder_binding_proof)", "holder_binding_proof", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), true),
+            ];
+            for (idx, (label, path, val_input, val_style, disclose)) in rows.into_iter().enumerate() {
+                add_sd_row(&mut cells, &mut name_cmds, sheet_prefix, &checkbox_style, 3 + idx as u32, label, path, val_input, val_style, disclose);
+            }
+        }
+        SdJwtTemplateKind::DriversLicense => {
+            put_text(&mut cells, 0, 0, "属性 (運転免許証 Claim)", Some(header_style.clone()));
+            put_text(&mut cells, 0, 1, "値 (Value)", Some(header_style.clone()));
+            put_text(&mut cells, 0, 2, "開示 (Disclose)", Some(header_style.clone()));
+
+            put_text(&mut cells, 1, 0, "クレデンシャル種別 (vct)", None);
+            put_text(&mut cells, 1, 1, "urn:jp:go:npa:drivers-license:v1", None);
+            put_text(&mut cells, 1, 2, "常時 (claim.vct)", None);
+            name_cmds.push(Command::Sheet(SheetCommand::SetName {
+                name: "claim.vct".into(),
+                sheet: None,
+                formula: Some(format!("{sheet_prefix}{}", abs_cell_ref(1, 1))),
+            }));
+
+            put_text(&mut cells, 2, 0, "発行者 (iss)", None);
+            put_text(&mut cells, 2, 1, "https://issuer.example.go.jp", None);
+            put_text(&mut cells, 2, 2, "常時 (claim.iss)", None);
+            name_cmds.push(Command::Sheet(SheetCommand::SetName {
+                name: "claim.iss".into(),
+                sheet: None,
+                formula: Some(format!("{sheet_prefix}{}", abs_cell_ref(1, 2))),
+            }));
+
+            let rows: [(&str, &str, CellInput, Option<ibis_doc_model::sheet::CellStyle>, bool); 10] = [
+                ("氏名 (name)", "name", CellInput::Value(CellValue::Text(String::new())), None, true),
+                ("生年月日 (birth_date)", "birth_date", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), true),
+                ("住所 (address)", "address", CellInput::Value(CellValue::Text(String::new())), None, false),
+                ("交付日 (issue_date)", "issue_date", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), true),
+                ("有効期限 (expiry_date)", "expiry_date", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), true),
+                ("色区分 (color_class)", "color_class", CellInput::Value(CellValue::Text(String::new())), None, true),
+                ("免許証番号 (license_number)", "license_number", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), false),
+                ("本籍 (registered_domicile)", "registered_domicile", CellInput::Value(CellValue::Text(String::new())), None, false),
+                ("顔写真 (face_photo)", "face_photo", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), false),
+                ("電子署名 (electronic_signature)", "electronic_signature", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), false),
+            ];
+            for (idx, (label, path, val_input, val_style, disclose)) in rows.into_iter().enumerate() {
+                add_sd_row(&mut cells, &mut name_cmds, sheet_prefix, &checkbox_style, 3 + idx as u32, label, path, val_input, val_style, disclose);
+            }
+        }
+        SdJwtTemplateKind::Passport => {
+            put_text(&mut cells, 0, 0, "属性 (パスポート Claim)", Some(header_style.clone()));
+            put_text(&mut cells, 0, 1, "値 (Value)", Some(header_style.clone()));
+            put_text(&mut cells, 0, 2, "開示 (Disclose)", Some(header_style.clone()));
+
+            put_text(&mut cells, 1, 0, "クレデンシャル種別 (vct)", None);
+            put_text(&mut cells, 1, 1, "urn:icao:9303:epassport:v1", None);
+            put_text(&mut cells, 1, 2, "常時 (claim.vct)", None);
+            name_cmds.push(Command::Sheet(SheetCommand::SetName {
+                name: "claim.vct".into(),
+                sheet: None,
+                formula: Some(format!("{sheet_prefix}{}", abs_cell_ref(1, 1))),
+            }));
+
+            put_text(&mut cells, 2, 0, "発行者 (iss)", None);
+            put_text(&mut cells, 2, 1, "https://issuer.example.go.jp", None);
+            put_text(&mut cells, 2, 2, "常時 (claim.iss)", None);
+            name_cmds.push(Command::Sheet(SheetCommand::SetName {
+                name: "claim.iss".into(),
+                sheet: None,
+                formula: Some(format!("{sheet_prefix}{}", abs_cell_ref(1, 2))),
+            }));
+
+            let rows: [(&str, &str, CellInput, Option<ibis_doc_model::sheet::CellStyle>, bool); 10] = [
+                ("発行国 (issuing_state)", "issuing_state", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), true),
+                ("姓 (surname)", "surname", CellInput::Value(CellValue::Text(String::new())), None, true),
+                ("名 (given_names)", "given_names", CellInput::Value(CellValue::Text(String::new())), None, true),
+                ("旅券番号 (document_number)", "document_number", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), false),
+                ("国籍 (nationality)", "nationality", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), true),
+                ("生年月日 (birth_date)", "birth_date", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), true),
+                ("性別 (gender)", "gender", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), false),
+                ("有効期限 (expiry_date)", "expiry_date", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), true),
+                ("顔写真 (face_photo)", "face_photo", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), false),
+                ("EF.SOD (ef_sod)", "ef_sod", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), false),
+            ];
+            for (idx, (label, path, val_input, val_style, disclose)) in rows.into_iter().enumerate() {
+                add_sd_row(&mut cells, &mut name_cmds, sheet_prefix, &checkbox_style, 3 + idx as u32, label, path, val_input, val_style, disclose);
+            }
+        }
+        SdJwtTemplateKind::Pid | SdJwtTemplateKind::Iso18013Mdl => unreachable!(),
     }
 
     // limit-ok: sized from data already in memory (the string or bytes given), not from a number read from a file

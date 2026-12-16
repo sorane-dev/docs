@@ -90,7 +90,6 @@ pub struct EditPanels {
     pub(crate) control_properties: Option<super::control_insert::ControlPropertiesPanel>,
     /// 開発 > SD-JWT の生成とプレビュー…
     pub(crate) prefill_preview: Option<Result<super::prefill_panel::PrefillReview, String>>,
-    pub(crate) sd_jwt: Option<super::sd_jwt_panel::SdJwtPanel>,
     /// 挿入 > 描画（インク）
     pub ink: Option<super::ink::InkPanel>,
     /// データ > ソルバー…
@@ -232,7 +231,6 @@ impl EditPanels {
         self.timeline_insert = None;
         self.control_properties = None;
         self.prefill_preview = None;
-        self.sd_jwt = None;
         self.slicer_settings = None;
         self.error_options = None;
         self.autocorrect = None;
@@ -347,7 +345,6 @@ impl crate::shell::editor::BaseEditor {
             .or_else(|| self.ink_panel(cx))
             .or_else(|| self.control_properties_panel(cx).map(|panel| panel.modal_named("control_properties_panel")))
             .or_else(|| self.prefill_review_panel(cx).map(|panel| panel.modal_named("prefill_review_panel")))
-            .or_else(|| self.sd_jwt_panel(cx).map(|panel| panel.modal_named("sd_jwt_panel")))
             .or_else(|| self.slicer_settings_panel(cx).map(|panel| panel.modal_named("slicer_settings_panel")))
             .or_else(|| self.error_options_panel(cx).map(|panel| panel.modal_named("error_options_panel")))
             .or_else(|| self.autocorrect_panel(cx).map(|panel| panel.modal_named(crate::shell::autocorrect::dialog_key(self.wb().panels.autocorrect.as_ref().is_some_and(|p| p.entry_open), "autocorrect_panel"))))
