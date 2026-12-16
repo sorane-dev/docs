@@ -991,11 +991,20 @@ impl BaseEditor {
                             None => div().h(px(menu_bar_button_height())).px(px(MENU_BAR_BUTTON_PADDING)).flex().items_center().child(make_brand()).into_any_element(),
                         }
                     } else if let Some(url) = crate::embed::brand_url() {
-                        #[cfg(not(target_arch = "wasm32"))]
-                        let logo = logo.cursor_pointer().tooltip(crate::i18n::text("shell.start-window")).on_click(cx.listener(move |_, _, _, cx| crate::external::open_url(&url, cx)));
-                        #[cfg(target_arch = "wasm32")]
-                        let logo = logo.cursor_pointer().tooltip(crate::i18n::text("shell.start-window")).on_click(cx.listener(move |_, _, _, _| crate::web::open_in_new_tab(&url)));
-                        logo.into_any_element()
+                        logo.cursor_pointer()
+                            .tooltip(crate::i18n::text("shell.start-window"))
+                            .on_click(cx.listener(move |_, _, _, cx| crate::external::open_url(&url, cx)))
+                            .into_any_element()
+                    } else if crate::embed::is_embedded_mode() || self.locked_read_only {
+                        // In embedded or viewing-locked mode without an explicit brandUrl, keep the logo non-interactive
+                        // so clicking it does not navigate away or open a blank start screen.
+                        div()
+                            .h(px(menu_bar_button_height()))
+                            .px(px(MENU_BAR_BUTTON_PADDING))
+                            .flex()
+                            .items_center()
+                            .child(make_brand())
+                            .into_any_element()
                     } else {
                         #[cfg(not(target_arch = "wasm32"))]
                         let logo = logo.cursor_pointer().tooltip(crate::i18n::text("shell.start-window")).on_click(cx.listener(|_, _, _, cx| crate::app::open_editor(None, None, cx)));
