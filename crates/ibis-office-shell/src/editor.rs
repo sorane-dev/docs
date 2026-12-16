@@ -871,6 +871,8 @@ pub struct BaseEditor {
     pub(crate) structured_preview: bool,
     pub is_help_document: bool,
     pub(crate) structured_code_view: Option<Entity<crate::structured_code_view::StructuredCodeView>>,
+    pub(crate) structured_code_dirty: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub(crate) structured_code_text: Option<std::sync::Arc<std::sync::Mutex<String>>>,
     pub(crate) structured_source: Option<crate::structured_code_view::StructuredSource>,
     /// The file the window opened has the read-only attribute (or no write permission): the window can still be edited and saved elsewhere, as Word does; what cannot be edited shows no editing
     /// marks (#331, `is_view_only_window`).
@@ -1336,6 +1338,8 @@ impl BaseEditor {
             structured_preview: false,
             is_help_document: false,
             structured_code_view: None,
+            structured_code_dirty: None,
+            structured_code_text: None,
             structured_source: None,
             bom_source: None,
             #[cfg(not(target_family = "wasm"))]
@@ -3045,6 +3049,29 @@ impl BaseEditor {
         })
     }
 
+    pub(crate) fn clear_structured_code_view(&mut self) {
+        self.structured_code_view = None;
+        self.structured_code_dirty = None;
+        self.structured_code_text = None;
+    }
+
+    pub(crate) fn structured_code_save_bytes(&self) -> Option<Vec<u8>> {
+        self.structured_code_view.as_ref()?;
+        let shared = self.structured_code_text.as_ref()?;
+        shared.lock().ok().map(|s| s.as_bytes().to_vec())
+    }
+
+    pub(crate) fn mark_structured_code_clean(&mut self) {
+        if let Some(dirty) = self.structured_code_dirty.as_ref() {
+            dirty.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(bytes) = self.structured_code_save_bytes()
+            && let Some(source) = self.structured_source.as_mut()
+        {
+            source.bytes = std::sync::Arc::new(bytes);
+        }
+    }
+
     pub(crate) fn open_structured_code_view(
         &mut self,
         mut source: crate::structured_code_view::StructuredSource,
@@ -3052,16 +3079,44 @@ impl BaseEditor {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         use crate::structured_code_view::{StructuredCodeView, StructuredViewMode};
-        let document = ibis_formats::structured_preview::code_tree::CodeDocument::parse(
-            &source.extension,
-            &source.bytes,
-        )?;
+        let readonly = source.document_preview.is_some() || self.read_only || self.file_read_only;
+        let name = source.name.clone();
+        let ext = source.extension.clone();
+        let bytes = source.bytes.clone();
         source.active_mode = StructuredViewMode::Code;
         self.structured_preview = source.document_preview.is_some();
-        let name = source.name.clone();
-        let view = cx.new(|cx| {
-            StructuredCodeView::with_document(name.clone(), document, window, cx)
-        });
+        let view = {
+            let mut init_err: Option<String> = None;
+            let entity = cx.new(|cx| match StructuredCodeView::for_source(
+                name.clone(),
+                &ext,
+                &bytes,
+                readonly,
+                window,
+                cx,
+            ) {
+                Ok(v) => v,
+                Err(err) => {
+                    init_err = Some(err);
+                    let fallback = ibis_formats::structured_preview::code_tree::CodeDocument {
+                        format: ibis_formats::structured_preview::code_tree::CodeFormat::Json,
+                        format_label: "CODE",
+                        byte_size: 0,
+                        node_count: 0,
+                        max_depth: 0,
+                        lines: Vec::new(),
+                        folded: Vec::new(),
+                    };
+                    StructuredCodeView::with_document(name.clone(), fallback, window, cx)
+                }
+            });
+            if let Some(err) = init_err {
+                return Err(err);
+            }
+            entity
+        };
+        self.structured_code_dirty = view.read(cx).dirty_flag();
+        self.structured_code_text = view.read(cx).shared_text();
         self.loading = false;
         self.has_document = true;
         self.file_name = Some(name.clone());
@@ -3088,6 +3143,20 @@ impl BaseEditor {
         if source.active_mode == mode {
             return;
         }
+        if source.active_mode == StructuredViewMode::Code
+            && let Some(view) = self.structured_code_view.clone()
+        {
+            let v = view.read(cx);
+            if v.is_editable() && v.is_dirty() {
+                if let Some(err) = v.validation_error() {
+                    self.set_status(err.to_string(), cx);
+                    return;
+                }
+                if let Some(text) = v.source_text(cx) {
+                    source.bytes = std::sync::Arc::new(text.into_bytes());
+                }
+            }
+        }
         if source.document_preview.is_some() && source.active_mode == StructuredViewMode::Table {
             self.commit_edit(window, cx);
             if self.is_dirty() {
@@ -3108,7 +3177,7 @@ impl BaseEditor {
             }
             StructuredViewMode::Document => {
                 if let Some(preview) = source.document_preview.as_ref() {
-                    self.structured_code_view = None;
+                    self.clear_structured_code_view();
                     self.load(preview.as_ref().clone(), source.name.clone(), window, cx);
                     self.structured_preview = true;
                     self.document.set_read_only(true);
@@ -3127,7 +3196,7 @@ impl BaseEditor {
                         &source.bytes,
                     ) {
                         Ok(Some(crate::read_file::CommonOpen::Standard { opened, .. })) => {
-                            self.structured_code_view = None;
+                            self.clear_structured_code_view();
                             self.load(opened.presentation, source.name.clone(), window, cx);
                             self.set_opened_source(std::sync::Arc::new(opened.source), false);
                             self.structured_source = Some(source);
@@ -3141,7 +3210,7 @@ impl BaseEditor {
                 }
                 match crate::structured_preview::open(&source.extension, &source.bytes, None) {
                     Ok(opened) => {
-                        self.structured_code_view = None;
+                        self.clear_structured_code_view();
                         self.load(opened.presentation, source.name.clone(), window, cx);
                         self.structured_preview = true;
                         self.document.set_read_only(true);
@@ -3195,7 +3264,7 @@ impl BaseEditor {
         };
         match resolved {
             Ok(Some((opened, display_name))) => {
-                self.structured_code_view = None;
+                self.clear_structured_code_view();
                 self.structured_preview = false;
                 self.load(opened.presentation, display_name, window, cx);
                 self.document.set_read_only(false);
@@ -4157,6 +4226,10 @@ impl BaseEditor {
     pub fn is_dirty(&self) -> bool {
         self.has_document
             && (self.document.is_dirty()
+                || self
+                    .structured_code_dirty
+                    .as_ref()
+                    .is_some_and(|d| d.load(std::sync::atomic::Ordering::Relaxed))
                 || with_format!(self, has_pending_edit(self)))
     }
 
@@ -4202,7 +4275,7 @@ impl BaseEditor {
         self.load_placeholder(Presentation::new(), SharedString::default(), window, cx);
         self.list_scroll.set_offset(Point::default());
         self.has_document = false;
-        self.structured_code_view = None;
+        self.clear_structured_code_view();
         self.structured_source = None;
         #[cfg(target_family = "wasm")]
         {

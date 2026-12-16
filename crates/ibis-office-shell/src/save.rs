@@ -887,12 +887,14 @@ impl BaseEditor {
         // database rows. In particular, absence from the sheet is not a deletion.
         check_database_workbook_output(self.path.as_deref(), path)
             .map_err(|key| crate::i18n::text(key).to_string())?;
-        let source = self.source.clone().ok_or(crate::i18n::text("_shell.saving-new-documents-is-not-yet-supported").to_string())?;
-        // What is written under the name: the one choice of every save (`ibis_doc_service::save_bytes`, `ibis_formats::save_format`): the format's own package, or what
-        // the name says (a workbook saved as .csv is the sheet shown, as Excel's 「CSV UTF-8」); a name of a format this document is not written as is refused.
-        let (made, may_protect) = if self.visio_draft {
+        let (made, may_protect) = if let Some(bytes) = self.structured_code_save_bytes() {
+            (Made::Bytes(bytes), false)
+        } else if self.visio_draft {
             (Made::Bytes(self.visio_bytes()?), false)
         } else {
+            let source = self.source.clone().ok_or(crate::i18n::text("_shell.saving-new-documents-is-not-yet-supported").to_string())?;
+            // What is written under the name: the one choice of every save (`ibis_doc_service::save_bytes`, `ibis_formats::save_format`): the format's own package, or what
+            // the name says (a workbook saved as .csv is the sheet shown, as Excel's 「CSV UTF-8」); a name of a format this document is not written as is refused.
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             if let Some(result) = crate::format::with_format!(self, source_bytes_for_name(self, &name, &source)) {
                 let output = result?;
@@ -972,6 +974,7 @@ impl BaseEditor {
         if self.document.change_serial() == serial {
             self.document.mark_clean();
         }
+        self.mark_structured_code_clean();
         self.cleanup_active_autorecover_file();
         self.is_recovered = false;
         self.is_repaired = false;

@@ -2,16 +2,17 @@
 //! Developer-friendly foldable code/tree view for JSON, JSONL, XML, YAML, and TOML.
 
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ibis_formats::structured_preview::code_tree::{CodeDocument, TokenKind};
+use ibis_formats::structured_preview::code_tree::{CodeDocument, CodeFormat, MAX_CODE_BYTES, TokenKind};
 
 /// Display modes available for a structured file inside [`crate::editor::BaseEditor`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +60,19 @@ struct CardView {
     exporting_vp: bool,
 }
 
+struct SourceEditorState {
+    extension: String,
+    format_label: &'static str,
+    editor: Entity<EditorState>,
+    readonly: bool,
+    shared_text: Arc<Mutex<String>>,
+    dirty: Arc<AtomicBool>,
+    validation_error: Option<String>,
+    line_count: usize,
+    byte_size: usize,
+    _subscription: Subscription,
+}
+
 pub struct StructuredCodeView {
     pub title: SharedString,
     doc: CodeDocument,
@@ -70,6 +84,7 @@ pub struct StructuredCodeView {
     match_cursor: usize,
     scroll: UniformListScrollHandle,
     _subscription: Subscription,
+    source_editor: Option<SourceEditorState>,
     #[cfg(not(target_family = "wasm"))]
     card: Option<CardView>,
 }
@@ -100,9 +115,159 @@ impl StructuredCodeView {
             match_cursor: 0,
             scroll: UniformListScrollHandle::default(),
             _subscription: subscription,
+            source_editor: None,
             #[cfg(not(target_family = "wasm"))]
             card: None,
         }
+    }
+
+    pub(crate) fn for_source(
+        title: SharedString,
+        extension: &str,
+        bytes: &[u8],
+        readonly: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Self, String> {
+        let format = CodeFormat::from_extension(extension)
+            .ok_or_else(|| format!("Unsupported structured code format: {extension}"))?;
+        if bytes.len() > MAX_CODE_BYTES {
+            return Err("Structured code view accepts files up to 8 MiB".into());
+        }
+        let raw_text = std::str::from_utf8(bytes)
+            .map_err(|_| "Structured code view requires UTF-8 text".to_string())?;
+        let text = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text).to_string();
+        let validation_error = CodeDocument::parse(extension, text.as_bytes()).err();
+        let line_count = text.lines().count().max(1);
+        let byte_size = text.len();
+        let language_id = match format {
+            CodeFormat::Json => "json",
+            CodeFormat::Jsonl => "jsonl",
+            CodeFormat::Xml => "xml",
+            CodeFormat::Yaml => "yaml",
+            CodeFormat::Toml => "toml",
+            CodeFormat::Markdown => "markdown",
+        };
+        let editor = cx.new(|cx| {
+            let mut state = EditorState::new(window, cx)
+                .language(language_id)
+                .line_number(true)
+                .soft_wrap(true)
+                .folding(true)
+                .searchable(true)
+                .default_value(text.clone());
+            state.set_highlighter_factory(
+                crate::markdown_split::multi_source_highlighter_factory(),
+                cx,
+            );
+            state.set_readonly(readonly, cx);
+            state
+        });
+        let shared_text = Arc::new(Mutex::new(text));
+        let dirty = Arc::new(AtomicBool::new(false));
+        let subscription = cx.subscribe(&editor, |view: &mut Self, ed, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let updated = ed.read(cx).value().to_string();
+                let ext = {
+                    let Some(src) = view.source_editor.as_mut() else {
+                        return;
+                    };
+                    if src.readonly {
+                        return;
+                    }
+                    src.line_count = updated.lines().count().max(1);
+                    src.byte_size = updated.len();
+                    if let Ok(mut guard) = src.shared_text.lock() {
+                        *guard = updated.clone();
+                    }
+                    src.dirty.store(true, Ordering::Relaxed);
+                    src.extension.clone()
+                };
+                let err = CodeDocument::parse(&ext, updated.as_bytes()).err();
+                if let Some(src) = view.source_editor.as_mut() {
+                    src.validation_error = err;
+                }
+                cx.notify();
+            }
+        });
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("検索 (キー / 値 / パス)…"));
+        let search_sub = cx.subscribe(&search, |view: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                view.update_search(cx);
+            }
+        });
+        let empty_doc = CodeDocument {
+            format,
+            format_label: format.label(),
+            byte_size,
+            node_count: 0,
+            max_depth: 0,
+            lines: Vec::new(),
+            folded: Vec::new(),
+        };
+        Ok(Self {
+            title,
+            doc: empty_doc,
+            visible: Vec::new(),
+            selected_line: None,
+            search,
+            query: String::new(),
+            matches: Vec::new(),
+            match_cursor: 0,
+            scroll: UniformListScrollHandle::default(),
+            _subscription: search_sub,
+            source_editor: Some(SourceEditorState {
+                extension: extension.to_string(),
+                format_label: format.label(),
+                editor,
+                readonly,
+                shared_text,
+                dirty,
+                validation_error,
+                line_count,
+                byte_size,
+                _subscription: subscription,
+            }),
+            #[cfg(not(target_family = "wasm"))]
+            card: None,
+        })
+    }
+
+    pub(crate) fn is_editable(&self) -> bool {
+        self.source_editor.as_ref().is_some_and(|src| !src.readonly)
+    }
+
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.source_editor
+            .as_ref()
+            .is_some_and(|src| src.dirty.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn dirty_flag(&self) -> Option<Arc<AtomicBool>> {
+        self.source_editor
+            .as_ref()
+            .filter(|src| !src.readonly)
+            .map(|src| src.dirty.clone())
+    }
+
+    pub(crate) fn shared_text(&self) -> Option<Arc<Mutex<String>>> {
+        self.source_editor
+            .as_ref()
+            .filter(|src| !src.readonly)
+            .map(|src| src.shared_text.clone())
+    }
+
+    pub(crate) fn validation_error(&self) -> Option<&str> {
+        self.source_editor
+            .as_ref()
+            .and_then(|src| src.validation_error.as_deref())
+    }
+
+    pub(crate) fn source_text(&self, cx: &App) -> Option<String> {
+        self.source_editor
+            .as_ref()
+            .map(|src| src.editor.read(cx).value().to_string())
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -479,6 +644,86 @@ impl Render for StructuredCodeView {
         let theme = cx.theme().clone();
         let fg = theme.foreground;
         let muted = theme.muted_foreground;
+        if let Some(src) = self.source_editor.as_ref() {
+            let editor_bg = theme
+                .highlight_theme
+                .style
+                .editor_background
+                .unwrap_or(theme.background);
+            let is_dirty = src.dirty.load(Ordering::Relaxed);
+            let status_text = if src.readonly {
+                "読み取り専用"
+            } else if src.validation_error.is_some() {
+                "構文エラー"
+            } else if is_dirty {
+                "未保存"
+            } else {
+                "編集可"
+            };
+            let header = h_flex()
+                .w_full()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .items_center()
+                .justify_between()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.secondary)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .px_2()
+                                .py(px(2.))
+                                .rounded_sm()
+                                .bg(theme.accent)
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .child(src.format_label),
+                        )
+                        .child(div().text_xs().text_color(muted).child(format!(
+                            "{} 行 · {} B",
+                            src.line_count, src.byte_size
+                        ))),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if src.validation_error.is_some() {
+                            theme.danger
+                        } else {
+                            muted
+                        })
+                        .child(status_text),
+                );
+            return v_flex()
+                .size_full()
+                .bg(editor_bg)
+                .text_color(fg)
+                .child(header)
+                .when_some(src.validation_error.clone(), |col, err| {
+                    col.child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .bg(theme.danger)
+                            .text_color(theme.danger_foreground)
+                            .text_xs()
+                            .child(err),
+                    )
+                })
+                .child(
+                    div().flex_1().min_w_0().min_h_0().child(
+                        Editor::new(&src.editor)
+                            .h(relative(1.0))
+                            .bordered(false)
+                            .readonly(src.readonly),
+                    ),
+                );
+        }
         let visible_len = self.visible.len();
         let match_count = self.matches.len();
         let active_match_line = self.matches.get(self.match_cursor).copied();

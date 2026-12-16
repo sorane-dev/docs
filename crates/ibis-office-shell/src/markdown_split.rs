@@ -1213,7 +1213,7 @@ pub fn markdown_highlighter_factory() -> InputHighlighterFactory {
     })
 }
 
-/// Multi-dialect pure-Rust syntax highlighter factory supporting Markdown, Lawtext, and e-Gov XML.
+/// Multi-dialect pure-Rust syntax highlighter factory supporting Markdown, Lawtext, XML, JSON, YAML, and TOML.
 pub fn multi_source_highlighter_factory() -> InputHighlighterFactory {
     Rc::new(|lang| {
         if lang.eq_ignore_ascii_case("markdown") || lang.eq_ignore_ascii_case("md") {
@@ -1222,6 +1222,10 @@ pub fn multi_source_highlighter_factory() -> InputHighlighterFactory {
             Some(Box::new(PureRustLawtextHighlighter::new()))
         } else if lang.eq_ignore_ascii_case("xml") || lang.eq_ignore_ascii_case("lawxml") {
             Some(Box::new(PureRustXmlHighlighter::new()))
+        } else if lang.eq_ignore_ascii_case("json") || lang.eq_ignore_ascii_case("jsonl") {
+            Some(Box::new(PureRustJsonHighlighter::new(lang)))
+        } else if lang.eq_ignore_ascii_case("yaml") || lang.eq_ignore_ascii_case("toml") {
+            Some(Box::new(PureRustConfigHighlighter::new(lang)))
         } else {
             None
         }
@@ -1850,6 +1854,238 @@ impl InputHighlighter for PureRustXmlHighlighter {
 
     fn fold_ranges(&self, _text: &Rope) -> Vec<FoldRange> {
         self.folds.clone()
+    }
+}
+
+/// Pure-Rust JSON / JSONL syntax highlighter and brace/bracket folder.
+pub struct PureRustJsonHighlighter {
+    lang: SharedString,
+    spans: Vec<Span>,
+    folds: Vec<FoldRange>,
+}
+
+impl PureRustJsonHighlighter {
+    pub fn new(lang: &str) -> Self {
+        Self {
+            lang: SharedString::from(lang.to_ascii_lowercase()),
+            spans: Vec::new(),
+            folds: Vec::new(),
+        }
+    }
+
+    pub fn reparse(&mut self, text: &str) {
+        self.spans.clear();
+        self.folds.clear();
+        let bytes = text.as_bytes();
+        let len = bytes.len();
+        let mut i = 0usize;
+        let mut stack: Vec<(u8, usize)> = Vec::new();
+        while i < len {
+            let b = bytes[i];
+            if b == b'"' {
+                let start = i;
+                i += 1;
+                while i < len {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(len);
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                let mut j = i;
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                let kind = if j < len && bytes[j] == b':' {
+                    TokenKind::FrontmatterKey
+                } else {
+                    TokenKind::LinkUri
+                };
+                self.spans.push(Span { range: start..i, kind });
+                continue;
+            }
+            if b == b'{' || b == b'[' {
+                stack.push((b, i));
+                i += 1;
+                continue;
+            }
+            if b == b'}' || b == b']' {
+                let expected = if b == b'}' { b'{' } else { b'[' };
+                if let Some((_, open_idx)) = stack.last().copied()
+                    && bytes[open_idx] == expected
+                {
+                    stack.pop();
+                    let open_line = text[..open_idx].bytes().filter(|&c| c == b'\n').count();
+                    let close_line = text[..i].bytes().filter(|&c| c == b'\n').count();
+                    if close_line > open_line {
+                        self.folds.push(FoldRange {
+                            start_line: open_line,
+                            end_line: close_line,
+                        });
+                    }
+                }
+                i += 1;
+                continue;
+            }
+            if b.is_ascii_digit() || (b == b'-' && i + 1 < len && bytes[i + 1].is_ascii_digit()) {
+                let start = i;
+                i += 1;
+                while i < len && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'+' | b'-')) {
+                    i += 1;
+                }
+                self.spans.push(Span {
+                    range: start..i,
+                    kind: TokenKind::Code,
+                });
+                continue;
+            }
+            if b.is_ascii_alphabetic() {
+                let start = i;
+                while i < len && bytes[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                let word = &text[start..i];
+                if matches!(word, "true" | "false" | "null") {
+                    self.spans.push(Span {
+                        range: start..i,
+                        kind: TokenKind::Strong,
+                    });
+                }
+                continue;
+            }
+            i += 1;
+        }
+    }
+}
+
+impl InputHighlighter for PureRustJsonHighlighter {
+    fn language(&self) -> SharedString {
+        self.lang.clone()
+    }
+
+    fn update(
+        &mut self,
+        _edit: Option<InputEdit>,
+        text: &Rope,
+        _folding: bool,
+        _window: &mut Window,
+        _cx: &mut Context<EditorState>,
+    ) {
+        self.reparse(&text.to_string());
+    }
+
+    fn styles(
+        &self,
+        range: &Range<usize>,
+        resolver: &dyn HighlightStyleResolver,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        resolve_spans(&self.spans, range, resolver)
+    }
+
+    fn fold_ranges(&self, _text: &Rope) -> Vec<FoldRange> {
+        self.folds.clone()
+    }
+}
+
+/// Pure-Rust YAML / TOML syntax highlighter.
+pub struct PureRustConfigHighlighter {
+    lang: SharedString,
+    spans: Vec<Span>,
+}
+
+impl PureRustConfigHighlighter {
+    pub fn new(lang: &str) -> Self {
+        Self {
+            lang: SharedString::from(lang.to_ascii_lowercase()),
+            spans: Vec::new(),
+        }
+    }
+
+    pub fn reparse(&mut self, text: &str) {
+        self.spans.clear();
+        let is_toml = self.lang.as_ref() == "toml";
+        let mut offset = 0usize;
+        for segment in text.split_inclusive('\n') {
+            let line = segment.strip_suffix('\n').unwrap_or(segment);
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            let trimmed = line.trim_start();
+            let lead = line.len() - trimmed.len();
+            if trimmed.starts_with('#') {
+                self.spans.push(Span {
+                    range: (offset + lead)..(offset + line.len()),
+                    kind: TokenKind::HtmlComment,
+                });
+            } else if is_toml && trimmed.starts_with('[') && trimmed.ends_with(']') {
+                self.spans.push(Span {
+                    range: (offset + lead)..(offset + line.len()),
+                    kind: TokenKind::Heading,
+                });
+            } else {
+                let sep = if is_toml { '=' } else { ':' };
+                if let Some(pos) = trimmed.find(sep) {
+                    let key_end = offset + lead + pos;
+                    if key_end > offset + lead {
+                        self.spans.push(Span {
+                            range: (offset + lead)..key_end,
+                            kind: TokenKind::FrontmatterKey,
+                        });
+                    }
+                    let rest_start = key_end + 1;
+                    let rest = &line[lead + pos + 1..];
+                    let val_trimmed = rest.trim();
+                    if let Some(rel) = rest.find(val_trimmed)
+                        && !val_trimmed.is_empty()
+                    {
+                        let vs = rest_start + rel;
+                        let ve = vs + val_trimmed.len();
+                        let kind = if val_trimmed.starts_with('"') || val_trimmed.starts_with('\'') {
+                            TokenKind::LinkUri
+                        } else if matches!(val_trimmed, "true" | "false" | "null" | "~") {
+                            TokenKind::Strong
+                        } else if val_trimmed.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-') {
+                            TokenKind::Code
+                        } else {
+                            TokenKind::LinkText
+                        };
+                        self.spans.push(Span { range: vs..ve, kind });
+                    }
+                }
+            }
+            offset += segment.len();
+        }
+    }
+}
+
+impl InputHighlighter for PureRustConfigHighlighter {
+    fn language(&self) -> SharedString {
+        self.lang.clone()
+    }
+
+    fn update(
+        &mut self,
+        _edit: Option<InputEdit>,
+        text: &Rope,
+        _folding: bool,
+        _window: &mut Window,
+        _cx: &mut Context<EditorState>,
+    ) {
+        self.reparse(&text.to_string());
+    }
+
+    fn styles(
+        &self,
+        range: &Range<usize>,
+        resolver: &dyn HighlightStyleResolver,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        resolve_spans(&self.spans, range, resolver)
+    }
+
+    fn fold_ranges(&self, _text: &Rope) -> Vec<FoldRange> {
+        Vec::new()
     }
 }
 
@@ -3514,5 +3750,31 @@ graph TD
         assert!(xh.spans.iter().any(|s| s.kind == TokenKind::FrontmatterKey));
         assert!(xh.spans.iter().any(|s| s.kind == TokenKind::LinkText));
         assert!(!xh.folds.is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn json_and_config_highlighters_work() {
+        let factory = multi_source_highlighter_factory();
+        for lang in ["json", "jsonl", "yaml", "toml", "xml", "markdown"] {
+            assert!(factory(lang).is_some(), "missing highlighter for {lang}");
+        }
+
+        let mut jh = PureRustJsonHighlighter::new("json");
+        jh.reparse("{\n  \"name\": \"sorane\",\n  \"count\": 42,\n  \"ok\": true\n}");
+        assert!(jh.spans.iter().any(|s| s.kind == TokenKind::FrontmatterKey));
+        assert!(jh.spans.iter().any(|s| s.kind == TokenKind::LinkUri));
+        assert!(jh.spans.iter().any(|s| s.kind == TokenKind::Code));
+        assert!(jh.spans.iter().any(|s| s.kind == TokenKind::Strong));
+        assert_eq!(jh.folds.len(), 1);
+        assert_eq!(jh.folds[0].start_line, 0);
+        assert_eq!(jh.folds[0].end_line, 4);
+
+        let mut th = PureRustConfigHighlighter::new("toml");
+        th.reparse("# comment\n[package]\nname = \"docs\"\nversion = 1\n");
+        assert!(th.spans.iter().any(|s| s.kind == TokenKind::HtmlComment));
+        assert!(th.spans.iter().any(|s| s.kind == TokenKind::Heading));
+        assert!(th.spans.iter().any(|s| s.kind == TokenKind::FrontmatterKey));
+        assert!(th.spans.iter().any(|s| s.kind == TokenKind::LinkUri));
+        assert!(th.spans.iter().any(|s| s.kind == TokenKind::Code));
     }
 }
