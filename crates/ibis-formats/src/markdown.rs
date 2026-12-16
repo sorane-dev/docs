@@ -7266,6 +7266,302 @@ fn parse_chart_series_array(arr: &[serde_json::Value]) -> Vec<ParsedChartSeriesI
     out
 }
 
+struct ParsedChartBlockSpec {
+    kind: NewChartKind,
+    title: Option<String>,
+    size: EmuSize,
+    categories: Vec<String>,
+    parsed_series: Vec<ParsedChartSeriesItem>,
+    opts: ChartFenceOptions,
+}
+
+fn parse_chart_spec_from_map(map: &serde_json::Map<String, serde_json::Value>) -> ParsedChartBlockSpec {
+    let mut kind = NewChartKind::ClusteredColumn;
+    let mut title = None;
+    let mut size = DEFAULT_CHART_SIZE;
+    let mut categories = Vec::new();
+    let mut parsed_series = Vec::new();
+    let mut opts = ChartFenceOptions::default();
+
+    if let Some(v) = map.get("type").or_else(|| map.get("kind")).or_else(|| map.get("chart")).and_then(|v| v.as_str()) {
+        kind = parse_chart_kind(v);
+    }
+    if let Some(t) = map.get("title").and_then(json_val_to_string).filter(|s| !s.is_empty()) {
+        title = Some(t);
+    }
+    if let Some(w_val) = map.get("width").and_then(json_val_to_string)
+        && let Some(w) = parse_length_emu(&w_val, UnitlessLength::Millimeters)
+    {
+        size.width = w.max(EMU_PER_INCH);
+    }
+    if let Some(h_val) = map.get("height").and_then(json_val_to_string)
+        && let Some(h) = parse_length_emu(&h_val, UnitlessLength::Millimeters)
+    {
+        size.height = h.max(EMU_PER_INCH);
+    }
+    if let Some(cats_v) = map
+        .get("categories")
+        .or_else(|| map.get("labels"))
+        .or_else(|| map.get("x"))
+    {
+        match cats_v {
+            serde_json::Value::Array(arr) => {
+                categories = arr.iter().filter_map(json_val_to_string).collect();
+            }
+            serde_json::Value::String(s) => {
+                categories = parse_yaml_string_list(s);
+            }
+            _ => {}
+        }
+    }
+    if let Some(series_v) = map.get("series").or_else(|| map.get("data")).and_then(|v| v.as_array()) {
+        parsed_series = parse_chart_series_array(series_v);
+    }
+    if let Some(dl_v) = map
+        .get("data_labels")
+        .or_else(|| map.get("show_values"))
+        .or_else(|| map.get("show_data"))
+    {
+        let mut spec = ChartDataLabelSpec::default();
+        let mut enabled = true;
+        match dl_v {
+            serde_json::Value::Bool(true) => {
+                spec.show_value = true;
+            }
+            serde_json::Value::Bool(false) => enabled = false,
+            serde_json::Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "false" | "off" | "none" => enabled = false,
+                "percent" | "pct" => spec.show_percent = true,
+                "both" | "all" => {
+                    spec.show_value = true;
+                    spec.show_percent = true;
+                }
+                "category" | "cat" => spec.show_category = true,
+                _ => spec.show_value = true,
+            },
+            _ => enabled = false,
+        }
+        if enabled {
+            if map.get("show_percent").and_then(|v| v.as_bool()) == Some(true) {
+                spec.show_percent = true;
+            }
+            if let Some(pos) = map
+                .get("label_position")
+                .or_else(|| map.get("data_label_position"))
+                .and_then(|v| v.as_str())
+                .and_then(parse_label_position)
+            {
+                spec.position = Some(pos);
+            }
+            opts.data_labels = Some(spec);
+        }
+    }
+    if let Some(lv) = map.get("legend") {
+        opts.legend = parse_legend_option(lv);
+    }
+    if let Some(cv) = map.get("colors").or_else(|| map.get("palette")).and_then(|v| v.as_array()) {
+        opts.palette = cv.iter().filter_map(|v| v.as_str()).filter_map(parse_hex_rgb).collect();
+    }
+    let mut y_r = map.get("y_range").and_then(parse_axis_range_pair).unwrap_or((None, None));
+    if let Some(ymin) = map.get("y_min").and_then(json_val_to_f64) {
+        y_r.0 = Some(ymin);
+    }
+    if let Some(ymax) = map.get("y_max").and_then(json_val_to_f64) {
+        y_r.1 = Some(ymax);
+    }
+    if y_r.0.is_some() || y_r.1.is_some() {
+        opts.y_range = Some(y_r);
+    }
+    let mut y2_r = map.get("y2_range").and_then(parse_axis_range_pair).unwrap_or((None, None));
+    if let Some(ymin) = map.get("y2_min").and_then(json_val_to_f64) {
+        y2_r.0 = Some(ymin);
+    }
+    if let Some(ymax) = map.get("y2_max").and_then(json_val_to_f64) {
+        y2_r.1 = Some(ymax);
+    }
+    if y2_r.0.is_some() || y2_r.1.is_some() {
+        opts.y2_range = Some(y2_r);
+    }
+
+    ParsedChartBlockSpec {
+        kind,
+        title,
+        size,
+        categories,
+        parsed_series,
+        opts,
+    }
+}
+
+fn finalize_combo_chart_series(
+    kind: &mut NewChartKind,
+    parsed_series: &mut Vec<ParsedChartSeriesItem>,
+    opts: &mut ChartFenceOptions,
+) {
+    let any_line = parsed_series.iter().any(|s| s.is_line == Some(true));
+    let any_bar = parsed_series.iter().any(|s| s.is_line == Some(false));
+    let any_secondary = parsed_series.iter().any(|s| s.secondary_axis) || opts.y2_range.is_some();
+    if matches!(
+        *kind,
+        NewChartKind::ComboColumnLine | NewChartKind::ComboColumnLineSecondaryAxis
+    ) || (any_line
+        && (any_bar
+            || !matches!(
+                *kind,
+                NewChartKind::Line | NewChartKind::StackedLine | NewChartKind::PercentStackedLine
+            )))
+    {
+        if any_secondary {
+            *kind = NewChartKind::ComboColumnLineSecondaryAxis;
+        } else if !matches!(
+            *kind,
+            NewChartKind::ComboColumnLine | NewChartKind::ComboColumnLineSecondaryAxis
+        ) {
+            *kind = NewChartKind::ComboColumnLine;
+        }
+    }
+
+    if matches!(
+        *kind,
+        NewChartKind::ComboColumnLine | NewChartKind::ComboColumnLineSecondaryAxis
+    ) && parsed_series.len() >= 2
+    {
+        let items = std::mem::take(parsed_series);
+        let explicit_types = items.iter().any(|s| s.is_line.is_some());
+        let mut bars = Vec::new();
+        let mut lines = Vec::new();
+        if explicit_types {
+            for s in items {
+                if s.is_line == Some(true) {
+                    lines.push(s);
+                } else {
+                    bars.push(s);
+                }
+            }
+        } else {
+            let split_at = items.len() - 1;
+            let mut it = items.into_iter();
+            bars.extend(it.by_ref().take(split_at));
+            lines.extend(it);
+        }
+        if !bars.is_empty() && !lines.is_empty() {
+            opts.combo_counts = Some((bars.len(), lines.len()));
+            *parsed_series = bars;
+            parsed_series.extend(lines);
+        } else if bars.is_empty() {
+            *kind = NewChartKind::Line;
+            *parsed_series = lines;
+        } else {
+            *kind = NewChartKind::ClusteredColumn;
+            *parsed_series = bars;
+        }
+    }
+    opts.series_colors = parsed_series.iter().map(|s| s.color).collect();
+}
+
+/// Build and register an editable native PPTX chart directly from a structured YAML `Value`
+/// (e.g. a composite `policy-sheet` cell with `chart:`).
+pub(super) fn emit_chart_from_yaml_value(
+    val: &serde_json::Value,
+    frame: EmuRect,
+    slide_id: ibis_doc_model::SlideId,
+    presentation: &mut Presentation,
+    source: &mut crate::save::Source,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Result<Option<Shape>, Error> {
+    let Some(map) = val.as_object() else {
+        return Ok(None);
+    };
+    let mut parsed = parse_chart_spec_from_map(map);
+    if parsed.parsed_series.is_empty() {
+        return Ok(None);
+    }
+    finalize_combo_chart_series(&mut parsed.kind, &mut parsed.parsed_series, &mut parsed.opts);
+
+    let temp_series: Vec<Series> = parsed
+        .parsed_series
+        .iter()
+        .map(|s| Series {
+            name: s.name.clone(),
+            categories: parsed.categories.clone(),
+            values: s.values.clone(),
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            format: "General".to_string(),
+            has_format: false,
+            fill: Fill::None,
+            stroke: None,
+            has_outline: false,
+            marker: None,
+            explosion: 0,
+            inner_shadow: None,
+            point_fills: Vec::new(),
+            point_strokes: Vec::new(),
+            point_explosions: Vec::new(),
+            labels: None,
+            trendline: None,
+            error_bars: None,
+            bubble_3d: false,
+        })
+        .collect();
+    let temp_chart = Chart {
+        groups: vec![ChartGroup {
+            kind: ChartType::Bar {
+                horizontal: false,
+                gap_width: 150,
+                overlap: 0,
+            },
+            of_pie: None,
+            grouping: Grouping::Standard,
+            series: temp_series,
+            axes: Vec::new(),
+            three_d: None,
+        }],
+        ..Chart::empty()
+    };
+    let chart_data = crate::save::pptx_chart_data::workbook_from_chart(&temp_chart)?;
+    let wb_pres = crate::read(&chart_data.workbook)?;
+
+    let sid = fresh_shape_id();
+    let mut chart_shape = source.new_chart_kind(presentation, slide_id, sid, frame, parsed.kind)?;
+    if let ShapeKind::Chart(cbox) = &mut chart_shape.kind {
+        let mut chart = (**cbox).clone();
+        if let Some((bar_cnt, line_cnt)) = parsed.opts.combo_counts
+            && chart.groups.len() >= 2
+        {
+            for (g_idx, want) in [bar_cnt, line_cnt].into_iter().enumerate() {
+                let g = &mut chart.groups[g_idx];
+                if !g.series.is_empty() {
+                    while g.series.len() < want {
+                        let mut extra = g.series.last().cloned().expect("group series");
+                        extra.point_fills.clear();
+                        g.series.push(extra);
+                    }
+                    g.series.truncate(want.max(1));
+                }
+            }
+        }
+        chart = crate::save::pptx_chart_data::chart_from_data(&chart, &wb_pres, &chart_data.series);
+        if let Some(t) = &parsed.title {
+            chart.title = match chart.title.take() {
+                Some(mut existing) => {
+                    existing.text = t.clone();
+                    Some(existing)
+                }
+                None => Some(ChartTitle {
+                    text: t.clone(),
+                    style: ChartText::default(),
+                    at: None,
+                }),
+            };
+        }
+        apply_chart_fence_options(&mut chart, &parsed.opts, parsed.categories.len());
+        source.set_chart_data(sid, chart.clone(), chart_data);
+        *cbox = Box::new(chart);
+    }
+    Ok(Some(chart_shape))
+}
+
 fn build_chart_block(content: &str, ctx: &mut ParseContext<'_>) -> Result<Block, Error> {
     let mut kind = NewChartKind::ClusteredColumn;
     let mut title: Option<String> = None;
@@ -7276,105 +7572,13 @@ fn build_chart_block(content: &str, ctx: &mut ParseContext<'_>) -> Result<Block,
 
     // Try structured YAML mapping first (`serde_saphyr`), keeping compatibility with line/CSV fallback.
     if let Ok(serde_json::Value::Object(map)) = serde_saphyr::from_str::<serde_json::Value>(content) {
-        if let Some(v) = map.get("type").or_else(|| map.get("kind")).or_else(|| map.get("chart")).and_then(|v| v.as_str()) {
-            kind = parse_chart_kind(v);
-        }
-        if let Some(t) = map.get("title").and_then(json_val_to_string).filter(|s| !s.is_empty()) {
-            title = Some(t);
-        }
-        if let Some(w_val) = map.get("width").and_then(json_val_to_string)
-            && let Some(w) = parse_length_emu(&w_val, UnitlessLength::Millimeters)
-        {
-            size.width = w.max(EMU_PER_INCH);
-        }
-        if let Some(h_val) = map.get("height").and_then(json_val_to_string)
-            && let Some(h) = parse_length_emu(&h_val, UnitlessLength::Millimeters)
-        {
-            size.height = h.max(EMU_PER_INCH);
-        }
-        if let Some(cats_v) = map
-            .get("categories")
-            .or_else(|| map.get("labels"))
-            .or_else(|| map.get("x"))
-        {
-            match cats_v {
-                serde_json::Value::Array(arr) => {
-                    categories = arr.iter().filter_map(json_val_to_string).collect();
-                }
-                serde_json::Value::String(s) => {
-                    categories = parse_yaml_string_list(s);
-                }
-                _ => {}
-            }
-        }
-        if let Some(series_v) = map.get("series").or_else(|| map.get("data")).and_then(|v| v.as_array()) {
-            parsed_series = parse_chart_series_array(series_v);
-        }
-        if let Some(dl_v) = map
-            .get("data_labels")
-            .or_else(|| map.get("show_values"))
-            .or_else(|| map.get("show_data"))
-        {
-            let mut spec = ChartDataLabelSpec::default();
-            let mut enabled = true;
-            match dl_v {
-                serde_json::Value::Bool(true) => {
-                    spec.show_value = true;
-                }
-                serde_json::Value::Bool(false) => enabled = false,
-                serde_json::Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
-                    "false" | "off" | "none" => enabled = false,
-                    "percent" | "pct" => spec.show_percent = true,
-                    "both" | "all" => {
-                        spec.show_value = true;
-                        spec.show_percent = true;
-                    }
-                    "category" | "cat" => spec.show_category = true,
-                    _ => spec.show_value = true,
-                },
-                _ => enabled = false,
-            }
-            if enabled {
-                if map.get("show_percent").and_then(|v| v.as_bool()) == Some(true) {
-                    spec.show_percent = true;
-                }
-                if let Some(pos) = map
-                    .get("label_position")
-                    .or_else(|| map.get("data_label_position"))
-                    .and_then(|v| v.as_str())
-                    .and_then(parse_label_position)
-                {
-                    spec.position = Some(pos);
-                }
-                opts.data_labels = Some(spec);
-            }
-        }
-        if let Some(lv) = map.get("legend") {
-            opts.legend = parse_legend_option(lv);
-        }
-        if let Some(cv) = map.get("colors").or_else(|| map.get("palette")).and_then(|v| v.as_array()) {
-            opts.palette = cv.iter().filter_map(|v| v.as_str()).filter_map(parse_hex_rgb).collect();
-        }
-        let mut y_r = map.get("y_range").and_then(parse_axis_range_pair).unwrap_or((None, None));
-        if let Some(ymin) = map.get("y_min").and_then(json_val_to_f64) {
-            y_r.0 = Some(ymin);
-        }
-        if let Some(ymax) = map.get("y_max").and_then(json_val_to_f64) {
-            y_r.1 = Some(ymax);
-        }
-        if y_r.0.is_some() || y_r.1.is_some() {
-            opts.y_range = Some(y_r);
-        }
-        let mut y2_r = map.get("y2_range").and_then(parse_axis_range_pair).unwrap_or((None, None));
-        if let Some(ymin) = map.get("y2_min").and_then(json_val_to_f64) {
-            y2_r.0 = Some(ymin);
-        }
-        if let Some(ymax) = map.get("y2_max").and_then(json_val_to_f64) {
-            y2_r.1 = Some(ymax);
-        }
-        if y2_r.0.is_some() || y2_r.1.is_some() {
-            opts.y2_range = Some(y2_r);
-        }
+        let spec = parse_chart_spec_from_map(&map);
+        kind = spec.kind;
+        title = spec.title;
+        size = spec.size;
+        categories = spec.categories;
+        parsed_series = spec.parsed_series;
+        opts = spec.opts;
     }
 
     // Line-by-line + CSV fallback (handles `- name: X, values: [..]` without `{}` or CSV bodies).
@@ -7472,60 +7676,7 @@ fn build_chart_block(content: &str, ctx: &mut ParseContext<'_>) -> Result<Block,
         }
     }
 
-    // Upgrade to Combo when series mix bar/line or secondary axis is requested.
-    let any_line = parsed_series.iter().any(|s| s.is_line == Some(true));
-    let any_bar = parsed_series.iter().any(|s| s.is_line == Some(false));
-    let any_secondary = parsed_series.iter().any(|s| s.secondary_axis) || opts.y2_range.is_some();
-    if matches!(
-        kind,
-        NewChartKind::ComboColumnLine | NewChartKind::ComboColumnLineSecondaryAxis
-    ) || (any_line && (any_bar || !matches!(kind, NewChartKind::Line | NewChartKind::StackedLine | NewChartKind::PercentStackedLine)))
-    {
-        if any_secondary {
-            kind = NewChartKind::ComboColumnLineSecondaryAxis;
-        } else if !matches!(kind, NewChartKind::ComboColumnLine | NewChartKind::ComboColumnLineSecondaryAxis) {
-            kind = NewChartKind::ComboColumnLine;
-        }
-    }
-
-    if matches!(
-        kind,
-        NewChartKind::ComboColumnLine | NewChartKind::ComboColumnLineSecondaryAxis
-    ) && parsed_series.len() >= 2
-    {
-        let explicit_types = parsed_series.iter().any(|s| s.is_line.is_some());
-        let mut bars = Vec::new();
-        let mut lines = Vec::new();
-        if explicit_types {
-            for s in parsed_series {
-                if s.is_line == Some(true) {
-                    lines.push(s);
-                } else {
-                    bars.push(s);
-                }
-            }
-        } else {
-            let split_at = parsed_series.len() - 1;
-            let mut it = parsed_series.into_iter();
-            bars.extend(it.by_ref().take(split_at));
-            lines.extend(it);
-        }
-        if !bars.is_empty() && !lines.is_empty() {
-            let bar_cnt = bars.len();
-            let line_cnt = lines.len();
-            opts.combo_counts = Some((bar_cnt, line_cnt));
-            parsed_series = bars;
-            parsed_series.extend(lines);
-        } else if bars.is_empty() {
-            kind = NewChartKind::Line;
-            parsed_series = lines;
-        } else {
-            kind = NewChartKind::ClusteredColumn;
-            parsed_series = bars;
-        }
-    }
-
-    opts.series_colors = parsed_series.iter().map(|s| s.color).collect();
+    finalize_combo_chart_series(&mut kind, &mut parsed_series, &mut opts);
     let series_list = parsed_series
         .into_iter()
         .map(|s| (s.name, s.values))
@@ -10969,6 +11120,59 @@ fn find_image_in_vault(
 /// A picture the Markdown names (`load_local_image`): the Marp deck reads its pictures as the document does (GitHub #404).
 pub(crate) fn load_image_file(url: &str, base_dir: Option<&std::path::Path>) -> Option<(MediaFormat, Vec<u8>)> {
     load_local_image(url, base_dir)
+}
+
+/// Resolve an image reference (data URI, in-memory asset map, or path relative to `base_dir`)
+/// and register it in `presentation` as media, returning `(MediaId, natural_size_emu)`.
+pub(super) fn load_slide_image_media(
+    src: &str,
+    base_dir: Option<&std::path::Path>,
+    in_memory: Option<&std::collections::BTreeMap<String, Vec<u8>>>,
+    presentation: &mut Presentation,
+) -> Option<(MediaId, EmuSize)> {
+    let clean = src.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let (format, bytes) = if clean.starts_with("data:image/") {
+        decode_data_uri_image(clean)?
+    } else if let Some(map) = in_memory
+        && let Some(raw) = map.get(clean)
+    {
+        let fmt = detect_image_format(raw, std::path::Path::new(clean)).unwrap_or_else(|| {
+            if raw.windows(4).any(|w| w.eq_ignore_ascii_case(b"<svg")) {
+                MediaFormat::Svg
+            } else {
+                MediaFormat::Png
+            }
+        });
+        (fmt, raw.clone())
+    } else {
+        load_image_file(clean, base_dir)?
+    };
+    let size = if format == MediaFormat::Svg {
+        let (pw, ph) = parse_svg_dimensions(&String::from_utf8_lossy(&bytes));
+        EmuSize::new(
+            (pw as Emu * 9_525).max(EMU_PER_PT * 10),
+            (ph as Emu * 9_525).max(EMU_PER_PT * 10),
+        )
+    } else if infer_image_dimensions_px(&bytes, format).is_some() {
+        resolve_image_size(&bytes, format, None, None)
+    } else if let Ok(img) = image::load_from_memory(&bytes) {
+        let (pw, ph) = (img.width(), img.height());
+        let max_w = 5 * EMU_PER_INCH;
+        let mut w = pw as Emu * 9_525;
+        let mut h = ph as Emu * 9_525;
+        if w > max_w && w > 0 {
+            h = ((h as f64) * (max_w as f64) / (w as f64)).round() as Emu;
+            w = max_w;
+        }
+        EmuSize::new(w.max(EMU_PER_PT * 10), h.max(EMU_PER_PT * 10))
+    } else {
+        resolve_image_size(&bytes, format, None, None)
+    };
+    let mid = presentation.add_media(format, bytes);
+    Some((mid, size))
 }
 #[cfg(not(target_family = "wasm"))]
 fn load_local_image(url: &str, base_dir: Option<&std::path::Path>) -> Option<(MediaFormat, Vec<u8>)> {
@@ -14584,6 +14788,7 @@ fn run_auto_layout_slide(
         has_footer: footer.is_some() || will_have_auto_class_footer,
         icon_pack_dirs: &icon_pack_dirs,
         in_memory_icons,
+        base_dir,
     };
     let suppress_chrome = (has_explicit_theme
         || matches!(

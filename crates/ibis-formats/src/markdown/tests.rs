@@ -7715,3 +7715,271 @@ series:
             );
         }
     }
+
+    #[test]
+    fn slide_auto_layout_dads_phase4_composite_policy_sheet_era_timeline_annotated_image_and_gov_icons() {
+        let result = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(check_dads_phase4_composite_visuals)
+            .expect("spawn dads phase4 test thread")
+            .join();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn check_dads_phase4_composite_visuals() {
+        const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let md = r##"---
+marp: true
+theme: dads
+paginate: true
+organization: "デジタル庁（サンプル）"
+footer: "© Sample Agency"
+---
+
+# 複合政策シート・ロードマップ・注釈図版
+
+Phase 4 検証デッキ
+
+---
+
+# 全体構成と業務改革（複合 policy-sheet）
+
+```policy-sheet
+legend_frame: "全体アーキテクチャ・改革概要"
+rows:
+  - height_ratio: 1.0
+    arrow_between: true
+    arrow_label: "連携"
+    cols:
+      - width_ratio: 2.2
+        title: "処理フロー"
+        kind: chevron-flow
+        icon: gov:agency
+        items: ["1. オンライン申請", "2. 自動審査", "3. 結果通知"]
+      - width_ratio: 1.2
+        title: "課題（ボトルネック）"
+        style: bottleneck
+        icon: gov:alert
+        items: ["自治体ごとの独自様式が残存"]
+  - height_ratio: 2.2
+    cols:
+      - title: "手続のBefore / After"
+        compare:
+          arrow_label: "自動化"
+          before:
+            title: "従来（Before）"
+            icon: gov:citizen
+            items: ["窓口来庁が必要", "紙書類への手書き提出"]
+          after:
+            title: "改革後（After）"
+            icon: gov:card
+            items: ["スマホから24時間申請", "マイナンバーカードで本人確認"]
+      - title: "標準準拠移行実績"
+        icon: gov:cloud
+        chart:
+          type: stacked-column
+          legend: none
+          data_labels: true
+          categories: [R5, R6, R7]
+          series:
+            - name: 移行済
+              values: [40, 85, 140]
+            - name: 予定
+              values: [60, 45, 25]
+      - title: "画面プレビュー"
+        image:
+          src: "data:image/png;base64,{TINY_PNG_B64}"
+          caption: "▲ 新UIイメージ"
+  - height_ratio: 1.5
+    cols:
+      - title: "参照アーキテクチャ（行政SVGピクトグラム）"
+        arch:
+          direction: lr
+          zones:
+            - id: civic
+              label: 国民・自治体側
+              nodes:
+                - { id: usr, label: 申請者, icon: "gov:citizen" }
+                - { id: city, label: 自治体, icon: "gov:city" }
+            - id: govcloud
+              label: 政府共通基盤
+              nodes:
+                - { id: ag, label: 中央連携基盤, icon: "gov:cloud" }
+                - { id: ai, label: 審査支援AI, icon: "gov:ai" }
+          edges:
+            - { from: usr, to: city }
+            - { from: city, to: ag }
+            - { from: ag, to: ai }
+note: "※ 令和8年度重点計画シートより構成"
+```
+
+---
+
+# 重点施策の中長期ロードマップ（era-timeline）
+
+```era-timeline
+title: "デジタル行財政改革 3段階ロードマップ"
+eras:
+  - period: "Phase 1 (2021-2023)"
+    title: "基盤構築期"
+    summary: "制度・共通基盤の立ち上げ"
+    milestones:
+      - year: "2021.09"
+        label: "司令塔組織の発足"
+        highlight: true
+      - year: "2022"
+        label: "ガバメントクラウド先行事業"
+    items:
+      - "重点計画の初期策定"
+  - period: "Phase 2 (2024-2026)"
+    title: "全国展開期"
+    summary: "自治体標準化とAI導入"
+    milestones:
+      - year: "2024"
+        label: "ガバメントAI実証開始"
+        highlight: true
+      - year: "2025"
+        label: "主要20業務の標準準拠移行"
+    items:
+      - "全府省庁への横展開"
+  - period: "Phase 3 (2027-)"
+    title: "自立発展期"
+    summary: "データ駆動型の常時改善"
+    milestones:
+      - year: "2027"
+        label: "官民データエコシステム定着"
+        highlight: true
+    items:
+      - "継続的サービス改善サイクル"
+note: "※ 各期間の終了時期は施策により前後します"
+```
+
+---
+
+# 共通申請ポータル画面解説（annotated-image）
+
+```annotated-image
+src: "data:image/png;base64,{TINY_PNG_B64}"
+alt: "共通申請ポータル画面"
+caption: "▲ 図: マイナポータル連携時の主要UIポイント"
+callouts:
+  - number: "1"
+    label: "手続検索ボックス"
+    detail: "自然文で必要な行政手続を検索"
+    x: 28
+    y: 22
+    side: left
+  - number: "2"
+    label: "事前入力プレビュー"
+    detail: "ベース・レジストリから自動補完"
+    x: 34
+    y: 72
+    side: left
+  - number: "3"
+    label: "署名・送信ボタン"
+    detail: "電子証明書によるワンタップ送信"
+    x: 72
+    y: 30
+    side: right
+  - number: "4"
+    label: "処理状況トラッカー"
+    detail: "審査進捗をリアルタイム通知"
+    x: 74
+    y: 78
+    side: right
+```
+"##
+        .replace("{TINY_PNG_B64}", TINY_PNG_B64);
+
+        let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("convert dads phase4 deck");
+        let deck = crate::read(&pptx).expect("read dads phase4 pptx");
+        assert_eq!(deck.slides.len(), 4);
+
+        // Built-in gov:* SVG pictograms must be registered in deck media
+        assert!(
+            deck.media.iter().any(|m| m.format == ibis_doc_model::MediaFormat::Svg),
+            "expected built-in gov:* SVG pictograms embedded as MediaFormat::Svg"
+        );
+
+        let slide_text = |idx: usize| -> String {
+            deck.slides[idx]
+                .shapes
+                .iter()
+                .filter_map(|s| s.text_body())
+                .map(|b| b.text())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        // Slide 2: composite policy-sheet with chart, picture(s), dashed bottleneck, chevron flow, compare rightArrow
+        let s2 = &deck.slides[1];
+        assert!(
+            s2.shapes.iter().any(|sh| matches!(&sh.kind, ShapeKind::Chart(c) if c.groups[0].grouping == ibis_doc_model::Grouping::Stacked)),
+            "expected native stacked chart inside composite policy-sheet"
+        );
+        assert!(
+            s2.shapes.iter().any(|sh| matches!(&sh.kind, ShapeKind::Auto(a) if a.stroke.as_ref().map(|st| st.dash) == Some(ibis_doc_model::LineDash::Dash))),
+            "expected dashed bottleneck border inside composite policy-sheet"
+        );
+        assert!(
+            s2.shapes.iter().any(|sh| matches!(&sh.kind, ShapeKind::Auto(a) if a.geometry.preset_name() == Some("chevron"))),
+            "expected chevron shapes in policy-sheet chevron-flow"
+        );
+        assert!(
+            s2.shapes.iter().any(|sh| matches!(&sh.kind, ShapeKind::Auto(a) if a.geometry.preset_name() == Some("rightArrow"))),
+            "expected rightArrow connectors in policy-sheet compare/arrow_between"
+        );
+        assert!(
+            s2.shapes.iter().filter(|sh| matches!(&sh.kind, ShapeKind::Picture(_))).count() >= 5,
+            "expected embedded PNG image + gov:* SVG pictogram pictures inside composite policy-sheet"
+        );
+        let s2_txt = slide_text(1);
+        assert!(
+            s2_txt.contains("従来（Before）") && s2_txt.contains("改革後（After）") && s2_txt.contains("▲ 新UIイメージ"),
+            "missing compare/image text in policy-sheet: {s2_txt}"
+        );
+
+        // Slide 3: era-timeline with 3 chevron headers & highlighted milestones
+        let s3 = &deck.slides[2];
+        let chev_count = s3
+            .shapes
+            .iter()
+            .filter(|sh| matches!(&sh.kind, ShapeKind::Auto(a) if a.geometry.preset_name() == Some("chevron")))
+            .count();
+        assert_eq!(chev_count, 3, "expected 3 progressive chevron headers in era-timeline");
+        let s3_txt = slide_text(2);
+        assert!(
+            s3_txt.contains("基盤構築期") && s3_txt.contains("全国展開期") && s3_txt.contains("自立発展期"),
+            "missing era headings: {s3_txt}"
+        );
+
+        // Slide 4: annotated-image with picture + 4 ellipse pins + caption
+        let s4 = &deck.slides[3];
+        let ellipse_pins = s4
+            .shapes
+            .iter()
+            .filter(|sh| matches!(&sh.kind, ShapeKind::Auto(a) if a.geometry == ibis_doc_model::Geometry::Ellipse))
+            .count();
+        assert_eq!(ellipse_pins, 4, "expected 4 numbered pin ellipses in annotated-image");
+        let s4_txt = slide_text(3);
+        assert!(
+            s4_txt.contains("手続検索ボックス") && s4_txt.contains("マイナポータル連携時"),
+            "missing annotated-image callouts/caption: {s4_txt}"
+        );
+
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
+            let geom_issues: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(
+                geom_issues.is_empty(),
+                "DADS phase4 slide {} has geometric layout issues: {:?}",
+                idx + 1,
+                geom_issues
+            );
+        }
+    }

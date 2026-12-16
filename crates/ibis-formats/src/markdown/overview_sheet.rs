@@ -6,23 +6,33 @@
 //! (` ```sheet `, ` ```overview-sheet `, ` ```policy-sheet `).
 
 use ibis_doc_model::{
-    AutoShape, Color, Emu, EmuRect, Fill, Geometry, Insets, Paragraph, Rgb, Run, RunStyle, Shape,
-    ShapeId, ShapeKind, TextAlign, VerticalAnchor,
+    AltText, AutoShape, BlipEffects, Color, Crop, Emu, EmuRect, Fill, Geometry, Insets, LineDash,
+    Paragraph, Picture, Presentation, Rgb, Run, RunStyle, Shape, ShapeId, ShapeKind, TextAlign,
+    VerticalAnchor,
 };
-use sorane_mark::{SheetBanner, SheetCol, SheetPanel, SheetRow, SheetSpec, parse_sheet_fence};
+use sorane_mark::{
+    SheetBanner, SheetCol, SheetCompareSide, SheetPanel, SheetRow, SheetSpec, parse_sheet_fence,
+};
 
-use super::slide_layout::{SlidePalette, autofit_paragraphs, make_text_body, solid_stroke};
-use super::tech_slides::{tint_rgb, zone_accent_color};
+use super::slide_layout::{
+    AutoLayoutContext, SlidePalette, autofit_paragraphs, blend_rgb, fit_picture_in_rect,
+    make_picture_shape, make_text_body, solid_stroke,
+};
+use super::tech_slides::{resolve_icon_svg_media, tint_rgb, zone_accent_color};
+use crate::save::Source;
 
 /// Renders a YAML-declarative overview sheet ("ポンチ絵") into native editable PowerPoint shapes.
 #[inline(never)]
 pub(super) fn build_overview_sheet_shapes(
     frame: EmuRect,
     yaml: &str,
-    palette: &SlidePalette,
+    ctx: &AutoLayoutContext<'_>,
+    presentation: &mut Presentation,
+    source: &mut Source,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
 ) -> Option<Vec<Shape>> {
     let spec: SheetSpec = parse_sheet_fence(yaml).ok()?;
+    let palette = ctx.palette;
     let mut shapes = Vec::new();
     let mut work = frame;
 
@@ -111,7 +121,8 @@ pub(super) fn build_overview_sheet_shapes(
             EmuRect::new(work.x, work.y, side_w, work.height),
             sidebar,
             0,
-            palette,
+            ctx,
+            presentation,
             &mut shapes,
             fresh_shape_id,
         );
@@ -122,14 +133,12 @@ pub(super) fn build_overview_sheet_shapes(
     let mut rows = Vec::new();
     if !spec.cols.is_empty() {
         rows.push(SheetRow {
-            height_ratio: None,
-            banner: None,
-            arrow_between: false,
             cols: spec.cols,
+            ..SheetRow::default()
         });
     }
     rows.extend(spec.rows);
-    render_rows_stack(work, &rows, palette, &mut shapes, fresh_shape_id);
+    render_rows_stack(work, &rows, ctx, presentation, source, &mut shapes, fresh_shape_id);
 
     Some(shapes)
 }
@@ -296,7 +305,9 @@ fn draw_notes_strip(
 fn render_rows_stack(
     area: EmuRect,
     rows: &[SheetRow],
-    palette: &SlidePalette,
+    ctx: &AutoLayoutContext<'_>,
+    presentation: &mut Presentation,
+    source: &mut Source,
     shapes: &mut Vec<Shape>,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
 ) {
@@ -322,7 +333,9 @@ fn render_rows_stack(
             EmuRect::new(area.x, cur_y, area.width, rh),
             row,
             r_idx,
-            palette,
+            ctx,
+            presentation,
+            source,
             shapes,
             fresh_shape_id,
         );
@@ -335,10 +348,13 @@ fn render_row_into(
     rect: EmuRect,
     row: &SheetRow,
     row_idx: usize,
-    palette: &SlidePalette,
+    ctx: &AutoLayoutContext<'_>,
+    presentation: &mut Presentation,
+    source: &mut Source,
     shapes: &mut Vec<Shape>,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
 ) {
+    let palette = ctx.palette;
     let mut body = rect;
     if let Some(banner) = &row.banner {
         let bh = (body.height * 16 / 100).clamp(210_000, 300_000);
@@ -357,7 +373,7 @@ fn render_row_into(
         return;
     }
     let gap = if row.arrow_between {
-        175_000
+        if row.arrow_label.is_some() { 260_000 } else { 175_000 }
     } else if row.cols.len() > 1 {
         70_000
     } else {
@@ -384,19 +400,19 @@ fn render_row_into(
             EmuRect::new(cur_x, body.y, cw, body.height),
             col,
             row_idx * 4 + c_idx,
-            palette,
+            ctx,
+            presentation,
+            source,
             shapes,
             fresh_shape_id,
         );
         if row.arrow_between && c_idx + 1 < n {
             let arrow_geom = crate::geometry::preset("rightArrow").unwrap_or(Geometry::Rect);
-            let arrow_h = (body.height / 4).clamp(140_000, 260_000);
-            let arrow_rect = EmuRect::new(
-                cur_x + cw + 20_000,
-                body.y + (body.height - arrow_h) / 2,
-                (gap - 40_000).max(80_000),
-                arrow_h,
-            );
+            let arrow_h = (body.height / 4).clamp(140_000, 240_000);
+            let arrow_x = cur_x + cw + 20_000;
+            let arrow_w = (gap - 40_000).max(80_000);
+            let arrow_y = body.y + (body.height - arrow_h) / 2;
+            let arrow_rect = EmuRect::new(arrow_x, arrow_y, arrow_w, arrow_h);
             shapes.push(Shape::new(
                 fresh_shape_id(),
                 arrow_rect,
@@ -406,9 +422,105 @@ fn render_row_into(
                     None,
                 )),
             ));
+            if let Some(lbl) = &row.arrow_label
+                && !lbl.trim().is_empty()
+                && arrow_y - body.y >= 170_000
+            {
+                let lbl_h = 160_000;
+                let lbl_rect = EmuRect::new(
+                    cur_x + cw + 5_000,
+                    arrow_y - lbl_h - 10_000,
+                    (gap - 10_000).max(120_000),
+                    lbl_h,
+                );
+                let l_insets = Insets {
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                };
+                let mut l_paras = vec![Paragraph {
+                    align: Some(TextAlign::Center),
+                    runs: vec![Run {
+                        text: lbl.trim().to_string(),
+                        style: RunStyle {
+                            font_size: Some(720),
+                            bold: Some(true),
+                            color: Some(palette.primary),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                }];
+                autofit_paragraphs(&mut l_paras, lbl_rect.width, lbl_h, l_insets, 580);
+                shapes.push(Shape::new(
+                    fresh_shape_id(),
+                    lbl_rect,
+                    ShapeKind::TextBox(make_text_body(l_paras, VerticalAnchor::Bottom, l_insets)),
+                ));
+            }
         }
         cur_x += cw + gap;
     }
+}
+
+fn push_icon_picture_media(
+    icon_rect: EmuRect,
+    icon_spec: &str,
+    mid: ibis_doc_model::MediaId,
+    shapes: &mut Vec<Shape>,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    shapes.push(Shape::new(
+        fresh_shape_id(),
+        icon_rect,
+        ShapeKind::Picture(Picture {
+            media: mid,
+            crop: Crop::default(),
+            stroke: None,
+            corner: 0,
+            duotone: None,
+            clear: None,
+            luminance: None,
+            clip: None,
+            shadow: None,
+            reflection: None,
+            soft_edge: None,
+            alt_text: AltText {
+                title: icon_spec.to_string(),
+                description: format!("Sheet icon {icon_spec}"),
+            },
+            decorative: false,
+            name: format!("Sheet Icon {icon_spec}"),
+            geometry: None,
+            effects: BlipEffects::default(),
+            tile: None,
+            fill_rect: None,
+            artistic_effect: None,
+        }),
+    ));
+}
+
+fn push_icon_picture(
+    icon_rect: EmuRect,
+    icon_spec: &str,
+    accent: Rgb,
+    ctx: &AutoLayoutContext<'_>,
+    presentation: &mut Presentation,
+    shapes: &mut Vec<Shape>,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> bool {
+    let Some((mid, _)) = resolve_icon_svg_media(
+        icon_spec,
+        accent,
+        ctx.icon_pack_dirs,
+        ctx.in_memory_icons,
+        presentation,
+    ) else {
+        return false;
+    };
+    push_icon_picture_media(icon_rect, icon_spec, mid, shapes, fresh_shape_id);
+    true
 }
 
 #[inline(never)]
@@ -416,20 +528,49 @@ fn render_col_into(
     rect: EmuRect,
     col: &SheetCol,
     idx: usize,
-    palette: &SlidePalette,
+    ctx: &AutoLayoutContext<'_>,
+    presentation: &mut Presentation,
+    source: &mut Source,
     shapes: &mut Vec<Shape>,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
 ) {
-    let accent = zone_accent_color(col.color.as_deref(), idx, palette);
+    let palette = ctx.palette;
+    let style_lower = col
+        .style
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let is_bottleneck = style_lower == "bottleneck";
+    let is_dashed = matches!(
+        style_lower.as_str(),
+        "dashed" | "bottleneck" | "alert" | "warning"
+    );
+    let is_highlight = matches!(style_lower.as_str(), "highlight" | "primary");
+
+    let accent = if is_bottleneck && col.color.is_none() {
+        Rgb::from_rgb(180, 83, 9)
+    } else {
+        zone_accent_color(col.color.as_deref(), idx, palette)
+    };
     let kind = col.kind.as_deref().unwrap_or("card").to_ascii_lowercase();
 
     if kind == "legend" {
         let title = col.title.as_deref().unwrap_or("凡例");
         let inner = draw_legend_frame(rect, title, accent, palette, shapes, fresh_shape_id);
         if !col.rows.is_empty() {
-            render_rows_stack(inner, &col.rows, palette, shapes, fresh_shape_id);
+            render_rows_stack(inner, &col.rows, ctx, presentation, source, shapes, fresh_shape_id);
         } else if !col.panels.is_empty() {
-            draw_panels_grid(inner, &col.panels, idx, false, palette, shapes, fresh_shape_id);
+            draw_panels_grid(
+                inner,
+                &col.panels,
+                idx,
+                false,
+                ctx,
+                presentation,
+                shapes,
+                fresh_shape_id,
+            );
         } else {
             draw_leaf_body(inner, &col.items, col.note.as_deref(), None, palette, shapes, fresh_shape_id);
         }
@@ -440,10 +581,14 @@ fn render_col_into(
         let cloud_geom = crate::geometry::preset("cloudCallout")
             .or_else(|| crate::geometry::preset("cloud"))
             .unwrap_or(Geometry::RoundRect { radius: 24_000 });
+        let mut cloud_stroke = solid_stroke(accent, 15_875);
+        if is_dashed {
+            cloud_stroke.dash = LineDash::Dash;
+        }
         let mut cloud = AutoShape::new(
             cloud_geom,
             Fill::Solid(Color::opaque(tint_rgb(accent, palette.is_dark))),
-            Some(solid_stroke(accent, 15_875)),
+            Some(cloud_stroke),
         );
         let mut paras = Vec::new();
         if let Some(title) = &col.title {
@@ -488,14 +633,27 @@ fn render_col_into(
     }
 
     // Outer container card border
-    let backdrop = AutoShape::new(
-        Geometry::RoundRect { radius: 5_000 },
-        Fill::Solid(Color::opaque(if palette.is_dark {
+    let card_fill = if is_bottleneck {
+        if palette.is_dark {
             palette.surface_subtle
         } else {
-            Rgb::WHITE
-        })),
-        Some(solid_stroke(accent, 12_700)),
+            Rgb(0xFFFBEB)
+        }
+    } else if is_highlight {
+        tint_rgb(accent, palette.is_dark)
+    } else if palette.is_dark {
+        palette.surface_subtle
+    } else {
+        Rgb::WHITE
+    };
+    let mut card_stroke = solid_stroke(accent, if is_dashed { 15_875 } else { 12_700 });
+    if is_dashed {
+        card_stroke.dash = LineDash::Dash;
+    }
+    let backdrop = AutoShape::new(
+        Geometry::RoundRect { radius: 5_000 },
+        Fill::Solid(Color::opaque(card_fill)),
+        Some(card_stroke),
     );
     shapes.push(Shape::new(fresh_shape_id(), rect, ShapeKind::Auto(backdrop)));
 
@@ -519,6 +677,19 @@ fn render_col_into(
             Fill::Solid(Color::opaque(accent)),
             None,
         );
+        let icon_side = (hdr_h - 60_000).clamp(140_000, 210_000);
+        let resolved_icon = col.icon.as_deref().and_then(|spec| {
+            resolve_icon_svg_media(
+                spec,
+                accent,
+                ctx.icon_pack_dirs,
+                ctx.in_memory_icons,
+                presentation,
+            )
+            .map(|(mid, _)| (spec, mid))
+        });
+        let has_icon = resolved_icon.is_some();
+        let left_inset = if has_icon { icon_side + 95_000 } else { 55_000 };
         let mut label = String::new();
         if let Some(b) = &col.badge {
             label.push('[');
@@ -542,31 +713,190 @@ fn render_col_into(
             ..Paragraph::default()
         }];
         let insets = Insets {
-            left: 55_000,
+            left: left_inset,
             right: 55_000,
             top: 20_000,
             bottom: 20_000,
         };
-        autofit_paragraphs(&mut paras, rect.width, hdr_h, insets, 750);
+        autofit_paragraphs(&mut paras, rect.width, hdr_h, insets, 720);
         hdr.text = Some(make_text_body(paras, VerticalAnchor::Middle, insets));
         shapes.push(Shape::new(
             fresh_shape_id(),
             EmuRect::new(rect.x, rect.y, rect.width, hdr_h),
             ShapeKind::Auto(hdr),
         ));
+        if let Some((icon_spec, mid)) = resolved_icon {
+            let badge_pad = 45_000;
+            let white_sq = EmuRect::new(
+                rect.x + badge_pad,
+                rect.y + (hdr_h - icon_side - 20_000) / 2,
+                icon_side + 20_000,
+                icon_side + 20_000,
+            );
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                white_sq,
+                ShapeKind::Auto(AutoShape::new(
+                    Geometry::RoundRect { radius: 12_000 },
+                    Fill::Solid(Color::opaque(Rgb::WHITE)),
+                    None,
+                )),
+            ));
+            let inner_icon = EmuRect::new(
+                white_sq.x + 10_000,
+                white_sq.y + 10_000,
+                icon_side,
+                icon_side,
+            );
+            push_icon_picture_media(inner_icon, icon_spec, mid, shapes, fresh_shape_id);
+        }
         content.y = rect.y + hdr_h + 45_000;
         content.height = (rect.y + rect.height - content.y - 40_000).max(120_000);
     }
 
     if !col.rows.is_empty() {
-        render_rows_stack(content, &col.rows, palette, shapes, fresh_shape_id);
+        render_rows_stack(content, &col.rows, ctx, presentation, source, shapes, fresh_shape_id);
+    } else if kind == "chevron-flow" {
+        render_chevron_flow(
+            content,
+            col,
+            accent,
+            palette,
+            shapes,
+            fresh_shape_id,
+        );
+    } else if let Some(cmp) = &col.compare {
+        render_compare_into(
+            content,
+            cmp,
+            col.note.as_deref(),
+            accent,
+            ctx,
+            presentation,
+            shapes,
+            fresh_shape_id,
+        );
+    } else if let Some(chart_val) = &col.chart {
+        let mut chart_area = content;
+        if let Some(note_text) = col.note.as_deref().filter(|s| !s.trim().is_empty())
+            && chart_area.height > 480_000
+        {
+            let nh = 185_000;
+            let note_rect = EmuRect::new(
+                chart_area.x,
+                chart_area.y + chart_area.height - nh,
+                chart_area.width,
+                nh,
+            );
+            chart_area.height -= nh + 25_000;
+            draw_leaf_body(note_rect, &[], Some(note_text), None, palette, shapes, fresh_shape_id);
+        }
+        if let Ok(Some(chart_shape)) = super::emit_chart_from_yaml_value(
+            chart_val,
+            chart_area,
+            ctx.slide_id,
+            presentation,
+            source,
+            fresh_shape_id,
+        ) {
+            shapes.push(chart_shape);
+        }
+    } else if let Some(arch_val) = &col.arch {
+        let mut arch_area = content;
+        if let Some(note_text) = col.note.as_deref().filter(|s| !s.trim().is_empty())
+            && arch_area.height > 480_000
+        {
+            let nh = 185_000;
+            let note_rect = EmuRect::new(
+                arch_area.x,
+                arch_area.y + arch_area.height - nh,
+                arch_area.width,
+                nh,
+            );
+            arch_area.height -= nh + 25_000;
+            draw_leaf_body(note_rect, &[], Some(note_text), None, palette, shapes, fresh_shape_id);
+        }
+        if let Ok(yaml_str) = serde_json::to_string(arch_val)
+            && let Some(dyn_out) = super::tech_slides::build_arch_shapes(
+                arch_area,
+                &yaml_str,
+                palette,
+                ctx.icon_pack_dirs,
+                ctx.in_memory_icons,
+                presentation,
+                fresh_shape_id,
+            )
+        {
+            shapes.extend(dyn_out.shapes);
+        }
+    } else if let Some(img) = &col.image {
+        let mut img_area = content;
+        let cap_text = img.caption().map(str::trim).filter(|s| !s.is_empty());
+        if cap_text.is_some() && img_area.height > 420_000 {
+            let cap_h = 200_000;
+            let cap_rect = EmuRect::new(
+                img_area.x,
+                img_area.y + img_area.height - cap_h,
+                img_area.width,
+                cap_h,
+            );
+            img_area.height -= cap_h + 25_000;
+            let mut c_paras = vec![Paragraph {
+                align: Some(TextAlign::Center),
+                runs: vec![Run {
+                    text: cap_text.unwrap_or_default().to_string(),
+                    style: RunStyle {
+                        font_size: Some(780),
+                        color: Some(palette.muted),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }];
+            let c_insets = Insets {
+                left: 15_000,
+                right: 15_000,
+                top: 10_000,
+                bottom: 10_000,
+            };
+            autofit_paragraphs(&mut c_paras, cap_rect.width, cap_h, c_insets, 640);
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                cap_rect,
+                ShapeKind::TextBox(make_text_body(c_paras, VerticalAnchor::Middle, c_insets)),
+            ));
+        }
+        if let Some((mid, img_size)) = super::load_slide_image_media(
+            img.src(),
+            ctx.base_dir,
+            ctx.in_memory_icons,
+            presentation,
+        ) {
+            let fitted = fit_picture_in_rect(img_size, img_area, 1.0);
+            let alt = AltText {
+                title: img.alt().unwrap_or("").to_string(),
+                description: img.caption().unwrap_or("").to_string(),
+            };
+            shapes.push(make_picture_shape(fresh_shape_id(), fitted, mid, &alt));
+        } else {
+            draw_leaf_body(
+                img_area,
+                &col.items,
+                col.note.as_deref(),
+                Some(accent),
+                palette,
+                shapes,
+                fresh_shape_id,
+            );
+        }
     } else if !col.panels.is_empty() {
         draw_panels_grid(
             content,
             &col.panels,
             idx,
             kind == "matrix",
-            palette,
+            ctx,
+            presentation,
             shapes,
             fresh_shape_id,
         );
@@ -583,12 +913,294 @@ fn render_col_into(
     }
 }
 
+fn render_chevron_flow(
+    area: EmuRect,
+    col: &SheetCol,
+    accent: Rgb,
+    palette: &SlidePalette,
+    shapes: &mut Vec<Shape>,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    let mut flow_rect = area;
+    if let Some(note_text) = col.note.as_deref().filter(|s| !s.trim().is_empty())
+        && flow_rect.height > 440_000
+    {
+        let nh = 180_000;
+        let note_rect = EmuRect::new(
+            flow_rect.x,
+            flow_rect.y + flow_rect.height - nh,
+            flow_rect.width,
+            nh,
+        );
+        flow_rect.height -= nh + 30_000;
+        draw_leaf_body(note_rect, &[], Some(note_text), None, palette, shapes, fresh_shape_id);
+    }
+
+    let labels: Vec<String> = if !col.items.is_empty() {
+        col.items.clone()
+    } else {
+        col.panels
+            .iter()
+            .filter_map(|p| p.title.clone())
+            .collect()
+    };
+    if labels.is_empty() {
+        return;
+    }
+
+    let m = labels.len();
+    let gap = if m > 1 { 35_000 } else { 0 };
+    let chev_w = ((flow_rect.width - gap * (m as i64 - 1)) / m as i64).max(240_000);
+    let chev_h = flow_rect.height.min(480_000);
+    let chev_y = flow_rect.y + (flow_rect.height - chev_h) / 2;
+    let chev_geom = crate::geometry::preset("chevron")
+        .unwrap_or(Geometry::RoundRect { radius: 8_000 });
+
+    for (i, label) in labels.iter().enumerate() {
+        let cx = flow_rect.x + (i as i64) * (chev_w + gap);
+        let pct = if m <= 1 {
+            0
+        } else {
+            ((i * 70) / (m - 1)).clamp(0, 75) as u8
+        };
+        let fill_rgb = blend_rgb(accent, palette.secondary, pct as u32);
+        let mut chev = AutoShape::new(chev_geom.clone(), Fill::Solid(Color::opaque(fill_rgb)), None);
+        let c_insets = Insets {
+            left: 110_000,
+            right: 110_000,
+            top: 20_000,
+            bottom: 20_000,
+        };
+        let mut paras = vec![Paragraph {
+            align: Some(TextAlign::Center),
+            runs: parse_sheet_inline_runs(label, 900, Some(true), Some(Rgb::WHITE), palette),
+            ..Paragraph::default()
+        }];
+        autofit_paragraphs(&mut paras, chev_w, chev_h, c_insets, 680);
+        chev.text = Some(make_text_body(paras, VerticalAnchor::Middle, c_insets));
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(cx, chev_y, chev_w, chev_h),
+            ShapeKind::Auto(chev),
+        ));
+    }
+}
+
+fn render_compare_side_card(
+    side: &SheetCompareSide,
+    s_rect: EmuRect,
+    default_border: Rgb,
+    default_fill: Rgb,
+    default_label: &str,
+    ctx: &AutoLayoutContext<'_>,
+    presentation: &mut Presentation,
+    shapes: &mut Vec<Shape>,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    let palette = ctx.palette;
+    let side_accent = match side.color.as_deref() {
+        Some(c) => zone_accent_color(Some(c), 0, palette),
+        None => default_border,
+    };
+    let fill_bg = if palette.is_dark {
+        palette.surface_subtle
+    } else {
+        default_fill
+    };
+    let mut card = AutoShape::new(
+        Geometry::RoundRect { radius: 6_000 },
+        Fill::Solid(Color::opaque(fill_bg)),
+        Some(solid_stroke(side_accent, 9_525)),
+    );
+    let mut paras = Vec::new();
+    let heading = side.title.as_deref().unwrap_or(default_label);
+    let mut head = String::new();
+    if let Some(b) = &side.badge {
+        head.push('[');
+        head.push_str(b);
+        head.push_str("] ");
+    }
+    head.push_str(heading);
+    paras.push(Paragraph {
+        runs: vec![Run {
+            text: head,
+            style: RunStyle {
+                font_size: Some(920),
+                bold: Some(true),
+                color: Some(side_accent),
+                ..RunStyle::default()
+            },
+        }],
+        ..Paragraph::default()
+    });
+    for item in &side.items {
+        let mut runs = vec![Run {
+            text: "・".to_string(),
+            style: RunStyle {
+                font_size: Some(820),
+                color: Some(palette.text),
+                ..RunStyle::default()
+            },
+        }];
+        runs.extend(parse_sheet_inline_runs(
+            item,
+            820,
+            None,
+            Some(palette.text),
+            palette,
+        ));
+        paras.push(Paragraph {
+            runs,
+            ..Paragraph::default()
+        });
+    }
+    if let Some(n) = &side.note {
+        paras.push(Paragraph {
+            runs: vec![Run {
+                text: n.clone(),
+                style: RunStyle {
+                    font_size: Some(740),
+                    color: Some(palette.muted),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        });
+    }
+    let icon_side = 180_000;
+    let has_icon = side.icon.is_some();
+    let insets = Insets {
+        left: 55_000,
+        right: if has_icon { icon_side + 65_000 } else { 55_000 },
+        top: 35_000,
+        bottom: 35_000,
+    };
+    autofit_paragraphs(&mut paras, s_rect.width, s_rect.height, insets, 650);
+    card.text = Some(make_text_body(paras, VerticalAnchor::Top, insets));
+    shapes.push(Shape::new(fresh_shape_id(), s_rect, ShapeKind::Auto(card)));
+    if let Some(icon_spec) = &side.icon {
+        let icon_rect = EmuRect::new(
+            s_rect.x + s_rect.width - icon_side - 40_000,
+            s_rect.y + 35_000,
+            icon_side,
+            icon_side,
+        );
+        push_icon_picture(
+            icon_rect,
+            icon_spec,
+            side_accent,
+            ctx,
+            presentation,
+            shapes,
+            fresh_shape_id,
+        );
+    }
+}
+
+fn render_compare_into(
+    area: EmuRect,
+    cmp: &sorane_mark::SheetCompare,
+    col_note: Option<&str>,
+    accent: Rgb,
+    ctx: &AutoLayoutContext<'_>,
+    presentation: &mut Presentation,
+    shapes: &mut Vec<Shape>,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    let palette = ctx.palette;
+    let mut work = area;
+    if let Some(note_text) = col_note.filter(|s| !s.trim().is_empty())
+        && work.height > 480_000
+    {
+        let nh = 180_000;
+        let note_rect = EmuRect::new(work.x, work.y + work.height - nh, work.width, nh);
+        work.height -= nh + 25_000;
+        draw_leaf_body(note_rect, &[], Some(note_text), None, palette, shapes, fresh_shape_id);
+    }
+
+    let arrow_gap = if cmp.arrow_label.is_some() { 260_000 } else { 190_000 };
+    let card_w = ((work.width - arrow_gap) / 2).max(260_000);
+    let left_rect = EmuRect::new(work.x, work.y, card_w, work.height);
+    let right_rect = EmuRect::new(work.x + card_w + arrow_gap, work.y, card_w, work.height);
+
+    render_compare_side_card(
+        &cmp.before,
+        left_rect,
+        Rgb::from_rgb(180, 83, 9),
+        Rgb(0xF9F1EB),
+        "Before",
+        ctx,
+        presentation,
+        shapes,
+        fresh_shape_id,
+    );
+    render_compare_side_card(
+        &cmp.after,
+        right_rect,
+        accent,
+        tint_rgb(accent, false),
+        "After",
+        ctx,
+        presentation,
+        shapes,
+        fresh_shape_id,
+    );
+
+    let arrow_geom = crate::geometry::preset("rightArrow").unwrap_or(Geometry::Rect);
+    let arrow_h = (work.height / 4).clamp(130_000, 220_000);
+    let arrow_w = (arrow_gap - 50_000).max(90_000);
+    let arrow_x = work.x + card_w + 25_000;
+    let arrow_y = work.y + (work.height - arrow_h) / 2;
+    shapes.push(Shape::new(
+        fresh_shape_id(),
+        EmuRect::new(arrow_x, arrow_y, arrow_w, arrow_h),
+        ShapeKind::Auto(AutoShape::new(
+            arrow_geom,
+            Fill::Solid(Color::opaque(accent)),
+            None,
+        )),
+    ));
+    if let Some(lbl) = &cmp.arrow_label
+        && !lbl.trim().is_empty()
+        && arrow_y - work.y >= 165_000
+    {
+        let lh = 155_000;
+        let lrect = EmuRect::new(work.x + card_w + 5_000, arrow_y - lh - 10_000, arrow_gap - 10_000, lh);
+        let l_insets = Insets {
+            left: 0,
+            right: 0,
+            top: 0,
+            bottom: 0,
+        };
+        let mut l_paras = vec![Paragraph {
+            align: Some(TextAlign::Center),
+            runs: vec![Run {
+                text: lbl.trim().to_string(),
+                style: RunStyle {
+                    font_size: Some(720),
+                    bold: Some(true),
+                    color: Some(accent),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }];
+        autofit_paragraphs(&mut l_paras, lrect.width, lh, l_insets, 580);
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            lrect,
+            ShapeKind::TextBox(make_text_body(l_paras, VerticalAnchor::Bottom, l_insets)),
+        ));
+    }
+}
+
 fn draw_panels_grid(
     area: EmuRect,
     panels: &[SheetPanel],
     base_idx: usize,
     matrix_grid: bool,
-    palette: &SlidePalette,
+    ctx: &AutoLayoutContext<'_>,
+    presentation: &mut Presentation,
     shapes: &mut Vec<Shape>,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
 ) {
@@ -616,7 +1228,15 @@ fn draw_panels_grid(
             cell_w,
             cell_h,
         );
-        draw_panel_box(rect, panel, base_idx + i, palette, shapes, fresh_shape_id);
+        draw_panel_box(
+            rect,
+            panel,
+            base_idx + i,
+            ctx,
+            presentation,
+            shapes,
+            fresh_shape_id,
+        );
     }
 }
 
@@ -699,10 +1319,12 @@ fn draw_panel_box(
     rect: EmuRect,
     panel: &SheetPanel,
     idx: usize,
-    palette: &SlidePalette,
+    ctx: &AutoLayoutContext<'_>,
+    presentation: &mut Presentation,
     shapes: &mut Vec<Shape>,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
 ) {
+    let palette = ctx.palette;
     let accent = zone_accent_color(panel.color.as_deref(), idx, palette);
     let mut box_shape = AutoShape::new(
         Geometry::RoundRect { radius: 4_000 },
@@ -761,15 +1383,34 @@ fn draw_panel_box(
             ..Paragraph::default()
         });
     }
+    let icon_side = 180_000;
+    let has_icon = panel.icon.is_some();
     let insets = Insets {
         left: 55_000,
-        right: 55_000,
+        right: if has_icon { icon_side + 70_000 } else { 55_000 },
         top: 30_000,
         bottom: 30_000,
     };
-    autofit_paragraphs(&mut paras, rect.width, rect.height, insets, 700);
+    autofit_paragraphs(&mut paras, rect.width, rect.height, insets, 680);
     box_shape.text = Some(make_text_body(paras, VerticalAnchor::Top, insets));
     shapes.push(Shape::new(fresh_shape_id(), rect, ShapeKind::Auto(box_shape)));
+    if let Some(icon_spec) = &panel.icon {
+        let icon_rect = EmuRect::new(
+            rect.x + rect.width - icon_side - 45_000,
+            rect.y + 35_000,
+            icon_side,
+            icon_side,
+        );
+        push_icon_picture(
+            icon_rect,
+            icon_spec,
+            accent,
+            ctx,
+            presentation,
+            shapes,
+            fresh_shape_id,
+        );
+    }
 }
 
 fn draw_leaf_body(

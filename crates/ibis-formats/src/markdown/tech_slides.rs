@@ -12,9 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use ibis_doc_model::{
-    AltText, AutoShape, BlipEffects, Color, Crop, Emu, EmuRect, EndSize, Fill, Geometry, Insets,
-    LineDash, LineEnd, MediaFormat, Paragraph, Picture, Presentation, Rgb, Run, RunStyle, Shape,
-    ShapeId, ShapeKind, TextAlign, VerticalAnchor,
+    AltText, AutoShape, BlipEffects, Color, Crop, Emu, EmuRect, EmuSize, EndSize, Fill, Geometry,
+    Insets, LineDash, LineEnd, MediaFormat, MediaId, Paragraph, Picture, Presentation, Rgb, Run,
+    RunStyle, Shape, ShapeId, ShapeKind, TextAlign, VerticalAnchor,
 };
 use serde::Deserialize;
 
@@ -608,7 +608,23 @@ impl CspIconRef {
                 }
             }
         }
-        self.resolve_svg(icon_pack_dirs)
+        if let Some(bytes) = self.resolve_svg(icon_pack_dirs) {
+            return Some(bytes);
+        }
+        let is_civic_provider = matches!(self.provider.as_deref(), Some("gov" | "dads" | "civic"));
+        if is_civic_provider || self.provider.is_none() {
+            let (_, brand) = self.badge_style(Rgb(0x0017C1));
+            let hex = format!("#{:06X}", brand.0 & 0x00FF_FFFF);
+            if let Some(svg) = builtin_gov_pictogram_svg(&self.service, &hex) {
+                return Some(svg.into_bytes());
+            }
+            if is_civic_provider
+                && let Some(svg) = builtin_gov_pictogram_svg("agency", &hex)
+            {
+                return Some(svg.into_bytes());
+            }
+        }
+        None
     }
 
     /// Safely resolves an official CSP SVG icon from user-mounted icon pack directories
@@ -661,21 +677,23 @@ impl CspIconRef {
     /// Returns `(short_badge_label, brand_rgb)` for built-in vector/shape rendering.
     pub fn badge_style(&self, fallback: Rgb) -> (&'static str, Rgb) {
         if let Some(prov) = self.provider.as_deref() {
-            if prov == "gov" {
+            if matches!(prov, "gov" | "dads" | "civic") {
                 return match self.service.as_str() {
-                    "agency" | "digital" => ("庁", Rgb::from_rgb(15, 65, 165)),
-                    "ministry" => ("省庁", Rgb::from_rgb(30, 58, 138)),
-                    "municipality" | "city" | "pref" => ("自治体", Rgb::from_rgb(5, 150, 105)),
-                    "mynumber" | "card" => ("マイナ", Rgb::from_rgb(37, 99, 235)),
-                    "citizen" | "resident" => ("国民", Rgb::from_rgb(71, 85, 105)),
-                    "enterprise" | "business" => ("民間", Rgb::from_rgb(217, 119, 6)),
-                    "cloud" | "govcloud" => ("GovCloud", Rgb::from_rgb(14, 116, 144)),
-                    "ai" => ("AI", Rgb::from_rgb(124, 58, 237)),
-                    "data" => ("データ", Rgb::from_rgb(16, 185, 129)),
-                    "security" => ("安全", Rgb::from_rgb(220, 38, 38)),
-                    "disaster" => ("防災", Rgb::from_rgb(234, 88, 12)),
-                    "medical" | "health" => ("医療", Rgb::from_rgb(2, 132, 199)),
-                    _ => ("行政", Rgb::from_rgb(15, 65, 165)),
+                    "agency" | "digital" | "building" => ("庁", Rgb(0x0017C1)),
+                    "ministry" | "gov" => ("省庁", Rgb(0x00118F)),
+                    "municipality" | "city" | "pref" | "local" => ("自治体", Rgb(0x0066BE)),
+                    "mynumber" | "card" | "id" => ("マイナ", Rgb(0x0031D8)),
+                    "citizen" | "resident" | "people" | "family" => ("国民", Rgb(0x475569)),
+                    "enterprise" | "business" => ("民間", Rgb(0xB45309)),
+                    "cloud" | "govcloud" | "gov-cloud" => ("GovCloud", Rgb(0x0066BE)),
+                    "ai" | "brain" => ("AI", Rgb(0x4F46E5)),
+                    "data" | "registry" | "base-registry" => ("データ", Rgb(0x059669)),
+                    "security" | "shield" | "cyber" => ("安全", Rgb(0xB91C1C)),
+                    "disaster" | "alert" | "bousai" => ("防災", Rgb(0xC2410C)),
+                    "medical" | "hospital" | "health" => ("医療", Rgb(0x0284C7)),
+                    "mobility" | "car" | "autonomous" => ("移動", Rgb(0x0017C1)),
+                    "law" | "statute" | "justice" => ("法令", Rgb(0x1E3A8A)),
+                    _ => ("行政", Rgb(0x0017C1)),
                 };
             }
             return match prov {
@@ -707,6 +725,72 @@ impl CspIconRef {
             _ => ("SVC", fallback),
         }
     }
+}
+
+/// Crisp 48×48 DADS/government vector SVG pictograms (pure geometry, no text elements).
+fn builtin_gov_pictogram_svg(service: &str, hex: &str) -> Option<String> {
+    let body = match service {
+        "agency" | "ministry" | "building" | "gov" | "digital" => format!(
+            r#"<polygon points="24,6 6,16 42,16" fill="{hex}" opacity="0.9"/><rect x="8" y="18" width="5" height="18" rx="1" fill="{hex}"/><rect x="17" y="18" width="5" height="18" rx="1" fill="{hex}"/><rect x="26" y="18" width="5" height="18" rx="1" fill="{hex}"/><rect x="35" y="18" width="5" height="18" rx="1" fill="{hex}"/><rect x="5" y="38" width="38" height="4" rx="1.5" fill="{hex}"/>"#
+        ),
+        "municipality" | "city" | "pref" | "local" | "enterprise" | "business" => format!(
+            r#"<rect x="8" y="10" width="18" height="30" rx="2" fill="none" stroke="{hex}" stroke-width="2.5"/><rect x="26" y="20" width="14" height="20" rx="2" fill="none" stroke="{hex}" stroke-width="2.5"/><rect x="12" y="15" width="4" height="4" fill="{hex}"/><rect x="18" y="15" width="4" height="4" fill="{hex}"/><rect x="12" y="23" width="4" height="4" fill="{hex}"/><rect x="18" y="23" width="4" height="4" fill="{hex}"/><rect x="30" y="25" width="6" height="4" fill="{hex}"/><rect x="14" y="32" width="6" height="8" fill="{hex}"/>"#
+        ),
+        "card" | "mynumber" | "id" => format!(
+            r#"<rect x="5" y="10" width="38" height="28" rx="4" fill="none" stroke="{hex}" stroke-width="2.6"/><circle cx="15" cy="21" r="4" fill="{hex}"/><path d="M9,32 C9,28 21,28 21,32" fill="{hex}"/><line x1="25" y1="19" x2="37" y2="19" stroke="{hex}" stroke-width="2.5" stroke-linecap="round"/><line x1="25" y1="25" x2="35" y2="25" stroke="{hex}" stroke-width="2.5" stroke-linecap="round"/><line x1="25" y1="31" x2="32" y2="31" stroke="{hex}" stroke-width="2.5" stroke-linecap="round"/>"#
+        ),
+        "citizen" | "resident" | "people" | "family" => format!(
+            r#"<circle cx="18" cy="14" r="5" fill="{hex}"/><path d="M8,36 C8,27 28,27 28,36" fill="{hex}"/><circle cx="32" cy="17" r="4" fill="{hex}" opacity="0.72"/><path d="M26,36 C26,30 40,30 40,36" fill="{hex}" opacity="0.72"/>"#
+        ),
+        "cloud" | "govcloud" | "gov-cloud" => format!(
+            r#"<path d="M14,35 H35 C39.5,35 43,31.5 43,27 C43,23 40,19.8 36.2,19.2 C35.2,13.5 30.2,9 24,9 C18.3,9 13.5,12.8 12.1,18 C8.5,18.6 5,21.9 5,26.2 C5,31.1 9,35 14,35 Z" fill="none" stroke="{hex}" stroke-width="2.8" stroke-linejoin="round"/>"#
+        ),
+        "ai" | "brain" => format!(
+            r#"<circle cx="24" cy="24" r="6" fill="{hex}"/><circle cx="10" cy="14" r="3" fill="{hex}" opacity="0.85"/><circle cx="38" cy="14" r="3" fill="{hex}" opacity="0.85"/><circle cx="10" cy="34" r="3" fill="{hex}" opacity="0.85"/><circle cx="38" cy="34" r="3" fill="{hex}" opacity="0.85"/><line x1="13" y1="16" x2="19" y2="20" stroke="{hex}" stroke-width="2"/><line x1="35" y1="16" x2="29" y2="20" stroke="{hex}" stroke-width="2"/><line x1="13" y1="32" x2="19" y2="28" stroke="{hex}" stroke-width="2"/><line x1="35" y1="32" x2="29" y2="28" stroke="{hex}" stroke-width="2"/>"#
+        ),
+        "medical" | "hospital" | "health" => format!(
+            r#"<rect x="8" y="8" width="32" height="32" rx="5" fill="none" stroke="{hex}" stroke-width="2.6"/><rect x="21" y="14" width="6" height="20" rx="1" fill="{hex}"/><rect x="14" y="21" width="20" height="6" rx="1" fill="{hex}"/>"#
+        ),
+        "disaster" | "alert" | "bousai" => format!(
+            r#"<polygon points="24,8 42,38 6,38" fill="none" stroke="{hex}" stroke-width="2.8" stroke-linejoin="round"/><line x1="24" y1="18" x2="24" y2="28" stroke="{hex}" stroke-width="3" stroke-linecap="round"/><circle cx="24" cy="33" r="2" fill="{hex}"/>"#
+        ),
+        "mobility" | "car" | "autonomous" => format!(
+            r#"<path d="M10,27 L14,17 H34 L38,27 Z" fill="none" stroke="{hex}" stroke-width="2.5" stroke-linejoin="round"/><rect x="7" y="27" width="34" height="9" rx="3" fill="none" stroke="{hex}" stroke-width="2.5"/><circle cx="15" cy="38" r="3.2" fill="{hex}"/><circle cx="33" cy="38" r="3.2" fill="{hex}"/><path d="M17,11 Q24,7 31,11" fill="none" stroke="{hex}" stroke-width="2" stroke-linecap="round"/>"#
+        ),
+        "law" | "statute" | "justice" => format!(
+            r#"<rect x="10" y="7" width="28" height="34" rx="3" fill="none" stroke="{hex}" stroke-width="2.5"/><line x1="16" y1="16" x2="32" y2="16" stroke="{hex}" stroke-width="2.4" stroke-linecap="round"/><line x1="16" y1="23" x2="32" y2="23" stroke="{hex}" stroke-width="2.4" stroke-linecap="round"/><line x1="16" y1="30" x2="26" y2="30" stroke="{hex}" stroke-width="2.4" stroke-linecap="round"/>"#
+        ),
+        "security" | "shield" | "cyber" => format!(
+            r#"<path d="M24,7 L39,13 V24 C39,33 32,39 24,42 C16,39 9,33 9,24 V13 Z" fill="none" stroke="{hex}" stroke-width="2.6" stroke-linejoin="round"/><polyline points="17,24 22,29 31,19" fill="none" stroke="{hex}" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+        "data" | "registry" | "base-registry" => format!(
+            r#"<ellipse cx="24" cy="13" rx="14" ry="5" fill="none" stroke="{hex}" stroke-width="2.5"/><path d="M10,13 V23 C10,25.8 16.3,28 24,28 C31.7,28 38,25.8 38,23 V13" fill="none" stroke="{hex}" stroke-width="2.5"/><path d="M10,23 V33 C10,35.8 16.3,38 24,38 C31.7,38 38,35.8 38,33 V23" fill="none" stroke="{hex}" stroke-width="2.5"/>"#
+        ),
+        _ => return None,
+    };
+    Some(format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">{body}</svg>"#
+    ))
+}
+
+/// Resolve an icon reference (external pack or built-in civic/gov SVG pictogram)
+/// and register it in `presentation` as an SVG `MediaId`.
+pub(super) fn resolve_icon_svg_media(
+    icon_spec: &str,
+    fallback: Rgb,
+    icon_pack_dirs: &[PathBuf],
+    in_memory_icons: Option<&BTreeMap<String, Vec<u8>>>,
+    presentation: &mut Presentation,
+) -> Option<(MediaId, EmuSize)> {
+    let icon_ref = CspIconRef::parse(icon_spec);
+    let bytes = icon_ref
+        .resolve_svg_with_memory(icon_pack_dirs, in_memory_icons)
+        .or_else(|| {
+            let hex = format!("#{:06X}", fallback.0 & 0x00FF_FFFF);
+            builtin_gov_pictogram_svg(&icon_ref.service, &hex).map(|s| s.into_bytes())
+        })?;
+    let mid = presentation.add_media(MediaFormat::Svg, bytes);
+    Some((mid, EmuSize::new(457_200, 457_200)))
 }
 
 #[derive(Debug, Clone, Deserialize)]

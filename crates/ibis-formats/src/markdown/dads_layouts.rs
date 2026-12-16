@@ -13,8 +13,8 @@
 //! - Chart overlays: optional top `unit` / vector `trend` arrow + `badge` pill & bottom `note`
 
 use ibis_doc_model::{
-    AutoShape, Color, Emu, EmuRect, Fill, Geometry, Insets, Paragraph, Presentation, Rgb, Run,
-    RunStyle, Shape, ShapeId, ShapeKind, TextAlign, VerticalAnchor,
+    AltText, AutoShape, Color, Emu, EmuRect, Fill, Geometry, Insets, Paragraph, Presentation, Rgb,
+    Run, RunStyle, Shape, ShapeId, ShapeKind, TextAlign, VerticalAnchor,
 };
 
 use super::slide_layout::{
@@ -23,6 +23,7 @@ use super::slide_layout::{
     make_picture_shape, make_text_body, scale_x, scale_y, solid_stroke, subtle_card_shadow,
     text_display_units,
 };
+use super::tech_slides::{tint_rgb, zone_accent_color};
 use crate::save::Source;
 
 // ============================================================================
@@ -56,6 +57,7 @@ fn emit_any_visual(
                 frame,
                 ctx,
                 presentation,
+                source,
                 fresh_shape_id,
             );
             Ok(())
@@ -2214,4 +2216,633 @@ pub(super) fn layout_kpi_charts<'a>(
     }
 
     Ok(None)
+}
+
+// ============================================================================
+// 9. Multi-Era Timeline (` ```era-timeline ` / ` ```policy-timeline `)
+// ============================================================================
+
+#[inline(never)]
+pub(super) fn build_era_timeline_shapes(
+    frame: EmuRect,
+    code: &str,
+    ctx: &AutoLayoutContext<'_>,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Option<Vec<Shape>> {
+    let spec = sorane_mark::parse_era_timeline_fence(code).ok()?;
+    let palette = ctx.palette;
+    let slide_size = ctx.slide_size;
+    let mut shapes = Vec::new();
+    let mut work = frame;
+
+    if let Some(title) = spec.title.as_deref().filter(|s| !s.trim().is_empty())
+        && work.height > 900_000
+    {
+        let th = scale_y(290_000, slide_size);
+        let t_insets = Insets {
+            left: 20_000,
+            right: 20_000,
+            top: 10_000,
+            bottom: 10_000,
+        };
+        let mut t_paras = vec![Paragraph {
+            runs: vec![Run {
+                text: title.trim().to_string(),
+                style: RunStyle {
+                    font_size: Some(1250),
+                    bold: Some(true),
+                    font: palette.heading_font.clone(),
+                    color: Some(palette.text),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }];
+        autofit_paragraphs(&mut t_paras, work.width, th, t_insets, 900);
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(work.x, work.y, work.width, th),
+            ShapeKind::TextBox(make_text_body(t_paras, VerticalAnchor::Middle, t_insets)),
+        ));
+        work.y += th + scale_y(55_000, slide_size);
+        work.height = (work.height - th - scale_y(55_000, slide_size)).max(600_000);
+    }
+
+    if let Some(note) = spec.note.as_deref().filter(|s| !s.trim().is_empty())
+        && work.height > 900_000
+    {
+        let nh = scale_y(230_000, slide_size);
+        let n_insets = Insets {
+            left: 20_000,
+            right: 20_000,
+            top: 10_000,
+            bottom: 10_000,
+        };
+        let mut n_paras = vec![Paragraph {
+            runs: vec![Run {
+                text: note.trim().to_string(),
+                style: RunStyle {
+                    font_size: Some(850),
+                    color: Some(palette.muted),
+                    font: palette.body_font.clone(),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }];
+        autofit_paragraphs(&mut n_paras, work.width, nh, n_insets, 680);
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(work.x, work.y + work.height - nh, work.width, nh),
+            ShapeKind::TextBox(make_text_body(n_paras, VerticalAnchor::Middle, n_insets)),
+        ));
+        work.height = (work.height - nh - scale_y(45_000, slide_size)).max(550_000);
+    }
+
+    let n = spec.eras.len().min(5);
+    if n == 0 {
+        return None;
+    }
+    let col_gap = scale_x(95_000, slide_size);
+    let col_w = ((work.width - col_gap * (n as i64 - 1)) / n as i64).max(1_200_000);
+    let chev_h = scale_y(520_000, slide_size).min(work.height * 22 / 100);
+    let lane_gap = scale_y(70_000, slide_size);
+    let lane_y = work.y + chev_h + lane_gap;
+    let lane_h = (work.y + work.height - lane_y).max(600_000);
+    let chev_geom = crate::geometry::preset("chevron")
+        .unwrap_or(Geometry::RoundRect { radius: 8_000 });
+    let lane_bg = if palette.is_dark {
+        palette.surface_subtle
+    } else {
+        palette.surface
+    };
+
+    for (i, era) in spec.eras.iter().take(5).enumerate() {
+        let cx = work.x + (i as i64) * (col_w + col_gap);
+        let accent = if let Some(c) = era.color.as_deref() {
+            zone_accent_color(Some(c), i, palette)
+        } else {
+            let pct = if n <= 1 {
+                100
+            } else {
+                ((i * 100) / (n - 1)).clamp(0, 100) as u8
+            };
+            blend_rgb(palette.secondary, palette.primary, pct as u32)
+        };
+
+        // Top progressive chevron header
+        let mut head_paras = Vec::new();
+        if let Some(period) = era.period.as_deref().filter(|s| !s.trim().is_empty()) {
+            head_paras.push(Paragraph {
+                align: Some(TextAlign::Center),
+                space_after: 15,
+                runs: vec![Run {
+                    text: period.trim().to_string(),
+                    style: RunStyle {
+                        font_size: Some(850),
+                        color: Some(Rgb(0xE8F1FE)),
+                        font: palette.body_font.clone(),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            });
+        }
+        head_paras.push(Paragraph {
+            align: Some(TextAlign::Center),
+            runs: vec![Run {
+                text: era.title.clone(),
+                style: RunStyle {
+                    font_size: Some(1120),
+                    bold: Some(true),
+                    font: palette.heading_font.clone(),
+                    color: Some(Rgb::WHITE),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        });
+        let h_insets = Insets {
+            left: 140_000,
+            right: 140_000,
+            top: 20_000,
+            bottom: 20_000,
+        };
+        autofit_paragraphs(&mut head_paras, col_w, chev_h, h_insets, 720);
+        let mut chev = AutoShape::new(chev_geom.clone(), Fill::Solid(Color::opaque(accent)), None);
+        chev.text = Some(make_text_body(head_paras, VerticalAnchor::Middle, h_insets));
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(cx, work.y, col_w, chev_h),
+            ShapeKind::Auto(chev),
+        ));
+
+        // Vertical lane backdrop (`text: None`)
+        let mut lane = AutoShape::new(
+            Geometry::RoundRect { radius: 8_000 },
+            Fill::Solid(Color::opaque(lane_bg)),
+            Some(solid_stroke(palette.card_border, 6_350)),
+        );
+        lane.shadow = Some(subtle_card_shadow(palette.is_dark));
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(cx, lane_y, col_w, lane_h),
+            ShapeKind::Auto(lane),
+        ));
+
+        let pad_x = scale_x(75_000, slide_size);
+        let pad_y = scale_y(70_000, slide_size);
+        let inner_x = cx + pad_x;
+        let inner_w = (col_w - pad_x * 2).max(500_000);
+        let mut cur_y = lane_y + pad_y;
+        let lane_bottom = lane_y + lane_h - pad_y;
+
+        if let Some(summary) = era.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+            let s_insets = Insets {
+                left: 55_000,
+                right: 55_000,
+                top: 25_000,
+                bottom: 25_000,
+            };
+            let mut s_paras = vec![Paragraph {
+                align: Some(TextAlign::Center),
+                runs: vec![Run {
+                    text: summary.trim().to_string(),
+                    style: RunStyle {
+                        font_size: Some(920),
+                        bold: Some(true),
+                        color: Some(accent),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }];
+            let sh = estimate_paragraphs_height(&s_paras, inner_w, s_insets)
+                .clamp(220_000, 420_000);
+            if lane_bottom - cur_y > sh + 250_000 {
+                autofit_paragraphs(&mut s_paras, inner_w, sh, s_insets, 700);
+                let mut s_card = AutoShape::new(
+                    Geometry::RoundRect { radius: 6_000 },
+                    Fill::Solid(Color::opaque(tint_rgb(accent, palette.is_dark))),
+                    None,
+                );
+                s_card.text = Some(make_text_body(s_paras, VerticalAnchor::Middle, s_insets));
+                shapes.push(Shape::new(
+                    fresh_shape_id(),
+                    EmuRect::new(inner_x, cur_y, inner_w, sh),
+                    ShapeKind::Auto(s_card),
+                ));
+                cur_y += sh + scale_y(65_000, slide_size);
+            }
+        }
+
+        let m_count = era.milestones.len();
+        let has_items = !era.items.is_empty();
+        let items_reserve = if has_items {
+            ((lane_bottom - cur_y) * 30 / 100).max(260_000)
+        } else {
+            0
+        };
+        if m_count > 0 {
+            let m_gap = if m_count > 1 { scale_y(60_000, slide_size) } else { 0 };
+            let m_avail = (lane_bottom - cur_y - items_reserve - m_gap * (m_count as i64 - 1))
+                .max(240_000);
+            let card_h = (m_avail / m_count as i64).clamp(240_000, 620_000);
+            for m in &era.milestones {
+                if cur_y + card_h > lane_bottom + 20_000 {
+                    break;
+                }
+                let mut m_paras = Vec::new();
+                let mut head_runs = Vec::new();
+                if let Some(y) = m.year.as_deref().filter(|s| !s.trim().is_empty()) {
+                    head_runs.push(Run {
+                        text: format!("[{}] ", y.trim()),
+                        style: RunStyle {
+                            font_size: Some(880),
+                            bold: Some(true),
+                            color: Some(accent),
+                            ..RunStyle::default()
+                        },
+                    });
+                }
+                head_runs.push(Run {
+                    text: m.label.clone(),
+                    style: RunStyle {
+                        font_size: Some(950),
+                        bold: Some(m.highlight),
+                        color: Some(if m.highlight { accent } else { palette.text }),
+                        ..RunStyle::default()
+                    },
+                });
+                m_paras.push(Paragraph {
+                    runs: head_runs,
+                    space_after: if m.detail.is_some() { 20 } else { 0 },
+                    ..Paragraph::default()
+                });
+                if let Some(d) = m.detail.as_deref().filter(|s| !s.trim().is_empty()) {
+                    m_paras.push(Paragraph {
+                        runs: vec![Run {
+                            text: d.trim().to_string(),
+                            style: RunStyle {
+                                font_size: Some(800),
+                                color: Some(palette.muted),
+                                ..RunStyle::default()
+                            },
+                        }],
+                        ..Paragraph::default()
+                    });
+                }
+                let m_insets = Insets {
+                    left: 65_000,
+                    right: 55_000,
+                    top: 25_000,
+                    bottom: 25_000,
+                };
+                autofit_paragraphs(&mut m_paras, inner_w, card_h, m_insets, 660);
+                let fill_c = if m.highlight {
+                    tint_rgb(accent, palette.is_dark)
+                } else {
+                    palette.surface
+                };
+                let stroke = if m.highlight {
+                    solid_stroke(accent, 11_430)
+                } else {
+                    solid_stroke(palette.card_border, 6_350)
+                };
+                let mut m_card = AutoShape::new(
+                    Geometry::RoundRect { radius: 6_000 },
+                    Fill::Solid(Color::opaque(fill_c)),
+                    Some(stroke),
+                );
+                m_card.text = Some(make_text_body(m_paras, VerticalAnchor::Middle, m_insets));
+                shapes.push(Shape::new(
+                    fresh_shape_id(),
+                    EmuRect::new(inner_x, cur_y, inner_w, card_h),
+                    ShapeKind::Auto(m_card),
+                ));
+                cur_y += card_h + m_gap;
+            }
+        }
+
+        if has_items && lane_bottom > cur_y + 180_000 {
+            let rem_h = lane_bottom - cur_y;
+            let mut b_paras: Vec<Paragraph> = era
+                .items
+                .iter()
+                .map(|it| Paragraph {
+                    space_after: 40,
+                    runs: vec![Run {
+                        text: format!("• {it}"),
+                        style: RunStyle {
+                            font_size: Some(880),
+                            color: Some(palette.text),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                })
+                .collect();
+            let b_insets = Insets {
+                left: 35_000,
+                right: 35_000,
+                top: 20_000,
+                bottom: 20_000,
+            };
+            autofit_paragraphs(&mut b_paras, inner_w, rem_h, b_insets, 680);
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(inner_x, cur_y, inner_w, rem_h),
+                ShapeKind::TextBox(make_text_body(b_paras, VerticalAnchor::Top, b_insets)),
+            ));
+        }
+    }
+
+    Some(shapes)
+}
+
+// ============================================================================
+// 10. Annotated Image with Numbered Pins & Leader Lines (` ```annotated-image `)
+// ============================================================================
+
+#[inline(never)]
+pub(super) fn build_annotated_image_shapes(
+    frame: EmuRect,
+    code: &str,
+    ctx: &AutoLayoutContext<'_>,
+    presentation: &mut Presentation,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Option<Vec<Shape>> {
+    let spec = sorane_mark::parse_annotated_image_fence(code).ok()?;
+    let (mid, img_size) = super::load_slide_image_media(
+        &spec.src,
+        ctx.base_dir,
+        ctx.in_memory_icons,
+        presentation,
+    )?;
+    let palette = ctx.palette;
+    let slide_size = ctx.slide_size;
+    let mut shapes = Vec::new();
+    let mut work = frame;
+
+    if let Some(cap) = spec.caption.as_deref().filter(|s| !s.trim().is_empty())
+        && work.height > 750_000
+    {
+        let ch = scale_y(240_000, slide_size);
+        let c_insets = Insets {
+            left: 20_000,
+            right: 20_000,
+            top: 10_000,
+            bottom: 10_000,
+        };
+        let mut c_paras = vec![Paragraph {
+            align: Some(TextAlign::Center),
+            runs: vec![Run {
+                text: cap.trim().to_string(),
+                style: RunStyle {
+                    font_size: Some(880),
+                    color: Some(palette.muted),
+                    font: palette.body_font.clone(),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }];
+        autofit_paragraphs(&mut c_paras, work.width, ch, c_insets, 700);
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(work.x, work.y + work.height - ch, work.width, ch),
+            ShapeKind::TextBox(make_text_body(c_paras, VerticalAnchor::Middle, c_insets)),
+        ));
+        work.height = (work.height - ch - scale_y(40_000, slide_size)).max(500_000);
+    }
+
+    let mut left_items: Vec<(usize, &sorane_mark::ImageCallout)> = Vec::new();
+    let mut right_items: Vec<(usize, &sorane_mark::ImageCallout)> = Vec::new();
+    for (idx, c) in spec.callouts.iter().enumerate() {
+        let is_left = match c.side.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("left" | "l") => true,
+            Some("right" | "r") => false,
+            _ => c.x < 50.0,
+        };
+        if is_left {
+            left_items.push((idx, c));
+        } else {
+            right_items.push((idx, c));
+        }
+    }
+    left_items.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+    right_items.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+
+    let has_left = !left_items.is_empty();
+    let has_right = !right_items.is_empty();
+    let gap_x = scale_x(180_000, slide_size);
+    let side_w = match (has_left, has_right) {
+        (true, true) => (work.width * 26 / 100).clamp(1_600_000, 2_900_000),
+        (true, false) | (false, true) => (work.width * 32 / 100).clamp(1_800_000, 3_600_000),
+        (false, false) => 0,
+    };
+
+    let left_col = has_left.then(|| EmuRect::new(work.x, work.y, side_w, work.height));
+    let right_col = has_right.then(|| {
+        EmuRect::new(
+            work.x + work.width - side_w,
+            work.y,
+            side_w,
+            work.height,
+        )
+    });
+
+    let img_x = work.x + if has_left { side_w + gap_x } else { 0 };
+    let img_w = (work.width
+        - if has_left { side_w + gap_x } else { 0 }
+        - if has_right { side_w + gap_x } else { 0 })
+    .max(1_200_000);
+    let img_area = EmuRect::new(img_x, work.y, img_w, work.height);
+    let fitted = fit_picture_in_rect(img_size, img_area, 1.0);
+
+    let alt = AltText {
+        title: spec.alt.clone().unwrap_or_default(),
+        description: spec.caption.clone().unwrap_or_default(),
+    };
+    shapes.push(make_picture_shape(fresh_shape_id(), fitted, mid, &alt));
+
+    let line_w: Emu = 22_000;
+    let pin_d: Emu = scale_x(210_000, slide_size).clamp(190_000, 240_000);
+    let pin_r = pin_d / 2;
+
+    let mut emit_side = |items: &[(usize, &sorane_mark::ImageCallout)],
+                         col: EmuRect,
+                         is_left: bool| {
+        let count = items.len();
+        if count == 0 {
+            return;
+        }
+        let gap_y = if count > 1 { scale_y(90_000, slide_size) } else { 0 };
+        let max_ch = scale_y(960_000, slide_size);
+        let card_h = ((col.height - gap_y * (count as i64 - 1)) / count as i64)
+            .clamp(360_000, max_ch);
+        let total_h = card_h * (count as i64) + gap_y * (count as i64 - 1);
+        let mut cy = col.y + ((col.height - total_h) / 2).max(0);
+
+        for (i, (orig_idx, c)) in items.iter().enumerate() {
+            let num_text = c
+                .number
+                .clone()
+                .unwrap_or_else(|| (orig_idx + 1).to_string());
+            let accent = zone_accent_color(c.color.as_deref(), *orig_idx, palette);
+
+            // Pin target clamped strictly inside `fitted` image bounds
+            let raw_px =
+                fitted.x + ((fitted.width as f64) * (c.x.clamp(5.0, 95.0) / 100.0)).round() as i64;
+            let raw_py =
+                fitted.y + ((fitted.height as f64) * (c.y.clamp(5.0, 95.0) / 100.0)).round() as i64;
+            let px = raw_px.clamp(
+                fitted.x + pin_r + 12_000,
+                (fitted.x + fitted.width - pin_r - 12_000).max(fitted.x + pin_r + 12_000),
+            );
+            let py = raw_py.clamp(
+                fitted.y + pin_r + 12_000,
+                (fitted.y + fitted.height - pin_r - 12_000).max(fitted.y + pin_r + 12_000),
+            );
+
+            // Card edge midpoint facing the image
+            let card_edge_x = if is_left { col.x + col.width } else { col.x };
+            let card_mid_y = cy + card_h / 2;
+
+            // Orthogonal L-shaped leader (text: None -> no shape_overlap)
+            let (hx, hw) = if px >= card_edge_x {
+                (card_edge_x, (px - card_edge_x + line_w / 2).max(line_w))
+            } else {
+                (px - line_w / 2, (card_edge_x - px + line_w / 2).max(line_w))
+            };
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(hx, card_mid_y - line_w / 2, hw, line_w),
+                ShapeKind::Auto(AutoShape::new(
+                    Geometry::Rect,
+                    Fill::Solid(Color::opaque(accent)),
+                    None,
+                )),
+            ));
+            let v_top = card_mid_y.min(py);
+            let v_h = (card_mid_y - py).abs();
+            if v_h > line_w / 2 {
+                shapes.push(Shape::new(
+                    fresh_shape_id(),
+                    EmuRect::new(px - line_w / 2, v_top, line_w, v_h),
+                    ShapeKind::Auto(AutoShape::new(
+                        Geometry::Rect,
+                        Fill::Solid(Color::opaque(accent)),
+                        None,
+                    )),
+                ));
+            }
+
+            // Numbered pin strictly inside `fitted`
+            let mut pin = AutoShape::new(
+                Geometry::Ellipse,
+                Fill::Solid(Color::opaque(accent)),
+                Some(solid_stroke(Rgb::WHITE, 12_700)),
+            );
+            let p_insets = Insets {
+                left: 0,
+                right: 0,
+                top: 0,
+                bottom: 0,
+            };
+            pin.text = Some(make_text_body(
+                vec![Paragraph {
+                    align: Some(TextAlign::Center),
+                    runs: vec![Run {
+                        text: num_text.clone(),
+                        style: RunStyle {
+                            font_size: Some(850),
+                            bold: Some(true),
+                            color: Some(Rgb::WHITE),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                }],
+                VerticalAnchor::Middle,
+                p_insets,
+            ));
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(px - pin_r, py - pin_r, pin_d, pin_d),
+                ShapeKind::Auto(pin),
+            ));
+
+            // Callout card
+            let mut c_paras = vec![Paragraph {
+                runs: vec![
+                    Run {
+                        text: format!("[{num_text}] "),
+                        style: RunStyle {
+                            font_size: Some(980),
+                            bold: Some(true),
+                            color: Some(accent),
+                            ..RunStyle::default()
+                        },
+                    },
+                    Run {
+                        text: c.label.clone(),
+                        style: RunStyle {
+                            font_size: Some(980),
+                            bold: Some(true),
+                            color: Some(palette.text),
+                            ..RunStyle::default()
+                        },
+                    },
+                ],
+                space_after: if c.detail.is_some() { 25 } else { 0 },
+                ..Paragraph::default()
+            }];
+            if let Some(d) = c.detail.as_deref().filter(|s| !s.trim().is_empty()) {
+                c_paras.push(Paragraph {
+                    runs: vec![Run {
+                        text: d.trim().to_string(),
+                        style: RunStyle {
+                            font_size: Some(820),
+                            color: Some(palette.muted),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                });
+            }
+            let c_insets = Insets {
+                left: 75_000,
+                right: 75_000,
+                top: 30_000,
+                bottom: 30_000,
+            };
+            autofit_paragraphs(&mut c_paras, col.width, card_h, c_insets, 680);
+            let mut card = AutoShape::new(
+                Geometry::RoundRect { radius: 8_000 },
+                Fill::Solid(Color::opaque(palette.surface_subtle)),
+                Some(solid_stroke(accent, 9_525)),
+            );
+            card.shadow = Some(subtle_card_shadow(palette.is_dark));
+            card.text = Some(make_text_body(c_paras, VerticalAnchor::Middle, c_insets));
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(col.x, cy, col.width, card_h),
+                ShapeKind::Auto(card),
+            ));
+
+            if i + 1 < count {
+                cy += card_h + gap_y;
+            }
+        }
+    };
+
+    if let Some(lc) = left_col {
+        emit_side(&left_items, lc, true);
+    }
+    if let Some(rc) = right_col {
+        emit_side(&right_items, rc, false);
+    }
+
+    Some(shapes)
 }

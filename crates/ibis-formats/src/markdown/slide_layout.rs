@@ -3726,6 +3726,7 @@ pub(super) struct AutoLayoutContext<'a> {
     pub has_footer: bool,
     pub icon_pack_dirs: &'a [std::path::PathBuf],
     pub in_memory_icons: Option<&'a std::collections::BTreeMap<String, Vec<u8>>>,
+    pub base_dir: Option<&'a std::path::Path>,
 }
 
 fn is_sheet_mode(ctx: &AutoLayoutContext<'_>, blocks: &[RichBlock<'_>]) -> bool {
@@ -4712,6 +4713,7 @@ pub(super) fn layout_auto_slide(
             &mut body_placeholder,
             ctx,
             presentation,
+            source,
             fresh_shape_id,
         );
         return Ok(());
@@ -4773,6 +4775,7 @@ pub(super) fn layout_auto_slide(
             &mut body_placeholder,
             ctx,
             presentation,
+            source,
             fresh_shape_id,
         );
         layout_visual_grid(visual_blocks, vis_rect, ctx, presentation, source, fresh_shape_id)?;
@@ -4832,6 +4835,7 @@ pub(super) fn layout_auto_slide(
             &mut body_placeholder,
             ctx,
             presentation,
+            source,
             fresh_shape_id,
         );
         for (vi, vblock) in visual_blocks.into_iter().enumerate() {
@@ -4892,6 +4896,7 @@ pub(super) fn layout_auto_slide(
                 &mut body_placeholder,
                 ctx,
                 presentation,
+                source,
                 fresh_shape_id,
             );
         }
@@ -5622,6 +5627,7 @@ fn layout_vertical_stack(
     body_placeholder: &mut Option<Shape>,
     ctx: &AutoLayoutContext<'_>,
     presentation: &mut Presentation,
+    source: &mut Source,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
 ) {
     if blocks.is_empty() {
@@ -5729,6 +5735,9 @@ fn layout_vertical_stack(
                         (count * 900_000).clamp(1_200_000, area.height)
                     }
                     "sheet" | "overview-sheet" | "policy-sheet" => area.height,
+                    "era-timeline" | "policy-timeline" | "annotated-image" | "callout-image" => {
+                        area.height
+                    }
                     "arch" | "c4" | "adr" | "bitfield" | "packet" | "api" | "http" | "agenda"
                     | "incident" | "postmortem" | "roadmap" | "gantt" | "wordcloud"
                     | "tagcloud" | "bar-race" | "bar-race-frame" | "animated-chart"
@@ -5807,6 +5816,7 @@ fn layout_vertical_stack(
                     frame,
                     ctx,
                     presentation,
+                    source,
                     fresh_shape_id,
                 );
             }
@@ -5886,6 +5896,10 @@ pub(super) fn is_visual_code_lang(lang: &str) -> bool {
             | "sheet"
             | "overview-sheet"
             | "policy-sheet"
+            | "era-timeline"
+            | "policy-timeline"
+            | "annotated-image"
+            | "callout-image"
             | "sankey"
             | "animated-chart"
             | "waterfall"
@@ -5913,6 +5927,7 @@ pub(super) fn emit_visual_code_block(
     frame: EmuRect,
     ctx: &AutoLayoutContext<'_>,
     presentation: &mut Presentation,
+    source: &mut Source,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
 ) {
     let idx = ctx.slide_index;
@@ -6087,9 +6102,39 @@ pub(super) fn emit_visual_code_block(
             }
         }
         "sheet" | "overview-sheet" | "policy-sheet" => {
-            if let Some(shapes) =
-                super::overview_sheet::build_overview_sheet_shapes(frame, code, palette, fresh_shape_id)
-            {
+            if let Some(shapes) = super::overview_sheet::build_overview_sheet_shapes(
+                frame,
+                code,
+                ctx,
+                presentation,
+                source,
+                fresh_shape_id,
+            ) {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "era-timeline" | "policy-timeline" => {
+            if let Some(shapes) = super::dads_layouts::build_era_timeline_shapes(
+                frame,
+                code,
+                ctx,
+                fresh_shape_id,
+            ) {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "annotated-image" | "callout-image" => {
+            if let Some(shapes) = super::dads_layouts::build_annotated_image_shapes(
+                frame,
+                code,
+                ctx,
+                presentation,
+                fresh_shape_id,
+            ) {
                 presentation.slides[idx].shapes.extend(shapes);
             } else {
                 push_fallback(presentation, fresh_shape_id);

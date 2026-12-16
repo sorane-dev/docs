@@ -857,6 +857,10 @@ pub(super) fn is_dialect_fence(info: &str) -> bool {
                 | "sheet"
                 | "overview-sheet"
                 | "policy-sheet"
+                | "era-timeline"
+                | "policy-timeline"
+                | "annotated-image"
+                | "callout-image"
         )
     )
 }
@@ -1936,7 +1940,14 @@ notes:
             .map(|b| b.text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(slide2_text.contains("[庁]"), "{slide2_text}");
+        let has_gov_agency_icon = slide2_text.contains("[庁]")
+            || opened.presentation.slides[2].shapes.iter().any(|sh| {
+                matches!(
+                    &sh.kind,
+                    ibis_doc_model::ShapeKind::Picture(p) if p.alt_text.title == "gov:agency"
+                )
+            });
+        assert!(has_gov_agency_icon, "expected gov:agency SVG icon or [庁] badge: {slide2_text}");
         assert!(slide2_text.contains("ガバメントクラウド上の共通API経由"), "{slide2_text}");
 
         // Custom arbitrary WxH preset (`960pt x 680.4pt`)
