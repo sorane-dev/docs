@@ -177,6 +177,7 @@ impl BaseEditor {
             self.commit_pending_edit(window, cx);
         }
         self.host.read_only = read_only.then_some(message);
+        self.sync_document_read_only();
         cx.notify();
     }
 
