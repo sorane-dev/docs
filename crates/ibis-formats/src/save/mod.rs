@@ -132,6 +132,7 @@ pub struct Source {
     original_csv_format: Option<crate::csv::OriginalCsvFormat>,
     original_csv_bytes: Option<Arc<[u8]>>,
     generated_from_markdown: bool,
+    format_preview: bool,
     original_markdown: Option<(
         Arc<str>,
         crate::markdown_source_map::MarkdownSourceMap,
@@ -233,7 +234,9 @@ pub(crate) fn open_format_preview(mut markdown: String, svg: Option<String>) -> 
         let b64 = crate::markdown::encode_base64(svg.as_bytes());
         markdown = format!("![ベクタープレビュー](data:image/svg+xml;base64,{b64})\n\n{markdown}");
     }
-    crate::markdown::open_markdown(markdown.into_bytes())
+    let mut opened = crate::markdown::open_markdown(markdown.into_bytes())?;
+    opened.source.mark_format_preview();
+    Ok(opened)
 }
 
 /// As `open_progressive_with` for a file whose name says it is a table (`.csv`, `.tsv`, `.tab`, #368): a text that looks like Markdown, DICOM or FHIR by its content is still read as the table its name
@@ -565,7 +568,7 @@ fn open_progressive_impl(
         let (presentation, map) = crate::reader::read_with_sources(&data)?;
         (Kind::Presentation, presentation, SourceMap::Presentation(map))
     };
-    let source = Source { kind, original_csv_format, original_csv_bytes, generated_from_markdown: false, original_markdown: None, package, baseline: csv_baseline.unwrap_or_else(|| presentation.clone()), map, new_slides: Default::default(), new_charts: Default::default(), chart_data: Default::default() };
+    let source = Source { kind, original_csv_format, original_csv_bytes, generated_from_markdown: false, format_preview: false, original_markdown: None, package, baseline: csv_baseline.unwrap_or_else(|| presentation.clone()), map, new_slides: Default::default(), new_charts: Default::default(), chart_data: Default::default() };
     crate::progress::fraction(1.0);
     #[cfg(not(target_family = "wasm"))]
     std::thread::spawn(move || drop(csv_records));
@@ -592,7 +595,7 @@ pub fn open_package_file(path: &std::path::Path) -> Result<Opened, Error> {
         let (presentation, map) = crate::reader::read_with_package(&reader)?;
         (Kind::Presentation, presentation, SourceMap::Presentation(map))
     };
-    let source = Source { kind, package, original_csv_format: None, original_csv_bytes: None, generated_from_markdown: false, original_markdown: None, baseline: presentation.clone(), map, new_slides: Default::default(), new_charts: Default::default(), chart_data: Default::default() };
+    let source = Source { kind, package, original_csv_format: None, original_csv_bytes: None, generated_from_markdown: false, format_preview: false, original_markdown: None, baseline: presentation.clone(), map, new_slides: Default::default(), new_charts: Default::default(), chart_data: Default::default() };
     crate::progress::fraction(1.0);
     Ok(Opened { presentation, source, import_warning: None })
 }
@@ -696,6 +699,14 @@ impl Source {
 
     pub fn is_generated_from_markdown(&self) -> bool {
         self.generated_from_markdown
+    }
+
+    pub(crate) fn mark_format_preview(&mut self) {
+        self.format_preview = true;
+    }
+
+    pub fn is_format_preview(&self) -> bool {
+        self.format_preview
     }
 
     /// Set the exact Markdown backing a parsed flow for subsequent source-map edits.

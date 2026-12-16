@@ -203,10 +203,7 @@ pub(crate) fn open_document_bytes_with_password(
         let opened = crate::structured_preview::open_pki(&inspection)?;
         return Ok(Some(CommonOpen::PkiPreview(opened)));
     }
-    if extension.is_some_and(|ext| {
-        ["xml", "bpmn", "xbrl", "mspdi", "etax", "xtx", "gml", "citygml", "kml", "gpx"]
-            .iter().any(|candidate| ext.eq_ignore_ascii_case(candidate))
-    }) {
+    if extension.is_some_and(ibis_formats::format_registry::is_xml_document_extension) {
         #[cfg(not(target_family = "wasm"))]
         let definition = extension.filter(|ext| ext.eq_ignore_ascii_case("xml"))
             .and_then(|_| base_dir.zip(virtual_path.file_name()))
@@ -754,6 +751,74 @@ mod stack_tests {
     }
 
     #[test]
+    fn hdf5_geopackage_xml_and_raster_images_set_expected_preview_flags() {
+        const SYNTHETIC_HDF5: [u8; 398] = [
+            137, 72, 68, 70, 13, 10, 26, 10, 3, 8, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255,
+            255, 255, 255, 255, 142, 1, 0, 0, 0, 0, 0, 0, 48, 0, 0, 0, 0, 0, 0, 0, 26, 12, 107, 104,
+            79, 72, 68, 82, 2, 0, 115, 2, 18, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 10, 2, 0, 0, 0, 0, 6, 21, 0, 0, 1, 0, 10, 73, 109, 97,
+            103, 101, 95, 100, 97, 116, 97, 174, 0, 0, 0, 0, 0, 0, 0, 21, 18, 0, 0, 0, 0, 255, 255,
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 12, 36, 0, 0, 2, 0,
+            10, 0, 8, 0, 4, 0, 83, 97, 116, 101, 108, 108, 105, 116, 101, 0, 19, 17, 0, 0, 6, 0, 0,
+            0, 2, 0, 0, 0, 71, 67, 79, 77, 45, 67, 32, 135, 147, 200, 79, 72, 68, 82, 2, 0, 46, 2,
+            18, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            255, 10, 2, 0, 0, 0, 0, 6, 14, 0, 0, 1, 0, 3, 83, 83, 84, 231, 0, 0, 0, 0, 0, 0, 0, 103,
+            116, 46, 140, 79, 72, 68, 82, 2, 0, 140, 3, 12, 0, 1, 16, 8, 0, 0, 4, 0, 0, 0, 0, 0, 32,
+            0, 1, 20, 0, 0, 2, 2, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 5, 2, 0, 1,
+            3, 10, 8, 18, 0, 0, 4, 1, 126, 1, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 21, 18, 0,
+            0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            12, 46, 0, 0, 2, 0, 6, 0, 20, 0, 4, 0, 83, 108, 111, 112, 101, 0, 17, 32, 63, 0, 8, 0, 0,
+            0, 0, 0, 64, 0, 52, 11, 0, 52, 255, 3, 0, 0, 2, 0, 0, 0, 123, 20, 174, 71, 225, 122, 132,
+            63, 134, 191, 100, 14, 100, 0, 0, 0, 200, 0, 0, 0, 44, 1, 0, 0, 144, 1, 0, 0,
+        ];
+        const MINIMAL_PNG: [u8; 75] = [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 2, 8,
+            2, 0, 0, 0, 253, 212, 154, 115, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192,
+            192, 0, 194, 12, 255, 129, 0, 0, 31, 238, 5, 251, 11, 217, 104, 139, 0, 0, 0, 0, 73, 69,
+            78, 68, 174, 66, 96, 130,
+        ];
+        const MINIMAL_GEOTIFF: [u8; 250] = [
+            73, 73, 42, 0, 8, 0, 0, 0, 12, 0, 0, 1, 4, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 1, 4, 0, 1, 0,
+            0, 0, 2, 0, 0, 0, 2, 1, 3, 0, 1, 0, 0, 0, 8, 0, 0, 0, 3, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0,
+            6, 1, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0, 17, 1, 4, 0, 1, 0, 0, 0, 246, 0, 0, 0, 21, 1, 3, 0,
+            1, 0, 0, 0, 1, 0, 0, 0, 22, 1, 4, 0, 1, 0, 0, 0, 2, 0, 0, 0, 23, 1, 4, 0, 1, 0, 0, 0, 4,
+            0, 0, 0, 14, 131, 12, 0, 3, 0, 0, 0, 158, 0, 0, 0, 130, 132, 12, 0, 6, 0, 0, 0, 182, 0,
+            0, 0, 175, 135, 3, 0, 8, 0, 0, 0, 230, 0, 0, 0, 0, 0, 0, 0, 252, 169, 241, 210, 77, 98,
+            80, 63, 252, 169, 241, 210, 77, 98, 80, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 96, 97, 64, 0, 0, 0, 0,
+            0, 128, 65, 64, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 8, 0, 0, 1, 0, 230,
+            16, 10, 80, 160, 240,
+        ];
+        let gpkg: &[u8] = include_bytes!("../../ibis-formats/tests/data/preview.gpkg");
+        let cases: &[(&str, &[u8], bool)] = &[
+            ("h5", &SYNTHETIC_HDF5, true),
+            ("gpkg", gpkg, true),
+            ("xml", br#"<?xml version="1.0"?><note><title>Test</title></note>"#, true),
+            ("png", &MINIMAL_PNG, false),
+            ("tif", &MINIMAL_GEOTIFF, false),
+        ];
+        for (ext, bytes, expect_preview) in cases {
+            let path = std::env::temp_dir().join(format!(
+                "ibis-matrix-{}-{ext}.{ext}",
+                std::process::id()
+            ));
+            std::fs::write(&path, bytes).unwrap();
+            let loaded = super::read_file(&path);
+            let _ = std::fs::remove_file(&path);
+            let loaded = loaded.unwrap_or_else(|e| panic!("{ext} failed to open: {e}"));
+            assert_eq!(
+                ibis_formats::Kind::of(&loaded.presentation),
+                ibis_formats::Kind::Document,
+                "{ext} should open as Kind::Document"
+            );
+            assert_eq!(
+                loaded.structured_preview, *expect_preview,
+                "{ext} structured_preview mismatch"
+            );
+        }
+    }
+
+    #[test]
     fn automatic_csv_read_works_from_a_small_stack() {
         let path = std::env::temp_dir().join(format!("ibis-csv-small-stack-{}-{}.csv", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
@@ -1250,6 +1315,7 @@ fn read_file_data(
     for (_, driver) in crate::format::drivers() {
         driver.note_opened(path);
     }
+    let is_format_preview = opened.source.is_format_preview();
     let mut opened = opened;
     opened.presentation.opened_from_legacy = is_legacy_binary;
     let open_ms = open_t0.elapsed().as_secs_f64() * 1000.0;
@@ -1257,7 +1323,7 @@ fn read_file_data(
     let total_file_ms = read_t0.elapsed().as_secs_f64() * 1000.0;
     eprintln!("ibisOffice timing: read_file total: {total_file_ms:.1} ms (fs::read: {read_fs_ms:.1} ms, open: {open_ms:.1} ms)");
     crate::render::preload::Preload::start_for_next(&opened.presentation);
-    Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: used, csv_stream, standard_encryption, editable_import: opened_import, import_warning: opened.import_warning, foreign_original: None, jtd_gallery: false, jtd_omissions: None, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes, bom_source, exr_exposure: None, image_provenance: None, sensitivity_label, opened_from_encrypted_envelope: false, xml_view: false, rest: None })
+    Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: used, csv_stream, standard_encryption, editable_import: opened_import, import_warning: opened.import_warning, foreign_original: None, jtd_gallery: false, jtd_omissions: None, structured_preview: is_format_preview, xml_document_preview: false, card_evidence: None, structured_bytes, bom_source, exr_exposure: None, image_provenance: None, sensitivity_label, opened_from_encrypted_envelope: false, xml_view: false, rest: None })
 }
 
 /// Resolve a document's detected sensitivity label against any workspace/project

@@ -98,13 +98,21 @@ test('OpenDocument text, Lawtext, DICOM, Access, and structured preview formats 
     },
   });
   const offered = pickerOptions.types.flatMap((group) => Object.values(group.accept).flat());
-  for (const extension of ['odt', 'ott', 'dcm', 'dicom', 'mdb', 'accdb', 'mdbx', 'sqlite', 'sqlite3', 'db', 'gpkg', 'yaml', 'yml', 'toml', 'jsonl', 'parquet', 'jpg', 'jpeg', 'png', 'heic', 'psd', 'exr', 'jxl', 'lzh', '7z', 'jtd', 'hwp', 'hwpx', 'uot', 'wpd']) {
+  assert.deepEqual(
+    [...new Set(offered.map((ext) => ext.replace(/^\./, '')))].sort(),
+    [...new Set(OPEN_EXTENSIONS)].sort(),
+  );
+  for (const extension of ['odt', 'ott', 'dcm', 'dicom', 'mdb', 'accdb', 'mdbx', 'sqlite', 'sqlite3', 'db', 'gpkg', 'sim', 'fgb', 'pmtiles', 'pb', 'rdf', 'owl', 'ttl', 'nt', 'nq', 'trig', 'acrobatsecuritysettings', 'h5', 'hdf5', 'he5', 'yaml', 'yml', 'toml', 'jsonl', 'parquet', 'jpg', 'jpeg', 'png', 'tif', 'tiff', 'heic', 'heif', 'cin', 'dpx', 'psd', 'exr', 'tga', 'jp2', 'j2k', 'j2c', 'jxl', 'lzh', '7z', 'jtd', 'hwp', 'hwpx', 'uot', 'wpd']) {
     assert.ok(OPEN_EXTENSIONS.includes(extension), `OPEN_EXTENSIONS missing ${extension}`);
     assert.ok(acceptAttribute().split(',').includes(`.${extension}`), `acceptAttribute missing .${extension}`);
     assert.ok(offered.includes(`.${extension}`), `picker types missing .${extension}`);
   }
   assert.ok(OPEN_EXTENSIONS.includes('lawtext'));
   assert.ok(FILE_HANDLER_GROUPS.some((g) => Object.values(g.accept).flat().includes('.lawtext')));
+  assert.equal(mimeForFileName('sample.gpkg'), 'application/geopackage+sqlite3');
+  assert.equal(mimeForFileName('sample.h5'), 'application/x-hdf');
+  assert.equal(mimeForFileName('sample.hdf5'), 'application/x-hdf');
+  assert.equal(mimeForFileName('sample.he5'), 'application/x-hdf');
 });
 
 test('XML, XBRL and Project XML can be selected in both Web file pickers', () => {

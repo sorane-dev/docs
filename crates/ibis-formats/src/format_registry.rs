@@ -1092,7 +1092,7 @@ const POINT_CLOUD: FormatDesc = FormatDesc {
 const GEOPACKAGE: FormatDesc = FormatDesc {
     id: "geopackage",
     extensions: &["gpkg"],
-    mime_by_ext: &[],
+    mime_by_ext: &[("gpkg", "application/geopackage+sqlite3")],
     web_open: true,
     sniff: Some(crate::geopackage::is_geopackage),
     extract: Some(ExtractHow::ExtOrSniff(crate::geopackage::to_markdown)),
@@ -1103,7 +1103,11 @@ const GEOPACKAGE: FormatDesc = FormatDesc {
 const HDF5: FormatDesc = FormatDesc {
     id: "hdf5",
     extensions: &["h5", "hdf5", "he5"],
-    mime_by_ext: &[],
+    mime_by_ext: &[
+        ("h5", "application/x-hdf"),
+        ("hdf5", "application/x-hdf"),
+        ("he5", "application/x-hdf"),
+    ],
     web_open: true,
     sniff: Some(crate::hdf5::is_hdf5),
     extract: Some(ExtractHow::ExtOrSniff(crate::hdf5::to_markdown)),
@@ -1227,10 +1231,221 @@ pub fn export_svg(ext: Option<&str>, data: &[u8]) -> Result<Option<String>, Erro
     Ok(None)
 }
 
+/// XML document and schema extensions shared by the GUI opener and code-tree inspector.
+pub const XML_DOCUMENT_EXTENSIONS: &[&str] = &[
+    "xml", "bpmn", "xbrl", "mspdi", "etax", "xtx", "gml", "citygml", "kml", "gpx",
+];
+
+/// Whether `ext` names an XML-family document handled by the XML preview/code-tree pipeline.
+pub fn is_xml_document_extension(ext: &str) -> bool {
+    XML_DOCUMENT_EXTENSIONS
+        .iter()
+        .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+}
+
+/// How opening a format behaves in interactive GUI editors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenBehavior {
+    /// Editable native Office, Markdown, ODF, delimited text, or converted editable document/workbook.
+    EditableNative,
+    /// Standalone production/medical raster image opened as an editable confirmation `.docx`.
+    ConfirmationDocument,
+    /// Read-only preview document (structured preview, GIS/CAD/HDF5/GeoPackage/XML report, PKI).
+    ReadOnlyPreview,
+    /// Read-only fixed-layout viewer (PDF, OFD, XPS, DocuWorks, Ichitaro).
+    FixedLayoutViewer,
+}
+
+/// Shared capability matrix entry across Desktop, Web, CLI, and MCP.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FormatCapabilities {
+    pub desktop_open: bool,
+    pub web_open: bool,
+    pub open_behavior: OpenBehavior,
+    pub extract_markdown: bool,
+    pub export_svg: bool,
+}
+
+/// Compute unified open/extract/SVG capabilities for `extension` from the crate's single sources of truth.
+pub fn capabilities_for_extension(extension: &str) -> Option<FormatCapabilities> {
+    let e = extension.trim().trim_start_matches('.').to_ascii_lowercase();
+    if e.is_empty() {
+        return None;
+    }
+    let in_kind = crate::Kind::from_extension(&e);
+    let is_prod_img = crate::production_image::supports_extension(&e);
+    let is_structured = crate::structured_preview::supports_extension(&e);
+    let in_registry = FORMATS
+        .iter()
+        .find(|fmt| fmt.extensions.iter().any(|cand| cand.eq_ignore_ascii_case(&e)))
+        .copied();
+    if in_kind.is_none() && !is_prod_img && !is_structured && in_registry.is_none() {
+        return None;
+    }
+
+    let desktop_open = crate::Kind::OPENABLE_EXTENSIONS
+        .iter()
+        .any(|cand| cand.eq_ignore_ascii_case(&e))
+        || crate::production_image::DIALOG_ONLY_EXTENSIONS
+            .iter()
+            .any(|cand| cand.eq_ignore_ascii_case(&e))
+        || is_structured
+        || in_registry.is_some();
+
+    let is_web_editable_or_viewer = matches!(
+        e.as_str(),
+        "docx"
+            | "docm"
+            | "dotx"
+            | "dotm"
+            | "doc"
+            | "dot"
+            | "xlsx"
+            | "xlsm"
+            | "xlsb"
+            | "xls"
+            | "xltx"
+            | "xltm"
+            | "xlk"
+            | "csv"
+            | "tsv"
+            | "tab"
+            | "pptx"
+            | "pptm"
+            | "ppsx"
+            | "ppsm"
+            | "potx"
+            | "potm"
+            | "ppt"
+            | "pps"
+            | "pot"
+            | "odt"
+            | "ott"
+            | "odp"
+            | "otp"
+            | "ods"
+            | "ots"
+            | "md"
+            | "markdown"
+            | "lawtext"
+            | "dcm"
+            | "dicom"
+            | "pdf"
+            | "ofd"
+            | "xps"
+            | "oxps"
+            | "xdw"
+            | "xbd"
+            | "vsdx"
+            | "jtd"
+            | "jtt"
+            | "jttc"
+            | "mdbx"
+            | "sqlite"
+            | "sqlite3"
+            | "db"
+    );
+    let web_open = is_prod_img
+        || is_xml_document_extension(&e)
+        || in_registry.is_some_and(|fmt| fmt.web_open)
+        || (is_structured && !matches!(e.as_str(), "sarif" | "tf" | "tfvars"))
+        || is_web_editable_or_viewer;
+
+    let open_behavior = if is_prod_img {
+        OpenBehavior::ConfirmationDocument
+    } else if matches!(
+        e.as_str(),
+        "pdf" | "ofd" | "xps" | "oxps" | "xdw" | "xbd" | "jtd" | "jtt" | "jttc"
+    ) {
+        OpenBehavior::FixedLayoutViewer
+    } else if matches!(
+        e.as_str(),
+        "mdb" | "accdb" | "mde" | "accde" | "mdbx" | "sqlite" | "sqlite3" | "db" | "dbf"
+    ) {
+        OpenBehavior::EditableNative
+    } else if is_xml_document_extension(&e)
+        || is_structured
+        || crate::pki::recognizes_extension(&e)
+        || in_registry.is_some_and(|fmt| {
+            fmt.preview.is_some()
+                && !matches!(
+                    fmt.id,
+                    "epub" | "uot" | "hwp" | "hwpx" | "wpd" | "iwork" | "just-legacy" | "access" | "legacy-db"
+                )
+        })
+        || matches!(e.as_str(), "oas" | "oa2" | "vsd")
+    {
+        OpenBehavior::ReadOnlyPreview
+    } else {
+        OpenBehavior::EditableNative
+    };
+
+    let extract_markdown = e == "xml"
+        || extractable_extensions()
+            .iter()
+            .any(|cand| cand.eq_ignore_ascii_case(&e));
+    let export_svg = SVG_ORDER
+        .iter()
+        .any(|fmt| fmt.extensions.iter().any(|cand| cand.eq_ignore_ascii_case(&e)));
+
+    Some(FormatCapabilities {
+        desktop_open,
+        web_open,
+        open_behavior,
+        extract_markdown,
+        export_svg,
+    })
+}
+
+/// XML preview walk order offered by the shared document opener. Prefer
+/// schema-specific reports and drawings before falling back to the generic XML tree.
+pub static XML_PREVIEW_ORDER: &[&FormatDesc] = &[
+    &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &MOJ_MAP, &JMA_COMMONS, &TRANSIT_EXT, &MS_PROJECT,
+    &INFOPATH, &XVCD, &XBRL, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &ISO20022,
+    &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &CALS_XML, &GIS, &BPMN, &DIAGRAM,
+];
+
+/// Identify a recognized non-SVG format so `--export svg` can report an explicit
+/// unsupported-output error instead of falling through to CAD/DXF parsing.
+pub fn non_svg_format_id(ext: Option<&str>, data: &[u8]) -> Option<&'static str> {
+    let ext_low = ext.map(str::to_ascii_lowercase);
+    let ext = ext_low.as_deref();
+    for fmt in FORMATS {
+        if fmt.svg.is_some() {
+            continue;
+        }
+        if fmt.sniff.is_some_and(|sniff| sniff(data)) {
+            return Some(fmt.id);
+        }
+        if !fmt.extensions.is_empty()
+            && fmt.id != "archive"
+            && ext_matches(ext, fmt.extensions)
+            && (fmt.sniff.is_none() || ext_matches(ext, &["h5", "hdf5", "he5"]))
+        {
+            return Some(fmt.id);
+        }
+    }
+    if ext.is_some_and(crate::production_image::supports_extension) {
+        return Some("production-image");
+    }
+    if ext == Some("xml")
+        && data
+            .strip_prefix(b"\xef\xbb\xbf")
+            .unwrap_or(data)
+            .iter()
+            .copied()
+            .find(|b| !b.is_ascii_whitespace())
+            == Some(b'<')
+    {
+        return Some("xml");
+    }
+    None
+}
+
 /// XML profiles offered by the shared document opener. Prefer schema-specific
 /// reports and drawings before falling back to the generic XML tree.
 pub(crate) fn preview_xml(data: &[u8]) -> Result<Option<(String, Option<String>)>, Error> {
-    for format in [&LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &MOJ_MAP, &JMA_COMMONS, &TRANSIT_EXT, &MS_PROJECT, &INFOPATH, &XVCD, &XBRL, &ETAX, &EGOV_XML, &MYNA_XML, &JPO_XML, &JP_PINT_XML, &ISO20022, &SDMX, &OPEN_DATA, &SCHOLARLY_XML, &IXBRL, &CALS_XML, &GIS, &BPMN, &DIAGRAM] {
+    for format in XML_PREVIEW_ORDER {
         if let Some(preview) = format.try_preview(data)? {
             return Ok(Some(preview));
         }
@@ -1348,14 +1563,20 @@ mod tests {
     #[test]
     fn local_file_ts_lists_web_open_extensions_and_matching_mimes() {
         let source = std::fs::read_to_string(LOCAL_FILE_TS).expect("www/local-file.ts");
-        let open = parse_ts_string_list(&source, "OPEN_EXTENSIONS");
+        assert!(
+            source.contains("export const OPEN_EXTENSIONS")
+                && source.contains("OPEN_FILE_GROUPS.flatMap"),
+            "www/local-file.ts should derive OPEN_EXTENSIONS from OPEN_FILE_GROUPS"
+        );
+        let mut open = parse_ts_group_extensions(&source, "FILE_HANDLER_GROUPS");
+        open.extend(parse_ts_group_extensions(&source, "OPEN_FILE_GROUPS"));
         let mimes = parse_ts_mime_map(&source);
         for fmt in FORMATS {
             if fmt.web_open {
                 for ext in fmt.extensions {
                     assert!(
                         open.iter().any(|e| e == ext),
-                        "format {} extension .{ext} is marked web_open but missing from OPEN_EXTENSIONS in www/local-file.ts",
+                        "format {} extension .{ext} is marked web_open but missing from FILE_HANDLER_GROUPS/OPEN_FILE_GROUPS in www/local-file.ts",
                         fmt.id
                     );
                 }
@@ -1375,24 +1596,30 @@ mod tests {
         }
     }
 
-    fn parse_ts_string_list(source: &str, name: &str) -> Vec<String> {
+    fn parse_ts_group_extensions(source: &str, name: &str) -> Vec<String> {
         let start = source
-            .find(&format!("export const {name}"))
+            .find(&format!("const {name}"))
             .unwrap_or_else(|| panic!("{name} not found"));
         let after = &source[start..];
         let open = after.find('[').expect("array start");
-        let close = after.find(']').expect("array end");
-        after[open..close]
-            .split(',')
-            .filter_map(|part| {
-                let start = part.find('\'')?;
-                let end = part.rfind('\'')?;
-                if end <= start {
-                    return None;
-                }
-                Some(part[start + 1..end].to_string())
-            })
-            .collect()
+        let close = after[open..]
+            .find("\n];")
+            .map(|rel| open + rel)
+            .expect("array end");
+        let mut out = Vec::new();
+        let mut rest = &after[open..close];
+        while let Some(q1) = rest.find('\'') {
+            let after_q1 = &rest[q1 + 1..];
+            let Some(q2) = after_q1.find('\'') else {
+                break;
+            };
+            let token = &after_q1[..q2];
+            if let Some(ext) = token.strip_prefix('.') {
+                out.push(ext.to_string());
+            }
+            rest = &after_q1[q2 + 1..];
+        }
+        out
     }
 
     fn parse_ts_mime_map(source: &str) -> Vec<(String, String)> {
@@ -1425,5 +1652,50 @@ mod tests {
         assert!(open_tabular_workbook(oim).unwrap().is_some());
 
         assert!(open_tabular_workbook(b"plain text").unwrap().is_none());
+    }
+
+    #[test]
+    fn xml_preview_order_entries_are_registered_previews() {
+        for fmt in XML_PREVIEW_ORDER {
+            assert!(
+                fmt.preview.is_some(),
+                "XML_PREVIEW_ORDER entry {} has no preview hook",
+                fmt.id
+            );
+            assert!(
+                FORMATS.iter().any(|candidate| std::ptr::eq(*candidate, *fmt)),
+                "XML_PREVIEW_ORDER entry {} is missing from FORMATS",
+                fmt.id
+            );
+        }
+    }
+
+    #[test]
+    fn capabilities_for_extension_matches_representative_formats() {
+        let h5 = capabilities_for_extension("h5").expect("h5");
+        assert!(h5.desktop_open && h5.web_open && h5.extract_markdown && !h5.export_svg);
+        assert_eq!(h5.open_behavior, OpenBehavior::ReadOnlyPreview);
+
+        let gpkg = capabilities_for_extension(".GPKG").expect("gpkg");
+        assert!(gpkg.desktop_open && gpkg.web_open && gpkg.extract_markdown && gpkg.export_svg);
+        assert_eq!(gpkg.open_behavior, OpenBehavior::ReadOnlyPreview);
+
+        let heic = capabilities_for_extension("heic").expect("heic");
+        assert!(heic.desktop_open && heic.web_open && !heic.extract_markdown && !heic.export_svg);
+        assert_eq!(heic.open_behavior, OpenBehavior::ConfirmationDocument);
+
+        let png = capabilities_for_extension("png").expect("png");
+        assert!(png.desktop_open && png.web_open && !png.extract_markdown && !png.export_svg);
+        assert_eq!(png.open_behavior, OpenBehavior::ConfirmationDocument);
+
+        let xml = capabilities_for_extension("xml").expect("xml");
+        assert!(xml.desktop_open && xml.web_open && xml.extract_markdown && !xml.export_svg);
+        assert_eq!(xml.open_behavior, OpenBehavior::ReadOnlyPreview);
+
+        let etax = capabilities_for_extension("etax").expect("etax");
+        assert!(etax.desktop_open && etax.web_open && etax.extract_markdown && !etax.export_svg);
+        assert_eq!(etax.open_behavior, OpenBehavior::ReadOnlyPreview);
+
+        assert_eq!(capabilities_for_extension("doesnotexist"), None);
     }
 }

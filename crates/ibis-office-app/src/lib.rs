@@ -1863,7 +1863,18 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                             "J-LandXML has no visible TIN faces or alignment elements",
                         ))
                     }
-                    Ok(None) => ibis_formats::cad::to_svg(&raw_data),
+                    Ok(None) => {
+                        if let Some(id) = ibis_formats::format_registry::non_svg_format_id(
+                            ext.as_deref(),
+                            &raw_data,
+                        ) {
+                            Err(ibis_formats::Error::new(format!(
+                                "Format '{id}' does not support SVG export"
+                            )))
+                        } else {
+                            ibis_formats::cad::to_svg(&raw_data)
+                        }
+                    }
                 }
             }
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1892,9 +1903,34 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 let res = ibis_formats::access::to_markdown(&raw_data);
                 Some(res)
             } else if !matches!(ext.as_deref(), Some("md" | "markdown")) {
-                ibis_formats::format_registry::extract_registered(ext.as_deref(), &raw_data)
-                    .map(|opt| opt.map(|extracted| extracted.markdown))
-                    .transpose()
+                match ibis_formats::format_registry::extract_registered(ext.as_deref(), &raw_data) {
+                    Ok(Some(extracted)) => Some(Ok(extracted.markdown)),
+                    Ok(None) if ext.as_deref() == Some("xml") => {
+                        match ibis_lawtext::input_to_markdown(&raw_data)
+                            .map_err(|e| ibis_formats::Error::new(e.to_string()))
+                        {
+                            Ok(Some(md)) => Some(Ok(md)),
+                            Ok(None)
+                                if raw_data
+                                    .strip_prefix(b"\xef\xbb\xbf")
+                                    .unwrap_or(&raw_data)
+                                    .iter()
+                                    .copied()
+                                    .find(|b| !b.is_ascii_whitespace())
+                                    == Some(b'<') =>
+                            {
+                                Some(ibis_formats::structured_preview::to_markdown(
+                                    "xml",
+                                    &raw_data,
+                                ))
+                            }
+                            Ok(None) => None,
+                            Err(e) => Some(Err(e)),
+                        }
+                    }
+                    Ok(None) => None,
+                    Err(e) => Some(Err(e)),
+                }
             } else {
                 None
             };

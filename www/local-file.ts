@@ -15,28 +15,8 @@ export type SaveLocalResult = {
   handle?: FileSystemFileHandle;
 };
 
-// Keep these lists in sync with `crates/ibis-formats/src/format_registry.rs`
-// (`web_open` and `mime_by_ext`). A unit test in that module fails if they drift.
-export const OPEN_EXTENSIONS = [
-  'docx', 'docm', 'dotx', 'dotm', 'doc', 'dot',
-  'xlsx', 'xlsm', 'xlsb', 'xls', 'xltx', 'xltm', 'xlk', 'csv', 'tsv', 'tab',
-  'pptx', 'pptm', 'ppsx', 'ppsm', 'potx', 'potm', 'ppt', 'pps', 'pot',
-  'odt', 'ott', 'odp', 'otp', 'ods', 'ots',
-  'md', 'markdown', 'lawtext', 'dcm', 'dicom',
-  'jpg', 'jpeg', 'png', 'tif', 'tiff', 'cin', 'dpx', 'exr', 'psd', 'tga', 'jp2', 'j2k', 'j2c', 'jxl', 'heic', 'heif',
-  'vsdx', 'epub', 'pdf', 'jtd', 'jtt', 'jttc', 'oas', 'oa2',
-  'hwp', 'hwpx', 'uot', 'wpd', 'wp6',
-  'cer', 'crt', 'der', 'pem', 'crl', 'ocsp', 'orq', 'ors', 'p7b', 'p7c', 'p7s',
-  'p7m', 'cms', 'tsq', 'tsr', 'tst', 'csr', 'req', 'asn1', 'acrobatsecuritysettings',
-  'sigstore', 'intoto', 'jwk', 'jwks', 'pub', 'asc', 'pgp', 'gpg', 'sig',
-  'json', 'xml', 'etax', 'xtx', 'bpmn', 'xbrl', 'mspdi', 'sd-jwt', 'mdoc', 'ofd', 'xps', 'oxps', 'xdw', 'xbd',
-  'dxf', 'sfc', 'p21', 'p2z', 'sfz', 'jww', 'ifc', 'gml', 'citygml',
-  'geojson', 'las', 'laz', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'gpkg', 'sim', 'fgb', 'pmtiles', 'pb', 'zip', 'lzh', '7z',
-  'h5', 'hdf5', 'he5',
-  'mdb', 'accdb', 'mde', 'accde', 'mdbx', 'sqlite', 'sqlite3', 'db',
-  'wav', 'mp3', 'm4a', 'aac', 'ogg', 'flac',
-  'jsonld', 'jsonl', 'ndjson', 'yaml', 'yml', 'toml', 'ipynb', 'rdf', 'owl', 'ttl', 'nt', 'nq', 'trig', 'parquet', 'arrow', 'ipc', 'feather', 'sql',
-] as const;
+// File picker groups and MIME map are kept in sync with
+// `crates/ibis-formats/src/format_registry.rs` (`web_open` and `mime_by_ext`).
 
 export const FILE_HANDLER_GROUPS: { description: string; accept: Record<string, string[]> }[] = [
   {
@@ -114,6 +94,7 @@ const OPEN_FILE_GROUPS = [
       'application/octet-stream': [
         '.cer', '.crt', '.der', '.pem', '.crl', '.ocsp', '.orq', '.ors', '.p7b', '.p7c',
         '.p7s', '.p7m', '.cms', '.tsq', '.tsr', '.tst', '.csr', '.req', '.asn1',
+        '.acrobatsecuritysettings',
         '.sigstore', '.intoto', '.jwk', '.jwks', '.pub', '.asc', '.pgp', '.gpg', '.sig',
       ],
     },
@@ -131,7 +112,7 @@ const OPEN_FILE_GROUPS = [
   {
     description: 'GIS',
     accept: {
-      'application/octet-stream': ['.las', '.laz', '.shp', '.dbf', '.gpkg'],
+      'application/octet-stream': ['.las', '.laz', '.shp', '.dbf', '.gpkg', '.sim', '.fgb', '.pmtiles', '.pb'],
       'application/xml': ['.gml', '.citygml', '.gpx'],
       'application/geo+json': ['.geojson'],
       'application/vnd.google-earth.kml+xml': ['.kml'],
@@ -141,7 +122,7 @@ const OPEN_FILE_GROUPS = [
   },
   {
     description: 'HDF5 scientific data',
-    accept: { 'application/x-hdf5': ['.h5', '.hdf5', '.he5'] },
+    accept: { 'application/x-hdf': ['.h5', '.hdf5', '.he5'] },
   },
   {
     description: 'Structured Data, Medical & Production Images',
@@ -150,10 +131,20 @@ const OPEN_FILE_GROUPS = [
       'image/jpeg': ['.jpg', '.jpeg'],
       'image/png': ['.png'],
       'audio/wav': ['.wav', '.mp3', '.m4a', '.aac', '.ogg', '.flac'],
-      'application/octet-stream': ['.yaml', '.yml', '.toml', '.parquet', '.arrow', '.ipc', '.feather', '.sql', '.mdb', '.accdb', '.mde', '.accde', '.mdbx', '.sqlite', '.sqlite3', '.db', '.dcm', '.dicom', '.mdoc', '.heic', '.heif', '.cin', '.dpx', '.exr', '.psd', '.tga', '.jp2', '.j2k', '.j2c', '.jxl', '.lzh', '.7z'],
+      'application/octet-stream': ['.yaml', '.yml', '.toml', '.parquet', '.arrow', '.ipc', '.feather', '.sql', '.rdf', '.owl', '.ttl', '.nt', '.nq', '.trig', '.mdb', '.accdb', '.mde', '.accde', '.mdbx', '.sqlite', '.sqlite3', '.db', '.dcm', '.dicom', '.mdoc', '.heic', '.heif', '.cin', '.dpx', '.exr', '.psd', '.tga', '.jp2', '.j2k', '.j2c', '.jxl', '.lzh', '.7z'],
     },
   },
 ];
+
+// Keep these lists in sync with `crates/ibis-formats/src/format_registry.rs`
+// (`web_open` and `mime_by_ext`). A unit test in that module fails if they drift.
+export const OPEN_EXTENSIONS: readonly string[] = Array.from(
+  new Set(
+    OPEN_FILE_GROUPS.flatMap((group) =>
+      Object.values(group.accept).flat().map((ext) => ext.replace(/^\./, '')),
+    ),
+  ),
+);
 
 const MIME_BY_EXT: Record<string, string> = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -195,6 +186,10 @@ const MIME_BY_EXT: Record<string, string> = {
   epub: 'application/epub+zip',
   ods: 'application/vnd.oasis.opendocument.spreadsheet',
   odp: 'application/vnd.oasis.opendocument.presentation',
+  gpkg: 'application/geopackage+sqlite3',
+  h5: 'application/x-hdf',
+  hdf5: 'application/x-hdf',
+  he5: 'application/x-hdf',
 };
 
 export function mimeForFileName(name: string): string {

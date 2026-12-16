@@ -397,8 +397,9 @@ pub fn chrome_policy_for(
         || kind == Kind::Pdf
         || matches!(
             ext.as_str(),
-            "pdf" | "jtd" | "jtt" | "jttc" | "xdw" | "xbd" | "ofd" | "xps" | "oxps" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "svg" | "exr" | "dpx"
+            "pdf" | "jtd" | "jtt" | "jttc" | "xdw" | "xbd" | "ofd" | "xps" | "oxps" | "gif" | "webp" | "svg"
         )
+        || ibis_formats::production_image::supports_extension(&ext)
         || ibis_formats::format_registry::FORMATS.iter().any(|fmt| {
             fmt.preview.is_some()
                 && fmt
@@ -725,6 +726,21 @@ mod tests {
 
         let law_xml = chrome_policy_for(Some(Path::new("statute.xml")), None, Kind::Document, false, None, None);
         assert!(law_xml.default_markdown_split);
+
+        for ext in ["psd", "tiff", "jxl", "h5", "gpkg"] {
+            let viewer = chrome_policy_for(
+                Some(Path::new(&format!("sample.{ext}"))),
+                None,
+                Kind::Document,
+                false,
+                None,
+                None,
+            );
+            assert!(viewer.show_menu_bar, "{ext} should keep menu bar");
+            assert!(!viewer.show_toolbar, "{ext} should hide edit toolbar");
+            assert!(!viewer.show_right_sidebar, "{ext} should hide right sidebar");
+            assert!(!viewer.default_markdown_split, "{ext} should not split markdown");
+        }
     }
 
     #[test]

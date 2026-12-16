@@ -41,7 +41,7 @@ pub(crate) fn preview(data: &[u8]) -> Result<(String, Option<String>), Error> {
     Err(Error::new("GeoPackage preview requires the desktop app or browser SQLite worker"))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeoPackageContentEntry {
     pub name: String,
@@ -72,9 +72,26 @@ pub struct GeoPackageSnapshotPayload {
     pub layers: Vec<GeoPackageLayerPayload>,
 }
 
-/// Render a GeoPackage snapshot extracted by `www/sqlite-worker.ts` into the
-/// exact same Markdown layer table and 2D vector SVG preview as desktop.
-pub fn render_snapshot(snapshot: &GeoPackageSnapshotPayload) -> Result<(String, Option<String>), Error> {
+#[derive(Debug, Clone)]
+pub(crate) struct GeoPackageLayerRaw {
+    pub name: String,
+    pub srs_id: Option<i64>,
+    pub geometry_type: Option<String>,
+    pub error: bool,
+    pub blobs: Vec<Option<Vec<u8>>>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GeoPackageSnapshotRaw {
+    pub contents: Vec<GeoPackageContentEntry>,
+    pub contents_truncated: bool,
+    pub layers: Vec<GeoPackageLayerRaw>,
+}
+
+/// Shared Markdown layer-table and 2D vector SVG renderer used by both the desktop
+/// SQLite reader (`desktop::preview`) and browser SQLite worker (`render_snapshot`).
+pub(crate) fn render_raw_snapshot(snapshot: &GeoPackageSnapshotRaw) -> Result<(String, Option<String>), Error> {
     let mut markdown = String::from(
         "# GeoPackage プレビュー\n\n| テーブル | 識別名 | 種別 | 座標参照系 | 登録範囲 (min X, min Y, max X, max Y) |\n| --- | --- | --- | --- | --- |\n",
     );
@@ -111,11 +128,10 @@ pub fn render_snapshot(snapshot: &GeoPackageSnapshotPayload) -> Result<(String, 
         let mut dataset = GisDataset::default();
         let mut vertices = MAX_VERTICES;
         let mut skipped = 0usize;
-        for blob_b64 in layer.blobs.iter().take(MAX_ROWS) {
-            let decoded = blob_b64
+        for blob in layer.blobs.iter().take(MAX_ROWS) {
+            let decoded = blob
                 .as_deref()
-                .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
-                .and_then(|bytes| geometry(&bytes, layer.srs_id, &mut vertices));
+                .and_then(|bytes| geometry(bytes, layer.srs_id, &mut vertices));
             match decoded {
                 Some(geometries) if !geometries.is_empty() => dataset.features.push(GisFeature {
                     geometries,
@@ -153,6 +169,48 @@ pub fn render_snapshot(snapshot: &GeoPackageSnapshotPayload) -> Result<(String, 
         "\n候補の先頭 {MAX_DRAW_LAYERS} ベクターレイヤーに表示できる地物がありません。タイルと属性テーブルは一覧に表示します。"
     );
     Ok((markdown, None))
+}
+
+/// Render a GeoPackage snapshot extracted by `www/sqlite-worker.ts` into the
+/// exact same Markdown layer table and 2D vector SVG preview as desktop.
+pub fn render_snapshot(snapshot: &GeoPackageSnapshotPayload) -> Result<(String, Option<String>), Error> {
+    let raw = GeoPackageSnapshotRaw {
+        contents: snapshot
+            .contents
+            .iter()
+            .map(|entry| GeoPackageContentEntry {
+                name: entry.name.clone(),
+                kind: entry.kind.clone(),
+                identifier: entry.identifier.clone(),
+                srs_id: entry.srs_id,
+                authority: entry.authority.clone(),
+                code: entry.code,
+                bounds: entry.bounds,
+            })
+            .collect(),
+        contents_truncated: snapshot.contents_truncated,
+        layers: snapshot
+            .layers
+            .iter()
+            .map(|layer| GeoPackageLayerRaw {
+                name: layer.name.clone(),
+                srs_id: layer.srs_id,
+                geometry_type: layer.geometry_type.clone(),
+                error: layer.error,
+                blobs: layer
+                    .blobs
+                    .iter()
+                    .map(|blob_b64| {
+                        blob_b64
+                            .as_deref()
+                            .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
+                    })
+                    .collect(),
+                truncated: layer.truncated,
+            })
+            .collect(),
+    };
+    render_raw_snapshot(&raw)
 }
 
 pub fn open_wasm_snapshot(json: &str) -> Result<Opened, String> {
