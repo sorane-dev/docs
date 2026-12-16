@@ -399,7 +399,7 @@ impl BaseEditor {
         self.enter_markdown_view_mode(MarkdownViewMode::Split, window, cx);
     }
 
-    fn enter_markdown_view_mode(
+    pub(crate) fn enter_markdown_view_mode(
         &mut self,
         mode: MarkdownViewMode,
         window: &mut Window,

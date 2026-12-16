@@ -6,6 +6,8 @@ import init, {
   set_phone_viewer, set_phone_editor,
   run,
   set_embed_options,
+  set_markdown_initial_mode,
+  set_brand_options,
   set_font_prompt,
   set_start_view_config,
   set_abr_town_dataset,
@@ -143,6 +145,12 @@ interface EmbedOptions {
   ocrModelBaseUrl?: string;
   /** Optional mirror base URL for on-demand Whisper-tiny ONNX models (defaults to `/api/asr-models` with Hugging Face fallback). */
   asrModelBaseUrl?: string;
+  /** Initial Markdown view mode (`?md=visual|split|source` or `?split=0`). Default: `'visual'` when `view=1`, else `'split'`. */
+  md?: string;
+  /** Custom menu-bar brand label (`?brand=デジタル庁`). Default: soraneDocs wordmark. */
+  brand?: string;
+  /** Optional URL opened when clicking the menu-bar brand logo (`?brandUrl=...`). */
+  brandUrl?: string;
 }
 
 declare global {
@@ -289,6 +297,8 @@ function embedOptions(): Required<Omit<EmbedOptions, 'eventTarget' | 'chunk' | '
   const phoneViewer = !standaloneEditor && window.self === window.top && matchMedia('(max-width: 600px)').matches
     && js.view === undefined && !params.has('view');
   const view = js.view ?? flag(params, 'view') ?? phoneViewer;
+  const split = flag(params, 'split');
+  const md = js.md ?? params.get('md') ?? (split === false ? 'visual' : split === true ? 'split' : '');
   return {
     close: js.close ?? flag(params, 'close') ?? false,
     download: js.download ?? flag(params, 'download') ?? false,
@@ -298,6 +308,9 @@ function embedOptions(): Required<Omit<EmbedOptions, 'eventTarget' | 'chunk' | '
     fd: js.fd ?? flag(params, 'fd') ?? true,
     targetOrigin: js.targetOrigin ?? params.get('origin') ?? '',
     eventTarget: js.eventTarget,
+    md,
+    brand: js.brand ?? params.get('brand') ?? '',
+    brandUrl: js.brandUrl ?? params.get('brandUrl') ?? '',
   };
 }
 
@@ -1846,6 +1859,8 @@ if (!('gpu' in navigator)) {
     language_code();
     await languageTables.settled();
     set_embed_options(embed.close, embed.download, embed.view, embed.menuBar, embed.toolBar);
+    set_markdown_initial_mode(embed.md);
+    set_brand_options(embed.brand, embed.brandUrl);
     const topLevel = window.self === window.top;
     set_phone_viewer(topLevel && embed.view && !embed.menuBar && !embed.toolBar);
     set_phone_editor(topLevel && !hostLoader && standaloneEditor
