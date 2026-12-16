@@ -2865,6 +2865,341 @@ impl BaseEditor {
     }
 }
 
+/// Format-specific hooks for [`MarkdownSplitHost`] bidirectional synchronization.
+pub struct MarkdownSplitSyncAdapter {
+    pub get: fn(&BaseEditor) -> Option<&MarkdownSplitHost>,
+    pub get_mut: fn(&mut BaseEditor) -> Option<&mut MarkdownSplitHost>,
+    pub clear: fn(&mut BaseEditor),
+    pub export_markdown: fn(&BaseEditor, &str) -> Result<String, String>,
+    pub compute_sections: fn(&str) -> Vec<SectionSpan>,
+    pub parse_presentation: fn(&BaseEditor, &str) -> Result<ibis_formats::Opened, String>,
+    pub before_replace: fn(&mut BaseEditor, &mut Context<BaseEditor>),
+    pub preserve_active_index: fn(&BaseEditor) -> usize,
+    pub restore_after_replace: fn(&mut BaseEditor, usize, &mut Context<BaseEditor>),
+    pub sync_split_cursor: fn(&mut BaseEditor, bool, &mut Context<BaseEditor>),
+}
+
+/// Prefer exact unmodified `.md` file contents on disk (preserving frontmatter/comments)
+/// or fall back to exporting from the live document model.
+pub fn read_unmodified_markdown_or_export(
+    editor: &BaseEditor,
+    export: impl FnOnce(&BaseEditor) -> Result<String, String>,
+) -> Result<String, String> {
+    #[cfg(not(target_family = "wasm"))]
+    if !editor.document.is_dirty()
+        && let Some(path) = editor.path.as_deref()
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown"))
+        && let Ok(raw) = std::fs::read_to_string(path)
+    {
+        return Ok(raw);
+    }
+    export(editor)
+}
+
+pub fn spawn_debounced_source_sync(
+    should_sync: fn(&BaseEditor, u64) -> bool,
+    run_sync: fn(&mut BaseEditor, &mut Context<BaseEditor>),
+    expected_gen: u64,
+    cx: &mut Context<BaseEditor>,
+) {
+    cx.spawn(async move |this, cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(SOURCE_TO_VISUAL_DEBOUNCE_MS))
+            .await;
+        let _ = this.update(cx, |editor, cx| {
+            if should_sync(editor, expected_gen) {
+                run_sync(editor, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+pub fn spawn_debounced_visual_sync(
+    should_sync: fn(&BaseEditor, u64) -> bool,
+    run_sync: fn(&mut BaseEditor, &mut Window, &mut Context<BaseEditor>),
+    expected_gen: u64,
+    window: &mut Window,
+    cx: &mut Context<BaseEditor>,
+) {
+    cx.spawn_in(window, async move |this, cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(VISUAL_TO_SOURCE_DEBOUNCE_MS))
+            .await;
+        let _ = this.update_in(cx, |editor, window, cx| {
+            if should_sync(editor, expected_gen) {
+                run_sync(editor, window, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+pub fn schedule_split_source_to_visual_sync(
+    editor: &mut BaseEditor,
+    adapter: &'static MarkdownSplitSyncAdapter,
+    cx: &mut Context<BaseEditor>,
+) {
+    let Some(expected_gen) = (adapter.get)(editor).map(|ms| ms.sync_generation) else {
+        return;
+    };
+    cx.spawn(async move |this, cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(SOURCE_TO_VISUAL_DEBOUNCE_MS))
+            .await;
+        let _ = this.update(cx, |editor, cx| {
+            let should_sync = (adapter.get)(editor).is_some_and(|ms| {
+                ms.mode == MarkdownViewMode::Split
+                    && ms.dirty
+                    && ms.sync_generation == expected_gen
+            });
+            if should_sync {
+                let _ = sync_split_markdown_source_if_dirty(editor, adapter, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+pub fn schedule_split_visual_to_source_sync(
+    editor: &mut BaseEditor,
+    adapter: &'static MarkdownSplitSyncAdapter,
+    window: &mut Window,
+    cx: &mut Context<BaseEditor>,
+) {
+    let Some(expected_gen) = (adapter.get)(editor).map(|ms| ms.sync_generation) else {
+        return;
+    };
+    cx.spawn_in(window, async move |this, cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(VISUAL_TO_SOURCE_DEBOUNCE_MS))
+            .await;
+        let _ = this.update_in(cx, |editor, window, cx| {
+            let should_sync = (adapter.get)(editor).is_some_and(|ms| {
+                ms.mode == MarkdownViewMode::Split
+                    && ms.visual_dirty
+                    && !ms.dirty
+                    && ms.sync_generation == expected_gen
+            });
+            if should_sync {
+                sync_split_visual_to_markdown_source(editor, adapter, window, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+pub fn poll_split_bidirectional_sync(
+    editor: &mut BaseEditor,
+    adapter: &'static MarkdownSplitSyncAdapter,
+    window: &mut Window,
+    cx: &mut Context<BaseEditor>,
+) {
+    let Some(ms) = (adapter.get)(editor) else {
+        return;
+    };
+    if ms.mode != MarkdownViewMode::Split {
+        return;
+    }
+    let source_focused = ms.editor.read(cx).focus_handle(cx).is_focused(window);
+    let current_rev = editor.document.revision();
+    let (was_focused, source_dirty, visual_dirty, rev_changed, rev_newly_mutated) = (
+        ms.source_was_focused,
+        ms.dirty,
+        ms.visual_dirty,
+        current_rev != ms.last_synced_revision,
+        current_rev != ms.last_seen_revision,
+    );
+
+    if let Some(ms) = (adapter.get_mut)(editor) {
+        ms.source_was_focused = source_focused;
+    }
+
+    if was_focused && !source_focused && source_dirty {
+        let _ = sync_split_markdown_source_if_dirty(editor, adapter, cx);
+        return;
+    }
+
+    if !was_focused && source_focused && !source_dirty && (visual_dirty || rev_changed) {
+        sync_split_visual_to_markdown_source(editor, adapter, window, cx);
+        return;
+    }
+
+    if !source_dirty && rev_changed && rev_newly_mutated {
+        if let Some(ms) = (adapter.get_mut)(editor) {
+            ms.visual_dirty = true;
+            ms.authority = SyncAuthority::Visual;
+            ms.last_seen_revision = current_rev;
+            ms.sync_generation = ms.sync_generation.wrapping_add(1);
+        }
+        schedule_split_visual_to_source_sync(editor, adapter, window, cx);
+        return;
+    }
+
+    (adapter.sync_split_cursor)(editor, source_focused, cx);
+}
+
+pub fn sync_split_visual_to_markdown_source(
+    editor: &mut BaseEditor,
+    adapter: &'static MarkdownSplitSyncAdapter,
+    window: &mut Window,
+    cx: &mut Context<BaseEditor>,
+) {
+    let Some((editor_entity, prev_text)) = (adapter.get)(editor)
+        .map(|ms| (ms.editor.clone(), ms.current_text.clone()))
+    else {
+        return;
+    };
+
+    let exported = match (adapter.export_markdown)(editor, &prev_text) {
+        Ok(md) => md,
+        Err(err) => {
+            let msg: SharedString = err.into();
+            if let Some(ms) = (adapter.get_mut)(editor) {
+                ms.last_error = Some(msg);
+                ms.visual_dirty = false;
+                ms.authority = SyncAuthority::Idle;
+            }
+            cx.notify();
+            return;
+        }
+    };
+    let rev = editor.document.revision();
+    let next_sections = (adapter.compute_sections)(&exported);
+
+    if exported == prev_text {
+        if let Some(ms) = (adapter.get_mut)(editor) {
+            ms.sections = next_sections;
+            ms.last_synced_revision = rev;
+            ms.last_seen_revision = rev;
+            ms.visual_dirty = false;
+            ms.authority = SyncAuthority::Idle;
+        }
+        return;
+    }
+
+    let prev_scroll = editor_entity.read(cx).scroll_offset();
+    if let Some(ms) = (adapter.get_mut)(editor) {
+        ms.suppress_source_event = true;
+    }
+    editor_entity.update(cx, |state, cx| {
+        state.set_value(exported.clone(), window, cx);
+        state.set_scroll_offset(prev_scroll, cx);
+    });
+    if let Some(ms) = (adapter.get_mut)(editor) {
+        ms.current_text = exported;
+        ms.sections = next_sections;
+        ms.dirty = false;
+        ms.visual_dirty = false;
+        ms.authority = SyncAuthority::Idle;
+        ms.last_error = None;
+        ms.last_synced_revision = rev;
+        ms.last_seen_revision = rev;
+        ms.last_synced_slide_id = None;
+        ms.suppress_source_event = false;
+    }
+    cx.notify();
+}
+
+pub fn sync_split_markdown_source_if_dirty(
+    editor: &mut BaseEditor,
+    adapter: &'static MarkdownSplitSyncAdapter,
+    cx: &mut Context<BaseEditor>,
+) -> bool {
+    let Some((text, dirty)) = (adapter.get)(editor)
+        .map(|ms| (ms.current_text.clone(), ms.dirty))
+    else {
+        return true;
+    };
+    if !dirty {
+        return true;
+    }
+
+    let applied = replace_split_markdown_text(editor, adapter, &text, cx);
+    if applied {
+        let rev = editor.document.revision();
+        let sections = (adapter.compute_sections)(&text);
+        let current_slide = editor.current_slide;
+        if let Some(ms) = (adapter.get_mut)(editor) {
+            ms.sections = sections;
+            ms.dirty = false;
+            ms.visual_dirty = false;
+            ms.authority = SyncAuthority::Idle;
+            ms.last_synced_revision = rev;
+            ms.last_seen_revision = rev;
+            ms.last_error = None;
+            ms.last_synced_source_line = None;
+            ms.last_synced_slide_id = Some(current_slide);
+        }
+    }
+    applied
+}
+
+pub fn replace_split_markdown_text(
+    editor: &mut BaseEditor,
+    adapter: &'static MarkdownSplitSyncAdapter,
+    text: &str,
+    cx: &mut Context<BaseEditor>,
+) -> bool {
+    (adapter.before_replace)(editor, cx);
+
+    let opened = match (adapter.parse_presentation)(editor, text) {
+        Ok(opened) => opened,
+        Err(err) => {
+            let msg: SharedString = err.into();
+            if let Some(ms) = (adapter.get_mut)(editor) {
+                ms.last_error = Some(msg.clone());
+            }
+            editor.set_status(msg.to_string(), cx);
+            cx.notify();
+            return false;
+        }
+    };
+
+    let prev_idx = (adapter.preserve_active_index)(editor);
+
+    if let Err(err) = editor
+        .document
+        .execute(vec![ibis_doc_model::Command::ReplacePresentation(Box::new(opened.presentation))])
+    {
+        let msg: SharedString = format!("{err:?}").into();
+        if let Some(ms) = (adapter.get_mut)(editor) {
+            ms.last_error = Some(msg);
+        }
+        cx.notify();
+        return false;
+    }
+
+    (adapter.restore_after_replace)(editor, prev_idx, cx);
+    editor.set_selection(Vec::new());
+    editor.register_missing_media_images();
+    cx.notify();
+    true
+}
+
+pub fn exit_split_markdown_source_mode(
+    editor: &mut BaseEditor,
+    adapter: &'static MarkdownSplitSyncAdapter,
+    window: &mut Window,
+    cx: &mut Context<BaseEditor>,
+) -> bool {
+    let is_source = (adapter.get)(editor).is_some_and(|ms| ms.mode != MarkdownViewMode::Visual);
+    if !is_source {
+        return true;
+    }
+    if !sync_split_markdown_source_if_dirty(editor, adapter, cx) {
+        return false;
+    }
+    (adapter.clear)(editor);
+    window.focus(&editor.focus_handle, cx);
+    cx.notify();
+    window.refresh();
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

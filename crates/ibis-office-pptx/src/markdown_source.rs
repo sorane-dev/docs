@@ -16,18 +16,16 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui_kit::component::input::{EditorState, InputEvent};
 use gpui_kit::*;
-use ibis_doc_model::Command;
 
 use crate::ext::*;
 use crate::shell::editor::BaseEditor;
 use crate::shell::markdown_split::{
     DEFAULT_SPLIT_RATIO, MarkdownModeBarOptions, MarkdownSplitHost, MarkdownViewMode,
-    SOURCE_TO_VISUAL_DEBOUNCE_MS, SplitViewCallbacks, SyncAuthority, VISUAL_TO_SOURCE_DEBOUNCE_MS,
-    clamp_split_ratio, markdown_highlighter_factory, marp_slide_spans, section_for_line,
+    SplitViewCallbacks, SyncAuthority, clamp_split_ratio, markdown_highlighter_factory,
+    marp_slide_spans, section_for_line,
 };
 
 #[ibis_office_macros::editor_ext(PptxMarkdown)]
@@ -224,76 +222,81 @@ impl BaseEditor {
     }
 
     fn pptx_initial_markdown_text(&self) -> String {
-        // When opened from an unmodified `.md` file on disk, prefer the exact file bytes
-        // so hand-authored Marp frontmatter, themes, and comments are preserved verbatim.
-        #[cfg(not(target_family = "wasm"))]
-        if !self.document.is_dirty()
-            && self.is_markdown_path()
-            && let Some(path) = self.path.as_deref()
-            && let Ok(raw) = std::fs::read_to_string(path)
-        {
-            return raw;
-        }
-        ibis_formats::markdown::export_presentation_markdown(self.presentation())
+        crate::shell::markdown_split::read_unmodified_markdown_or_export(self, |this| {
+            Ok(ibis_formats::markdown::export_presentation_markdown(this.presentation()))
+        })
+        .unwrap_or_default()
+    }
+
+    fn pptx_sync_adapter() -> &'static crate::shell::markdown_split::MarkdownSplitSyncAdapter {
+        static ADAPTER: crate::shell::markdown_split::MarkdownSplitSyncAdapter =
+            crate::shell::markdown_split::MarkdownSplitSyncAdapter {
+                get: |e| e.pptx().and_then(|s| s.markdown_source.as_ref()),
+                get_mut: |e| e.pptx_mut().and_then(|s| s.markdown_source.as_mut()),
+                clear: |e| {
+                    if let Some(state) = e.pptx_mut() {
+                        state.markdown_source = None;
+                    }
+                },
+                export_markdown: |e, _| {
+                    Ok(ibis_formats::markdown::export_presentation_markdown(e.presentation()))
+                },
+                compute_sections: marp_slide_spans,
+                parse_presentation: |e, text| {
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        let base_dir = e.path.as_deref().and_then(|p| p.parent());
+                        ibis_formats::markdown::open_markdown_presentation_with_base_dir(
+                            text.as_bytes().to_vec(),
+                            base_dir,
+                        )
+                        .map_err(|err| err.to_string())
+                    }
+                    #[cfg(target_family = "wasm")]
+                    {
+                        let _ = e;
+                        ibis_formats::markdown::open_markdown_presentation(text.as_bytes().to_vec())
+                            .map_err(|err| err.to_string())
+                    }
+                },
+                before_replace: |_, _| {},
+                preserve_active_index: |e| {
+                    e.presentation().slide_index(e.current_slide).unwrap_or(0)
+                },
+                restore_after_replace: |e, prev_slide_idx, cx| {
+                    let slides_len = e.presentation().slides.len();
+                    if slides_len > 0 {
+                        let next_idx = prev_slide_idx.min(slides_len - 1);
+                        let next_id = e.presentation().slides[next_idx].id;
+                        e.set_current_slide(next_id);
+                    }
+                    #[cfg(target_family = "wasm")]
+                    e.request_web_math_font(cx);
+                    #[cfg(not(target_family = "wasm"))]
+                    let _ = cx;
+                },
+                sync_split_cursor: |e, source_focused, cx| {
+                    e.pptx_sync_split_cursor_and_slide(source_focused, cx);
+                },
+            };
+        &ADAPTER
     }
 
     fn pptx_schedule_source_to_visual_sync(&mut self, cx: &mut Context<Self>) {
-        let Some(expected_gen) = self
-            .pptx()
-            .and_then(|s| s.markdown_source.as_ref())
-            .map(|ms| ms.sync_generation)
-        else {
-            return;
-        };
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(SOURCE_TO_VISUAL_DEBOUNCE_MS))
-                .await;
-            let _ = this.update(cx, |editor, cx| {
-                let should_sync = editor
-                    .pptx()
-                    .and_then(|s| s.markdown_source.as_ref())
-                    .is_some_and(|ms| {
-                        ms.mode == MarkdownViewMode::Split
-                            && ms.dirty
-                            && ms.sync_generation == expected_gen
-                    });
-                if should_sync {
-                    let _ = editor.pptx_sync_markdown_source_if_dirty(cx);
-                }
-            });
-        })
-        .detach();
+        crate::shell::markdown_split::schedule_split_source_to_visual_sync(
+            self,
+            Self::pptx_sync_adapter(),
+            cx,
+        );
     }
 
     fn pptx_schedule_visual_to_source_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(expected_gen) = self
-            .pptx()
-            .and_then(|s| s.markdown_source.as_ref())
-            .map(|ms| ms.sync_generation)
-        else {
-            return;
-        };
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(VISUAL_TO_SOURCE_DEBOUNCE_MS))
-                .await;
-            let _ = this.update_in(cx, |editor, window, cx| {
-                let should_sync = editor
-                    .pptx()
-                    .and_then(|s| s.markdown_source.as_ref())
-                    .is_some_and(|ms| {
-                        ms.mode == MarkdownViewMode::Split
-                            && ms.visual_dirty
-                            && !ms.dirty
-                            && ms.sync_generation == expected_gen
-                    });
-                if should_sync {
-                    editor.pptx_sync_visual_to_markdown_source(window, cx);
-                }
-            });
-        })
-        .detach();
+        crate::shell::markdown_split::schedule_split_visual_to_source_sync(
+            self,
+            Self::pptx_sync_adapter(),
+            window,
+            cx,
+        );
     }
 
     /// Called from `Presentation::before_render`: flushes focus-transition syncs, detects
@@ -304,61 +307,12 @@ impl BaseEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.pptx_is_markdown_split_mode() {
-            return;
-        }
-        let source_focused = self.pptx_is_markdown_source_focused(window, cx);
-        let current_rev = self.document.revision();
-        let (was_focused, source_dirty, visual_dirty, rev_changed, rev_newly_mutated) = {
-            let Some(ms) = self.pptx().and_then(|s| s.markdown_source.as_ref()) else {
-                return;
-            };
-            (
-                ms.source_was_focused,
-                ms.dirty,
-                ms.visual_dirty,
-                current_rev != ms.last_synced_revision,
-                current_rev != ms.last_seen_revision,
-            )
-        };
-
-        if let Some(ms) = self.pptx_mut().and_then(|s| s.markdown_source.as_mut()) {
-            ms.source_was_focused = source_focused;
-        }
-
-        // Focus left Source -> Visual while Source has unsynced edits: flush immediately.
-        if was_focused && !source_focused && source_dirty {
-            let _ = self.pptx_sync_markdown_source_if_dirty(cx);
-            return;
-        }
-
-        // Focus entered Visual -> Source while Visual has newer edits: flush immediately.
-        if !was_focused && source_focused && !source_dirty && (visual_dirty || rev_changed) {
-            self.pptx_sync_visual_to_markdown_source(window, cx);
-            return;
-        }
-
-        // Visual side mutated while Source is clean: schedule debounced Visual -> Source export.
-        if !source_dirty && rev_changed && rev_newly_mutated {
-            let scheduled = if let Some(ms) =
-                self.pptx_mut().and_then(|s| s.markdown_source.as_mut())
-            {
-                ms.visual_dirty = true;
-                ms.authority = SyncAuthority::Visual;
-                ms.last_seen_revision = current_rev;
-                ms.sync_generation = ms.sync_generation.wrapping_add(1);
-                true
-            } else {
-                false
-            };
-            if scheduled {
-                self.pptx_schedule_visual_to_source_sync(window, cx);
-            }
-            return;
-        }
-
-        // Keep active slide and Markdown slide cursor aligned across the Split divider.
-        self.pptx_sync_split_cursor_and_slide(source_focused, cx);
+        crate::shell::markdown_split::poll_split_bidirectional_sync(
+            self,
+            Self::pptx_sync_adapter(),
+            window,
+            cx,
+        );
     }
 
     fn pptx_sync_split_cursor_and_slide(
@@ -447,140 +401,31 @@ impl BaseEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((editor_entity, prev_text)) = self
-            .pptx()
-            .and_then(|s| s.markdown_source.as_ref())
-            .map(|ms| (ms.editor.clone(), ms.current_text.clone()))
-        else {
-            return;
-        };
-
-        let exported = ibis_formats::markdown::export_presentation_markdown(self.presentation());
-        let rev = self.document.revision();
-        let next_sections = marp_slide_spans(&exported);
-
-        if exported == prev_text {
-            if let Some(ms) = self.pptx_mut().and_then(|s| s.markdown_source.as_mut()) {
-                ms.sections = next_sections;
-                ms.last_synced_revision = rev;
-                ms.last_seen_revision = rev;
-                ms.visual_dirty = false;
-                ms.authority = SyncAuthority::Idle;
-            }
-            return;
-        }
-
-        let prev_scroll = editor_entity.read(cx).scroll_offset();
-        if let Some(ms) = self.pptx_mut().and_then(|s| s.markdown_source.as_mut()) {
-            ms.suppress_source_event = true;
-        }
-        editor_entity.update(cx, |state, cx| {
-            state.set_value(exported.clone(), window, cx);
-            state.set_scroll_offset(prev_scroll, cx);
-        });
-        if let Some(ms) = self.pptx_mut().and_then(|s| s.markdown_source.as_mut()) {
-            ms.current_text = exported;
-            ms.sections = next_sections;
-            ms.dirty = false;
-            ms.visual_dirty = false;
-            ms.authority = SyncAuthority::Idle;
-            ms.last_error = None;
-            ms.last_synced_revision = rev;
-            ms.last_seen_revision = rev;
-            ms.last_synced_slide_id = None;
-            ms.suppress_source_event = false;
-        }
-        cx.notify();
+        crate::shell::markdown_split::sync_split_visual_to_markdown_source(
+            self,
+            &Self::pptx_sync_adapter(),
+            window,
+            cx,
+        );
     }
 
     /// Re-parse dirty Marp Markdown source edits into the live presentation model without leaving
     /// Split/Source view. Returns `true` on success, `false` on parse error (preserving last valid slides).
     pub(crate) fn pptx_sync_markdown_source_if_dirty(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some((text, dirty)) = self
-            .pptx()
-            .and_then(|s| s.markdown_source.as_ref())
-            .map(|ms| (ms.current_text.clone(), ms.dirty))
-        else {
-            return true;
-        };
-        if !dirty {
-            return true;
-        }
-
-        let applied = self.pptx_replace_markdown_text(&text, cx);
-        if applied {
-            let rev = self.document.revision();
-            let sections = marp_slide_spans(&text);
-            let current_slide = self.current_slide;
-            if let Some(ms) = self.pptx_mut().and_then(|s| s.markdown_source.as_mut()) {
-                ms.sections = sections;
-                ms.dirty = false;
-                ms.visual_dirty = false;
-                ms.authority = SyncAuthority::Idle;
-                ms.last_synced_revision = rev;
-                ms.last_seen_revision = rev;
-                ms.last_error = None;
-                ms.last_synced_source_line = None;
-                ms.last_synced_slide_id = Some(current_slide);
-            }
-        }
-        applied
+        crate::shell::markdown_split::sync_split_markdown_source_if_dirty(
+            self,
+            &Self::pptx_sync_adapter(),
+            cx,
+        )
     }
 
     pub(crate) fn pptx_replace_markdown_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
-        #[cfg(not(target_family = "wasm"))]
-        let parsed = {
-            let base_dir = self.path.as_deref().and_then(|p| p.parent());
-            ibis_formats::markdown::open_markdown_presentation_with_base_dir(
-                text.as_bytes().to_vec(),
-                base_dir,
-            )
-        };
-        #[cfg(target_family = "wasm")]
-        let parsed = ibis_formats::markdown::open_markdown_presentation(text.as_bytes().to_vec());
-
-        let opened = match parsed {
-            Ok(opened) => opened,
-            Err(err) => {
-                let msg: SharedString = err.to_string().into();
-                if let Some(ms) = self.pptx_mut().and_then(|s| s.markdown_source.as_mut()) {
-                    ms.last_error = Some(msg.clone());
-                }
-                self.set_status(msg.to_string(), cx);
-                cx.notify();
-                return false;
-            }
-        };
-
-        let prev_slide_idx = self
-            .presentation()
-            .slide_index(self.current_slide)
-            .unwrap_or(0);
-
-        if let Err(err) = self
-            .document
-            .execute(vec![Command::ReplacePresentation(Box::new(opened.presentation))])
-        {
-            let msg: SharedString = format!("{err:?}").into();
-            if let Some(ms) = self.pptx_mut().and_then(|s| s.markdown_source.as_mut()) {
-                ms.last_error = Some(msg);
-            }
-            cx.notify();
-            return false;
-        }
-
-        let slides_len = self.presentation().slides.len();
-        if slides_len > 0 {
-            let next_idx = prev_slide_idx.min(slides_len - 1);
-            let next_id = self.presentation().slides[next_idx].id;
-            self.set_current_slide(next_id);
-        }
-        self.set_selection(Vec::new());
-        self.register_missing_media_images();
-        #[cfg(target_family = "wasm")]
-        self.request_web_math_font(cx);
-        cx.notify();
-        true
+        crate::shell::markdown_split::replace_split_markdown_text(
+            self,
+            &Self::pptx_sync_adapter(),
+            text,
+            cx,
+        )
     }
 
     /// Exit Markdown Split/Source view and return to the rendered Visual presentation view.
@@ -589,19 +434,12 @@ impl BaseEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.pptx_is_markdown_source_mode() {
-            return true;
-        }
-        if !self.pptx_sync_markdown_source_if_dirty(cx) {
-            return false;
-        }
-        if let Some(state) = self.pptx_mut() {
-            state.markdown_source = None;
-        }
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
-        window.refresh();
-        true
+        crate::shell::markdown_split::exit_split_markdown_source_mode(
+            self,
+            &Self::pptx_sync_adapter(),
+            window,
+            cx,
+        )
     }
 
     fn pptx_split_callbacks() -> SplitViewCallbacks {
