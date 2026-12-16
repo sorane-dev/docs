@@ -16,13 +16,22 @@ use crate::editor::BaseEditor;
 use crate::format::with_format;
 
 pub struct SpellPanel {
-    pub issues: Vec<Issue>,
-    pub(crate) current: usize,
-    /// Words skipped for this check (すべて無視).
-    pub(crate) ignored: HashSet<String>,
+    pub state: crate::spell_panel::SpellState<Issue>,
     /// The language to check in; `None`: the system's choice.
     pub(crate) language: Option<String>,
-    pub(crate) suggestions: Vec<String>,
+}
+
+impl std::ops::Deref for SpellPanel {
+    type Target = crate::spell_panel::SpellState<Issue>;
+    fn deref(&self) -> &Self::Target {
+        &self.state
+    }
+}
+
+impl std::ops::DerefMut for SpellPanel {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.state
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,7 +161,10 @@ impl BaseEditor {
         self.shape_edit.find = None;
         if self.uses_shape_edit() {
             with_format!(self, panel_opening(self, crate::shape_state::ShapePanel::Spelling));
-            self.shape_edit.spelling = Some(SpellPanel { issues, current: 0, ignored, language: None, suggestions: Vec::new() });
+            self.shape_edit.spelling = Some(SpellPanel {
+                state: crate::spell_panel::SpellState::new(issues, ignored),
+                language: None,
+            });
         }
         self.sidebar_open = true;
         self.spelling_goto(0, window, cx);
@@ -206,8 +218,7 @@ impl BaseEditor {
         let Some(p) = self.shape_edit.spelling.as_ref() else { return };
         let Some(issue) = p.issues.get(index).cloned() else {
             if let Some(p) = self.shape_edit.spelling.as_mut() {
-                p.current = 0;
-                p.suggestions.clear();
+                p.clear_selection();
             }
             return cx.notify();
         };
@@ -230,20 +241,14 @@ impl BaseEditor {
         }
         if self.uses_shape_edit() {
             if let Some(p) = self.shape_edit.spelling.as_mut() {
-                p.current = index;
-                p.suggestions = suggestions;
+                p.set_at(index, suggestions);
             }
         }
         cx.notify();
     }
 
     pub(crate) fn spelling_next(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.shape_edit.spelling.as_ref() else { return };
-        let n = p.issues.len();
-        if n == 0 {
-            return;
-        }
-        let index = if forward { (p.current + 1) % n } else { (p.current + n - 1) % n };
+        let Some(index) = self.shape_edit.spelling.as_ref().and_then(|p| p.step_index(forward)) else { return };
         self.spelling_goto(index, window, cx);
     }
 
@@ -251,10 +256,12 @@ impl BaseEditor {
     fn spelling_rescan(&mut self, near: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some((ignored, language)) = self.shape_edit.spelling.as_ref().map(|p| (p.ignored.clone(), p.language.clone())) else { return };
         let issues = scan(self.presentation(), &ignored, language.as_deref());
-        let index = near.min(issues.len().saturating_sub(1));
-        if let Some(p) = self.shape_edit.spelling.as_mut() {
+        let index = if let Some(p) = self.shape_edit.spelling.as_mut() {
             p.issues = issues;
-        }
+            p.clamped_index(near)
+        } else {
+            return;
+        };
         self.spelling_goto(index, window, cx);
     }
 
@@ -262,7 +269,7 @@ impl BaseEditor {
     pub fn spelling_change(&mut self, text: &str, all: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.end_text_edit(window, cx);
         let Some(p) = self.shape_edit.spelling.as_ref() else { return };
-        let Some(issue) = p.issues.get(p.current).cloned() else { return };
+        let Some(issue) = p.current_issue().cloned() else { return };
         let mut hits: Vec<Match> = if all { p.issues.iter().filter(|i| i.word == issue.word).map(|i| i.hit).collect() } else { vec![issue.hit] };
         // Back to front within every text: the earlier offsets stay valid.
         hits.reverse();
@@ -275,22 +282,20 @@ impl BaseEditor {
     /// 無視 (or すべて無視): this word (or this spelling everywhere) is not told again.
     pub(crate) fn spelling_ignore(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.shape_edit.spelling.as_mut() else { return };
-        let Some(issue) = p.issues.get(p.current).cloned() else { return };
+        let Some(word) = p.current_issue().map(|i| i.word.clone()) else { return };
+        let at = p.ignore_word(word, all);
         if all {
-            p.ignored.insert(issue.word);
-            let at = p.current;
             self.spelling_rescan(at, window, cx);
         } else {
-            p.issues.remove(p.current);
-            let at = p.current;
-            self.spelling_goto(at.min(self.shape_edit.spelling.as_ref().map_or(0, |p| p.issues.len().saturating_sub(1))), window, cx);
+            let next = p.clamped_index(at);
+            self.spelling_goto(next, window, cx);
         }
     }
 
     /// 辞書に追加: the word learned by the system's dictionary.
     pub fn spelling_learn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.shape_edit.spelling.as_ref() else { return };
-        let Some(issue) = p.issues.get(p.current) else { return };
+        let Some(issue) = p.current_issue() else { return };
         crate::spelling::learn(&issue.word);
         let at = p.current;
         self.spelling_rescan(at, window, cx);
@@ -298,8 +303,8 @@ impl BaseEditor {
 
     pub fn spelling_panel(&mut self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
         let p = self.shape_edit.spelling.as_ref()?;
-        let current = p.current.min(p.issues.len().saturating_sub(1));
-        let view = crate::spell_panel::SpellView { prefix: "pptx-spell", current, total: p.issues.len(), word: p.issues.get(current).map(|i| i.word.as_str()), suggestions: &p.suggestions };
+        let word = p.issues.get(p.clamped_index(p.current)).map(|i| i.word.as_str());
+        let view = p.view("pptx-spell", word);
         let actions = crate::spell_panel::SpellActions { change: Self::spelling_change, ignore: Self::spelling_ignore, learn: Self::spelling_learn, step: Self::spelling_next, close: Self::close_spelling };
         Some(crate::spell_panel::sidebar(view, actions, cx))
     }

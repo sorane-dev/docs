@@ -253,6 +253,7 @@ pub(crate) mod modify_password;
 pub mod password_window;
 pub mod icons;
 pub mod palette;
+pub mod compatibility_panel;
 #[cfg(target_os = "macos")]
 pub mod macos_menu;
 pub mod menu_bar;

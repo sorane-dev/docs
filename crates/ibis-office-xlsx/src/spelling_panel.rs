@@ -16,14 +16,23 @@ use crate::shell::editor::BaseEditor;
 use crate::ext::*;
 
 pub(crate) struct SpellPanel {
-    pub(crate) issues: Vec<Issue>,
-    pub(crate) current: usize,
-    /// Words skipped for this check (すべて無視).
-    pub(crate) ignored: HashSet<String>,
+    pub(crate) state: crate::shell::spell_panel::SpellState<Issue>,
     /// The cells checked (`None`: the sheet) and where a check of the sheet starts.
     pub(crate) range: Option<CellRange>,
     pub(crate) from: (u32, u32),
-    pub(crate) suggestions: Vec<String>,
+}
+
+impl std::ops::Deref for SpellPanel {
+    type Target = crate::shell::spell_panel::SpellState<Issue>;
+    fn deref(&self) -> &Self::Target {
+        &self.state
+    }
+}
+
+impl std::ops::DerefMut for SpellPanel {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.state
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,7 +119,11 @@ impl BaseEditor {
             s.conditional_edit = None;
             s.sort_edit = None;
             s.close_settings();
-            s.spelling = Some(SpellPanel { issues, current: 0, ignored, range, from: (row, column), suggestions: Vec::new() });
+            s.spelling = Some(SpellPanel {
+                state: crate::shell::spell_panel::SpellState::new(issues, ignored),
+                range,
+                from: (row, column),
+            });
         }
         self.sidebar_open = true;
         self.sheet_spelling_goto(0, cx);
@@ -158,8 +171,7 @@ impl BaseEditor {
     }
 
     fn spelling_issue(&self) -> Option<Issue> {
-        let p = self.sheet_state()?.spelling.as_ref()?;
-        p.issues.get(p.current).cloned()
+        self.sheet_state()?.spelling.as_ref()?.current_issue().cloned()
     }
 
     /// The word number `index` shown: its cell selected, its suggestions.
@@ -167,8 +179,7 @@ impl BaseEditor {
         let Some(p) = self.sheet_state().and_then(|s| s.spelling.as_ref()) else { return };
         let Some(issue) = p.issues.get(index).cloned() else {
             if let Some(p) = self.sheet_state_mut().and_then(|s| s.spelling.as_mut()) {
-                p.current = 0;
-                p.suggestions.clear();
+                p.clear_selection();
             }
             return cx.notify();
         };
@@ -191,19 +202,13 @@ impl BaseEditor {
             }
         }
         if let Some(p) = self.sheet_state_mut().and_then(|s| s.spelling.as_mut()) {
-            p.current = index;
-            p.suggestions = suggestions;
+            p.set_at(index, suggestions);
         }
         cx.notify();
     }
 
     pub(crate) fn sheet_spelling_step(&mut self, forward: bool, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.sheet_state().and_then(|s| s.spelling.as_ref()) else { return };
-        let n = p.issues.len();
-        if n == 0 {
-            return;
-        }
-        let index = if forward { (p.current + 1) % n } else { (p.current + n - 1) % n };
+        let Some(index) = self.sheet_state().and_then(|s| s.spelling.as_ref()).and_then(|p| p.step_index(forward)) else { return };
         self.sheet_spelling_goto(index, cx);
     }
 
@@ -211,10 +216,12 @@ impl BaseEditor {
     fn sheet_spelling_rescan(&mut self, near: usize, cx: &mut Context<Self>) {
         let Some((ignored, range, from)) = self.sheet_state().and_then(|s| s.spelling.as_ref()).map(|p| (p.ignored.clone(), p.range, p.from)) else { return };
         let issues = self.spelling_scan(range, from, &ignored);
-        let index = near.min(issues.len().saturating_sub(1));
-        if let Some(p) = self.sheet_state_mut().and_then(|s| s.spelling.as_mut()) {
+        let index = if let Some(p) = self.sheet_state_mut().and_then(|s| s.spelling.as_mut()) {
             p.issues = issues;
-        }
+            p.clamped_index(near)
+        } else {
+            return;
+        };
         self.sheet_spelling_goto(index, cx);
     }
 
@@ -286,15 +293,13 @@ impl BaseEditor {
     /// 無視 (or すべて無視): this word (or this spelling everywhere) is not told again.
     pub(crate) fn sheet_spelling_ignore(&mut self, all: bool, _: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.sheet_state_mut().and_then(|s| s.spelling.as_mut()) else { return };
-        let Some(issue) = p.issues.get(p.current).cloned() else { return };
-        let at = p.current;
+        let Some(word) = p.current_issue().map(|i| i.word.clone()) else { return };
+        let at = p.ignore_word(word, all);
         if all {
-            p.ignored.insert(issue.word);
             self.sheet_spelling_rescan(at, cx);
         } else {
-            p.issues.remove(at);
-            let left = p.issues.len();
-            self.sheet_spelling_goto(at.min(left.saturating_sub(1)), cx);
+            let next = p.clamped_index(at);
+            self.sheet_spelling_goto(next, cx);
         }
     }
 
@@ -308,8 +313,8 @@ impl BaseEditor {
 
     pub fn sheet_spelling_panel(&mut self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
         let p = self.sheet_state()?.spelling.as_ref()?;
-        let current = p.current.min(p.issues.len().saturating_sub(1));
-        let view = crate::shell::spell_panel::SpellView { prefix: "xlsx-spell", current, total: p.issues.len(), word: p.issues.get(current).map(|i| i.word.as_str()), suggestions: &p.suggestions };
+        let word = p.issues.get(p.clamped_index(p.current)).map(|i| i.word.as_str());
+        let view = p.view("xlsx-spell", word);
         let actions = crate::shell::spell_panel::SpellActions {
             change: Self::sheet_spelling_change,
             ignore: Self::sheet_spelling_ignore,

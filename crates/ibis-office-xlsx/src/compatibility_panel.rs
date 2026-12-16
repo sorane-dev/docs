@@ -7,8 +7,6 @@
 //! テーブル、スパークライン、グラデーション塗りつぶし等）を検出・一覧表示し、
 //! 重大な機能低下と軽微な精度の低下に分類して該当セルへのジャンプや再チェックを提供する。
 
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ibis_doc_model::sheet_calc::sheet_of_slide;
 use ibis_doc_model::{CfKind, SlideId};
@@ -18,14 +16,7 @@ use crate::shell::editor::BaseEditor;
 use crate::shell::i18n::text;
 use crate::ext::*;
 
-/// 互換性問題の重大度
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CompatibilitySeverity {
-    /// 重大な機能低下 (Significant loss of functionality: データ消失、未対応関数、評価されない書式等)
-    SignificantLoss,
-    /// 軽微な精度の低下 (Minor loss of fidelity: テーブルの通常範囲化、スパークライン非表示、色変換等)
-    MinorLoss,
-}
+pub(crate) use crate::shell::compatibility_panel::CompatibilitySeverity;
 
 /// 検出された互換性の問題
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,26 +32,8 @@ pub(crate) struct CompatibilityIssue {
 }
 
 /// ワークブックの互換性検査結果
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CompatibilityReport {
-    pub(crate) significant: Vec<CompatibilityIssue>,
-    pub(crate) minor: Vec<CompatibilityIssue>,
-}
-
-impl CompatibilityReport {
-    pub(crate) fn is_clean(&self) -> bool {
-        self.significant.is_empty() && self.minor.is_empty()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn total_issues(&self) -> usize {
-        self.significant.len() + self.minor.len()
-    }
-
-    pub(crate) fn all_issues(&self) -> Vec<CompatibilityIssue> {
-        self.significant.iter().chain(self.minor.iter()).cloned().collect()
-    }
-}
+pub(crate) type CompatibilityReport =
+    crate::shell::compatibility_panel::CompatibilityReport<CompatibilityIssue>;
 
 /// 関数名が Excel 97-2003 で未対応（Excel 2007以降、または動的配列/365関数）であるかを判定する
 fn is_unsupported_function(name: &str) -> bool {
@@ -431,213 +404,54 @@ impl BaseEditor {
         let selected_idx = panel.selected_issue;
         let msg = panel.message.clone();
 
-        let header = v_flex()
-            .gap_1()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(text("xlsx.compatibility.desc").to_string()),
-            );
+        let make_cards = |issues: &[CompatibilityIssue], offset: usize, id_prefix: &'static str| {
+            issues
+                .iter()
+                .enumerate()
+                .map(|(ix, issue)| {
+                    let overall_ix = offset + ix;
+                    crate::shell::compatibility_panel::CompatibilityCard {
+                        id_prefix,
+                        index: overall_ix,
+                        severity: issue.severity,
+                        title: issue.title.clone(),
+                        badge: (issue.occurrences > 1).then(|| format!("x{}", issue.occurrences)),
+                        description: issue.description.clone(),
+                        location: issue.sheet_name.clone(),
+                        selected: selected_idx == Some(overall_ix),
+                        jump_label: text("_shell.view").into(),
+                        on_jump: Box::new(move |this, _, cx| {
+                            this.jump_to_xlsx_compatibility_issue(overall_ix, cx);
+                        }),
+                        extra_action: None,
+                        on_right_click: None,
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
 
-        let is_clean = report.is_clean();
+        let significant_heading = format!("{} ({})", text("xlsx.compatibility.significant"), report.significant.len()).into();
+        let minor_heading = format!("{} ({})", text("xlsx.compatibility.minor"), report.minor.len()).into();
 
-        let clean_box = is_clean.then(|| {
-            v_flex()
-                .p_3()
-                .gap_1()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().primary.opacity(0.3))
-                .bg(cx.theme().primary.opacity(0.08))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_sm()
-                        .text_color(cx.theme().primary)
-                        .child(text("xlsx.compatibility.passed").to_string()),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(text("xlsx.compatibility.passed-sub").to_string()),
-                )
-        });
-
-        let mut issues_list = v_flex().gap_3();
-
-        let all_issues = report.all_issues();
-
-        // 1. 重大な機能低下セクション
-        if !report.significant.is_empty() {
-            let mut sig_section = v_flex().gap_2();
-            sig_section = sig_section.child(
-                div()
-                    .font_weight(FontWeight::BOLD)
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child(format!("{} ({})", text("xlsx.compatibility.significant"), report.significant.len())),
-            );
-
-            for (ix, issue) in report.significant.iter().enumerate() {
-                let overall_ix = ix;
-                let is_selected = selected_idx == Some(overall_ix);
-                let title = issue.title.clone();
-                let desc = issue.description.clone();
-
-                let border_color = if is_selected {
-                    cx.theme().primary
-                } else {
-                    cx.theme().danger.opacity(0.4)
-                };
-
-                let bg_color = if is_selected {
-                    cx.theme().primary.opacity(0.08)
-                } else {
-                    cx.theme().danger.opacity(0.04)
-                };
-
-                let item = v_flex()
-                    .p_2()
-                    .gap_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(border_color)
-                    .bg(bg_color)
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_sm()
-                                    .text_color(cx.theme().danger)
-                                    .child(title),
-                            )
-                            .child(
-                                crate::shell::chrome::action_button(("jump-compat-issue", overall_ix))
-                                    .label(text("_shell.view"))
-                                    .small()
-                                    .on_click(cx.listener(move |this, _, _window, cx| {
-                                        this.jump_to_xlsx_compatibility_issue(overall_ix, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(desc),
-                    );
-
-                sig_section = sig_section.child(item);
-            }
-
-            issues_list = issues_list.child(sig_section);
-        }
-
-        // 2. 軽微な精度の低下セクション
-        if !report.minor.is_empty() {
-            let offset = report.significant.len();
-            let mut minor_section = v_flex().gap_2();
-            minor_section = minor_section.child(
-                div()
-                    .font_weight(FontWeight::BOLD)
-                    .text_sm()
-                    .text_color(cx.theme().warning)
-                    .child(format!("{} ({})", text("xlsx.compatibility.minor"), report.minor.len())),
-            );
-
-            for (ix, issue) in report.minor.iter().enumerate() {
-                let overall_ix = offset + ix;
-                let is_selected = selected_idx == Some(overall_ix);
-                let title = issue.title.clone();
-                let desc = issue.description.clone();
-
-                let border_color = if is_selected {
-                    cx.theme().primary
-                } else {
-                    cx.theme().warning.opacity(0.4)
-                };
-
-                let bg_color = if is_selected {
-                    cx.theme().primary.opacity(0.08)
-                } else {
-                    cx.theme().background
-                };
-
-                let item = v_flex()
-                    .p_2()
-                    .gap_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(border_color)
-                    .bg(bg_color)
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_sm()
-                                    .text_color(cx.theme().warning)
-                                    .child(title),
-                            )
-                            .child(
-                                crate::shell::chrome::action_button(("jump-compat-issue", overall_ix))
-                                    .label(text("_shell.view"))
-                                    .small()
-                                    .on_click(cx.listener(move |this, _, _window, cx| {
-                                        this.jump_to_xlsx_compatibility_issue(overall_ix, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(desc),
-                    );
-
-                minor_section = minor_section.child(item);
-            }
-
-            issues_list = issues_list.child(minor_section);
-        }
-
-        let bottom_actions = crate::shell::chrome::action_bar()
-            .action(
-                crate::shell::chrome::ActionDefinition::new("compat-recheck", "", crate::shell::chrome::ActionButtonKind::Normal)
-                    .label(text("xlsx.compatibility.recheck"))
-                    .on_click(cx.listener(|this, _, _, cx| this.recheck_xlsx_compatibility(cx))),
-            )
-
-            .action(crate::shell::chrome::dialog_cancel_definition(cx));
-
-        let content = v_flex()
-            .p_4()
-            .gap_3()
-            .p_0().child(header)
-            .when(!msg.is_empty(), |el| {
-                el.child(
-                    div()
-                        .p_2()
-                        .rounded_md()
-                        .bg(cx.theme().primary.opacity(0.1))
-                        .text_sm()
-                        .text_color(cx.theme().primary)
-                        .child(msg),
-                )
-            })
-            .children(clean_box)
-            .when(!all_issues.is_empty(), |el| el.child(issues_list))
-            .child(div().h_2())
-            ;
-
-        let panel_terminal_actions = bottom_actions;
-        Some(SidebarPanel::with_footer(text("xlsx.compatibility.title"), content.into_any_element(), panel_terminal_actions))
+        Some(crate::shell::compatibility_panel::render_compatibility_panel(
+            crate::shell::compatibility_panel::CompatibilityPanelConfig {
+                title: text("xlsx.compatibility.title").into(),
+                summary_hint: text("xlsx.compatibility.desc").into(),
+                header_extra: None,
+                no_issues_title: text("xlsx.compatibility.passed").into(),
+                clean_desc: text("xlsx.compatibility.passed-sub").into(),
+                significant_heading,
+                minor_heading,
+                recheck_label: text("xlsx.compatibility.recheck").into(),
+                close_label: text("_shell.close").into(),
+                message: msg,
+                is_clean: report.is_clean(),
+                significant_cards: make_cards(&report.significant, 0, "jump-compat-issue"),
+                minor_cards: make_cards(&report.minor, report.significant.len(), "jump-compat-issue"),
+                on_recheck: |this, _, cx| this.recheck_xlsx_compatibility(cx),
+                on_close: |this, w, cx| this.close_xlsx_compatibility_panel(w, cx),
+            },
+            cx,
+        ))
     }
 }
