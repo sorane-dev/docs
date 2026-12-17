@@ -6819,3 +6819,1167 @@ remediation: Allowlist outbound hosts and block link-local metadata IPs.
             inspected.tags
         );
     }
+
+    #[test]
+    fn slide_auto_layout_dads_phase1_chrome_sidebar_agenda_and_backcover() {
+        let result = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(check_dads_phase1_chrome_sidebar_agenda_and_backcover)
+            .expect("spawn dads phase1 test thread")
+            .join();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn check_dads_phase1_chrome_sidebar_agenda_and_backcover() {
+        let md = r#"---
+marp: true
+theme: dads
+paginate: true
+organization: "デジタル庁（サンプル）"
+presenter: "登壇者 太郎"
+date: "2026年8月1日"
+event: "サンプルフォーラム"
+footer: "© Sample Organization"
+---
+
+# 安心・便利で強靱なデジタル社会
+
+～AX／DXによる社会変革の実現～
+
+---
+
+<!-- _kicker: Agenda -->
+
+# 本日のながれ
+
+<!-- _agenda: 1 -->
+
+---
+
+# 第1章　国の基盤強化と課題
+
+---
+
+<!-- _sidebar: "カテゴリA\n施策テーマ" -->
+
+# 政府自らが生成AIを先導的に利活用する
+
+> ガバメントAIの実現に向けた取組として、職員がセキュアに利用できる基盤を整備します。
+
+### これまでの主な取組
+- 大規模実証事業を展開
+- ガイドラインの整備
+
+### 今後の主な取組
+- 全機関への段階的展開
+- 活用事例の横展開
+
+---
+
+<!-- _layout: backcover -->
+
+# デジタル庁（サンプル）
+
+お問い合わせは公式サイトまで
+"#;
+        let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("convert dads phase1 deck");
+        let deck = crate::read(&pptx).expect("read dads phase1 pptx");
+        assert_eq!(deck.slides.len(), 5);
+
+        let slide_text = |idx: usize| -> String {
+            deck.slides[idx]
+                .shapes
+                .iter()
+                .filter_map(|s| s.text_body())
+                .map(|b| b.text())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        // Slide 1: SplitBand cover (left primary panel at x=0, white title, presenter, date/event, org, footer suppressed)
+        let s1 = &deck.slides[0];
+        let has_split_panel = s1.shapes.iter().any(|sh| {
+            matches!(
+                &sh.kind,
+                ShapeKind::Auto(a)
+                    if a.text.is_none()
+                        && sh.frame.x == 0
+                        && sh.frame.y == 0
+                        && sh.frame.height == deck.slide_size.height
+                        && matches!(&a.fill, Fill::Solid(c) if c.rgb == Rgb(0x0017C1))
+            )
+        });
+        assert!(has_split_panel, "expected DADS SplitBand left primary panel on cover");
+        let s1_txt = slide_text(0);
+        assert!(
+            s1_txt.contains("登壇者 太郎")
+                && s1_txt.contains("2026年8月1日")
+                && s1_txt.contains("サンプルフォーラム")
+                && s1_txt.contains("デジタル庁（サンプル）"),
+            "missing cover metadata in s1={s1_txt}"
+        );
+        assert!(!s1_txt.contains("© Sample Organization"), "cover should suppress footer: {s1_txt}");
+
+        // Slide 2: DADS circular agenda + kicker + top-right organization + editorial stripe
+        let s2 = &deck.slides[1];
+        let ellipse_nums: Vec<String> = s2
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.kind {
+                ShapeKind::Auto(a) if matches!(a.geometry, ibis_doc_model::Geometry::Ellipse) => {
+                    a.text.as_ref().map(|t| t.text().trim().to_string())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            ellipse_nums.contains(&"1".to_string()),
+            "expected DADS circular agenda badge '1': {ellipse_nums:?}"
+        );
+        let s2_txt = slide_text(1);
+        assert!(
+            s2_txt.contains("Agenda") && s2_txt.contains("デジタル庁（サンプル）"),
+            "expected kicker and organization on slide 2: {s2_txt}"
+        );
+
+        // Slide 3: WarmBand section divider (#F3EEE5)
+        let s3 = &deck.slides[2];
+        assert!(
+            matches!(s3.background, Fill::Solid(c) if c.rgb == Rgb(0xF3EEE5)),
+            "expected WarmBand #F3EEE5 background on section divider, got {:?}",
+            s3.background
+        );
+
+        // Slide 4: Full-height _sidebar + lead summary bar + body cards + shifted footer
+        let s4 = &deck.slides[3];
+        let sb_shape = s4
+            .shapes
+            .iter()
+            .find(|sh| {
+                sh.frame.x == 0
+                    && sh.frame.y == 0
+                    && sh.frame.height == deck.slide_size.height
+                    && sh.text_body().is_some_and(|b| b.text().contains("カテゴリA"))
+            })
+            .expect("expected full-height left _sidebar shape");
+        let sb_right = sb_shape.frame.x + sb_shape.frame.width;
+        let has_shifted_content = s4
+            .shapes
+            .iter()
+            .filter(|sh| sh.id != sb_shape.id && sh.text_body().is_some())
+            .all(|sh| sh.frame.x >= sb_right);
+        assert!(has_shifted_content, "all text shapes must sit cleanly right of _sidebar");
+        let s4_txt = slide_text(3);
+        assert!(
+            s4_txt.contains("ガバメントAIの実現に向けた取組として")
+                && s4_txt.contains("© Sample Organization"),
+            "expected lead summary bar and shifted footer in s4={s4_txt}"
+        );
+
+        // Slide 5: Backcover with bottom gradient
+        let s5 = &deck.slides[4];
+        let has_bottom_gradient = s5.shapes.iter().any(|sh| {
+            matches!(
+                &sh.kind,
+                ShapeKind::Auto(a)
+                    if a.text.is_none()
+                        && matches!(&a.fill, Fill::Linear { .. })
+                        && sh.frame.y + sh.frame.height == deck.slide_size.height
+            )
+        });
+        assert!(has_bottom_gradient, "expected bottom linear gradient band on backcover");
+
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
+            let geom_issues: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(
+                geom_issues.is_empty(),
+                "DADS phase1 slide {} has geometric layout issues: {:?}",
+                idx + 1,
+                geom_issues
+            );
+        }
+
+        // Generic theme (`carbon`) also supports `_sidebar` cleanly with zero overlap
+        let carbon_md = r#"---
+marp: true
+theme: carbon
+footer: "Carbon Deck"
+---
+
+# Overview
+
+Subtitle line
+
+---
+
+<!-- _sidebar: "Platform\nReliability" -->
+
+# Architecture Summary
+
+> Multi-region active-active failover across three zones.
+
+### Compute
+- Edge workers
+
+### Storage
+- Replicated SQL
+"#;
+        let carbon_pptx =
+            import_markdown_to_pptx_bytes(carbon_md.as_bytes()).expect("convert carbon sidebar deck");
+        let carbon_deck = crate::read(&carbon_pptx).expect("read carbon pptx");
+        assert_eq!(carbon_deck.slides.len(), 2);
+        let c_s2 = &carbon_deck.slides[1];
+        assert!(
+            c_s2.shapes.iter().any(|sh| {
+                sh.frame.x == 0
+                    && sh.frame.height == carbon_deck.slide_size.height
+                    && sh.text_body().is_some_and(|b| b.text().contains("Platform"))
+            }),
+            "expected theme-agnostic _sidebar on carbon slide"
+        );
+        for (idx, slide) in carbon_deck.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(
+                slide,
+                idx,
+                carbon_deck.slide_size,
+            );
+            let geom_issues: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(
+                geom_issues.is_empty(),
+                "carbon sidebar slide {} has geometric issues: {:?}",
+                idx + 1,
+                geom_issues
+            );
+        }
+    }
+
+    #[test]
+    fn slide_auto_layout_dads_phase2_policy_brief_point_rows_profile_mvv_quote_and_clauses() {
+        let result = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(check_dads_phase2_layouts)
+            .expect("spawn dads phase2 test thread")
+            .join();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn check_dads_phase2_layouts() {
+        const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let md = r#"---
+marp: true
+theme: dads
+paginate: true
+organization: "デジタル庁（サンプル）"
+presenter: "山田 花子"
+footer: "© Sample Agency"
+---
+
+# 安心・便利なデジタル社会
+
+Phase 2 レイアウト実証デッキ
+
+---
+
+<!-- _kicker: Agenda -->
+
+# 本日のながれ
+
+<!-- _agenda: 1 -->
+
+---
+
+<!-- _layout: profile -->
+<!-- _kicker: Profile -->
+
+# 自己紹介
+
+![portrait](data:image/png;base64,{TINY_PNG_B64})
+
+## {山田|やまだ} {花子|はなこ}
+
+デジタル推進担当
+
+### 兼務 ｜ Concurrent Positions
+- 行政改革担当
+- 制度見直し担当
+- サイバー安全保障担当
+- 人材育成担当
+
+---
+
+<!-- _layout: mvv -->
+
+# 理念と価値観
+
+## ミッション
+誰一人取り残されないデジタル化を
+
+一人ひとりの多様な幸せを実現するデジタル社会を目指します。
+
+## ビジョン
+- 優しいサービスのつくり手へ
+- 大胆に革新していく行政へ
+
+## バリュー
+- 一人ひとりのために
+- 常に目的を問い
+
+---
+
+<!-- _layout: point-rows -->
+
+# これまでの主な取組
+
+### 国のクラウド基盤整備
+- 共通クラウド基盤を整備し **12府省庁** が利用開始
+- 監視体制の強化により重大インシデントを抑制
+※ 運用実績は令和8年時点の集計
+
+![図1: クラウド構成イメージ](data:image/png;base64,{TINY_PNG_B64})
+
+### 自治体システムの標準化
+- **70%以上** の団体が標準準拠システムへ移行
+- 窓口手続の簡素化モデルを全国展開
+
+![図2: 窓口改革イメージ](data:image/png;base64,{TINY_PNG_B64})
+
+---
+
+<!-- _sidebar: "政府における\nAX／DX推進\n基盤の高度化" -->
+
+# 政府自らが生成AIを先導的に利活用する
+
+> ガバメントAIの実現に向けた取組として、職員がセキュアに利用できる共通環境を整備します。
+
+### これまでの主な取組
+- 大規模実証事業により **10.5万人** が利用可能
+- 約 **30個** のAIアプリを開発・提供
+
+### 今後の主な取組
+- 全府省庁の **約18万人** へ段階的展開
+- 公開を通じて自治体での活用を支援
+
+```arch
+direction: lr
+zones:
+  - id: gov
+    label: 政府利用環境
+    nodes:
+      - { id: user, label: 政府職員, icon: browser }
+      - { id: app, label: 生成AI基盤, icon: api }
+edges:
+  - from: user
+    to: app
+```
+
+---
+
+<!-- _layout: quote-case -->
+
+# 創設の背景と事例
+
+![創設時](data:image/png;base64,{TINY_PNG_B64})
+
+> 思い切ってデジタル化を進めなければ、日本を変えることはできない。強力にリードする司令塔が必要である。 — 2021年 設立挨拶要旨
+
+### 制度見直しの事例
+- 書面・対面を前提とする規制を見直し、オンライン実施を拡大。
+
+### 現場業務の効率化
+- 自治体窓口における手続時間と書類確認負担を大幅に削減。
+
+---
+
+<!-- _layout: policy-clauses -->
+
+# データ利活用に向けた制度整備
+
+## デジタル行政推進法等改正法
+
+### 1 認定制度の創設
+国の保有データの活用を通じた重点分野と安全管理指針を策定。
+
+### 2 データの共同整備
+官民が共同で整備する公的基礎情報データベースの計画を規定。
+
+## 個人情報保護法等改正法
+
+### 1 適正なデータ利活用
+統計作成等のみに利用される場合の同意要件を整理。
+
+### 2 リスク対応の規律
+未成年者の個人情報や生体データに関する規律を明確化。
+
+---
+
+<!-- _layout: policy-clauses -->
+
+# 自動運転の社会実装に向けた課題と施策
+
+## 開発環境の整備
+
+### 主な課題（ボトルネック）
+- 開発に必要な計算基盤・学習データの不足
+
+### 講じるべき施策
+- 計算基盤整備とデータエコシステムの構築を支援
+
+## 導入環境の整備
+
+### 主な課題（ボトルネック）
+- 安全基準の明確化と通信環境の確保
+
+### 講じるべき施策
+- 優良認定制度の創設と通信インフラ整備を推進
+
+---
+
+<!-- _layout: backcover -->
+
+# お問い合わせ（裏表紙）
+
+Digital Agency Sample
+"#
+        .replace("{TINY_PNG_B64}", TINY_PNG_B64);
+
+        let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("convert dads phase2 deck");
+        let deck = crate::read(&pptx).expect("read dads phase2 pptx");
+        assert_eq!(deck.slides.len(), 10);
+
+        let slide_text = |idx: usize| -> String {
+            deck.slides[idx]
+                .shapes
+                .iter()
+                .filter_map(|s| s.text_body())
+                .map(|b| b.text())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        // Slide 2: Agenda should exclude backcover
+        let s2_txt = slide_text(1);
+        assert!(!s2_txt.contains("お問い合わせ（裏表紙）"), "agenda must exclude backcover: {s2_txt}");
+
+        // Slide 3: Profile has portrait, separated ruby reading, and 4 position pills
+        let s3 = &deck.slides[2];
+        assert!(s3.shapes.iter().any(|sh| matches!(sh.kind, ShapeKind::Picture(_))));
+        let s3_txt = slide_text(2);
+        assert!(
+            s3_txt.contains("山田 花子")
+                && s3_txt.contains("やまだ はなこ")
+                && s3_txt.contains("行政改革担当")
+                && s3_txt.contains("人材育成担当"),
+            "missing profile fields: {s3_txt}"
+        );
+
+        // Slide 4: MVV has Mission + Vision + Values
+        let s4_txt = slide_text(3);
+        assert!(
+            s4_txt.contains("誰一人取り残されないデジタル化を")
+                && s4_txt.contains("優しいサービスのつくり手へ")
+                && s4_txt.contains("常に目的を問い"),
+            "missing mvv content: {s4_txt}"
+        );
+
+        // Slide 5: Point-rows has ✓ bullets, ※ footnote, ▲ caption, and highlighted metric
+        let s5_txt = slide_text(4);
+        assert!(
+            s5_txt.contains("✓") && s5_txt.contains("※") && s5_txt.contains("▲ 図1: クラウド構成イメージ"),
+            "missing point-rows markers: {s5_txt}"
+        );
+
+        // Slide 6: Auto-detected policy-brief on _sidebar + right arch diagram + primary-colored KPI run
+        let s6 = &deck.slides[5];
+        let has_solid_future_band = s6.shapes.iter().any(|sh| {
+            matches!(
+                &sh.kind,
+                ShapeKind::Auto(a)
+                    if a.text.as_ref().is_some_and(|t| t.text().contains("今後の主な取組"))
+                        && matches!(&a.fill, Fill::Solid(c) if c.rgb == Rgb(0x0017C1))
+            )
+        });
+        assert!(has_solid_future_band, "expected solid primary future header in policy-brief");
+        let has_highlighted_kpi_run = s6.shapes.iter().any(|sh| {
+            sh.text_body().is_some_and(|tb| {
+                tb.paragraphs.iter().any(|p| {
+                    let kpi_text: String = p
+                        .runs
+                        .iter()
+                        .filter(|r| r.style.color == Some(Rgb(0x0017C1)))
+                        .map(|r| r.text.as_str())
+                        .collect();
+                    kpi_text.contains("10.5") && kpi_text.contains("万人")
+                })
+            })
+        });
+        assert!(has_highlighted_kpi_run, "expected primary-highlighted inline numeric KPI '10.5万人'");
+
+        // Slide 7: Quote-case has oversized “ glyph, attribution, and 2 bottom reference cards
+        let s7_txt = slide_text(6);
+        assert!(
+            s7_txt.contains("“") && s7_txt.contains("2021年 設立挨拶要旨") && s7_txt.contains("制度見直しの事例"),
+            "missing quote-case elements: {s7_txt}"
+        );
+
+        // Slide 8: Policy-clauses Mode A has 2 solid-primary header bars
+        let s8 = &deck.slides[7];
+        let solid_hdr_count = s8
+            .shapes
+            .iter()
+            .filter(|sh| {
+                matches!(
+                    &sh.kind,
+                    ShapeKind::Auto(a)
+                        if a.text.is_some()
+                            && matches!(&a.fill, Fill::Solid(c) if c.rgb == Rgb(0x0017C1))
+                )
+            })
+            .count();
+        assert!(solid_hdr_count >= 2, "expected 2 solid primary column headers in policy-clauses Mode A");
+
+        // Slide 9: Policy-clauses Mode B has rightArrow connectors
+        let s9 = &deck.slides[8];
+        let has_arrows = s9.shapes.iter().any(|sh| {
+            matches!(&sh.kind, ShapeKind::Auto(a) if a.text.is_none() && a.geometry.preset_name() == Some("rightArrow"))
+        });
+        assert!(has_arrows, "expected arrow connectors in policy-clauses Mode B");
+
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
+            let geom_issues: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(
+                geom_issues.is_empty(),
+                "DADS phase2 slide {} has geometric layout issues: {:?}",
+                idx + 1,
+                geom_issues
+            );
+        }
+    }
+
+    #[test]
+    fn slide_auto_layout_dads_phase3_native_charts_combo_badges_and_kpi_dashboard() {
+        let result = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(check_dads_phase3_charts_and_dashboard)
+            .expect("spawn dads phase3 test thread")
+            .join();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn check_dads_phase3_charts_and_dashboard() {
+        let md = r##"---
+marp: true
+theme: dads
+paginate: true
+organization: "デジタル庁（サンプル）"
+footer: "© Sample Agency"
+---
+
+# データ可視化と調査ダッシュボード
+
+Phase 3 拡張チャート実証
+
+---
+
+# 申請件数の内訳推移（積み上げ縦棒＋傾向バッジ）
+
+```chart
+type: stacked-column
+title: オンライン申請件数推移
+unit: "（単位：千件）"
+badge: "4年連続増加（+42%）"
+trend: up
+note: "※ 令和8年度調査集計値"
+data_labels: true
+categories: [R4, R5, R6, R7]
+series:
+  - name: 国税
+    values: [120, 145, 170, 210]
+  - name: 地方税
+    values: [80, 95, 115, 140]
+  - name: 社会保険
+    values: [60, 75, 92, 118]
+  - name: その他手続
+    values: [40, 48, 55, 72]
+```
+
+---
+
+# 構成比の推移（100%積み上げ横棒＋配色）
+
+```chart
+type: percent-stacked-bar
+title: チャネル別比率
+colors: ["#0017C1", "#638BF0", "#C5D7FB"]
+legend: top
+data_labels: true
+categories: [R5, R6, R7]
+series:
+  - name: オンライン
+    values: [45, 62, 78]
+  - name: 郵便・郵送
+    values: [30, 22, 13]
+  - name: 窓口対面
+    values: [25, 16, 9]
+```
+
+---
+
+# 予算執行額と達成率の推移（2軸複合チャート）
+
+```chart
+type: combo-secondary
+title: 執行額と達成率
+y_range: [0, 200]
+y2_range: [0, 100]
+data_labels: true
+categories: [R4, R5, R6, R7]
+series:
+  - name: 当初予算（億円）
+    type: bar
+    values: [100, 120, 140, 160]
+  - name: 執行実績（億円）
+    type: bar
+    values: [82, 108, 128, 152]
+  - name: 達成率（%）
+    type: line
+    axis: secondary
+    values: [82, 90, 91, 95]
+```
+
+---
+
+<!-- _chart: stacked-column labels "表からの積み上げ" -->
+
+# 表記法からの積み上げ変換
+
+| 年度 | 基盤整備 | 利用支援 |
+| --- | ---: | ---: |
+| R5 | 30 | 20 |
+| R6 | 45 | 35 |
+| R7 | 60 | 50 |
+
+---
+
+<!-- _layout: kpi-charts -->
+
+# 利用者満足度調査サマリー
+
+### ① 総合満足度
+**85.2%**
+前年比 +4.8pt
+
+```chart
+type: column
+legend: none
+data_labels: true
+categories: [R5, R6, R7]
+series:
+  - name: 満足度
+    values: [76, 80, 85]
+```
+※ 回答数 n=2,400
+
+### ② 申請完了率
+**91.4%**
+前年比 +6.1pt
+
+```chart
+type: column
+legend: none
+data_labels: true
+categories: [R5, R6, R7]
+series:
+  - name: 完了率
+    values: [81, 85, 91]
+```
+※ ログ計測値
+
+### ③ 継続意向
+**88.0%**
+高評価維持
+
+```chart
+type: column
+legend: none
+data_labels: true
+categories: [R5, R6, R7]
+series:
+  - name: 継続
+    values: [82, 86, 88]
+```
+※ 利用者アンケート
+
+### ④ 問い合わせ削減
+**▲34%**
+チャット導入効果
+
+```chart
+type: line
+legend: none
+data_labels: true
+categories: [R5, R6, R7]
+series:
+  - name: 比率
+    values: [100, 79, 66]
+```
+※ R5基準=100
+
+### ⑤ モバイル比率
+**74.5%**
+前年比 +9.2pt
+
+```chart
+type: pie
+legend: none
+data_labels: true
+categories: [携帯, PC]
+series:
+  - name: 比率
+    values: [75, 25]
+```
+※ アクセス解析
+"##;
+
+        let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("convert dads phase3 deck");
+        let deck = crate::read(&pptx).expect("read dads phase3 pptx");
+        assert_eq!(deck.slides.len(), 6);
+
+        let slide_text = |idx: usize| -> String {
+            deck.slides[idx]
+                .shapes
+                .iter()
+                .filter_map(|s| s.text_body())
+                .map(|b| b.text())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        // Slide 2: Stacked column (4 series), Center data labels on all 4, upArrow, badge & note
+        let s2 = &deck.slides[1];
+        let s2_chart = s2
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.kind {
+                ShapeKind::Chart(c) => Some(c.as_ref()),
+                _ => None,
+            })
+            .expect("slide 2 chart");
+        assert_eq!(s2_chart.groups.len(), 1);
+        assert_eq!(s2_chart.groups[0].grouping, ibis_doc_model::Grouping::Stacked);
+        assert_eq!(s2_chart.groups[0].series.len(), 4);
+        assert!(
+            s2_chart.groups[0].series.iter().all(|s| {
+                s.labels.as_ref().is_some_and(|l| {
+                    l.show_value && l.position == Some(ibis_doc_model::LabelPosition::Center)
+                })
+            }),
+            "expected Center value data labels on all 4 stacked series"
+        );
+        assert!(
+            s2.shapes.iter().any(|sh| matches!(
+                &sh.kind,
+                ShapeKind::Auto(a) if a.text.is_none() && a.geometry.preset_name() == Some("upArrow")
+            )),
+            "expected upArrow shape on chart overlay"
+        );
+        let s2_txt = slide_text(1);
+        assert!(
+            s2_txt.contains("4年連続増加（+42%）")
+                && s2_txt.contains("（単位：千件）")
+                && s2_txt.contains("※ 令和8年度調査集計値"),
+            "missing chart overlay annotations: {s2_txt}"
+        );
+
+        // Slide 3: 100% stacked horizontal bar + custom RGB palette + top legend
+        let s3_chart = deck.slides[2]
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.kind {
+                ShapeKind::Chart(c) => Some(c.as_ref()),
+                _ => None,
+            })
+            .expect("slide 3 chart");
+        assert_eq!(s3_chart.groups[0].grouping, ibis_doc_model::Grouping::PercentStacked);
+        assert!(matches!(
+            s3_chart.groups[0].kind,
+            ibis_doc_model::ChartType::Bar { horizontal: true, .. }
+        ));
+        assert_eq!(
+            s3_chart.legend.as_ref().and_then(|l| l.source_position),
+            Some(ibis_doc_model::chart::LegendPosition::Top)
+        );
+        assert_eq!(
+            s3_chart.groups[0].series[0].fill,
+            Fill::Solid(ibis_doc_model::Color::opaque(Rgb(0x0017C1)))
+        );
+        assert_eq!(
+            s3_chart.groups[0].series[1].fill,
+            Fill::Solid(ibis_doc_model::Color::opaque(Rgb(0x638BF0)))
+        );
+
+        // Slide 4: 2-axis combo (2 bars + 1 line on secondary axis with custom y/y2 ranges + labels)
+        let s4_chart = deck.slides[3]
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.kind {
+                ShapeKind::Chart(c) => Some(c.as_ref()),
+                _ => None,
+            })
+            .expect("slide 4 combo chart");
+        assert_eq!(s4_chart.groups.len(), 2);
+        assert!(matches!(
+            s4_chart.groups[0].kind,
+            ibis_doc_model::ChartType::Bar { horizontal: false, .. }
+        ));
+        assert_eq!(s4_chart.groups[0].series.len(), 2);
+        assert!(matches!(s4_chart.groups[1].kind, ibis_doc_model::ChartType::Line));
+        assert_eq!(s4_chart.groups[1].series.len(), 1);
+        let val_axes: Vec<_> = s4_chart
+            .axes
+            .iter()
+            .filter(|a| a.kind == ibis_doc_model::chart::AxisKind::Value)
+            .collect();
+        assert_eq!(val_axes.len(), 2, "expected 2 value axes in combo-secondary");
+        assert_eq!(val_axes[0].max, Some(ibis_doc_model::Number(200.0)));
+        assert_eq!(val_axes[1].max, Some(ibis_doc_model::Number(100.0)));
+        assert!(
+            s4_chart.groups[0].series.iter().all(|s| s.labels.as_ref().is_some_and(|l| l.show_value))
+                && s4_chart.groups[1].series[0].labels.as_ref().is_some_and(|l| l.show_value),
+            "expected data labels on combo bar and line groups"
+        );
+
+        // Slide 5: table-to-chart stacked-column with labels
+        let s5_chart = deck.slides[4]
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.kind {
+                ShapeKind::Chart(c) => Some(c.as_ref()),
+                _ => None,
+            })
+            .expect("slide 5 table-to-chart");
+        assert_eq!(s5_chart.groups[0].grouping, ibis_doc_model::Grouping::Stacked);
+        assert!(
+            s5_chart.groups[0].series.iter().all(|s| s.labels.as_ref().is_some_and(|l| l.show_value)),
+            "expected data labels on _chart stacked-column"
+        );
+
+        // Slide 6: 5-column kpi-charts dashboard
+        let s6 = &deck.slides[5];
+        let s6_charts: Vec<_> = s6
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.kind {
+                ShapeKind::Chart(c) => Some(c.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(s6_charts.len(), 5, "expected 5 charts in 5-col kpi-charts dashboard");
+        assert!(
+            s6_charts.iter().all(|c| c.legend.is_none()),
+            "expected legend: none respected across kpi-charts"
+        );
+        let s6_txt = slide_text(5);
+        assert!(
+            s6_txt.contains("85.2%") && s6_txt.contains("91.4%") && s6_txt.contains("74.5%"),
+            "missing kpi-charts hero numbers: {s6_txt}"
+        );
+
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
+            let geom_issues: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(
+                geom_issues.is_empty(),
+                "DADS phase3 slide {} has geometric layout issues: {:?}",
+                idx + 1,
+                geom_issues
+            );
+        }
+    }
+
+    #[test]
+    fn slide_auto_layout_dads_phase4_composite_policy_sheet_era_timeline_annotated_image_and_gov_icons() {
+        let result = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(check_dads_phase4_composite_visuals)
+            .expect("spawn dads phase4 test thread")
+            .join();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn check_dads_phase4_composite_visuals() {
+        const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let md = r##"---
+marp: true
+theme: dads
+paginate: true
+organization: "デジタル庁（サンプル）"
+footer: "© Sample Agency"
+---
+
+# 複合政策シート・ロードマップ・注釈図版
+
+Phase 4 検証デッキ
+
+---
+
+# 全体構成と業務改革（複合 policy-sheet）
+
+```policy-sheet
+legend_frame: "全体アーキテクチャ・改革概要"
+rows:
+  - height_ratio: 1.0
+    arrow_between: true
+    arrow_label: "連携"
+    cols:
+      - width_ratio: 2.2
+        title: "処理フロー"
+        kind: chevron-flow
+        icon: gov:agency
+        items: ["1. オンライン申請", "2. 自動審査", "3. 結果通知"]
+      - width_ratio: 1.2
+        title: "課題（ボトルネック）"
+        style: bottleneck
+        icon: gov:alert
+        items: ["自治体ごとの独自様式が残存"]
+  - height_ratio: 2.2
+    cols:
+      - title: "手続のBefore / After"
+        compare:
+          arrow_label: "自動化"
+          before:
+            title: "従来（Before）"
+            icon: gov:citizen
+            items: ["窓口来庁が必要", "紙書類への手書き提出"]
+          after:
+            title: "改革後（After）"
+            icon: gov:card
+            items: ["スマホから24時間申請", "マイナンバーカードで本人確認"]
+      - title: "標準準拠移行実績"
+        icon: gov:cloud
+        chart:
+          type: stacked-column
+          legend: none
+          data_labels: true
+          categories: [R5, R6, R7]
+          series:
+            - name: 移行済
+              values: [40, 85, 140]
+            - name: 予定
+              values: [60, 45, 25]
+      - title: "画面プレビュー"
+        image:
+          src: "data:image/png;base64,{TINY_PNG_B64}"
+          caption: "▲ 新UIイメージ"
+  - height_ratio: 1.5
+    cols:
+      - title: "参照アーキテクチャ（行政SVGピクトグラム）"
+        arch:
+          direction: lr
+          zones:
+            - id: civic
+              label: 国民・自治体側
+              nodes:
+                - { id: usr, label: 申請者, icon: "gov:citizen" }
+                - { id: city, label: 自治体, icon: "gov:city" }
+            - id: govcloud
+              label: 政府共通基盤
+              nodes:
+                - { id: ag, label: 中央連携基盤, icon: "gov:cloud" }
+                - { id: ai, label: 審査支援AI, icon: "gov:ai" }
+          edges:
+            - { from: usr, to: city }
+            - { from: city, to: ag }
+            - { from: ag, to: ai }
+note: "※ 令和8年度重点計画シートより構成"
+```
+
+---
+
+# 重点施策の中長期ロードマップ（era-timeline）
+
+```era-timeline
+title: "デジタル行財政改革 3段階ロードマップ"
+eras:
+  - period: "Phase 1 (2021-2023)"
+    title: "基盤構築期"
+    summary: "制度・共通基盤の立ち上げ"
+    milestones:
+      - year: "2021.09"
+        label: "司令塔組織の発足"
+        highlight: true
+      - year: "2022"
+        label: "ガバメントクラウド先行事業"
+    items:
+      - "重点計画の初期策定"
+  - period: "Phase 2 (2024-2026)"
+    title: "全国展開期"
+    summary: "自治体標準化とAI導入"
+    milestones:
+      - year: "2024"
+        label: "ガバメントAI実証開始"
+        highlight: true
+      - year: "2025"
+        label: "主要20業務の標準準拠移行"
+    items:
+      - "全府省庁への横展開"
+  - period: "Phase 3 (2027-)"
+    title: "自立発展期"
+    summary: "データ駆動型の常時改善"
+    milestones:
+      - year: "2027"
+        label: "官民データエコシステム定着"
+        highlight: true
+    items:
+      - "継続的サービス改善サイクル"
+note: "※ 各期間の終了時期は施策により前後します"
+```
+
+---
+
+# 共通申請ポータル画面解説（annotated-image）
+
+```annotated-image
+src: "data:image/png;base64,{TINY_PNG_B64}"
+alt: "共通申請ポータル画面"
+caption: "▲ 図: マイナポータル連携時の主要UIポイント"
+callouts:
+  - number: "1"
+    label: "手続検索ボックス"
+    detail: "自然文で必要な行政手続を検索"
+    x: 28
+    y: 22
+    side: left
+  - number: "2"
+    label: "事前入力プレビュー"
+    detail: "ベース・レジストリから自動補完"
+    x: 34
+    y: 72
+    side: left
+  - number: "3"
+    label: "署名・送信ボタン"
+    detail: "電子証明書によるワンタップ送信"
+    x: 72
+    y: 30
+    side: right
+  - number: "4"
+    label: "処理状況トラッカー"
+    detail: "審査進捗をリアルタイム通知"
+    x: 74
+    y: 78
+    side: right
+```
+"##
+        .replace("{TINY_PNG_B64}", TINY_PNG_B64);
+
+        let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("convert dads phase4 deck");
+        let deck = crate::read(&pptx).expect("read dads phase4 pptx");
+        assert_eq!(deck.slides.len(), 4);
+
+        // Built-in gov:* SVG pictograms must be registered in deck media
+        assert!(
+            deck.media.iter().any(|m| m.format == ibis_doc_model::MediaFormat::Svg),
+            "expected built-in gov:* SVG pictograms embedded as MediaFormat::Svg"
+        );
+
+        let slide_text = |idx: usize| -> String {
+            deck.slides[idx]
+                .shapes
+                .iter()
+                .filter_map(|s| s.text_body())
+                .map(|b| b.text())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        // Slide 2: composite policy-sheet with chart, picture(s), dashed bottleneck, chevron flow, compare rightArrow
+        let s2 = &deck.slides[1];
+        assert!(
+            s2.shapes.iter().any(|sh| matches!(&sh.kind, ShapeKind::Chart(c) if c.groups[0].grouping == ibis_doc_model::Grouping::Stacked)),
+            "expected native stacked chart inside composite policy-sheet"
+        );
+        assert!(
+            s2.shapes.iter().any(|sh| matches!(&sh.kind, ShapeKind::Auto(a) if a.stroke.as_ref().map(|st| st.dash) == Some(ibis_doc_model::LineDash::Dash))),
+            "expected dashed bottleneck border inside composite policy-sheet"
+        );
+        assert!(
+            s2.shapes.iter().any(|sh| matches!(&sh.kind, ShapeKind::Auto(a) if a.geometry.preset_name() == Some("chevron"))),
+            "expected chevron shapes in policy-sheet chevron-flow"
+        );
+        assert!(
+            s2.shapes.iter().any(|sh| matches!(&sh.kind, ShapeKind::Auto(a) if a.geometry.preset_name() == Some("rightArrow"))),
+            "expected rightArrow connectors in policy-sheet compare/arrow_between"
+        );
+        assert!(
+            s2.shapes.iter().filter(|sh| matches!(&sh.kind, ShapeKind::Picture(_))).count() >= 5,
+            "expected embedded PNG image + gov:* SVG pictogram pictures inside composite policy-sheet"
+        );
+        let s2_txt = slide_text(1);
+        assert!(
+            s2_txt.contains("従来（Before）") && s2_txt.contains("改革後（After）") && s2_txt.contains("▲ 新UIイメージ"),
+            "missing compare/image text in policy-sheet: {s2_txt}"
+        );
+
+        // Slide 3: era-timeline with 3 chevron headers & highlighted milestones
+        let s3 = &deck.slides[2];
+        let chev_count = s3
+            .shapes
+            .iter()
+            .filter(|sh| matches!(&sh.kind, ShapeKind::Auto(a) if a.geometry.preset_name() == Some("chevron")))
+            .count();
+        assert_eq!(chev_count, 3, "expected 3 progressive chevron headers in era-timeline");
+        let s3_txt = slide_text(2);
+        assert!(
+            s3_txt.contains("基盤構築期") && s3_txt.contains("全国展開期") && s3_txt.contains("自立発展期"),
+            "missing era headings: {s3_txt}"
+        );
+
+        // Slide 4: annotated-image with picture + 4 ellipse pins + caption
+        let s4 = &deck.slides[3];
+        let ellipse_pins = s4
+            .shapes
+            .iter()
+            .filter(|sh| matches!(&sh.kind, ShapeKind::Auto(a) if a.geometry == ibis_doc_model::Geometry::Ellipse))
+            .count();
+        assert_eq!(ellipse_pins, 4, "expected 4 numbered pin ellipses in annotated-image");
+        let s4_txt = slide_text(3);
+        assert!(
+            s4_txt.contains("手続検索ボックス") && s4_txt.contains("マイナポータル連携時"),
+            "missing annotated-image callouts/caption: {s4_txt}"
+        );
+
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
+            let geom_issues: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(
+                geom_issues.is_empty(),
+                "DADS phase4 slide {} has geometric layout issues: {:?}",
+                idx + 1,
+                geom_issues
+            );
+        }
+    }

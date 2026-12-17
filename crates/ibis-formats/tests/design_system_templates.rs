@@ -912,6 +912,152 @@ fn pptx_xlsx_cud_and_svg_accessibility_checks() {
     assert!(accessible_svg.contains("<desc>3層アーキテクチャの概要</desc>"));
 }
 
+#[test]
+fn layouts_yaml_presentation_chrome_overrides_drive_pptx() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ds_dir = tmp.path().join("DesignSystems/civic-demo");
+    std::fs::create_dir_all(&ds_dir).unwrap();
+
+    std::fs::write(
+        ds_dir.join("tokens.yaml"),
+        r##"name: "civic-demo"
+colors:
+  primary: "#1E40AF"
+  secondary: "#0369A1"
+  surface: "#FFFFFF"
+  surface_subtle: "#EFF6FF"
+  text: "#111827"
+typography:
+  font_family: "Noto Sans JP"
+  heading_font_family: "Noto Sans JP"
+  east_asian_font: "Noto Sans JP"
+"##,
+    )
+    .unwrap();
+
+    std::fs::write(
+        ds_dir.join("layouts.yaml"),
+        r##"presentation:
+  cover_style: split_band
+  section_style: warm_band
+  content_chrome: dads_editorial
+  backcover_style: bottom_gradient
+  agenda_style: dads_circles
+  surface_warm: "#EFECE6"
+"##,
+    )
+    .unwrap();
+
+    let md = r#"---
+marp: true
+design_system: civic-demo
+organization: "Civic Lab"
+presenter: "Jane Doe"
+---
+
+# Civic Presentation
+
+Modern public service design
+
+---
+
+# Agenda
+
+<!-- _agenda: 1 -->
+
+---
+
+# Section One
+
+---
+
+# Key Highlights
+
+- Point A: Standardized public service architecture
+- Point B: Accessible typography and high contrast
+- Point C: Automated layout and geometric checks
+- Point D: Native editable OOXML presentation output
+
+---
+
+<!-- _layout: backcover -->
+
+# Civic Lab
+"#;
+
+    let opened = open_markdown_presentation_with_design_system_dirs(
+        md.as_bytes().to_vec(),
+        Some(tmp.path()),
+        None,
+    )
+    .expect("open civic-demo pptx");
+    assert_eq!(opened.presentation.slides.len(), 5);
+
+    // Cover uses split_band with primary #1E40AF
+    assert!(
+        opened.presentation.slides[0].shapes.iter().any(|sh| {
+            matches!(
+                &sh.kind,
+                ibis_doc_model::ShapeKind::Auto(a)
+                    if a.text.is_none()
+                        && sh.frame.x == 0
+                        && sh.frame.height == opened.presentation.slide_size.height
+                        && matches!(&a.fill, ibis_doc_model::Fill::Solid(c) if c.rgb == Rgb(0x1E40AF))
+            )
+        }),
+        "expected split_band cover panel from layouts.yaml"
+    );
+
+    // Agenda uses dads_circles (Ellipse)
+    assert!(
+        opened.presentation.slides[1].shapes.iter().any(|sh| {
+            matches!(
+                &sh.kind,
+                ibis_doc_model::ShapeKind::Auto(a)
+                    if matches!(a.geometry, ibis_doc_model::Geometry::Ellipse)
+            )
+        }),
+        "expected dads_circles agenda from layouts.yaml"
+    );
+
+    // Section uses custom surface_warm #EFECE6
+    assert!(
+        matches!(
+            opened.presentation.slides[2].background,
+            ibis_doc_model::Fill::Solid(c) if c.rgb == Rgb(0xEFECE6)
+        ),
+        "expected custom surface_warm #EFECE6, got {:?}",
+        opened.presentation.slides[2].background
+    );
+
+    // Content uses dads_editorial left stripe (x=0, narrow width, height=slide_h)
+    assert!(
+        opened.presentation.slides[3].shapes.iter().any(|sh| {
+            matches!(
+                &sh.kind,
+                ibis_doc_model::ShapeKind::Auto(a)
+                    if a.text.is_none()
+                        && sh.frame.x == 0
+                        && sh.frame.height == opened.presentation.slide_size.height
+                        && sh.frame.width < 120_000
+            )
+        }),
+        "expected dads_editorial left accent stripe on content slide"
+    );
+
+    // Backcover uses bottom_gradient (Fill::Linear)
+    assert!(
+        opened.presentation.slides[4].shapes.iter().any(|sh| {
+            matches!(
+                &sh.kind,
+                ibis_doc_model::ShapeKind::Auto(a)
+                    if a.text.is_none() && matches!(&a.fill, ibis_doc_model::Fill::Linear { .. })
+            )
+        }),
+        "expected bottom_gradient on backcover slide"
+    );
+}
+
 
 
 

@@ -1805,6 +1805,59 @@ pub(super) fn find_image_in_vault(
 pub(crate) fn load_image_file(url: &str, base_dir: Option<&std::path::Path>) -> Option<(MediaFormat, Vec<u8>)> {
     load_local_image(url, base_dir)
 }
+
+/// Resolve an image reference (data URI, in-memory asset map, or path relative to `base_dir`)
+/// and register it in `presentation` as media, returning `(MediaId, natural_size_emu)`.
+pub(super) fn load_slide_image_media(
+    src: &str,
+    base_dir: Option<&std::path::Path>,
+    in_memory: Option<&std::collections::BTreeMap<String, Vec<u8>>>,
+    presentation: &mut Presentation,
+) -> Option<(MediaId, EmuSize)> {
+    let clean = src.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let (format, bytes) = if clean.starts_with("data:image/") {
+        decode_data_uri_image(clean)?
+    } else if let Some(map) = in_memory
+        && let Some(raw) = map.get(clean)
+    {
+        let fmt = detect_image_format(raw, std::path::Path::new(clean)).unwrap_or_else(|| {
+            if raw.windows(4).any(|w| w.eq_ignore_ascii_case(b"<svg")) {
+                MediaFormat::Svg
+            } else {
+                MediaFormat::Png
+            }
+        });
+        (fmt, raw.clone())
+    } else {
+        load_image_file(clean, base_dir)?
+    };
+    let size = if format == MediaFormat::Svg {
+        let (pw, ph) = parse_svg_dimensions(&String::from_utf8_lossy(&bytes));
+        EmuSize::new(
+            (pw as Emu * 9_525).max(EMU_PER_PT * 10),
+            (ph as Emu * 9_525).max(EMU_PER_PT * 10),
+        )
+    } else if infer_image_dimensions_px(&bytes, format).is_some() {
+        resolve_image_size(&bytes, format, None, None)
+    } else if let Ok(img) = image::load_from_memory(&bytes) {
+        let (pw, ph) = (img.width(), img.height());
+        let max_w = 5 * EMU_PER_INCH;
+        let mut w = pw as Emu * 9_525;
+        let mut h = ph as Emu * 9_525;
+        if w > max_w && w > 0 {
+            h = ((h as f64) * (max_w as f64) / (w as f64)).round() as Emu;
+            w = max_w;
+        }
+        EmuSize::new(w.max(EMU_PER_PT * 10), h.max(EMU_PER_PT * 10))
+    } else {
+        resolve_image_size(&bytes, format, None, None)
+    };
+    let mid = presentation.add_media(format, bytes);
+    Some((mid, size))
+}
 #[cfg(not(target_family = "wasm"))]
 pub(super) fn load_local_image(url: &str, base_dir: Option<&std::path::Path>) -> Option<(MediaFormat, Vec<u8>)> {
     let base_dir = base_dir?;

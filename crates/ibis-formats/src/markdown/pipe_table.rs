@@ -294,12 +294,237 @@ pub(super) fn adjust_auto_width_tables_by_section(
     }
 }
 
+#[derive(Clone, Default)]
+pub(super) struct TableCommentOptions {
+    cant_split: bool,
+    borderless: bool,
+    no_header: bool,
+    widths: Option<Vec<f64>>,
+}
+
+#[inline(never)]
+pub(super) fn parse_table_comment_directive(trimmed: &str) -> Option<TableCommentOptions> {
+    let inner = trimmed
+        .strip_prefix("<!--")?
+        .strip_suffix("-->")?
+        .trim();
+    let spec = inner.strip_prefix("table:")?.trim();
+    let mut opts = TableCommentOptions::default();
+    for tok in spec.split_whitespace() {
+        let low = tok.to_ascii_lowercase();
+        match low.as_str() {
+            "cant-split" | "cant_split" | "no-split" => opts.cant_split = true,
+            "borderless" | "no-border" | "no-borders" => opts.borderless = true,
+            "no-header" | "no_header" => opts.no_header = true,
+            _ => {
+                if let Some(raw_w) = low.strip_prefix("widths=") {
+                    let parsed: Option<Vec<f64>> = raw_w
+                        .split(',')
+                        .map(|part| part.trim().trim_end_matches('%').parse::<f64>().ok())
+                        .collect();
+                    if let Some(ws) = parsed.filter(|v| !v.is_empty() && v.iter().all(|w| *w > 0.0)) {
+                        opts.widths = Some(ws);
+                    }
+                }
+            }
+        }
+    }
+    Some(opts)
+}
+
+#[inline(never)]
+pub(super) fn parse_columns_directive_open(trimmed: &str) -> Option<(usize, Option<Vec<f64>>)> {
+    let rest = trimmed
+        .strip_prefix("::: columns")
+        .or_else(|| trimmed.strip_prefix(":::columns"))?;
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut count = 2usize;
+    let mut widths = None;
+    for tok in rest.split_whitespace() {
+        if let Ok(n) = tok.parse::<usize>()
+            && (1..=6).contains(&n)
+        {
+            count = n;
+        } else if let Some(raw_w) = tok.strip_prefix("widths=") {
+            let parsed: Option<Vec<f64>> = raw_w
+                .split(',')
+                .map(|part| part.trim().trim_end_matches('%').parse::<f64>().ok())
+                .collect();
+            if let Some(ws) = parsed.filter(|v| !v.is_empty() && v.iter().all(|w| *w > 0.0)) {
+                widths = Some(ws);
+            }
+        }
+    }
+    Some((count, widths))
+}
+
+#[inline(never)]
+pub(super) fn find_columns_directive_close(lines: &[&str], start: usize) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut fence: Option<(char, usize)> = None;
+    for (offset, raw) in lines[start..].iter().enumerate() {
+        let trimmed = raw.trim();
+        if let Some((fc, flen)) = fence {
+            if trimmed.chars().take_while(|&c| c == fc).count() >= flen
+                && trimmed.chars().all(|c| c == fc || c.is_whitespace())
+            {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some((marker, _)) = opening_fence(trimmed) {
+            if let Some(fc) = marker.chars().next() {
+                fence = Some((fc, marker.chars().count()));
+            }
+            continue;
+        }
+        if trimmed == ":::" {
+            depth -= 1;
+            if depth == 0 {
+                return Some(start + offset);
+            }
+        } else if parse_columns_directive_open(trimmed).is_some() {
+            depth += 1;
+        }
+    }
+    None
+}
+
+#[inline(never)]
+pub(super) fn build_columns_container_block(
+    inner_lines: &[&str],
+    declared_count: usize,
+    widths: Option<&[f64]>,
+    ctx: &mut ParseContext<'_>,
+    footnote_defs: &mut HashMap<String, String>,
+) -> Result<Block, Error> {
+    use ibis_doc_model::{CellAnchor, FlowCell, FlowRow, FlowTable, RowHeight, TableLook};
+    let mut chunks: Vec<Vec<&str>> = vec![Vec::new()];
+    let mut fence: Option<(char, usize)> = None;
+    for &line in inner_lines {
+        let trimmed = line.trim();
+        if let Some((fc, flen)) = fence {
+            if trimmed.chars().take_while(|&c| c == fc).count() >= flen
+                && trimmed.chars().all(|c| c == fc || c.is_whitespace())
+            {
+                fence = None;
+            }
+            chunks.last_mut().unwrap().push(line);
+            continue;
+        }
+        if let Some((marker, _)) = opening_fence(trimmed) {
+            if let Some(fc) = marker.chars().next() {
+                fence = Some((fc, marker.chars().count()));
+            }
+            chunks.last_mut().unwrap().push(line);
+            continue;
+        }
+        if matches!(trimmed, "|||" | "---col---") {
+            chunks.push(Vec::new());
+        } else {
+            chunks.last_mut().unwrap().push(line);
+        }
+    }
+
+    let col_count = declared_count.max(chunks.len()).clamp(1, 6);
+    while chunks.len() < col_count {
+        chunks.push(Vec::new());
+    }
+
+    let usable_width = (ctx.page.size.width - ctx.page.left - ctx.page.right).max(EMU_PER_INCH);
+    let columns = if let Some(ws) = widths.filter(|w| w.len() == col_count) {
+        let sum: f64 = ws.iter().sum();
+        ws.iter()
+            .map(|w| (((usable_width as f64) * (*w / sum)) / 635.0).round() as Emu * 635)
+            .collect()
+    } else {
+        let col_w = (usable_width / col_count as Emu) / 635 * 635;
+        vec![col_w; col_count]
+    };
+
+    let mut cells = Vec::with_capacity(col_count);
+    for chunk in chunks.into_iter().take(col_count) {
+        let col_md = chunk.join("\n");
+        let mut col_blocks = if col_md.trim().is_empty() {
+            Vec::new()
+        } else {
+            parse_blocks(&col_md, ctx, footnote_defs)?
+        };
+        if !matches!(col_blocks.last(), Some(Block::Paragraph(_))) {
+            let mut empty = FlowParagraph {
+                id: ctx.fresh_id(),
+                style: ctx.styles.default_paragraph.clone(),
+                ..FlowParagraph::default()
+            };
+            empty.resolve(&ctx.styles);
+            col_blocks.push(Block::Paragraph(empty));
+        }
+        cells.push(FlowCell {
+            id: ctx.fresh_id(),
+            blocks: col_blocks,
+            span: 1,
+            borders: [None; 4],
+            own_borders: [None; 4],
+            diagonals: [None; 2],
+            anchor: CellAnchor::Top,
+            direction: ibis_doc_model::CellDirection::LrTb,
+            margins: [40 * 635, 108 * 635, 40 * 635, 108 * 635],
+            ..FlowCell::default()
+        });
+    }
+
+    let row = FlowRow {
+        id: ctx.fresh_id(),
+        height: RowHeight::Auto,
+        header: false,
+        cant_split: true,
+        cells,
+        ..FlowRow::default()
+    };
+
+    Ok(Block::Table(FlowTable {
+        id: ctx.fresh_id(),
+        columns,
+        rows: vec![row],
+        indent: 0,
+        align: FlowAlign::Left,
+        cell_spacing: None,
+        borders: [Some(None); 6],
+        style: None,
+        look: TableLook {
+            first_row: false,
+            last_row: false,
+            first_column: false,
+            last_column: false,
+            no_hband: true,
+            no_vband: true,
+        },
+        autofit: None,
+        floating: None,
+        ..FlowTable::default()
+    }))
+}
+
 pub(super) fn build_table_block(
+    header_cells: Vec<String>,
+    alignments: Vec<Option<FlowAlign>>,
+    body_rows: Vec<Vec<String>>,
+    ctx: &mut ParseContext<'_>,
+    depth: usize,
+) -> Block {
+    build_table_block_with_options(header_cells, alignments, body_rows, ctx, depth, None)
+}
+
+#[inline(never)]
+pub(super) fn build_table_block_with_options(
     mut header_cells: Vec<String>,
     alignments: Vec<Option<FlowAlign>>,
     body_rows: Vec<Vec<String>>,
     ctx: &mut ParseContext<'_>,
     depth: usize,
+    table_opts: Option<TableCommentOptions>,
 ) -> Block {
     let gfm_col_count = (!header_cells.is_empty()
         && header_cells.len() == alignments.len()
@@ -314,24 +539,42 @@ pub(super) fn build_table_block(
     });
 
     let layout = header_cells.first_mut().and_then(|cell| form_table_layout(cell, col_count));
-    let first_row_header = layout.as_ref().map(|layout| layout.first_row_header).unwrap_or_else(|| !header_cells.first_mut().is_some_and(|cell| {
-        let Some(text) = cell.strip_prefix(PPTX_NO_TABLE_HEADER) else { return false };
-        *cell = text.trim_start().to_owned();
-        true
-    }));
+    let first_row_header = if table_opts.as_ref().is_some_and(|o| o.no_header) {
+        false
+    } else {
+        layout.as_ref().map(|layout| layout.first_row_header).unwrap_or_else(|| !header_cells.first_mut().is_some_and(|cell| {
+            let Some(text) = cell.strip_prefix(PPTX_NO_TABLE_HEADER) else { return false };
+            *cell = text.trim_start().to_owned();
+            true
+        }))
+    };
 
-    let columns = layout.as_ref().map_or_else(
-        || {
-            if depth == 0 {
-                equal_table_columns(section_body_width_twips(&ctx.page), col_count)
-            } else {
-                let total_width: Emu = 6 * EMU_PER_INCH;
-                let col_w = (total_width / col_count as Emu) / 635 * 635;
-                vec![col_w; col_count]
-            }
-        },
-        |layout| layout.columns.clone(),
-    );
+    let borderless = table_opts.as_ref().is_some_and(|o| o.borderless);
+    let force_cant_split = table_opts.as_ref().is_some_and(|o| o.cant_split);
+    let custom_widths = table_opts
+        .as_ref()
+        .and_then(|o| o.widths.as_ref())
+        .filter(|ws| ws.len() == col_count);
+    let columns = if let Some(ws) = custom_widths {
+        let total_width: Emu = (ctx.page.size.width - ctx.page.left - ctx.page.right).max(EMU_PER_INCH);
+        let sum: f64 = ws.iter().sum();
+        ws.iter()
+            .map(|w| (((total_width as f64) * (*w / sum)) / 635.0).round() as Emu * 635)
+            .collect()
+    } else {
+        layout.as_ref().map_or_else(
+            || {
+                if depth == 0 {
+                    equal_table_columns(section_body_width_twips(&ctx.page), col_count)
+                } else {
+                    let total_width: Emu = 6 * EMU_PER_INCH;
+                    let col_w = (total_width / col_count as Emu) / 635 * 635;
+                    vec![col_w; col_count]
+                }
+            },
+            |layout| layout.columns.clone(),
+        )
+    };
 
     let line = FlowBorder {
         width: 12_700 / 2,
@@ -447,8 +690,12 @@ pub(super) fn build_table_block(
                 blocks,
                 span: span as u32,
                 merge,
-                shading: styled_header.then_some(Rgb(0xF2F4F8)),
-                borders: [Some(line), Some(line), Some(line), Some(line)],
+                shading: (!borderless && styled_header).then_some(Rgb(0xF2F4F8)),
+                borders: if borderless {
+                    [None; 4]
+                } else {
+                    [Some(line), Some(line), Some(line), Some(line)]
+                },
                 own_borders: [None; 4],
                 diagonals: [None; 2],
                 anchor,
@@ -464,7 +711,7 @@ pub(super) fn build_table_block(
             id: ctx.fresh_id(),
             height,
             header: is_header,
-            cant_split: false,
+            cant_split: force_cant_split,
             cells,
             ..FlowRow::default()
         }
@@ -477,7 +724,7 @@ pub(super) fn build_table_block(
     }
 
     let table_id = ctx.fresh_id();
-    if layout.is_none() && depth == 0 {
+    if layout.is_none() && depth == 0 && custom_widths.is_none() {
         ctx.auto_width_tables.insert(table_id);
     }
     let mut table = FlowTable {
@@ -487,14 +734,24 @@ pub(super) fn build_table_block(
         indent: 0,
         align: layout.as_ref().map_or(FlowAlign::Left, |layout| layout.align),
         cell_spacing: None,
-        borders: [Some(Some(line)); 6],
-        style: Some(TableStyleRef { id: "TableGrid".to_string(), row_band: 1, col_band: 1 }),
-        look: TableLook { first_row: first_row_header, last_row: false, first_column: false, last_column: false, no_hband: false, no_vband: true },
+        borders: if borderless {
+            [Some(None); 6]
+        } else {
+            [Some(Some(line)); 6]
+        },
+        style: if borderless {
+            None
+        } else {
+            Some(TableStyleRef { id: "TableGrid".to_string(), row_band: 1, col_band: 1 })
+        },
+        look: TableLook { first_row: first_row_header, last_row: false, first_column: false, last_column: false, no_hband: borderless, no_vband: true },
         autofit: None,
         floating: None,
         ..FlowTable::default()
     };
-    table.apply_style(&ctx.styles);
+    if !borderless {
+        table.apply_style(&ctx.styles);
+    }
     Block::Table(table)
 }
 

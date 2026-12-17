@@ -67,6 +67,8 @@ pub(super) fn is_document_frontmatter_key(key: &str) -> bool {
         "classification_contact" | "contact" | "valid_until" | "label_placement" |
         "classification_placement" | "label_on_cover" | "classification_on_cover" |
         "show_label_on_cover" |
+        "document_profile" | "indent_paragraphs" | "hanging_indent" | "cover" | "date" |
+        "vars_file" | "vars_files" | "target" | "targets" |
         "機密区分" | "秘密度" | "機密レベル" | "分類" | "格付" | "取扱制限" |
         "配布範囲" | "配布先" | "共有範囲" | "配布目的" | "利用目的" | "目的" |
         "取扱注意" | "取扱条件" | "注意事項" | "管理部門" | "文書管理部門" |
@@ -482,6 +484,310 @@ pub(super) fn apply_frontmatter(fm: &str, doc: &mut FlowDocument, ctx: &mut Pars
     if let Some(tc) = map.get("track_changes") {
         doc.track_changes = parse_bool(tc);
     }
+
+    if let Some(v) = map.get("indent_paragraphs") {
+        ctx.indent_paragraphs = Some(parse_bool(v));
+    }
+    if let Some(v) = map.get("hanging_indent") {
+        ctx.hanging_indent = Some(parse_bool(v));
+    }
+    if let Some(v) = map.get("cover") {
+        ctx.cover = parse_bool(v);
+    }
+    if let Some(v) = map.get("date")
+        && !v.is_empty()
+    {
+        ctx.doc_date = Some(v.clone());
+    }
+    ctx.has_explicit_footer = has_explicit_footer;
+
+    let profile_name = map
+        .get("document_profile")
+        .or_else(|| map.get("style_set"))
+        .map(|s| s.trim().to_ascii_lowercase().replace('-', "_"));
+    if matches!(
+        profile_name.as_deref(),
+        Some("gov_cabinet" | "cabinet" | "koubunsho" | "公文書" | "閣議決定")
+    ) {
+        let has_explicit_margins = [
+            "margins",
+            "page.margins",
+            "margins.top",
+            "page.margins.top",
+            "margin_top",
+            "margins.bottom",
+            "page.margins.bottom",
+            "margin_bottom",
+            "margins.left",
+            "page.margins.left",
+            "margin_left",
+            "margins.right",
+            "page.margins.right",
+            "margin_right",
+        ]
+        .iter()
+        .any(|k| map.contains_key(*k));
+        let has_explicit_font = map.contains_key("font") || map.contains_key("font_family");
+        let has_explicit_ea_font = map.contains_key("east_asian_font");
+        let has_explicit_font_size = map.contains_key("font_size");
+        apply_gov_cabinet_profile(
+            doc,
+            ctx,
+            has_explicit_margins,
+            has_explicit_font,
+            has_explicit_ea_font,
+            has_explicit_font_size,
+        );
+    }
+}
+
+#[inline(never)]
+fn apply_gov_cabinet_profile(
+    doc: &mut FlowDocument,
+    ctx: &mut ParseContext<'_>,
+    has_explicit_margins: bool,
+    has_explicit_font: bool,
+    has_explicit_ea_font: bool,
+    has_explicit_font_size: bool,
+) {
+    use ibis_doc_model::{FlowStyle, LineHeight, StyleKind};
+    ctx.gov_cabinet = true;
+    if !has_explicit_margins {
+        let m = (25.0 * EMU_PER_MM as f64).round() as Emu;
+        doc.page.top = m;
+        doc.page.bottom = m;
+        doc.page.left = m;
+        doc.page.right = m;
+    }
+
+    let mincho = "BIZ UDMincho";
+    let gothic = "BIZ UDGothic";
+    if !has_explicit_font {
+        ctx.styles.defaults_run.font = Some(mincho.to_string());
+        ctx.styles.defaults_run.h_ansi_font = Some(mincho.to_string());
+    }
+    if !has_explicit_font && !has_explicit_ea_font {
+        ctx.styles.defaults_run.east_asian_font = Some(mincho.to_string());
+    }
+    if !has_explicit_font_size {
+        ctx.styles.defaults_run.size = Some(1050);
+        ctx.styles.defaults_run.cs_size = Some(1050);
+    }
+
+    if let Some(normal_id) = ctx.styles.default_paragraph.clone()
+        && let Some(st) = ctx.styles.styles.get_mut(&normal_id)
+    {
+        if !has_explicit_font {
+            st.run.font = Some(mincho.to_string());
+            st.run.h_ansi_font = Some(mincho.to_string());
+        }
+        if !has_explicit_font && !has_explicit_ea_font {
+            st.run.east_asian_font = Some(mincho.to_string());
+        }
+        if !has_explicit_font_size {
+            st.run.size = Some(1050);
+            st.run.cs_size = Some(1050);
+        }
+        st.run.color = Some(Rgb::BLACK);
+        st.para.after = Some(0);
+        st.para.line = Some(LineHeight::Auto(276));
+    }
+
+    for level in 1u8..=6 {
+        let style_id = ctx.ensure_heading_style(level);
+        if let Some(st) = ctx.styles.styles.get_mut(&style_id) {
+            let size_hp = match level {
+                1 => 1400,
+                2 => 1200,
+                3 => 1100,
+                _ => 1050,
+            };
+            let (before_pt, after_pt) = match level {
+                1 => (14, 6),
+                2 => (10, 4),
+                3 => (8, 2),
+                _ => (4, 2),
+            };
+            st.run.font = Some(gothic.to_string());
+            st.run.h_ansi_font = Some(gothic.to_string());
+            st.run.east_asian_font = Some(gothic.to_string());
+            st.run.bold = Some(true);
+            st.run.color = Some(Rgb::BLACK);
+            st.run.size = Some(size_hp);
+            st.run.cs_size = Some(size_hp);
+            st.para.before = Some(before_pt * EMU_PER_PT);
+            st.para.after = Some(after_pt * EMU_PER_PT);
+            st.para.keep_next = Some(true);
+            st.para.keep_lines = Some(true);
+        }
+    }
+
+    let fn_id = ctx
+        .styles
+        .paragraph_style_named("footnote text")
+        .map(str::to_string)
+        .unwrap_or_else(|| "FootnoteText".to_string());
+    let fn_style = ctx
+        .styles
+        .styles
+        .entry(fn_id)
+        .or_insert_with(|| FlowStyle {
+            name: "footnote text".to_string(),
+            kind: StyleKind::Paragraph,
+            based_on: ctx.styles.default_paragraph.clone(),
+            next: None,
+            quick: false,
+            ui_priority: Some(99),
+            auto_update: false,
+            conditional: Vec::new(),
+            num_id: None,
+            para: ParaFormat::default(),
+            run: RunFormat::default(),
+        });
+    fn_style.run.font = Some(mincho.to_string());
+    fn_style.run.h_ansi_font = Some(mincho.to_string());
+    fn_style.run.east_asian_font = Some(mincho.to_string());
+    fn_style.run.size = Some(850);
+    fn_style.run.cs_size = Some(850);
+    fn_style.run.color = Some(Rgb::BLACK);
+    fn_style.para.left = Some(10 * EMU_PER_PT);
+    fn_style.para.first_line = Some(-10 * EMU_PER_PT);
+    fn_style.para.after = Some(2 * EMU_PER_PT);
+}
+
+#[inline(never)]
+fn japanese_hanging_indent_emu(text: &str) -> Option<Emu> {
+    if text.starts_with("（注）") || text.starts_with("(注)") {
+        return Some((31.5 * EMU_PER_PT as f64).round() as Emu);
+    }
+    let mut chars = text.chars();
+    let first = chars.next()?;
+    if matches!(first, '○' | '●' | '・' | '※') {
+        return Some((10.5 * EMU_PER_PT as f64).round() as Emu);
+    }
+    if ('①'..='⑳').contains(&first) {
+        return Some(16 * EMU_PER_PT);
+    }
+    if matches!(first, '（' | '(') {
+        let mut digit_count = 0usize;
+        for ch in chars {
+            if ch.is_ascii_digit() || ('０'..='９').contains(&ch) {
+                digit_count += 1;
+                if digit_count > 3 {
+                    break;
+                }
+            } else if matches!(ch, '）' | ')') && digit_count > 0 {
+                return Some(26 * EMU_PER_PT);
+            } else {
+                break;
+            }
+        }
+    }
+    if ('ア'..='ン').contains(&first)
+        && let Some(second) = text.chars().nth(1)
+        && matches!(second, '　' | ' ')
+    {
+        return Some(16 * EMU_PER_PT);
+    }
+    None
+}
+
+#[inline(never)]
+pub(super) fn apply_gov_cabinet_indentation(
+    blocks: &mut [Block],
+    styles: &FlowStyles,
+    indent_body: bool,
+    hanging: bool,
+) {
+    let body_indent = (10.5 * EMU_PER_PT as f64).round() as Emu;
+    for block in blocks {
+        let Block::Paragraph(p) = block else { continue };
+        if p.style != styles.default_paragraph
+            || p.list.is_some()
+            || p.direct.left.is_some()
+            || p.direct.first_line.is_some()
+            || matches!(p.direct.align, Some(FlowAlign::Center | FlowAlign::Right))
+            || p.field_start.is_some()
+            || p.field_end
+            || p.runs
+                .iter()
+                .any(|r| matches!(r.kind, FlowRunKind::PageBreak | FlowRunKind::ColumnBreak))
+        {
+            continue;
+        }
+        let visible = anchors::visible_text(p);
+        let trimmed = visible.trim_start_matches([' ', '\t']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        if hanging && let Some(hang) = japanese_hanging_indent_emu(trimmed) {
+            p.direct.left = Some(hang);
+            p.direct.first_line = Some(-hang);
+            p.resolve(styles);
+        } else if indent_body
+            && !trimmed.starts_with(['　', '[', '(', '（', '<'])
+        {
+            p.direct.first_line = Some(body_indent);
+            p.resolve(styles);
+        }
+    }
+}
+
+#[inline(never)]
+pub(super) fn build_gov_cabinet_cover_blocks(doc: &FlowDocument, ctx: &mut ParseContext<'_>) -> Vec<Block> {
+    let Some(title) = doc.properties.title.as_deref().filter(|s| !s.trim().is_empty()) else {
+        return Vec::new();
+    };
+    let gothic = "BIZ UDGothic";
+    let mut out = Vec::new();
+    let make_center_p = |text: &str, size_hp: u32, bold: bool, before_pt: i64, after_pt: i64, ctx: &mut ParseContext<'_>| {
+        let mut run = FlowRun::new(FlowRunKind::Text(text.to_string()), FlowRunStyle::default());
+        run.format = RunFormat {
+            font: Some(gothic.to_string()),
+            h_ansi_font: Some(gothic.to_string()),
+            east_asian_font: Some(gothic.to_string()),
+            bold: bold.then_some(true),
+            size: Some(size_hp),
+            cs_size: Some(size_hp),
+            color: Some(Rgb::BLACK),
+            ..RunFormat::default()
+        };
+        let mut p = FlowParagraph {
+            id: ctx.fresh_id(),
+            style: ctx.styles.default_paragraph.clone(),
+            direct: ParaFormat {
+                align: Some(FlowAlign::Center),
+                before: Some(before_pt * EMU_PER_PT),
+                after: Some(after_pt * EMU_PER_PT),
+                ..ParaFormat::default()
+            },
+            runs: vec![run],
+            ..FlowParagraph::default()
+        };
+        p.resolve(&ctx.styles);
+        Block::Paragraph(p)
+    };
+
+    out.push(make_center_p(title.trim(), 2000, true, 120, 12, ctx));
+    if let Some(sub) = doc.properties.subject.as_deref().filter(|s| !s.trim().is_empty()) {
+        out.push(make_center_p(sub.trim(), 1300, false, 6, 18, ctx));
+    }
+    let doc_date = ctx.doc_date.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    if let Some(date) = doc_date {
+        out.push(make_center_p(&date, 1100, false, 72, 6, ctx));
+    }
+    if let Some(author) = doc.properties.creator.as_deref().filter(|s| !s.trim().is_empty()) {
+        out.push(make_center_p(author.trim(), 1100, false, 6, 12, ctx));
+    }
+    let mut pb = FlowParagraph {
+        id: ctx.fresh_id(),
+        style: ctx.styles.default_paragraph.clone(),
+        runs: vec![FlowRun::new(FlowRunKind::PageBreak, FlowRunStyle::default())],
+        ..FlowParagraph::default()
+    };
+    pb.resolve(&ctx.styles);
+    out.push(Block::Paragraph(pb));
+    out
 }
 
 pub(super) fn build_classification_docx_paragraph(

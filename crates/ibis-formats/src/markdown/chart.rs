@@ -5,96 +5,596 @@ use super::*;
 // Native Office Chart block (` ```chart `)
 // ============================================================================
 
+#[derive(Clone, Default)]
+struct ChartDataLabelSpec {
+    show_value: bool,
+    show_percent: bool,
+    show_category: bool,
+    show_series_name: bool,
+    position: Option<LabelPosition>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct ChartFenceOptions {
+    series_colors: Vec<Option<Rgb>>,
+    palette: Vec<Rgb>,
+    data_labels: Option<ChartDataLabelSpec>,
+    legend: Option<Option<Side>>,
+    y_range: Option<(Option<f64>, Option<f64>)>,
+    y2_range: Option<(Option<f64>, Option<f64>)>,
+    combo_counts: Option<(usize, usize)>,
+}
+
+fn json_val_to_string(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::String(s) => Some(s.trim().to_string()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn json_val_to_f64(v: &serde_json::Value) -> Option<f64> {
+    match v {
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+fn parse_label_position(s: &str) -> Option<LabelPosition> {
+    match s.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+        "center" | "ctr" => Some(LabelPosition::Center),
+        "outside" | "outside-end" | "out-end" => Some(LabelPosition::OutsideEnd),
+        "inside" | "inside-end" | "in-end" => Some(LabelPosition::InsideEnd),
+        "inside-base" | "in-base" => Some(LabelPosition::InsideBase),
+        "above" | "top" | "t" => Some(LabelPosition::Above),
+        "below" | "bottom" | "b" => Some(LabelPosition::Below),
+        "left" | "l" => Some(LabelPosition::Left),
+        "right" | "r" => Some(LabelPosition::Right),
+        "best-fit" | "auto" => Some(LabelPosition::BestFit),
+        _ => None,
+    }
+}
+
+fn parse_legend_option(v: &serde_json::Value) -> Option<Option<Side>> {
+    match v {
+        serde_json::Value::Bool(false) => Some(None),
+        serde_json::Value::Bool(true) => Some(Some(Side::Bottom)),
+        serde_json::Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "none" | "off" | "false" | "hidden" | "hide" => Some(None),
+            "top" | "t" => Some(Some(Side::Top)),
+            "bottom" | "b" => Some(Some(Side::Bottom)),
+            "left" | "l" => Some(Some(Side::Left)),
+            "right" | "r" => Some(Some(Side::Right)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn parse_axis_range_pair(v: &serde_json::Value) -> Option<(Option<f64>, Option<f64>)> {
+    let arr = v.as_array()?;
+    let min = arr.first().and_then(json_val_to_f64);
+    let max = arr.get(1).and_then(json_val_to_f64);
+    if min.is_some() || max.is_some() {
+        Some((min, max))
+    } else {
+        None
+    }
+}
+
+struct ParsedChartSeriesItem {
+    name: String,
+    values: Vec<Option<Number>>,
+    is_line: Option<bool>,
+    secondary_axis: bool,
+    color: Option<Rgb>,
+}
+
+fn parse_chart_series_array(arr: &[serde_json::Value]) -> Vec<ParsedChartSeriesItem> {
+    let mut out = Vec::new();
+    for item in arr {
+        match item {
+            serde_json::Value::Object(obj) => {
+                if let Some(vals_v) = obj.get("values").and_then(|v| v.as_array()) {
+                    let name = obj
+                        .get("name")
+                        .or_else(|| obj.get("label"))
+                        .and_then(json_val_to_string)
+                        .unwrap_or_default();
+                    let values = vals_v.iter().map(|x| json_val_to_f64(x).map(Number)).collect();
+                    let is_line = obj
+                        .get("type")
+                        .or_else(|| obj.get("kind"))
+                        .and_then(|v| v.as_str())
+                        .and_then(|t| match t.trim().to_ascii_lowercase().as_str() {
+                            "line" => Some(true),
+                            "bar" | "column" | "col" => Some(false),
+                            _ => None,
+                        });
+                    let secondary_axis = obj
+                        .get("y2")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                        || obj
+                            .get("axis")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|a| {
+                                matches!(
+                                    a.trim().to_ascii_lowercase().as_str(),
+                                    "secondary" | "right" | "y2" | "2"
+                                )
+                            });
+                    let color = obj.get("color").and_then(|v| v.as_str()).and_then(parse_hex_rgb);
+                    out.push(ParsedChartSeriesItem {
+                        name,
+                        values,
+                        is_line,
+                        secondary_axis,
+                        color,
+                    });
+                } else if obj.len() == 1
+                    && let Some((k, v)) = obj.iter().next()
+                    && let Some(vals_v) = v.as_array()
+                {
+                    let values = vals_v.iter().map(|x| json_val_to_f64(x).map(Number)).collect();
+                    out.push(ParsedChartSeriesItem {
+                        name: k.trim().to_string(),
+                        values,
+                        is_line: None,
+                        secondary_axis: false,
+                        color: None,
+                    });
+                }
+            }
+            serde_json::Value::String(s) => {
+                if let Some((name, values)) = parse_yaml_series_item(s) {
+                    out.push(ParsedChartSeriesItem {
+                        name,
+                        values,
+                        is_line: None,
+                        secondary_axis: false,
+                        color: None,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+struct ParsedChartBlockSpec {
+    kind: NewChartKind,
+    title: Option<String>,
+    size: EmuSize,
+    categories: Vec<String>,
+    parsed_series: Vec<ParsedChartSeriesItem>,
+    opts: ChartFenceOptions,
+}
+
+fn parse_chart_spec_from_map(map: &serde_json::Map<String, serde_json::Value>) -> ParsedChartBlockSpec {
+    let mut kind = NewChartKind::ClusteredColumn;
+    let mut title = None;
+    let mut size = DEFAULT_CHART_SIZE;
+    let mut categories = Vec::new();
+    let mut parsed_series = Vec::new();
+    let mut opts = ChartFenceOptions::default();
+
+    if let Some(v) = map.get("type").or_else(|| map.get("kind")).or_else(|| map.get("chart")).and_then(|v| v.as_str()) {
+        kind = parse_chart_kind(v);
+    }
+    if let Some(t) = map.get("title").and_then(json_val_to_string).filter(|s| !s.is_empty()) {
+        title = Some(t);
+    }
+    if let Some(w_val) = map.get("width").and_then(json_val_to_string)
+        && let Some(w) = parse_length_emu(&w_val, UnitlessLength::Millimeters)
+    {
+        size.width = w.max(EMU_PER_INCH);
+    }
+    if let Some(h_val) = map.get("height").and_then(json_val_to_string)
+        && let Some(h) = parse_length_emu(&h_val, UnitlessLength::Millimeters)
+    {
+        size.height = h.max(EMU_PER_INCH);
+    }
+    if let Some(cats_v) = map
+        .get("categories")
+        .or_else(|| map.get("labels"))
+        .or_else(|| map.get("x"))
+    {
+        match cats_v {
+            serde_json::Value::Array(arr) => {
+                categories = arr.iter().filter_map(json_val_to_string).collect();
+            }
+            serde_json::Value::String(s) => {
+                categories = parse_yaml_string_list(s);
+            }
+            _ => {}
+        }
+    }
+    if let Some(series_v) = map.get("series").or_else(|| map.get("data")).and_then(|v| v.as_array()) {
+        parsed_series = parse_chart_series_array(series_v);
+    }
+    if let Some(dl_v) = map
+        .get("data_labels")
+        .or_else(|| map.get("show_values"))
+        .or_else(|| map.get("show_data"))
+    {
+        let mut spec = ChartDataLabelSpec::default();
+        let mut enabled = true;
+        match dl_v {
+            serde_json::Value::Bool(true) => {
+                spec.show_value = true;
+            }
+            serde_json::Value::Bool(false) => enabled = false,
+            serde_json::Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "false" | "off" | "none" => enabled = false,
+                "percent" | "pct" => spec.show_percent = true,
+                "both" | "all" => {
+                    spec.show_value = true;
+                    spec.show_percent = true;
+                }
+                "category" | "cat" => spec.show_category = true,
+                _ => spec.show_value = true,
+            },
+            _ => enabled = false,
+        }
+        if enabled {
+            if map.get("show_percent").and_then(|v| v.as_bool()) == Some(true) {
+                spec.show_percent = true;
+            }
+            if let Some(pos) = map
+                .get("label_position")
+                .or_else(|| map.get("data_label_position"))
+                .and_then(|v| v.as_str())
+                .and_then(parse_label_position)
+            {
+                spec.position = Some(pos);
+            }
+            opts.data_labels = Some(spec);
+        }
+    }
+    if let Some(lv) = map.get("legend") {
+        opts.legend = parse_legend_option(lv);
+    }
+    if let Some(cv) = map.get("colors").or_else(|| map.get("palette")).and_then(|v| v.as_array()) {
+        opts.palette = cv.iter().filter_map(|v| v.as_str()).filter_map(parse_hex_rgb).collect();
+    }
+    let mut y_r = map.get("y_range").and_then(parse_axis_range_pair).unwrap_or((None, None));
+    if let Some(ymin) = map.get("y_min").and_then(json_val_to_f64) {
+        y_r.0 = Some(ymin);
+    }
+    if let Some(ymax) = map.get("y_max").and_then(json_val_to_f64) {
+        y_r.1 = Some(ymax);
+    }
+    if y_r.0.is_some() || y_r.1.is_some() {
+        opts.y_range = Some(y_r);
+    }
+    let mut y2_r = map.get("y2_range").and_then(parse_axis_range_pair).unwrap_or((None, None));
+    if let Some(ymin) = map.get("y2_min").and_then(json_val_to_f64) {
+        y2_r.0 = Some(ymin);
+    }
+    if let Some(ymax) = map.get("y2_max").and_then(json_val_to_f64) {
+        y2_r.1 = Some(ymax);
+    }
+    if y2_r.0.is_some() || y2_r.1.is_some() {
+        opts.y2_range = Some(y2_r);
+    }
+
+    ParsedChartBlockSpec {
+        kind,
+        title,
+        size,
+        categories,
+        parsed_series,
+        opts,
+    }
+}
+
+fn finalize_combo_chart_series(
+    kind: &mut NewChartKind,
+    parsed_series: &mut Vec<ParsedChartSeriesItem>,
+    opts: &mut ChartFenceOptions,
+) {
+    let any_line = parsed_series.iter().any(|s| s.is_line == Some(true));
+    let any_bar = parsed_series.iter().any(|s| s.is_line == Some(false));
+    let any_secondary = parsed_series.iter().any(|s| s.secondary_axis) || opts.y2_range.is_some();
+    if matches!(
+        *kind,
+        NewChartKind::ComboColumnLine | NewChartKind::ComboColumnLineSecondaryAxis
+    ) || (any_line
+        && (any_bar
+            || !matches!(
+                *kind,
+                NewChartKind::Line | NewChartKind::StackedLine | NewChartKind::PercentStackedLine
+            )))
+    {
+        if any_secondary {
+            *kind = NewChartKind::ComboColumnLineSecondaryAxis;
+        } else if !matches!(
+            *kind,
+            NewChartKind::ComboColumnLine | NewChartKind::ComboColumnLineSecondaryAxis
+        ) {
+            *kind = NewChartKind::ComboColumnLine;
+        }
+    }
+
+    if matches!(
+        *kind,
+        NewChartKind::ComboColumnLine | NewChartKind::ComboColumnLineSecondaryAxis
+    ) && parsed_series.len() >= 2
+    {
+        let items = std::mem::take(parsed_series);
+        let explicit_types = items.iter().any(|s| s.is_line.is_some());
+        let mut bars = Vec::new();
+        let mut lines = Vec::new();
+        if explicit_types {
+            for s in items {
+                if s.is_line == Some(true) {
+                    lines.push(s);
+                } else {
+                    bars.push(s);
+                }
+            }
+        } else {
+            let split_at = items.len() - 1;
+            let mut it = items.into_iter();
+            bars.extend(it.by_ref().take(split_at));
+            lines.extend(it);
+        }
+        if !bars.is_empty() && !lines.is_empty() {
+            opts.combo_counts = Some((bars.len(), lines.len()));
+            *parsed_series = bars;
+            parsed_series.extend(lines);
+        } else if bars.is_empty() {
+            *kind = NewChartKind::Line;
+            *parsed_series = lines;
+        } else {
+            *kind = NewChartKind::ClusteredColumn;
+            *parsed_series = bars;
+        }
+    }
+    opts.series_colors = parsed_series.iter().map(|s| s.color).collect();
+}
+
+/// Build and register an editable native PPTX chart directly from a structured YAML `Value`
+/// (e.g. a composite `policy-sheet` cell with `chart:`).
+pub(super) fn emit_chart_from_yaml_value(
+    val: &serde_json::Value,
+    frame: EmuRect,
+    slide_id: ibis_doc_model::SlideId,
+    presentation: &mut Presentation,
+    source: &mut crate::save::Source,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Result<Option<Shape>, Error> {
+    let Some(map) = val.as_object() else {
+        return Ok(None);
+    };
+    let mut parsed = parse_chart_spec_from_map(map);
+    if parsed.parsed_series.is_empty() {
+        return Ok(None);
+    }
+    finalize_combo_chart_series(&mut parsed.kind, &mut parsed.parsed_series, &mut parsed.opts);
+
+    let temp_series: Vec<Series> = parsed
+        .parsed_series
+        .iter()
+        .map(|s| Series {
+            name: s.name.clone(),
+            categories: parsed.categories.clone(),
+            values: s.values.clone(),
+            x_values: Vec::new(),
+            bubble_sizes: Vec::new(),
+            format: "General".to_string(),
+            has_format: false,
+            fill: Fill::None,
+            stroke: None,
+            has_outline: false,
+            marker: None,
+            explosion: 0,
+            inner_shadow: None,
+            point_fills: Vec::new(),
+            point_strokes: Vec::new(),
+            point_explosions: Vec::new(),
+            labels: None,
+            trendline: None,
+            error_bars: None,
+            bubble_3d: false,
+        })
+        .collect();
+    let temp_chart = Chart {
+        groups: vec![ChartGroup {
+            kind: ChartType::Bar {
+                horizontal: false,
+                gap_width: 150,
+                overlap: 0,
+            },
+            of_pie: None,
+            grouping: Grouping::Standard,
+            series: temp_series,
+            axes: Vec::new(),
+            three_d: None,
+        }],
+        ..Chart::empty()
+    };
+    let chart_data = crate::save::pptx_chart_data::workbook_from_chart(&temp_chart)?;
+    let wb_pres = crate::read(&chart_data.workbook)?;
+
+    let sid = fresh_shape_id();
+    let mut chart_shape = source.new_chart_kind(presentation, slide_id, sid, frame, parsed.kind)?;
+    if let ShapeKind::Chart(cbox) = &mut chart_shape.kind {
+        let mut chart = (**cbox).clone();
+        if let Some((bar_cnt, line_cnt)) = parsed.opts.combo_counts
+            && chart.groups.len() >= 2
+        {
+            for (g_idx, want) in [bar_cnt, line_cnt].into_iter().enumerate() {
+                let g = &mut chart.groups[g_idx];
+                if !g.series.is_empty() {
+                    while g.series.len() < want {
+                        let mut extra = g.series.last().cloned().expect("group series");
+                        extra.point_fills.clear();
+                        g.series.push(extra);
+                    }
+                    g.series.truncate(want.max(1));
+                }
+            }
+        }
+        chart = crate::save::pptx_chart_data::chart_from_data(&chart, &wb_pres, &chart_data.series);
+        if let Some(t) = &parsed.title {
+            chart.title = match chart.title.take() {
+                Some(mut existing) => {
+                    existing.text = t.clone();
+                    Some(existing)
+                }
+                None => Some(ChartTitle {
+                    text: t.clone(),
+                    style: ChartText::default(),
+                    at: None,
+                }),
+            };
+        }
+        apply_chart_fence_options(&mut chart, &parsed.opts, parsed.categories.len());
+        source.set_chart_data(sid, chart.clone(), chart_data);
+        *cbox = Box::new(chart);
+    }
+    Ok(Some(chart_shape))
+}
+
 pub(super) fn build_chart_block(content: &str, ctx: &mut ParseContext<'_>) -> Result<Block, Error> {
     let mut kind = NewChartKind::ClusteredColumn;
     let mut title: Option<String> = None;
     let mut size = DEFAULT_CHART_SIZE;
     let mut categories: Vec<String> = Vec::new();
-    let mut series_list: Vec<(String, Vec<Option<Number>>)> = Vec::new();
-    let mut csv_lines: Vec<&str> = Vec::new();
+    let mut parsed_series: Vec<ParsedChartSeriesItem> = Vec::new();
+    let mut opts = ChartFenceOptions::default();
 
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("- ") {
-            // YAML series item: `- name: 2025, values: [10, 20, 30]` or `- 2025: [10, 20, 30]`
-            if let Some((sname, svals)) = parse_yaml_series_item(rest) {
-                series_list.push((sname, svals));
+    // Try structured YAML mapping first (`serde_saphyr`), keeping compatibility with line/CSV fallback.
+    if let Ok(serde_json::Value::Object(map)) = serde_saphyr::from_str::<serde_json::Value>(content) {
+        let spec = parse_chart_spec_from_map(&map);
+        kind = spec.kind;
+        title = spec.title;
+        size = spec.size;
+        categories = spec.categories;
+        parsed_series = spec.parsed_series;
+        opts = spec.opts;
+    }
+
+    // Line-by-line + CSV fallback (handles `- name: X, values: [..]` without `{}` or CSV bodies).
+    if parsed_series.is_empty() {
+        let mut csv_lines: Vec<&str> = Vec::new();
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-        }
-        if let Some((k, v)) = trimmed.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
-            let val = v.trim();
-            match key.as_str() {
-                "type" | "kind" | "chart" => {
-                    kind = parse_chart_kind(val);
+            if let Some(rest) = trimmed.strip_prefix("- ") {
+                if let Some((sname, svals)) = parse_yaml_series_item(rest) {
+                    parsed_series.push(ParsedChartSeriesItem {
+                        name: sname,
+                        values: svals,
+                        is_line: None,
+                        secondary_axis: false,
+                        color: None,
+                    });
                     continue;
                 }
-                "title" => {
-                    let t = unquote_yaml(val);
-                    if !t.is_empty() {
-                        title = Some(t);
+            }
+            if let Some((k, v)) = trimmed.split_once(':') {
+                let key = k.trim().to_ascii_lowercase();
+                let val = v.trim();
+                match key.as_str() {
+                    "type" | "kind" | "chart" => {
+                        kind = parse_chart_kind(val);
+                        continue;
                     }
-                    continue;
-                }
-                "width" => {
-                    if let Some(w) = parse_length_emu(val, UnitlessLength::Millimeters) {
-                        size.width = w.max(EMU_PER_INCH);
+                    "title" => {
+                        let t = unquote_yaml(val);
+                        if !t.is_empty() {
+                            title = Some(t);
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                "height" => {
-                    if let Some(h) = parse_length_emu(val, UnitlessLength::Millimeters) {
-                        size.height = h.max(EMU_PER_INCH);
+                    "width" => {
+                        if let Some(w) = parse_length_emu(val, UnitlessLength::Millimeters) {
+                            size.width = w.max(EMU_PER_INCH);
+                        }
+                        continue;
                     }
-                    continue;
+                    "height" => {
+                        if let Some(h) = parse_length_emu(val, UnitlessLength::Millimeters) {
+                            size.height = h.max(EMU_PER_INCH);
+                        }
+                        continue;
+                    }
+                    "categories" | "labels" | "x" => {
+                        if categories.is_empty() {
+                            categories = parse_yaml_string_list(val);
+                        }
+                        continue;
+                    }
+                    "series" | "data" | "legend" | "colors" | "palette" | "data_labels" | "show_values"
+                    | "label_position" | "y_range" | "y_min" | "y_max" | "y2_range" | "y2_min" | "y2_max"
+                    | "badge" | "trend" | "trend_label" | "unit" | "y_unit" | "note" | "source" | "callout" => {
+                        continue;
+                    }
+                    _ => {}
                 }
-                "categories" | "labels" | "x" => {
-                    categories = parse_yaml_string_list(val);
-                    continue;
-                }
-                "series" | "data" => {
-                    continue;
-                }
-                _ => {}
+            }
+            if trimmed.contains(',') {
+                csv_lines.push(trimmed);
             }
         }
-        if trimmed.contains(',') {
-            csv_lines.push(trimmed);
-        }
-    }
 
-    // If CSV lines were provided instead of YAML `series:`, parse them.
-    if series_list.is_empty() && !csv_lines.is_empty() {
-        let rows: Vec<Vec<String>> = csv_lines
-            .iter()
-            .map(|l| l.split(',').map(|c| unquote_yaml(c.trim())).collect())
-            .collect();
-        if rows.len() >= 2 && rows[0].len() >= 2 {
-            let header = &rows[0];
-            categories = rows[1..]
+        if parsed_series.is_empty() && !csv_lines.is_empty() {
+            let rows: Vec<Vec<String>> = csv_lines
                 .iter()
-                .map(|r| r.first().cloned().unwrap_or_default())
+                .map(|l| l.split(',').map(|c| unquote_yaml(c.trim())).collect())
                 .collect();
-            for col in 1..header.len() {
-                let name = header[col].clone();
-                let values = rows[1..]
+            if rows.len() >= 2 && rows[0].len() >= 2 {
+                let header = &rows[0];
+                categories = rows[1..]
                     .iter()
-                    .map(|r| {
-                        r.get(col)
-                            .and_then(|s| s.trim().parse::<f64>().ok())
-                            .map(Number)
-                    })
+                    .map(|r| r.first().cloned().unwrap_or_default())
                     .collect();
-                series_list.push((name, values));
+                for col in 1..header.len() {
+                    let name = header[col].clone();
+                    let values = rows[1..]
+                        .iter()
+                        .map(|r| r.get(col).and_then(|s| s.trim().parse::<f64>().ok()).map(Number))
+                        .collect();
+                    parsed_series.push(ParsedChartSeriesItem {
+                        name,
+                        values,
+                        is_line: None,
+                        secondary_axis: false,
+                        color: None,
+                    });
+                }
             }
         }
     }
 
-    build_chart_block_from_spec(kind, title, size, categories, series_list, &[], false, None, None, content, ctx)
+    finalize_combo_chart_series(&mut kind, &mut parsed_series, &mut opts);
+    let series_list = parsed_series
+        .into_iter()
+        .map(|s| (s.name, s.values))
+        .collect();
+
+    build_chart_block_from_spec(
+        kind,
+        title,
+        size,
+        categories,
+        series_list,
+        &[],
+        false,
+        None,
+        None,
+        Some(&opts),
+        content,
+        ctx,
+    )
 }
 
 /// `pie showData` labels the slices. A mix of `bar` and `line` becomes one
@@ -230,6 +730,163 @@ pub(super) fn chart_value_range(chart: &Chart) -> Option<(f64, f64)> {
     Some((axis.min?.0, axis.max?.0))
 }
 
+/// Infer `NewChartKind` from a parsed or table-derived `Chart` model.
+pub(super) fn infer_new_chart_kind(chart: &Chart) -> NewChartKind {
+    if chart.groups.len() >= 2 {
+        let g0 = &chart.groups[0];
+        let g1 = &chart.groups[1];
+        if matches!(g0.kind, ChartType::Bar { horizontal: false, .. })
+            && matches!(g1.kind, ChartType::Line)
+        {
+            let has_two_val_axes = chart
+                .axes
+                .iter()
+                .filter(|a| a.kind == AxisKind::Value)
+                .count()
+                >= 2;
+            let diff_val_axis = !g0.axes.is_empty()
+                && !g1.axes.is_empty()
+                && g0.axes.get(1) != g1.axes.get(1);
+            return if has_two_val_axes || diff_val_axis {
+                NewChartKind::ComboColumnLineSecondaryAxis
+            } else {
+                NewChartKind::ComboColumnLine
+            };
+        }
+        if matches!(g0.kind, ChartType::Area)
+            && matches!(g1.kind, ChartType::Bar { horizontal: false, .. })
+        {
+            return NewChartKind::ComboAreaColumn;
+        }
+    }
+    match chart.groups.as_slice() {
+        [group] => match (group.kind, group.grouping) {
+            (ChartType::Pie { .. }, _) => NewChartKind::Pie,
+            (ChartType::Doughnut { .. }, _) => NewChartKind::Doughnut,
+            (ChartType::Bar { horizontal: true, .. }, Grouping::PercentStacked) => {
+                NewChartKind::PercentStackedBar
+            }
+            (ChartType::Bar { horizontal: true, .. }, Grouping::Stacked) => {
+                NewChartKind::StackedBar
+            }
+            (ChartType::Bar { horizontal: true, .. }, _) => NewChartKind::ClusteredBar,
+            (ChartType::Bar { horizontal: false, .. }, Grouping::PercentStacked) => {
+                NewChartKind::PercentStackedColumn
+            }
+            (ChartType::Bar { horizontal: false, .. }, Grouping::Stacked) => {
+                NewChartKind::StackedColumn
+            }
+            (ChartType::Bar { horizontal: false, .. }, _) => NewChartKind::ClusteredColumn,
+            (ChartType::Line, Grouping::PercentStacked) => NewChartKind::PercentStackedLine,
+            (ChartType::Line, Grouping::Stacked) => NewChartKind::StackedLine,
+            (ChartType::Line, _) => NewChartKind::Line,
+            (ChartType::Area, Grouping::PercentStacked) => NewChartKind::PercentStackedArea,
+            (ChartType::Area, Grouping::Stacked) => NewChartKind::StackedArea,
+            (ChartType::Area, _) => NewChartKind::Area,
+            (ChartType::Radar { .. }, _) => NewChartKind::Radar,
+            (ChartType::Scatter { .. }, _) => NewChartKind::Scatter,
+            _ => NewChartKind::ClusteredColumn,
+        },
+        _ => NewChartKind::ClusteredColumn,
+    }
+}
+
+/// Match each template group's series slot count to `src` before calling
+/// `chart_from_data` so multi-group combo charts assign series to the right group.
+pub(super) fn prepare_chart_group_sizes(template: &mut Chart, src: &Chart) {
+    if template.groups.len() != src.groups.len() || src.groups.len() <= 1 {
+        return;
+    }
+    for (dst_g, src_g) in template.groups.iter_mut().zip(&src.groups) {
+        let want = src_g.series.len().max(1);
+        if dst_g.series.is_empty() {
+            continue;
+        }
+        while dst_g.series.len() < want {
+            let mut extra = dst_g.series.last().cloned().expect("template group series");
+            extra.point_fills.clear();
+            extra.point_strokes.clear();
+            extra.point_explosions.clear();
+            if let Some(labels) = extra.labels.as_mut() {
+                labels.points.clear();
+            }
+            dst_g.series.push(extra);
+        }
+        dst_g.series.truncate(want);
+    }
+}
+
+/// Propagate labels, explicit RGB colors, markers, legend visibility/position, and
+/// axis ranges from a source `Chart` onto a freshly instantiated slide `Chart`.
+pub(super) fn apply_source_chart_formatting(chart: &mut Chart, src: &Chart) {
+    if chart.groups.len() != src.groups.len() {
+        copy_chart_group_topology(chart, src);
+    } else if let (
+        [ChartGroup { kind: ChartType::Doughnut { hole: dst_h, .. }, .. }],
+        [ChartGroup { kind: ChartType::Doughnut { hole: src_h, .. }, .. }],
+    ) = (chart.groups.as_mut_slice(), src.groups.as_slice())
+    {
+        *dst_h = *src_h;
+    }
+
+    for (dst_s, src_s) in chart
+        .groups
+        .iter_mut()
+        .flat_map(|g| g.series.iter_mut())
+        .zip(src.groups.iter().flat_map(|g| g.series.iter()))
+    {
+        if let Some(labels) = &src_s.labels {
+            dst_s.labels = Some(labels.clone());
+        }
+        if matches!(src_s.fill, Fill::Solid(c) if c.theme.is_none()) {
+            dst_s.fill = src_s.fill.clone();
+            dst_s.has_format = true;
+        }
+        if !src_s.point_fills.is_empty() {
+            dst_s.point_fills = src_s.point_fills.clone();
+        }
+        if !src_s.point_explosions.is_empty() {
+            dst_s.point_explosions = src_s.point_explosions.clone();
+        }
+        if let Some(stroke) = &src_s.stroke
+            && stroke.color.theme.is_none()
+        {
+            dst_s.stroke = Some(stroke.clone());
+            dst_s.has_format = true;
+        }
+        if let Some(marker) = &src_s.marker {
+            dst_s.marker = Some(marker.clone());
+        }
+    }
+
+    if src.legend.is_none() && (!src.axes.is_empty() || src.mermaid_source.as_str().is_some()) {
+        chart.legend = None;
+    } else if let (Some(existing), Some(src_l)) = (&mut chart.legend, &src.legend)
+        && src_l.source_position.is_some()
+    {
+        existing.side = src_l.side;
+        existing.source_position = src_l.source_position;
+        existing.layout = None;
+    }
+
+    for (dst_ax, src_ax) in chart
+        .axes
+        .iter_mut()
+        .filter(|a| a.kind == AxisKind::Value)
+        .zip(src.axes.iter().filter(|a| a.kind == AxisKind::Value))
+    {
+        if src_ax.min.is_some() {
+            dst_ax.min = src_ax.min;
+        }
+        if src_ax.max.is_some() {
+            dst_ax.max = src_ax.max;
+        }
+        if src_ax.major_unit.is_some() {
+            dst_ax.major_unit = src_ax.major_unit;
+        }
+    }
+}
+
 /// A slide copy of a combo keeps each source group's kind and series count.
 pub(super) fn copy_chart_group_topology(chart: &mut Chart, src: &Chart) {
     if src.groups.len() <= 1 {
@@ -280,6 +937,7 @@ pub(super) fn build_mermaid_block(content: &str, ctx: &mut ParseContext<'_>) -> 
                     spec.show_data,
                     spec.y_range,
                     Some(&spec.style),
+                    None,
                     content,
                     ctx,
                 )
@@ -620,6 +1278,13 @@ pub(super) fn build_fenced_block(
         "d2" => build_d2_block(fence_info, content, ctx),
         "ascii-art" | "aasvg" | "ditaa" | "rfc-diagram" => build_ascii_art_block(fence_info, content, ctx),
         "bpmn" | "bpmn-yaml" => build_bpmn_block(first, fence_info, content, ctx),
+        "policy" | "policy-list" if ctx.target == MarkdownTarget::Document => {
+            if let Some(tbl) = build_policy_table_block(first, fence_info, content, ctx) {
+                tbl
+            } else {
+                build_styled_code_block(content, fence_info, ctx)
+            }
+        }
         _ if sorane_mark_bridge::is_delegated_svg_fence(
             fence_info,
             ctx.target == MarkdownTarget::Document,
@@ -891,6 +1556,440 @@ pub(super) fn build_csv_table_block(
     Some(build_table_block(header_cells, alignments, body_rows, ctx, depth))
 }
 
+#[inline(never)]
+pub(super) fn collect_policy_titles_from_markdown(source: &str) -> Option<Box<HashMap<String, String>>> {
+    if !source.contains("policy") {
+        return None;
+    }
+    let mut titles = HashMap::new();
+    let mut in_fence: Option<(char, usize, String)> = None;
+    let mut buf = String::new();
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if let Some((ch, width, ref lang)) = in_fence {
+            let close_w = trimmed.chars().take_while(|&c| c == ch).count();
+            if close_w >= width && trimmed[close_w * ch.len_utf8()..].trim().is_empty() {
+                if matches!(lang.as_str(), "policy" | "policy-list")
+                    && let Ok(items) = sorane_mark::parse_policy_fence(&buf)
+                {
+                    for item in items {
+                        titles.entry(item.id).or_insert(item.title);
+                    }
+                }
+                buf.clear();
+                in_fence = None;
+            } else {
+                buf.push_str(line);
+                buf.push('\n');
+            }
+            continue;
+        }
+        let first = trimmed.chars().next();
+        if matches!(first, Some('`' | '~')) {
+            let ch = first.unwrap();
+            let width = trimmed.chars().take_while(|&c| c == ch).count();
+            if width >= 3 {
+                let info = trimmed[width * ch.len_utf8()..].trim();
+                let lang = info
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                buf.clear();
+                in_fence = Some((ch, width, lang));
+            }
+        }
+    }
+    (!titles.is_empty()).then(|| Box::new(titles))
+}
+
+#[inline(never)]
+fn build_policy_table_block(
+    lang: &str,
+    fence_info: &str,
+    content: &str,
+    ctx: &mut ParseContext<'_>,
+) -> Option<Block> {
+    let items = sorane_mark::parse_policy_fence(content).ok()?;
+    if items.is_empty() {
+        return None;
+    }
+    let explicit_cols = fence_info
+        .split_whitespace()
+        .find_map(|tok| tok.strip_prefix("columns="))
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&c| c == 1 || c == 2);
+    let cols = explicit_cols.unwrap_or(if lang == "policy-list" || items.len() > 1 { 2 } else { 1 });
+
+    let usable_width = ctx
+        .page
+        .size
+        .width
+        .saturating_sub(ctx.page.left)
+        .saturating_sub(ctx.page.right);
+    let total_width: Emu = if usable_width >= 4 * EMU_PER_INCH {
+        usable_width
+    } else {
+        6 * EMU_PER_INCH
+    };
+    let col_w = (total_width / cols as Emu) / 635 * 635;
+    let columns = vec![col_w; cols];
+    let line = FlowBorder {
+        width: 12_700 / 2,
+        color: Rgb::BLACK,
+        style: BorderStyle::Single,
+        space: 0,
+        art: None,
+        auto: false,
+        theme: None,
+    };
+
+    let mut rows = Vec::new();
+    for chunk in items.chunks(cols) {
+        let mut cells = Vec::with_capacity(cols);
+        for c_idx in 0..cols {
+            cells.push(build_policy_cell(chunk.get(c_idx), line, ctx));
+        }
+        rows.push(FlowRow {
+            id: ctx.fresh_id(),
+            height: ibis_doc_model::RowHeight::Auto,
+            header: false,
+            cant_split: true,
+            cells,
+            ..FlowRow::default()
+        });
+    }
+
+    let mut table = FlowTable {
+        id: ctx.fresh_id(),
+        columns,
+        rows,
+        indent: 0,
+        align: FlowAlign::Left,
+        cell_spacing: None,
+        borders: [Some(Some(line)); 6],
+        style: Some(TableStyleRef {
+            id: "TableGrid".to_string(),
+            row_band: 1,
+            col_band: 1,
+        }),
+        look: TableLook {
+            first_row: false,
+            last_row: false,
+            first_column: false,
+            last_column: false,
+            no_hband: true,
+            no_vband: true,
+        },
+        autofit: None,
+        floating: None,
+        ..FlowTable::default()
+    };
+    table.apply_style(&ctx.styles);
+    Some(Block::Table(table))
+}
+
+#[inline(never)]
+fn make_policy_para(
+    runs: Vec<FlowRun>,
+    left_emu: Option<Emu>,
+    first_line_emu: Option<Emu>,
+    after_pt: i64,
+    ctx: &mut ParseContext<'_>,
+) -> Block {
+    let mut p = FlowParagraph {
+        id: ctx.fresh_id(),
+        style: ctx.styles.default_paragraph.clone(),
+        table_style: Some("TableGrid".to_string()),
+        direct: ParaFormat {
+            left: left_emu,
+            first_line: first_line_emu,
+            before: Some(0),
+            after: Some(after_pt * EMU_PER_PT),
+            ..ParaFormat::default()
+        },
+        runs,
+        ..FlowParagraph::default()
+    };
+    p.resolve(&ctx.styles);
+    p.normalize();
+    Block::Paragraph(p)
+}
+
+#[inline(never)]
+fn build_policy_cell(
+    item: Option<&sorane_mark::PolicyItem>,
+    line: FlowBorder,
+    ctx: &mut ParseContext<'_>,
+) -> FlowCell {
+    let mut blocks = Vec::new();
+    if let Some(item) = item {
+        let bold_fmt = RunFormat {
+            bold: Some(true),
+            ..RunFormat::default()
+        };
+        let title_runs = parse_inlines(&format!("{}　{}", item.id, item.title), ctx, &bold_fmt);
+        blocks.push(make_policy_para(title_runs, None, None, 2, ctx));
+
+        if !item.overview.is_empty() {
+            let hdr = parse_inlines("【取組概要】", ctx, &bold_fmt);
+            blocks.push(make_policy_para(hdr, None, None, 1, ctx));
+            for entry in &item.overview {
+                let mut runs = vec![FlowRun::new(
+                    FlowRunKind::Text("・ ".to_string()),
+                    FlowRunStyle::default(),
+                )];
+                runs.extend(parse_inlines(entry, ctx, &RunFormat::default()));
+                blocks.push(make_policy_para(
+                    runs,
+                    Some(10 * EMU_PER_PT),
+                    Some(-10 * EMU_PER_PT),
+                    1,
+                    ctx,
+                ));
+            }
+        }
+
+        if !item.goals.is_empty() {
+            let hdr = parse_inlines("【目標と取組期限】", ctx, &bold_fmt);
+            blocks.push(make_policy_para(hdr, None, None, 1, ctx));
+            for entry in &item.goals {
+                let mut runs = vec![FlowRun::new(
+                    FlowRunKind::Text("・ ".to_string()),
+                    FlowRunStyle::default(),
+                )];
+                runs.extend(parse_inlines(entry, ctx, &RunFormat::default()));
+                blocks.push(make_policy_para(
+                    runs,
+                    Some(10 * EMU_PER_PT),
+                    Some(-10 * EMU_PER_PT),
+                    1,
+                    ctx,
+                ));
+            }
+        }
+
+        let lead = item.lead_ministry.as_deref().unwrap_or("—");
+        let related = if item.related_ministries.is_empty() {
+            "—".to_string()
+        } else {
+            item.related_ministries.join("　")
+        };
+        let mut min_runs = parse_inlines("【主担当府省庁】 ", ctx, &bold_fmt);
+        min_runs.extend(parse_inlines(&format!("{lead}　"), ctx, &RunFormat::default()));
+        min_runs.extend(parse_inlines("【関係府省庁】 ", ctx, &bold_fmt));
+        min_runs.extend(parse_inlines(&related, ctx, &RunFormat::default()));
+        blocks.push(make_policy_para(min_runs, None, None, 0, ctx));
+    } else {
+        blocks.push(make_policy_para(Vec::new(), None, None, 0, ctx));
+    }
+
+    FlowCell {
+        id: ctx.fresh_id(),
+        blocks,
+        span: 1,
+        merge: ibis_doc_model::VerticalMerge::None,
+        shading: None,
+        borders: [Some(line), Some(line), Some(line), Some(line)],
+        own_borders: [None; 4],
+        diagonals: [None; 2],
+        anchor: ibis_doc_model::CellAnchor::Top,
+        direction: ibis_doc_model::CellDirection::LrTb,
+        margins: [60 * 635, 110 * 635, 60 * 635, 110 * 635],
+        no_wrap: false,
+        ..FlowCell::default()
+    }
+}
+
+#[inline(never)]
+pub(super) fn try_push_policy_refs_blocks(
+    content: &str,
+    fence_info: &str,
+    ctx: &mut ParseContext<'_>,
+    blocks: &mut Vec<Block>,
+) -> bool {
+    let Some(mut built) = build_policy_refs_blocks(content, fence_info, ctx) else {
+        return false;
+    };
+    blocks.append(&mut built);
+    true
+}
+
+#[inline(never)]
+fn build_policy_refs_blocks(
+    content: &str,
+    fence_info: &str,
+    ctx: &mut ParseContext<'_>,
+) -> Option<Vec<Block>> {
+    let ids = sorane_mark::parse_policy_refs_fence(content).ok()?;
+    if ids.is_empty() {
+        return None;
+    }
+    let heading = fence_info
+        .split_whitespace()
+        .find_map(|tok| tok.strip_prefix("title="))
+        .map(|s| s.trim_matches(['"', '\'']).to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "【施策例】".to_string());
+
+    let bold_fmt = RunFormat {
+        bold: Some(true),
+        ..RunFormat::default()
+    };
+    let mut blocks = Vec::with_capacity(1 + ids.len());
+
+    let mut hdr_p = FlowParagraph {
+        id: ctx.fresh_id(),
+        style: ctx.styles.default_paragraph.clone(),
+        direct: ParaFormat {
+            before: Some(4 * EMU_PER_PT),
+            after: Some(1 * EMU_PER_PT),
+            keep_next: Some(true),
+            ..ParaFormat::default()
+        },
+        runs: parse_inlines(&heading, ctx, &bold_fmt),
+        ..FlowParagraph::default()
+    };
+    hdr_p.resolve(&ctx.styles);
+    hdr_p.normalize();
+    blocks.push(Block::Paragraph(hdr_p));
+
+    for id in ids {
+        let title = ctx
+            .policy_titles
+            .as_deref()
+            .and_then(|map| map.get(&id))
+            .cloned();
+        let line_text = match title {
+            Some(t) if !t.is_empty() => format!("・ {id}　{t}"),
+            _ => format!("・ {id}"),
+        };
+        let mut p = FlowParagraph {
+            id: ctx.fresh_id(),
+            style: ctx.styles.default_paragraph.clone(),
+            direct: ParaFormat {
+                left: Some(12 * EMU_PER_PT),
+                first_line: Some(-12 * EMU_PER_PT),
+                before: Some(0),
+                after: Some(1 * EMU_PER_PT),
+                ..ParaFormat::default()
+            },
+            runs: parse_inlines(&line_text, ctx, &RunFormat::default()),
+            ..FlowParagraph::default()
+        };
+        p.resolve(&ctx.styles);
+        p.normalize();
+        blocks.push(Block::Paragraph(p));
+    }
+    Some(blocks)
+}
+
+fn apply_chart_fence_options(
+    chart: &mut Chart,
+    opts: &ChartFenceOptions,
+    categories_len: usize,
+) {
+    let is_combo = chart.groups.len() >= 2;
+    let mut flat_idx = 0usize;
+    for group in &mut chart.groups {
+        let is_pie = matches!(group.kind, ChartType::Pie { .. } | ChartType::Doughnut { .. });
+        let is_line = matches!(group.kind, ChartType::Line);
+        let default_label_pos = match (group.kind, group.grouping) {
+            (ChartType::Pie { .. } | ChartType::Doughnut { .. }, _) => LabelPosition::BestFit,
+            (_, Grouping::Stacked | Grouping::PercentStacked) => LabelPosition::Center,
+            (ChartType::Line | ChartType::Area, _) => LabelPosition::Above,
+            (ChartType::Bar { .. }, _) => LabelPosition::OutsideEnd,
+            _ => LabelPosition::Center,
+        };
+        for series in &mut group.series {
+            if is_pie && !opts.palette.is_empty() && flat_idx == 0 {
+                series.point_fills = (0..categories_len)
+                    .map(|i| {
+                        let rgb = opts.palette[i % opts.palette.len()];
+                        (i, Fill::Solid(ibis_doc_model::Color::opaque(rgb)))
+                    })
+                    .collect();
+            } else {
+                let chosen = opts
+                    .series_colors
+                    .get(flat_idx)
+                    .copied()
+                    .flatten()
+                    .or_else(|| (!opts.palette.is_empty()).then(|| opts.palette[flat_idx % opts.palette.len()]));
+                if let Some(rgb) = chosen {
+                    let color = ibis_doc_model::Color::opaque(rgb);
+                    series.fill = Fill::Solid(color);
+                    series.has_format = true;
+                    if is_line {
+                        match &mut series.stroke {
+                            Some(st) => st.color = color,
+                            None => series.stroke = Some(ibis_doc_model::Stroke::solid(color, 28_575)),
+                        }
+                    }
+                }
+            }
+            if is_line && is_combo {
+                let marker_fill = match (&series.stroke, &series.fill) {
+                    (Some(st), _) => Fill::Solid(st.color),
+                    (_, Fill::Solid(c)) => Fill::Solid(*c),
+                    _ => Fill::None,
+                };
+                series.marker = Some(ibis_doc_model::chart::Marker {
+                    source: None,
+                    symbol: ibis_doc_model::chart::MarkerSymbol::Circle,
+                    size: 6,
+                    fill: marker_fill,
+                    edge: None,
+                });
+            }
+            if let Some(dl) = &opts.data_labels {
+                series.labels = Some(DataLabels {
+                    show_value: dl.show_value,
+                    show_percent: dl.show_percent && is_pie,
+                    show_category: dl.show_category,
+                    show_series_name: dl.show_series_name,
+                    position: Some(dl.position.unwrap_or(default_label_pos)),
+                    ..DataLabels::default()
+                });
+            }
+            flat_idx += 1;
+        }
+    }
+
+    match opts.legend {
+        Some(None) => chart.legend = None,
+        Some(Some(side)) => {
+            if let Some(legend) = &mut chart.legend {
+                legend.side = side;
+                legend.source_position = Some(match side {
+                    Side::Top => LegendPosition::Top,
+                    Side::Bottom => LegendPosition::Bottom,
+                    Side::Left => LegendPosition::Left,
+                    Side::Right => LegendPosition::Right,
+                });
+                legend.layout = None;
+            }
+        }
+        None => {}
+    }
+
+    let apply_range = |axis: &mut ibis_doc_model::chart::Axis, range: (Option<f64>, Option<f64>)| {
+        if let Some(min) = range.0 {
+            axis.min = Some(Number(min));
+        }
+        if let Some(max) = range.1 {
+            axis.max = Some(Number(max));
+        }
+    };
+    let mut val_axes = chart.axes.iter_mut().filter(|a| a.kind == AxisKind::Value);
+    if let (Some(ax), Some(r)) = (val_axes.next(), opts.y_range) {
+        apply_range(ax, r);
+    }
+    if let (Some(ax), Some(r)) = (val_axes.next(), opts.y2_range) {
+        apply_range(ax, r);
+    }
+}
+
 pub(super) fn build_chart_block_from_spec(
     kind: NewChartKind,
     title: Option<String>,
@@ -901,6 +2000,7 @@ pub(super) fn build_chart_block_from_spec(
     show_data: bool,
     y_range: Option<(f64, f64)>,
     style: Option<&crate::mermaid::MermaidChartStyle>,
+    fence_opts: Option<&ChartFenceOptions>,
     raw_fallback: &str,
     ctx: &mut ParseContext<'_>,
 ) -> Result<Block, Error> {
@@ -978,6 +2078,21 @@ pub(super) fn build_chart_block_from_spec(
                 crate::save::pptx_chart_data::workbook_from_chart(&temp_chart)?
             };
             let wb_pres = crate::read(&chart_data.workbook)?;
+            if let Some((bar_cnt, line_cnt)) = fence_opts.and_then(|o| o.combo_counts)
+                && chart.groups.len() >= 2
+            {
+                for (g_idx, want) in [bar_cnt, line_cnt].into_iter().enumerate() {
+                    let g = &mut chart.groups[g_idx];
+                    if !g.series.is_empty() {
+                        while g.series.len() < want {
+                            let mut extra = g.series.last().cloned().expect("group series");
+                            extra.point_fills.clear();
+                            g.series.push(extra);
+                        }
+                        g.series.truncate(want.max(1));
+                    }
+                }
+            }
             chart = crate::save::pptx_chart_data::chart_from_data(
                 &chart,
                 &wb_pres,
@@ -994,6 +2109,9 @@ pub(super) fn build_chart_block_from_spec(
             apply_mermaid_value_range(&mut chart, y_range);
             if let Some(style) = style {
                 apply_mermaid_chart_style(&mut chart, style, &categories);
+            }
+            if let Some(opts) = fence_opts {
+                apply_chart_fence_options(&mut chart, opts, categories.len());
             }
             chart.mermaid_source = ibis_doc_model::MermaidFence::new(raw_fallback);
             source.set_chart_data(shape_id, chart.clone(), chart_data);
@@ -1029,20 +2147,33 @@ pub(super) fn build_chart_block_from_spec(
 
 pub(super) fn parse_chart_kind(s: &str) -> NewChartKind {
     match s.trim().to_ascii_lowercase().replace('_', "-").as_str() {
-        "column" | "clustered-column" | "縦棒" => NewChartKind::ClusteredColumn,
-        "stacked-column" | "積み上げ縦棒" => NewChartKind::StackedColumn,
-        "percent-stacked-column" | "100%-stacked-column" => NewChartKind::PercentStackedColumn,
-        "bar" | "clustered-bar" | "横棒" => NewChartKind::ClusteredBar,
-        "stacked-bar" | "積み上げ横棒" => NewChartKind::StackedBar,
-        "percent-stacked-bar" | "100%-stacked-bar" => NewChartKind::PercentStackedBar,
+        "column" | "clustered-column" | "col" | "縦棒" => NewChartKind::ClusteredColumn,
+        "stacked" | "stacked-col" | "stacked-column" | "積み上げ" | "積み上げ縦棒" => {
+            NewChartKind::StackedColumn
+        }
+        "percent-stacked" | "100%-stacked" | "percent-stacked-column" | "100%-stacked-column"
+        | "100%積み上げ縦棒" => NewChartKind::PercentStackedColumn,
+        "bar" | "clustered-bar" | "hbar" | "横棒" => NewChartKind::ClusteredBar,
+        "stacked-bar" | "stacked-hbar" | "積み上げ横棒" => NewChartKind::StackedBar,
+        "percent-stacked-bar" | "100%-stacked-bar" | "100%積み上げ横棒" => {
+            NewChartKind::PercentStackedBar
+        }
         "line" | "折れ線" => NewChartKind::Line,
         "stacked-line" => NewChartKind::StackedLine,
+        "percent-stacked-line" | "100%-stacked-line" => NewChartKind::PercentStackedLine,
         "area" | "面" => NewChartKind::Area,
         "stacked-area" => NewChartKind::StackedArea,
+        "percent-stacked-area" | "100%-stacked-area" => NewChartKind::PercentStackedArea,
         "pie" | "円" => NewChartKind::Pie,
         "doughnut" | "donut" | "ドーナツ" => NewChartKind::Doughnut,
         "radar" | "レーダー" => NewChartKind::Radar,
         "scatter" | "散布図" => NewChartKind::Scatter,
+        "combo" | "combo-column-line" | "bar-line" | "複合" => NewChartKind::ComboColumnLine,
+        "combo-secondary" | "combo-2axis" | "combo-dual" | "combo-column-line-secondary"
+        | "combo-column-line-secondary-axis" | "2軸複合" | "複合2軸" => {
+            NewChartKind::ComboColumnLineSecondaryAxis
+        }
+        "combo-area-column" => NewChartKind::ComboAreaColumn,
         _ => NewChartKind::ClusteredColumn,
     }
 }

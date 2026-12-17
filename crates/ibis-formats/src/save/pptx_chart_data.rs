@@ -1159,9 +1159,15 @@ pub(crate) fn as_before(before: &Chart, after: &Chart) -> Chart {
                 .series
                 .iter()
                 .enumerate()
-                .map(|(si, s)| ibis_doc_model::Series {
-                    labels: before.groups.get(gi).and_then(|b| b.series.get(si)).map_or_else(|| s.labels.clone(), |b| b.labels.clone()),
-                    ..s.clone()
+                .map(|(si, s)| {
+                    let base = before.groups.get(gi).and_then(|b| b.series.get(si).or_else(|| b.series.last()));
+                    ibis_doc_model::Series {
+                        labels: base.and_then(|b| b.labels.clone()),
+                        marker: base.and_then(|b| b.marker.clone()),
+                        fill: base.map_or_else(|| s.fill.clone(), |b| b.fill.clone()),
+                        stroke: base.map_or_else(|| s.stroke.clone(), |b| b.stroke.clone()),
+                        ..s.clone()
+                    }
                 })
                 .collect(),
             ..g.clone()

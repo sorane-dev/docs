@@ -12,9 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use ibis_doc_model::{
-    AltText, AutoShape, BlipEffects, Color, Crop, Emu, EmuRect, EndSize, Fill, Geometry, Insets,
-    LineDash, LineEnd, MediaFormat, Paragraph, Picture, Presentation, Rgb, Run, RunStyle, Shape,
-    ShapeId, ShapeKind, TextAlign, VerticalAnchor,
+    AltText, AutoShape, BlipEffects, Color, Crop, Emu, EmuRect, EmuSize, EndSize, Fill, Geometry,
+    Insets, LineDash, LineEnd, MediaFormat, MediaId, Paragraph, Picture, Presentation, Rgb, Run,
+    RunStyle, Shape, ShapeId, ShapeKind, TextAlign, VerticalAnchor,
 };
 use serde::Deserialize;
 
@@ -608,7 +608,23 @@ impl CspIconRef {
                 }
             }
         }
-        self.resolve_svg(icon_pack_dirs)
+        if let Some(bytes) = self.resolve_svg(icon_pack_dirs) {
+            return Some(bytes);
+        }
+        let is_civic_provider = matches!(self.provider.as_deref(), Some("gov" | "dads" | "civic"));
+        if is_civic_provider || self.provider.is_none() {
+            let (_, brand) = self.badge_style(Rgb(0x0017C1));
+            let hex = format!("#{:06X}", brand.0 & 0x00FF_FFFF);
+            if let Some(svg) = builtin_gov_pictogram_svg(&self.service, &hex) {
+                return Some(svg.into_bytes());
+            }
+            if is_civic_provider
+                && let Some(svg) = builtin_gov_pictogram_svg("agency", &hex)
+            {
+                return Some(svg.into_bytes());
+            }
+        }
+        None
     }
 
     /// Safely resolves an official CSP SVG icon from user-mounted icon pack directories
@@ -661,6 +677,25 @@ impl CspIconRef {
     /// Returns `(short_badge_label, brand_rgb)` for built-in vector/shape rendering.
     pub fn badge_style(&self, fallback: Rgb) -> (&'static str, Rgb) {
         if let Some(prov) = self.provider.as_deref() {
+            if matches!(prov, "gov" | "dads" | "civic") {
+                return match self.service.as_str() {
+                    "agency" | "digital" | "building" => ("庁", Rgb(0x0017C1)),
+                    "ministry" | "gov" => ("省庁", Rgb(0x00118F)),
+                    "municipality" | "city" | "pref" | "local" => ("自治体", Rgb(0x0066BE)),
+                    "mynumber" | "card" | "id" => ("マイナ", Rgb(0x0031D8)),
+                    "citizen" | "resident" | "people" | "family" => ("国民", Rgb(0x475569)),
+                    "enterprise" | "business" => ("民間", Rgb(0xB45309)),
+                    "cloud" | "govcloud" | "gov-cloud" => ("GovCloud", Rgb(0x0066BE)),
+                    "ai" | "brain" => ("AI", Rgb(0x4F46E5)),
+                    "data" | "registry" | "base-registry" => ("データ", Rgb(0x059669)),
+                    "security" | "shield" | "cyber" => ("安全", Rgb(0xB91C1C)),
+                    "disaster" | "alert" | "bousai" => ("防災", Rgb(0xC2410C)),
+                    "medical" | "hospital" | "health" => ("医療", Rgb(0x0284C7)),
+                    "mobility" | "car" | "autonomous" => ("移動", Rgb(0x0017C1)),
+                    "law" | "statute" | "justice" => ("法令", Rgb(0x1E3A8A)),
+                    _ => ("行政", Rgb(0x0017C1)),
+                };
+            }
             return match prov {
                 "aws" => ("AWS", Rgb::from_rgb(234, 138, 0)),
                 "gcp" | "google" => ("GCP", Rgb::from_rgb(66, 133, 244)),
@@ -692,6 +727,72 @@ impl CspIconRef {
     }
 }
 
+/// Crisp 48×48 DADS/government vector SVG pictograms (pure geometry, no text elements).
+fn builtin_gov_pictogram_svg(service: &str, hex: &str) -> Option<String> {
+    let body = match service {
+        "agency" | "ministry" | "building" | "gov" | "digital" => format!(
+            r#"<polygon points="24,6 6,16 42,16" fill="{hex}" opacity="0.9"/><rect x="8" y="18" width="5" height="18" rx="1" fill="{hex}"/><rect x="17" y="18" width="5" height="18" rx="1" fill="{hex}"/><rect x="26" y="18" width="5" height="18" rx="1" fill="{hex}"/><rect x="35" y="18" width="5" height="18" rx="1" fill="{hex}"/><rect x="5" y="38" width="38" height="4" rx="1.5" fill="{hex}"/>"#
+        ),
+        "municipality" | "city" | "pref" | "local" | "enterprise" | "business" => format!(
+            r#"<rect x="8" y="10" width="18" height="30" rx="2" fill="none" stroke="{hex}" stroke-width="2.5"/><rect x="26" y="20" width="14" height="20" rx="2" fill="none" stroke="{hex}" stroke-width="2.5"/><rect x="12" y="15" width="4" height="4" fill="{hex}"/><rect x="18" y="15" width="4" height="4" fill="{hex}"/><rect x="12" y="23" width="4" height="4" fill="{hex}"/><rect x="18" y="23" width="4" height="4" fill="{hex}"/><rect x="30" y="25" width="6" height="4" fill="{hex}"/><rect x="14" y="32" width="6" height="8" fill="{hex}"/>"#
+        ),
+        "card" | "mynumber" | "id" => format!(
+            r#"<rect x="5" y="10" width="38" height="28" rx="4" fill="none" stroke="{hex}" stroke-width="2.6"/><circle cx="15" cy="21" r="4" fill="{hex}"/><path d="M9,32 C9,28 21,28 21,32" fill="{hex}"/><line x1="25" y1="19" x2="37" y2="19" stroke="{hex}" stroke-width="2.5" stroke-linecap="round"/><line x1="25" y1="25" x2="35" y2="25" stroke="{hex}" stroke-width="2.5" stroke-linecap="round"/><line x1="25" y1="31" x2="32" y2="31" stroke="{hex}" stroke-width="2.5" stroke-linecap="round"/>"#
+        ),
+        "citizen" | "resident" | "people" | "family" => format!(
+            r#"<circle cx="18" cy="14" r="5" fill="{hex}"/><path d="M8,36 C8,27 28,27 28,36" fill="{hex}"/><circle cx="32" cy="17" r="4" fill="{hex}" opacity="0.72"/><path d="M26,36 C26,30 40,30 40,36" fill="{hex}" opacity="0.72"/>"#
+        ),
+        "cloud" | "govcloud" | "gov-cloud" => format!(
+            r#"<path d="M14,35 H35 C39.5,35 43,31.5 43,27 C43,23 40,19.8 36.2,19.2 C35.2,13.5 30.2,9 24,9 C18.3,9 13.5,12.8 12.1,18 C8.5,18.6 5,21.9 5,26.2 C5,31.1 9,35 14,35 Z" fill="none" stroke="{hex}" stroke-width="2.8" stroke-linejoin="round"/>"#
+        ),
+        "ai" | "brain" => format!(
+            r#"<circle cx="24" cy="24" r="6" fill="{hex}"/><circle cx="10" cy="14" r="3" fill="{hex}" opacity="0.85"/><circle cx="38" cy="14" r="3" fill="{hex}" opacity="0.85"/><circle cx="10" cy="34" r="3" fill="{hex}" opacity="0.85"/><circle cx="38" cy="34" r="3" fill="{hex}" opacity="0.85"/><line x1="13" y1="16" x2="19" y2="20" stroke="{hex}" stroke-width="2"/><line x1="35" y1="16" x2="29" y2="20" stroke="{hex}" stroke-width="2"/><line x1="13" y1="32" x2="19" y2="28" stroke="{hex}" stroke-width="2"/><line x1="35" y1="32" x2="29" y2="28" stroke="{hex}" stroke-width="2"/>"#
+        ),
+        "medical" | "hospital" | "health" => format!(
+            r#"<rect x="8" y="8" width="32" height="32" rx="5" fill="none" stroke="{hex}" stroke-width="2.6"/><rect x="21" y="14" width="6" height="20" rx="1" fill="{hex}"/><rect x="14" y="21" width="20" height="6" rx="1" fill="{hex}"/>"#
+        ),
+        "disaster" | "alert" | "bousai" => format!(
+            r#"<polygon points="24,8 42,38 6,38" fill="none" stroke="{hex}" stroke-width="2.8" stroke-linejoin="round"/><line x1="24" y1="18" x2="24" y2="28" stroke="{hex}" stroke-width="3" stroke-linecap="round"/><circle cx="24" cy="33" r="2" fill="{hex}"/>"#
+        ),
+        "mobility" | "car" | "autonomous" => format!(
+            r#"<path d="M10,27 L14,17 H34 L38,27 Z" fill="none" stroke="{hex}" stroke-width="2.5" stroke-linejoin="round"/><rect x="7" y="27" width="34" height="9" rx="3" fill="none" stroke="{hex}" stroke-width="2.5"/><circle cx="15" cy="38" r="3.2" fill="{hex}"/><circle cx="33" cy="38" r="3.2" fill="{hex}"/><path d="M17,11 Q24,7 31,11" fill="none" stroke="{hex}" stroke-width="2" stroke-linecap="round"/>"#
+        ),
+        "law" | "statute" | "justice" => format!(
+            r#"<rect x="10" y="7" width="28" height="34" rx="3" fill="none" stroke="{hex}" stroke-width="2.5"/><line x1="16" y1="16" x2="32" y2="16" stroke="{hex}" stroke-width="2.4" stroke-linecap="round"/><line x1="16" y1="23" x2="32" y2="23" stroke="{hex}" stroke-width="2.4" stroke-linecap="round"/><line x1="16" y1="30" x2="26" y2="30" stroke="{hex}" stroke-width="2.4" stroke-linecap="round"/>"#
+        ),
+        "security" | "shield" | "cyber" => format!(
+            r#"<path d="M24,7 L39,13 V24 C39,33 32,39 24,42 C16,39 9,33 9,24 V13 Z" fill="none" stroke="{hex}" stroke-width="2.6" stroke-linejoin="round"/><polyline points="17,24 22,29 31,19" fill="none" stroke="{hex}" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+        "data" | "registry" | "base-registry" => format!(
+            r#"<ellipse cx="24" cy="13" rx="14" ry="5" fill="none" stroke="{hex}" stroke-width="2.5"/><path d="M10,13 V23 C10,25.8 16.3,28 24,28 C31.7,28 38,25.8 38,23 V13" fill="none" stroke="{hex}" stroke-width="2.5"/><path d="M10,23 V33 C10,35.8 16.3,38 24,38 C31.7,38 38,35.8 38,33 V23" fill="none" stroke="{hex}" stroke-width="2.5"/>"#
+        ),
+        _ => return None,
+    };
+    Some(format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">{body}</svg>"#
+    ))
+}
+
+/// Resolve an icon reference (external pack or built-in civic/gov SVG pictogram)
+/// and register it in `presentation` as an SVG `MediaId`.
+pub(super) fn resolve_icon_svg_media(
+    icon_spec: &str,
+    fallback: Rgb,
+    icon_pack_dirs: &[PathBuf],
+    in_memory_icons: Option<&BTreeMap<String, Vec<u8>>>,
+    presentation: &mut Presentation,
+) -> Option<(MediaId, EmuSize)> {
+    let icon_ref = CspIconRef::parse(icon_spec);
+    let bytes = icon_ref
+        .resolve_svg_with_memory(icon_pack_dirs, in_memory_icons)
+        .or_else(|| {
+            let hex = format!("#{:06X}", fallback.0 & 0x00FF_FFFF);
+            builtin_gov_pictogram_svg(&icon_ref.service, &hex).map(|s| s.into_bytes())
+        })?;
+    let mid = presentation.add_media(MediaFormat::Svg, bytes);
+    Some((mid, EmuSize::new(457_200, 457_200)))
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct ArchSpec {
     #[serde(default)]
@@ -710,6 +811,8 @@ struct ArchSpec {
     focus_zone: Option<String>,
     #[serde(default)]
     tour_step: Option<String>,
+    #[serde(default)]
+    notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -744,28 +847,30 @@ enum ArchNodeSpec {
         sub: Option<String>,
         #[serde(default)]
         icon: Option<String>,
+        #[serde(default)]
+        shape: Option<String>,
     },
     Mapping(BTreeMap<String, String>),
     Compact(String),
 }
 
 impl ArchNodeSpec {
-    fn into_parts(self) -> (String, String, Option<String>, Option<String>) {
+    fn into_parts(self) -> (String, String, Option<String>, Option<String>, Option<String>) {
         match self {
-            ArchNodeSpec::Detailed { id, label, sub, icon } => (id, label, sub, icon),
+            ArchNodeSpec::Detailed { id, label, sub, icon, shape } => (id, label, sub, icon, shape),
             ArchNodeSpec::Mapping(map) => {
                 if let Some((id, label)) = map.into_iter().next() {
-                    (id.trim().to_owned(), label.trim().to_owned(), None, None)
+                    (id.trim().to_owned(), label.trim().to_owned(), None, None, None)
                 } else {
-                    (String::new(), String::new(), None, None)
+                    (String::new(), String::new(), None, None, None)
                 }
             }
             ArchNodeSpec::Compact(s) => {
                 if let Some((id, rest)) = s.split_once(':') {
-                    (id.trim().to_owned(), rest.trim().to_owned(), None, None)
+                    (id.trim().to_owned(), rest.trim().to_owned(), None, None, None)
                 } else {
                     let t = s.trim().to_owned();
-                    (t.clone(), t, None, None)
+                    (t.clone(), t, None, None, None)
                 }
             }
         }
@@ -783,6 +888,8 @@ enum ArchEdgeInput {
         #[serde(default)]
         style: Option<String>,
         #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
         bidirectional: bool,
     },
     Mapping(BTreeMap<String, String>),
@@ -796,6 +903,7 @@ struct ArchEdge {
     label: Option<String>,
     dashed: bool,
     bidirectional: bool,
+    color: Option<String>,
 }
 
 fn push_edge_chain(chain: &str, label: Option<String>, out: &mut Vec<ArchEdge>) {
@@ -835,6 +943,7 @@ fn push_edge_chain(chain: &str, label: Option<String>, out: &mut Vec<ArchEdge>) 
             label: label.clone(),
             dashed,
             bidirectional,
+            color: None,
         });
     }
 }
@@ -848,6 +957,7 @@ fn parse_arch_edges(inputs: Vec<ArchEdgeInput>) -> Vec<ArchEdge> {
                 to,
                 label,
                 style,
+                color,
                 bidirectional,
             } => out.push(ArchEdge {
                 from: from.trim().to_owned(),
@@ -857,6 +967,7 @@ fn parse_arch_edges(inputs: Vec<ArchEdgeInput>) -> Vec<ArchEdge> {
                     .as_deref()
                     .is_some_and(|s| s.trim().eq_ignore_ascii_case("dashed")),
                 bidirectional,
+                color,
             }),
             ArchEdgeInput::Mapping(map) => {
                 for (chain, label) in map {
@@ -879,11 +990,19 @@ fn parse_arch_edges(inputs: Vec<ArchEdgeInput>) -> Vec<ArchEdge> {
     out
 }
 
-fn zone_accent_color(name: Option<&str>, idx: usize, palette: &SlidePalette) -> Rgb {
-    if let Some(c) = name.map(|s| s.trim().to_ascii_lowercase()) {
-        return match c.as_str() {
-            "orange" | "aws" | "cf" | "cloudflare" => Rgb::from_rgb(234, 88, 12),
+pub(super) fn zone_accent_color(name: Option<&str>, idx: usize, palette: &SlidePalette) -> Rgb {
+    if let Some(raw) = name {
+        let trimmed = raw.trim();
+        if trimmed.starts_with('#')
+            && let Some(rgb) = crate::design_system::parse_hex_color(trimmed)
+        {
+            return rgb;
+        }
+        return match trimmed.to_ascii_lowercase().as_str() {
+            "orange" | "amber" | "aws" | "cf" | "cloudflare" => Rgb::from_rgb(234, 88, 12),
             "blue" | "gcp" | "azure" | "k8s" => Rgb::from_rgb(37, 99, 235),
+            "navy" => Rgb::from_rgb(15, 65, 165),
+            "teal" => Rgb::from_rgb(13, 148, 136),
             "green" | "emerald" | "security" => Rgb::from_rgb(5, 150, 105),
             "purple" | "violet" | "ai" => Rgb::from_rgb(124, 58, 237),
             "red" | "rose" => Rgb::from_rgb(220, 38, 38),
@@ -900,7 +1019,7 @@ fn zone_accent_color(name: Option<&str>, idx: usize, palette: &SlidePalette) -> 
     cycle[idx % cycle.len()]
 }
 
-fn tint_rgb(base: Rgb, is_dark: bool) -> Rgb {
+pub(super) fn tint_rgb(base: Rgb, is_dark: bool) -> Rgb {
     if is_dark {
         Rgb::from_rgb(
             (base.r() as u16 / 6 + 22).min(255) as u8,
@@ -1003,11 +1122,16 @@ pub(super) fn build_arch_shapes(
         }
     }
 
+    let arch_notes_h: Emu = if spec.notes.is_empty() {
+        0
+    } else {
+        ((spec.notes.len() as i64) * 145_000 + 50_000).clamp(200_000, 440_000)
+    };
     let canvas = EmuRect::new(
         frame.x,
         frame.y + title_h,
         frame.width,
-        (frame.height - title_h).max(800_000),
+        (frame.height - title_h - arch_notes_h - if arch_notes_h > 0 { 40_000 } else { 0 }).max(800_000),
     );
 
     let is_tb = spec
@@ -1187,7 +1311,7 @@ pub(super) fn build_arch_shapes(
         };
 
         for (n_idx, node_spec) in zone.nodes.into_iter().enumerate() {
-            let (id, label, sub, icon) = node_spec.into_parts();
+            let (id, label, sub, icon, node_shape) = node_spec.into_parts();
             let (nx, ny) = if is_tb {
                 (start_x + (n_idx as i64) * (node_w + node_gap), start_y)
             } else {
@@ -1213,8 +1337,14 @@ pub(super) fn build_arch_shapes(
             };
 
             if let Some(svg_bytes) = resolved_svg {
+                let node_geom = match node_shape.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+                    Some("cloud" | "callout" | "cloud-callout") => crate::geometry::preset("cloudCallout")
+                        .or_else(|| crate::geometry::preset("cloud"))
+                        .unwrap_or(Geometry::RoundRect { radius: 24_000 }),
+                    _ => Geometry::RoundRect { radius: 8_000 },
+                };
                 let mut card = AutoShape::new(
-                    Geometry::RoundRect { radius: 8_000 },
+                    node_geom,
                     Fill::Solid(Color::opaque(card_bg)),
                     Some(solid_stroke(badge_rgb, 15_875)),
                 );
@@ -1354,8 +1484,14 @@ pub(super) fn build_arch_shapes(
                 };
                 autofit_paragraphs(&mut paras, n_rect.width, n_rect.height, insets, 900);
 
+                let node_geom = match node_shape.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+                    Some("cloud" | "callout" | "cloud-callout") => crate::geometry::preset("cloudCallout")
+                        .or_else(|| crate::geometry::preset("cloud"))
+                        .unwrap_or(Geometry::RoundRect { radius: 24_000 }),
+                    _ => Geometry::RoundRect { radius: 8_000 },
+                };
                 let mut card = AutoShape::new(
-                    Geometry::RoundRect { radius: 8_000 },
+                    node_geom,
                     Fill::Solid(Color::opaque(card_bg)),
                     Some(solid_stroke(badge_rgb, 15_875)),
                 );
@@ -1370,8 +1506,11 @@ pub(super) fn build_arch_shapes(
         }
     }
 
-    let make_arrow_stroke = |dashed: bool, bidirectional: bool| {
-        let mut s = solid_stroke(palette.primary, 19_050);
+    let make_arrow_stroke = |dashed: bool, bidirectional: bool, color: Option<&str>| {
+        let rgb = color
+            .map(|c| zone_accent_color(Some(c), 0, palette))
+            .unwrap_or(palette.primary);
+        let mut s = solid_stroke(rgb, 19_050);
         s.tail = LineEnd::Triangle(EndSize { width: 1, length: 1 });
         if bidirectional {
             s.head = LineEnd::Triangle(EndSize { width: 1, length: 1 });
@@ -1384,7 +1523,7 @@ pub(super) fn build_arch_shapes(
     };
 
     // Draw inter-zone arrows + protocol labels inside reserved gutters, plus same-zone arrows!
-    let mut gutter_edges: BTreeMap<usize, Vec<(Emu, Option<String>, bool, bool)>> = BTreeMap::new();
+    let mut gutter_edges: BTreeMap<usize, Vec<(Emu, Option<String>, bool, bool, Option<String>)>> = BTreeMap::new();
     for edge in &edges {
         let (Some(&(z_from, r_from)), Some(&(z_to, r_to))) =
             (node_rects.get(&edge.from), node_rects.get(&edge.to))
@@ -1403,10 +1542,11 @@ pub(super) fn build_arch_shapes(
                 edge.label.clone(),
                 edge.dashed,
                 edge.bidirectional,
+                edge.color.clone(),
             ));
         } else {
             // Same-zone connector in the gap between nodes (zero overlap!)
-            let arrow_stroke = make_arrow_stroke(edge.dashed, edge.bidirectional);
+            let arrow_stroke = make_arrow_stroke(edge.dashed, edge.bidirectional, edge.color.as_deref());
             if is_tb {
                 let (left_r, right_r) = if r_from.x <= r_to.x {
                     (r_from, r_to)
@@ -1445,8 +1585,8 @@ pub(super) fn build_arch_shapes(
 
     for (g_idx, items) in gutter_edges {
         let count = items.len();
-        for (i, (raw_pos, label, dashed, bidirectional)) in items.into_iter().enumerate() {
-            let arrow_stroke = make_arrow_stroke(dashed, bidirectional);
+        for (i, (raw_pos, label, dashed, bidirectional, color)) in items.into_iter().enumerate() {
+            let arrow_stroke = make_arrow_stroke(dashed, bidirectional, color.as_deref());
             if is_tb {
                 let gy = canvas.y + (g_idx as i64) * (zone_h + gutter_h) + zone_h;
                 let x = if count == 1 {
@@ -1560,6 +1700,39 @@ pub(super) fn build_arch_shapes(
                 }
             }
         }
+    }
+
+    if arch_notes_h > 0 {
+        let nr = EmuRect::new(
+            frame.x,
+            canvas.y + canvas.height + 40_000,
+            frame.width,
+            arch_notes_h,
+        );
+        let mut nbox = AutoShape::new(
+            Geometry::RoundRect { radius: 4_000 },
+            Fill::Solid(Color::opaque(palette.surface_subtle)),
+            Some(solid_stroke(palette.card_border, 9_525)),
+        );
+        let mut paras: Vec<Paragraph> = spec
+            .notes
+            .iter()
+            .map(|n| Paragraph {
+                runs: vec![Run {
+                    text: n.clone(),
+                    style: RunStyle {
+                        font_size: Some(850),
+                        color: Some(palette.muted),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            })
+            .collect();
+        let insets = Insets { left: 70_000, right: 70_000, top: 25_000, bottom: 25_000 };
+        autofit_paragraphs(&mut paras, nr.width, nr.height, insets, 700);
+        nbox.text = Some(make_text_body(paras, VerticalAnchor::Middle, insets));
+        shapes.push(Shape::new(fresh_shape_id(), nr, ShapeKind::Auto(nbox)));
     }
 
     let mut animations = Vec::new();
@@ -2863,6 +3036,19 @@ fn find_agenda_directive(chunk: &str) -> Option<(String, Option<usize>)> {
     None
 }
 
+fn is_backcover_chunk(chunk: &str) -> bool {
+    chunk.lines().any(|line| {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        lower.contains("_layout: backcover")
+            || lower.contains("layout: backcover")
+            || lower.contains("_layout: end")
+            || lower.contains("layout: end")
+            || lower.contains("_layout: closing")
+            || lower.contains("layout: closing")
+    })
+}
+
 /// Expands `<!-- _agenda -->` / `<!-- _agenda: N -->` directives across slide chunks
 /// into native ` ```agenda ` YAML blocks populated from the deck's section headings.
 pub(super) fn expand_agenda_directives(chunks: &mut [String]) {
@@ -2870,7 +3056,7 @@ pub(super) fn expand_agenda_directives(chunks: &mut [String]) {
         return;
     }
 
-    // Prefer explicit `_layout: section` slides if present; otherwise collect all non-cover, non-agenda H1 slides.
+    // Prefer explicit `_layout: section` slides if present; otherwise collect all non-cover, non-agenda, non-backcover H1 slides.
     let explicit_sections: Vec<(usize, String)> = chunks
         .iter()
         .enumerate()
@@ -2885,7 +3071,7 @@ pub(super) fn expand_agenda_directives(chunks: &mut [String]) {
             .iter()
             .enumerate()
             .skip(1) // skip cover slide
-            .filter(|(_, c)| find_agenda_directive(c).is_none())
+            .filter(|(_, c)| find_agenda_directive(c).is_none() && !is_backcover_chunk(c))
             .filter_map(|(i, c)| first_h1_in_chunk(c).map(|t| (i, t)))
             .take(8)
             .collect()
@@ -2933,11 +3119,13 @@ enum AgendaItemInput {
 }
 
 /// Renders a native numbered agenda list (` ```agenda ` or expanded `<!-- _agenda -->`)
-/// with numbered pill badges and optional active-section highlighting.
+/// with numbered pill badges or DADS circular step badges and optional active-section highlighting.
+#[inline(never)]
 pub(super) fn build_agenda_shapes(
     frame: EmuRect,
     yaml: &str,
     palette: &SlidePalette,
+    agenda_style: crate::design_system::SlideAgendaStyle,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
 ) -> Option<Vec<Shape>> {
     let spec: AgendaSpec = serde_saphyr::from_str(yaml).ok()?;
@@ -2946,6 +3134,124 @@ pub(super) fn build_agenda_shapes(
     }
 
     let n = spec.items.len();
+    if agenda_style == crate::design_system::SlideAgendaStyle::DadsCircles {
+        let gap: Emu = if n > 1 { 120_000 } else { 0 };
+        let row_h = ((frame.height - gap * (n as i64 - 1)) / n as i64).clamp(440_000, 860_000);
+        let used_h = row_h * n as i64 + gap * (n as i64 - 1);
+        let start_y = frame.y + ((frame.height - used_h) / 2).max(0);
+        let circle_d: Emu = (row_h * 68 / 100).clamp(320_000, 500_000);
+        let title_x = frame.x + circle_d + 220_000;
+        let title_w = (frame.width - circle_d - 220_000).max(800_000);
+        let inactive_bg = if palette.is_dark {
+            palette.surface_subtle
+        } else {
+            Rgb::from_rgb(229, 231, 235)
+        };
+        let inactive_fg = Rgb::from_rgb(156, 163, 175);
+
+        let mut shapes = Vec::new();
+        for (i, item) in spec.items.into_iter().enumerate() {
+            let num = i + 1;
+            let is_active = spec.active.is_none() || spec.active == Some(num);
+            let ry = start_y + (i as i64) * (row_h + gap);
+            let (title, sub) = match item {
+                AgendaItemInput::Detailed { title, sub } => (title, sub),
+                AgendaItemInput::Plain(t) => (t, None),
+            };
+
+            let circle_y = ry + (row_h - circle_d) / 2;
+            let mut circle = AutoShape::new(
+                Geometry::Ellipse,
+                Fill::Solid(Color::opaque(if is_active {
+                    palette.primary
+                } else {
+                    inactive_bg
+                })),
+                None,
+            );
+            circle.text = Some(make_text_body(
+                vec![Paragraph {
+                    align: Some(TextAlign::Center),
+                    runs: vec![Run {
+                        text: num.to_string(),
+                        style: RunStyle {
+                            font_size: Some(1550),
+                            bold: Some(true),
+                            font: palette.heading_font.clone(),
+                            color: Some(if is_active { Rgb::WHITE } else { inactive_fg }),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                }],
+                VerticalAnchor::Middle,
+                Insets::default(),
+            ));
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(frame.x, circle_y, circle_d, circle_d),
+                ShapeKind::Auto(circle),
+            ));
+
+            let mut paras = vec![Paragraph {
+                runs: vec![Run {
+                    text: title,
+                    style: RunStyle {
+                        font_size: Some(1750),
+                        bold: Some(is_active),
+                        font: palette.heading_font.clone(),
+                        color: Some(if is_active { palette.text } else { inactive_fg }),
+                        ..RunStyle::default()
+                    },
+                }],
+                space_after: if sub.is_some() { 30 } else { 0 },
+                ..Paragraph::default()
+            }];
+            if let Some(sub_txt) = sub {
+                paras.push(Paragraph {
+                    runs: vec![Run {
+                        text: sub_txt,
+                        style: RunStyle {
+                            font_size: Some(1050),
+                            color: Some(if is_active { palette.muted } else { inactive_fg }),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                });
+            }
+            let text_h = (row_h - 60_000).max(280_000);
+            let insets = Insets {
+                left: 0,
+                right: 40_000,
+                top: 15_000,
+                bottom: 15_000,
+            };
+            autofit_paragraphs(&mut paras, title_w, text_h, insets, 1050);
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(title_x, ry, title_w, text_h),
+                ShapeKind::TextBox(make_text_body(paras, VerticalAnchor::Middle, insets)),
+            ));
+
+            // Horizontal underline below each agenda row (`text: None`)
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(title_x, ry + text_h + 15_000, title_w, 22_000),
+                ShapeKind::Auto(AutoShape::new(
+                    Geometry::Rect,
+                    Fill::Solid(Color::opaque(if is_active {
+                        palette.primary
+                    } else {
+                        inactive_bg
+                    })),
+                    None,
+                )),
+            ));
+        }
+        return Some(shapes);
+    }
+
     let gap: Emu = if n > 1 { 95_000 } else { 0 };
     let row_h = ((frame.height - gap * (n as i64 - 1)) / n as i64).clamp(380_000, 740_000);
     let used_h = row_h * n as i64 + gap * (n as i64 - 1);
@@ -4023,6 +4329,33 @@ struct RoadmapSpec {
     periods: Vec<String>,
     #[serde(default)]
     lanes: Vec<RoadmapLane>,
+    #[serde(default)]
+    releases: Vec<RoadmapRelease>,
+    #[serde(default)]
+    dependencies: Vec<RoadmapDependency>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RoadmapRelease {
+    #[serde(default = "default_one")]
+    period: usize,
+    label: String,
+    #[serde(default)]
+    color: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RoadmapDependency {
+    #[serde(default = "default_one")]
+    from_lane: usize,
+    #[serde(default = "default_one")]
+    from_period: usize,
+    #[serde(default = "default_one")]
+    to_lane: usize,
+    #[serde(default = "default_one")]
+    to_period: usize,
+    #[serde(default)]
+    color: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -4043,6 +4376,10 @@ struct RoadmapItem {
     span: usize,
     #[serde(default)]
     milestone: bool,
+    #[serde(default)]
+    row: Option<usize>,
+    #[serde(default)]
+    style: Option<String>,
 }
 
 fn default_one() -> usize {
@@ -4138,14 +4475,22 @@ pub(super) fn build_roadmap_shapes(
     }
     y += header_h + 90_000;
 
+    let rel_band_h: Emu = if spec.releases.is_empty() { 0 } else { 240_000 };
+    if rel_band_h > 0 {
+        y += rel_band_h;
+    }
+
     let n_lanes = spec.lanes.len();
     let avail_h = (frame.y + frame.height - y).max(500_000);
     let lane_gap: Emu = if n_lanes > 1 { 110_000 } else { 0 };
     let lane_h = ((avail_h - lane_gap * (n_lanes as i64 - 1)) / n_lanes as i64)
-        .clamp(480_000, 1_050_000);
+        .clamp(480_000, 1_350_000);
+    let lanes_top = y;
+    let mut lane_centers: Vec<(Emu, Emu)> = Vec::with_capacity(n_lanes);
 
     for (l_idx, lane) in spec.lanes.into_iter().enumerate() {
         let ly = y + (l_idx as i64) * (lane_h + lane_gap);
+        lane_centers.push((ly, lane_h));
         let accent = zone_accent_color(lane.color.as_deref(), l_idx, palette);
 
         // Swimlane backdrop (decorative: text = None)
@@ -4192,14 +4537,34 @@ pub(super) fn build_roadmap_shapes(
             ShapeKind::Auto(lbl_card),
         ));
 
-        // Phase bars inside the lane
-        let bar_h = (lane_h * 66 / 100).clamp(300_000, 620_000);
-        let by = ly + (lane_h - bar_h) / 2;
+        // Phase bars inside the lane (supports stacked `row: 1..N` and `style: chevron`)
+        let max_rows = lane
+            .items
+            .iter()
+            .filter_map(|it| it.row)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let row_gap: Emu = if max_rows > 1 { 36_000 } else { 0 };
+        let inner_pad: Emu = 45_000;
+        let row_h = if max_rows == 1 {
+            (lane_h * 66 / 100).clamp(300_000, 620_000)
+        } else {
+            ((lane_h - inner_pad * 2 - row_gap * (max_rows as i64 - 1)) / max_rows as i64)
+                .clamp(200_000, 520_000)
+        };
+        let row_top = if max_rows == 1 {
+            ly + (lane_h - row_h) / 2
+        } else {
+            ly + inner_pad
+        };
         for item in lane.items {
             let start_idx = item.start.saturating_sub(1).min(p_count - 1);
             let span = item.span.max(1).min(p_count - start_idx);
+            let sub_row = item.row.unwrap_or(1).saturating_sub(1).min(max_rows - 1);
             let bx = grid_x + (start_idx as i64) * (col_w + col_gap) + 24_000;
             let bw = (col_w * span as i64 + col_gap * (span as i64 - 1) - 48_000).max(260_000);
+            let by = row_top + (sub_row as i64) * (row_h + row_gap);
 
             let display_txt = if item.milestone {
                 format!("◆ {}", item.label)
@@ -4222,22 +4587,105 @@ pub(super) fn build_roadmap_shapes(
             let b_insets = Insets {
                 left: 60_000,
                 right: 60_000,
-                top: 30_000,
-                bottom: 30_000,
+                top: 20_000,
+                bottom: 20_000,
             };
-            autofit_paragraphs(&mut paras, bw, bar_h, b_insets, 800);
+            autofit_paragraphs(&mut paras, bw, row_h, b_insets, 700);
 
-            let mut bar = AutoShape::new(
-                Geometry::RoundRect { radius: 22_000 },
-                Fill::Solid(Color::opaque(accent)),
-                None,
-            );
+            let is_chevron = item
+                .style
+                .as_deref()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("chevron"));
+            let geom = if is_chevron {
+                crate::geometry::preset("chevron")
+                    .unwrap_or(Geometry::RoundRect { radius: 22_000 })
+            } else {
+                Geometry::RoundRect { radius: 22_000 }
+            };
+            let mut bar = AutoShape::new(geom, Fill::Solid(Color::opaque(accent)), None);
             bar.shadow = Some(subtle_card_shadow(palette.is_dark));
             bar.text = Some(make_text_body(paras, VerticalAnchor::Middle, b_insets));
             shapes.push(Shape::new(
                 fresh_shape_id(),
-                EmuRect::new(bx, by, bw, bar_h),
+                EmuRect::new(bx, by, bw, row_h),
                 ShapeKind::Auto(bar),
+            ));
+        }
+    }
+
+    if !spec.releases.is_empty() && n_lanes > 0 {
+        let total_lanes_h = (lane_h * n_lanes as i64) + lane_gap * (n_lanes as i64 - 1);
+        for (ri, rel) in spec.releases.iter().enumerate() {
+            let pi = rel.period.saturating_sub(1).min(p_count - 1);
+            let rx = grid_x + (pi as i64) * (col_w + col_gap) + col_w / 2;
+            let rel_color = zone_accent_color(rel.color.as_deref().or(Some("red")), ri, palette);
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(rx - 9_525, lanes_top - 30_000, 19_050, total_lanes_h + 40_000),
+                ShapeKind::Auto(AutoShape::new(
+                    Geometry::Rect,
+                    Fill::Solid(Color::opaque(rel_color)),
+                    None,
+                )),
+            ));
+            let badge_w = 1_450_000.min((col_w * 3 / 2).max(800_000));
+            let badge_x = (rx - badge_w / 2).clamp(grid_x, grid_x + grid_w - badge_w);
+            let mut badge = AutoShape::new(
+                Geometry::RoundRect { radius: 8_000 },
+                Fill::Solid(Color::opaque(rel_color)),
+                None,
+            );
+            let mut bp = vec![Paragraph {
+                align: Some(TextAlign::Center),
+                runs: vec![Run {
+                    text: format!("★ {}", rel.label),
+                    style: RunStyle {
+                        font_size: Some(850),
+                        bold: Some(true),
+                        color: Some(Rgb::WHITE),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }];
+            autofit_paragraphs(&mut bp, badge_w, 210_000, Insets::default(), 700);
+            badge.text = Some(make_text_body(bp, VerticalAnchor::Middle, Insets::default()));
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(badge_x, lanes_top - rel_band_h + 10_000, badge_w, 200_000),
+                ShapeKind::Auto(badge),
+            ));
+        }
+    }
+
+    for dep in &spec.dependencies {
+        let Some(&(y_from, h_from)) = lane_centers.get(dep.from_lane.saturating_sub(1)) else {
+            continue;
+        };
+        let Some(&(y_to, h_to)) = lane_centers.get(dep.to_lane.saturating_sub(1)) else {
+            continue;
+        };
+        let p_from = dep.from_period.saturating_sub(1).min(p_count - 1);
+        let p_to = dep.to_period.saturating_sub(1).min(p_count - 1);
+        let x1 = grid_x + (p_from as i64) * (col_w + col_gap) + col_w / 2;
+        let y1 = y_from + h_from / 2;
+        let x2 = grid_x + (p_to as i64) * (col_w + col_gap) + col_w / 2;
+        let y2 = y_to + h_to / 2;
+        let dep_color = zone_accent_color(dep.color.as_deref().or(Some("slate")), 0, palette);
+        let mut arrow = solid_stroke(dep_color, 19_050);
+        arrow.tail = LineEnd::Triangle(EndSize { width: 1, length: 1 });
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(x1.min(x2), y1, (x2 - x1).abs().max(20_000), 0),
+            ShapeKind::Line(solid_stroke(dep_color, 19_050)),
+        ));
+        let min_y = y1.min(y2);
+        let seg_h = (y2 - y1).abs();
+        if seg_h > 0 {
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(x2, min_y, 0, seg_h),
+                ShapeKind::Line(arrow),
             ));
         }
     }

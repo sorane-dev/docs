@@ -20,7 +20,7 @@ transition: fade 350ms # fade | push | wipe | morph
 
 | Preset (`theme:` / `design_system:`) | Inspiration / Best For |
 | :--- | :--- |
-| `dads` (`digital-agency`) | **Digital Agency Design System (DADS v2.1.0)** — civic blue `#0017C1`, Noto Sans JP, crisp accessible hierarchy |
+| `dads` (`digital-agency`) | **Digital Agency Design System (DADS v2.1.0)** — civic blue `#0017C1`, Noto Sans JP, split-band cover, `#F3EEE5` section dividers, editorial chrome, circular agenda, bottom-gradient backcover |
 | `gov-uk` (`govuk`) | **GOV.UK Design System** — ultra-high-contrast civic standard (`#0B0C0C` / `#1D70B8` / `#00703C`) |
 | `uswds` | **U.S. Web Design System** — deep navy `#162E51`, blue `#005EA2`, red accent `#D83933` |
 | `carbon` | **IBM Carbon Design System** — enterprise blue `#0F62FE`, charcoal `#161616`, teal `#007D79` |
@@ -59,12 +59,24 @@ Separate slides with `---`. For each slide, the engine inspects the semantic blo
 
 Override automatic detection on a single slide (`_`) or from that slide onward (no `_`):
 
-- `<!-- _layout: cover | section | kpi | matrix | layers | funnel | timeline | compare | cards | columns | split | visual-left | visual-top | grid | center | vertical -->`
+- `<!-- _layout: cover | section | backcover | policy-brief | point-rows | profile | mvv | quote-case | policy-clauses | kpi-charts | kpi | matrix | layers | funnel | timeline | compare | cards | columns | split | visual-left | visual-top | grid | center | vertical -->`
+  - `backcover` (`end` / `closing`) renders a closing slide with centered organization/title and a bottom gradient accent band (on `dads` or `backcover_style: bottom_gradient`)
+  - `policy-brief` (`brief` / `policy`, also auto-selected when `_sidebar` has 2 `###` sections + visual(s)) stacks soft-tinted past and solid-accent future bands on the left with visuals on the right, highlighting bold numeric KPIs (`**10.5万人**`, `**99%**`)
+  - `point-rows` (`points`) renders 2–4 horizontal rows of `[Heading Card | ✓ Bullets + ※ Footnotes | Optional Visual + ▲ Caption]`
+  - `profile` (`bio`) places a left portrait (or monogram) beside `{漢字|かな}` ruby-parsed name, role, and a 2-column badge grid
+  - `mvv` (`mission`) renders a left hero Mission panel beside right stacked Vision/Values blocks
+  - `quote-case` (`quote`) pairs an optional photo + oversized `“` quote + attribution with 1–2 bottom reference/case-study cards
+  - `policy-clauses` (`clauses`) arranges `##` groups + `###` sub-clauses as solid-header columns, or as Challenge ▶ Measure rows when paired headings match `課題/施策` (`Issue/Measure`)
+  - `kpi-charts` (`kpi-chart` / `survey-dashboard` / `chart-cards`) arranges 2–5 `###` columns into bordered dashboard cards with solid header banners, prominent hero KPI readouts, compact charts/visuals, and optional `※` footnotes
   - `matrix` (or 4 `###` SWOT headings `強み/弱み/機会/脅威` / `Strengths/Weaknesses/Opportunities/Threats`) creates a color-coded 2×2 quadrant grid
   - `layers` creates full-width horizontal architectural bands stacked top-to-bottom
   - `funnel` creates centered tapered conversion/pyramid bands narrowing from top to bottom
+- `<!-- _sidebar: "Category\nTopic" -->` — adds a full-height left category band in the theme primary color (use `\n` for line breaks) and shifts content, headers, and footers cleanly to the right across any theme
+- `<!-- _kicker: "Agenda" -->` — adds a muted subtitle/kicker directly beneath the slide title
+- `organization: "Digital Agency"` / `presenter: "..."` / `date: "..."` / `event: "..."` — frontmatter (or `_organization` / `_presenter` / `_date` / `_event` slide overrides) for top-right organization labels and split-band cover metadata (`presenter` falls back to `author`)
+- Lead summary bar: on DADS editorial or `_sidebar` slides, a short `>` blockquote immediately below the title (without `— Author` attribution) automatically renders as a compact lead bar with a primary left accent stripe
 - `<!-- _animate: bullets | cards | fade | none -->`
-- `<!-- _chart: column | bar | line | pie ["Title"] -->`
+- `<!-- _chart: column | stacked-column | percent-stacked-column | bar | stacked-bar | percent-stacked-bar | line | area | stacked-area | pie | doughnut | combo | combo-secondary [labels] ["Title"] -->` — renders a Markdown pipe table as an editable native Office chart (include `labels` for data labels)
 - `<!-- _class: lead | invert | kpi | matrix | layers | funnel | timeline | compare | cards | columns | vertical -->`
 - `<!-- _backgroundColor: #0F172A -->` / `<!-- _color: #F8FAFC -->`
 - `<!-- _header: "..." -->` / `<!-- _footer: "..." -->` / `<!-- _paginate: false | skip | hold -->`

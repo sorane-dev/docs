@@ -49,6 +49,8 @@ mod qr;
 mod shape_text;
 pub mod sorane_mark_bridge;
 pub(crate) mod slide_layout;
+mod dads_layouts;
+mod overview_sheet;
 mod ascii_art;
 mod dynamic_slides;
 pub mod academic;
@@ -592,7 +594,7 @@ fn preprocess_extended_markdown(
     raw_text: &str,
     base_dir: Option<&std::path::Path>,
 ) -> Option<String> {
-    let mut owned: Option<String> = sorane_mark_bridge::preprocess_publication_edition(raw_text)
+    let mut owned: Option<String> = sorane_mark_bridge::preprocess_publication_edition(raw_text, base_dir)
         .or_else(|| tech_slides::prepare_markdown_for_handout_docx(raw_text));
 
     // Pass A: OSS dialects (Docusaurus/VitePress/Zenn), <kbd>, and :::answer/:::instructor-only manual_profile
@@ -833,6 +835,13 @@ pub fn parse_markdown_fragment_blocks(
         next_footnote_id: 1,
         defined_footnote_labels: None,
         comments: Vec::new(),
+        policy_titles: None,
+        gov_cabinet: false,
+        indent_paragraphs: None,
+        hanging_indent: None,
+        cover: false,
+        doc_date: None,
+        has_explicit_footer: false,
         media,
         source: None,
         baseline_pres: None,

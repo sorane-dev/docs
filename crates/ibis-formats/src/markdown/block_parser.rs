@@ -10,11 +10,239 @@ pub(super) const SECTION_PART_KEYS: [&str; 6] = [
     "header", "footer", "header_first", "footer_first", "header_even", "footer_even",
 ];
 
+#[inline(never)]
+fn tokenize_section_key_values(input: &str) -> Result<Vec<(String, String)>, Error> {
+    let mut pairs = Vec::new();
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i >= chars.len() {
+            break;
+        }
+        let key_start = i;
+        while i < chars.len() && chars[i] != '=' && !chars[i].is_whitespace() {
+            i += 1;
+        }
+        let token: String = chars[key_start..i].iter().collect();
+        if i < chars.len() && chars[i] == '=' {
+            i += 1;
+            let val = if i < chars.len() && (chars[i] == '"' || chars[i] == '\'') {
+                let quote = chars[i];
+                i += 1;
+                let mut buf = String::new();
+                let mut closed = false;
+                while i < chars.len() {
+                    if chars[i] == '\\' && i + 1 < chars.len() {
+                        i += 1;
+                        buf.push(chars[i]);
+                    } else if chars[i] == quote {
+                        i += 1;
+                        closed = true;
+                        break;
+                    } else {
+                        buf.push(chars[i]);
+                    }
+                    i += 1;
+                }
+                if !closed {
+                    return Err(Error::new("Markdown の section 指定で引用符が閉じていません"));
+                }
+                buf
+            } else {
+                let val_start = i;
+                while i < chars.len() && !chars[i].is_whitespace() {
+                    i += 1;
+                }
+                chars[val_start..i].iter().collect()
+            };
+            pairs.push((token.to_ascii_lowercase().replace('-', "_"), val));
+        } else if !token.is_empty() {
+            let low = token.to_ascii_lowercase();
+            match low.as_str() {
+                "landscape" | "portrait" => pairs.push(("orientation".to_string(), low)),
+                "end" | "next-page" | "continuous" | "next-column" | "odd-page" | "even-page" => {
+                    pairs.push(("break".to_string(), low));
+                }
+                _ => return Err(Error::new("Markdown の section 指定が不正です")),
+            }
+        }
+    }
+    Ok(pairs)
+}
+
+#[inline(never)]
+fn parse_section_key_value_marker(
+    input: &str,
+    ctx: &mut ParseContext<'_>,
+) -> Result<(ibis_doc_model::SectionBreak, ibis_doc_model::SectionSetup), Error> {
+    use ibis_doc_model::{PageColumns, SectionBreak, SectionSetup};
+    let invalid = || Error::new("Markdown の section 指定が不正です");
+    let pairs = tokenize_section_key_values(input)?;
+    if pairs.is_empty() {
+        return Err(invalid());
+    }
+    let mut kind = SectionBreak::NextPage;
+    let mut section = SectionSetup {
+        page: ctx.page,
+        ..SectionSetup::default()
+    };
+    section.page.columns = PageColumns::default();
+    section.page.direction = ctx.section_default_direction;
+    let mut orientation_arg: Option<String> = None;
+
+    for (key, val) in pairs {
+        match key.as_str() {
+            "break" => {
+                kind = match val.to_ascii_lowercase().as_str() {
+                    "end" => SectionBreak::None,
+                    "next-page" => SectionBreak::NextPage,
+                    "continuous" => SectionBreak::Continuous,
+                    "next-column" => SectionBreak::NextColumn,
+                    "odd-page" => SectionBreak::OddPage,
+                    "even-page" => SectionBreak::EvenPage,
+                    _ => return Err(invalid()),
+                };
+            }
+            "paper" | "size" => {
+                let (w, h) = parse_paper_size(&val).ok_or_else(invalid)?;
+                section.page.size = EmuSize::new(w, h);
+            }
+            "orientation" => {
+                orientation_arg = Some(val);
+            }
+            "margins" => match val.to_ascii_lowercase().as_str() {
+                "narrow" | "狭い" => {
+                    let m = (12.7 * EMU_PER_MM as f64).round() as Emu;
+                    section.page.top = m;
+                    section.page.bottom = m;
+                    section.page.left = m;
+                    section.page.right = m;
+                }
+                "wide" | "広い" => {
+                    section.page.top = (25.4 * EMU_PER_MM as f64).round() as Emu;
+                    section.page.bottom = (25.4 * EMU_PER_MM as f64).round() as Emu;
+                    section.page.left = (50.8 * EMU_PER_MM as f64).round() as Emu;
+                    section.page.right = (50.8 * EMU_PER_MM as f64).round() as Emu;
+                }
+                "normal" | "標準" => {
+                    section.page.top = (35.0 * EMU_PER_MM as f64).round() as Emu;
+                    section.page.bottom = (30.0 * EMU_PER_MM as f64).round() as Emu;
+                    section.page.left = (30.0 * EMU_PER_MM as f64).round() as Emu;
+                    section.page.right = (30.0 * EMU_PER_MM as f64).round() as Emu;
+                }
+                other => {
+                    let m = parse_length_emu(other, UnitlessLength::Millimeters)
+                        .ok_or_else(invalid)?;
+                    section.page.top = m;
+                    section.page.bottom = m;
+                    section.page.left = m;
+                    section.page.right = m;
+                }
+            },
+            "margin_top" | "top" => {
+                section.page.top =
+                    parse_length_emu(&val, UnitlessLength::Millimeters).ok_or_else(invalid)?
+            }
+            "margin_bottom" | "bottom" => {
+                section.page.bottom =
+                    parse_length_emu(&val, UnitlessLength::Millimeters).ok_or_else(invalid)?
+            }
+            "margin_left" | "left" => {
+                section.page.left =
+                    parse_length_emu(&val, UnitlessLength::Millimeters).ok_or_else(invalid)?
+            }
+            "margin_right" | "right" => {
+                section.page.right =
+                    parse_length_emu(&val, UnitlessLength::Millimeters).ok_or_else(invalid)?
+            }
+            "margin_header" => {
+                section.page.header =
+                    parse_length_emu(&val, UnitlessLength::Millimeters).ok_or_else(invalid)?
+            }
+            "margin_footer" => {
+                section.page.footer =
+                    parse_length_emu(&val, UnitlessLength::Millimeters).ok_or_else(invalid)?
+            }
+            "margin_gutter" => {
+                section.page.gutter =
+                    parse_length_emu(&val, UnitlessLength::Millimeters).ok_or_else(invalid)?
+            }
+            "columns" => {
+                let c = val
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|v| (1..=PageColumns::MAX).contains(v))
+                    .ok_or_else(invalid)?;
+                section.page.columns.count = c as u8;
+            }
+            "column_gap" => {
+                let g = parse_length_emu(&val, UnitlessLength::Millimeters)
+                    .filter(|&v| v >= 0)
+                    .ok_or_else(invalid)?;
+                section.page.columns.space = g;
+            }
+            "column_separator" => {
+                section.page.columns.separator = parse_bool(&val);
+            }
+            "direction" => {
+                section.page.direction = match val.as_str() {
+                    "vertical" | "縦書き" => CellDirection::TbRl,
+                    "horizontal" | "横書き" => CellDirection::LrTb,
+                    name @ ("tbRl" | "tbRlV" | "btLr" | "tbLrV" | "lrTbV" | "lrTb") => {
+                        CellDirection::from_section_name(name)
+                    }
+                    _ => return Err(invalid()),
+                };
+            }
+            "first_page" | "page_number" => {
+                section.page.first_page = val.parse::<u32>().map_err(|_| invalid())?;
+                section.restart_numbering = true;
+            }
+            "title_page" | "first_page_different" => {
+                section.title_page = parse_bool(&val);
+            }
+            other => {
+                if let Some((part_kind, _)) = ibis_doc_model::PartKind::ALL
+                    .into_iter()
+                    .zip(SECTION_PART_KEYS)
+                    .find(|(_, k)| *k == other)
+                {
+                    section.parts[part_kind.index()] = Some(vec![Block::Paragraph(
+                        build_header_footer_paragraph(&val, part_kind.is_footer(), ctx),
+                    )]);
+                } else {
+                    return Err(invalid());
+                }
+            }
+        }
+    }
+
+    if let Some(orient) = orientation_arg {
+        let (w, h) = (
+            section.page.size.width.min(section.page.size.height),
+            section.page.size.width.max(section.page.size.height),
+        );
+        match orient.to_ascii_lowercase().as_str() {
+            "landscape" | "横" => section.page.size = EmuSize::new(h, w),
+            "portrait" | "縦" => section.page.size = EmuSize::new(w, h),
+            _ => return Err(invalid()),
+        }
+    }
+
+    Ok((kind, section))
+}
+
 pub(super) fn parse_section_marker(
     input: &str,
     ctx: &mut ParseContext<'_>,
 ) -> Result<(ibis_doc_model::SectionBreak, ibis_doc_model::SectionSetup), Error> {
     use ibis_doc_model::{PageColumns, SectionBreak, SectionSetup};
+    if !input.trim_start().starts_with('{') {
+        return parse_section_key_value_marker(input, ctx);
+    }
     let invalid = || Error::new("Markdown の section 指定が不正です");
     let data: serde_json::Value = serde_json::from_str(input).map_err(|_| invalid())?;
     let kind = match data["break"].as_str() {
@@ -144,6 +372,21 @@ pub(super) fn myst_heading_target<'a>(lines: &[&'a str], index: usize) -> Option
 pub(super) fn document_block_field(line: &str) -> Option<String> {
     if matches!(line, "[TOC]" | "::: toc") {
         Some(r#"TOC \o "1-3" \h \z \u"#.to_owned())
+    } else if let Some(rest) = line
+        .strip_prefix("::: toc")
+        .or_else(|| line.strip_prefix("[TOC").and_then(|s| s.strip_suffix(']')))
+        && rest.starts_with(char::is_whitespace)
+    {
+        let mut depth = None;
+        for tok in rest.split_whitespace() {
+            if let Some(val) = tok.strip_prefix("depth=")
+                && let Ok(d) = val.parse::<u8>()
+                && (1..=6).contains(&d)
+            {
+                depth = Some(d);
+            }
+        }
+        depth.map(|d| format!(r#"TOC \o "1-{d}" \h \z \u"#))
     } else {
         markdown_bibliography_field(line)
     }
@@ -720,6 +963,7 @@ pub(super) fn parse_blocks_at_quote_depth(
     let mut i = 0;
     let mut last_start_line = 0usize;
     let mut last_block_len = 0usize;
+    let mut pending_table_opts: Option<TableCommentOptions> = None;
 
     while i < lines.len() {
         if let Some(spans) = block_lines.as_deref_mut()
@@ -737,6 +981,13 @@ pub(super) fn parse_blocks_at_quote_depth(
             i += 1;
             continue;
         }
+
+        if let Some(opts) = parse_table_comment_directive(trimmed) {
+            pending_table_opts = Some(opts);
+            i += 1;
+            continue;
+        }
+        let current_table_opts = pending_table_opts.take();
 
         let mut quote_end = None;
         if let Some((next, MarkdownContinuation::Quote)) = continuations.get(&i) {
@@ -1063,6 +1314,21 @@ pub(super) fn parse_blocks_at_quote_depth(
             continue;
         }
 
+        if let Some((col_count, widths)) = parse_columns_directive_open(trimmed)
+            && let Some(close_idx) = find_columns_directive_close(&lines, i + 1)
+        {
+            let col_table = build_columns_container_block(
+                &lines[i + 1..close_idx],
+                col_count,
+                widths.as_deref(),
+                ctx,
+                footnote_defs,
+            )?;
+            blocks.push(col_table);
+            i = close_idx + 1;
+            continue;
+        }
+
         if let Some(input) = trimmed.strip_prefix(SECTION_MARKER) {
             let (kind, setup) = parse_section_marker(input, ctx)?;
             if kind != ibis_doc_model::SectionBreak::None
@@ -1229,6 +1495,12 @@ pub(super) fn parse_blocks_at_quote_depth(
             } else {
                 content_lines.join("\n")
             };
+            if ctx.target == MarkdownTarget::Document
+                && lang == "policy-refs"
+                && try_push_policy_refs_blocks(&content, fence_info, ctx, &mut blocks)
+            {
+                continue;
+            }
             blocks.push(build_fenced_block(&lang, fence_info, &content, ctx)?);
             continue;
         }
@@ -1323,7 +1595,14 @@ pub(super) fn parse_blocks_at_quote_depth(
                 body_rows.push(split_table_row(row_trimmed));
                 i += 1;
             }
-            blocks.push(build_table_block(header_cells, alignments, body_rows, ctx, 0));
+            blocks.push(build_table_block_with_options(
+                header_cells,
+                alignments,
+                body_rows,
+                ctx,
+                0,
+                current_table_opts,
+            ));
             continue;
         }
 
@@ -1537,6 +1816,8 @@ pub(super) fn starts_markdown_block(lines: &[&str], i: usize) -> bool {
         || l_trim == "\\pagebreak"
         || l_trim == "\\columnbreak"
         || document_block_field(l_trim).is_some()
+        || parse_table_comment_directive(l_trim).is_some()
+        || parse_columns_directive_open(l_trim).is_some()
         || myst_heading_target(lines, i).is_some()
         || myst::colon_directive(&lines[i..]).is_some()
         || (markdown_indent(l_raw) <= 3 && (is_horizontal_rule(l_trim) || parse_atx_heading(l_trim).is_some()))

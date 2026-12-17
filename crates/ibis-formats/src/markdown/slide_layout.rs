@@ -16,16 +16,20 @@ use std::collections::HashMap;
 use ibis_doc_model::{
     AltText, Animation, AnimationAfterEffect, AnimationClass, AnimationLook, AnimationRepeat,
     AnimationStart, AnimationTrigger, AutoShape, Block, Bullet, CellBorders, Chart, ChartGroup,
-    ChartText, ChartTitle, ChartType, Color, Emu, EmuRect, EmuSize, Fill, FlowAlign, FlowParagraph,
-    FlowRunKind, FlowTable, FontSet, Geometry, GradientStop, Grouping, Insets, LineAlignment,
-    LineCap, LineCompound, LineDash, LineEnd, LineJoin, ListRef, MediaId, Number, Paragraph,
-    Picture, Presentation, Rgb, Run, RunStyle, Series, Shadow, Shape, ShapeId, ShapeKind, SlideId,
-    SlideLink, Strike, Stroke, Table, TableCell, TableRow, TableStyleOptions, TextAlign,
-    TextAutofit, TextBody, ThemeFonts, TileAlign, VerticalAnchor, VerticalKind, VerticalMerge,
+    ChartText, ChartTitle, ChartType, Color, DataLabels, Emu, EmuRect, EmuSize, Fill, FlowAlign,
+    FlowParagraph, FlowRunKind, FlowTable, FontSet, Geometry, GradientStop, Grouping, Insets,
+    LabelPosition, LineAlignment, LineCap, LineCompound, LineDash, LineEnd, LineJoin, ListRef,
+    MediaId, Number, Paragraph, Picture, Presentation, Rgb, Run, RunStyle, Series, Shadow, Shape,
+    ShapeId, ShapeKind, SlideId, SlideLink, Strike, Stroke, Table, TableCell, TableRow,
+    TableStyleOptions, TextAlign, TextAutofit, TextBody, ThemeFonts, TileAlign, VerticalAnchor,
+    VerticalKind, VerticalMerge,
 };
 
-use crate::design_system::DesignSystemTheme;
-use crate::save::{NewChartKind, Source};
+use crate::design_system::{
+    DesignSystemTheme, PresentationTemplateProfile, SlideBackcoverStyle, SlideContentChrome,
+    SlideCoverStyle, SlideSectionStyle,
+};
+use crate::save::Source;
 
 const EMU_PER_HP: i64 = 127; // 1 pt = 12_700 EMU, 1 hp (1/100 pt) = 127 EMU
 const STANDARD_W: i64 = EmuSize::WIDESCREEN.width; // 12_192_000
@@ -36,8 +40,8 @@ const TITLE_Y: i64 = 320_000;
 const TITLE_H: i64 = 960_000;
 const CONTENT_TOP: i64 = 1_440_000;
 const CONTENT_BOTTOM_MARGIN: i64 = 520_000;
-const BLOCK_GAP: i64 = 180_000;
-const COLUMN_GAP: i64 = 260_000;
+pub(super) const BLOCK_GAP: i64 = 180_000;
+pub(super) const COLUMN_GAP: i64 = 260_000;
 
 /// Built-in visual palette resolved from design system tokens, theme presets,
 /// and per-slide color/invert overrides.
@@ -497,7 +501,7 @@ pub(crate) fn builtin_design_system_theme(name: &str) -> DesignSystemTheme {
         slide_size: None,
         classification: None,
         document_profile: Some(crate::design_system::DocumentTemplateProfile::for_preset(name)),
-        presentation_profile: Some(crate::design_system::PresentationTemplateProfile::default()),
+        presentation_profile: Some(crate::design_system::PresentationTemplateProfile::for_preset(name)),
     }
 }
 
@@ -506,7 +510,7 @@ fn is_rgb_dark(rgb: Rgb) -> bool {
     luma < 128_000
 }
 
-fn blend_rgb(a: Rgb, b: Rgb, pct_b: u32) -> Rgb {
+pub(super) fn blend_rgb(a: Rgb, b: Rgb, pct_b: u32) -> Rgb {
     let pct_a = 100 - pct_b.min(100);
     let mix = |ca: u8, cb: u8| ((u32::from(ca) * pct_a + u32::from(cb) * pct_b) / 100) as u8;
     Rgb::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
@@ -532,6 +536,14 @@ pub(super) enum LayoutHint {
     Grid,
     Center,
     Vertical,
+    Backcover,
+    PolicyBrief,
+    PointRows,
+    Profile,
+    Mvv,
+    QuoteCase,
+    PolicyClauses,
+    KpiCharts,
 }
 
 impl LayoutHint {
@@ -554,6 +566,15 @@ impl LayoutHint {
                 "grid" => return Self::Grid,
                 "center" | "centered" => return Self::Center,
                 "vertical" | "tategaki" => return Self::Vertical,
+                "backcover" | "end" | "closing" => return Self::Backcover,
+                "policy-brief" | "brief" | "policy" => return Self::PolicyBrief,
+                "point-rows" | "points" | "summary-rows" => return Self::PointRows,
+                "profile" | "bio" | "speaker" => return Self::Profile,
+                "mvv" | "mission" | "vision" => return Self::Mvv,
+                "quote-case" | "quote" | "citation" => return Self::QuoteCase,
+                "policy-clauses" | "clauses" | "statute" => return Self::PolicyClauses,
+                "kpi-charts" | "kpi-chart" | "survey-dashboard" | "chart-cards"
+                | "dashboard-charts" => return Self::KpiCharts,
                 _ => {}
             }
         }
@@ -573,6 +594,15 @@ impl LayoutHint {
                 "grid" => return Self::Grid,
                 "center" => return Self::Center,
                 "vertical" | "tategaki" => return Self::Vertical,
+                "backcover" | "end" | "closing" => return Self::Backcover,
+                "policy-brief" | "brief" | "policy" => return Self::PolicyBrief,
+                "point-rows" | "points" | "summary-rows" => return Self::PointRows,
+                "profile" | "bio" | "speaker" => return Self::Profile,
+                "mvv" | "mission" | "vision" => return Self::Mvv,
+                "quote-case" | "quote" | "citation" => return Self::QuoteCase,
+                "policy-clauses" | "clauses" | "statute" => return Self::PolicyClauses,
+                "kpi-charts" | "kpi-chart" | "survey-dashboard" | "chart-cards"
+                | "dashboard-charts" => return Self::KpiCharts,
                 _ => {}
             }
         }
@@ -603,6 +633,7 @@ impl AnimateMode {
 /// Rich semantic block extracted from a slide's parsed `FlowDocument`.
 pub(super) enum RichBlock<'a> {
     Subheading {
+        level: u8,
         paragraph: Paragraph,
     },
     Text(Vec<Paragraph>),
@@ -671,11 +702,11 @@ fn scale_rect(frame: EmuRect, slide: EmuSize) -> EmuRect {
     EmuRect::new(sx(frame.x), sy(frame.y), sx(frame.width), sy(frame.height))
 }
 
-fn scale_x(v: i64, slide: EmuSize) -> Emu {
+pub(super) fn scale_x(v: i64, slide: EmuSize) -> Emu {
     v * slide.width / STANDARD_W
 }
 
-fn scale_y(v: i64, slide: EmuSize) -> Emu {
+pub(super) fn scale_y(v: i64, slide: EmuSize) -> Emu {
     v * slide.height / STANDARD_H
 }
 
@@ -887,11 +918,21 @@ pub(super) fn convert_flow_paragraph(
             }
             FlowRunKind::Ruby { base, text, .. } => {
                 runs.push(Run {
-                    text: format!("{base}({text})"),
+                    text: base.clone(),
                     style: RunStyle {
                         font_size: Some(base_size),
                         font: body_font.clone(),
                         color: default_color,
+                        ..RunStyle::default()
+                    },
+                });
+                runs.push(Run {
+                    text: format!("({text})"),
+                    style: RunStyle {
+                        font_size: Some((base_size * 55 / 100).max(600)),
+                        baseline: 30_000,
+                        font: body_font.clone(),
+                        color: Some(palette.muted),
                         ..RunStyle::default()
                     },
                 });
@@ -1214,7 +1255,7 @@ pub(super) fn extract_rich_blocks<'a>(
                     ) {
                         hp.space_before = 400;
                         hp.space_after = 350;
-                        blocks.push(RichBlock::Subheading { paragraph: hp });
+                        blocks.push(RichBlock::Subheading { level, paragraph: hp });
                     }
                     i += 1;
                     continue;
@@ -1242,7 +1283,7 @@ pub(super) fn extract_rich_blocks<'a>(
 // CJK-aware text measurement & autofit
 // ============================================================================
 
-fn text_display_units(text: &str) -> f64 {
+pub(super) fn text_display_units(text: &str) -> f64 {
     text.chars()
         .map(|c| {
             if ibis_doc_model::text::is_east_asian(c) {
@@ -1299,7 +1340,7 @@ fn estimate_paragraph_height(para: &Paragraph, box_width: Emu) -> Emu {
     total_lines * line_height + spacing
 }
 
-fn estimate_paragraphs_height(paragraphs: &[Paragraph], box_width: Emu, insets: Insets) -> Emu {
+pub(super) fn estimate_paragraphs_height(paragraphs: &[Paragraph], box_width: Emu, insets: Insets) -> Emu {
     let inner_w = (box_width - insets.left - insets.right).max(500_000);
     let content_h: Emu = paragraphs
         .iter()
@@ -1651,25 +1692,66 @@ fn parse_table_number(raw: &str) -> Option<f64> {
 /// the slide specifies `<!-- _chart: bar | column | line | pie ["Title"] -->`.
 fn flow_table_to_chart(tbl: &FlowTable, spec: &str) -> Option<Chart> {
     let mut tokens = spec.trim().splitn(2, char::is_whitespace);
-    let kind_token = tokens.next()?.trim().to_ascii_lowercase();
-    let title_text = tokens
-        .next()
-        .map(|s| s.trim().trim_matches(['"', '\'']).to_string())
-        .filter(|s| !s.is_empty());
+    let kind_token = tokens.next()?.trim().to_ascii_lowercase().replace('_', "-");
+    let mut rest = tokens.next().unwrap_or("").trim();
+    let mut show_labels = false;
+    if let Some(after) = rest
+        .strip_prefix("labels")
+        .or_else(|| rest.strip_prefix("data-labels"))
+        .filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+    {
+        show_labels = true;
+        rest = after.trim();
+    }
+    let title_text = Some(rest.trim_matches(['"', '\'']).to_string()).filter(|s| !s.is_empty());
 
-    let chart_type = match kind_token.as_str() {
-        "bar" | "hbar" => ChartType::Bar {
-            horizontal: true,
-            gap_width: 150,
-            overlap: 0,
-        },
-        "col" | "column" | "vbar" => ChartType::Bar {
-            horizontal: false,
-            gap_width: 150,
-            overlap: 0,
-        },
-        "line" => ChartType::Line,
-        "pie" => ChartType::Pie { first_angle: 0 },
+    let mut is_combo = false;
+    let mut is_secondary = false;
+    let (chart_type, grouping) = match kind_token.as_str() {
+        "bar" | "hbar" | "clustered-bar" => (
+            ChartType::Bar { horizontal: true, gap_width: 150, overlap: 0 },
+            Grouping::Standard,
+        ),
+        "stacked-bar" | "stacked-hbar" => (
+            ChartType::Bar { horizontal: true, gap_width: 150, overlap: 100 },
+            Grouping::Stacked,
+        ),
+        "percent-stacked-bar" | "100%-stacked-bar" => (
+            ChartType::Bar { horizontal: true, gap_width: 150, overlap: 100 },
+            Grouping::PercentStacked,
+        ),
+        "col" | "column" | "vbar" | "clustered-column" => (
+            ChartType::Bar { horizontal: false, gap_width: 150, overlap: 0 },
+            Grouping::Standard,
+        ),
+        "stacked" | "stacked-col" | "stacked-column" => (
+            ChartType::Bar { horizontal: false, gap_width: 150, overlap: 100 },
+            Grouping::Stacked,
+        ),
+        "percent-stacked" | "100%-stacked" | "percent-stacked-col" | "percent-stacked-column" | "100%-stacked-column" => (
+            ChartType::Bar { horizontal: false, gap_width: 150, overlap: 100 },
+            Grouping::PercentStacked,
+        ),
+        "line" => (ChartType::Line, Grouping::Standard),
+        "area" => (ChartType::Area, Grouping::Standard),
+        "stacked-area" => (ChartType::Area, Grouping::Stacked),
+        "pie" => (ChartType::Pie { first_angle: 0 }, Grouping::Standard),
+        "doughnut" | "donut" => (ChartType::Doughnut { first_angle: 0, hole: 55 }, Grouping::Standard),
+        "combo" | "bar-line" | "combo-column-line" => {
+            is_combo = true;
+            (
+                ChartType::Bar { horizontal: false, gap_width: 219, overlap: -27 },
+                Grouping::Standard,
+            )
+        }
+        "combo-secondary" | "combo-2axis" | "combo-dual" => {
+            is_combo = true;
+            is_secondary = true;
+            (
+                ChartType::Bar { horizontal: false, gap_width: 219, overlap: -27 },
+                Grouping::Standard,
+            )
+        }
         _ => return None,
     };
 
@@ -1683,7 +1765,7 @@ fn flow_table_to_chart(tbl: &FlowTable, spec: &str) -> Option<Chart> {
         return None;
     }
     let num_series = tbl.columns.len() - 1;
-    let series_limit = if matches!(chart_type, ChartType::Pie { .. }) {
+    let series_limit = if matches!(chart_type, ChartType::Pie { .. } | ChartType::Doughnut { .. }) {
         1
     } else {
         num_series
@@ -1718,7 +1800,14 @@ fn flow_table_to_chart(tbl: &FlowTable, spec: &str) -> Option<Chart> {
         return None;
     }
 
-    let series: Vec<Series> = series_values
+    let label_pos_for = |ct: ChartType, grp: Grouping| match (ct, grp) {
+        (ChartType::Pie { .. } | ChartType::Doughnut { .. }, _) => LabelPosition::BestFit,
+        (_, Grouping::Stacked | Grouping::PercentStacked) => LabelPosition::Center,
+        (ChartType::Line | ChartType::Area, _) => LabelPosition::Above,
+        _ => LabelPosition::OutsideEnd,
+    };
+
+    let mut series: Vec<Series> = series_values
         .into_iter()
         .enumerate()
         .map(|(s_idx, values)| {
@@ -1753,15 +1842,67 @@ fn flow_table_to_chart(tbl: &FlowTable, spec: &str) -> Option<Chart> {
         })
         .collect();
 
-    Some(Chart {
-        groups: vec![ChartGroup {
+    let groups = if is_combo && series.len() >= 2 {
+        let mut line_s = series.pop().unwrap();
+        if show_labels {
+            line_s.labels = Some(DataLabels {
+                show_value: true,
+                position: Some(LabelPosition::Above),
+                ..DataLabels::default()
+            });
+        }
+        if show_labels {
+            for s in &mut series {
+                s.labels = Some(DataLabels {
+                    show_value: true,
+                    position: Some(LabelPosition::OutsideEnd),
+                    ..DataLabels::default()
+                });
+            }
+        }
+        vec![
+            ChartGroup {
+                kind: chart_type,
+                of_pie: None,
+                grouping: Grouping::Standard,
+                series,
+                axes: vec![100_000_001, 100_000_002],
+                three_d: None,
+            },
+            ChartGroup {
+                kind: ChartType::Line,
+                of_pie: None,
+                grouping: Grouping::Standard,
+                series: vec![line_s],
+                axes: vec![100_000_001, if is_secondary { 100_000_003 } else { 100_000_002 }],
+                three_d: None,
+            },
+        ]
+    } else {
+        if show_labels {
+            let is_pie = matches!(chart_type, ChartType::Pie { .. } | ChartType::Doughnut { .. });
+            let pos = label_pos_for(chart_type, grouping);
+            for s in &mut series {
+                s.labels = Some(DataLabels {
+                    show_value: true,
+                    show_percent: is_pie,
+                    position: Some(pos),
+                    ..DataLabels::default()
+                });
+            }
+        }
+        vec![ChartGroup {
             kind: chart_type,
             of_pie: None,
-            grouping: Grouping::Standard,
+            grouping,
             series,
             axes: Vec::new(),
             three_d: None,
-        }],
+        }]
+    };
+
+    Some(Chart {
+        groups,
         title: title_text.map(|text| ChartTitle {
             text,
             style: ChartText::default(),
@@ -2405,13 +2546,30 @@ fn build_card_shapes(
     ]
 }
 
+pub(super) fn sidebar_width(slide_size: EmuSize) -> Emu {
+    scale_x(1_800_000, slide_size)
+}
+
+pub(super) fn sidebar_content_left_x(slide_size: EmuSize) -> Emu {
+    sidebar_width(slide_size) + scale_x(280_000, slide_size)
+}
+
 pub(super) fn header_shape(
     text: &str,
     slide_size: EmuSize,
     palette: &SlidePalette,
+    left_x: Option<Emu>,
+    has_top_right_org: bool,
     id: ShapeId,
 ) -> Shape {
-    let frame = scale_rect(EmuRect::new(MARGIN_X, 60_000, STANDARD_W - MARGIN_X * 2, 280_000), slide_size);
+    let x = left_x.unwrap_or_else(|| scale_x(MARGIN_X, slide_size));
+    let right_reserve = if has_top_right_org {
+        scale_x(2_680_000 + MARGIN_X, slide_size)
+    } else {
+        scale_x(MARGIN_X, slide_size)
+    };
+    let w = (slide_size.width - x - right_reserve).max(1_500_000);
+    let frame = EmuRect::new(x, scale_y(60_000, slide_size), w, scale_y(280_000, slide_size));
     let body = TextBody {
         paragraphs: vec![Paragraph {
             align: Some(TextAlign::Left),
@@ -2436,11 +2594,17 @@ pub(super) fn footer_shape(
     text: &str,
     slide_size: EmuSize,
     palette: &SlidePalette,
+    left_x: Option<Emu>,
     id: ShapeId,
 ) -> Shape {
-    let frame = scale_rect(
-        EmuRect::new(MARGIN_X, STANDARD_H - 420_000, STANDARD_W * 70 / 100, 280_000),
-        slide_size,
+    let x = left_x.unwrap_or_else(|| scale_x(MARGIN_X, slide_size));
+    let max_right = slide_size.width * 83 / 100;
+    let w = (max_right - x).max(2_000_000);
+    let frame = EmuRect::new(
+        x,
+        scale_y(STANDARD_H - 420_000, slide_size),
+        w,
+        scale_y(280_000, slide_size),
     );
     let body = TextBody {
         paragraphs: vec![Paragraph {
@@ -3542,10 +3706,19 @@ pub(super) struct AutoLayoutContext<'a> {
     pub slide_size: EmuSize,
     pub slide_title: Option<String>,
     pub layout_hint: LayoutHint,
+    pub density_sheet: bool,
     pub animate_mode: AnimateMode,
     pub chart_hint: Option<&'a str>,
     pub palette: &'a SlidePalette,
     pub ds_theme: Option<&'a DesignSystemTheme>,
+    pub pres_profile: &'a PresentationTemplateProfile,
+    pub sidebar: Option<&'a str>,
+    pub kicker: Option<&'a str>,
+    pub organization: Option<&'a str>,
+    pub cover_presenter: Option<&'a str>,
+    pub cover_date: Option<&'a str>,
+    pub cover_event: Option<&'a str>,
+    pub has_classification_badge: bool,
     pub explicit_bg: Option<Rgb>,
     pub explicit_text: Option<Rgb>,
     pub has_explicit_theme: bool,
@@ -3553,11 +3726,28 @@ pub(super) struct AutoLayoutContext<'a> {
     pub has_footer: bool,
     pub icon_pack_dirs: &'a [std::path::PathBuf],
     pub in_memory_icons: Option<&'a std::collections::BTreeMap<String, Vec<u8>>>,
+    pub base_dir: Option<&'a std::path::Path>,
+}
+
+fn is_sheet_mode(ctx: &AutoLayoutContext<'_>, blocks: &[RichBlock<'_>]) -> bool {
+    ctx.density_sheet
+        || blocks.iter().any(|b| match b {
+            RichBlock::Code { language, .. } => matches!(
+                super::tech_slides::parse_code_fence_meta(language.as_deref())
+                    .lang
+                    .as_str(),
+                "sheet" | "overview-sheet" | "policy-sheet"
+            ),
+            _ => false,
+        })
 }
 
 /// Returns true if the slide will be rendered as a Cover or Section divider
 /// (used to suppress deck-wide header/footer/page chrome on title slides).
 pub(super) fn is_cover_or_section_slide(ctx: &AutoLayoutContext<'_>, blocks: &[RichBlock<'_>]) -> bool {
+    if is_sheet_mode(ctx, blocks) {
+        return false;
+    }
     let has_split_bg = blocks.iter().any(|b| {
         matches!(
             b,
@@ -3584,8 +3774,10 @@ pub(super) fn is_cover_or_section_slide(ctx: &AutoLayoutContext<'_>, blocks: &[R
             })
             .sum::<usize>()
             <= 3;
-    matches!(ctx.layout_hint, LayoutHint::Cover | LayoutHint::Section | LayoutHint::Center)
-        || (ctx.layout_hint == LayoutHint::Auto && ctx.slide_title.is_some() && (is_title_only || is_short))
+    matches!(
+        ctx.layout_hint,
+        LayoutHint::Cover | LayoutHint::Section | LayoutHint::Center | LayoutHint::Backcover
+    ) || (ctx.layout_hint == LayoutHint::Auto && ctx.slide_title.is_some() && (is_title_only || is_short))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3623,7 +3815,7 @@ fn parse_bg_directive(alt_text: &AltText) -> Option<BgKind> {
     Some(kind)
 }
 
-fn make_picture_shape(
+pub(super) fn make_picture_shape(
     id: ShapeId,
     frame: EmuRect,
     media: MediaId,
@@ -3661,7 +3853,7 @@ fn make_picture_shape(
 }
 
 /// Fit `size` inside `rect`, allowing vector SVGs to scale up cleanly up to `max_scale`.
-fn fit_picture_in_rect(size: EmuSize, rect: EmuRect, max_scale: f64) -> EmuRect {
+pub(super) fn fit_picture_in_rect(size: EmuSize, rect: EmuRect, max_scale: f64) -> EmuRect {
     let w = size.width.max(1) as f64;
     let h = size.height.max(1) as f64;
     let rw = rect.width.max(1) as f64;
@@ -3677,7 +3869,178 @@ fn fit_picture_in_rect(size: EmuSize, rect: EmuRect, max_scale: f64) -> EmuRect 
     )
 }
 
+#[inline(never)]
+fn apply_sidebar_and_chrome(
+    ctx: &AutoLayoutContext<'_>,
+    is_split_bg: bool,
+    sheet_mode: bool,
+    slide: &mut ibis_doc_model::Slide,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    let slide_size = ctx.slide_size;
+    let palette = ctx.palette;
+    if let Some(sidebar_text) = ctx.sidebar.filter(|_| !is_split_bg) {
+        let sb_rect = EmuRect::new(0, 0, sidebar_width(slide_size), slide_size.height);
+        let sb_insets = Insets {
+            left: 140_000,
+            right: 120_000,
+            top: 320_000,
+            bottom: 320_000,
+        };
+        let mut sb_paras: Vec<Paragraph> = sidebar_text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|line| Paragraph {
+                space_after: 80,
+                runs: vec![Run {
+                    text: line.trim().to_string(),
+                    style: RunStyle {
+                        font_size: Some(1750),
+                        bold: Some(true),
+                        font: palette.heading_font.clone(),
+                        color: Some(Rgb::WHITE),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            })
+            .collect();
+        if sb_paras.is_empty() {
+            sb_paras.push(Paragraph::default());
+        }
+        autofit_paragraphs(&mut sb_paras, sb_rect.width, sb_rect.height, sb_insets, 1050);
+        let mut sb_shape = AutoShape::new(
+            Geometry::Rect,
+            Fill::Solid(Color::opaque(palette.primary)),
+            None,
+        );
+        sb_shape.text = Some(make_text_body(sb_paras, VerticalAnchor::Top, sb_insets));
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            sb_rect,
+            ShapeKind::Auto(sb_shape),
+        ));
+    } else if ctx.pres_profile.content_chrome == SlideContentChrome::DadsEditorial
+        && !palette.is_dark
+        && !is_split_bg
+        && !sheet_mode
+    {
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(0, 0, scale_x(55_000, slide_size), slide_size.height),
+            ShapeKind::Auto(AutoShape::new(
+                Geometry::Rect,
+                Fill::Solid(Color::opaque(palette.primary)),
+                None,
+            )),
+        ));
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(0, 0, scale_x(480_000, slide_size), scale_y(120_000, slide_size)),
+            ShapeKind::Auto(AutoShape::new(
+                Geometry::Rect,
+                Fill::Solid(Color::opaque(palette.primary)),
+                None,
+            )),
+        ));
+    }
+
+    if let Some(org_text) = ctx.organization
+        && !ctx.has_classification_badge
+        && !sheet_mode
+    {
+        let org_w = scale_x(2_400_000, slide_size);
+        let org_x = slide_size.width - scale_x(MARGIN_X, slide_size) - org_w;
+        let org_rect = EmuRect::new(
+            org_x,
+            scale_y(55_000, slide_size),
+            org_w,
+            scale_y(260_000, slide_size),
+        );
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            org_rect,
+            ShapeKind::TextBox(make_text_body(
+                vec![Paragraph {
+                    align: Some(TextAlign::Right),
+                    runs: vec![Run {
+                        text: org_text.to_string(),
+                        style: RunStyle {
+                            font_size: Some(1050),
+                            bold: Some(true),
+                            font: palette.body_font.clone(),
+                            color: Some(palette.muted),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                }],
+                VerticalAnchor::Middle,
+                Insets::default(),
+            )),
+        ));
+    }
+}
+
+#[inline(never)]
+fn extract_lead_summary_bar(
+    ctx: &AutoLayoutContext<'_>,
+    has_sidebar: bool,
+    blocks: &mut Vec<RichBlock<'_>>,
+    content_rect: &mut EmuRect,
+    slide: &mut ibis_doc_model::Slide,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    let palette = ctx.palette;
+    let slide_size = ctx.slide_size;
+    if blocks.len() >= 2
+        && (has_sidebar || ctx.pres_profile.content_chrome == SlideContentChrome::DadsEditorial)
+        && matches!(&blocks[0], RichBlock::Quote { paragraphs } if is_lead_summary_quote(paragraphs))
+        && let RichBlock::Quote { mut paragraphs } = blocks.remove(0)
+    {
+        let lead_insets = Insets {
+            left: 60_000,
+            right: 60_000,
+            top: 30_000,
+            bottom: 30_000,
+        };
+        let bar_w: Emu = 45_000;
+        let text_x = content_rect.x + bar_w + 80_000;
+        let text_w = (content_rect.width - bar_w - 80_000).max(1_000_000);
+        for p in &mut paragraphs {
+            p.space_before = 0;
+            p.space_after = 60;
+            for r in &mut p.runs {
+                r.style.italic = None;
+                r.style.color = Some(palette.text);
+                r.style.font_size = Some(1200);
+            }
+        }
+        let est_h = estimate_paragraphs_height(&paragraphs, text_w, lead_insets);
+        let summary_h = est_h.clamp(460_000, 860_000).min(content_rect.height / 3);
+        autofit_paragraphs(&mut paragraphs, text_w, summary_h, lead_insets, 950);
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(content_rect.x, content_rect.y, bar_w, summary_h),
+            ShapeKind::Auto(AutoShape::new(
+                Geometry::Rect,
+                Fill::Solid(Color::opaque(palette.primary)),
+                None,
+            )),
+        ));
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(text_x, content_rect.y, text_w, summary_h),
+            ShapeKind::TextBox(make_text_body(paragraphs, VerticalAnchor::Middle, lead_insets)),
+        ));
+        let advance = summary_h + scale_y(110_000, slide_size);
+        content_rect.y += advance;
+        content_rect.height = (content_rect.height - advance).max(1_000_000);
+    }
+}
+
 /// Lay out a non-positioned slide using the full-stack automatic layout engine.
+#[inline(never)]
 pub(super) fn layout_auto_slide(
     ctx: &AutoLayoutContext<'_>,
     mut blocks: Vec<RichBlock<'_>>,
@@ -3712,16 +4075,33 @@ pub(super) fn layout_auto_slide(
         }
     }
 
-    // 1. Cover / Section divider handling (skipped when split-background is active)
+    // 1. Cover / Section / Backcover handling (skipped when split-background or sheet mode is active)
+    let sheet_mode = is_sheet_mode(ctx, &blocks);
     let is_split_bg = matches!(bg_image, Some((BgKind::SplitLeft(_) | BgKind::SplitRight(_), ..)));
+    if !is_split_bg && !sheet_mode && ctx.layout_hint == LayoutHint::Backcover {
+        layout_backcover(ctx, blocks, presentation, fresh_shape_id);
+        if let Some((BgKind::Full, media, _size, alt_text)) = bg_image {
+            apply_full_bg_with_scrim(
+                &mut presentation.slides[idx],
+                slide_size,
+                media,
+                &alt_text,
+                fresh_shape_id,
+            );
+        }
+        apply_slide_animations(&mut presentation.slides[idx], ctx.animate_mode);
+        return Ok(());
+    }
     let is_title_only = blocks.is_empty();
     let is_cover = !is_split_bg
+        && !sheet_mode
         && (ctx.layout_hint == LayoutHint::Cover
             || (ctx.layout_hint == LayoutHint::Auto
                 && idx == 0
                 && ctx.slide_title.is_some()
                 && (is_title_only || is_short_cover_or_section_body(&blocks))));
     let is_section = !is_split_bg
+        && !sheet_mode
         && !is_cover
         && (ctx.layout_hint == LayoutHint::Section
             || ctx.layout_hint == LayoutHint::Center
@@ -3745,14 +4125,37 @@ pub(super) fn layout_auto_slide(
         return Ok(());
     }
 
-    // 2. Compute horizontal bounds (narrowed when split background is active)
-    let top_offset = if ctx.has_header { 180_000 } else { 0 };
-    let bottom_margin = if ctx.has_footer { 620_000 } else { CONTENT_BOTTOM_MARGIN };
-    let content_y = if ctx.slide_title.is_some() {
-        CONTENT_TOP + top_offset
+    // 2. Compute horizontal bounds (narrowed when split background or left sidebar is active)
+    let top_offset = if ctx.has_header {
+        if sheet_mode { 140_000 } else { 180_000 }
+    } else {
+        0
+    };
+    let bottom_margin = if sheet_mode {
+        if ctx.has_footer { 460_000 } else { 420_000 }
+    } else if ctx.has_footer {
+        620_000
+    } else {
+        CONTENT_BOTTOM_MARGIN
+    };
+    let kicker_offset = if ctx.kicker.is_some() && ctx.slide_title.is_some() && !sheet_mode {
+        250_000
+    } else {
+        0
+    };
+    let content_y = if sheet_mode {
+        if ctx.slide_title.is_some() {
+            600_000 + top_offset
+        } else {
+            240_000 + top_offset
+        }
+    } else if ctx.slide_title.is_some() {
+        CONTENT_TOP + top_offset + kicker_offset
     } else {
         480_000 + top_offset
     };
+    let active_margin_x = if sheet_mode { 240_000 } else { MARGIN_X };
+    let has_sidebar = ctx.sidebar.is_some() && !is_split_bg;
 
     let (area_x, area_w, split_bg_shape) = match &bg_image {
         Some((BgKind::SplitLeft(pct), media, size, alt_text)) => {
@@ -3765,7 +4168,7 @@ pub(super) fn layout_auto_slide(
                 bg_rect
             };
             let pad = scale_x(420_000, slide_size);
-            let margin_r = scale_x(MARGIN_X, slide_size);
+            let margin_r = scale_x(active_margin_x, slide_size);
             (
                 bg_w + pad,
                 (slide_size.width - bg_w - pad - margin_r).max(2_000_000),
@@ -3781,7 +4184,7 @@ pub(super) fn layout_auto_slide(
             } else {
                 bg_rect
             };
-            let margin_l = scale_x(MARGIN_X, slide_size);
+            let margin_l = scale_x(active_margin_x, slide_size);
             let pad = scale_x(420_000, slide_size);
             (
                 margin_l,
@@ -3789,14 +4192,23 @@ pub(super) fn layout_auto_slide(
                 Some(make_picture_shape(fresh_shape_id(), frame, *media, alt_text)),
             )
         }
+        _ if has_sidebar => {
+            let left_x = sidebar_content_left_x(slide_size);
+            let right_m = scale_x(active_margin_x, slide_size);
+            (
+                left_x,
+                (slide_size.width - left_x - right_m).max(2_000_000),
+                None,
+            )
+        }
         _ => (
-            scale_x(MARGIN_X, slide_size),
-            slide_size.width - scale_x(MARGIN_X * 2, slide_size),
+            scale_x(active_margin_x, slide_size),
+            slide_size.width - scale_x(active_margin_x * 2, slide_size),
             None,
         ),
     };
 
-    let content_rect = EmuRect::new(
+    let mut content_rect = EmuRect::new(
         area_x,
         scale_y(content_y, slide_size),
         area_w,
@@ -3806,46 +4218,91 @@ pub(super) fn layout_auto_slide(
     if let Some(title_text) = &ctx.slide_title {
         let title_frame = EmuRect::new(
             area_x,
-            scale_y(TITLE_Y + top_offset, slide_size),
+            scale_y((if sheet_mode { 140_000 } else { TITLE_Y }) + top_offset, slide_size),
             area_w,
-            scale_y(TITLE_H, slide_size),
+            scale_y(if sheet_mode { 400_000 } else { TITLE_H }, slide_size),
         );
         place_standard_title(
             &mut presentation.slides[idx],
             title_text,
             title_frame,
-            if idx == 0 { palette.cover_title_hp } else { palette.title_hp },
+            if sheet_mode {
+                1700
+            } else if idx == 0 {
+                palette.cover_title_hp
+            } else {
+                palette.title_hp
+            },
             palette,
             ctx.explicit_text,
             ctx.ds_theme,
         );
-        // Subtle accent divider bar beneath the content title
-        let div_frame = EmuRect::new(
-            area_x,
-            title_frame.y + title_frame.height + scale_y(30_000, slide_size),
-            scale_x(960_000, slide_size).min(area_w / 3),
-            scale_y(36_000, slide_size).max(24_000),
-        );
-        presentation.slides[idx].shapes.push(Shape::new(
-            fresh_shape_id(),
-            div_frame,
-            ShapeKind::Auto(AutoShape::new(
-                Geometry::Rect,
-                Fill::Solid(Color::opaque(palette.primary)),
-                None,
-            )),
-        ));
+        if let Some(kicker_text) = ctx.kicker.filter(|_| !sheet_mode) {
+            let kicker_frame = EmuRect::new(
+                area_x,
+                title_frame.y + title_frame.height + scale_y(10_000, slide_size),
+                area_w,
+                scale_y(280_000, slide_size),
+            );
+            presentation.slides[idx].shapes.push(Shape::new(
+                fresh_shape_id(),
+                kicker_frame,
+                ShapeKind::TextBox(make_text_body(
+                    vec![Paragraph {
+                        runs: vec![Run {
+                            text: kicker_text.to_string(),
+                            style: RunStyle {
+                                font_size: Some(1050),
+                                bold: Some(true),
+                                font: palette.body_font.clone(),
+                                color: Some(palette.muted),
+                                ..RunStyle::default()
+                            },
+                        }],
+                        ..Paragraph::default()
+                    }],
+                    VerticalAnchor::Middle,
+                    Insets { left: 0, right: 0, top: 0, bottom: 0 },
+                )),
+            ));
+            let div_frame = EmuRect::new(
+                area_x,
+                kicker_frame.y + kicker_frame.height + scale_y(15_000, slide_size),
+                scale_x(960_000, slide_size).min(area_w / 3),
+                scale_y(28_000, slide_size).max(22_000),
+            );
+            presentation.slides[idx].shapes.push(Shape::new(
+                fresh_shape_id(),
+                div_frame,
+                ShapeKind::Auto(AutoShape::new(
+                    Geometry::Rect,
+                    Fill::Solid(Color::opaque(palette.primary)),
+                    None,
+                )),
+            ));
+        } else {
+            // Subtle accent divider bar beneath the content title
+            let div_frame = EmuRect::new(
+                area_x,
+                title_frame.y + title_frame.height + scale_y(30_000, slide_size),
+                scale_x(960_000, slide_size).min(area_w / 3),
+                scale_y(36_000, slide_size).max(24_000),
+            );
+            presentation.slides[idx].shapes.push(Shape::new(
+                fresh_shape_id(),
+                div_frame,
+                ShapeKind::Auto(AutoShape::new(
+                    Geometry::Rect,
+                    Fill::Solid(Color::opaque(palette.primary)),
+                    None,
+                )),
+            ));
+        }
     }
 
     if let Some(bg_sh) = split_bg_shape {
         presentation.slides[idx].shapes.push(bg_sh);
     }
-
-    // Full-slide background image + scrim for non-cover slides
-    let apply_full_bg = match bg_image {
-        Some((BgKind::Full, media, _size, alt_text)) => Some((media, alt_text)),
-        _ => None,
-    };
 
     // Remove unused body placeholder so we manage clean shapes
     let mut body_placeholder = {
@@ -3854,6 +4311,21 @@ pub(super) fn layout_auto_slide(
             slide.placeholders.contains_key(&sh.id).then_some(i)
         });
         ph_pos.map(|i| slide.shapes.remove(i))
+    };
+
+    // Apply left full-height category sidebar or DADS editorial chrome + top-right org label
+    apply_sidebar_and_chrome(
+        ctx,
+        is_split_bg,
+        sheet_mode,
+        &mut presentation.slides[idx],
+        fresh_shape_id,
+    );
+
+    // Full-slide background image + scrim for non-cover slides
+    let apply_full_bg = match bg_image {
+        Some((BgKind::Full, media, _size, alt_text)) => Some((media, alt_text)),
+        _ => None,
     };
 
     if let Some((media, alt_text)) = apply_full_bg {
@@ -3865,6 +4337,16 @@ pub(super) fn layout_auto_slide(
             fresh_shape_id,
         );
     }
+
+    // Extract optional lead summary bar (`>` quote at blocks[0] followed by more content)
+    extract_lead_summary_bar(
+        ctx,
+        has_sidebar,
+        &mut blocks,
+        &mut content_rect,
+        &mut presentation.slides[idx],
+        fresh_shape_id,
+    );
 
     // 3. Vertical Japanese writing mode (`layout: vertical`)
     if ctx.layout_hint == LayoutHint::Vertical {
@@ -3908,7 +4390,78 @@ pub(super) fn layout_auto_slide(
         return Ok(());
     }
 
-    // 4. Structured multi-section layouts: KPI / Matrix / Layers / Timeline / Compare / Auto-Cards / Columns
+    // 4. Phase 2 DADS executive/policy slide layouts (explicit or auto-detected)
+    let fallback_blocks = match ctx.layout_hint {
+        LayoutHint::PolicyBrief => super::dads_layouts::layout_policy_brief(
+            blocks,
+            content_rect,
+            ctx,
+            presentation,
+            source,
+            fresh_shape_id,
+        )?,
+        LayoutHint::PointRows => super::dads_layouts::layout_point_rows(
+            blocks,
+            content_rect,
+            ctx,
+            presentation,
+            source,
+            fresh_shape_id,
+        )?,
+        LayoutHint::Profile => super::dads_layouts::layout_profile(
+            blocks,
+            content_rect,
+            ctx,
+            presentation,
+            fresh_shape_id,
+        )?,
+        LayoutHint::Mvv => super::dads_layouts::layout_mvv(
+            blocks,
+            content_rect,
+            ctx,
+            presentation,
+            fresh_shape_id,
+        )?,
+        LayoutHint::QuoteCase => super::dads_layouts::layout_quote_case(
+            blocks,
+            content_rect,
+            ctx,
+            presentation,
+            fresh_shape_id,
+        )?,
+        LayoutHint::PolicyClauses => super::dads_layouts::layout_policy_clauses(
+            blocks,
+            content_rect,
+            ctx,
+            presentation,
+            fresh_shape_id,
+        )?,
+        LayoutHint::KpiCharts => super::dads_layouts::layout_kpi_charts(
+            blocks,
+            content_rect,
+            ctx,
+            presentation,
+            source,
+            fresh_shape_id,
+        )?,
+        LayoutHint::Auto if super::dads_layouts::looks_like_policy_brief(ctx, &blocks) => {
+            super::dads_layouts::layout_policy_brief(
+                blocks,
+                content_rect,
+                ctx,
+                presentation,
+                source,
+                fresh_shape_id,
+            )?
+        }
+        _ => Some(blocks),
+    };
+    let Some(blocks) = fallback_blocks else {
+        apply_slide_animations(&mut presentation.slides[idx], ctx.animate_mode);
+        return Ok(());
+    };
+
+    // 5. Structured multi-section layouts: KPI / Matrix / Layers / Timeline / Compare / Auto-Cards / Columns
     if matches!(
         ctx.layout_hint,
         LayoutHint::Auto
@@ -4160,6 +4713,7 @@ pub(super) fn layout_auto_slide(
             &mut body_placeholder,
             ctx,
             presentation,
+            source,
             fresh_shape_id,
         );
         return Ok(());
@@ -4221,6 +4775,7 @@ pub(super) fn layout_auto_slide(
             &mut body_placeholder,
             ctx,
             presentation,
+            source,
             fresh_shape_id,
         );
         layout_visual_grid(visual_blocks, vis_rect, ctx, presentation, source, fresh_shape_id)?;
@@ -4280,6 +4835,7 @@ pub(super) fn layout_auto_slide(
             &mut body_placeholder,
             ctx,
             presentation,
+            source,
             fresh_shape_id,
         );
         for (vi, vblock) in visual_blocks.into_iter().enumerate() {
@@ -4340,6 +4896,7 @@ pub(super) fn layout_auto_slide(
                 &mut body_placeholder,
                 ctx,
                 presentation,
+                source,
                 fresh_shape_id,
             );
         }
@@ -4348,6 +4905,468 @@ pub(super) fn layout_auto_slide(
     Ok(())
 }
 
+fn is_lead_summary_quote(paragraphs: &[Paragraph]) -> bool {
+    if paragraphs.is_empty() || paragraphs.len() > 2 {
+        return false;
+    }
+    let full: String = paragraphs
+        .iter()
+        .flat_map(|p| p.runs.iter())
+        .map(|r| r.text.as_str())
+        .collect();
+    let trimmed = full.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 260 {
+        return false;
+    }
+    !["\n—", "\n―", "\n--", " — ", " ― ", " -- "]
+        .iter()
+        .any(|sep| trimmed.contains(sep))
+}
+
+#[inline(never)]
+fn layout_backcover(
+    ctx: &AutoLayoutContext<'_>,
+    blocks: Vec<RichBlock<'_>>,
+    presentation: &mut Presentation,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    let idx = ctx.slide_index;
+    let slide_size = ctx.slide_size;
+    let palette = ctx.palette;
+    let slide = &mut presentation.slides[idx];
+
+    if ctx.explicit_bg.is_none() {
+        slide.background = Fill::Solid(Color::opaque(palette.surface));
+    }
+
+    let mut body_ph = (slide.shapes.len() > 1).then(|| slide.shapes.remove(1));
+
+    if ctx.pres_profile.backcover_style == SlideBackcoverStyle::BottomGradient
+        && ctx.explicit_bg.is_none()
+    {
+        let band_y = slide_size.height * 74 / 100;
+        let band_rect = EmuRect::new(0, band_y, slide_size.width, slide_size.height - band_y);
+        let grad_fill = Fill::Linear {
+            angle: 5_400_000, // 90 deg top -> bottom
+            scaled: true,
+            stops: vec![
+                GradientStop {
+                    position: 0,
+                    color: Color::opaque(palette.surface),
+                },
+                GradientStop {
+                    position: 100_000,
+                    color: Color::opaque(palette.primary),
+                },
+            ],
+        };
+        slide.shapes.insert(
+            0,
+            Shape::new(
+                fresh_shape_id(),
+                band_rect,
+                ShapeKind::Auto(AutoShape::new(Geometry::Rect, grad_fill, None)),
+            ),
+        );
+    }
+
+    let heading_text = ctx
+        .slide_title
+        .as_deref()
+        .or(ctx.organization)
+        .unwrap_or("")
+        .to_string();
+    let title_rect = EmuRect::new(
+        scale_x(MARGIN_X * 2, slide_size),
+        slide_size.height * 26 / 100,
+        slide_size.width - scale_x(MARGIN_X * 4, slide_size),
+        scale_y(1_300_000, slide_size),
+    );
+    let title_idx = usize::from(
+        ctx.pres_profile.backcover_style == SlideBackcoverStyle::BottomGradient
+            && ctx.explicit_bg.is_none(),
+    );
+    if !heading_text.is_empty()
+        && let Some(sh) = slide.shapes.get_mut(title_idx)
+    {
+        sh.frame = title_rect;
+        if let Some(ph) = slide.placeholders.get_mut(&sh.id) {
+            ph.own_frame = true;
+        }
+        if let Some(body) = super::shape_text_body_mut(&mut sh.kind) {
+            let mut paras = vec![Paragraph {
+                align: Some(TextAlign::Center),
+                runs: vec![Run {
+                    text: heading_text,
+                    style: RunStyle {
+                        font_size: Some(3000),
+                        bold: Some(true),
+                        font: palette.heading_font.clone(),
+                        color: Some(ctx.explicit_text.unwrap_or(palette.text)),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }];
+            autofit_paragraphs(&mut paras, title_rect.width, title_rect.height, Insets::default(), 1600);
+            body.anchor = VerticalAnchor::Middle;
+            body.autofit = TextAutofit::Shrink;
+            body.paragraphs = paras;
+        }
+    } else if title_idx < slide.shapes.len() {
+        slide.shapes.remove(title_idx);
+    }
+
+    let mut sub_paras: Vec<Paragraph> = Vec::new();
+    for b in blocks {
+        if let RichBlock::Text(ps) = b {
+            for mut p in ps {
+                p.align = Some(TextAlign::Center);
+                for r in &mut p.runs {
+                    if r.style.color.is_none() {
+                        r.style.color = Some(palette.muted);
+                    }
+                }
+                sub_paras.push(p);
+            }
+        }
+    }
+    if !sub_paras.is_empty() {
+        let sub_rect = EmuRect::new(
+            scale_x(MARGIN_X * 2, slide_size),
+            title_rect.y + title_rect.height + scale_y(120_000, slide_size),
+            slide_size.width - scale_x(MARGIN_X * 4, slide_size),
+            scale_y(1_100_000, slide_size),
+        );
+        autofit_paragraphs(&mut sub_paras, sub_rect.width, sub_rect.height, Insets::default(), 1100);
+        let sub_shape = take_or_new_textbox(
+            &mut body_ph,
+            sub_rect,
+            make_text_body(sub_paras, VerticalAnchor::Top, Insets::default()),
+            slide,
+            fresh_shape_id,
+        );
+        slide.shapes.push(sub_shape);
+    }
+}
+
+#[inline(never)]
+fn layout_split_band_cover(
+    ctx: &AutoLayoutContext<'_>,
+    blocks: Vec<RichBlock<'_>>,
+    presentation: &mut Presentation,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    let idx = ctx.slide_index;
+    let slide_size = ctx.slide_size;
+    let palette = ctx.palette;
+    let slide = &mut presentation.slides[idx];
+
+    slide.background = Fill::Solid(Color::opaque(palette.surface));
+    let mut body_ph = (slide.shapes.len() > 1).then(|| slide.shapes.remove(1));
+
+    let split_w = slide_size.width * 46 / 100;
+    let left_pad = scale_x(420_000, slide_size);
+    let inner_w = (split_w - left_pad * 2).max(2_000_000);
+
+    // Full-height left primary panel inserted at index 0 behind title placeholder
+    slide.shapes.insert(
+        0,
+        Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(0, 0, split_w, slide_size.height),
+            ShapeKind::Auto(AutoShape::new(
+                Geometry::Rect,
+                Fill::Solid(Color::opaque(palette.primary)),
+                None,
+            )),
+        ),
+    );
+    // Thin vertical accent rule outside the right edge of the primary band
+    slide.shapes.push(Shape::new(
+        fresh_shape_id(),
+        EmuRect::new(split_w + scale_x(45_000, slide_size), 0, 18_000, slide_size.height),
+        ShapeKind::Auto(AutoShape::new(
+            Geometry::Rect,
+            Fill::Solid(Color::opaque(palette.primary)),
+            None,
+        )),
+    ));
+    // Short white accent rule near top-left
+    slide.shapes.push(Shape::new(
+        fresh_shape_id(),
+        EmuRect::new(
+            left_pad,
+            scale_y(680_000, slide_size),
+            scale_x(920_000, slide_size).min(inner_w / 2),
+            scale_y(42_000, slide_size).max(28_000),
+        ),
+        ShapeKind::Auto(AutoShape::new(
+            Geometry::Rect,
+            Fill::Solid(Color::opaque(Rgb::WHITE)),
+            None,
+        )),
+    ));
+
+    // Title inside left primary band (now at slide.shapes[1])
+    let title_frame = EmuRect::new(
+        left_pad,
+        scale_y(1_020_000, slide_size),
+        inner_w,
+        scale_y(2_200_000, slide_size),
+    );
+    if let Some(title_text) = &ctx.slide_title
+        && let Some(sh) = slide.shapes.get_mut(1)
+    {
+        sh.frame = title_frame;
+        if let Some(ph) = slide.placeholders.get_mut(&sh.id) {
+            ph.own_frame = true;
+        }
+        if let Some(body) = super::shape_text_body_mut(&mut sh.kind) {
+            let mut paras = vec![Paragraph {
+                align: Some(TextAlign::Left),
+                runs: vec![Run {
+                    text: title_text.clone(),
+                    style: RunStyle {
+                        font_size: Some(palette.cover_title_hp.min(3400)),
+                        bold: Some(true),
+                        font: palette.heading_font.clone(),
+                        color: Some(ctx.explicit_text.unwrap_or(Rgb::WHITE)),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }];
+            autofit_paragraphs(&mut paras, title_frame.width, title_frame.height, Insets::default(), 1800);
+            body.anchor = VerticalAnchor::Top;
+            body.autofit = TextAutofit::Shrink;
+            body.paragraphs = paras;
+        }
+    }
+
+    // Subtitle paragraphs below title inside left band
+    let mut sub_paras: Vec<Paragraph> = Vec::new();
+    for b in blocks {
+        if let RichBlock::Text(ps) = b {
+            for mut p in ps {
+                p.align = Some(TextAlign::Left);
+                for r in &mut p.runs {
+                    r.style.color = Some(Rgb(0xE8F1FE));
+                    if r.style.font_size.is_none() {
+                        r.style.font_size = Some(1650);
+                    } else if let Some(sz) = r.style.font_size {
+                        r.style.font_size = Some(sz.min(1800));
+                    }
+                }
+                sub_paras.push(p);
+            }
+        }
+    }
+    if !sub_paras.is_empty() {
+        let sub_frame = EmuRect::new(
+            left_pad,
+            scale_y(3_380_000, slide_size),
+            inner_w,
+            scale_y(1_950_000, slide_size),
+        );
+        autofit_paragraphs(&mut sub_paras, sub_frame.width, sub_frame.height, Insets::default(), 1050);
+        let sub_shape = take_or_new_textbox(
+            &mut body_ph,
+            sub_frame,
+            make_text_body(sub_paras, VerticalAnchor::Top, Insets::default()),
+            slide,
+            fresh_shape_id,
+        );
+        slide.shapes.push(sub_shape);
+    }
+
+    // Optional cover date / event at bottom-left inside primary band
+    let mut meta_lines: Vec<Paragraph> = Vec::new();
+    for line in [ctx.cover_date, ctx.cover_event].into_iter().flatten() {
+        meta_lines.push(Paragraph {
+            align: Some(TextAlign::Left),
+            space_after: 40,
+            runs: vec![Run {
+                text: line.to_string(),
+                style: RunStyle {
+                    font_size: Some(1350),
+                    font: palette.body_font.clone(),
+                    color: Some(Rgb::WHITE),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        });
+    }
+    if !meta_lines.is_empty() {
+        let meta_frame = EmuRect::new(
+            left_pad,
+            scale_y(5_520_000, slide_size),
+            inner_w,
+            scale_y(920_000, slide_size),
+        );
+        autofit_paragraphs(&mut meta_lines, meta_frame.width, meta_frame.height, Insets::default(), 950);
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            meta_frame,
+            ShapeKind::TextBox(make_text_body(meta_lines, VerticalAnchor::Bottom, Insets::default())),
+        ));
+    }
+
+    // Right white panel: presenter & organization
+    let right_x = split_w + scale_x(420_000, slide_size);
+    let right_w = (slide_size.width - right_x - scale_x(480_000, slide_size)).max(1_500_000);
+    if let Some(presenter) = ctx.cover_presenter {
+        let pres_frame = EmuRect::new(
+            right_x,
+            scale_y(3_850_000, slide_size),
+            right_w,
+            scale_y(900_000, slide_size),
+        );
+        let mut paras = vec![Paragraph {
+            align: Some(TextAlign::Center),
+            runs: vec![Run {
+                text: presenter.to_string(),
+                style: RunStyle {
+                    font_size: Some(2400),
+                    bold: Some(true),
+                    font: palette.heading_font.clone(),
+                    color: Some(palette.text),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }];
+        autofit_paragraphs(&mut paras, pres_frame.width, pres_frame.height, Insets::default(), 1400);
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            pres_frame,
+            ShapeKind::TextBox(make_text_body(paras, VerticalAnchor::Middle, Insets::default())),
+        ));
+    }
+    if let Some(org) = ctx.organization
+        && ctx.pres_profile.cover_logo.is_none()
+    {
+        let org_frame = EmuRect::new(
+            right_x,
+            scale_y(5_400_000, slide_size),
+            right_w,
+            scale_y(720_000, slide_size),
+        );
+        let mut paras = vec![Paragraph {
+            align: Some(TextAlign::Center),
+            runs: vec![Run {
+                text: org.to_string(),
+                style: RunStyle {
+                    font_size: Some(1800),
+                    bold: Some(true),
+                    font: palette.heading_font.clone(),
+                    color: Some(palette.text),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }];
+        autofit_paragraphs(&mut paras, org_frame.width, org_frame.height, Insets::default(), 1200);
+        slide.shapes.push(Shape::new(
+            fresh_shape_id(),
+            org_frame,
+            ShapeKind::TextBox(make_text_body(paras, VerticalAnchor::Middle, Insets::default())),
+        ));
+    }
+}
+
+#[inline(never)]
+fn layout_warm_band_section(
+    ctx: &AutoLayoutContext<'_>,
+    blocks: Vec<RichBlock<'_>>,
+    presentation: &mut Presentation,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    let idx = ctx.slide_index;
+    let slide_size = ctx.slide_size;
+    let palette = ctx.palette;
+    let slide = &mut presentation.slides[idx];
+
+    slide.background = Fill::Solid(Color::opaque(ctx.pres_profile.surface_warm));
+    let mut body_ph = (slide.shapes.len() > 1).then(|| slide.shapes.remove(1));
+
+    // Top-left primary accent tab (`text: None`)
+    slide.shapes.push(Shape::new(
+        fresh_shape_id(),
+        EmuRect::new(0, 0, scale_x(540_000, slide_size), scale_y(140_000, slide_size)),
+        ShapeKind::Auto(AutoShape::new(
+            Geometry::Rect,
+            Fill::Solid(Color::opaque(palette.primary)),
+            None,
+        )),
+    ));
+
+    let title_frame = scale_rect(
+        EmuRect::new(1_100_000, 2_200_000, STANDARD_W - 2_200_000, 1_700_000),
+        slide_size,
+    );
+    if let Some(title_text) = &ctx.slide_title
+        && let Some(sh) = slide.shapes.first_mut()
+    {
+        sh.frame = title_frame;
+        if let Some(ph) = slide.placeholders.get_mut(&sh.id) {
+            ph.own_frame = true;
+        }
+        if let Some(body) = super::shape_text_body_mut(&mut sh.kind) {
+            let mut paras = vec![Paragraph {
+                align: Some(TextAlign::Left),
+                runs: vec![Run {
+                    text: title_text.clone(),
+                    style: RunStyle {
+                        font_size: Some(3000),
+                        bold: Some(true),
+                        font: palette.heading_font.clone(),
+                        color: Some(ctx.explicit_text.unwrap_or(palette.text)),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }];
+            autofit_paragraphs(&mut paras, title_frame.width, title_frame.height, Insets::default(), 1600);
+            body.anchor = VerticalAnchor::Middle;
+            body.autofit = TextAutofit::Shrink;
+            body.paragraphs = paras;
+        }
+    }
+
+    let mut sub_paras: Vec<Paragraph> = Vec::new();
+    for b in blocks {
+        if let RichBlock::Text(ps) = b {
+            for mut p in ps {
+                p.align = Some(TextAlign::Left);
+                for r in &mut p.runs {
+                    if r.style.color.is_none() {
+                        r.style.color = Some(palette.muted);
+                    }
+                }
+                sub_paras.push(p);
+            }
+        }
+    }
+    if !sub_paras.is_empty() {
+        let sub_frame = scale_rect(
+            EmuRect::new(1_100_000, 4_050_000, STANDARD_W - 2_200_000, 1_400_000),
+            slide_size,
+        );
+        autofit_paragraphs(&mut sub_paras, sub_frame.width, sub_frame.height, Insets::default(), 1200);
+        let sub_shape = take_or_new_textbox(
+            &mut body_ph,
+            sub_frame,
+            make_text_body(sub_paras, VerticalAnchor::Top, Insets::default()),
+            slide,
+            fresh_shape_id,
+        );
+        slide.shapes.push(sub_shape);
+    }
+}
+
+#[inline(never)]
 fn layout_cover_or_section(
     ctx: &AutoLayoutContext<'_>,
     blocks: Vec<RichBlock<'_>>,
@@ -4358,6 +5377,28 @@ fn layout_cover_or_section(
     let idx = ctx.slide_index;
     let slide_size = ctx.slide_size;
     let palette = ctx.palette;
+
+    // 1. DADS-style SplitBand Cover (`cover_style: split_band`)
+    if is_cover
+        && ctx.pres_profile.cover_style == SlideCoverStyle::SplitBand
+        && !palette.is_dark
+        && ctx.explicit_bg.is_none()
+    {
+        layout_split_band_cover(ctx, blocks, presentation, fresh_shape_id);
+        return;
+    }
+
+    // 2. DADS-style WarmBand Section Divider (`section_style: warm_band`)
+    if !is_cover
+        && ctx.layout_hint != LayoutHint::Center
+        && ctx.pres_profile.section_style == SlideSectionStyle::WarmBand
+        && !palette.is_dark
+        && ctx.explicit_bg.is_none()
+    {
+        layout_warm_band_section(ctx, blocks, presentation, fresh_shape_id);
+        return;
+    }
+
     let slide = &mut presentation.slides[idx];
 
     // Apply a subtle linear gradient backdrop on themed covers/sections when
@@ -4579,12 +5620,14 @@ fn take_or_new_textbox(
     }
 }
 
+#[inline(never)]
 fn layout_vertical_stack(
     blocks: Vec<RichBlock<'_>>,
     area: EmuRect,
     body_placeholder: &mut Option<Shape>,
     ctx: &AutoLayoutContext<'_>,
     presentation: &mut Presentation,
+    source: &mut Source,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
 ) {
     if blocks.is_empty() {
@@ -4691,6 +5734,10 @@ fn layout_vertical_stack(
                         let count = code.lines().filter(|l| !l.trim().is_empty()).count().max(1) as i64;
                         (count * 900_000).clamp(1_200_000, area.height)
                     }
+                    "sheet" | "overview-sheet" | "policy-sheet" => area.height,
+                    "era-timeline" | "policy-timeline" | "annotated-image" | "callout-image" => {
+                        area.height
+                    }
                     "arch" | "c4" | "adr" | "bitfield" | "packet" | "api" | "http" | "agenda"
                     | "incident" | "postmortem" | "roadmap" | "gantt" | "wordcloud"
                     | "tagcloud" | "bar-race" | "bar-race-frame" | "animated-chart"
@@ -4763,393 +5810,15 @@ fn layout_vertical_stack(
                 presentation.slides[idx].shapes.extend(shapes);
             }
             FlowItem::Code { language, code } => {
-                let meta = super::tech_slides::parse_code_fence_meta(language.as_deref());
-                match meta.lang.as_str() {
-                    "chat" => {
-                        let shapes = build_chat_shapes(frame, &code, palette, fresh_shape_id);
-                        presentation.slides[idx].shapes.extend(shapes);
-                    }
-                    "progress" => {
-                        let shapes = build_progress_shapes(frame, &code, palette, fresh_shape_id);
-                        presentation.slides[idx].shapes.extend(shapes);
-                    }
-                    "terminal" | "console" | "shell-session" => {
-                        let (shapes, animations) = super::tech_slides::build_terminal_shapes(
-                            frame,
-                            language.as_deref(),
-                            &code,
-                            fresh_shape_id,
-                        );
-                        presentation.slides[idx].shapes.extend(shapes);
-                        presentation.slides[idx].animations.extend(animations);
-                    }
-                    "code-morph-frame" => {
-                        if let Some(dyn_out) =
-                            super::dynamic_slides::build_code_morph_frame_shapes(
-                                frame,
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            )
-                        {
-                            let slide = &mut presentation.slides[idx];
-                            slide.shapes.extend(dyn_out.shapes);
-                            slide.animations.extend(dyn_out.animations);
-                            for (sid, name) in dyn_out.morph_names {
-                                slide.shape_names.insert(sid, name);
-                            }
-                            if dyn_out.morph_transition_ms.is_some()
-                                || dyn_out.auto_advance_ms.is_some()
-                            {
-                                let tr = slide.transition.get_or_insert_with(|| {
-                                    ibis_doc_model::model::Transition::new("")
-                                });
-                                if let Some(dur) = dyn_out.morph_transition_ms {
-                                    tr.effect = "morph".to_owned();
-                                    tr.duration = dur;
-                                }
-                                if let Some(ms) = dyn_out.auto_advance_ms {
-                                    tr.after = Some(ms);
-                                }
-                            }
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "quiz" => {
-                        if let Some(dyn_out) = super::dynamic_slides::build_quiz_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            let slide = &mut presentation.slides[idx];
-                            slide.shapes.extend(dyn_out.shapes);
-                            slide.animations.extend(dyn_out.animations);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "sankey" => {
-                        if let Some(dyn_out) = super::dynamic_slides::build_sankey_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            let slide = &mut presentation.slides[idx];
-                            slide.shapes.extend(dyn_out.shapes);
-                            slide.animations.extend(dyn_out.animations);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "arch" | "c4" => {
-                        if let Some(dyn_out) = super::tech_slides::build_arch_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            ctx.icon_pack_dirs,
-                            ctx.in_memory_icons,
-                            presentation,
-                            fresh_shape_id,
-                        ) {
-                            let slide = &mut presentation.slides[idx];
-                            slide.shapes.extend(dyn_out.shapes);
-                            slide.animations.extend(dyn_out.animations);
-                            for (sid, name) in dyn_out.morph_names {
-                                slide.shape_names.insert(sid, name);
-                            }
-                            if let Some(dur) = dyn_out.morph_transition_ms {
-                                let tr = slide.transition.get_or_insert_with(|| {
-                                    ibis_doc_model::model::Transition::new("")
-                                });
-                                tr.effect = "morph".to_owned();
-                                tr.duration = dur;
-                            }
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "wordcloud" | "tagcloud" => {
-                        if let Some(dyn_out) = super::dynamic_slides::build_wordcloud_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            let slide = &mut presentation.slides[idx];
-                            slide.shapes.extend(dyn_out.shapes);
-                            slide.animations.extend(dyn_out.animations);
-                            for (sid, name) in dyn_out.morph_names {
-                                slide.shape_names.insert(sid, name);
-                            }
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "bar-race-frame" => {
-                        if let Some(dyn_out) = super::dynamic_slides::build_bar_race_frame_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            let slide = &mut presentation.slides[idx];
-                            slide.shapes.extend(dyn_out.shapes);
-                            slide.animations.extend(dyn_out.animations);
-                            for (sid, name) in dyn_out.morph_names {
-                                slide.shape_names.insert(sid, name);
-                            }
-                            if dyn_out.morph_transition_ms.is_some()
-                                || dyn_out.auto_advance_ms.is_some()
-                            {
-                                let tr = slide.transition.get_or_insert_with(|| {
-                                    ibis_doc_model::model::Transition::new("")
-                                });
-                                if let Some(dur) = dyn_out.morph_transition_ms {
-                                    tr.effect = "morph".to_owned();
-                                    tr.duration = dur;
-                                }
-                                if let Some(ms) = dyn_out.auto_advance_ms {
-                                    tr.after = Some(ms);
-                                }
-                            }
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "animated-chart" | "waterfall" => {
-                        if let Some(dyn_out) = super::dynamic_slides::build_animated_chart_shapes(
-                            frame,
-                            &meta.lang,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            let slide = &mut presentation.slides[idx];
-                            slide.shapes.extend(dyn_out.shapes);
-                            slide.animations.extend(dyn_out.animations);
-                            for (sid, name) in dyn_out.morph_names {
-                                slide.shape_names.insert(sid, name);
-                            }
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "roadmap" | "gantt" => {
-                        if let Some(shapes) = super::tech_slides::build_roadmap_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "bitfield" | "packet" => {
-                        if let Some(shapes) = super::tech_slides::build_bitfield_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "api" | "http" => {
-                        if let Some(shapes) = super::tech_slides::build_api_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "agenda" => {
-                        if let Some(shapes) = super::tech_slides::build_agenda_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "tree" | "filetree" => {
-                        if let Some(shapes) = super::tech_slides::build_tree_shapes(
-                            frame,
-                            language.as_deref(),
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "incident" | "postmortem" => {
-                        if let Some(shapes) = super::tech_slides::build_incident_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "adr" => {
-                        if let Some(shapes) = super::tech_slides::build_adr_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    "bench" => {
-                        if let Some(shapes) = super::tech_slides::build_bench_shapes(
-                            frame,
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                        } else {
-                            let shapes = super::tech_slides::build_enhanced_code_shapes(
-                                frame,
-                                language.as_deref(),
-                                &code,
-                                palette,
-                                fresh_shape_id,
-                            );
-                            presentation.slides[idx].shapes.extend(shapes);
-                        }
-                    }
-                    _ => {
-                        let shapes = super::tech_slides::build_enhanced_code_shapes(
-                            frame,
-                            language.as_deref(),
-                            &code,
-                            palette,
-                            fresh_shape_id,
-                        );
-                        presentation.slides[idx].shapes.extend(shapes);
-                    }
-                }
+                emit_visual_code_block(
+                    language.as_deref(),
+                    &code,
+                    frame,
+                    ctx,
+                    presentation,
+                    source,
+                    fresh_shape_id,
+                );
             }
             FlowItem::DisplayMath { mut paragraph } => {
                 let math_hp = paragraph
@@ -5173,6 +5842,7 @@ fn layout_vertical_stack(
     }
 }
 
+#[inline(never)]
 fn layout_visual_grid(
     visuals: Vec<RichBlock<'_>>,
     area: EmuRect,
@@ -5215,7 +5885,345 @@ fn layout_visual_grid(
     Ok(())
 }
 
-fn emit_visual_block(
+#[inline(never)]
+pub(super) fn is_visual_code_lang(lang: &str) -> bool {
+    matches!(
+        lang,
+        "arch"
+            | "c4"
+            | "roadmap"
+            | "gantt"
+            | "sheet"
+            | "overview-sheet"
+            | "policy-sheet"
+            | "era-timeline"
+            | "policy-timeline"
+            | "annotated-image"
+            | "callout-image"
+            | "sankey"
+            | "animated-chart"
+            | "waterfall"
+            | "progress"
+            | "bench"
+            | "wordcloud"
+            | "tagcloud"
+            | "bitfield"
+            | "packet"
+            | "api"
+            | "http"
+            | "adr"
+            | "incident"
+            | "postmortem"
+            | "tree"
+            | "filetree"
+            | "chat"
+    )
+}
+
+#[inline(never)]
+pub(super) fn emit_visual_code_block(
+    language: Option<&str>,
+    code: &str,
+    frame: EmuRect,
+    ctx: &AutoLayoutContext<'_>,
+    presentation: &mut Presentation,
+    source: &mut Source,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    let idx = ctx.slide_index;
+    let palette = ctx.palette;
+    let meta = super::tech_slides::parse_code_fence_meta(language);
+    let push_fallback = |presentation: &mut Presentation, fresh_shape_id: &mut _| {
+        let shapes = super::tech_slides::build_enhanced_code_shapes(
+            frame,
+            language,
+            code,
+            palette,
+            fresh_shape_id,
+        );
+        presentation.slides[idx].shapes.extend(shapes);
+    };
+    match meta.lang.as_str() {
+        "chat" => {
+            let shapes = build_chat_shapes(frame, code, palette, fresh_shape_id);
+            presentation.slides[idx].shapes.extend(shapes);
+        }
+        "progress" => {
+            let shapes = build_progress_shapes(frame, code, palette, fresh_shape_id);
+            presentation.slides[idx].shapes.extend(shapes);
+        }
+        "terminal" | "console" | "shell-session" => {
+            let (shapes, animations) = super::tech_slides::build_terminal_shapes(
+                frame,
+                language,
+                code,
+                fresh_shape_id,
+            );
+            presentation.slides[idx].shapes.extend(shapes);
+            presentation.slides[idx].animations.extend(animations);
+        }
+        "code-morph-frame" => {
+            if let Some(dyn_out) = super::dynamic_slides::build_code_morph_frame_shapes(
+                frame,
+                code,
+                palette,
+                fresh_shape_id,
+            ) {
+                let slide = &mut presentation.slides[idx];
+                slide.shapes.extend(dyn_out.shapes);
+                slide.animations.extend(dyn_out.animations);
+                for (sid, name) in dyn_out.morph_names {
+                    slide.shape_names.insert(sid, name);
+                }
+                if dyn_out.morph_transition_ms.is_some() || dyn_out.auto_advance_ms.is_some() {
+                    let tr = slide
+                        .transition
+                        .get_or_insert_with(|| ibis_doc_model::model::Transition::new(""));
+                    if let Some(dur) = dyn_out.morph_transition_ms {
+                        tr.effect = "morph".to_owned();
+                        tr.duration = dur;
+                    }
+                    if let Some(ms) = dyn_out.auto_advance_ms {
+                        tr.after = Some(ms);
+                    }
+                }
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "quiz" => {
+            if let Some(dyn_out) =
+                super::dynamic_slides::build_quiz_shapes(frame, code, palette, fresh_shape_id)
+            {
+                let slide = &mut presentation.slides[idx];
+                slide.shapes.extend(dyn_out.shapes);
+                slide.animations.extend(dyn_out.animations);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "sankey" => {
+            if let Some(dyn_out) =
+                super::dynamic_slides::build_sankey_shapes(frame, code, palette, fresh_shape_id)
+            {
+                let slide = &mut presentation.slides[idx];
+                slide.shapes.extend(dyn_out.shapes);
+                slide.animations.extend(dyn_out.animations);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "arch" | "c4" => {
+            if let Some(dyn_out) = super::tech_slides::build_arch_shapes(
+                frame,
+                code,
+                palette,
+                ctx.icon_pack_dirs,
+                ctx.in_memory_icons,
+                presentation,
+                fresh_shape_id,
+            ) {
+                let slide = &mut presentation.slides[idx];
+                slide.shapes.extend(dyn_out.shapes);
+                slide.animations.extend(dyn_out.animations);
+                for (sid, name) in dyn_out.morph_names {
+                    slide.shape_names.insert(sid, name);
+                }
+                if let Some(dur) = dyn_out.morph_transition_ms {
+                    let tr = slide
+                        .transition
+                        .get_or_insert_with(|| ibis_doc_model::model::Transition::new(""));
+                    tr.effect = "morph".to_owned();
+                    tr.duration = dur;
+                }
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "wordcloud" | "tagcloud" => {
+            if let Some(dyn_out) =
+                super::dynamic_slides::build_wordcloud_shapes(frame, code, palette, fresh_shape_id)
+            {
+                let slide = &mut presentation.slides[idx];
+                slide.shapes.extend(dyn_out.shapes);
+                slide.animations.extend(dyn_out.animations);
+                for (sid, name) in dyn_out.morph_names {
+                    slide.shape_names.insert(sid, name);
+                }
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "bar-race-frame" => {
+            if let Some(dyn_out) = super::dynamic_slides::build_bar_race_frame_shapes(
+                frame,
+                code,
+                palette,
+                fresh_shape_id,
+            ) {
+                let slide = &mut presentation.slides[idx];
+                slide.shapes.extend(dyn_out.shapes);
+                slide.animations.extend(dyn_out.animations);
+                for (sid, name) in dyn_out.morph_names {
+                    slide.shape_names.insert(sid, name);
+                }
+                if dyn_out.morph_transition_ms.is_some() || dyn_out.auto_advance_ms.is_some() {
+                    let tr = slide
+                        .transition
+                        .get_or_insert_with(|| ibis_doc_model::model::Transition::new(""));
+                    if let Some(dur) = dyn_out.morph_transition_ms {
+                        tr.effect = "morph".to_owned();
+                        tr.duration = dur;
+                    }
+                    if let Some(ms) = dyn_out.auto_advance_ms {
+                        tr.after = Some(ms);
+                    }
+                }
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "animated-chart" | "waterfall" => {
+            if let Some(dyn_out) = super::dynamic_slides::build_animated_chart_shapes(
+                frame,
+                &meta.lang,
+                code,
+                palette,
+                fresh_shape_id,
+            ) {
+                let slide = &mut presentation.slides[idx];
+                slide.shapes.extend(dyn_out.shapes);
+                slide.animations.extend(dyn_out.animations);
+                for (sid, name) in dyn_out.morph_names {
+                    slide.shape_names.insert(sid, name);
+                }
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "sheet" | "overview-sheet" | "policy-sheet" => {
+            if let Some(shapes) = super::overview_sheet::build_overview_sheet_shapes(
+                frame,
+                code,
+                ctx,
+                presentation,
+                source,
+                fresh_shape_id,
+            ) {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "era-timeline" | "policy-timeline" => {
+            if let Some(shapes) = super::dads_layouts::build_era_timeline_shapes(
+                frame,
+                code,
+                ctx,
+                fresh_shape_id,
+            ) {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "annotated-image" | "callout-image" => {
+            if let Some(shapes) = super::dads_layouts::build_annotated_image_shapes(
+                frame,
+                code,
+                ctx,
+                presentation,
+                fresh_shape_id,
+            ) {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "roadmap" | "gantt" => {
+            if let Some(shapes) =
+                super::tech_slides::build_roadmap_shapes(frame, code, palette, fresh_shape_id)
+            {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "bitfield" | "packet" => {
+            if let Some(shapes) =
+                super::tech_slides::build_bitfield_shapes(frame, code, palette, fresh_shape_id)
+            {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "api" | "http" => {
+            if let Some(shapes) =
+                super::tech_slides::build_api_shapes(frame, code, palette, fresh_shape_id)
+            {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "agenda" => {
+            if let Some(shapes) = super::tech_slides::build_agenda_shapes(
+                frame,
+                code,
+                palette,
+                ctx.pres_profile.agenda_style,
+                fresh_shape_id,
+            ) {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "tree" | "filetree" => {
+            if let Some(shapes) =
+                super::tech_slides::build_tree_shapes(frame, language, code, palette, fresh_shape_id)
+            {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "incident" | "postmortem" => {
+            if let Some(shapes) =
+                super::tech_slides::build_incident_shapes(frame, code, palette, fresh_shape_id)
+            {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "adr" => {
+            if let Some(shapes) =
+                super::tech_slides::build_adr_shapes(frame, code, palette, fresh_shape_id)
+            {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        "bench" => {
+            if let Some(shapes) =
+                super::tech_slides::build_bench_shapes(frame, code, palette, fresh_shape_id)
+            {
+                presentation.slides[idx].shapes.extend(shapes);
+            } else {
+                push_fallback(presentation, fresh_shape_id);
+            }
+        }
+        _ => {
+            push_fallback(presentation, fresh_shape_id);
+        }
+    }
+}
+
+#[inline(never)]
+pub(super) fn emit_visual_block(
     block: RichBlock<'_>,
     visual_frame: EmuRect,
     ctx: &AutoLayoutContext<'_>,
@@ -5294,28 +6302,30 @@ fn emit_visual_block(
         }
         RichBlock::Chart(src_chart) => {
             let src_chart = src_chart.as_ref();
-            let sid = fresh_shape_id();
-            let kind = match src_chart.groups.as_slice() {
-                [group]
-                    if matches!(group.kind, ChartType::Pie { .. } | ChartType::Doughnut { .. }) =>
-                {
-                    NewChartKind::Pie
-                }
-                [group] if matches!(group.kind, ChartType::Bar { horizontal: true, .. }) => {
-                    NewChartKind::ClusteredBar
-                }
-                [group] if matches!(group.kind, ChartType::Line) => NewChartKind::Line,
-                _ => NewChartKind::ClusteredColumn,
+            let chart_frame = if let Some(src_text) = src_chart.mermaid_source.as_str() {
+                let meta = super::dads_layouts::parse_chart_overlay_meta(src_text);
+                super::dads_layouts::emit_chart_overlay(
+                    &meta,
+                    visual_frame,
+                    ctx,
+                    presentation,
+                    fresh_shape_id,
+                )
+            } else {
+                visual_frame
             };
+            let sid = fresh_shape_id();
+            let kind = super::infer_new_chart_kind(src_chart);
             let mut chart_shape = source.new_chart_kind(
                 presentation,
                 ctx.slide_id,
                 sid,
-                visual_frame,
+                chart_frame,
                 kind,
             )?;
             if let ShapeKind::Chart(cbox) = &mut chart_shape.kind {
                 let mut chart = (**cbox).clone();
+                super::prepare_chart_group_sizes(&mut chart, src_chart);
                 let is_mermaid = src_chart.mermaid_source.as_str().is_some();
                 let chart_data = if is_mermaid {
                     crate::save::pptx_chart_data::workbook_from_mermaid_chart(src_chart)
@@ -5338,21 +6348,7 @@ fn emit_visual_block(
                         }
                         (_, other) => other.clone(),
                     };
-                    super::copy_chart_group_topology(&mut chart, src_chart);
-                    if is_mermaid && kind == NewChartKind::Pie {
-                        chart.legend = match (chart.legend.take(), &src_chart.legend) {
-                            (Some(mut existing), Some(src_l)) => {
-                                existing.side = src_l.side;
-                                existing.source_position = src_l.source_position;
-                                existing.layout = None;
-                                Some(existing)
-                            }
-                            (_, other) => other.clone(),
-                        };
-                    }
-                    if is_mermaid || kind == NewChartKind::ClusteredBar {
-                        super::apply_mermaid_value_range(&mut chart, super::chart_value_range(src_chart));
-                    }
+                    super::apply_source_chart_formatting(&mut chart, src_chart);
                     source.set_chart_data(sid, chart.clone(), chart_data);
                 }
                 chart.mermaid_source = src_chart.mermaid_source.clone();

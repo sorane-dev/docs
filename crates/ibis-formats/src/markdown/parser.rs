@@ -32,6 +32,13 @@ pub(super) struct ParseContext<'a> {
     pub(super) next_footnote_id: u32,
     pub(super) defined_footnote_labels: Option<std::collections::HashSet<String>>,
     pub(super) comments: Vec<Comment>,
+    pub(super) policy_titles: Option<Box<HashMap<String, String>>>,
+    pub(super) gov_cabinet: bool,
+    pub(super) indent_paragraphs: Option<bool>,
+    pub(super) hanging_indent: Option<bool>,
+    pub(super) cover: bool,
+    pub(super) doc_date: Option<String>,
+    pub(super) has_explicit_footer: bool,
     pub(super) media: &'a mut Vec<Media>,
     pub(super) source: Option<&'a crate::Source>,
     pub(super) baseline_pres: Option<&'a Presentation>,
@@ -337,6 +344,13 @@ pub(super) fn parse_markdown_into(
         next_footnote_id: 1,
         defined_footnote_labels: None,
         comments: Vec::new(),
+        policy_titles: None,
+        gov_cabinet: false,
+        indent_paragraphs: None,
+        hanging_indent: None,
+        cover: false,
+        doc_date: None,
+        has_explicit_footer: false,
         media,
         source,
         baseline_pres,
@@ -428,6 +442,7 @@ pub(super) fn parse_markdown_into(
         }
     }
     ctx.defined_footnote_labels = Some(defined_labels);
+    ctx.policy_titles = collect_policy_titles_from_markdown(&body_text_cow);
     let mut raw_block_lines: Vec<std::ops::Range<usize>> = Vec::new();
     let mut blocks = parse_blocks_with_lines(&body_text_cow, &mut ctx, &mut footnote_defs, Some(&mut raw_block_lines))?;
     if let Some(Block::Paragraph(paragraph)) = blocks.last()
@@ -597,6 +612,32 @@ pub(super) fn parse_markdown_into(
         }
     }
 
+    if ctx.gov_cabinet && !ctx.has_explicit_footer && doc.footer.is_empty() {
+        let fp = build_header_footer_paragraph("{page}", true, &mut ctx);
+        doc.footer = vec![Block::Paragraph(fp)];
+        doc.linked[1] = false;
+    }
+
+    let indent_body = ctx.indent_paragraphs.unwrap_or(ctx.gov_cabinet);
+    let hanging = ctx.hanging_indent.unwrap_or(ctx.gov_cabinet);
+    if indent_body || hanging {
+        apply_gov_cabinet_indentation(&mut doc.body, &ctx.styles, indent_body, hanging);
+    }
+
+    if ctx.cover {
+        doc.title_page = true;
+        if let Some(first_sec) = doc.body.iter_mut().find_map(|b| match b {
+            Block::Paragraph(p) => p.section.as_mut(),
+            _ => None,
+        }) {
+            Arc::make_mut(first_sec).title_page = true;
+        }
+        let cover_blocks = build_gov_cabinet_cover_blocks(doc, &mut ctx);
+        if !cover_blocks.is_empty() {
+            doc.body.splice(0..0, cover_blocks);
+        }
+    }
+
     doc.comments = ctx.comments;
     let mut next_media_id = ctx.next_media_id;
     let media = ctx.media;
@@ -756,6 +797,13 @@ pub(super) fn unit_round_trips(unit: &str, definitions: &str, styles: &FlowStyle
         next_footnote_id: 1,
         defined_footnote_labels: None,
         comments: Vec::new(),
+        policy_titles: None,
+        gov_cabinet: false,
+        indent_paragraphs: None,
+        hanging_indent: None,
+        cover: false,
+        doc_date: None,
+        has_explicit_footer: false,
         media: &mut media,
         source: None,
         baseline_pres: None,
@@ -811,8 +859,42 @@ pub fn guideline_toc_entries(doc: &FlowDocument) -> Option<std::ops::RangeInclus
         if p.runs.iter().any(|run| matches!(run.kind, FlowRunKind::PageRef { .. })))).then_some(start..=end)
 }
 
+fn toc_max_depth(field: &str) -> u8 {
+    if let Some((_, after)) = field.split_once(r"\o") {
+        let after = after.trim_start().trim_start_matches('"');
+        if let Some(range) = after.split(['"', ' ']).next()
+            && let Some((_, end)) = range.split_once('-')
+            && let Ok(d) = end.parse::<u8>()
+            && (1..=6).contains(&d)
+        {
+            return d;
+        }
+    }
+    3
+}
+
+fn section_page_for_block(doc: &FlowDocument, block_idx: usize) -> PageSetup {
+    for block in &doc.body[block_idx..] {
+        if let Block::Paragraph(p) = block
+            && let Some(section) = &p.section
+        {
+            return section.page;
+        }
+    }
+    doc.page
+}
+
+fn effective_column_width(page: &PageSetup) -> Emu {
+    let usable = (page.size.width - page.left - page.right).max(EMU_PER_INCH);
+    let cols = Emu::from(page.columns.count.max(1));
+    let gap = page.columns.space.max(0);
+    ((usable - gap * (cols - 1)) / cols).max(EMU_PER_INCH / 2)
+}
+
+#[inline(never)]
 pub(super) fn populate_toc_blocks(doc: &mut FlowDocument) {
-    // Collect headings in body.
+    use ibis_doc_model::{TabAlign, TabChange, TabLeader, TabStop};
+    // Collect headings in body (levels 1..=6; each TOC placeholder filters to its own depth).
     let mut headings: Vec<(u8, String, String)> = Vec::new();
     let mut bm_counter = 1usize;
     for block in &mut doc.body {
@@ -822,7 +904,7 @@ pub(super) fn populate_toc_blocks(doc: &mut FlowDocument) {
                 .as_deref()
                 .and_then(|s| s.strip_prefix("Heading").or_else(|| s.strip_prefix("heading ")))
                 .and_then(|n| n.trim().parse::<u8>().ok());
-            if let Some(lvl) = level.filter(|&l| (1..=3).contains(&l)) {
+            if let Some(lvl) = level.filter(|&l| (1..=6).contains(&l)) {
                 let text = anchors::visible_text(p).trim().to_string();
                 if !text.is_empty() {
                     let bm = if let Some(existing) = p.bookmarks.first() {
@@ -848,24 +930,59 @@ pub(super) fn populate_toc_blocks(doc: &mut FlowDocument) {
             && placeholder.field_start.as_deref().is_some_and(|f| f.trim_start().starts_with("TOC"))
             && placeholder.runs.is_empty()
         {
+            let field_instr = placeholder
+                .field_start
+                .clone()
+                .unwrap_or_else(|| r#"TOC \o "1-3" \h \z \u"#.to_string());
+            let max_depth = toc_max_depth(&field_instr);
+            let filtered: Vec<_> = headings
+                .iter()
+                .filter(|(lvl, _, _)| *lvl <= max_depth)
+                .collect();
+            if filtered.is_empty() {
+                idx += 1;
+                continue;
+            }
+            let col_width = effective_column_width(&section_page_for_block(doc, idx));
+            let placeholder_id = placeholder.id;
             let mut entries = Vec::new();
             let mut next_id = doc.new_id();
-            for (i, (lvl, title, bm)) in headings.iter().enumerate() {
+            for (i, (lvl, title, bm)) in filtered.iter().enumerate() {
                 let mut p = FlowParagraph {
-                    id: if i == 0 { placeholder.id } else { next_id },
+                    id: if i == 0 { placeholder_id } else { next_id },
                     style: doc.styles.default_paragraph.clone(),
                     direct: ParaFormat {
                         left: Some(((lvl.saturating_sub(1) as i64) * 12) * EMU_PER_PT),
+                        tabs: vec![TabChange {
+                            position: col_width,
+                            stop: Some(TabStop {
+                                position: col_width,
+                                align: TabAlign::Right,
+                                leader: TabLeader::Dot,
+                            }),
+                        }],
                         ..ParaFormat::default()
                     },
-                    field_start: (i == 0).then(|| "TOC \\o \"1-3\" \\h \\z \\u".to_string()),
-                    field_end: i + 1 == headings.len(),
+                    field_start: (i == 0).then(|| field_instr.clone()),
+                    field_end: i + 1 == filtered.len(),
                     ..FlowParagraph::default()
                 };
                 next_id += u32::from(i != 0);
                 let mut run = FlowRun::new(FlowRunKind::Text(title.clone()), FlowRunStyle::default());
-                run.link = Some(Link::Anchor(bm.clone()));
+                run.link = Some(Link::Anchor((*bm).clone()));
                 p.runs.push(run);
+                let mut tab_run = FlowRun::new(FlowRunKind::Tab, FlowRunStyle::default());
+                tab_run.link = Some(Link::Anchor((*bm).clone()));
+                p.runs.push(tab_run);
+                let mut page_run = FlowRun::new(
+                    FlowRunKind::PageRef {
+                        bookmark: (*bm).clone(),
+                        shown: String::new(),
+                    },
+                    FlowRunStyle::default(),
+                );
+                page_run.link = Some(Link::Anchor((*bm).clone()));
+                p.runs.push(page_run);
                 p.resolve(&doc.styles);
                 entries.push(Block::Paragraph(p));
             }
