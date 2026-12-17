@@ -316,9 +316,13 @@ pub fn sanitize_brand_label(raw: &str) -> Option<String> {
 }
 
 /// Sanitize a custom brand click URL: allow `http://`, `https://`, or relative `/...` (not `//`).
+///
+/// Backslashes are rejected outright: browsers treat `\` like `/` in special-scheme URLs, so a
+/// "relative" value such as `/\evil.example` would resolve to the protocol-relative
+/// `//evil.example` and send the click to another origin.
 pub fn sanitize_brand_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -561,6 +565,10 @@ mod tests {
         assert_eq!(sanitize_brand_url("/docs").as_deref(), Some("/docs"));
         assert_eq!(sanitize_brand_url("//evil.example"), None);
         assert_eq!(sanitize_brand_url("javascript:alert(1)"), None);
+        // Browsers normalise `\` to `/`, so these would become protocol-relative (`//evil.example`).
+        assert_eq!(sanitize_brand_url("/\\evil.example"), None);
+        assert_eq!(sanitize_brand_url("/\\/evil.example"), None);
+        assert_eq!(sanitize_brand_url("https://example.com\\@evil.example/"), None);
 
         set_brand_options("デジタル庁", "https://www.digital.go.jp/");
         assert_eq!(brand_label().as_deref(), Some("デジタル庁"));
