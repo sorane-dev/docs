@@ -92,6 +92,7 @@ static VIEW_ONLY: AtomicBool = AtomicBool::new(false);
 static SHOW_MENU_BAR: AtomicBool = AtomicBool::new(true);
 static SHOW_TOOL_BAR: AtomicBool = AtomicBool::new(true);
 static PHONE_VIEWER: AtomicBool = AtomicBool::new(false);
+static EMBEDDED_FRAME: AtomicBool = AtomicBool::new(false);
 #[cfg(target_family = "wasm")]
 static PHONE_EDITOR: AtomicBool = AtomicBool::new(false);
 static FONT_PROMPT: AtomicBool = AtomicBool::new(true);
@@ -183,6 +184,15 @@ pub fn show_menu_bar() -> bool {
 #[allow(dead_code)]
 pub fn show_tool_bar() -> bool {
     SHOW_TOOL_BAR.load(Ordering::Relaxed)
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn set_embedded_frame(embedded: bool) {
+    EMBEDDED_FRAME.store(embedded, Ordering::Relaxed);
+}
+
+pub fn is_embedded_mode() -> bool {
+    is_view_only() || show_close() || show_download() || EMBEDDED_FRAME.load(Ordering::Relaxed)
 }
 
 /// Parse URL query parameters (`?view=1`, `?menuBar=0`, `?toolBar=0`, `?close=1`, `?download=1`)

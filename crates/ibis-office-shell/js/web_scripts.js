@@ -4,9 +4,12 @@
 // The web build's browser-side helpers of ibis-office-shell (web.rs). Functions of this file, imported by wasm-bindgen, not source text built into a
 // function at run time (`new Function` needs `unsafe-eval`, which the Content-Security-Policy of a host page does not give).
 
-/** Opens this page in a new tab with the query `q` (`""` or `"?new=docx"`). */
+/** Opens this page in a new tab with the query `q` (`""` or `"?new=docx"`), or opens a URL directly. */
 export const openInNewTab = (q) => {
-  window.open(location.origin + location.pathname + q, '_blank');
+  const target = (q.startsWith('http://') || q.startsWith('https://') || q.startsWith('/'))
+    ? q
+    : location.origin + location.pathname + q;
+  window.open(target, '_blank', 'noopener,noreferrer');
 };
 
 /** The `?new=` of this page's address (`docx`, `xlsx`, `pptx`), or `null`. */

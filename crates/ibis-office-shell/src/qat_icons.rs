@@ -10,6 +10,7 @@ const ICONS: &[(&str, &str)] = &[
     ("window.open-in-office", "open_in_new"),
     ("view.print-colors", "palette"),
     ("view.menus", "menu"),
+    ("view.read-only", "visibility"),
     ("view.zoom-100", "fit_screen"),
     ("page.paper-a4", "description"),
     ("page.paper-a3", "description"),

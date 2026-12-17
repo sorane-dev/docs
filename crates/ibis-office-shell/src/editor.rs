@@ -849,8 +849,10 @@ pub struct BaseEditor {
     pub repair_report: Option<ibis_formats::repair::RepairReport>,
     /// The open file was read from an old binary format (.xls, .ppt, .doc) and not yet saved in a current one: the compatibility bar is shown.
     pub opened_from_legacy: bool,
-    /// Whether this document is opened in read-only / viewing mode (--read-only or ?view=1).
+    /// Whether this document is opened in read-only / viewing mode (--read-only, --view, ?view=1, or toggled).
     pub read_only: bool,
+    /// True when launched in viewing mode (?view=1, --read-only, --view) so editing cannot be re-enabled.
+    pub locked_read_only: bool,
     vsdx_viewer: bool,
     pub(crate) visio_draft: bool,
     pub(crate) resumable_visio: std::sync::OnceLock<bool>,
@@ -1316,10 +1318,8 @@ impl BaseEditor {
             is_repaired: false,
             repair_summary: None,
             repair_report: None,
-            #[cfg(target_arch = "wasm32")]
             read_only: crate::embed::is_view_only(),
-            #[cfg(not(target_arch = "wasm32"))]
-            read_only: false,
+            locked_read_only: crate::embed::is_view_only(),
             #[cfg(any(target_os = "android", target_os = "ios", target_family = "wasm"))]
             phone_editing: false,
             #[cfg(any(target_os = "android", target_os = "ios", target_family = "wasm"))]
@@ -1446,7 +1446,49 @@ impl BaseEditor {
     }
 
     pub(crate) fn file_is_read_only(&self) -> bool {
-        self.read_only || self.standard_read_only || self.structured_preview || self.is_fixed_layout_read_only() || self.is_foreign_read_only() || self.is_xdw() || self.is_csv_streaming || self.is_xlsx_mark_as_final() || self.is_modify_locked()
+        self.read_only || self.locked_read_only || crate::embed::is_view_only() || self.standard_read_only || self.structured_preview || self.is_fixed_layout_read_only() || self.is_foreign_read_only() || self.is_xdw() || self.is_csv_streaming || self.is_xlsx_mark_as_final() || self.is_modify_locked()
+    }
+
+    pub(crate) fn sync_document_read_only(&mut self) {
+        let model_read_only = self.phone_view_only()
+            || self.read_only
+            || self.locked_read_only
+            || crate::embed::is_view_only()
+            || self.standard_read_only
+            || self.structured_preview
+            || self.is_foreign_read_only()
+            || self.is_fixed_layout_read_only()
+            || self.host.read_only.is_some();
+        self.document.set_read_only(model_read_only);
+    }
+
+    /// True when the user can toggle between editing and viewing mode (disabled when launched with `?view=1`, `--view`, or `--read-only`).
+    pub fn can_toggle_view_read_only(&self) -> bool {
+        !self.locked_read_only
+            && !crate::embed::is_view_only()
+            && self.host.read_only.is_none()
+            && !self.standard_read_only
+            && !self.structured_preview
+            && !self.is_foreign_read_only()
+            && !self.is_fixed_layout_read_only()
+            && !self.is_xdw()
+            && !self.is_csv_streaming
+            && !self.is_xlsx_mark_as_final()
+            && !self.is_modify_locked()
+    }
+
+    /// Toggle viewing (read-only) mode from the View menu when not locked at launch.
+    pub fn toggle_view_read_only(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_toggle_view_read_only() {
+            return;
+        }
+        let next = !self.read_only;
+        if next {
+            self.commit_pending_edit(window, cx);
+        }
+        self.read_only = next;
+        self.sync_document_read_only();
+        cx.notify();
     }
 
     fn is_fixed_layout_read_only(&self) -> bool {
@@ -1540,8 +1582,7 @@ impl BaseEditor {
             self.stop_read_aloud(cx);
         }
         self.phone_view_only = viewing;
-        let model_read_only = viewing || self.read_only || self.standard_read_only || self.structured_preview || self.is_foreign_read_only();
-        self.document.set_read_only(model_read_only);
+        self.sync_document_read_only();
     }
 
     /// Whether the open file is a DocuWorks or Visio document (shown, never edited or saved).
@@ -1911,7 +1952,7 @@ impl BaseEditor {
         // fitted to the width without it): `FormatEditor::sidebar_on_request`.
         self.sidebar_open = !self.is_read_only() && !with_format!(self, sidebar_on_request());
         self.document = Document::new(presentation);
-        self.document.set_read_only(self.read_only || self.phone_view_only() || self.is_fixed_layout_read_only());
+        self.sync_document_read_only();
         self.reflow_chains_on_load();
         self.document_memory = Default::default();
         self.source = None;

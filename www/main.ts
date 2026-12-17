@@ -6,6 +6,7 @@ import init, {
   set_phone_viewer, set_phone_editor,
   run,
   set_embed_options,
+  set_embedded_frame,
   set_markdown_initial_mode,
   set_brand_options,
   set_font_prompt,
@@ -1862,6 +1863,7 @@ if (!('gpu' in navigator)) {
     set_markdown_initial_mode(embed.md);
     set_brand_options(embed.brand, embed.brandUrl);
     const topLevel = window.self === window.top;
+    set_embedded_frame(!topLevel);
     set_phone_viewer(topLevel && embed.view && !embed.menuBar && !embed.toolBar);
     set_phone_editor(topLevel && !hostLoader && standaloneEditor
       && !embed.view && !embed.close && !embed.download);
