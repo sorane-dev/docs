@@ -366,6 +366,7 @@ export async function saveLocalFile(
   original?: FileSystemFileHandle,
 ): Promise<SaveLocalResult | null> {
   const copy = bytes.slice();
+  const contentType = mime || mimeForFileName(name);
   const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
   const tabularText = ['csv', 'tsv', 'tab'].includes(ext) || /\.(csv|tsv|tab)$/i.test(original?.name ?? '');
   // Delimited text needs a byte-checked write through writeTrackedCsv.
@@ -380,12 +381,14 @@ export async function saveLocalFile(
   }
   if (typeof api.showSaveFilePicker === 'function') {
     let handle: FileSystemFileHandle | undefined;
+    // The picker accepts a bare MIME type, not content parameters such as charset.
+    const pickerType = contentType.split(';', 1)[0].trim();
     try {
       handle = await api.showSaveFilePicker({
         id: 'sorane-docs-save',
         suggestedName: name,
         types: ext
-          ? [{ description: name, accept: { [mime || mimeForFileName(name)]: [`.${ext}`] } }]
+          ? [{ description: name, accept: { [pickerType]: [`.${ext}`] } }]
           : FILE_HANDLER_GROUPS,
       });
     } catch (error) {
@@ -403,7 +406,7 @@ export async function saveLocalFile(
       }
     }
   }
-  downloadBytes(name, mime || mimeForFileName(name), copy, api.document);
+  downloadBytes(name, contentType, copy, api.document);
   return { name, method: 'download' };
 }
 
