@@ -18416,9 +18416,9 @@ dependencies = [
 
 [[package]]
 name = "sorane-mark"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a8ae4eade0477cfccb0e8e8c6c76748e9e5f6a8175b292ae2a42a1b5ff4b462"
+checksum = "7ff31cc8ff0873d389597cbad2c1b060ce4d638fda3219fb9c6365d1e204f409"
 dependencies = [
  "abnf",
  "base64 0.23.1",
