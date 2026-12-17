@@ -390,15 +390,6 @@ impl BaseEditor {
         }
     }
 
-    /// Switch from rendered view to Markdown / Lawtext / e-Gov XML source view (defaults to Split).
-    pub(crate) fn enter_markdown_source_mode(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.enter_markdown_view_mode(MarkdownViewMode::Split, window, cx);
-    }
-
     pub(crate) fn enter_markdown_view_mode(
         &mut self,
         mode: MarkdownViewMode,

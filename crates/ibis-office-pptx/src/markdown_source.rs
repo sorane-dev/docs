@@ -42,11 +42,6 @@ impl BaseEditor {
         self.pptx_markdown_view_mode() != MarkdownViewMode::Visual
     }
 
-    /// True when the presentation is currently in side-by-side Split mode.
-    pub(crate) fn pptx_is_markdown_split_mode(&self) -> bool {
-        self.pptx_markdown_view_mode() == MarkdownViewMode::Split
-    }
-
     /// True when the `[Source | Split | Visual]` mode bar should be displayed.
     pub(crate) fn pptx_shows_markdown_bar(&self) -> bool {
         self.is_markdown_path() || self.pptx_is_markdown_source_mode()
@@ -294,15 +289,6 @@ impl BaseEditor {
         );
     }
 
-    fn pptx_schedule_visual_to_source_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        crate::shell::markdown_split::schedule_split_visual_to_source_sync(
-            self,
-            Self::pptx_sync_adapter(),
-            window,
-            cx,
-        );
-    }
-
     /// Called from `Presentation::before_render`: flushes focus-transition syncs, detects
     /// visual slide mutations via `Document::revision()`, and synchronizes slide selection
     /// with the Markdown cursor line.
@@ -419,15 +405,6 @@ impl BaseEditor {
         crate::shell::markdown_split::sync_split_markdown_source_if_dirty(
             self,
             &Self::pptx_sync_adapter(),
-            cx,
-        )
-    }
-
-    pub(crate) fn pptx_replace_markdown_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
-        crate::shell::markdown_split::replace_split_markdown_text(
-            self,
-            &Self::pptx_sync_adapter(),
-            text,
             cx,
         )
     }

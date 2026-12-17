@@ -42,11 +42,6 @@ impl BaseEditor {
         self.xlsx_markdown_view_mode() != MarkdownViewMode::Visual
     }
 
-    /// True when the workbook is currently in side-by-side Split mode.
-    pub(crate) fn xlsx_is_markdown_split_mode(&self) -> bool {
-        self.xlsx_markdown_view_mode() == MarkdownViewMode::Split
-    }
-
     /// True when the `[Source | Split | Visual]` mode bar should be displayed.
     pub(crate) fn xlsx_shows_markdown_bar(&self) -> bool {
         !self.grid_only && (self.is_markdown_path() || self.xlsx_is_markdown_source_mode())
@@ -325,15 +320,6 @@ impl BaseEditor {
         );
     }
 
-    fn xlsx_schedule_visual_to_source_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        crate::shell::markdown_split::schedule_split_visual_to_source_sync(
-            self,
-            Self::xlsx_sync_adapter(),
-            window,
-            cx,
-        );
-    }
-
     /// Called from `Workbook::before_render`: flushes focus-transition syncs, detects
     /// worksheet edits via `Document::revision()`, and synchronizes active sheet tabs with
     /// the Markdown cursor line.
@@ -465,15 +451,6 @@ impl BaseEditor {
         crate::shell::markdown_split::sync_split_markdown_source_if_dirty(
             self,
             &Self::xlsx_sync_adapter(),
-            cx,
-        )
-    }
-
-    pub(crate) fn xlsx_replace_markdown_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
-        crate::shell::markdown_split::replace_split_markdown_text(
-            self,
-            &Self::xlsx_sync_adapter(),
-            text,
             cx,
         )
     }
