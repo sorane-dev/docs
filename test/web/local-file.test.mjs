@@ -206,6 +206,50 @@ test('save as uses the save picker when File System Access is available', async 
   assert.equal(result.handle?.name, 'memo.md');
 });
 
+test('Save As offers a native picker for UTF-8 Lawtext, text, and XML', async () => {
+  for (const [name, suffix, type] of [
+    ['規則.lawtext', '.lawtext', 'text/plain'],
+    ['規則.law.txt', '.txt', 'text/plain'],
+    ['memo.txt', '.txt', 'text/plain'],
+    ['法令.xml', '.xml', 'application/xml'],
+  ]) {
+    const bytes = new TextEncoder().encode('第一条　本文');
+    const written = [];
+    const downloads = [];
+    let actualAccept;
+    let closed = 0;
+    const handle = {
+      name,
+      queryPermission: async () => 'granted',
+      createWritable: async () => ({
+        write: async (value) => written.push(value),
+        close: async () => { closed++; },
+        abort: async () => {},
+      }),
+    };
+    const api = {
+      showSaveFilePicker: async ({ suggestedName, types }) => {
+        assert.equal(suggestedName, name);
+        actualAccept = types[0].accept;
+        // File System Access rejects MIME parameters in a picker's accept keys.
+        if (Object.keys(actualAccept).some((type) => type.includes(';'))) throw new TypeError('MIME parameters');
+        return handle;
+      },
+      document: {
+        createElement: () => ({ style: {}, click: () => downloads.push(name), remove() {} }),
+        body: { appendChild() {} },
+      },
+    };
+    const result = await saveLocalFile(name, `${type}; charset=utf-8`, bytes, true, api);
+    assert.equal(result.method, 'picker', name);
+    assert.equal(result.handle, handle);
+    assert.deepEqual(actualAccept, { [type]: [suffix] });
+    assert.deepEqual(written, [bytes]);
+    assert.equal(closed, 1);
+    assert.deepEqual(downloads, []);
+  }
+});
+
 test('Safari-style fallback downloads when no file picker exists', async () => {
   const clicks = [];
   const api = {
