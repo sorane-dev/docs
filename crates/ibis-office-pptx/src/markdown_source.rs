@@ -157,6 +157,7 @@ impl BaseEditor {
             state.set_highlighter_factory(markdown_highlighter_factory(), cx);
             state.set_readonly(readonly, cx);
             Self::attach_inline_completion_provider(&mut state, weak_editor, immediate_once);
+            crate::shell::sorane_mark_lsp::attach_sorane_mark_lsp(&mut state, &initial);
             state
         });
 
@@ -170,6 +171,9 @@ impl BaseEditor {
                     return;
                 }
                 let text = ed.read(cx).value().to_string();
+                ed.update(cx, |state, _| {
+                    crate::shell::sorane_mark_lsp::sync_sorane_mark_diagnostics(state, &text);
+                });
                 let mut should_schedule = false;
                 if let Some(ms) = this.pptx_mut().and_then(|s| s.markdown_source.as_mut()) {
                     ms.sections = marp_slide_spans(&text);

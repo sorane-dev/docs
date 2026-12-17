@@ -134,6 +134,7 @@ pub mod links;
 pub mod markdown_split;
 pub mod markdown_theme;
 pub mod markdown_view;
+pub mod sorane_mark_lsp;
 mod assistant_document_links;
 pub mod busy_mark;
 pub mod scroll_glide;

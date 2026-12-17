@@ -553,6 +553,9 @@ impl BaseEditor {
             state.set_highlighter_factory(multi_source_highlighter_factory(), cx);
             state.set_readonly(readonly, cx);
             Self::attach_inline_completion_provider(&mut state, weak_editor, immediate_once);
+            if dialect == SourceDialect::Markdown {
+                crate::shell::sorane_mark_lsp::attach_sorane_mark_lsp(&mut state, &initial);
+            }
             state
         });
 
@@ -566,6 +569,15 @@ impl BaseEditor {
                     return;
                 }
                 let text = ed.read(cx).value().to_string();
+                let is_markdown = this
+                    .doc_state()
+                    .and_then(|s| s.markdown_source.as_ref())
+                    .is_some_and(|ms| ms.dialect == SourceDialect::Markdown);
+                if is_markdown {
+                    ed.update(cx, |state, _| {
+                        crate::shell::sorane_mark_lsp::sync_sorane_mark_diagnostics(state, &text);
+                    });
+                }
                 if let Some(ms) = this.doc_state_mut().and_then(|s| s.markdown_source.as_mut()) {
                     if ms.dialect != SourceDialect::Markdown {
                         ms.law_sections = law_section_spans(&text, ms.dialect);
