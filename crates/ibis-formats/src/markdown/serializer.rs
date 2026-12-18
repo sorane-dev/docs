@@ -7,7 +7,31 @@ use super::*;
 
 /// Export a [`FlowDocument`] and its media to deterministic Rich Markdown.
 pub fn export_markdown(doc: &FlowDocument, media: &[Media]) -> String {
-    export_markdown_with_positions(doc, media, &mut Vec::new(), |_, _, _| {})
+    export_markdown_with_sink(doc, media, None)
+}
+
+pub(super) fn export_markdown_with_sink(
+    doc: &FlowDocument,
+    media: &[Media],
+    mut sink: Option<&mut migrate::StructuredExportSink>,
+) -> String {
+    if sink.is_none() {
+        return export_markdown_with_positions(doc, media, &mut Vec::new(), |_, _, _| {});
+    }
+    let mut out = String::new();
+    let comments_by_id: HashMap<u32, &Comment> = doc.comments.iter().map(|c| (c.id, c)).collect();
+    let mut prev_was_list = false;
+    for (index, block) in doc.body.iter().enumerate() {
+        let is_list = is_markdown_list_item(block)
+            && !matches!(block, Block::Paragraph(p) if markdown_quote_style(p.style.as_deref()).is_some());
+        if prev_was_list && !is_list && !starts_tight_item_quote(block) && !starts_tight_list_continuation(block) && !starts_item_table(block) && !out.ends_with("\n\n") {
+            out.push('\n');
+        }
+        serialize_block(block, doc, media, &comments_by_id, &mut out, &mut Vec::new(), false, sink.as_deref_mut());
+        finish_markdown_quote(block, doc.body.get(index + 1), &mut out);
+        prev_was_list = is_list;
+    }
+    out.trim_end().to_string()
 }
 
 /// Export a [`FlowDocument`] and its media to deterministic Rich Markdown together with a
@@ -227,7 +251,7 @@ pub(super) fn export_markdown_with_positions<'a>(
             out.push_str(&format!("[^{label}]:\n"));
             let mut body = String::new();
             for (index, block) in blocks.iter().enumerate() {
-                serialize_block(block, doc, media, &comments_by_id, &mut body, source_diagnostics);
+                serialize_block(block, doc, media, &comments_by_id, &mut body, source_diagnostics, false, None);
                 finish_markdown_quote(block, blocks.get(index + 1), &mut body);
             }
             for line in body.trim_end().lines() {
@@ -1494,10 +1518,17 @@ pub(super) fn serialize_block(
     comments: &HashMap<u32, &Comment>,
     out: &mut String,
     source_diagnostics: &mut Vec<SourceDiagnostic>,
+    form_layout: bool,
+    sink: Option<&mut migrate::StructuredExportSink>,
 ) {
     match block {
-        Block::Paragraph(p) => serialize_paragraph(p, doc, media, comments, out, false, source_diagnostics, None),
-        Block::Table(t) => serialize_table(t, media, comments, out, &mut |_, _, _, _, _| {}),
+        Block::Paragraph(p) => serialize_paragraph(p, doc, media, comments, out, form_layout, source_diagnostics, None),
+        Block::Table(t) => {
+            if !form_layout && html::serialize_html_table(t, media, comments, out, sink) {
+                return;
+            }
+            serialize_table(t, media, comments, out, &mut |_, _, _, _, _| {});
+        }
     }
 }
 
@@ -1599,7 +1630,7 @@ pub(super) fn serialize_paragraph(
                 out.push_str("\\columnbreak\n\n");
                 return;
             }
-            FlowRunKind::Math { math, display: true } => {
+            FlowRunKind::Math { math, display: true, .. } => {
                 out.push_str("$$\n");
                 out.push_str(&math.to_latex());
                 out.push_str("\n$$");
@@ -2466,6 +2497,15 @@ pub(super) fn serialize_runs(
     media: &[Media],
     comments: &HashMap<u32, &Comment>,
 ) -> String {
+    serialize_runs_with_sink(runs, media, comments, None)
+}
+
+pub(super) fn serialize_runs_with_sink(
+    runs: &[FlowRun],
+    media: &[Media],
+    comments: &HashMap<u32, &Comment>,
+    _sink: Option<&mut migrate::StructuredExportSink>,
+) -> String {
     serialize_runs_with_notes(runs, media, comments, None)
 }
 
@@ -2674,7 +2714,7 @@ pub(super) fn serialize_run_piece(
         FlowRunKind::PageNumber => "{{field:page}}".to_string(),
         FlowRunKind::PageRef { bookmark, shown } => format_markdown_page_ref(bookmark, shown, run.field_locked),
         FlowRunKind::FileName(_) => "{filename}".to_string(),
-        FlowRunKind::Math { math, display } => {
+        FlowRunKind::Math { math, display, .. } => {
             let l = math.to_latex();
             if *display {
                 format!("$${l}$$")

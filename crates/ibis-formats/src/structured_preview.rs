@@ -441,10 +441,7 @@ pub fn to_markdown(extension: &str, bytes: &[u8]) -> Result<String, crate::Error
 }
 
 fn parse_xml(bytes: &[u8]) -> Result<roxmltree::Document<'_>, String> {
-    if ibis_ooxml::nesting::element_nesting_exceeds(bytes, ibis_ooxml::nesting::MAX_ELEMENT_NESTING)
-    {
-        return Err("XML の要素の入れ子が深すぎます".into());
-    }
+    ibis_ooxml::nesting::check_bytes("XML", bytes)?;
     crate::xml::parse(bytes, 8_000).map_err(|error| match error {
         crate::xml::ParseError::Encoding => "The preview requires UTF-8 text".into(),
         crate::xml::ParseError::Xml(_) => "Invalid or unsupported XML".into(),

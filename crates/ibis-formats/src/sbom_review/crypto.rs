@@ -47,33 +47,14 @@ const RELATIONSHIP_COLUMNS: &[&str] = &[
     "Target",
 ];
 
-mod compliance_and_rollups;
+mod extras;
 mod impact;
-mod ledger_profile;
 mod migration;
 mod observed;
-mod pqc_insights;
-mod tls_scan;
-pub use compliance_and_rollups::{
-    ComplianceFinding, ComplianceProfile, ComplianceReport, FlagAlgorithmRule,
-    RequiredPropertyRule, RollupSnapshot, SystemRollupRow, aggregate_migration_ledgers,
-    cbom_compliance_with_diff_xlsx, cbom_compliance_xlsx, check_cbom_compliance,
-    cbom_sshsig_public_key, rollup_snapshot_csv, rollup_snapshot_xlsx, sign_cbom_sshsig,
+pub use extras::{
+    cbom_sshsig_public_key, certificate_expiry_alerts_xlsx, parse_crypto_config_to_cbom,
+    pqc_milestone_progress_markdown, pre_share_sanitization_checklist_markdown, sign_cbom_sshsig,
     verify_cbom_sshsig,
-};
-pub use ledger_profile::{
-    AlgorithmClassificationRule, LedgerProfile, ProfileColumnDef, TargetDateRule,
-    generate_profile_ledger_xlsx, refresh_profile_ledger_xlsx,
-};
-pub use pqc_insights::{
-    CryptoAgilityPath, CryptoAgilityReport, analyze_crypto_dependency_paths,
-    audit_signed_documents_xlsx, cbom_from_tls_scan, certificate_expiry_alerts_xlsx,
-    crypto_agility_xlsx, parse_crypto_config_to_cbom, pqc_milestone_progress_markdown,
-    pre_share_sanitization_checklist_markdown,
-};
-pub use tls_scan::{
-    ObservedTlsHost, enrich_hosts_from_csv, normalize_kex_group, parse_tls_scan_bytes,
-    tls_hosts_to_cbom_json, tls_posture_summary_xlsx,
 };
 pub use migration::{
     can_refresh_migration_ledger, migration_ledger_xlsx, refresh_migration_ledger_xlsx,

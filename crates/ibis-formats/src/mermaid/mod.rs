@@ -65,6 +65,7 @@ mod plantuml_non_uml;
 mod plantuml_style;
 mod text;
 pub(crate) use text::wrap_piece;
+pub mod diagrams;
 #[cfg(test)]
 mod test_support;
 
@@ -105,6 +106,10 @@ use sankey::*;
 use text::*;
 
 pub use chart::render_chart_spec_svg;
+pub use diagrams::{
+    DiagramTheme, MAX_DIAGRAM_DEPTH, MAX_DIAGRAM_EDGES, MAX_DIAGRAM_NODES,
+    MAX_DIAGRAM_SOURCE_BYTES, MAX_LAYOUT_PASSES, is_diagram_language, render_diagram,
+};
 pub use plantuml::{
     PlantUmlConversion, PlantUmlNativeRender, PlantUmlUnsupported, convert_plantuml_sequence,
     render_plantuml_sequence_native,

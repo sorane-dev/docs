@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 use ibis_pdf::PdfContainer;
 use ibis_pdf::page_ops::RedactionBox;
 use ibis_pdf::redaction::{
-    DecodedRgbImage, generate_foi_review_vector_overlay_pdf, stamp_redaction_labels_overlay_pdf,
+    DecodedRaster, RasterColorSpace, generate_foi_review_vector_overlay_pdf,
+    stamp_redaction_labels_overlay_pdf,
 };
 use ibis_pdf::scene::{PageInfo, PdfRect, collect_pages};
 
@@ -27,14 +28,15 @@ pub const DEFAULT_FOI_REVIEW_BANNER: &str =
 /// Decode a compressed PDF Image XObject stream (JPEG `/DCTDecode`, JPEG 2000
 /// `/JPXDecode`, PNG, TIFF, WebP, BMP) into top-down 8-bit RGB bytes for
 /// destructive pixel redaction.
-pub fn decode_pdf_image_for_redaction(raw_bytes: &[u8]) -> Option<DecodedRgbImage> {
+pub fn decode_pdf_image_for_redaction(raw_bytes: &[u8]) -> Option<DecodedRaster> {
     if let Ok(img) = image::load_from_memory(raw_bytes) {
         let rgb = img.to_rgb8();
         let (width, height) = rgb.dimensions();
-        return Some(DecodedRgbImage {
+        return Some(DecodedRaster {
             width,
             height,
-            rgb: rgb.into_raw(),
+            color_space: RasterColorSpace::Rgb,
+            pixels: rgb.into_raw(),
         });
     }
     // Fallback to pure-Rust JPEG 2000 (/JPXDecode) decoder (`j2k-rs`).
@@ -72,10 +74,11 @@ pub fn decode_pdf_image_for_redaction(raw_bytes: &[u8]) -> Option<DecodedRgbImag
             _ => return None,
         };
         if rgb.len() == count * 3 {
-            return Some(DecodedRgbImage {
+            return Some(DecodedRaster {
                 width: preview.width,
                 height: preview.height,
-                rgb,
+                color_space: RasterColorSpace::Rgb,
+                pixels: rgb,
             });
         }
     }
@@ -277,8 +280,8 @@ mod tests {
         let decoded = decode_pdf_image_for_redaction(&jpeg_bytes).expect("decode jpeg");
         assert_eq!(decoded.width, 8);
         assert_eq!(decoded.height, 8);
-        assert_eq!(decoded.rgb.len(), 8 * 8 * 3);
-        assert!(decoded.rgb[0] > 240);
+        assert_eq!(decoded.pixels.len(), 8 * 8 * 3);
+        assert!(decoded.pixels[0] > 240);
     }
 
     #[test]
@@ -295,8 +298,8 @@ mod tests {
         let decoded = decode_pdf_image_for_redaction(&jp2).expect("decode jp2");
         assert_eq!(decoded.width, 8);
         assert_eq!(decoded.height, 8);
-        assert_eq!(decoded.rgb.len(), 8 * 8 * 3);
-        assert!(decoded.rgb[0] > 220);
+        assert_eq!(decoded.pixels.len(), 8 * 8 * 3);
+        assert!(decoded.pixels[0] > 220);
     }
 
     #[cfg(all(not(target_family = "wasm"), feature = "form-pdf"))]
@@ -413,11 +416,12 @@ mod tests {
         let xobjs = c.deref(res.as_dict().unwrap().get(b"XObject").unwrap()).unwrap();
         assert!(xobjs.as_dict().unwrap().get(b"XO_SoraneRedLbl").is_some());
 
-        let extracted = ibis_pdf::redaction::scan_redaction_candidates(
+        let extracted = ibis_pdf::redaction::find_pdf_redaction_candidates(
             &preview,
-            None,
-            &["090-1234-5678"],
-            &[],
+            &ibis_pdf::redaction::CandidateSearchOptions {
+                custom_phrases: vec!["090-1234-5678".to_string()],
+                ..Default::default()
+            },
         )
         .unwrap();
         assert!(

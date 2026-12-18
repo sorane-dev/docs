@@ -1236,6 +1236,10 @@ pub(super) fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &R
                 if title_only {
                     look.alt_text.title = std::mem::take(&mut look.alt_text.description);
                 }
+                if look.alt_text.description.is_empty() && look.alt_text.title.is_empty() {
+                    // #417 D6: empty alt text `![](...)` marks the image as decorative (`a1611:decorative`).
+                    look.decorative = true;
+                }
                 let kind = if let Some(anchor) = anchor {
                     let mut picture = ibis_doc_model::Picture::new(media_id);
                     picture.alt_text = look.alt_text;
@@ -1482,6 +1486,7 @@ pub(super) fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &R
                         kind: FlowRunKind::Math {
                             math,
                             display: false,
+                            ole: None,
                         },
                         style: FlowRunStyle::default(),
                         format: base_fmt.clone(),
@@ -1504,7 +1509,7 @@ pub(super) fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &R
                 flush_plain(&mut plain, &mut out, base_fmt);
                 let math = parse_latex(after[..end].trim_matches([' ', '\t']));
                 out.push(FlowRun {
-                    kind: FlowRunKind::Math { math, display: false },
+                    kind: FlowRunKind::Math { math, display: false, ole: None },
                     style: FlowRunStyle::default(),
                     format: base_fmt.clone(),
                     char_style: None,

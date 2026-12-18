@@ -10,5 +10,5 @@ publish.workspace = true
 color-managed-preview = ["dep:moxcms"]
 
 [dependencies]
-hayro-jpeg2000 = { version = "0.3", default-features = false, features = ["std"] }
+hayro-jpeg2000 = { version = "0.6", default-features = false, features = ["std"] }
 moxcms = { version = "0.8", optional = true }

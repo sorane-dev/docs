@@ -178,10 +178,16 @@ impl SoraneWorkspace {
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
-                extensions: ["lawtext", "xml", "md", "markdown", "txt"]
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect(),
+                filters: vec![
+                    gpui_kit::PathFilter {
+                        label: "Document".into(),
+                        extensions: ["lawtext", "xml", "md", "markdown", "txt"]
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect(),
+                    },
+                    ibis_office_shell::open_filters::all_files_filter(),
+                ],
                 multiple: false,
                 prompt: Some("比較する旧版ファイルを選択".into()),
             });

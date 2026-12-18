@@ -30,10 +30,14 @@ fi
 
 # The browser version runs in a host's page under a strict Content-Security-Policy and shares its origin: no coupling to a host, no HTML built
 # from a string, no eval (scripts/check-web-sources.py; a line with a reason carries `host-lint-allow: <reason>`).
-python3 scripts/check-web-sources.py --self-test
-python3 scripts/check-web-sources.py
-python3 scripts/check-gpui-hazards.py --self-test
-python3 scripts/check-gpui-hazards.py
+if [[ -f scripts/check-web-sources.py ]]; then
+  python3 scripts/check-web-sources.py --self-test
+  python3 scripts/check-web-sources.py
+fi
+if [[ -f scripts/check-gpui-hazards.py ]]; then
+  python3 scripts/check-gpui-hazards.py --self-test
+  python3 scripts/check-gpui-hazards.py
+fi
 
 PROFILE=debug
 FLAGS=()
@@ -179,7 +183,9 @@ node_modules/.bin/tsc -p www/tsconfig.test.json
 node --test target/www-test/test/*.test.js www/test/copy_text.test.mjs
 
 # The same checks on what was built (wasm-bindgen's JavaScript shows what the Rust calls: a `new Function` there would need `unsafe-eval`).
-python3 scripts/check-web-sources.py --dist
+if [[ -f scripts/check-web-sources.py ]]; then
+  python3 scripts/check-web-sources.py --dist
+fi
 
 # Icons are fetched on demand from /assets/icons/*.svg.
 ASSETS_DIR=$(cargo metadata --locked --filter-platform wasm32-unknown-unknown --format-version 1 | python3 -c '

@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+pub mod cbom;
 mod crypto;
 pub use crypto::can_refresh_migration_ledger as can_refresh_cbom_migration;
 pub use crypto::cbom_draft_from_files;
@@ -16,24 +17,8 @@ pub use crypto::migration_ledger_xlsx as cbom_migration_xlsx;
 pub use crypto::reconcile_cbom_with_files_xlsx;
 pub use crypto::refresh_migration_ledger_xlsx as refresh_cbom_migration_xlsx;
 pub use crypto::{
-    CryptoAgilityPath, CryptoAgilityReport, analyze_crypto_dependency_paths,
-    audit_signed_documents_xlsx, cbom_from_tls_scan, certificate_expiry_alerts_xlsx,
-    crypto_agility_xlsx, parse_crypto_config_to_cbom, pqc_milestone_progress_markdown,
-    pre_share_sanitization_checklist_markdown,
-};
-pub use crypto::{
-    ObservedTlsHost, enrich_hosts_from_csv, normalize_kex_group, parse_tls_scan_bytes,
-    tls_hosts_to_cbom_json, tls_posture_summary_xlsx,
-};
-pub use crypto::{
-    AlgorithmClassificationRule, LedgerProfile, ProfileColumnDef, TargetDateRule,
-    generate_profile_ledger_xlsx, refresh_profile_ledger_xlsx,
-};
-pub use crypto::{
-    ComplianceFinding, ComplianceProfile, ComplianceReport, FlagAlgorithmRule,
-    RequiredPropertyRule, RollupSnapshot, SystemRollupRow, aggregate_migration_ledgers,
-    cbom_compliance_with_diff_xlsx, cbom_compliance_xlsx, check_cbom_compliance,
-    cbom_sshsig_public_key, rollup_snapshot_csv, rollup_snapshot_xlsx, sign_cbom_sshsig,
+    cbom_sshsig_public_key, certificate_expiry_alerts_xlsx, parse_crypto_config_to_cbom,
+    pqc_milestone_progress_markdown, pre_share_sanitization_checklist_markdown, sign_cbom_sshsig,
     verify_cbom_sshsig,
 };
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -606,6 +591,25 @@ fn write_workbook<'a>(
         .source
         .save(&opened.presentation, crate::SaveOptions::default())
         .map_err(|e| e.to_string())
+}
+
+pub(crate) fn write_dynamic_workbook(
+    tables: Vec<(String, Vec<String>, Vec<Vec<String>>)>,
+) -> Result<Vec<u8>, String> {
+    let refs: Vec<(String, Vec<&str>, Vec<Vec<String>>)> = tables
+        .iter()
+        .map(|(name, headers, rows)| {
+            (
+                name.clone(),
+                headers.iter().map(String::as_str).collect(),
+                rows.clone(),
+            )
+        })
+        .collect();
+    write_workbook(
+        refs.iter()
+            .map(|(name, headers, rows)| (name.as_str(), headers.as_slice(), rows.clone())),
+    )
 }
 
 fn assemble_workbook<'a>(

@@ -669,7 +669,7 @@ mod tests {
         );
         let reparsed = ibis_formats::markdown::open_markdown_workbook(edited_md.as_bytes().to_vec())
             .expect("reparse edited workbook markdown");
-        doc.execute(vec![Command::ReplacePresentation(Box::new(
+        doc.execute(vec![ibis_doc_model::Command::ReplacePresentation(Box::new(
             reparsed.presentation,
         ))])
         .expect("replace workbook presentation");
@@ -678,7 +678,7 @@ mod tests {
 
         // Visual -> Source: edit cell B2 (Apple price 100 -> 150) on first sheet
         let sales_slide = doc.presentation().slides[0].id;
-        doc.execute(vec![Command::Sheet(SheetCommand::SetCells {
+        doc.execute(vec![ibis_doc_model::Command::Sheet(SheetCommand::SetCells {
             sheet: sales_slide,
             edits: vec![CellEdit {
                 row: 1,

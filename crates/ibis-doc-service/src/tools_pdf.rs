@@ -11,16 +11,13 @@ use ibis_formats::foi_workflow::{
     build_foi_schedule_xlsx, build_schedule_rows, execute_batch_pdf_redaction,
     render_foi_schedule_csv, render_foi_schedule_markdown,
 };
-use ibis_formats::pdf_redaction::{
-    decode_pdf_image_for_redaction, generate_foi_review_preview_pdf, stamp_redaction_reason_labels,
-};
+use ibis_formats::pdf_redaction::generate_foi_review_preview_pdf;
 use ibis_pdf::PdfContainer;
 use ibis_pdf::page_ops::{
-    PageTransformSpec, RedactionBox, RedactionOptions, merge_pdfs, transform_pages,
+    PageTransformSpec, RedactionBox, merge_pdfs, transform_pages,
 };
 use ibis_pdf::redaction::{
-    PiiPreset, inspect_foi_readiness, redact_boxes_with_decoder, scan_redaction_candidates,
-    verify_redaction,
+    CandidateSearchOptions, PiiPreset, find_pdf_redaction_candidates, inspect_foi_readiness,
 };
 use ibis_pdf::scene::{PdfRect, collect_pages};
 use ibis_pdf::signature::{
@@ -34,7 +31,7 @@ use crate::paths;
 use crate::service::Args;
 use crate::{Service, ToolError};
 
-fn resolve_foi_profile(
+pub(crate) fn resolve_foi_profile(
     service: &Service,
     args: &Value,
     near_path: &std::path::Path,
@@ -338,485 +335,28 @@ fn unlock_pdf_for_foi(bytes: Vec<u8>, args: &Value) -> Result<Vec<u8>, ToolError
     PdfContainer::decrypt_to_unencrypted(&bytes, pw).map_err(|e| ToolError::invalid(e.to_string()))
 }
 
-fn list_pdf_redaction_candidates(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, &["pdf"], true)?;
-    let raw_bytes = fs::read(&path)
-        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
-    let bytes = unlock_pdf_for_foi(raw_bytes, args)?;
-
-    let pages_filter: Option<Vec<usize>> = args
-        .get("pages")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_u64().map(|n| n as usize)).collect());
-    let queries: Vec<&str> = args
-        .get("queries")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
-        .unwrap_or_default();
-    let preset_names: Vec<&str> = args
-        .get("presets")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
-        .unwrap_or_else(|| {
-            if queries.is_empty() {
-                vec!["all_pii"]
-            } else {
-                Vec::new()
+fn parse_foi_presets(names: &[&str]) -> Vec<PiiPreset> {
+    let mut out = Vec::new();
+    for raw in names {
+        if raw.eq_ignore_ascii_case("all_pii") || raw.eq_ignore_ascii_case("all") {
+            for &p in PiiPreset::ALL {
+                if !out.contains(&p) {
+                    out.push(p);
+                }
             }
-        });
-    let presets = PiiPreset::parse_list(&preset_names);
-
-    let candidates = scan_redaction_candidates(&bytes, pages_filter.as_deref(), &queries, &presets)
-        .map_err(|e| ToolError::invalid(e.to_string()))?;
-
-    let mut counts_by_category: std::collections::BTreeMap<String, usize> =
-        std::collections::BTreeMap::new();
-    let mut items = Vec::with_capacity(candidates.len());
-    for c in &candidates {
-        *counts_by_category.entry(c.category.clone()).or_insert(0) += 1;
-        items.push(json!({
-            "page": c.page_1based,
-            "rect": {
-                "x0": (c.rect.x0 * 100.0).round() / 100.0,
-                "y0": (c.rect.y0 * 100.0).round() / 100.0,
-                "x1": (c.rect.x1 * 100.0).round() / 100.0,
-                "y1": (c.rect.y1 * 100.0).round() / 100.0,
-            },
-            "matched_text": c.matched_text,
-            "category": c.category,
-            "suggested_reason": c.suggested_reason,
-            "context": c.context,
-        }));
-    }
-
-    Ok(json!({
-        "path": path.display().to_string(),
-        "total_candidates": candidates.len(),
-        "counts_by_category": counts_by_category,
-        "presets_applied": presets.iter().map(|p| p.id()).collect::<Vec<_>>(),
-        "candidates": items,
-    }))
-}
-
-fn redact(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, &["pdf"], true)?;
-    let out_path = paths::resolve(&service.allow_dirs, args.str_arg("output_path")?, &["pdf"], false)?;
-    let profile = resolve_foi_profile(service, args, &path)?;
-    let audit_out_path = match args.get("audit_output_path").and_then(|v| v.as_str()) {
-        Some(raw) if !raw.trim().is_empty() => {
-            Some(paths::resolve(&service.allow_dirs, raw, &["json"], false)?)
+            continue;
         }
-        _ => None,
-    };
-    let schedule_csv_path = match args.get("schedule_csv_path").and_then(|v| v.as_str()) {
-        Some(raw) if !raw.trim().is_empty() => {
-            Some(paths::resolve(&service.allow_dirs, raw, &["csv"], false)?)
-        }
-        _ => None,
-    };
-    let schedule_md_path = match args.get("schedule_markdown_path").and_then(|v| v.as_str()) {
-        Some(raw) if !raw.trim().is_empty() => {
-            Some(paths::resolve(&service.allow_dirs, raw, &["md", "markdown"], false)?)
-        }
-        _ => None,
-    };
-    let schedule_xlsx_path = match args.get("schedule_xlsx_path").and_then(|v| v.as_str()) {
-        Some(raw) if !raw.trim().is_empty() => {
-            Some(paths::resolve(&service.allow_dirs, raw, &["xlsx"], false)?)
-        }
-        _ => None,
-    };
-    let project_path = match args.get("project_path").and_then(|v| v.as_str()) {
-        Some(raw) if !raw.trim().is_empty() => {
-            Some(paths::resolve(&service.allow_dirs, raw, &["json"], true)?)
-        }
-        _ => None,
-    };
-
-    let strip_metadata = args
-        .get("strip_metadata")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let draw_black_box = args
-        .get("draw_black_box")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let redact_form_xobjects = args
-        .get("redact_form_xobjects")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let redact_images = args
-        .get("redact_images")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let strip_classification_label = args
-        .get("strip_classification_label")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let verify = args.get("verify").and_then(|v| v.as_bool()).unwrap_or(true);
-    let strict_verify = args
-        .get("strict_verify")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let use_suggested_reasons = args
-        .get("use_suggested_reasons")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let default_reason_label = args
-        .get("reason_label")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-
-    let opts = RedactionOptions {
-        strip_metadata,
-        draw_black_box,
-        redact_form_xobjects,
-        redact_images,
-        ..RedactionOptions::foi_default()
-    };
-
-    let original_bytes =
-        fs::read(&path).map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
-    let source_sha256 = crate::tools_security::sha256_hex(&original_bytes);
-    let mut current_bytes = unlock_pdf_for_foi(original_bytes.clone(), args)?;
-
-    let mut classification_stripped = false;
-    if strip_classification_label {
-        let mut strip_opts = ibis_formats::sensitivity::RemoveLabelOptions::default();
-        strip_opts.allow_confidential = true;
-        strip_opts.sanitize = false;
-        let fname = path.file_name().and_then(|n| n.to_str());
-        let (cleaned, rep) =
-            ibis_formats::sensitivity::remove_classification_label(&current_bytes, fname, &strip_opts)
-                .map_err(ToolError::invalid)?;
-        current_bytes = cleaned;
-        classification_stripped = rep.classification_removed;
-    }
-
-    let pages_filter: Option<Vec<usize>> = args
-        .get("pages")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_u64().map(|n| n as usize)).collect());
-    let queries: Vec<&str> = args
-        .get("queries")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
-        .unwrap_or_default();
-    let preset_names: Vec<&str> = args
-        .get("presets")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
-        .unwrap_or_default();
-    let presets = PiiPreset::parse_list(&preset_names);
-
-    let mut all_boxes: Vec<RedactionBox> = Vec::new();
-    let mut labeled_boxes: Vec<(RedactionBox, String)> = Vec::new();
-    let mut audit_entries: Vec<Value> = Vec::new();
-    let mut schedule_items: Vec<(usize, String, String, String)> = Vec::new();
-    let mut forbidden_queries: Vec<String> = queries
-        .iter()
-        .filter(|q| !q.is_empty())
-        .map(|q| (*q).to_string())
-        .collect();
-
-    if let Some(ref proj_path) = project_path {
-        let raw_proj = fs::read_to_string(proj_path)
-            .map_err(|e| ToolError::invalid(format!("{}: {e}", proj_path.display())))?;
-        let project = FoiRedactionProject::from_json_str(&raw_proj).map_err(ToolError::invalid)?;
-        let ignore_mismatch = args
-            .get("ignore_source_hash_mismatch")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        if !ignore_mismatch && !project.verify_source_sha256(&original_bytes) {
-            return Err(ToolError::invalid(
-                "project_path source_sha256 does not match the current PDF; re-review the draft or pass ignore_source_hash_mismatch=true",
-            ));
-        }
-        for entry in project.entries.iter().filter(|e| e.selected) {
-            let rbox = entry.to_redaction_box();
-            let reason = if !entry.reason.trim().is_empty() {
-                Some(entry.reason.trim().to_string())
-            } else {
-                default_reason_label
-                    .clone()
-                    .or_else(|| use_suggested_reasons.then(|| profile.reason_for_category(&entry.category).to_string()))
-            };
-            if let Some(ref lbl) = reason {
-                labeled_boxes.push((rbox, lbl.clone()));
-            }
-            schedule_items.push((
-                rbox.page_1based,
-                entry.category.clone(),
-                reason.clone().unwrap_or_else(|| profile.reason_for_category(&entry.category).to_string()),
-                entry.note.clone(),
-            ));
-            audit_entries.push(json!({
-                "page": rbox.page_1based,
-                "rect": {
-                    "x0": (rbox.rect.x0 * 100.0).round() / 100.0,
-                    "y0": (rbox.rect.y0 * 100.0).round() / 100.0,
-                    "x1": (rbox.rect.x1 * 100.0).round() / 100.0,
-                    "y1": (rbox.rect.y1 * 100.0).round() / 100.0,
-                },
-                "category": entry.category,
-                "reason": reason,
-            }));
-            all_boxes.push(rbox);
+        let mapped = match raw.to_ascii_lowercase().as_str() {
+            "jp_name_field" | "jp_address_field" => "name_address_field",
+            _ => *raw,
+        };
+        if let Some(p) = PiiPreset::from_str_name(mapped)
+            && !out.contains(&p)
+        {
+            out.push(p);
         }
     }
-
-    if !queries.is_empty() || !presets.is_empty() {
-        let candidates = scan_redaction_candidates(
-            &current_bytes,
-            pages_filter.as_deref(),
-            &queries,
-            &presets,
-        )
-        .map_err(|e| ToolError::invalid(e.to_string()))?;
-        for c in candidates {
-            let rbox = RedactionBox {
-                page_1based: c.page_1based,
-                rect: c.rect,
-            };
-            if !forbidden_queries.iter().any(|q| q == &c.matched_text) {
-                forbidden_queries.push(c.matched_text);
-            }
-            let profile_reason = profile.reason_for_category(&c.category).to_string();
-            let reason = default_reason_label
-                .clone()
-                .or_else(|| use_suggested_reasons.then_some(profile_reason.clone()));
-            if let Some(ref lbl) = reason {
-                labeled_boxes.push((rbox, lbl.clone()));
-            }
-            schedule_items.push((
-                rbox.page_1based,
-                c.category.clone(),
-                reason.clone().unwrap_or(profile_reason),
-                String::new(),
-            ));
-            audit_entries.push(json!({
-                "page": rbox.page_1based,
-                "rect": {
-                    "x0": (rbox.rect.x0 * 100.0).round() / 100.0,
-                    "y0": (rbox.rect.y0 * 100.0).round() / 100.0,
-                    "x1": (rbox.rect.x1 * 100.0).round() / 100.0,
-                    "y1": (rbox.rect.y1 * 100.0).round() / 100.0,
-                },
-                "category": c.category,
-                "reason": reason,
-            }));
-            all_boxes.push(rbox);
-        }
-    }
-
-    if let Some(boxes_val) = args.get("boxes").and_then(|v| v.as_array()) {
-        for b in boxes_val {
-            let page_1based = b
-                .get("page")
-                .and_then(|v| v.as_u64())
-                .ok_or_else(|| ToolError::invalid("each box requires integer 'page'"))?
-                as usize;
-            let x0 = b
-                .get("x0")
-                .and_then(|v| v.as_f64())
-                .ok_or_else(|| ToolError::invalid("box missing x0"))? as f32;
-            let y0 = b
-                .get("y0")
-                .and_then(|v| v.as_f64())
-                .ok_or_else(|| ToolError::invalid("box missing y0"))? as f32;
-            let x1 = b
-                .get("x1")
-                .and_then(|v| v.as_f64())
-                .ok_or_else(|| ToolError::invalid("box missing x1"))? as f32;
-            let y1 = b
-                .get("y1")
-                .and_then(|v| v.as_f64())
-                .ok_or_else(|| ToolError::invalid("box missing y1"))? as f32;
-            let rbox = RedactionBox {
-                page_1based,
-                rect: PdfRect { x0, y0, x1, y1 },
-            };
-            let box_reason = b
-                .get("reason")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| default_reason_label.clone());
-            if let Some(ref lbl) = box_reason {
-                labeled_boxes.push((rbox, lbl.clone()));
-            }
-            schedule_items.push((
-                rbox.page_1based,
-                "box".to_string(),
-                box_reason
-                    .clone()
-                    .unwrap_or_else(|| profile.default_manual_reason.clone()),
-                String::new(),
-            ));
-            audit_entries.push(json!({
-                "page": rbox.page_1based,
-                "rect": {
-                    "x0": (rbox.rect.x0 * 100.0).round() / 100.0,
-                    "y0": (rbox.rect.y0 * 100.0).round() / 100.0,
-                    "x1": (rbox.rect.x1 * 100.0).round() / 100.0,
-                    "y1": (rbox.rect.y1 * 100.0).round() / 100.0,
-                },
-                "category": "box",
-                "reason": box_reason,
-            }));
-            all_boxes.push(rbox);
-        }
-    }
-
-    let report = if !all_boxes.is_empty() {
-        let (next_bytes, rep) = redact_boxes_with_decoder(
-            &current_bytes,
-            &all_boxes,
-            opts,
-            Some(&decode_pdf_image_for_redaction),
-        )
-        .map_err(|e| ToolError::invalid(e.to_string()))?;
-        current_bytes = next_bytes;
-        rep
-    } else {
-        if strip_metadata {
-            let mut c = PdfContainer::from_bytes(current_bytes.clone())
-                .map_err(|e| ToolError::invalid(e.to_string()))?;
-            let count = collect_pages(&mut c)
-                .map_err(|e| ToolError::invalid(e.to_string()))?
-                .len();
-            let specs: Vec<PageTransformSpec> = (1..=count)
-                .map(|p| PageTransformSpec {
-                    page_1based: p,
-                    rotate_delta_deg: 0,
-                })
-                .collect();
-            current_bytes = transform_pages(&current_bytes, &specs, true)
-                .map_err(|e| ToolError::invalid(e.to_string()))?;
-        }
-        ibis_pdf::page_ops::RedactionReport::default()
-    };
-
-    // Run post-redaction leak verification BEFORE stamping reason-code overlays
-    // so that zero original characters inside redacted boxes can hide behind labels.
-    let verification_json = if verify {
-        let query_refs: Vec<&str> = forbidden_queries.iter().map(String::as_str).collect();
-        let v = verify_redaction(&current_bytes, &all_boxes, &query_refs)
-            .map_err(|e| ToolError::invalid(e.to_string()))?;
-        if strict_verify && !v.verified_zero_leak {
-            return Err(ToolError::invalid(format!(
-                "post-redaction leak verification failed: remaining_query_hits={:?}, remaining_box_text={:?}; output file was not written",
-                v.remaining_query_hits, v.remaining_box_text
-            )));
-        }
-        Some(json!({
-            "verified_zero_leak": v.verified_zero_leak,
-            "remaining_query_hits": v.remaining_query_hits,
-            "remaining_box_text": v.remaining_box_text
-                .iter()
-                .map(|(p, txt)| json!({ "page": p, "chars": txt.chars().count() }))
-                .collect::<Vec<_>>(),
-            "metadata_stripped": v.metadata_stripped,
-            "pages_verified": v.pages_verified,
-        }))
-    } else {
-        None
-    };
-
-    let reason_labels_applied = if draw_black_box && !labeled_boxes.is_empty() {
-        current_bytes =
-            stamp_redaction_reason_labels(&current_bytes, &labeled_boxes)
-                .map_err(ToolError::invalid)?;
-        labeled_boxes.len()
-    } else {
-        0
-    };
-
-    fs::write(&out_path, &current_bytes)
-        .map_err(|e| ToolError::new("internal", format!("{}: {e}", out_path.display())))?;
-    let output_sha256 = crate::tools_security::sha256_hex(&current_bytes);
-
-    let source_filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    let schedule_rows = build_schedule_rows(source_filename, &schedule_items, &profile);
-    let mut schedule_written = serde_json::Map::new();
-    if let Some(ref csv_path) = schedule_csv_path {
-        let bytes = render_foi_schedule_csv(&schedule_rows, &profile);
-        fs::write(csv_path, bytes)
-            .map_err(|e| ToolError::new("internal", format!("{}: {e}", csv_path.display())))?;
-        schedule_written.insert("csv".to_string(), json!(csv_path.display().to_string()));
-    }
-    if let Some(ref md_path) = schedule_md_path {
-        let md = render_foi_schedule_markdown("不開示箇所一覧表", &schedule_rows, &profile);
-        fs::write(md_path, md)
-            .map_err(|e| ToolError::new("internal", format!("{}: {e}", md_path.display())))?;
-        schedule_written.insert("markdown".to_string(), json!(md_path.display().to_string()));
-    }
-    if let Some(ref xlsx_path) = schedule_xlsx_path {
-        let xlsx = build_foi_schedule_xlsx(&schedule_rows, &profile)
-            .map_err(|e| ToolError::new("internal", e))?;
-        fs::write(xlsx_path, xlsx)
-            .map_err(|e| ToolError::new("internal", format!("{}: {e}", xlsx_path.display())))?;
-        schedule_written.insert("xlsx".to_string(), json!(xlsx_path.display().to_string()));
-    }
-
-    let audit_written = if let Some(ref audit_path) = audit_out_path {
-        let cert = json!({
-            "schema": "sorane.docs.pdf_redaction_audit.v1",
-            "created_unix": crate::clock::unix_seconds(),
-            "law_profile": profile.id,
-            "source_filename": source_filename,
-            "source_sha256": source_sha256,
-            "output_filename": out_path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-            "output_sha256": output_sha256,
-            "redacted_pages": report.redacted_pages,
-            "removed_text_ops": report.removed_text_ops,
-            "removed_glyphs": report.removed_glyphs,
-            "removed_annots": report.removed_annots,
-            "removed_vector_paths": report.removed_vector_paths,
-            "redacted_form_xobjects": report.redacted_form_xobjects,
-            "redacted_images": report.redacted_images,
-            "stripped_hidden_entries": report.stripped_hidden_entries,
-            "boxes_applied": report.boxes_applied,
-            "reason_labels_applied": reason_labels_applied,
-            "strip_metadata": strip_metadata,
-            "classification_stripped": classification_stripped,
-            "verification": verification_json,
-            "entries": audit_entries,
-        });
-        let cert_bytes = serde_json::to_vec_pretty(&cert)
-            .map_err(|e| ToolError::new("internal", e.to_string()))?;
-        fs::write(audit_path, &cert_bytes)
-            .map_err(|e| ToolError::new("internal", format!("{}: {e}", audit_path.display())))?;
-        Some(audit_path.display().to_string())
-    } else {
-        None
-    };
-
-    Ok(json!({
-        "written": out_path.display().to_string(),
-        "bytes": current_bytes.len(),
-        "law_profile": profile.id,
-        "source_sha256": source_sha256,
-        "output_sha256": output_sha256,
-        "redacted_pages": report.redacted_pages,
-        "removed_text_ops": report.removed_text_ops,
-        "removed_glyphs": report.removed_glyphs,
-        "removed_annots": report.removed_annots,
-        "removed_vector_paths": report.removed_vector_paths,
-        "redacted_form_xobjects": report.redacted_form_xobjects,
-        "redacted_images": report.redacted_images,
-        "stripped_hidden_entries": report.stripped_hidden_entries,
-        "boxes_applied": report.boxes_applied,
-        "reason_labels_applied": reason_labels_applied,
-        "strip_metadata": strip_metadata,
-        "classification_stripped": classification_stripped,
-        "verification": verification_json,
-        "audit_written": audit_written,
-        "schedule_written": Value::Object(schedule_written),
-    }))
+    out
 }
 
 fn get_foi_readiness(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
@@ -833,7 +373,7 @@ fn get_foi_readiness(service: &mut Service, args: &Value) -> Result<Value, ToolE
         .and_then(|v| v.as_array())
         .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
         .unwrap_or_else(|| vec!["all_pii"]);
-    let presets = PiiPreset::parse_list(&preset_names);
+    let presets = parse_foi_presets(&preset_names);
 
     let report = inspect_foi_readiness(&bytes, &presets, &queries)
         .map_err(|e| ToolError::invalid(e.to_string()))?;
@@ -843,10 +383,11 @@ fn get_foi_readiness(service: &mut Service, args: &Value) -> Result<Value, ToolE
         std::collections::BTreeMap::new();
     let mut residual_locations = Vec::with_capacity(report.residual_pii_candidates.len());
     for c in &report.residual_pii_candidates {
-        *residual_by_cat.entry(c.category.clone()).or_insert(0) += 1;
+        let category = c.kind.as_str().to_string();
+        *residual_by_cat.entry(category.clone()).or_insert(0) += 1;
         residual_locations.push(json!({
-            "page": c.page_1based,
-            "category": c.category,
+            "page": c.page_index + 1,
+            "category": category,
         }));
     }
 
@@ -934,7 +475,7 @@ fn export_foi_review_pdf(service: &mut Service, args: &Value) -> Result<Value, T
                 Vec::new()
             }
         });
-    let presets = PiiPreset::parse_list(&preset_names);
+    let presets = parse_foi_presets(&preset_names);
     let header_banner = args
         .get("header_banner")
         .and_then(|v| v.as_str())
@@ -946,29 +487,36 @@ fn export_foi_review_pdf(service: &mut Service, args: &Value) -> Result<Value, T
     let mut schedule_items: Vec<(usize, String, String, String)> = Vec::new();
 
     if !queries.is_empty() || !presets.is_empty() {
-        let candidates = scan_redaction_candidates(
-            &working_bytes,
-            pages_filter.as_deref(),
-            &queries,
-            &presets,
-        )
-        .map_err(|e| ToolError::invalid(e.to_string()))?;
+        let search_opts = CandidateSearchOptions {
+            presets,
+            custom_phrases: queries.iter().map(|s| (*s).to_string()).collect(),
+            password: None,
+            locale: "ja".to_string(),
+        };
+        let candidates = find_pdf_redaction_candidates(&working_bytes, &search_opts)
+            .map_err(|e| ToolError::invalid(e.to_string()))?;
         for c in candidates {
-            let reason = profile.reason_for_category(&c.category).to_string();
-            let rbox = RedactionBox {
-                page_1based: c.page_1based,
-                rect: c.rect,
-            };
-            labeled_boxes.push((rbox, reason.clone()));
-            project_entries.push(FoiProjectEntry {
-                page_1based: c.page_1based,
-                rect: [c.rect.x0, c.rect.y0, c.rect.x1, c.rect.y1],
-                category: c.category.clone(),
-                reason: reason.clone(),
-                note: String::new(),
-                selected: true,
-            });
-            schedule_items.push((c.page_1based, c.category, reason, String::new()));
+            let page_1based = c.page_index + 1;
+            if let Some(ref pf) = pages_filter
+                && !pf.contains(&page_1based)
+            {
+                continue;
+            }
+            let category = c.kind.as_str().to_string();
+            let reason = profile.reason_for_category(&category).to_string();
+            for rect in c.rects {
+                let rbox = RedactionBox { page_1based, rect };
+                labeled_boxes.push((rbox, reason.clone()));
+                project_entries.push(FoiProjectEntry {
+                    page_1based,
+                    rect: [rect.x0, rect.y0, rect.x1, rect.y1],
+                    category: category.clone(),
+                    reason: reason.clone(),
+                    note: String::new(),
+                    selected: true,
+                });
+                schedule_items.push((page_1based, category.clone(), reason.clone(), String::new()));
+            }
         }
     }
 
@@ -1134,7 +682,7 @@ fn export_foi_batch_redaction(service: &mut Service, args: &Value) -> Result<Val
         .and_then(|v| v.as_array())
         .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
         .unwrap_or_else(|| vec!["all_pii"]);
-    let presets = PiiPreset::parse_list(&preset_names);
+    let presets = parse_foi_presets(&preset_names);
     let stamp_reason_labels = args
         .get("stamp_reason_labels")
         .and_then(|v| v.as_bool())
@@ -1325,107 +873,6 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: split,
-        },
-        Tool {
-            name: "app_list_pdf_redaction_candidates",
-            description: "Scan a PDF for Freedom of Information (情報公開) redaction candidates using built-in Japanese/ASCII PII presets (my_number, phone, email, postal_code, bank_account, corporate_number, jp_name_field, jp_address_field, all_pii) and/or literal text queries without modifying the PDF. Returns page numbers, exact PDF bounding boxes, matched text, categories, suggested FOI reason codes (e.g. 5条1号), and surrounding context.",
-            access: Access::Read,
-            returns_content: false,
-            schema: &|| {
-                object(
-                    &[
-                        ("path", string("Readable PDF file path.")),
-                        ("password", string("Optional password to unlock an encrypted source PDF before scanning.")),
-                        (
-                            "presets",
-                            json!({
-                                "type": "array",
-                                "description": "PII preset IDs: all_pii, my_number, phone, email, postal_code, bank_account, corporate_number, jp_name_field, jp_address_field. Defaults to ['all_pii'] when queries is omitted.",
-                                "items": {"type": "string"}
-                            }),
-                        ),
-                        (
-                            "queries",
-                            json!({"type": "array", "items": {"type": "string"}, "description": "Optional literal strings to locate on pages."}),
-                        ),
-                        (
-                            "pages",
-                            json!({"type": "array", "items": {"type": "integer", "minimum": 1}, "description": "Optional 1-based page filter."}),
-                        ),
-                    ],
-                    &["path"],
-                )
-            },
-            run: list_pdf_redaction_candidates,
-        },
-        Tool {
-            name: "pdf_redact",
-            description: "True FOI PDF redaction: surgically removes underlying glyphs (supporting Type0 CID/Japanese fonts), recursively rewrites Form XObjects, destructively blacks out intersecting Image XObject pixels, removes intersecting annotations, runs post-redaction zero-leak verification, optionally stamps white FOI non-disclosure reason labels (e.g. 5条1号), strips metadata/prior revisions, and optionally writes a privacy-safe audit certificate JSON.",
-            access: Access::File,
-            returns_content: false,
-            schema: &|| {
-                object(
-                    &[
-                        ("path", string("Source PDF file path.")),
-                        ("output_path", string("Destination redacted PDF file path.")),
-                        ("password", string("Optional password to unlock an encrypted source PDF before redacting into an unencrypted public PDF.")),
-                        (
-                            "presets",
-                            json!({
-                                "type": "array",
-                                "description": "Optional built-in FOI PII presets to auto-detect and redact (all_pii, my_number, phone, email, postal_code, bank_account, corporate_number, jp_name_field, jp_address_field).",
-                                "items": {"type": "string"}
-                            }),
-                        ),
-                        (
-                            "queries",
-                            json!({"type": "array", "items": {"type": "string"}}),
-                        ),
-                        (
-                            "pages",
-                            json!({"type": "array", "items": {"type": "integer", "minimum": 1}}),
-                        ),
-                        (
-                            "boxes",
-                            json!({
-                                "type": "array",
-                                "items": {
-                                    "type": "object",
-                                    "additionalProperties": false,
-                                    "required": ["page", "x0", "y0", "x1", "y1"],
-                                    "properties": {
-                                        "page": {"type": "integer", "minimum": 1},
-                                        "x0": {"type": "number"},
-                                        "y0": {"type": "number"},
-                                        "x1": {"type": "number"},
-                                        "y1": {"type": "number"},
-                                        "reason": {"type": "string", "description": "Optional FOI non-disclosure reason label painted in white inside this black box (e.g. '5条1号')."}
-                                    }
-                                }
-                            }),
-                        ),
-                        ("strip_metadata", boolean("Strip /Info metadata and prior revisions (default true).")),
-                        ("draw_black_box", boolean("Draw solid black boxes over redacted areas (default true).")),
-                        ("redact_form_xobjects", boolean("Recursively redact text/images inside intersecting Form XObjects instead of refusing (default true).")),
-                        ("redact_images", boolean("Destructively black out intersecting pixels of Image XObjects (JPEG/PNG/Flate/CCITT/JBIG2/JPEG2000/SMask) instead of refusing (default true).")),
-                        ("law_profile", string("Statutory/ordinance reason profile: jp-national-foi, jp-appi, tokyo-foi, generic, or auto (discovers .sorane/foi-reasons.yaml).")),
-                        ("law_profile_path", string("Optional path to a custom .yaml/.yml FOI reason profile (sorane.foi.reasons.v1).")),
-                        ("project_path", string("Optional path to a .sorane-redact.json editable redaction draft (sorane.docs.foi_redaction_project.v1).")),
-                        ("ignore_source_hash_mismatch", boolean("Allow applying project_path even if the PDF SHA-256 changed since the draft was saved (default false).")),
-                        ("reason_label", string("Optional default FOI non-disclosure reason text stamped in white inside every black box (e.g. '5条1号', '非開示').")),
-                        ("use_suggested_reasons", boolean("When reason_label is omitted, stamp each preset's statutory reason code from law_profile inside its black box (default false).")),
-                        ("strip_classification_label", boolean("Remove any Sorane-managed classification banner/metadata before redaction (default false).")),
-                        ("verify", boolean("Run post-redaction leak verification re-scanning every page before stamping reason labels (default true).")),
-                        ("strict_verify", boolean("Refuse to write output_path if post-redaction verification detects any remaining text inside redacted boxes or forbidden queries (default true).")),
-                        ("audit_output_path", string("Optional .json path to write a privacy-safe FOI redaction audit certificate (sorane.docs.pdf_redaction_audit.v1, omitting raw redacted PII).")),
-                        ("schedule_csv_path", string("Optional .csv path to write a UTF-8 BOM official Non-Disclosure Schedule (不開示箇所一覧表).")),
-                        ("schedule_markdown_path", string("Optional .md path to write a Markdown official Non-Disclosure Schedule (不開示箇所一覧表).")),
-                        ("schedule_xlsx_path", string("Optional .xlsx path to write an Excel official Non-Disclosure Schedule (不開示箇所一覧表).")),
-                    ],
-                    &["path", "output_path"],
-                )
-            },
-            run: redact,
         },
         Tool {
             name: "app_get_foi_readiness",
@@ -1635,18 +1082,18 @@ mod tests {
         let info = get_info(&mut svc, &json!({ "path": merged.to_str().unwrap() })).unwrap();
         assert_eq!(info["page_count"], 2);
 
-        let red = redact(
-            &mut svc,
-            &json!({
-                "path": merged.to_str().unwrap(),
-                "output_path": redacted.to_str().unwrap(),
-                "boxes": [{"page": 2, "x0": 70.0, "y0": 715.0, "x1": 250.0, "y1": 735.0}],
-                "strip_metadata": true,
-            }),
-        )
-        .unwrap();
-        assert_eq!(red["redacted_pages"], 1);
-        assert_eq!(red["removed_text_ops"], 1);
+        let red = svc
+            .call(
+                "app_export_redacted_pdf",
+                &json!({
+                    "path": merged.to_str().unwrap(),
+                    "output_path": redacted.to_str().unwrap(),
+                    "regions": [{"page": 2, "rect": [70.0, 715.0, 250.0, 735.0]}],
+                }),
+            )
+            .unwrap();
+        assert_eq!(red["pages_redacted"], 1);
+        assert!(red["glyphs_removed"].as_u64().unwrap_or(0) >= 1);
 
         let out_bytes = fs::read(&redacted).unwrap();
         assert!(!out_bytes.windows(b"9999".len()).any(|w| w == b"9999"));
@@ -1700,30 +1147,23 @@ mod tests {
                 }),
             )
             .unwrap();
-        assert_eq!(scan["total_candidates"], 2);
-        assert_eq!(scan["counts_by_category"]["phone"], 1);
-        assert_eq!(scan["counts_by_category"]["email"], 1);
+        assert_eq!(scan["count"], 2);
 
-        // 2. Redact with all_pii + suggested FOI reason codes + leak verification + audit certificate.
+        // 2. Redact with all_pii + FOI law_profile + leak-0 verification + audit certificate.
         let res = svc
             .call(
-                "pdf_redact",
+                "app_export_redacted_pdf",
                 &json!({
                     "path": src.to_str().unwrap(),
                     "output_path": redacted.to_str().unwrap(),
                     "presets": ["all_pii"],
-                    "use_suggested_reasons": true,
-                    "verify": true,
-                    "strict_verify": true,
-                    "audit_output_path": audit_path.to_str().unwrap(),
+                    "law_profile": "jp-national-foi",
+                    "audit_path": audit_path.to_str().unwrap(),
                 }),
             )
             .unwrap();
-        assert_eq!(res["redacted_pages"], 1);
-        assert_eq!(res["boxes_applied"], 2);
-        assert_eq!(res["reason_labels_applied"], 2);
-        assert_eq!(res["verification"]["verified_zero_leak"], true);
-        assert_eq!(res["verification"]["metadata_stripped"], true);
+        assert_eq!(res["pages_redacted"], 1);
+        assert_eq!(res["leak_check_passed"], true);
 
         // Verify surrounding public text survived intact while PII is completely gone!
         let out_bytes = fs::read(&redacted).unwrap();
@@ -1739,10 +1179,8 @@ mod tests {
         assert!(!audit_raw.contains("03-1234-5678"), "audit JSON must not leak raw phone");
         assert!(!audit_raw.contains("alice@example.go.jp"), "audit JSON must not leak raw email");
         let audit_json: Value = serde_json::from_str(&audit_raw).unwrap();
-        assert_eq!(audit_json["schema"], "sorane.docs.pdf_redaction_audit.v1");
-        assert_eq!(audit_json["verification"]["verified_zero_leak"], true);
-        assert_eq!(audit_json["entries"].as_array().unwrap().len(), 2);
-        assert_eq!(audit_json["entries"][0]["reason"], "5条1号");
+        assert_eq!(audit_json["leak_check_passed"], true);
+        assert_eq!(audit_json["regions"].as_array().unwrap().len(), 2);
     }
 
     #[test]
@@ -1794,10 +1232,10 @@ mod tests {
         assert!(proj_text.contains("7条2号"));
         assert!(!proj_text.contains("090-1111-2222"));
 
-        // 3. Apply approved .sorane-redact.json draft in pdf_redact and verify readiness == true!
+        // 3. Apply approved .sorane-redact.json draft in unified app_export_redacted_pdf and verify readiness == true!
         let applied = svc
             .call(
-                "pdf_redact",
+                "app_export_redacted_pdf",
                 &json!({
                     "path": src.to_str().unwrap(),
                     "output_path": final_pdf.to_str().unwrap(),
@@ -1806,8 +1244,8 @@ mod tests {
                 }),
             )
             .unwrap();
-        assert_eq!(applied["boxes_applied"], 1);
-        assert_eq!(applied["verification"]["verified_zero_leak"], true);
+        assert_eq!(applied["pages_redacted"], 1);
+        assert_eq!(applied["leak_check_passed"], true);
 
         let after = svc
             .call("app_get_foi_readiness", &json!({ "path": final_pdf.to_str().unwrap() }))
@@ -1891,7 +1329,7 @@ mod tests {
                 }),
             )
             .unwrap();
-        assert_eq!(scanned["total_candidates"], 1);
+        assert_eq!(scanned["count"], 1);
 
         // Review preview + draft project hash matches the raw on-disk encrypted PDF.
         let rev = svc
@@ -1912,7 +1350,7 @@ mod tests {
         // Redact using the approved draft + password -> clean unencrypted public PDF.
         let redacted = svc
             .call(
-                "pdf_redact",
+                "app_export_redacted_pdf",
                 &json!({
                     "path": enc_path.to_str().unwrap(),
                     "output_path": out_pdf.to_str().unwrap(),
@@ -1921,8 +1359,8 @@ mod tests {
                 }),
             )
             .unwrap();
-        assert_eq!(redacted["boxes_applied"], 1);
-        assert_eq!(redacted["verification"]["verified_zero_leak"], true);
+        assert_eq!(redacted["pages_redacted"], 1);
+        assert_eq!(redacted["leak_check_passed"], true);
 
         let readiness = svc
             .call(

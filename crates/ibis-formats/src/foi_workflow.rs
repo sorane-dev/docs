@@ -14,10 +14,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use ibis_pdf::page_ops::{RedactionBox, RedactionOptions};
+use std::sync::Arc;
+
+use ibis_pdf::page_ops::RedactionBox;
 use ibis_pdf::redaction::{
-    PiiPreset, inspect_foi_readiness, redact_boxes_with_decoder, scan_redaction_candidates,
-    verify_redaction,
+    CandidateSearchOptions, PiiPreset, RedactionOptions as PdfRedactionOptions, RedactionRegion,
+    find_pdf_redaction_candidates, inspect_foi_readiness, redact_pdf_bytes,
 };
 use ibis_pdf::scene::PdfRect;
 use serde::{Deserialize, Serialize};
@@ -410,8 +412,7 @@ impl FoiLawProfile {
             | PiiPreset::Email
             | PiiPreset::PostalCode
             | PiiPreset::BankAccount
-            | PiiPreset::JpNameField
-            | PiiPreset::JpAddressField => &self.default_pii_reason,
+            | PiiPreset::NameAddressField => &self.default_pii_reason,
         }
     }
 
@@ -742,7 +743,7 @@ pub struct BatchRedactionConfig {
 impl Default for BatchRedactionConfig {
     fn default() -> Self {
         Self {
-            presets: PiiPreset::ALL_PII.to_vec(),
+            presets: PiiPreset::ALL.to_vec(),
             queries: Vec::new(),
             profile: FoiLawProfile::jp_national_foi(),
             stamp_reason_labels: true,
@@ -839,7 +840,12 @@ pub fn execute_batch_pdf_redaction(
         let audit_filename = format!("{stem}-redacted.audit.json");
         let source_sha = sha256_hex(pdf_bytes);
 
-        let scan_res = scan_redaction_candidates(pdf_bytes, None, &query_refs, &config.presets);
+        let search_opts = CandidateSearchOptions {
+            presets: config.presets.clone(),
+            custom_phrases: config.queries.clone(),
+            ..Default::default()
+        };
+        let scan_res = find_pdf_redaction_candidates(pdf_bytes, &search_opts);
         let candidates = match scan_res {
             Ok(c) => c,
             Err(err) => {
@@ -866,27 +872,32 @@ pub fn execute_batch_pdf_redaction(
             }
         };
 
-        let mut boxes = Vec::with_capacity(candidates.len());
-        let mut labeled = Vec::with_capacity(candidates.len());
-        let mut file_rows = Vec::with_capacity(candidates.len());
+        let mut regions = Vec::new();
+        let mut labeled = Vec::new();
+        let mut file_rows = Vec::new();
         for cand in &candidates {
-            let reason = config.profile.reason_for_category(&cand.category).to_string();
-            let rbox = RedactionBox {
-                page_1based: cand.page_1based,
-                rect: cand.rect,
-            };
-            boxes.push(rbox);
-            labeled.push((rbox, reason.clone()));
-            global_index += 1;
-            file_rows.push(FoiScheduleRow {
-                source_filename: filename.clone(),
-                index: global_index,
-                page_1based: cand.page_1based,
-                category: cand.category.clone(),
-                reason_description: config.profile.description_for_code(&reason),
-                reason_code: reason,
-                note: String::new(),
-            });
+            let category = cand.kind.as_str().to_string();
+            let reason = config.profile.reason_for_category(&category).to_string();
+            let page_1based = cand.page_index + 1;
+            for &rect in &cand.rects {
+                let rbox = RedactionBox { page_1based, rect };
+                regions.push(RedactionRegion {
+                    page_index: cand.page_index,
+                    rect,
+                    reason_label: None,
+                });
+                labeled.push((rbox, reason.clone()));
+                global_index += 1;
+                file_rows.push(FoiScheduleRow {
+                    source_filename: filename.clone(),
+                    index: global_index,
+                    page_1based,
+                    category: category.clone(),
+                    reason_description: config.profile.description_for_code(&reason),
+                    reason_code: reason.clone(),
+                    note: String::new(),
+                });
+            }
         }
 
         let mut working_bytes = pdf_bytes.clone();
@@ -905,15 +916,26 @@ pub fn execute_batch_pdf_redaction(
             }
         }
 
-        let options = RedactionOptions::foi_default();
-        let redact_res = redact_boxes_with_decoder(
-            &working_bytes,
-            &boxes,
-            options,
-            Some(&decode_pdf_image_for_redaction),
-        );
+        let mut forbidden: Vec<String> = config.queries.clone();
+        for cand in &candidates {
+            if !cand.matched_text.is_empty() && !forbidden.contains(&cand.matched_text) {
+                forbidden.push(cand.matched_text.clone());
+            }
+        }
+
+        let boxes_applied = regions.len();
+        let options = PdfRedactionOptions {
+            regions,
+            forbidden_phrases: forbidden,
+            strip_hidden_data: true,
+            custom_image_decoder: Some(Arc::new(|_dict, raw| {
+                Ok(decode_pdf_image_for_redaction(raw))
+            })),
+            ..Default::default()
+        };
+        let redact_res = redact_pdf_bytes(&working_bytes, &options);
         let (mut redacted_pdf, report) = match redact_res {
-            Ok(pair) => pair,
+            Ok(out) => (out.bytes, out.report),
             Err(err) => {
                 let summary = BatchRedactionFileSummary {
                     source_filename: filename.clone(),
@@ -938,17 +960,7 @@ pub fn execute_batch_pdf_redaction(
             }
         };
 
-        let mut forbidden: Vec<String> = config.queries.clone();
-        for cand in &candidates {
-            if !cand.matched_text.is_empty() && !forbidden.contains(&cand.matched_text) {
-                forbidden.push(cand.matched_text.clone());
-            }
-        }
-        let forbidden_refs: Vec<&str> = forbidden.iter().map(String::as_str).collect();
-        let verification = verify_redaction(&redacted_pdf, &boxes, &forbidden_refs).ok();
-        let verified_zero_leak = verification
-            .as_ref()
-            .is_some_and(|v| v.verified_zero_leak);
+        let verified_zero_leak = report.leak_check.is_clean();
 
         if config.stamp_reason_labels && !labeled.is_empty() {
             if let Ok(stamped) = stamp_redaction_reason_labels(&redacted_pdf, &labeled) {
@@ -970,7 +982,6 @@ pub fn execute_batch_pdf_redaction(
             .unwrap_or_else(|| vec!["readiness_error".to_string()]);
 
         let output_sha = sha256_hex(&redacted_pdf);
-        let boxes_applied = report.boxes_applied;
         let reason_counts = {
             let mut counts: BTreeMap<String, usize> = BTreeMap::new();
             for row in &file_rows {
@@ -987,16 +998,16 @@ pub fn execute_batch_pdf_redaction(
             "source_sha256": source_sha,
             "output_filename": redacted_filename,
             "output_sha256": output_sha,
-            "redacted_pages": report.redacted_pages,
+            "redacted_pages": report.pages_redacted,
             "boxes_applied": boxes_applied,
-            "removed_text_ops": report.removed_text_ops,
-            "removed_glyphs": report.removed_glyphs,
-            "removed_annots": report.removed_annots,
-            "removed_vector_paths": report.removed_vector_paths,
-            "redacted_form_xobjects": report.redacted_form_xobjects,
-            "redacted_images": report.redacted_images,
-            "stripped_hidden_entries": report.stripped_hidden_entries,
-            "strip_metadata": options.strip_metadata,
+            "removed_text_ops": report.glyphs_removed,
+            "removed_glyphs": report.glyphs_removed,
+            "removed_annots": report.annotations_removed,
+            "removed_vector_paths": report.vectors_redacted,
+            "redacted_form_xobjects": report.forms_redacted,
+            "redacted_images": report.images_redacted,
+            "stripped_hidden_entries": usize::from(options.strip_hidden_data),
+            "strip_metadata": options.strip_hidden_data,
             "classification_stripped": classification_stripped,
             "reason_summary": reason_counts,
             "verified_zero_leak": verified_zero_leak,

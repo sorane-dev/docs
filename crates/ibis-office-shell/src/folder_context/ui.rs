@@ -85,7 +85,7 @@ impl BaseEditor {
             files: false,
             directories: true,
             multiple: false,
-            extensions: Vec::new(),
+            filters: Vec::new(),
             prompt: Some(text("file.open-folder")),
         });
         cx.spawn_in(window, async move |this, cx| {

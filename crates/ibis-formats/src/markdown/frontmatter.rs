@@ -76,6 +76,37 @@ pub(super) fn is_document_frontmatter_key(key: &str) -> bool {
     )
 }
 
+/// Normalize a short language tag (e.g. `ja`, `en`, `zh`, `ko`, `ar`, `he`) to a BCP 47
+/// language-region tag suitable for OOXML `w:lang` and `w:themeFontLang`. Tags that already
+/// include a subtag (e.g. `ja-JP`, `en-US`, `zh-TW`) are preserved as written.
+fn normalize_bcp47_lang(raw: &str) -> String {
+    let trimmed = raw.trim().replace('_', "-");
+    if trimmed.contains('-') {
+        return trimmed;
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "ja" => "ja-JP".to_string(),
+        "en" => "en-US".to_string(),
+        "zh" => "zh-CN".to_string(),
+        "ko" => "ko-KR".to_string(),
+        "de" => "de-DE".to_string(),
+        "fr" => "fr-FR".to_string(),
+        "es" => "es-ES".to_string(),
+        "it" => "it-IT".to_string(),
+        "pt" => "pt-BR".to_string(),
+        "ru" => "ru-RU".to_string(),
+        "nl" => "nl-NL".to_string(),
+        "tr" => "tr-TR".to_string(),
+        "vi" => "vi-VN".to_string(),
+        "th" => "th-TH".to_string(),
+        "id" => "id-ID".to_string(),
+        "hi" => "hi-IN".to_string(),
+        "ar" => "ar-SA".to_string(),
+        "he" => "he-IL".to_string(),
+        _ => trimmed,
+    }
+}
+
 pub(super) fn apply_frontmatter(fm: &str, doc: &mut FlowDocument, ctx: &mut ParseContext<'_>) {
     crate::ai_disclosure::apply_frontmatter(fm, &mut doc.properties);
     ctx.callout_definitions = frontmatter_entries(fm)
@@ -167,6 +198,25 @@ pub(super) fn apply_frontmatter(fm: &str, doc: &mut FlowDocument, ctx: &mut Pars
     }
     if let Some(v) = map.get("company") {
         doc.properties.company = Some(v.clone());
+    }
+    if let Some(v) = map.get("lang").or_else(|| map.get("language")).filter(|s| !s.trim().is_empty()) {
+        let lang_val = v.trim().to_string();
+        doc.properties.language = Some(lang_val.clone());
+        let norm = normalize_bcp47_lang(&lang_val);
+        let primary = norm.split('-').next().unwrap_or("").to_ascii_lowercase();
+        let tfl = doc.theme_font_lang.get_or_insert_with(ibis_doc_model::ThemeFontLang::default);
+        if matches!(primary.as_str(), "ja" | "zh" | "ko") {
+            tfl.east_asia = Some(norm.clone());
+            ctx.styles.defaults_run.lang_east_asia = Some(norm);
+        } else if matches!(primary.as_str(), "ar" | "he" | "fa" | "ur") {
+            tfl.bidi = Some(norm.clone());
+            ctx.styles.defaults_run.lang_bidi = Some(norm);
+        } else {
+            tfl.val = Some(norm.clone());
+            tfl.east_asia = None;
+            ctx.styles.defaults_run.lang = Some(norm);
+            ctx.styles.defaults_run.lang_east_asia = None;
+        }
     }
 
     if okf_source {

@@ -35,9 +35,19 @@ pub mod signing;
 pub mod xref;
 pub mod xmp;
 
-pub use container::{Encryption, PdfContainer, SaveMode};
+pub use container::{Encryption, PdfContainer, RewriteOptions, SaveMode, StripMetadataOptions};
 pub use crypt::Permissions;
 pub use cos::{CosDict, CosObj, CosString, ObjectId, StreamData};
+pub use pdfua::{
+    McidContent, PDF_UA_CHECK_COUNT, PDF_UA_CHECK_SPECS, PdfUaCheckId, PdfUaCheckItem,
+    PdfUaCheckSpec, PdfUaReport, PdfUaStructureReport, StructNodeSummary, inspect_pdf_ua,
+    inspect_pdf_ua_structure,
+};
+pub use redaction::{
+    DecodedRaster, EncryptionPolicy, ImageDecoderFn, LabelFont, LeakCheckReport, LeakCheckSpec,
+    LeakFinding, LeakKind, RasterColorSpace, RedactedPdf, RedactionOptions, RedactionRegion,
+    RedactionReport, redact_pdf_bytes, verify_no_leaks,
+};
 pub use scene::{CharBox, DisplayCmd, PageInfo, PageScene, PageTextIndex, PdfRect};
 pub use signature::{ByteRangeStatus, SignatureRecord, SubFilter};
 pub use xref::{Revision, XrefEntry};

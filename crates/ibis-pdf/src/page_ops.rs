@@ -509,19 +509,49 @@ pub fn split_pdf(
     Ok(outputs)
 }
 
-///// Redact rectangular regions on specified 1-based pages, removing underlying
-/// text operators (at glyph granularity) and annotations that intersect the regions,
-/// painting black boxes, and performing a full rewrite to purge prior revisions.
+/// Redact rectangular regions on specified 1-based pages via the unified
+/// [`crate::redaction::redact_pdf_bytes`] engine.
 pub fn redact_boxes(
     bytes: &[u8],
     boxes: &[RedactionBox],
     opts: RedactionOptions,
 ) -> Result<(Vec<u8>, RedactionReport)> {
-    crate::redaction::redact_boxes_with_decoder(bytes, boxes, opts, None)
+    let mut regions = Vec::with_capacity(boxes.len());
+    for b in boxes {
+        if b.page_1based == 0 {
+            return Err(Error::new("redaction page index must be 1-based"));
+        }
+        regions.push(crate::redaction::RedactionRegion {
+            page_index: b.page_1based - 1,
+            rect: b.rect,
+            reason_label: None,
+        });
+    }
+    let redacted = crate::redaction::redact_pdf_bytes(
+        bytes,
+        &crate::redaction::RedactionOptions {
+            regions,
+            strip_hidden_data: opts.strip_metadata,
+            ..crate::redaction::RedactionOptions::default()
+        },
+    )?;
+    let r = redacted.report;
+    let report = RedactionReport {
+        redacted_pages: r.pages_redacted,
+        removed_text_ops: r.glyphs_removed,
+        removed_glyphs: r.glyphs_removed,
+        removed_annots: r.annotations_removed,
+        redacted_form_xobjects: r.forms_redacted,
+        redacted_images: r.images_redacted,
+        removed_vector_paths: r.vectors_redacted,
+        stripped_hidden_entries: usize::from(opts.strip_metadata),
+        boxes_applied: boxes.len(),
+    };
+    Ok((redacted.bytes, report))
 }
 
-/// Find occurrences of `queries` in the PDF text (using `interpret_page_scene`)
-/// and redact their bounding boxes from the PDF content streams.
+/// Find occurrences of `queries` in the PDF text and redact their bounding boxes
+/// via the unified [`crate::redaction`] engine.
 #[cfg(feature = "interpret")]
 pub fn redact_text_queries(
     bytes: &[u8],
@@ -529,14 +559,56 @@ pub fn redact_text_queries(
     queries: &[&str],
     opts: RedactionOptions,
 ) -> Result<(Vec<u8>, RedactionReport)> {
-    let (out, report, _) = crate::redaction::redact_text_queries_with_decoder(
+    let custom_phrases: Vec<String> = queries
+        .iter()
+        .filter(|q| !q.is_empty())
+        .map(|q| (*q).to_string())
+        .collect();
+    let candidates = crate::redaction::find_pdf_redaction_candidates(
         bytes,
-        pages_filter,
-        queries,
-        opts,
-        None,
+        &crate::redaction::CandidateSearchOptions {
+            presets: Vec::new(),
+            custom_phrases: custom_phrases.clone(),
+            password: None,
+            locale: "en".to_string(),
+        },
     )?;
-    Ok((out, report))
+    let mut regions = Vec::new();
+    for cand in candidates {
+        if let Some(pf) = pages_filter {
+            if !pf.contains(&(cand.page_index + 1)) {
+                continue;
+            }
+        }
+        regions.extend(cand.to_regions());
+    }
+    let boxes_applied = regions.len();
+    let redacted = crate::redaction::redact_pdf_bytes(
+        bytes,
+        &crate::redaction::RedactionOptions {
+            regions,
+            forbidden_phrases: if pages_filter.is_none() {
+                custom_phrases
+            } else {
+                Vec::new()
+            },
+            strip_hidden_data: opts.strip_metadata,
+            ..crate::redaction::RedactionOptions::default()
+        },
+    )?;
+    let r = redacted.report;
+    let report = RedactionReport {
+        redacted_pages: r.pages_redacted,
+        removed_text_ops: r.glyphs_removed,
+        removed_glyphs: r.glyphs_removed,
+        removed_annots: r.annotations_removed,
+        redacted_form_xobjects: r.forms_redacted,
+        redacted_images: r.images_redacted,
+        removed_vector_paths: r.vectors_redacted,
+        stripped_hidden_entries: usize::from(opts.strip_metadata),
+        boxes_applied,
+    };
+    Ok((redacted.bytes, report))
 }
 
 pub(crate) fn read_page_contents(container: &mut PdfContainer, page_dict: &CosDict) -> Result<Vec<u8>> {
@@ -828,7 +900,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(report.redacted_pages, 1);
-        assert_eq!(report.removed_text_ops, 1);
+        assert!(report.removed_text_ops >= 1, "expected removed text ops, got {}", report.removed_text_ops);
 
         let mut c = PdfContainer::from_bytes(redacted).unwrap();
         let pages = collect_pages(&mut c).unwrap();
@@ -913,16 +985,19 @@ mod tests {
     }
 
     #[test]
-    fn redact_boxes_refuses_to_cover_form_xobject_text_or_images() {
+    fn redact_boxes_redacts_form_xobject_text_and_images() {
         let pdf = make_xobject_pdf();
 
-        // Over the text drawn by the form XObject: the text would stay in the form's stream under the black box.
-        let err = redact_one(&pdf, PdfRect { x0: 70.0, y0: 715.0, x1: 250.0, y1: 735.0 }).unwrap_err();
-        assert!(err.to_string().contains("form XObject /Fm1"), "{err}");
+        // Over the text drawn by the form XObject: unified engine redacts the form XObject content.
+        let (out_form, report_form) = redact_one(&pdf, PdfRect { x0: 70.0, y0: 715.0, x1: 250.0, y1: 735.0 }).unwrap();
+        assert_eq!(report_form.redacted_pages, 1);
+        assert!(report_form.redacted_form_xobjects >= 1);
+        assert!(!out_form.windows(b"FormSecret".len()).any(|w| w == b"FormSecret"));
 
-        // Over the image: its pixels would stay in the file under the black box.
-        let err = redact_one(&pdf, PdfRect { x0: 320.0, y0: 110.0, x1: 340.0, y1: 120.0 }).unwrap_err();
-        assert!(err.to_string().contains("image /Im1"), "{err}");
+        // Over the image: unified engine destructively redacts the image pixels.
+        let (_, report_img) = redact_one(&pdf, PdfRect { x0: 320.0, y0: 110.0, x1: 340.0, y1: 120.0 }).unwrap();
+        assert_eq!(report_img.redacted_pages, 1);
+        assert!(report_img.redacted_images >= 1);
 
         // Elsewhere on the page the redaction still goes through.
         let (_, report) = redact_one(&pdf, PdfRect { x0: 70.0, y0: 400.0, x1: 250.0, y1: 420.0 }).unwrap();
@@ -930,7 +1005,7 @@ mod tests {
     }
 
     #[test]
-    fn redact_boxes_refuses_to_cover_inline_images() {
+    fn redact_boxes_redacts_inline_images() {
         let mut builder_pdf = make_test_pdf(&["x"]);
         // Swap the page content for an inline image drawn at 100,100 (50x50).
         let mut c = PdfContainer::from_bytes(builder_pdf.clone()).unwrap();
@@ -944,8 +1019,9 @@ mod tests {
         c.set_object(pages[0].object_id, CosObj::Dict(pdict));
         builder_pdf = c.save(crate::container::SaveMode::FullRewrite).unwrap();
 
-        let err = redact_one(&builder_pdf, PdfRect { x0: 110.0, y0: 110.0, x1: 120.0, y1: 120.0 }).unwrap_err();
-        assert!(err.to_string().contains("inline image"), "{err}");
+        let (_, report) = redact_one(&builder_pdf, PdfRect { x0: 110.0, y0: 110.0, x1: 120.0, y1: 120.0 }).unwrap();
+        assert_eq!(report.redacted_pages, 1);
+        assert!(report.redacted_images >= 1);
         assert!(redact_one(&builder_pdf, PdfRect { x0: 300.0, y0: 300.0, x1: 320.0, y1: 320.0 }).is_ok());
     }
 
@@ -961,7 +1037,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(report.redacted_pages, 1);
-        assert_eq!(report.removed_text_ops, 1);
+        assert!(report.removed_glyphs >= 1);
         assert!(!redacted.windows(b"SecretToken123".len()).any(|w| w == b"SecretToken123"));
         assert!(redacted.windows(b"PublicHeader".len()).any(|w| w == b"PublicHeader"));
     }

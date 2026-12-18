@@ -95,7 +95,7 @@ impl ClaimValue {
         }
     }
 
-    /// Parses an RFC 8259 JSON document into a `ClaimValue`.
+    /// Parses an RFC 8259 JSON document into a `ClaimValue`. Refused: text after it, and an object that has a name twice.
     pub fn parse_json(input: &str) -> Result<Self, String> {
         let mut parser = JsonParser {
             bytes: input.as_bytes(),
@@ -433,9 +433,11 @@ impl<'a> JsonParser<'a> {
                 return Err("expected ':' after object key".to_string());
             }
             let val = self.parse_value(depth)?;
-            if map.insert(key, val).is_some() {
-                return Err("Duplicate JSON object key".into());
+            // A name that is there twice has no one meaning, and another reader takes the other value (#444; RFC 8259 section 4, RFC 9901 section 7.1).
+            if map.contains_key(&key) {
+                return Err(format!("the name `{key}` is twice in a JSON object"));
             }
+            map.insert(key, val);
             self.skip_ws();
             match self.next_byte()? {
                 b',' => continue,
@@ -1185,7 +1187,7 @@ impl SheetClaimBindings {
     }
 }
 
-/// Built-in credential profile templates for one-click worksheet scaffolding.
+/// Built-in credential profile templates for one-click worksheet scaffolding (K0072 stage 2 + Japanese presets).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SdJwtTemplateKind {
     /// EUDI PID-style Person Identification Data (flat claims + `address.*` 1-level group + `nationalities` 1D array).
@@ -1389,6 +1391,22 @@ pub fn build_sd_jwt_template_commands(
     let name_at = |name: &str, area: String| Command::Sheet(SheetCommand::SetName { name: name.to_string(), sheet: None, formula: Some(format!("{sheet_prefix}{area}")) });
     let put = |cells: &mut Vec<PutCell>, row: u32, column: u32, input: CellInput, style: Option<CellStyle>| cells.push(PutCell { row, column, input, style });
 
+    if !matches!(kind, SdJwtTemplateKind::Pid | SdJwtTemplateKind::Iso18013Mdl) {
+        return build_japanese_preset_commands(
+            presentation,
+            slide_id,
+            kind,
+            date1904,
+            &sheet_prefix,
+            header_style,
+            date_style,
+            text_style,
+            checkbox_style,
+            cells,
+            name_cmds,
+        );
+    }
+
     // The header row, then the always-disclosed rows (`claim.<path>`) and the selectively disclosed ones (`sd.<path>` with `disclose.<path>`).
     let (head_key, plain, rows): (&str, Vec<(&str, &str, String)>, Vec<(&str, &str, CellInput, Option<CellStyle>, bool)>) = match kind {
         SdJwtTemplateKind::Pid => (
@@ -1420,26 +1438,7 @@ pub fn build_sd_jwt_template_commands(
                 ("age-over-18", "age_over_18", CellInput::Value(CellValue::Bool(true)), Some(checkbox_style.clone()), true),
             ],
         ),
-        SdJwtTemplateKind::EmployeeId
-        | SdJwtTemplateKind::EnrollmentCert
-        | SdJwtTemplateKind::CompletionCert
-        | SdJwtTemplateKind::MyNumberCard
-        | SdJwtTemplateKind::DriversLicense
-        | SdJwtTemplateKind::Passport => {
-            return build_japanese_preset_commands(
-                presentation,
-                slide_id,
-                kind,
-                date1904,
-                &sheet_prefix,
-                header_style,
-                date_style,
-                text_style,
-                checkbox_style,
-                cells,
-                name_cmds,
-            );
-        }
+        _ => unreachable!(),
     };
     put(&mut cells, 0, 0, text(words.word(head_key)), Some(header_style.clone()));
     put(&mut cells, 0, 1, text(words.word("header-value")), Some(header_style.clone()));

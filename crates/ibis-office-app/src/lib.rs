@@ -35,6 +35,8 @@ mod live_windows;
 mod ai_backend;
 // The presentation screen is its own crate (tasks/doc/crate-split-plan.md, 14); the app and its tests name it `crate::pptx`.
 pub(crate) use ibis_office_pptx as pptx;
+#[cfg(any(headless_export, quicklook_export))]
+mod quicklook_one_page;
 mod render;
 mod register_hooks;
 pub use register_hooks::register_hooks;
@@ -72,7 +74,7 @@ mod export_print;
 #[cfg(any(headless_export, target_family = "wasm", quicklook_export))]
 mod export_text;
 #[cfg(any(headless_export, target_family = "wasm", quicklook_export))]
-mod pdf_tagging;
+mod pdf_ua;
 #[cfg(any(headless_export, target_family = "wasm", quicklook_export))]
 mod pdf_vector;
 #[cfg(target_family = "wasm")]
@@ -103,6 +105,10 @@ mod offscreen_readback_tests;
 
 #[cfg(all(any(target_os = "macos", target_os = "linux", windows), feature = "scenarios"))]
 mod scenario_list;
+/// The scenario program's allocator (it counts the big allocations, k0068_font_memory): declared by `tests/scenarios.rs`, not here.
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "scenarios"))]
+#[doc(hidden)]
+pub use scenario_list::k0068_font_memory::BigAllocations as ScenarioAllocator;
 
 #[cfg(all(any(target_os = "macos", target_os = "linux", windows), feature = "scenarios"))]
 mod pptx_scenarios;
@@ -156,6 +162,93 @@ mod docx_issue400_tables;
 #[cfg(all(test, windows))]
 #[path = "tests/docx/issue400_regress.rs"]
 mod docx_issue400_regress;
+#[cfg(all(test, windows))]
+#[path = "tests/docx/issue400_strict_g5_g6.rs"]
+mod docx_issue400_strict_g5_g6;
+#[cfg(all(test, windows))]
+#[path = "tests/docx/issue400_g4_floating.rs"]
+mod docx_issue400_g4_floating;
+#[cfg(all(test, headless_export))]
+#[path = "tests/docx/k0192_bombs.rs"]
+mod docx_k0192_bombs;
+#[cfg(any(all(test, headless_export, not(target_os = "macos")), all(any(target_os = "macos", target_os = "linux", windows), feature = "scenarios")))]
+#[path = "tests/docx/k0242_map_chart.rs"]
+pub(crate) mod docx_k0242_map_chart;
+#[cfg(all(test, windows))]
+#[path = "tests/docx/k0192_tracked_changes_phase_a.rs"]
+mod docx_k0192_tracked_changes_phase_a;
+#[cfg(all(test, headless_export))]
+#[path = "tests/docx/k0192_phase_d.rs"]
+mod docx_k0192_phase_d;
+#[cfg(any(all(test, headless_export), all(any(target_os = "macos", target_os = "linux", windows), feature = "scenarios")))]
+#[path = "tests/docx/issue436_pdf_markup_mode.rs"]
+pub(crate) mod docx_issue436_pdf_markup_mode;
+#[cfg(all(test, windows))]
+#[path = "tests/docx/k0192_phase_f_comments.rs"]
+mod docx_k0192_phase_f_comments;
+#[cfg(all(test, windows))]
+#[path = "tests/docx/k0192_phase_f2_brackets.rs"]
+mod docx_k0192_phase_f2_brackets;
+#[cfg(all(test, headless_export))]
+#[path = "tests/docx/k0192_phase_h1_lane1.rs"]
+mod docx_k0192_phase_h1_lane1;
+#[cfg(all(test, headless_export))]
+#[path = "tests/docx/k0192_phase_h1_lane2.rs"]
+mod docx_k0192_phase_h1_lane2;
+#[cfg(all(test, headless_export))]
+#[path = "tests/docx/k0192_phase_h2.rs"]
+mod docx_k0192_phase_h2;
+#[cfg(all(test, headless_export))]
+#[path = "tests/docx/k0278_terms_pdf.rs"]
+mod docx_k0278_terms_pdf;
+#[cfg(all(test, headless_export))]
+#[path = "tests/docx/k0192_phase_h3.rs"]
+mod docx_k0192_phase_h3;
+#[cfg(any(all(test, headless_export, not(target_os = "macos")), all(any(target_os = "macos", target_os = "linux", windows), feature = "scenarios")))]
+#[path = "tests/docx/k0192_phase_h4.rs"]
+pub(crate) mod docx_k0192_phase_h4;
+#[cfg(any(all(test, headless_export, not(target_os = "macos")), all(any(target_os = "macos", target_os = "linux", windows), feature = "scenarios")))]
+#[path = "tests/pptx/issue249_chart_outer_manual_layout.rs"]
+pub(crate) mod pptx_issue249_chart_outer_manual_layout;
+#[cfg(all(test, headless_export))]
+#[path = "tests/pptx/odp_render_label_place.rs"]
+mod pptx_odp_render_label_place;
+#[cfg(all(test, headless_export))]
+#[path = "tests/docx/k0192_phase_h5.rs"]
+mod docx_k0192_phase_h5;
+#[cfg(all(test, headless_export))]
+#[path = "tests/docx/k0192_phase_h6.rs"]
+mod docx_k0192_phase_h6;
+#[cfg(all(test, headless_export))]
+#[path = "tests/docx/k0192_phase_h7.rs"]
+mod docx_k0192_phase_h7;
+#[cfg(all(test, headless_export))]
+#[path = "tests/docx/k0192_phase_h8.rs"]
+mod docx_k0192_phase_h8;
+#[cfg(all(test, headless_export))]
+#[path = "tests/docx/k0192_table_spacing.rs"]
+mod docx_k0192_table_spacing;
+#[cfg(all(test, headless_export))]
+#[path = "tests/docx/k0192_header_band.rs"]
+mod docx_k0192_header_band;
+#[cfg(all(test, headless_export))]
+#[path = "tests/docx/k0192_box_overlap.rs"]
+mod docx_k0192_box_overlap;
+#[cfg(all(test, headless_export))]
+#[path = "tests/docx/k0192_percent_columns.rs"]
+mod docx_k0192_percent_columns;
+#[cfg(all(test, headless_export))]
+#[path = "tests/docx/emoji_cluster_width.rs"]
+mod docx_emoji_cluster_width;
+#[cfg(all(test, headless_export))]
+#[path = "tests/docx/issue326_genko_gap.rs"]
+mod docx_issue326_genko_gap;
+#[cfg(any(all(test, headless_export), all(any(target_os = "macos", target_os = "linux", windows), feature = "scenarios")))]
+#[path = "tests/docx/k0261_web_layout.rs"]
+pub(crate) mod docx_k0261_web_layout;
+#[cfg(all(any(target_os = "macos", target_os = "linux", windows), feature = "scenarios"))]
+#[path = "tests/docx/markdown_line_spacing.rs"]
+pub(crate) mod docx_markdown_line_spacing;
 #[cfg(test)]
 #[path = "tests/docx/probe.rs"]
 mod docx_probe;
@@ -504,10 +597,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-f", ToggleMenus, context),
         // As in Office: Command-W (Control-W elsewhere) closes the file.
         KeyBinding::new(&secondary("w"), CloseFile, None),
-        // The start window's own keys (a window with no file open has `start_menu::START_CONTEXT`): ⌘P is still Print in a document.
-        KeyBinding::new(&secondary("d"), StartNewDocument, Some(shell::start_menu::START_CONTEXT)),
-        KeyBinding::new(&secondary("e"), StartNewWorkbook, Some(shell::start_menu::START_CONTEXT)),
-        KeyBinding::new(&secondary("p"), StartNewPresentation, Some(shell::start_menu::START_CONTEXT)),
+        // The start window's own keys (a window with no file open has `start_menu::START_CONTEXT`):
+        // bound to `StartKeyNew*` (not the NSMenu `StartNew*` actions) so macOS NSMenu gives `⌘P` exclusively to `Print` (K0247 R11).
+        KeyBinding::new(&secondary("d"), shell::actions::StartKeyNewDocument, Some(shell::start_menu::START_CONTEXT)),
+        KeyBinding::new(&secondary("e"), shell::actions::StartKeyNewWorkbook, Some(shell::start_menu::START_CONTEXT)),
+        KeyBinding::new(&secondary("p"), shell::actions::StartKeyNewPresentation, Some(shell::start_menu::START_CONTEXT)),
         // Android's Back (the key `gpui-android` sends for it; no keyboard has such a key): in every context.
         KeyBinding::new("androidback", AndroidBack, None),
         KeyBinding::new(&secondary("q"), Quit, None),
@@ -642,6 +736,8 @@ struct Args {
     export: Option<String>,
     pdfa_profile: Option<String>,
     verapdf: Option<std::path::PathBuf>,
+    /// `--check pdf-ua <file>`: headless inspection without a window (#417 D10).
+    check: Option<String>,
     out_dir: Option<std::path::PathBuf>,
     png_slide_size: bool,
     /// `--export row-heights <file> [out.tsv]`: the second file name.
@@ -663,12 +759,14 @@ struct Args {
     river_stations: Option<std::path::PathBuf>,
     /// CycloneDX and OSV-Scanner inputs for `--export sbom-review`.
     sbom_review_inputs: [Option<std::path::PathBuf>; 4],
-    /// Optional external YAML profile for `--export cbom-plan` / `cbom-check`.
-    profile: Option<std::path::PathBuf>,
+    /// `--export cbom-plan` / `cbom-check` / `cbom-sign` / `cbom-verify`: external YAML profile or key/signature (`--profile <file>`).
+    cbom_profile: Option<std::path::PathBuf>,
+    /// `--export tls-cbom`: optional host attribute CSV (`--hosts` / `--hosts-csv <hosts.csv>`).
+    cbom_hosts: Option<std::path::PathBuf>,
+    /// `--export cbom-plan`: optional previous plan workbook (`--previous <prev.xlsx>`).
+    cbom_previous: Option<std::path::PathBuf>,
     /// Optional domain lint profile (`gov-accessible`, `agent-skill`, `madr`) for `--export md-lint|md-lint-sarif`.
     lint_profile: Option<String>,
-    /// Optional host metadata CSV for `--export tls-cbom`.
-    hosts_csv: Option<std::path::PathBuf>,
     ai_query: Option<std::path::PathBuf>,
     /// Require a matching preview digest before applying an AI edit.
     require_preview: bool,
@@ -695,6 +793,10 @@ struct Args {
     print_hidden_text: bool,
     /// 印刷オプション: 変更履歴とコメントを印刷する (DOCX-SEC-014).
     no_print_markup: bool,
+    /// 校閲の表示モード (`--markup-mode all|simple|none|original`, #436).
+    markup_mode: Option<ibis_office_render::markup_view::MarkupDisplayMode>,
+    /// 校閲者の絞り込み (`--markup-reviewer <name>` / `--markup-no-reviewers`, #436). `None` は全員表示。
+    markup_reviewers: Option<std::collections::BTreeSet<String>>,
     /// 印刷の設定 (PPTX-RECORD-017): `gray` or `bw`.
     print_color: Option<String>,
     /// 配布資料: slides to a page (PPTX-RECORD-016).
@@ -726,10 +828,18 @@ struct Args {
     bench_out: Option<std::path::PathBuf>,
     bench_frames: Option<usize>,
     bench_hz: Option<f64>,
+    /// `--export docx` (#404 stage 2-D): include presenter notes in the exported handout.
+    include_notes: bool,
+    /// `--export docx` (#404 stage 2-D): embed rendered slide thumbnails in the exported handout.
+    include_thumbnails: bool,
+    /// `--export docx` (#404 stage 2-D): omit slide bullet/text summaries from the exported handout.
+    no_slide_summary: bool,
     /// `--read-only`: open document in read-only viewing mode.
     read_only: bool,
     /// `--background`: the windows open behind, and the app takes no keyboard focus (`shell::front`).
     background: bool,
+    /// `--no-font-prompt`: suppress the automatic one-time font setup dialog at startup (K0220).
+    no_font_prompt: bool,
 }
 
 /// A file read for a command-line export: one that asks for a password says so in words (the command line takes no password, which would stay in the process list and the shell history: GitHub issues #347, #352), not as the marker the windows ask by.
@@ -824,17 +934,20 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
             _ if arg.starts_with("-psn_") => {}
             "--read-only" | "--view" => args.read_only = true,
             "--background" => args.background = true,
+            "--no-font-prompt" => args.no_font_prompt = true,
             "--slide" => args.slide = Some(value()?.parse().map_err(|_| "--slide needs a slide number".to_string())?),
             "--export" => args.export = Some(value()?),
+            "--check" => args.check = Some(value()?),
             "--pdfa-profile" => args.pdfa_profile = Some(value()?),
             "--verapdf" => args.verapdf = Some(value()?.into()),
             "--old-sbom" => args.sbom_review_inputs[0] = Some(value()?.into()),
             "--new-sbom" => args.sbom_review_inputs[1] = Some(value()?.into()),
             "--old-scan" => args.sbom_review_inputs[2] = Some(value()?.into()),
             "--new-scan" => args.sbom_review_inputs[3] = Some(value()?.into()),
-            "--profile" => args.profile = Some(value()?.into()),
+            "--profile" => args.cbom_profile = Some(value()?.into()),
             "--lint-profile" => args.lint_profile = Some(value()?),
-            "--hosts-csv" => args.hosts_csv = Some(value()?.into()),
+            "--hosts" | "--hosts-csv" => args.cbom_hosts = Some(value()?.into()),
+            "--previous" => args.cbom_previous = Some(value()?.into()),
             "--out-file" => args.out_file = Some(value()?.into()),
             "--gis-layer" => args.gis_layer = Some(value()?),
             "--gis-where" => args.gis_where = Some(gis_condition(&value()?)?),
@@ -883,9 +996,28 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
                 eprintln!("warning: --layout is the old name of --include-layout");
                 args.layout = true
             }
+            "--include-notes" => args.include_notes = true,
+            "--include-thumbnails" => args.include_thumbnails = true,
+            "--no-slide-summary" => args.no_slide_summary = true,
             "--print-backgrounds" => args.print_backgrounds = true,
             "--print-hidden-text" => args.print_hidden_text = true,
             "--no-print-markup" => args.no_print_markup = true,
+            "--markup-mode" => {
+                args.markup_mode = Some(match value()?.as_str() {
+                    "all" => ibis_office_render::markup_view::MarkupDisplayMode::All,
+                    "simple" => ibis_office_render::markup_view::MarkupDisplayMode::Simple,
+                    "none" => ibis_office_render::markup_view::MarkupDisplayMode::None,
+                    "original" => ibis_office_render::markup_view::MarkupDisplayMode::Original,
+                    other => return Err(format!("--markup-mode takes all, simple, none or original: {other}")),
+                });
+            }
+            "--markup-reviewer" => {
+                let reviewer = value()?;
+                args.markup_reviewers.get_or_insert_with(std::collections::BTreeSet::new).insert(reviewer);
+            }
+            "--markup-no-reviewers" => {
+                args.markup_reviewers.get_or_insert_with(std::collections::BTreeSet::new);
+            }
             "--print-color" => args.print_color = Some(value()?),
             "--handout" => args.handout = Some(value()?.parse().ok().filter(|n| matches!(n, 1 | 2 | 3 | 4 | 6 | 8 | 9 | 16)).ok_or_else(|| "--handout needs one of 1, 2, 3, 4, 6, 8, 9 or 16".to_string())?),
             "--print-frame" => args.print_frame = true,
@@ -1057,10 +1189,10 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
     if args.export.as_deref() == Some("pqc-milestone") && input_count != 1 {
         return Err("--export pqc-milestone requires one CBOM JSON input".into());
     }
-    if args.export.as_deref() == Some("cbom-sign") && (input_count != 1 || args.profile.is_none()) {
+    if args.export.as_deref() == Some("cbom-sign") && (input_count != 1 || args.cbom_profile.is_none()) {
         return Err("--export cbom-sign requires one CBOM JSON input and --profile <ed25519-seed.key>".into());
     }
-    if args.export.as_deref() == Some("cbom-verify") && (input_count != 1 || args.profile.is_none()) {
+    if args.export.as_deref() == Some("cbom-verify") && (input_count != 1 || args.cbom_profile.is_none()) {
         return Err("--export cbom-verify requires one CBOM JSON input and --profile <cbom.sig>".into());
     }
     if args.export.as_deref() == Some("config-cbom") && input_count != 1 {
@@ -1145,7 +1277,7 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
     if args.include_shape_text && !matches!(args.export.as_deref(), Some("md" | "markdown")) {
         return Err("--include-shape-text requires --export md".into());
     }
-    if args.text_layout_physical.is_some() && !matches!(args.export.as_deref(), Some("md" | "markdown" | "txt" | "text")) {
+    if args.text_layout_physical.is_some() && !args.export.as_deref().is_some_and(ibis_formats::document_types::is_markdown_or_text_export) {
         return Err("--text-layout requires --export md or --export txt".into());
     }
     if args.include_xlsx_validations && !matches!(args.export.as_deref(), Some("md" | "markdown")) {
@@ -1186,9 +1318,66 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
     if args.include_xlsx_defined_names && !matches!(args.export.as_deref(), Some("md" | "markdown")) {
         return Err("--include-xlsx-defined-names requires --export md".into());
     }
+    if args.cbom_hosts.is_some() && args.export.as_deref() != Some("tls-cbom") {
+        return Err("--hosts requires --export tls-cbom".into());
+    }
+    if args.cbom_previous.is_some() && args.export.as_deref() != Some("cbom-plan") {
+        return Err("--previous requires --export cbom-plan".into());
+    }
+    if args.cbom_profile.is_some() && !matches!(args.export.as_deref(), Some("cbom-plan" | "cbom-check" | "cbom-sign" | "cbom-verify")) {
+        return Err("--profile requires --export cbom-plan, cbom-check, cbom-sign, or cbom-verify".into());
+    }
+    if (args.include_notes || args.include_thumbnails || args.no_slide_summary) && args.export.as_deref() != Some("docx") {
+        return Err("--include-notes, --include-thumbnails, and --no-slide-summary require --export docx".into());
+    }
+    if let Some(target) = args.check.as_deref() {
+        if args.export.is_some() {
+            return Err("--check cannot be combined with --export".into());
+        }
+        if target != CHECK_TARGETS {
+            return Err(unknown_check_target_error(target));
+        }
+        if args.path.is_none() {
+            return Err("--check pdf-ua requires a PDF file path".into());
+        }
+    }
     Ok(args)
 }
 
+fn is_xlsx_path(path: &std::path::Path) -> bool {
+    ibis_formats::document_types::path_has_ext(path, ibis_formats::document_types::EXT_XLSX)
+}
+
+/// One JSON input of the SBOM review, at most 32 MiB: its name and its bytes.
+#[cfg(not(target_family = "wasm"))]
+fn read_sbom_input(path: &std::path::Path) -> Result<(std::borrow::Cow<'_, str>, Vec<u8>), String> {
+    use std::io::Read;
+    const MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)?.take(MAX_INPUT_BYTES + 1).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    let bytes = read().map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() as u64 > MAX_INPUT_BYTES {
+        return Err(format!("{} exceeds the 32 MiB input limit", path.display()));
+    }
+    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+    Ok((name, bytes))
+}
+
+/// The report goes to the file named by `--out-file` (never over an existing file) or to the standard output.
+#[cfg(not(target_family = "wasm"))]
+fn write_sbom_export(out: Option<&std::path::Path>, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    if let Some(out) = out {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(out).map_err(|e| format!("{}: {e}", out.display()))?;
+        file.write_all(bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    } else {
+        std::io::stdout().lock().write_all(bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
 /// What a handout, notes page or outline carries besides the slides. PowerPoint puts today's date and the page number on them unless
 /// the handout master's `p:hf` turns them off (the header and footer need a text, which only the arguments give); `--no-handout-date`
 /// and `--no-handout-number` turn them off.
@@ -1210,7 +1399,7 @@ fn export_options(args: &Args, format: export::Format, out_dir: std::path::PathB
         out_dir,
         name,
         // A picture (PNG, the pictures of a PDF) is as wide as the page at the resolution (`--dpi`, or the settings'), unless `--width` says; the vector PDF's own width stays (#358).
-        width: args.width.unwrap_or(if matches!(format, export::Format::Pdf | export::Format::PdfUa1) { 1920 } else { 0 }),
+        width: args.width.unwrap_or(if matches!(format, export::Format::Pdf) { 1920 } else { 0 }),
         dpi: args.dpi.unwrap_or(0),
         slides,
         layout: args.layout,
@@ -1218,6 +1407,12 @@ fn export_options(args: &Args, format: export::Format, out_dir: std::path::PathB
         print_backgrounds: args.print_backgrounds,
         print_hidden_text: args.print_hidden_text,
         print_markup: !args.no_print_markup,
+        markup_view: ibis_office_render::markup_view::MarkupView {
+            mode: args.markup_mode.unwrap_or(ibis_office_render::markup_view::MarkupDisplayMode::All),
+            show_hidden_text: false,
+            shown_reviewers: args.markup_reviewers.clone().map(std::sync::Arc::new),
+            balloon_mode: Default::default(),
+        },
         color: match args.print_color.as_deref() {
             None | Some("color") => export_print::PrintColor::Color,
             Some("gray") => export_print::PrintColor::Gray,
@@ -1232,33 +1427,9 @@ fn export_options(args: &Args, format: export::Format, out_dir: std::path::PathB
         notes_pages: args.notes_pages,
         outline_pages: args.outline_pages,
         notes_source: args.notes_pages.then(|| data.to_vec()),
-        embed_source: (format == export::Format::PdfA3b)
-            .then(|| file_name.map(|name| (name, data.to_vec())))
-            .flatten(),
         pdfa: None,
         handout_marks: handout_marks(args, data),
     })
-}
-
-fn is_xlsx_path(path: &std::path::Path) -> bool {
-    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"))
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn read_sbom_input(path: &std::path::Path) -> Result<(std::borrow::Cow<'_, str>, Vec<u8>), String> {
-    use std::io::Read;
-    const MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
-    let read = || -> std::io::Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)?.take(MAX_INPUT_BYTES + 1).read_to_end(&mut bytes)?;
-        Ok(bytes)
-    };
-    let bytes = read().map_err(|e| format!("{}: {e}", path.display()))?;
-    if bytes.len() as u64 > MAX_INPUT_BYTES {
-        return Err(format!("{} exceeds the 32 MiB input limit", path.display()));
-    }
-    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-    Ok((name, bytes))
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -1287,6 +1458,50 @@ fn read_archive_input(path: &std::path::Path) -> Result<Vec<u8>, String> {
         return Err("Input exceeds 256 MiB; use a smaller distribution".into());
     }
     Ok(bytes)
+}
+
+/// The targets `--check` takes (the usage, parser, and error share this one list; #417 D10).
+pub(crate) const CHECK_TARGETS: &str = "pdf-ua";
+
+/// Error message for an unknown `--check` target, built from [`CHECK_TARGETS`] alone.
+pub(crate) fn unknown_check_target_error(other: &str) -> String {
+    format!("--check takes {CHECK_TARGETS}: {other}")
+}
+
+/// Inspect PDF bytes via the single shared `ibis_pdf::inspect_pdf_ua` engine and canonical JSON formatter (#417 D10 / T28).
+///
+/// Returns `(report_json, exit_code)` where `exit_code == 0` when all 8 PDF/UA checks pass and `1` otherwise.
+pub fn check_pdf_ua_bytes(bytes: &[u8]) -> Result<(serde_json::Value, i32), String> {
+    let report = ibis_office_pdf::ibis_pdf::inspect_pdf_ua(bytes).map_err(|e| e.to_string())?;
+    let json = ibis_doc_service::tools_accessibility::pdf_ua_report_json(&report);
+    let exit_code = if report.all_passed() { 0 } else { 1 };
+    Ok((json, exit_code))
+}
+
+/// `--check TARGET FILE`: headless inspection without opening a window (#417 D10 / T28–T29).
+#[cfg(not(target_family = "wasm"))]
+fn run_check(args: &Args, target: &str) -> Result<i32, String> {
+    if target != CHECK_TARGETS {
+        return Err(unknown_check_target_error(target));
+    }
+    let path = args.path.as_deref().ok_or_else(|| "--check pdf-ua requires a PDF file path".to_string())?;
+    const MAX_CHECK_PDF_BYTES: u64 = 512 * 1024 * 1024;
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if meta.len() > MAX_CHECK_PDF_BYTES {
+        return Err(format!("{}: exceeds the 512 MiB inspection limit", path.display()));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (json, exit_code) = check_pdf_ua_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
+    if let Some(out) = &args.out_file {
+        if out.exists() {
+            return Err(format!("{}: file already exists", out.display()));
+        }
+        std::fs::write(out, format!("{text}\n")).map_err(|e| format!("{}: {e}", out.display()))?;
+    } else {
+        println!("{text}");
+    }
+    Ok(exit_code)
 }
 
 /// `--export`: write the slides of the file and quit, without a window.
@@ -1533,72 +1748,6 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         };
         return write_export_bytes(out_path.as_deref(), &payload);
     }
-    if format == "tls-cbom" {
-        let path = args.path.as_deref().ok_or("TLS CBOM export requires one scan file")?;
-        let (name, bytes) = read_sbom_input(path)?;
-        let mut hosts = ibis_formats::sbom_review::parse_tls_scan_bytes(&bytes)?;
-        if let Some(csv_path) = args.hosts_csv.as_deref() {
-            let csv_bytes = std::fs::read(csv_path).map_err(|err| format!("{}: {err}", csv_path.display()))?;
-            ibis_formats::sbom_review::enrich_hosts_from_csv(&mut hosts, &csv_bytes)?;
-        }
-        let out = args.out_file.as_deref();
-        let payload = if out.is_some_and(is_xlsx_path) {
-            ibis_formats::sbom_review::tls_posture_summary_xlsx(&hosts)?
-        } else {
-            ibis_formats::sbom_review::tls_hosts_to_cbom_json(&hosts, name.as_ref())?
-        };
-        return write_export_bytes(out, &payload);
-    }
-    if format == "cbom-plan" {
-        let path = args.path.as_deref().ok_or("CBOM plan requires one CBOM JSON input")?;
-        let (name, bytes) = read_sbom_input(path)?;
-        let profile_yaml = match args.profile.as_deref() {
-            Some(p) => std::fs::read_to_string(p).map_err(|err| format!("{}: {err}", p.display()))?,
-            None => include_str!("../../../docs/templates/pqc-ledger-nist.yaml").to_string(),
-        };
-        let profile = ibis_formats::sbom_review::LedgerProfile::from_yaml_str(&profile_yaml)?;
-        let report = ibis_formats::sbom_review::generate_profile_ledger_xlsx(
-            (name.as_ref(), &bytes),
-            &profile,
-            &std::collections::BTreeMap::new(),
-        )?;
-        return write_export_bytes(args.out_file.as_deref(), &report);
-    }
-    if format == "cbom-check" {
-        let path = args.path.as_deref().ok_or("CBOM check requires one CBOM JSON input")?;
-        let (_name, bytes) = read_sbom_input(path)?;
-        let prev_bytes = match args.sbom_review_inputs[0].as_deref() {
-            Some(p) => Some(read_sbom_input(p)?.1),
-            None => None,
-        };
-        let profile_yaml = match args.profile.as_deref() {
-            Some(p) => std::fs::read_to_string(p).map_err(|err| format!("{}: {err}", p.display()))?,
-            None => include_str!("../../../docs/templates/pqc-compliance-nist.yaml").to_string(),
-        };
-        let profile = ibis_formats::sbom_review::ComplianceProfile::from_yaml_str(&profile_yaml)?;
-        let report = ibis_formats::sbom_review::check_cbom_compliance(&bytes, &profile)?;
-        if let Some(out) = args.out_file.as_deref() {
-            let payload = if is_xlsx_path(out) {
-                ibis_formats::sbom_review::cbom_compliance_with_diff_xlsx(
-                    &bytes,
-                    prev_bytes.as_deref(),
-                    &profile,
-                )?
-            } else {
-                report.to_markdown().into_bytes()
-            };
-            write_export_bytes(Some(out), &payload)?;
-        } else {
-            println!("{}", report.to_markdown());
-        }
-        if !report.passed {
-            return Err(format!(
-                "CBOM compliance check failed with {} error(s) and {} warning(s)",
-                report.error_count, report.warning_count
-            ));
-        }
-        return Ok(());
-    }
     if format == "cbom-rollup" {
         let dir = args.path.as_deref().ok_or("CBOM rollup requires a directory of .xlsx ledgers")?;
         let mut loaded: Vec<(String, Vec<u8>)> = Vec::new();
@@ -1612,26 +1761,30 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         }
         loaded.sort_by(|a, b| a.0.cmp(&b.0));
         let refs: Vec<(&str, &[u8])> = loaded.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
-        let snap = ibis_formats::sbom_review::aggregate_migration_ledgers(&refs, "2027-07-01")?;
+        let snap = ibis_formats::sbom_review::cbom::rollup_ledgers(&refs, "2027-07-01", None)?;
         let out = args.out_file.as_deref();
         let payload = if out.is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("csv"))) {
-            ibis_formats::sbom_review::rollup_snapshot_csv(&snap).into_bytes()
+            snap.csv.into_bytes()
         } else {
-            ibis_formats::sbom_review::rollup_snapshot_xlsx(&snap, None)?
+            snap.xlsx
         };
         return write_export_bytes(out, &payload);
     }
     if format == "cbom-agility" {
         let cbom_path = args.path.as_deref().ok_or("CBOM agility requires one CBOM JSON input")?;
         let sbom_path = args.sbom_review_inputs[0].as_deref().ok_or("CBOM agility requires --old-sbom <sbom.json>")?;
-        let (_, sbom_bytes) = read_sbom_input(sbom_path)?;
-        let (_, cbom_bytes) = read_sbom_input(cbom_path)?;
+        let (sbom_name, sbom_bytes) = read_sbom_input(sbom_path)?;
+        let (cbom_name, cbom_bytes) = read_sbom_input(cbom_path)?;
+        let inputs = [
+            (sbom_name.as_ref(), sbom_bytes.as_slice()),
+            (cbom_name.as_ref(), cbom_bytes.as_slice()),
+        ];
         let out = args.out_file.as_deref();
         let payload = if out.is_some_and(is_xlsx_path) {
-            ibis_formats::sbom_review::crypto_agility_xlsx(&sbom_bytes, &cbom_bytes)?
+            ibis_formats::sbom_review::cbom::crypto_agility_xlsx(&inputs)?.0
         } else {
-            ibis_formats::sbom_review::analyze_crypto_dependency_paths(&sbom_bytes, &cbom_bytes)?
-                .to_mermaid()
+            ibis_formats::sbom_review::cbom::crypto_agility_analysis(&inputs)?
+                .mermaid
                 .into_bytes()
         };
         return write_export_bytes(out, &payload);
@@ -1715,7 +1868,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             loaded.push((name, bytes));
         }
         let refs: Vec<(&str, &[u8])> = loaded.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
-        let xlsx = ibis_formats::sbom_review::audit_signed_documents_xlsx(&refs)?;
+        let (xlsx, _) = ibis_formats::sbom_review::cbom::audit_signed_documents_xlsx(&refs)?;
         return write_export_bytes(args.out_file.as_deref(), &xlsx);
     }
     if format == "pqc-milestone" {
@@ -1726,7 +1879,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
     }
     if format == "cbom-sign" {
         let path = args.path.as_deref().ok_or("CBOM sign requires one CBOM JSON")?;
-        let key_path = args.profile.as_deref().ok_or("CBOM sign requires --profile <ed25519-seed.key>")?;
+        let key_path = args.cbom_profile.as_deref().ok_or("CBOM sign requires --profile <ed25519-seed.key>")?;
         let (_, cbom_bytes) = read_sbom_input(path)?;
         let raw_seed = std::fs::read(key_path).map_err(|err| format!("{}: {err}", key_path.display()))?;
         let seed: [u8; 32] = if raw_seed.len() == 32 {
@@ -1752,7 +1905,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
     }
     if format == "cbom-verify" {
         let path = args.path.as_deref().ok_or("CBOM verify requires one CBOM JSON")?;
-        let sig_path = args.profile.as_deref().ok_or("CBOM verify requires --profile <cbom.sig>")?;
+        let sig_path = args.cbom_profile.as_deref().ok_or("CBOM verify requires --profile <cbom.sig>")?;
         let (_, cbom_bytes) = read_sbom_input(path)?;
         let sig_bytes = std::fs::read(sig_path).map_err(|err| format!("{}: {err}", sig_path.display()))?;
         let allowed = match args.sbom_review_inputs[0].as_deref() {
@@ -1785,6 +1938,87 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("artifact");
         let md = ibis_formats::sbom_review::pre_share_sanitization_checklist_markdown(name, &bytes)?;
         return write_export_bytes(args.out_file.as_deref(), md.as_bytes());
+    }
+    if format == "tls-cbom" {
+        let path = args.path.as_deref().ok_or("TLS CBOM export requires one scan input")?;
+        let (name, bytes) = read_sbom_input(path)?;
+        let out = args.out_file.as_deref();
+        if out.is_some_and(is_xlsx_path) {
+            let hosts = match args.cbom_hosts.as_deref() {
+                Some(hp) => {
+                    let (hn, hb) = read_sbom_input(hp)?;
+                    Some((hn.into_owned(), hb))
+                }
+                None => None,
+            };
+            let hosts_ref = hosts.as_ref().map(|(n, b)| (n.as_str(), b.as_slice()));
+            let (xlsx, _) = ibis_formats::sbom_review::cbom::tls_scan_to_summary_xlsx(&[(name.as_ref(), &bytes)], hosts_ref)?;
+            return write_sbom_export(out, &xlsx);
+        }
+        let json_bytes = ibis_formats::sbom_review::cbom::tls_scan_to_cdx16_json((name.as_ref(), &bytes))?;
+        return write_sbom_export(out, &json_bytes);
+    }
+    if format == "cbom-plan" {
+        let path = args.path.as_deref().ok_or("CBOM plan requires one CBOM JSON input")?;
+        let (cbom_name, cbom_bytes) = read_sbom_input(path)?;
+        let (prof_name, prof_bytes) = match args.cbom_profile.as_deref() {
+            Some(p) => {
+                let (n, b) = read_sbom_input(p)?;
+                (n.into_owned(), b)
+            }
+            None => (
+                "pqc-ledger-nist.yaml".to_string(),
+                include_bytes!("../../../docs/templates/pqc-ledger-nist.yaml").to_vec(),
+            ),
+        };
+        let prev = match args.cbom_previous.as_deref() {
+            Some(pp) => {
+                let (pn, pb) = read_sbom_input(pp)?;
+                Some((pn.into_owned(), pb))
+            }
+            None => None,
+        };
+        let prev_ref = prev.as_ref().map(|(n, b)| (n.as_str(), b.as_slice()));
+        let plan = ibis_formats::sbom_review::cbom::export_cbom_plan_xlsx(
+            (cbom_name.as_ref(), &cbom_bytes),
+            (prof_name.as_ref(), &prof_bytes),
+            prev_ref,
+        )?;
+        return write_sbom_export(args.out_file.as_deref(), &plan.xlsx);
+    }
+    if format == "cbom-check" {
+        let path = args.path.as_deref().ok_or("CBOM check requires one CBOM JSON input")?;
+        let (cbom_name, cbom_bytes) = read_sbom_input(path)?;
+        let (prof_name, prof_bytes) = match args.cbom_profile.as_deref() {
+            Some(p) => {
+                let (n, b) = read_sbom_input(p)?;
+                (n.into_owned(), b)
+            }
+            None => (
+                "pqc-compliance-nist.yaml".to_string(),
+                include_bytes!("../../../docs/templates/pqc-compliance-nist.yaml").to_vec(),
+            ),
+        };
+        let report = ibis_formats::sbom_review::cbom::check_cbom(
+            (cbom_name.as_ref(), &cbom_bytes),
+            (prof_name.as_ref(), &prof_bytes),
+        )?;
+        let out = args.out_file.as_deref();
+        if let Some(out_path) = out {
+            let bytes = if is_xlsx_path(out_path) {
+                ibis_formats::sbom_review::cbom::check_cbom_xlsx(&report)?
+            } else {
+                serde_json::to_vec_pretty(&report).map_err(|e| format!("failed to serialize compliance report: {e}"))?
+            };
+            write_sbom_export(Some(out_path), &bytes)?;
+        } else {
+            let json_bytes = serde_json::to_vec_pretty(&report).map_err(|e| format!("failed to serialize compliance report: {e}"))?;
+            write_sbom_export(None, &json_bytes)?;
+        }
+        if !report.passed {
+            return Err(format!("CBOM compliance check failed with {} violation(s)", report.violation_count));
+        }
+        return Ok(());
     }
     if format == "sbom-review" {
         let inputs = args.sbom_review_inputs.iter().flatten()
@@ -1891,7 +2125,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         std::fs::write(&out_path, text.as_bytes()).map_err(|e| format!("{}: {e}", out_path.display()))?;
         return Ok(());
     }
-    if matches!(format, "md" | "markdown" | "svg" | "bpmn" | "docx" | "pptx" | "xlsx" | "csv" | "tsv" | "unpack" | "lawxml" | "lawtext" | "ai-json") {
+    if ibis_formats::document_types::is_markdown(format) || matches!(format, "svg" | "bpmn" | "docx" | "pptx" | "xlsx" | "csv" | "tsv" | "unpack" | "lawxml" | "lawtext" | "ai-json") {
         let path = args
             .path
             .as_deref()
@@ -2067,7 +2301,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         }
         let raw_data = pdf_in_the_clear(path, raw_data, PdfRight::Copy)?;
         // A PDF, XPS or OFD file is written as Markdown with its page graphics as SVG.
-        if matches!(format, "md" | "markdown")
+        if ibis_formats::document_types::is_markdown(format)
             && let Some(markdown) = ibis_office_pdf::markdown::export_with(
                 &raw_data,
                 ibis_office_pdf::markdown::ExportOptions {
@@ -2096,16 +2330,15 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         if args.text_layout_physical.is_some() {
             return Err("--text-layout requires a PDF, XPS or OFD document".into());
         }
-        let data = match ibis_lawtext::input_to_markdown(&raw_data)
-            .map_err(|e| format!("{}: {e}", path.display()))?
-        {
-            Some(md) => md.into_bytes(),
-            None => raw_data,
-        };
-        let is_text_md = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "xml" | "lawtext" | "txt"));
+        let law_md = ibis_lawtext::path_input_to_markdown(path, &raw_data)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let is_law_md = law_md.is_some();
+        let data = law_md.map(String::into_bytes).unwrap_or(raw_data);
+        let is_text_md = is_law_md
+            || path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| ibis_formats::document_types::is_markdown(e) || matches!(e.to_ascii_lowercase().as_str(), "xml" | "lawtext" | "txt"));
         let is_uot = path.extension().and_then(|ext| ext.to_str()).is_some_and(ibis_formats::uot::is_extension)
             || ibis_formats::uot::is_uot(&data);
         let system_design_systems_dir = ibis_office_base::app_data::design_systems_dir();
@@ -2290,7 +2523,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 } else if ibis_jtd::is_jtd(&data) {
                     ibis_jtd::read(&data).map_err(|e| format!("{}: {e}", path.display()))?
                 } else {
-                    ibis_odf::read(&data).map_err(|e| format!("{}: {e}", path.display()))?
+                    ibis_odf::read_for_locale(&data, crate::shell::i18n::language().code()).map_err(|e| format!("{}: {e}", path.display()))?
                 };
                 let (ext, content) = if format == "lawxml" {
                     ("xml", ibis_lawtext::export_presentation_to_law_xml(&presentation))
@@ -2318,7 +2551,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 } else if ibis_jtd::is_jtd(&data) {
                     ibis_jtd::read(&data).map_err(|e| format!("{}: {e}", path.display()))?
                 } else {
-                    ibis_odf::read(&data).map_err(|e| format!("{}: {e}", path.display()))?
+                    ibis_odf::read_for_locale(&data, crate::shell::i18n::language().code()).map_err(|e| format!("{}: {e}", path.display()))?
                 };
                 let options = ibis_formats::markdown::WorkbookMarkdownOptions {
                     include_validations: args.include_xlsx_validations,
@@ -2358,7 +2591,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 let path = args.path.as_deref().ok_or("name the .xlsx or .xls file")?;
                 // Read as the PDF export reads it, so the rows are the ones its pages are laid out from.
                 let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-                let presentation = ibis_odf::read(&data).map_err(|e| format!("{}: {e}", path.display()))?;
+                let presentation = ibis_odf::read_for_locale(&data, crate::shell::i18n::language().code()).map_err(|e| format!("{}: {e}", path.display()))?;
                 return export::row_heights(presentation, args.out_file.as_deref());
             }
             "ui" => {
@@ -2434,14 +2667,90 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 println!("{}", out_path.display());
                 return Ok(());
             }
+            "docx" => {
+                // A presentation (Marp deck with/without :::handout, or .pptx/.odp) as a handout .docx (#404 stage 2-D),
+                // or a flow document (plain .md, .docx, .odt, .rtf, .txt) saved as .docx.
+                let path = args.path.as_deref().ok_or("name the presentation or document to export as .docx")?;
+                let out_dir = args.out_dir.clone().unwrap_or_else(|| ".".into());
+                std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+                let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "handout".into());
+                let loaded = read_file_for_export(path)?;
+                let out_path = args.out_file.clone().unwrap_or_else(|| out_dir.join(format!("{stem}.docx")));
+                let bytes = if loaded.presentation.flow.is_some() {
+                    loaded
+                        .source
+                        .save(&loaded.presentation, ibis_formats::SaveOptions::default())
+                        .map_err(|e| format!("{}: {e}", path.display()))?
+                } else if loaded.presentation.workbook.is_some() {
+                    return Err(format!("{}: --export docx is for presentations and documents, not spreadsheets", path.display()));
+                } else {
+                    let slides = args
+                        .slides
+                        .as_deref()
+                        .map(export::parse_slides)
+                        .transpose()?
+                        .filter(|v| !v.is_empty());
+                    let mut thumbnails = Vec::new();
+                    if args.include_thumbnails {
+                        let thumb_dir = out_dir.join(format!(".ibis-handout-thumbs-{}", std::process::id()));
+                        let _ = std::fs::remove_dir_all(&thumb_dir);
+                        std::fs::create_dir_all(&thumb_dir).map_err(|e| format!("{}: {e}", thumb_dir.display()))?;
+                        let thumb_res = (|| -> Result<Vec<(usize, Vec<u8>)>, String> {
+                            let file_name = path.file_name().map(|s| s.to_string_lossy().into_owned());
+                            let mut png_opts = export_options(args, export::Format::Png, thumb_dir.clone(), "slide".into(), file_name, &[])?;
+                            png_opts.width = args.width.unwrap_or(640);
+                            export::export(loaded.presentation.clone(), &png_opts)?;
+                            let mut pngs: Vec<_> = std::fs::read_dir(&thumb_dir)
+                                .map_err(|e| e.to_string())?
+                                .filter_map(|e| e.ok())
+                                .map(|e| e.path())
+                                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("png"))
+                                .collect();
+                            pngs.sort();
+                            let total = loaded.presentation.slides.len();
+                            let mut numbers: Vec<usize> = match &slides {
+                                Some(list) => {
+                                    let mut valid: Vec<usize> = list.iter().copied().filter(|&n| n >= 1 && n <= total).collect();
+                                    valid.sort_unstable();
+                                    valid.dedup();
+                                    valid
+                                }
+                                None => (1..=total).collect(),
+                            };
+                            numbers.truncate(pngs.len().min(ibis_formats::marp::handout::MAX_HANDOUT_SLIDES));
+                            let mut out = Vec::new();
+                            for (n, png_path) in numbers.into_iter().zip(pngs) {
+                                let data = std::fs::read(&png_path).map_err(|e| format!("{}: {e}", png_path.display()))?;
+                                out.push((n, data));
+                            }
+                            Ok(out)
+                        })();
+                        let _ = std::fs::remove_dir_all(&thumb_dir);
+                        thumbnails = thumb_res?;
+                    }
+                    let result = ibis_formats::marp::handout::export_handout_docx(
+                        &loaded.presentation,
+                        &ibis_formats::marp::handout::HandoutOptions {
+                            base_dir: path.parent(),
+                            include_slide_summary: !args.no_slide_summary,
+                            include_notes: args.include_notes,
+                            thumbnails,
+                            slides,
+                        },
+                    )
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                    result.docx_bytes
+                };
+                std::fs::write(&out_path, bytes).map_err(|e| format!("{}: {e}", out_path.display()))?;
+                println!("{}", out_path.display());
+                return Ok(());
+            }
             "png" => export::Format::Png,
             "tif" | "tiff" => export::Format::Tiff,
-            "pdf" => export::Format::Pdf,
-            "pdfa-2b" => export::Format::PdfA2b,
-            "pdfa-3b" => export::Format::PdfA3b,
-            "pdfua-1" | "pdfua" => export::Format::PdfUa1,
+            "pdf" | "pdfua" => export::Format::Pdf,
+            name if pdf_vector::PdfAPart::of_format(name).is_some() => export::Format::Pdf,
             "pdf-image" => export::Format::PdfImage,
-            other => return Err(format!("--export takes png, tif, tiff, pdf, pdfa-2b, pdfa-3b, pdfua-1, pdfa-info, pdfa-validate, pdf-image, md, txt, row-heights or ui: {other}")),
+            other => return Err(cli_help::unknown_export_format_error(other)),
         };
         let path = args.path.as_deref().ok_or("name the .pptx, .xlsx or .docx file to export")?;
         let out_dir = args.out_dir.clone().unwrap_or_else(|| ".".into());
@@ -2460,7 +2769,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         let data = presentation.pdf_bytes.as_ref().filter(|_| presentation.pdf_protection.is_some()).map_or(data, |bytes| bytes.to_vec());
         let file_name = path.file_name().map(|s| s.to_string_lossy().into_owned());
         let mut options = export_options(args, format, out_dir, name, file_name.clone(), &data)?;
-        if let Some(part) = pdf_vector::PdfAPart::of_format(format_name) {
+        let canonical_pdf_format = if format_name == "pdfua" { "pdfua-1" } else { format_name };
+        if let Some(part) = pdf_vector::PdfAPart::of_format(canonical_pdf_format) {
             let source = (part == pdf_vector::PdfAPart::A3b).then(|| (file_name.unwrap_or_else(|| "document".into()), source));
             options.pdfa = Some(pdf_vector::PdfA { part, source });
         }
@@ -2488,6 +2798,12 @@ pub fn quicklook_prepare() {}
 
 #[cfg(any(headless_export, quicklook_export))]
 pub fn quicklook_pdf(name: &str, input: &[u8], out: &std::path::Path, max_pages: u32, read_downloaded_fonts: bool) -> Result<(), String> {
+    quicklook_pdf_of(name, input, false, out, max_pages, read_downloaded_fonts)
+}
+
+/// `quicklook_pdf` of a file whose end was not read (`cut`: Quick Look reads a text file up to its limit; K0276: a table says so under its last line).
+#[cfg(any(headless_export, quicklook_export))]
+pub fn quicklook_pdf_of(name: &str, input: &[u8], cut: bool, out: &std::path::Path, max_pages: u32, read_downloaded_fonts: bool) -> Result<(), String> {
     // One drawing at a time: the caches of the drawing belong to the thread and the export, and Quick Look may call the extension from several queues.
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2506,13 +2822,34 @@ pub fn quicklook_pdf(name: &str, input: &[u8], out: &std::path::Path, max_pages:
         // A name is a name: only its last part is kept.
         let file_name = std::path::Path::new(name).file_name().ok_or("no file name")?.to_owned();
         let path = work.join(&file_name);
+        // K0276: a table is read as far as the preview shows it (the heading and 1000 lines; 50 for the thumbnail), which is what makes a file of a million lines quick.
+        let table = quicklook_one_page::is_table(name);
+        let thumbnail = max_pages == 1;
+        let (input, more) = if table {
+            let lines = 1 + if thumbnail { quicklook_one_page::THUMBNAIL_LINES } else { quicklook_one_page::PREVIEW_LINES };
+            let (head, more) = quicklook_one_page::head_of_table(input, lines);
+            let head = if cut && !more { quicklook_one_page::whole_lines(head) } else { head };
+            (head, more || cut)
+        } else {
+            (std::borrow::Cow::Borrowed(input), false)
+        };
+        let input: &[u8] = &input;
         std::fs::write(&path, input).map_err(|e| format!("{}: {e}", path.display()))?;
         let args = Args::default();
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
         ibis_ooxml::memory_guard::begin_request();
         ibis_ooxml::memory_guard::trace("request begins");
-        let presentation = read_file_for_export(&path)?.presentation;
+        let mut presentation = read_file_for_export(&path)?.presentation;
         ibis_ooxml::memory_guard::trace("file read");
+        if table {
+            // The thumbnail is the top of the table: no notice under it.
+            let notice = (more && !thumbnail).then(|| shell::i18n::text("quicklook.table-preview-limit"));
+            quicklook_one_page::one_page(&mut presentation, notice.as_deref());
+        }
+        let markdown = quicklook_one_page::is_markdown(name);
+        if markdown {
+            quicklook_one_page::one_tall_document(&mut presentation);
+        }
         // Where the host bounds the memory (an extension on iOS) and the document has taken all of it: a card says so, the drawing would take the process down.
         if ibis_ooxml::memory_guard::low() {
             return Err(ibis_ooxml::memory_guard::LOW_MEMORY.into());
@@ -2521,6 +2858,8 @@ pub fn quicklook_pdf(name: &str, input: &[u8], out: &std::path::Path, max_pages:
         // The first `max_pages` pages (a file of fewer is drawn whole): the cap is made here, once, for the slides and for the printed pages of the sheets.
         export::set_slide_cap(max_pages as usize);
         export::set_sheet_page_cap(max_pages as usize);
+        export::set_document_last_page_fitted(markdown);
+        export::set_sheet_paper_fit(table.then_some(quicklook_one_page::fit_paper as export::SheetPaperFit));
         // Where the memory is bounded, the layout is cut when what is left is what the drawing of what it has made needs (and the request is refused when the pages asked for are not made by then).
         ibis_ooxml::memory_guard::begin_layout(max_pages as usize);
         let exported = export::export(presentation, &options);
@@ -2528,9 +2867,15 @@ pub fn quicklook_pdf(name: &str, input: &[u8], out: &std::path::Path, max_pages:
         ibis_ooxml::memory_guard::trace("exported");
         export::set_slide_cap(0);
         export::set_sheet_page_cap(0);
+        export::set_document_last_page_fitted(false);
+        export::set_sheet_paper_fit(None);
         // The extension's process lives on for the next request, under a memory limit: what the layout kept of this document (its pagination, each laid-out block) goes now.
         // Measured on the iOS simulator (a 160-page docx): 189 MB stayed in the process after the drawing, and the next file drew on top of it.
         crate::docx::flow_layout::clear_layout_caches();
+        // The lines it shaped go too: they are keyed by this drawing's text system, which the next request does not have (K0276: a Markdown file on one tall page left
+        // about 10 MB more after each drawing).
+        crate::docx::page_view::clear_cluster_shapes();
+        ibis_office_render::rich_text::clear_line_shapes();
         exported?;
         std::fs::rename(work.join(format!("{stem}.pdf")), out).map_err(|e| format!("{}: {e}", out.display()))
     })();
@@ -2662,7 +3007,7 @@ pub fn run_native() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if std::env::args().nth(1).as_deref() == Some("--mcp") {
         ibis_calc::eval::convert::set_clock(clock::calc_clock);
-        std::process::exit(ibis_mcp::run_from_args(std::env::args().skip(2)));
+        std::process::exit(ibis_mcp::run_from_args(std::env::args().skip(2), std::env::current_exe().ok()));
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if std::env::args().nth(1).as_deref() == Some("--jet-to-sqlite") {
@@ -2753,20 +3098,6 @@ pub fn run_native() {
         std::process::exit(code);
     }
     register_hooks();
-    // The temporary databases of SQL queries that a crash left (`ibis-datasets-*` over a day old) are removed, off the start's way (GitHub issue #263).
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-    let _ = std::thread::Builder::new().name("clean-temporary-databases".into()).spawn(|| {
-        ibis_doc_model::query::clean_temporary_databases();
-    });
-    // The fonts, AutoRecover and the AI send log that the versions before kept in the roaming folder move to the local one (K0126), and the temporary and update folders are cleaned 30 seconds
-    // after the start, when they have grown: both off the start's way, in threads of their own (the fonts stay in use from the old folder until they have moved).
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-    {
-        let _ = std::thread::Builder::new().name("migrate-legacy-data".into()).spawn(|| {
-            ibis_office_base::data_migration::migrate_legacy();
-        });
-        ibis_office_base::cache_cleanup::start();
-    }
     // TODAY, NOW and a date typed without its year read the local time.
     ibis_calc::eval::convert::set_clock(clock::calc_clock);
     // How text is read as a number or a date: the setting 地域の設定 (the computer's own by default).
@@ -2815,6 +3146,15 @@ pub fn run_native() {
         // shaped lines for a large workbook) are not freed one by one.
         std::process::exit(0);
     }
+    if let Some(target) = &args.check {
+        match run_check(&args, target) {
+            Ok(code) => std::process::exit(code),
+            Err(err) => {
+                eprintln!("ibisOffice: {err}");
+                std::process::exit(2);
+            }
+        }
+    }
     // One ibisOffice to a user (GitHub issue #239): where one is running, a second start (the app's icon, a file association, the command line) hands its
     // file, or a new window, to it and ends. macOS does that itself (Launch Services). Not for a run that is measured or read only, nor with
     // `IBIS_NO_SINGLE_INSTANCE` set (the tests and the scenario runs that start the program).
@@ -2833,7 +3173,28 @@ pub fn run_native() {
     if single && single_instance::hand_over(&single_instance::requests_for(args.path.as_deref(), args.background)) {
         std::process::exit(0);
     }
-    let live_link_wanted = !args.quit_after_first_frame && !args.timing && args.bench_slideshow.is_none() && !args.read_only && args.slide.is_none();
+    // Interactive GUI maintenance threads run only after headless CLI (`--export`, `--check`) and single-instance
+    // hand-over early exits so short-lived / Low-IL ShellExt exports never contend on AppData migration or cleanup (K0268).
+    // The temporary databases of SQL queries that a crash left (`ibis-datasets-*` over a day old) are removed, off the start's way (GitHub issue #263).
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    let _ = std::thread::Builder::new().name("clean-temporary-databases".into()).spawn(|| {
+        ibis_doc_model::query::clean_temporary_databases();
+    });
+    // The fonts, AutoRecover and the AI send log that the versions before kept in the roaming folder move to the local one (K0126), and the temporary and update folders are cleaned 30 seconds
+    // after the start, when they have grown: both off the start's way, in threads of their own (the fonts stay in use from the old folder until they have moved).
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    {
+        let _ = std::thread::Builder::new().name("migrate-legacy-data".into()).spawn(|| {
+            ibis_office_base::data_migration::migrate_legacy();
+        });
+        ibis_office_base::cache_cleanup::start();
+    }
+    let live_link_wanted = !args.quit_after_first_frame
+        && !args.timing
+        && args.bench_slideshow.is_none()
+        && !args.read_only
+        && args.slide.is_none()
+        && !cli_help::is_help_or_version(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()));
     timing::enable(args.timing);
     timing::mark("main");
     // `--background`: this start and the files handed to it open behind (shell/front.rs).
@@ -2861,6 +3222,8 @@ pub fn run_native() {
     };
     let early_read = args.path.clone().map(|path| start_read(path, args.ai_query.clone()));
     let slide = args.slide;
+    let background = args.background;
+    let no_font_prompt = args.no_font_prompt;
     let bench = args.bench_slideshow.clone().map(|slides| (slides, args.bench_out.clone(), args.bench_frames.unwrap_or(60), args.bench_hz.unwrap_or(60.0)));
     let quit_after_first_frame = args.quit_after_first_frame;
     // An ordinary start with a window registers the file associations by itself (a distributed build only: `settings_associations::auto_registration_allowed`).
@@ -2927,6 +3290,7 @@ pub fn run_native() {
                                 cx.update(|cx| {
                                     // A second start says whether it is `--background` (each batch: the one that comes without the flag brings the app forward).
                                     shell::front::set_background(requests.contains(&single_instance::Request::Background));
+                                    // What each request opens comes to the front by itself, its window named (`front::bring_to_front`, #445).
                                     for request in requests {
                                         match request {
                                             single_instance::Request::Background => {}
@@ -2934,7 +3298,6 @@ pub fn run_native() {
                                             single_instance::Request::NewWindow => open_editor(None, None, cx),
                                         }
                                     }
-                                    shell::front::bring_to_front(cx, None);
                                 });
                             }
                         })
@@ -2990,7 +3353,17 @@ pub fn run_native() {
             rest.into_iter().for_each(|p| open_path_from_launch(p, cx));
             timing::mark("window");
             if !quit_after_first_frame {
-                crate::shell::font_setup_dialog::start(cx);
+                // The fonts that can be downloaded, asked about at the first start of a version (セットアップ).
+                // Suppressed automatically for `--no-font-prompt`, `--slide`, and `--background` (K0220).
+                crate::shell::font_setup_dialog::start_with_options(
+                    crate::shell::font_setup_dialog::StartupPromptOptions {
+                        no_font_prompt,
+                        has_slide: slide.is_some(),
+                        background,
+                        quit_after_first_frame,
+                    },
+                    cx,
+                );
                 // The file associations of the table (設定 > 拡張子の関連付け), made in the background (K0114).
                 #[cfg(windows)]
                 crate::shell::settings_associations::start_sync(auto_register);
@@ -3400,10 +3773,10 @@ mod web {
         with_app(|cx| crate::shell::host_editor::with_editor(cx, |editor, _, cx| editor.host_notify(notice, cx)));
     }
 
-    /// The document as a save would write it (`IbisOfficeHandle.snapshot`).
+    /// The document as a save would write it (`IbisOfficeHandle.snapshot`; K0213 D10: returns the primary `load()` document).
     #[wasm_bindgen]
     pub fn host_snapshot() -> Result<Vec<u8>, JsValue> {
-        match with_app(|cx| crate::shell::host_editor::with_editor(cx, |editor, window, cx| editor.host_bytes(window, cx))).flatten() {
+        match with_app(|cx| crate::shell::host_editor::with_editor(cx, |editor, window, cx| editor.host_primary_bytes(window, cx))).flatten() {
             Some(Ok(bytes)) => Ok(bytes),
             Some(Err(error)) => Err(JsValue::from_str(&error)),
             None => Err(JsValue::from_str("the editor is not running")),
@@ -3632,10 +4005,143 @@ mod web {
         with_app(|cx| crate::shell::host_editor::with_editor(cx, |editor, window, cx| editor.ai_test_op(&op, &arg, window, cx))).flatten().unwrap_or_default()
     }
 
+    /// For the browser tests only (`web-test`; K0214 Q21 / Q39 / D30): inspects and drives in-page document tabs
+    /// (`op`: `state`, `new_tab` with `document|workbook|presentation|diagram`, `select`, `close`,
+    /// `open_settings`, `close_settings`) without altering production `?host`/`?new=` behavior (`N13`).
+    #[cfg(feature = "web-test")]
+    #[wasm_bindgen]
+    pub fn test_tabs(op: String, arg: String) -> String {
+        fn kind_str(kind: ibis_formats::Kind) -> &'static str {
+            match kind {
+                ibis_formats::Kind::Document => "document",
+                ibis_formats::Kind::Workbook => "workbook",
+                ibis_formats::Kind::Presentation => "presentation",
+                ibis_formats::Kind::Diagram => "diagram",
+                ibis_formats::Kind::Pdf => ibis_formats::Kind::Pdf.own_extension(),
+            }
+        }
+        fn rect_json(b: gpui_kit::Bounds<gpui_kit::Pixels>) -> serde_json::Value {
+            serde_json::json!([
+                f32::from(b.origin.x),
+                f32::from(b.origin.y),
+                f32::from(b.size.width),
+                f32::from(b.size.height),
+            ])
+        }
+        with_app(|cx| {
+            crate::shell::host_editor::with_editor(cx, |editor, window, cx| {
+                match op.as_str() {
+                    "new_tab" => {
+                        let kind = match arg.as_str() {
+                            "workbook" => ibis_formats::Kind::Workbook,
+                            "presentation" => ibis_formats::Kind::Presentation,
+                            "diagram" => ibis_formats::Kind::Diagram,
+                            _ => ibis_formats::Kind::Document,
+                        };
+                        editor.new_tab_of_kind(kind, window, cx);
+                    }
+                    "select" => {
+                        if let Ok(idx) = arg.parse::<usize>() {
+                            editor.select_tab(idx, window, cx);
+                        }
+                    }
+                    "close" => {
+                        if let Ok(idx) = arg.parse::<usize>() {
+                            editor.close_tab(idx, window, cx);
+                        }
+                    }
+                    "open_settings" => {
+                        let page = arg.parse::<usize>().unwrap_or(0);
+                        crate::shell::settings_dialog::open_in_editor(editor, page, window, cx);
+                    }
+                    "close_settings" => {
+                        editor.close_dialog(window, cx);
+                    }
+                    "save" => {
+                        let _ = editor.host_save(crate::shell::host::SaveTrigger::User, window, cx, &mut None);
+                    }
+                    "auto_save_tick" => {
+                        let offset_ms = arg.parse::<u64>().unwrap_or(60_000);
+                        let now = ibis_office_base::clock::unix_millis().saturating_add(offset_ms);
+                        editor.host_auto_save_tick(now, window, cx);
+                    }
+                    "confirm_cancel" => {
+                        editor.save_confirm_dialog_open = false;
+                        editor.host.after_confirm = None;
+                        cx.notify();
+                    }
+                    "confirm_discard" => {
+                        editor.finish_close_after_confirm(window, cx);
+                    }
+                    "dismiss_alert" => {
+                        editor.alert = None;
+                        cx.notify();
+                    }
+                    "undo" => {
+                        editor.undo(&crate::shell::actions::Undo, window, cx);
+                    }
+                    "window_menu_select" => {
+                        if let Some(doc_id) = arg.strip_prefix('w').and_then(|s| s.parse::<u64>().ok())
+                            && let Some(idx) = editor.tab_index_by_document_id(doc_id)
+                        {
+                            editor.select_tab(idx, window, cx);
+                        }
+                    }
+                    _ => {}
+                }
+                let tab_bounds = editor.tab_bounds_snapshot();
+                let tabs: Vec<serde_json::Value> = editor
+                    .tabs()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        let bounds = tab_bounds.get(i).copied().unwrap_or_default();
+                        serde_json::json!({
+                            "id": t.document_id_string(),
+                            "kind": kind_str(t.format.kind()),
+                            "name": t.display_label().to_string(),
+                            "dirty": editor.tab_is_dirty_at(i),
+                            "hostFileId": t.host.binding.as_ref().and_then(|b| b.file_id.clone()),
+                            "hostVersion": t.host.binding.as_ref().map(|b| b.version.clone()),
+                            "bounds": rect_json(bounds),
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "tabCount": editor.tab_count(),
+                    "activeTab": editor.active_tab_index(),
+                    "kind": kind_str(editor.kind()),
+                    "menuCount": editor.menus().menus.len(),
+                    "toolbarCount": editor.toolbar_items().len(),
+                    "tabBarBounds": rect_json(editor.tab_bar_bounds_snapshot()),
+                    "titleFileNameBounds": rect_json(editor.title_file_name_bounds.get().unwrap_or_default()),
+                    "narrowTitle": editor.last_narrow_title.unwrap_or(false),
+                    "tabs": tabs,
+                    "dragging": editor.tab_drag_destination().is_some(),
+                    "settingsOpen": editor.settings_category().is_some(),
+                    "settingsCategory": editor.settings_category(),
+                    "saveConfirmOpen": editor.save_confirm_dialog_open,
+                    "alertMessage": editor.alert.as_ref().map(|(_, m)| m.to_string()),
+                    // The question open now (`ask`, `ask_with_three`: K0284 T34 reads its words and buttons), null when none is.
+                    "ask": editor.ask.as_ref().map(|a| serde_json::json!({
+                        "title": a.title.to_string(),
+                        "message": a.message.to_string(),
+                        "first": a.labels.as_ref().map(|(first, _)| first.to_string()),
+                        "cancel": a.labels.as_ref().map(|(_, cancel)| cancel.to_string()),
+                        "alt": a.alt.as_ref().map(|(alt, _)| alt.to_string()),
+                    })),
+                })
+                .to_string()
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
     /// The file name of `host_snapshot`.
     #[wasm_bindgen]
     pub fn host_snapshot_name() -> String {
-        with_app(|cx| crate::shell::host_editor::with_editor(cx, |editor, _, _| editor.file_name.as_ref().map(|n| n.to_string()).unwrap_or_default())).flatten().unwrap_or_default()
+        with_app(|cx| crate::shell::host_editor::with_editor(cx, |editor, _, _| editor.host_primary_name())).flatten().unwrap_or_default()
     }
 
     /// Verifies a post-quantum JWS (`ML-DSA-65`, `SLH-DSA-SHA2-128f`, `FN-DSA-512`) from browser JS/TS
@@ -3686,8 +4192,12 @@ mod web {
         let _starting = Starting;
         // The digit the columns count in is read with the file (GitHub issue #364): the table of the typefaces Office ships first.
         ibis_office_render::font_metrics::install_missing_face_metrics();
+        // Every initial document (`?open=<url>` or playground bytes) goes through `open_web_bytes` after the first frame so
+        // `Source` is preserved (chart data editing K0235, saving, staged workbooks #418, foreign formats, #321 open-failed).
         let initial_file = file.map(|data| (file_name.unwrap_or_default(), data));
         crate::register_hooks();
+        // How text is read as a number or a date, and how numbers are shown: the setting 地域の設定, as the desktop's `main` does (#454 T25).
+        crate::shell::region_setting::apply();
         gpui_kit::platform::web_init();
 
         // Single-threaded: needs no SharedArrayBuffer, so no COOP/COEP headers.
@@ -3723,10 +4233,25 @@ mod web {
         let _ = ibis_formats::register_pdf_banner_font("IBM Plex Sans", UI_FONT.to_vec(), 0);
         let app = Application::with_platform(platform)
             .with_http_client(http_client)
-            .with_assets(crate::shell::icons::Assets::new(asset_base.unwrap_or_default()))
-            .with_svg_fonts(font_data.clone());
-        app.text_system().add_fonts(font_data).map_err(|err| JsValue::from_str(&format!("Could not load the UI font: {err}")))?;
+            .with_assets(crate::shell::icons::Assets::new(
+                asset_base.unwrap_or_default(),
+            ));
+        gpui_kit::register_svg_fonts(&font_data);
+
+        // Deliver browser drag-and-drop File bytes + coordinates through the single editor drop entrypoint (K0230 R10 / #404 A9).
+        gpui_kit::web::set_file_drop_handler(|files, position| {
+            with_app(|cx| {
+                crate::shell::host_editor::with_editor(cx, |editor, window, cx| {
+                    editor.handle_web_drop(files, position, window, cx);
+                });
+            });
+        });
+
         let handle = app.run_embedded(|cx| {
+            cx.text_system()
+                .add_fonts(font_data)
+                .expect("failed to load the UI font");
+            ibis_formats::mathtype_preview::register_fallback_font(UI_FONT.to_vec());
             // The letters of hi, th, ar and he (K0129 Q3): the browser has no fonts of its own.
             let _ = cx.text_system().add_fonts(crate::ui_fonts::script_fonts());
             super::init(cx);
@@ -3745,6 +4270,8 @@ mod web {
             crate::shell::font_setup_dialog::start(cx);
             // The fonts downloaded with セットアップ (kept in the browser's IndexedDB) are read behind the first drawing, not before it (#157).
             crate::shell::web::load_downloaded_fonts_in_background(cx);
+            // The full edition of the variant dictionary kept there too (GitHub issue #257).
+            crate::shell::web::load_downloaded_dictionary(cx);
         });
         APPLICATION.with(|app| *app.borrow_mut() = Some(handle));
         Ok(())
@@ -3763,6 +4290,8 @@ mod android_entry {
         gpui_android::set_safe_area_fn(crate::shell::safe_area::compute);
         super::register_hooks();
         ibis_calc::eval::convert::set_clock(super::clock::calc_clock);
+        // How text is read as a number or a date, and how numbers are shown: the setting 地域の設定 (the system's own by default), as the desktop's `main` does (#454 T26).
+        crate::shell::region_setting::apply();
 
         let platform = std::rc::Rc::new(gpui_android::AndroidPlatform::new(android_app));
         if let Some(budget) = gpui_kit::gpu_memory::budget() {
@@ -3875,6 +4404,8 @@ mod ios_entry {
         };
         super::register_hooks();
         ibis_calc::eval::convert::set_clock(super::clock::calc_clock);
+        // How text is read as a number or a date, and how numbers are shown: the setting 地域の設定 (the system's own by default), as the desktop's `main` does (#454 T26).
+        crate::shell::region_setting::apply();
 
         let platform = Rc::new(gpui_ios::IosPlatform::new(
             view,
@@ -4149,4 +4680,11 @@ mod sorane_mark_cli_tests {
         assert_eq!(sarif_json["version"], "2.1.0");
     }
 }
+
+#[cfg(test)]
+#[path = "tests/docx/k0129_fallback_letters_pdf.rs"]
+mod docx_k0129_fallback_letters_pdf;
+#[cfg(test)]
+#[path = "tests/docx/k0129_marks.rs"]
+mod docx_k0129_marks;
 

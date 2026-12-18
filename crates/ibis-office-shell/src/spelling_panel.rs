@@ -305,7 +305,7 @@ impl BaseEditor {
         let p = self.shape_edit.spelling.as_ref()?;
         let word = p.issues.get(p.clamped_index(p.current)).map(|i| i.word.as_str());
         let view = p.view("pptx-spell", word);
-        let actions = crate::spell_panel::SpellActions { change: Self::spelling_change, ignore: Self::spelling_ignore, learn: Self::spelling_learn, step: Self::spelling_next, close: Self::close_spelling };
+        let actions = crate::spell_panel::SpellActions { change: Self::spelling_change, ignore: Self::spelling_ignore, learn: Self::spelling_learn, step: Self::spelling_next, close: None };
         Some(crate::spell_panel::sidebar(view, actions, cx))
     }
 }

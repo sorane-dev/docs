@@ -400,6 +400,11 @@ pub(super) const DOC: &[MenuSpec] = &[
         LayoutItem::Cmd("docx.view.read-mode"),
         LayoutItem::Cmd("docx.print-layout"),
         LayoutItem::Cmd("docx.view.web-layout"),
+        LayoutItem::Sub { id: Some("docx.view.web-layout-width"), label_key: "docx.view.web-layout-width", items: &[
+            LayoutItem::Cmd("docx.view.web-layout-width-standard"),
+            LayoutItem::Cmd("docx.view.web-layout-width-wide"),
+            LayoutItem::Cmd("docx.view.web-layout-width-window"),
+        ] },
         LayoutItem::Cmd("docx.view.outline"),
         LayoutItem::Cmd("docx.view.draft"),
         LayoutItem::Cmd("docx.view.markdown-source"),
@@ -443,6 +448,9 @@ pub(super) const DOC: &[MenuSpec] = &[
             LayoutItem::Cmd("window.tile-stacked"),
             LayoutItem::Cmd("window.cascade"),
             LayoutItem::CmdAs { id: "docx.arrange-all", label_key: "menu.as.doc.docx.arrange-all" },
+            LayoutItem::Sep,
+            LayoutItem::Cmd("window.merge-all-windows"),
+            LayoutItem::Cmd("window.move-tab-to-new-window"),
         ] },
         LayoutItem::Sub { id: None, label_key: "menu.group.view-side-by-side", items: &[
             LayoutItem::CmdOrPlanned { id: "view.side-by-side", key: "menu.planned.doc.window.1" },
@@ -602,7 +610,7 @@ pub(super) const DOC_CONTEXT: &[ContextSpec] = &[
         LayoutItem::Sub { id: None, label_key: "menu.group.add-chart-element", items: &[
         ] },
         LayoutItem::Sep,
-        LayoutItem::Cmd("pptx.chart.data-quick"),
+        LayoutItem::Cmd("pptx.chart.data"),
     ] },
     ContextSpec { id: ContextMenu::ChartFormat, items: &[
         LayoutItem::Sub { id: None, label_key: "menu.group.chart-elements", items: &[
@@ -1077,6 +1085,9 @@ pub(super) const SHEET: &[MenuSpec] = &[
             LayoutItem::Cmd("window.tile-stacked"),
             LayoutItem::Cmd("window.cascade"),
             LayoutItem::Cmd("window.arrange-all"),
+            LayoutItem::Sep,
+            LayoutItem::Cmd("window.merge-all-windows"),
+            LayoutItem::Cmd("window.move-tab-to-new-window"),
         ] },
         LayoutItem::Sub { id: None, label_key: "menu.group.view-side-by-side", items: &[
             LayoutItem::CmdOrPlanned { id: "view.side-by-side", key: "menu.planned.sheet.window.1" },
@@ -1333,6 +1344,7 @@ pub(super) const SLIDE: &[MenuSpec] = &[
             LayoutItem::Cmd("file.export.odp"),
             LayoutItem::Cmd("file.export.vsdx"),
             LayoutItem::CmdAs { id: "pptx.export-html", label_key: "pptx.export-html" },
+            LayoutItem::CmdAs { id: "pptx.export-handout-docx", label_key: "pptx.export-handout-docx" },
         ] },
         LayoutItem::Cmd("file.print"),
         LayoutItem::CmdOrPlanned { id: "window.open-in-office", key: "menu.planned.slide.file.7" },
@@ -1625,6 +1637,9 @@ pub(super) const SLIDE: &[MenuSpec] = &[
             LayoutItem::Cmd("window.tile-stacked"),
             LayoutItem::Cmd("window.cascade"),
             LayoutItem::Cmd("window.arrange-all"),
+            LayoutItem::Sep,
+            LayoutItem::Cmd("window.merge-all-windows"),
+            LayoutItem::Cmd("window.move-tab-to-new-window"),
         ] },
         LayoutItem::Sep,
         LayoutItem::Cmd("view.fullscreen"),

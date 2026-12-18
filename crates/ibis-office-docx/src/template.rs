@@ -266,12 +266,18 @@ impl BaseEditor {
                         text("docx.template.path_label"),
                         crate::shell::chrome::text_field(&path_input)
                             .full_width()
-                            .path_picker("template-browse", crate::shell::chrome::PathMode::File, &["dotx", "dotm", "docx", "docm"], cx, |this, _, _, _| {
-                                this.document_memory.set(TEMPLATE_BYTES_KEY, None::<Vec<u8>>);
-                                if let Some(p) = this.doc_state_mut().and_then(|s| s.template_panel.as_mut()) {
-                                    p.template_bytes = None;
-                                }
-                            })
+                            .path_picker(
+                                "template-browse",
+                                crate::shell::chrome::PathMode::File,
+                                crate::shell::open_filters::subset_filters("file.open-filter.subset.document-templates", ibis_formats::document_types::PickerSubset::DocumentTemplates),
+                                cx,
+                                |this, _, _, _| {
+                                    this.document_memory.set(TEMPLATE_BYTES_KEY, None::<Vec<u8>>);
+                                    if let Some(p) = this.doc_state_mut().and_then(|s| s.template_panel.as_mut()) {
+                                        p.template_bytes = None;
+                                    }
+                                },
+                            )
                             .web_bytes_picker(|this, name, bytes, window, cx| {
                                 this.document_memory.set(TEMPLATE_BYTES_KEY, Some(bytes.clone()));
                                 if let Some(p) = this.doc_state_mut().and_then(|s| s.template_panel.as_mut()) {

@@ -386,6 +386,7 @@ x-sorane-form-mapping:
                     value: String::new(),
                     default: String::new(),
                     max_length: 10,
+                    empty_result: false,
                 },
             }),
             FlowRunStyle::default(),

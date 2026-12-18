@@ -3,7 +3,7 @@
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 //! Pure-Rust JPEG 2000 decoder wrapper over [`hayro_jpeg2000`].
 
-use hayro_jpeg2000::{ColorSpace as HayroColorSpace, DecodeSettings, Image};
+use hayro_jpeg2000::{ColorSpace as HayroColorSpace, DecodeSettings, DecoderContext, Image};
 
 use crate::{Error, Result};
 
@@ -29,16 +29,31 @@ pub struct DecodedImage {
 
 /// Decode a JPEG 2000 codestream (`.j2k`/`.j2c`) or container (`.jp2`) into 8-bit interleaved pixels.
 pub fn decode(bytes: &[u8]) -> Result<DecodedImage> {
-    decode_with_pixel_limit(bytes, u64::MAX)
+    decode_to_fit(bytes, None)
+}
+
+/// Decode a JPEG 2000 codestream or JP2 container into 8-bit interleaved pixels, optionally hinting a
+/// `target_resolution` so `hayro-jpeg2000` skips higher DWT decomposition levels before IDWT (#369).
+/// The returned `width` and `height` reflect the actual decoded resolution.
+pub fn decode_to_fit(bytes: &[u8], target_resolution: Option<(u32, u32)>) -> Result<DecodedImage> {
+    decode_image(read_image(bytes, target_resolution, u64::MAX)?)
 }
 
 /// Decode only if the image dimensions fit the caller’s pixel budget.
 pub fn decode_with_pixel_limit(bytes: &[u8], max_pixels: u64) -> Result<DecodedImage> {
-    decode_image(read_image(bytes, max_pixels)?)
+    decode_image(read_image(bytes, None, max_pixels)?)
 }
 
-fn read_image(bytes: &[u8], max_pixels: u64) -> Result<Image<'_>> {
-    let image = Image::new(bytes, &DecodeSettings::default())
+fn read_image(
+    bytes: &[u8],
+    target_resolution: Option<(u32, u32)>,
+    max_pixels: u64,
+) -> Result<Image<'_>> {
+    let settings = DecodeSettings {
+        target_resolution,
+        ..DecodeSettings::default()
+    };
+    let image = Image::new(bytes, &settings)
         .map_err(|e| Error::new(format!("JPEG 2000 header decode failed: {e:?}")))?;
     let width = image.width();
     let height = image.height();
@@ -59,9 +74,13 @@ fn decode_image(image: Image<'_>) -> Result<DecodedImage> {
         _ => ColorSpace::Other(image.color_space().num_channels()),
     };
     let channels = image.color_space().num_channels() + u8::from(has_alpha);
-    let data = image
-        .decode()
+    let mut ctx = DecoderContext::default();
+    let decoded = image
+        .decode(&mut ctx)
         .map_err(|e| Error::new(format!("JPEG 2000 decode failed: {e:?}")))?;
+    let data = decoded
+        .data_u8()
+        .map_err(|e| Error::new(format!("JPEG 2000 bitmap conversion failed: {e:?}")))?;
 
     Ok(DecodedImage {
         width,
@@ -78,7 +97,7 @@ fn decode_image(image: Image<'_>) -> Result<DecodedImage> {
 pub fn decode_srgb_preview(bytes: &[u8], max_pixels: u64) -> Result<DecodedImage> {
     use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
 
-    let image = read_image(bytes, max_pixels)?;
+    let image = read_image(bytes, None, max_pixels)?;
     let HayroColorSpace::Icc {
         profile,
         num_channels,

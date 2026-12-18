@@ -211,7 +211,7 @@ impl BaseEditor {
                 files: true,
                 directories: false,
                 multiple: false,
-                extensions: vec!["json".into()],
+                filters: crate::shell::open_filters::extensions_filters("file.open-filter.subset.json", &[ibis_formats::document_types::EXT_JSON]),
                 prompt: Some(text("xlsx.compare.recipe-open")),
             });
             cx.spawn_in(window, async move |this, cx| {

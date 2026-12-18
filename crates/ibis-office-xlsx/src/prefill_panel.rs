@@ -41,7 +41,13 @@ fn prompt(extensions: &[&str], message: &str) -> PathPromptOptions {
     PathPromptOptions {
         files: true,
         directories: false,
-        extensions: extensions.iter().map(|ext| ext.to_string()).collect(),
+        filters: vec![
+            gpui_kit::PathFilter {
+                label: text(message),
+                extensions: extensions.iter().map(|ext| ext.to_string()).collect(),
+            },
+            crate::shell::open_filters::all_files_filter(),
+        ],
         multiple: false,
         prompt: Some(text(message).into()),
     }

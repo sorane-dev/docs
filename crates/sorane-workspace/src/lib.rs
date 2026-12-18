@@ -174,7 +174,7 @@ impl WorkspaceWindowFactory for SoraneWindowFactory {
             })
             .is_ok();
         if ok {
-            ibis_office_shell::front::bring_to_front(cx, Some(handle));
+            ibis_office_shell::front::bring_to_front(cx, handle);
         }
         ok
     }

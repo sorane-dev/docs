@@ -56,6 +56,8 @@ PLATFORMS = {
     "android-arm64": ("Android", "aarch64-linux-android", ("ibis-office-app",), True, "android"),
     "ios-arm64": ("iOS", "aarch64-apple-ios", ("ibis-office-app",), True, "ios"),
     "wasm": ("wasm", "wasm32-unknown-unknown", ("ibis-office-app",), False, "web"),
+    "android-arm64": ("Android", "aarch64-linux-android", ("ibis-office-app",), True, "android"),
+    "android-x86_64": ("Android", "x86_64-linux-android", ("ibis-office-app",), True, "android"),
 }
 PACKAGE = re.compile(r"(\d+)\s*(\S+) v(\S+)(?: \((.*)\))?")
 # The GPUI forks published on GitHub (scripts/publishForks.sh's FORKS).
@@ -401,9 +403,9 @@ CRYPTO_RECORDS = [
      "the claims, HMAC-SHA-256",
      {"ECDSA-P-256-SHA-256": algorithm("signature", ["keygen", "sign", "verify"], parameters="P-256"),
       "HMAC-SHA-256": algorithm("mac", ["tag"]), **hashes("SHA-256")}, None),
-    ("ibis-vc", ("p256", "sha2"), "crates/ibis-vc/src/sd_jwt.rs",
-     "Verifiable Credentials of a sheet (SD-JWT VC, ISO mdoc, OpenID4VP): issuing and checking ES256 signatures, the digests and salts of "
-     "the claims, HMAC-SHA-256",
+    ("ibis-vc", ("p256", "hmac", "sha2"), "crates/ibis-vc/src/sd_jwt.rs",
+     "Web: Verifiable Credentials of a sheet (SD-JWT VC, ISO mdoc, OpenID4VP): issuing and checking ES256 signatures (p256), SHA-256 digests "
+     "and HMAC-SHA-256 (sha2/hmac), random salts via browser WebCrypto crypto.getRandomValues",
      {"ECDSA-P-256-SHA-256": algorithm("signature", ["keygen", "sign", "verify"], parameters="P-256"),
       "HMAC-SHA-256": algorithm("mac", ["tag"]), **hashes("SHA-256")}, ("wasm",)),
     ("ibis-office-shell", ("hmac", "sha1", "sha2"), "crates/ibis-office-shell/src/ai/aws.rs",
@@ -608,6 +610,10 @@ def main():
             parser.error("--appdir must point to the Flatpak build export's files directory")
         add_payload(args.appdir, components, edges, "flatpak")
         payload_scope = "Flatpak application files and ELF DT_NEEDED; Freedesktop runtime inventory is outside scope."
+    elif args.platform.startswith("android-"):
+        add_zip_payload(args.image, components)
+        payload_scope = ("Android App Bundle (AAB) ZIP payload entries; Android OS/ART runtime and "
+                         "Google Play App Signing delivery wrapper are outside scope.")
     else:
         add_zip_payload(args.image, components, edges, app_ref)
         payload_scope = "ZIP payload entries and symlinks; native system linkage (Windows DLLs, macOS frameworks) is outside scope."

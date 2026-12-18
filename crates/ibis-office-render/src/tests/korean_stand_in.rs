@@ -18,6 +18,8 @@ fn fonts(installed: &[&str], font_table: bool) -> Fonts {
         calibri_for_missing: false,
         docx_font_table: font_table.then(Default::default),
         traits: Default::default(),
+        available_cache: Default::default(),
+        available_fonts_gen: Default::default(),
     }
 }
 

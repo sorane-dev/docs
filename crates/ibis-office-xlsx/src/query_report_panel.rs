@@ -812,7 +812,13 @@ impl BaseEditor {
             files: true,
             directories: false,
             multiple: false,
-            extensions: extensions.iter().map(ToString::to_string).collect(),
+            filters: vec![
+                gpui_kit::PathFilter {
+                    label: "データセット".into(),
+                    extensions: extensions.iter().map(ToString::to_string).collect(),
+                },
+                crate::shell::open_filters::all_files_filter(),
+            ],
             prompt: Some(format("query.report-pick-file", &[("file", &file)]).into()),
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -1643,7 +1649,7 @@ pub(crate) fn refresh_report_scenario() {
     button_probe::click(&mut scene, "query-report-source-0");
     scene.answer_path_prompt(|options| {
         assert!(options.files && !options.directories && !options.multiple);
-        assert_eq!(options.extensions, ["csv"]);
+        assert_eq!(options.filters[0].extensions, ["csv"]);
         None
     });
     scene.with(|editor, _| {
@@ -1895,7 +1901,7 @@ pub(crate) fn json_avro_report_snapshot_scenario() {
         button_probe::click(&mut scene, &format!("query-report-source-{index}"));
         scene.answer_path_prompt(|options| {
             assert!(options.files && !options.directories && !options.multiple);
-            assert!(options.extensions.iter().map(String::as_str).eq(extensions.iter().copied()));
+            assert!(options.filters[0].extensions.iter().map(String::as_str).eq(extensions.iter().copied()));
             Some(vec![file.clone()])
         });
     }

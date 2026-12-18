@@ -56,6 +56,10 @@ pub enum InfoBarKind {
     /// Every screen: a document with a confidential/restricted sensitivity label (Purview `MSIP_Label_*` or custom metadata);
     /// displays the classification and toggles the per-session AI DLP guard override.
     SensitivityGuard,
+    /// PPTX (a Marp deck kept by a host, K0284): the automatic save was not written, for its Markdown would lose edits. The button saves it as a .pptx.
+    MarpAutoSaveHeld,
+    /// DOCX (from `.eml`, K0260): the message references external HTTP(S) resources that are blocked by default until the user clicks the load button.
+    ExternalResources,
 }
 
 /// What one button of a bar does.
@@ -120,6 +124,8 @@ impl InfoBarKind {
             InfoBarKind::Viewing => ("docx-infobar-viewing", "infobar-btn-switch-to-editing", "docx.infobar.viewing.title", "docx.infobar.viewing.message", "docx.infobar.viewing.edit"),
             InfoBarKind::JtdViewing => ("jtd-infobar-viewing", "infobar-btn-jtd-edit", "docx.infobar.viewing.title", "jtd.infobar.viewing.message", "jtd.edit-as-docx"),
             InfoBarKind::Compatibility => ("docx-infobar-compat", "infobar-btn-convert-compat", "docx.infobar.compat.title", "docx.infobar.compat.message", "docx.infobar.compat.convert"),
+            InfoBarKind::MarpAutoSaveHeld => ("infobar-marp-auto-save-held", "infobar-btn-marp-save-pptx", "shell.infobar.marp-held.title", "shell.infobar.marp-held.message", "shell.marp-loss.save-pptx"),
+            InfoBarKind::ExternalResources => ("infobar-external-resources", "infobar-btn-load-external-resources", "shell.infobar.external-resources.title", "shell.infobar.external-resources.message", "shell.infobar.external-resources.load"),
         }
     }
 }
@@ -213,6 +219,15 @@ impl BaseEditor {
         }
         if self.can_edit_jtd_as_docx() {
             return Some(InfoBarKind::JtdViewing);
+        }
+        // Unloaded manual-consent external resources (e.g. remote images in `.eml`, K0260): blocked by default until user opt-in.
+        // Auto-load entries (Markdown `<img>`, K0188 R5-6) fetch automatically without blocking behind an InfoBar.
+        if self.presentation().external_resources.iter().any(|r| !r.loaded && !r.auto_load) {
+            return Some(InfoBarKind::ExternalResources);
+        }
+        // A Marp deck the host's automatic save did not write (K0284): until it is saved.
+        if self.marp_auto_save_held && self.is_dirty() {
+            return Some(InfoBarKind::MarpAutoSaveHeld);
         }
         with_format!(self, infobar_kind(self))
     }
@@ -368,6 +383,8 @@ impl BaseEditor {
             InfoBarKind::DigitalSignature => self.show_signature_report(cx),
             InfoBarKind::SensitivityGuard => self.toggle_ai_dlp_override(cx),
             InfoBarKind::MissingCjkFont => self.open_font_setup(window, cx),
+            InfoBarKind::ExternalResources => self.load_external_resources(window, cx),
+            InfoBarKind::MarpAutoSaveHeld => self.save_marp_as_pptx(None, window, cx),
             InfoBarKind::CmykProfileHint | InfoBarKind::CmykProfileMissing => {}
             _ => with_format!(self, infobar_action(self, kind, window, cx)),
         }

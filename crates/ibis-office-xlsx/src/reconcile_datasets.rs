@@ -187,12 +187,18 @@ impl BaseEditor {
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
-                extensions: vec![
-                    "csv".into(),
-                    "parquet".into(),
-                    "sqlite".into(),
-                    "sqlite3".into(),
-                    "db".into(),
+                filters: vec![
+                    gpui_kit::PathFilter {
+                        label: text(dataset_title_key(kind)),
+                        extensions: vec![
+                            "csv".into(),
+                            "parquet".into(),
+                            "sqlite".into(),
+                            "sqlite3".into(),
+                            "db".into(),
+                        ],
+                    },
+                    crate::shell::open_filters::all_files_filter(),
                 ],
                 multiple: false,
                 prompt: Some(text(dataset_title_key(kind)).to_string().into()),

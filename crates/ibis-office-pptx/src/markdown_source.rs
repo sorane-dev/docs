@@ -608,7 +608,7 @@ Welcome to Sorane
         .expect("reparse edited marp");
         assert_eq!(reparsed.presentation.slides.len(), 3);
 
-        doc.execute(vec![Command::ReplacePresentation(Box::new(
+        doc.execute(vec![ibis_doc_model::Command::ReplacePresentation(Box::new(
             reparsed.presentation,
         ))])
         .expect("replace presentation");
@@ -625,7 +625,7 @@ Welcome to Sorane
             .find(|sh| matches!(sh.kind, ShapeKind::TextBox(_) | ShapeKind::Auto(_)))
             .expect("slide 3 has text shape")
             .id;
-        doc.execute(vec![Command::SetText {
+        doc.execute(vec![ibis_doc_model::Command::SetText {
             slide: slide3_id,
             shape: shape_id,
             text: "Updated Visual Title".to_string(),

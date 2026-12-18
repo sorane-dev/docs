@@ -2340,6 +2340,7 @@ pub(super) fn build_display_math_block(latex: &str, bookmark: Option<&str>, ctx:
             FlowRunKind::Math {
                 math,
                 display: true,
+                ole: None,
             },
             FlowRunStyle::default(),
         )],

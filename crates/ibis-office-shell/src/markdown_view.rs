@@ -160,7 +160,7 @@ fn plan_paragraph(p: &FlowParagraph, numbering: &Numbering, counters: &mut Count
                 linear = math.linear();
                 linear.as_str()
             }
-            FlowRunKind::LineBreak => "\n",
+            FlowRunKind::LineBreak | FlowRunKind::ClearBreak(_) => "\n",
             FlowRunKind::Tab => "    ",
             _ => continue,
         };

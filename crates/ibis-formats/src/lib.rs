@@ -73,7 +73,12 @@ pub fn english_names() -> bool {
 }
 
 mod animation;
+pub mod accessibility;
 pub mod oasys;
+#[cfg(feature = "mathtype")]
+pub mod mathtype;
+#[cfg(feature = "mathtype")]
+pub mod mathtype_preview;
 pub mod document_types;
 pub mod transition_sounds;
 pub mod symbol_font;
@@ -86,7 +91,6 @@ pub mod delivery_preflight;
 pub mod embedded_objects;
 mod blank;
 pub mod builtin_styles;
-mod builtin_styles_english;
 mod cfb;
 mod cell_style;
 mod clip_poster;
@@ -125,6 +129,9 @@ pub mod consolidate;
 pub mod doc_diff;
 pub mod vba_inspect;
 pub mod structured_preview;
+pub mod eml;
+pub mod eml_fetch;
+mod jpegls_stream;
 pub mod image_limit;
 pub(crate) mod sheet_anchor;
 pub mod sbom_review;
@@ -151,6 +158,7 @@ pub mod words;
 pub mod progress;
 mod bibliography;
 mod docx;
+pub use docx::parse_universal_measure_emu;
 pub mod docx_convert;
 pub mod ai_disclosure;
 pub mod design_system;
@@ -201,6 +209,7 @@ pub mod hwp;
 pub mod hwpx;
 pub mod uot;
 pub mod wpd;
+pub mod wpg;
 pub mod slides_html;
 pub mod officeart_xml;
 pub mod ppt;
@@ -292,6 +301,11 @@ pub fn write_xls(presentation: &Presentation) -> Result<Vec<u8>, Error> {
     xls_write::write(presentation)
 }
 
+/// What a workbook has that `write_xls_report` cannot keep, as keys (`xlsx.xls-unkept.<key>`).
+pub fn xls_unkept(presentation: &Presentation) -> Vec<&'static str> {
+    xls_write::unkept(presentation)
+}
+
 /// The workbook as an old Excel file, and what had to be left out of it.
 pub fn write_xls_report(presentation: &Presentation) -> Result<(Vec<u8>, XlsReport), Error> {
     xls_write::write_report(presentation)
@@ -333,7 +347,25 @@ pub use new_file::new_presentation;
 pub use save::open_package_file;
 pub use save::{can_open_staged, open_staged};
 pub use save::staged::{BookPiece, BookRest, is_unread};
-pub use save::{CsvProgressiveChunk, ForeignChart, ForeignSlide, ImportWarning, NewChartKind, Opened, SaveOptions, Source, open, open_progressive, open_progressive_table_with, open_progressive_table_with_encoding, open_progressive_with, open_progressive_with_csv_encoding, open_progressive_with_options, table_change};
+pub use save::{UNSUPPORTED_FORMAT_ERROR, open_named_document};
+pub use save::{CsvProgressiveChunk, ForeignChart, ForeignSlide, ImportWarning, NewChartKind, Opened, SaveOptions, Source, open, open_blank_for_import, open_progressive, open_progressive_table_with, open_progressive_table_with_encoding, open_progressive_with, open_progressive_with_csv_encoding, open_progressive_with_options, table_change};
+
+/// Mark an imported pageless document (`.md`, `.eml`, `.html`, `.txt`) to open in Web Layout by default
+/// while keeping `view_mode_explicit = false` so saving to `.docx` writes Word's default `Print` view (K0261 R9 / R13 / D2).
+pub fn apply_pageless_default_view(opened: &mut Opened) {
+    if let Some(flow) = opened.presentation.flow.as_mut() {
+        let doc = std::sync::Arc::make_mut(flow);
+        doc.view_mode = ibis_doc_model::DocumentViewMode::Web;
+        doc.view_mode_explicit = false;
+        let updated = flow.clone();
+        if let Some(slide) = opened.presentation.slides.first_mut()
+            && let Some(shape) = slide.shapes.first_mut()
+            && let ibis_doc_model::ShapeKind::Page { document, .. } = &mut shape.kind
+        {
+            *document = updated;
+        }
+    }
+}
 pub use reader::script_pieces;
 pub use save::pptx_chart_data::{ChartData, SeriesRefs, bubble_refs_for_range, chart_from_data, sheet_chart_from_data, format_ref, grown_refs, parse_ref, quote_sheet, refs_for_new_chart, refs_for_range, preferred_series_columns, leading_line_is_time_axis, refs_range, scatter_refs_for_range, sheet_of, stock_refs_for_range};
 pub use svg_convert::convert_svg_to_shapes;
@@ -405,6 +437,7 @@ pub fn read(data: &[u8]) -> Result<Presentation, Error> {
     if let Some(format) = hwp::Format::detect(None, data) { return Ok(format.open(data)?.presentation); }
     if epub::is_epub(data) { return Ok(epub::open(data)?.presentation); }
     if uot::is_uot(data) { return Ok(uot::open(data)?.presentation); }
+    if wpd::is_wordperfect(data) { return Ok(wpd::open(data)?.presentation); }
     if is_jtd(data) { return Err(Error::new(JTD_MESSAGE)); }
     if is_opendocument(data) { return Err(Error::new(ODF_MESSAGE)); }
     if xls::is_bare_biff(data) { return Err(xls::bare_biff_error()); }
@@ -436,7 +469,7 @@ pub fn read(data: &[u8]) -> Result<Presentation, Error> {
 }
 
 /// The extensions of the text tables: workbooks (`Kind::from_extension`).
-pub const TEXT_TABLE_EXTENSIONS: &[&str] = &["csv", "tsv", "tab"];
+pub const TEXT_TABLE_EXTENSIONS: &[&str] = ibis_doc_model::document_types::TEXT_TABLE_EXTENSIONS;
 
 /// The kinds of document, as their files are named.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -449,21 +482,50 @@ pub enum Kind {
     Diagram,
 }
 
-impl Kind {
-    /// The kind a file's extension names (`pptx`, `xlsx`, `docx`, any case; `csv`, `tsv` and `tab` text tables are workbooks;
-    /// with macros `pptm`, `xlsm`, `docm`, opened and saved as they are
-    /// without running the macros).
-    pub fn from_extension(extension: &str) -> Option<Self> {
-        match extension.to_ascii_lowercase().as_str() {
-            "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" | "ppt" | "pps" | "pot" | "odp" | "otp" | "jhd" | "jhb" => Some(Kind::Presentation),
-            "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" | "ots" | "csv" | "tsv" | "tab" | "xltx" | "xltm" | "xlk" | "jsd" | "jst" | "dbf" | "mdb" | "accdb" | "mde" | "accde" | "mdbx" | "sqlite" | "sqlite3" | "db" | "parquet" | "arrow" | "ipc" | "feather" => Some(Kind::Workbook),
-            "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot" | "odt" | "ott" | "hwp" | "hwpx" | "epub" | "uot" | "wpd" | "wp6" | "jtd" | "jtt" | "jttc" | "oas" | "oa2" | "lawtext" | "dcm" | "dicom" | "json" | "xml" | "sd-jwt" | "mdoc" | "md" | "markdown" | "cin" | "dpx" | "exr" | "psd" | "tga" | "tif" | "tiff" | "jp2" | "j2k" | "j2c" | "jxl" | "heic" | "heif" | "dxf" | "sfc" | "p21" | "p2z" | "sfz" | "jww" | "las" | "laz" | "geojson" | "shp" | "kml" | "kmz" | "gpx" | "zip" | "eml" | "msg" | "mbox" | "dat" | "lzh" | "7z" | "etax" | "xtx" | "gml" | "citygml" | "ifc" | "idml" | "mpp" | "mpx" | "mspdi" | "xsn" | "pub" | "vsd" | "one" | "onepkg" | "onetoc2" | "pages" | "numbers" | "key" | "stl" | "obj" | "glb" | "ics" | "vcf" | "p7s" | "drawio" | "dio" | "bpmn" | "xbrl" | "tex" | "adoc" | "rst" | "ttf" | "otf" | "jsonld" | "jsonl" | "ndjson" | "yaml" | "yml" | "toml" | "ipynb" | "rdf" | "owl" | "ttl" | "nt" | "nq" | "trig" | "sql" | "age" => Some(Kind::Document),
-            "h5" | "hdf5" | "he5" => Some(Kind::Document),
-            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
-            "gpkg" => Some(Kind::Document),
-            "pdf" | "ofd" | "xps" | "oxps" | "xdw" | "xbd" | "vsdx" => Some(Kind::Pdf),
-            _ => None,
+impl From<ibis_doc_model::document_types::DocKind> for Kind {
+    fn from(k: ibis_doc_model::document_types::DocKind) -> Self {
+        match k {
+            ibis_doc_model::document_types::DocKind::Presentation => Kind::Presentation,
+            ibis_doc_model::document_types::DocKind::Workbook => Kind::Workbook,
+            ibis_doc_model::document_types::DocKind::Document => Kind::Document,
+            ibis_doc_model::document_types::DocKind::Pdf => Kind::Pdf,
+            ibis_doc_model::document_types::DocKind::Diagram => Kind::Diagram,
         }
+    }
+}
+
+impl From<Kind> for ibis_doc_model::document_types::DocKind {
+    fn from(k: Kind) -> Self {
+        match k {
+            Kind::Presentation => ibis_doc_model::document_types::DocKind::Presentation,
+            Kind::Workbook => ibis_doc_model::document_types::DocKind::Workbook,
+            Kind::Document => ibis_doc_model::document_types::DocKind::Document,
+            Kind::Pdf => ibis_doc_model::document_types::DocKind::Pdf,
+            Kind::Diagram => ibis_doc_model::document_types::DocKind::Diagram,
+        }
+    }
+}
+
+impl Kind {
+    /// The kind a file's extension names (delegates to the single table in `document_types`, K0189).
+    pub fn from_extension(extension: &str) -> Option<Self> {
+        ibis_doc_model::document_types::kind_from_extension(extension).map(Into::into)
+    }
+
+    /// The canonical extension of `self` (`"docx"`, `"xlsx"`, `"pptx"`, `"pdf"`, `"vsdx"`).
+    pub const fn own_extension(self) -> &'static str {
+        match self {
+            Kind::Document => ibis_doc_model::document_types::EXT_DOCX,
+            Kind::Workbook => ibis_doc_model::document_types::EXT_XLSX,
+            Kind::Presentation => ibis_doc_model::document_types::EXT_PPTX,
+            Kind::Pdf => ibis_doc_model::document_types::EXT_PDF,
+            Kind::Diagram => ibis_doc_model::document_types::EXT_VSDX,
+        }
+    }
+
+    /// Parse a canonical kind name (`"docx"`, `"xlsx"`, `"pptx"`, `"pdf"`, `"vsdx"`).
+    pub fn from_own_extension(ext: &str) -> Option<Self> {
+        ibis_doc_model::document_types::DocKind::from_own_extension(ext).map(Into::into)
     }
 
     /// The kind a file opens as, by its extension and the start of its bytes (`head`, `marp::HEAD_BYTES` are enough): a Markdown file whose front matter
@@ -471,7 +533,7 @@ impl Kind {
     /// the window shown while it loads, the icon of the recent files, the Web, the MCP server.
     pub fn of_file(extension: &str, head: &[u8]) -> Option<Self> {
         let kind = Self::from_extension(extension)?;
-        if kind == Kind::Document && matches!(extension.to_ascii_lowercase().as_str(), "md" | "markdown") && marp::is_marp(head) {
+        if kind == Kind::Document && ibis_doc_model::document_types::is_markdown(extension) && marp::is_marp(head) {
             return Some(Kind::Presentation);
         }
         Some(kind)
@@ -483,7 +545,7 @@ impl Kind {
         use std::io::Read;
         let extension = path.extension()?.to_str()?;
         let mut head = Vec::new();
-        if matches!(extension.to_ascii_lowercase().as_str(), "md" | "markdown")
+        if ibis_doc_model::document_types::is_markdown(extension)
             && let Ok(file) = std::fs::File::open(path)
         {
             let _ = file.take(marp::HEAD_BYTES as u64).read_to_end(&mut head);
@@ -493,14 +555,11 @@ impl Kind {
 
     /// Whether `extension` names a text table (`csv`, `tsv`, `tab`, any case): read as a table whatever its text looks like (#368).
     pub fn is_text_table_extension(extension: &str) -> bool {
-        TEXT_TABLE_EXTENSIONS.iter().any(|t| extension.eq_ignore_ascii_case(t))
+        ibis_doc_model::document_types::is_text_table(extension)
     }
 
     /// The extensions of the files that can be opened (what `from_extension` knows), for the file dialog.
-    pub const OPENABLE_EXTENSIONS: &[&str] = &[
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
-        "gpkg",
-        "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot", "odp", "otp", "xlsx", "xlsm", "xlsb", "xls", "ods", "ots", "csv", "tsv", "tab", "xltx", "xltm", "xlk", "jsd", "jst", "dbf", "mdbx", "sqlite", "sqlite3", "db", "parquet", "arrow", "ipc", "feather", "docx", "docm", "dotx", "dotm", "doc", "dot", "odt", "ott", "hwp", "hwpx", "epub", "uot", "wpd", "wp6", "jtd", "jtt", "jttc", "oas", "oa2", "lawtext", "dcm", "dicom", "json", "xml", "sd-jwt", "mdoc", "md", "markdown", "pdf", "ofd", "xps", "oxps", "xdw", "xbd", "vsdx", "cin", "dpx", "exr", "psd", "tga", "tif", "tiff", "jp2", "j2k", "j2c", "jxl", "heic", "heif", "dxf", "sfc", "p21", "p2z", "sfz", "jww", "las", "laz", "geojson", "shp", "kml", "kmz", "gpx", "zip", "h5", "hdf5", "he5", "jhd", "jhb", "eml", "msg", "mbox", "dat", "lzh", "7z", "mdb", "accdb", "mde", "accde", "etax", "xtx", "gml", "citygml", "ifc", "idml", "mpp", "mpx", "mspdi", "xsn", "pub", "vsd", "one", "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb", "ics", "vcf", "p7s", "drawio", "dio", "bpmn", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "jsonld", "jsonl", "ndjson", "yaml", "yml", "toml", "ipynb", "rdf", "owl", "ttl", "nt", "nq", "trig", "sql", "age"];
+    pub const OPENABLE_EXTENSIONS: &[&str] = ibis_doc_model::document_types::OPENABLE_EXTENSIONS;
 
     /// The kind of document contained in `presentation`.
     pub fn of(presentation: &Presentation) -> Self {
@@ -518,36 +577,37 @@ impl Kind {
     }
 
     /// Whether the app draws the first page of a file of this kind as a picture (`ibisOffice.exe --export png --range 1`): what Explorer's thumbnail and preview handler asks for
-    /// (K0185). Every kind does now (measured on Windows 2026-12-06: a file of each reader drew its first page); a kind that cannot says so here, and the settings page then has no
-    /// thumbnail or preview cell for it (`document_types::draws_first_page`).
+    /// (K0185).
     pub fn draws_first_page(self) -> bool {
-        match self {
-            Kind::Presentation | Kind::Workbook | Kind::Document | Kind::Pdf | Kind::Diagram => true,
-        }
+        ibis_doc_model::document_types::DocKind::from(self).draws_first_page()
     }
 
     /// Whether `extension` names a file with macros (`docm`, `xlsm`, `pptm`, `ppsm`, `potm`).
     pub fn has_macros(extension: &str) -> bool {
-        matches!(extension.to_ascii_lowercase().as_str(), "docm" | "xlsm" | "pptm" | "ppsm" | "potm")
+        ibis_doc_model::document_types::has_macros(extension)
     }
 }
 
 /// Whether `extension` names a PowerPoint slide show (`ppsx` or `ppsm`).
 pub fn is_slideshow(extension: &str) -> bool {
-    matches!(extension.to_ascii_lowercase().as_str(), "ppsx" | "ppsm")
+    ibis_doc_model::document_types::is_slideshow(extension)
 }
 
-/// Whether `extension` names an Office template (`potx`, `potm`, `xltx`, `xltm`, `dotx`, `dotm`, `crtx`).
+/// Whether `extension` names a document, workbook or presentation template (`potx`, `potm`, `xltx`, `xltm`, `dotx`, `dotm`, `crtx`, and older/ODF templates `dot`, `pot`, `ott`, `otp`, `ots`; K0173 D1).
 pub fn is_template(extension: &str) -> bool {
-    matches!(extension.to_ascii_lowercase().as_str(), "potx" | "potm" | "xltx" | "xltm" | "dotx" | "dotm" | "crtx")
+    ibis_doc_model::document_types::is_template(extension)
 }
 
 /// Whether `extension` names an Office chart template (`crtx`).
 pub fn is_chart_template(extension: &str) -> bool {
-    extension.eq_ignore_ascii_case("crtx")
+    ibis_doc_model::document_types::is_chart_template(extension)
 }
 
-pub use blank::{blank_file, blank_file_for, blank_markdown_file};
+pub use blank::{
+    LocaleDefaults, MarkdownFonts, TargetOs, blank_file, blank_file_for, blank_file_for_locale,
+    blank_markdown_file, blank_markdown_file_for_locale, blank_markdown_file_for_locale_and_os,
+    markdown_default_fonts,
+};
 pub use ppt::dump as ppt_dump;
 pub use ppt_write::to_pptx as ppt_to_pptx;
 pub use xlsb::to_xlsx as xlsb_to_xlsx;

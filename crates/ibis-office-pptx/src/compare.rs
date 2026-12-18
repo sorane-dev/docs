@@ -208,10 +208,33 @@ pub(crate) fn compare_presentations(orig: &Presentation, rev: &Presentation) -> 
 impl BaseEditor {
     /// 校閲 > プレゼンテーションの比較: ファイル選択ダイアログを開いて比較を実行
     pub(crate) fn pick_compare_presentation_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_file_bytes(Some(crate::shell::i18n::text("_shell.open")), vec!["pptx".into()], window, cx, |this, name, data, _, cx| {
-            let label = std::path::Path::new(&name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
-            this.compare_presentation_with_bytes(label, &data, cx);
-        });
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                filters: crate::shell::open_filters::subset_filters("file.open-filter.subset.presentation-compare", ibis_formats::document_types::PickerSubset::PresentationCompare),
+                multiple: false,
+                prompt: Some(crate::shell::i18n::text("_shell.open")),
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else { return };
+                let Some(path) = paths.into_iter().next() else { return };
+                this.update(cx, |this, cx| this.compare_presentation_with_file(&path, cx)).ok();
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let exts = ibis_formats::document_types::subset_extensions(ibis_formats::document_types::PickerSubset::PresentationCompare)
+                .iter()
+                .map(|ext| (*ext).to_string())
+                .collect();
+            self.pick_file_bytes(Some(crate::shell::i18n::text("_shell.open")), exts, window, cx, |this, name, data, _, cx| {
+                let label = std::path::Path::new(&name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
+                this.compare_presentation_with_bytes(label, &data, cx);
+            });
+        }
     }
 
     /// 比較対象のプレゼンテーション ファイルを読み込んで差分を解析
@@ -233,7 +256,7 @@ impl BaseEditor {
             cx.notify();
             return;
         }
-        let rev = ibis_odf::read(data).ok();
+        let rev = ibis_odf::read_for_locale(data, crate::shell::i18n::language().code()).ok();
         let Some(rev_pres) = rev else {
             self.status = Some(text("pptx.compare.cannot-read").into());
             cx.notify();

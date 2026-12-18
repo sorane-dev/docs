@@ -26,3 +26,8 @@ slh-dsa = "0.2"
 
 [dev-dependencies]
 rand_chacha = "0.3"
+
+[[test]]
+name = "issue433_e2e"
+path = "tests/issue433_e2e.rs"
+harness = false

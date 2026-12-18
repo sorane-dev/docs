@@ -36,6 +36,7 @@ pub(crate) mod egov_law_client;
 pub mod mobile_google;
 pub mod ai_tools;
 pub mod external;
+pub mod external_resources;
 pub mod app_hooks;
 #[cfg(headless_export)]
 pub mod headless;
@@ -64,7 +65,7 @@ pub mod dib_picture;
 pub mod native_shape_clipboard;
 pub mod spelling;
 pub mod grammar;
-#[cfg(all(headless_export, target_os = "macos"))]
+#[cfg(headless_export)]
 pub(crate) mod svg_pdf;
 #[cfg(headless_export)]
 pub(crate) mod svg_emf;
@@ -73,6 +74,7 @@ pub mod pdf_picture;
 pub mod caret;
 pub mod gesture;
 pub mod document_memory;
+pub mod tab_document;
 mod document_compare;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub mod git_workspace;
@@ -129,6 +131,7 @@ pub mod comments;
 pub mod front;
 #[cfg(not(target_family = "wasm"))]
 pub mod open_guard;
+pub mod open_filters;
 pub mod chrome;
 pub mod links;
 pub mod markdown_split;
@@ -344,12 +347,27 @@ pub(crate) mod test_env;
 #[cfg(test)]
 #[path = "tests/k0195_web_request.rs"]
 mod k0195_web_request_tests;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "tests/issue232_linux_trust.rs"]
+mod issue232_linux_trust_tests;
 #[cfg(test)]
 #[path = "tests/k0206_send_limit_words.rs"]
 mod k0206_send_limit_words_tests;
 #[cfg(test)]
 #[path = "tests/k0207_ai_panel_words.rs"]
 mod k0207_ai_panel_words_tests;
+#[cfg(test)]
+#[path = "tests/k0248_tool_limit_words.rs"]
+mod k0248_tool_limit_words_tests;
+#[cfg(test)]
+#[path = "tests/k0249_ai_panel_words.rs"]
+mod k0249_ai_panel_words_tests;
+#[cfg(test)]
+#[path = "tests/k0250_gemini_tool_config.rs"]
+mod k0250_gemini_tool_config_tests;
+#[cfg(test)]
+#[path = "tests/k0262_gemini_thought_signature.rs"]
+mod k0262_gemini_thought_signature_tests;
 pub mod sidebars;
 pub mod a11y_canvas;
 pub mod draw_menu;

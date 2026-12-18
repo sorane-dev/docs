@@ -84,39 +84,17 @@ pub use sorane_mark_bridge::{
 };
 pub mod roundtrip;
 
-/// The HTML of a text as a reader sees it: whitespace does not matter outside `<pre>` (a soft line break is a space), and between tags.
-#[doc(hidden)]
-pub fn normalised_html(text: &str) -> String {
-    use pulldown_cmark::{Options, Parser, html};
-    let mut out = String::new();
-    html::push_html(&mut out, Parser::new_ext(text, Options::empty()));
-    let mut normalised = String::new();
-    let mut rest = out.as_str();
-    while !rest.is_empty() {
-        let (flow, pre, after) = match rest.find("<pre") {
-            Some(start) => match rest[start..].find("</pre>") {
-                Some(end) => (&rest[..start], &rest[start..start + end + 6], &rest[start + end + 6..]),
-                None => (&rest[..start], &rest[start..], ""),
-            },
-            None => (rest, "", ""),
-        };
-        let mut previous_space = false;
-        for c in flow.chars() {
-            if c.is_whitespace() {
-                if !previous_space {
-                    normalised.push(' ');
-                }
-                previous_space = true;
-            } else {
-                normalised.push(c);
-                previous_space = false;
-            }
-        }
-        normalised.push_str(pre);
-        rest = after;
+/// What a picture held in the text itself (a `data:` URI; a picture of a book, which the EPUB reader writes as one) is taken as, or `None` when it is refused (K0188 T10): a raster's
+/// bytes have to start as one, and the size they declare has to be inside `image_limit`. The size is the one the decoders would read, or the one in the header when they cannot read it.
+/// One that declares no size at all is kept, as a picture in a .docx is (`image_limit::bytes_within`): no decoder here makes pixels of it, and the saved document still has the picture
+/// for a program that can.
+pub(crate) fn embedded_image_format(bytes: &[u8], format: MediaFormat) -> Option<MediaFormat> {
+    if !matches!(format, MediaFormat::Png | MediaFormat::Jpeg | MediaFormat::Gif | MediaFormat::Bmp | MediaFormat::Webp) {
+        return Some(format);
     }
-    // A space next to a tag is not told from none.
-    normalised.replace("> ", ">").replace(" <", "<")
+    let sniffed = crate::eml_fetch::sniff_raster_media_format(bytes)?;
+    let size = crate::image_limit::declared_size(bytes).or_else(|| infer_image_dimensions_px(bytes, sniffed));
+    size.is_none_or(|(w, h)| crate::image_limit::within(w, h)).then_some(sniffed)
 }
 
 /// Same as [`normalised_html`] with GFM extensions (tables, strikethrough, tasklists, footnotes) enabled.
@@ -253,14 +231,14 @@ use ibis_doc_model::latex::parse_latex;
 use ibis_doc_model::{
     AxisKind, Block, BorderStyle, CellDirection, Chart, ChartGroup, ChartText, ChartTitle, ChartType,
     Comment, DataLabels, DocProperties, EMU_PER_INCH, EMU_PER_MM, EMU_PER_POINT as EMU_PER_PT,
-    EMU_PER_PX, EmphasisMark, Emu, EmuRect, EmuSize, Fill, FlowAlign, FlowBorder, FlowCell,
-    FlowDocument, FlowParagraph, FlowPos, FlowRow, FlowRun, FlowRunKind, FlowRunStyle, FlowStyle,
-    FlowStyles, FlowTable, Grouping, LineHeight, LineNumberRestart, LineNumbers, Link, LabelPosition,
-    LegendPosition, ListRef, Media, MediaFormat, MediaId, Note, Number, PageSetup, ParaFormat,
-    ParagraphSpacingPreset, PictureLook, Presentation, Revision, RevisionKind, Rgb, RowHeight,
-    RubyAlign, RunFormat, Series, Shape, ShapeId, ShapeKind, Side, StyleKind, StyleSetPreset,
-    TableLook, TableStyleRef, UnitlessLength, VerticalMerge, VerticalPosition, Watermark,
-    parse_length_emu,
+    EMU_PER_PX, EmphasisMark, Emu, EmuRect, EmuSize, ExternalResourceRef, Fill, FlowAlign,
+    FlowBorder, FlowCell, FlowDocument, FlowParagraph, FlowPos, FlowRow, FlowRun, FlowRunKind,
+    FlowRunStyle, FlowStyle, FlowStyles, FlowTable, Grouping, LabelPosition, LegendPosition,
+    LineHeight, LineNumberRestart, LineNumbers, Link, ListRef, Media, MediaFormat, MediaId, Note,
+    Number, PageSetup, ParaFormat, ParagraphSpacingPreset, PictureLook, Presentation, Revision,
+    RevisionKind, Rgb, RowHeight, RubyAlign, RunFormat, Series, Shape, ShapeId, ShapeKind, Side,
+    StyleKind, StyleSetPreset, TableLook, TableStyleRef, UnitlessLength, VerticalMerge,
+    VerticalPosition, Watermark, parse_length_emu,
 };
 
 use crate::save::pptx_new_chart::NewChartKind;
@@ -554,21 +532,43 @@ pub fn read_markdown(data: &[u8]) -> Result<Presentation, Error> {
 /// Open a Markdown file as every way of opening one does: a Marp deck (`marp::is_marp`, GitHub #404) as a presentation, any other as a document
 /// ([`open_markdown_with_base_dir`]). Its pictures are read from `base_dir`.
 pub fn open_markdown_file(data: Vec<u8>, base_dir: Option<&std::path::Path>) -> Result<Opened, Error> {
+    open_markdown_file_for_locale(data, base_dir, "ja")
+}
+
+/// As [`open_markdown_file`], with the non-Marp document base tailored to UI `locale` (#434).
+pub fn open_markdown_file_for_locale(data: Vec<u8>, base_dir: Option<&std::path::Path>, locale: &str) -> Result<Opened, Error> {
     if crate::marp::is_marp(&data) {
         return crate::marp::open(&data, base_dir);
     }
-    open_markdown_with_base_dir(data, base_dir)
+    let mut opened = open_markdown_with_base_dir_for_locale(data, base_dir, locale)?;
+    crate::apply_pageless_default_view(&mut opened);
+    Ok(opened)
 }
 
 /// Open a Markdown document with a `.docx`-backed [`crate::Source`] so it can be edited and saved
 /// either back to `.md` or directly to `.docx` (preserving native charts, math, tables, footnotes, comments, and page setup).
 pub fn open_markdown(data: Vec<u8>) -> Result<Opened, Error> {
-    open_markdown_with_base_dir(data, None)
+    open_markdown_with_base_dir_for_locale(data, None, "ja")
+}
+
+/// As [`open_markdown`], with the blank document base tailored to UI `locale` (#434).
+pub fn open_markdown_for_locale(data: Vec<u8>, locale: &str) -> Result<Opened, Error> {
+    open_markdown_with_base_dir_for_locale(data, None, locale)
 }
 
 /// Open a Markdown document resolving relative image paths against `base_dir` (when provided).
 pub fn open_markdown_with_base_dir(data: Vec<u8>, base_dir: Option<&std::path::Path>) -> Result<Opened, Error> {
     open_markdown_with_design_system_dirs(data, base_dir, None)
+}
+
+/// Open a Markdown document resolving relative image paths against `base_dir`, using the blank
+/// document base for UI `locale` (#434).
+pub fn open_markdown_with_base_dir_for_locale(
+    data: Vec<u8>,
+    base_dir: Option<&std::path::Path>,
+    locale: &str,
+) -> Result<Opened, Error> {
+    open_markdown_flow_for_locale(data, base_dir, None, MarkdownTarget::Document, locale)
 }
 
 /// Open a Markdown document resolving relative image paths and project design systems against `base_dir`,
@@ -603,31 +603,15 @@ fn preprocess_extended_markdown(
     let mut owned: Option<String> = sorane_mark_bridge::preprocess_publication_edition(raw_text, base_dir)
         .or_else(|| tech_slides::prepare_markdown_for_handout_docx(raw_text));
 
-    // Pass A: OSS dialects (Docusaurus/VitePress/Zenn), <kbd>, and :::answer/:::instructor-only manual_profile
+    // Pass A: Sorane <kbd> keycaps and training-manual blocks (:::answer / :::instructor-only with manual_profile).
+    // Standard OSS alert containers (:::info/tip/warning/danger/caution/note/message),
+    // BibTeX citations, and Quarto cross-references are handled upstream by `ext::preprocess_markdown`.
     {
         let cur = owned.as_deref().unwrap_or(raw_text);
-        let has_oss_or_manual = cur.contains("<kbd>")
-            || cur.contains(":::info")
-            || cur.contains(":::tip")
-            || cur.contains(":::warning")
-            || cur.contains(":::danger")
-            || cur.contains(":::caution")
-            || cur.contains(":::message")
-            || cur.contains(":::answer")
-            || cur.contains(":::instructor-only")
-            || cur
-                .lines()
-                .any(|l| {
-                    let lt = l.trim();
-                    lt == ":::note" || lt.starts_with(":::note ")
-                });
-        if has_oss_or_manual {
+        if cur.contains("<kbd>") || cur.contains(":::answer") || cur.contains(":::instructor-only") {
             let profile = extract_simple_frontmatter_str(cur, "manual_profile");
             let res = oss_manual::normalize_markdown_dialects(cur, profile.as_deref());
-            if res.containers_converted > 0
-                || res.keycaps_converted > 0
-                || res.training_blocks_processed > 0
-            {
+            if res.keycaps_converted > 0 || res.training_blocks_processed > 0 {
                 owned = Some(res.markdown);
             }
         }
@@ -641,39 +625,6 @@ fn preprocess_extended_markdown(
             security_blocks::preprocess_security_markdown_with_audience(cur, audience.as_deref())
         {
             owned = Some(sec_md);
-        }
-    }
-
-    // Pass B: Academic BibTeX (inline ```bibtex or frontmatter bibliography:) + Quarto cross-references
-    {
-        let cur = owned.as_deref().unwrap_or(raw_text);
-        let bib_rel = extract_simple_frontmatter_str(cur, "bibliography");
-        let ext_bib = bib_rel.as_deref().and_then(|rel| {
-            let p = std::path::Path::new(rel);
-            if p.components()
-                .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir))
-            {
-                return None;
-            }
-            base_dir.and_then(|dir| std::fs::read_to_string(dir.join(p)).ok())
-        });
-        let has_academic = ext_bib.is_some()
-            || cur.contains("```bibtex")
-            || cur.contains("```bib\n")
-            || cur.contains("```bib\r")
-            || cur.contains("{#fig:")
-            || cur.contains("{#tbl:")
-            || cur.contains("{#eq:")
-            || cur.contains("{#sec:");
-        if has_academic {
-            let res = academic::process_academic_markdown(cur, ext_bib.as_deref(), None);
-            if res.citations_resolved > 0
-                || res.crossrefs_resolved > 0
-                || res.bib_entries_loaded > 0
-                || res.markdown != cur
-            {
-                owned = Some(res.markdown);
-            }
         }
     }
 
@@ -698,6 +649,16 @@ fn open_markdown_flow(
     system_design_systems_dir: Option<&std::path::Path>,
     target: MarkdownTarget,
 ) -> Result<Opened, Error> {
+    open_markdown_flow_for_locale(data, base_dir, system_design_systems_dir, target, "ja")
+}
+
+fn open_markdown_flow_for_locale(
+    data: Vec<u8>,
+    base_dir: Option<&std::path::Path>,
+    system_design_systems_dir: Option<&std::path::Path>,
+    target: MarkdownTarget,
+    locale: &str,
+) -> Result<Opened, Error> {
     let raw_text = std::str::from_utf8(&data).map_err(|_| Error::new("Markdown ファイルが UTF-8 ではありません"))?;
     let raw_text = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text);
     let preprocessed_buf = preprocess_extended_markdown(raw_text, base_dir);
@@ -711,9 +672,9 @@ fn open_markdown_flow(
         .and_then(|path| std::fs::read(path).ok());
     let base_bytes = match base_docx_bytes {
         Some(bytes) => bytes,
-        None => crate::blank::blank_markdown_file()?,
+        None => crate::blank::blank_markdown_file_for_locale(locale)?,
     };
-    let mut opened = crate::save::open(base_bytes)?;
+    let mut opened = crate::save::open_blank_for_import(base_bytes)?;
     let baseline_pres = opened.presentation.clone();
     let mut doc = (**opened
         .presentation
@@ -723,10 +684,12 @@ fn open_markdown_flow(
     .clone();
 
     let mut media_list: Vec<Media> = opened.presentation.media.clone();
+    let mut external_resources: Vec<ExternalResourceRef> = Vec::new();
     let (source_map, ds_theme) = parse_markdown_into(
         text,
         &mut doc,
         &mut media_list,
+        &mut external_resources,
         Some(&opened.source),
         Some(&baseline_pres),
         base_dir,
@@ -737,6 +700,7 @@ fn open_markdown_flow(
     let page_size = doc.page.size;
     let document = Arc::new(doc);
     opened.presentation.media = media_list;
+    opened.presentation.external_resources = external_resources;
     opened.presentation.slide_size = page_size;
     if let Some(theme) = ds_theme {
         opened.presentation.theme_colors = theme.theme_colors;
@@ -802,10 +766,12 @@ pub fn reparse_markdown_document_with_source_map(
     doc.view_mode = current_doc.view_mode;
     doc.interaction_mode = current_doc.interaction_mode;
 
+    let mut external_resources: Vec<ExternalResourceRef> = Vec::new();
     let (source_map, _) = parse_markdown_into(
         text,
         &mut doc,
         media,
+        &mut external_resources,
         source.or(Some(&opened.source)),
         baseline_pres.or(Some(&fallback_baseline)),
         base_dir,
@@ -849,6 +815,7 @@ pub fn parse_markdown_fragment_blocks(
         doc_date: None,
         has_explicit_footer: false,
         media,
+        external_resources: None,
         source: None,
         baseline_pres: None,
         base_dir: None,
@@ -879,7 +846,7 @@ pub fn export_blocks_to_markdown(
         if prev_was_list && !is_list && !starts_tight_item_quote(block) && !starts_tight_list_continuation(block) && !starts_item_table(block) && !out.ends_with("\n\n") {
             out.push('\n');
         }
-        serialize_block(block, doc, media, &comments_by_id, &mut out, &mut Vec::new());
+        serialize_block(block, doc, media, &comments_by_id, &mut out, &mut Vec::new(), false, None);
         finish_markdown_quote(block, blocks.get(index + 1), &mut out);
         prev_was_list = is_list;
     }
@@ -1902,8 +1869,29 @@ fn export_workbook_markdown_with_positions(
 
 
 mod anchors;
+mod ext;
 mod guard;
 mod hidden;
+mod html;
+pub use html::IMG_FALLBACK_COLOR;
+mod migrate;
+
+/// Fetch an external HTTP(S) image referenced by a Markdown `<img src="https://...">` using the shared
+/// `eml_fetch` safety pipeline (SSRF protection, per-hop redirect validation, size/MIME/pixel-limit guards; K0188 R5-6 / T12).
+pub fn fetch_markdown_external_image_with_transport(
+    url: &str,
+    limits: crate::eml_fetch::FetchLimits,
+    transport: &dyn crate::eml_fetch::HttpHopTransport,
+) -> Result<crate::eml_fetch::FetchedImage, String> {
+    let normalized = html::normalize_external_img_url(url)
+        .ok_or_else(|| format!("unsupported external image URL scheme: {url}"))?;
+    crate::eml_fetch::fetch_external_image_with_transport(&normalized, limits, transport)
+}
+
+pub use migrate::{
+    ExportedAsset, MarkdownCompareOptions, StructuredMarkdownOptions, StructuredMarkdownOutput,
+    TrackChangesMode, compare_markdown_to_docx, export_structured_markdown,
+};
 
 mod block_parser;
 mod chart;
@@ -1953,3 +1941,9 @@ pub(crate) use serializer::write_named_fence;
 
 #[cfg(test)]
 mod tests;
+
+/// The HTML of a Markdown text with whitespace outside `<pre>` made one space: what the CommonMark guard and the CommonMark test compare.
+#[doc(hidden)]
+pub fn normalised_html(markdown: &str) -> String {
+    guard::normalised_html(markdown)
+}

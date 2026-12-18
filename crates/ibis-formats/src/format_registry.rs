@@ -981,13 +981,13 @@ const ARCHIVE: FormatDesc = FormatDesc {
 
 const EMAIL: FormatDesc = FormatDesc {
     id: "email",
-    extensions: &["eml", "msg", "mbox", "dat"],
+    extensions: &["msg", "mbox", "dat"],
     mime_by_ext: &[],
     web_open: false,
-    sniff: Some(crate::email::is_email),
+    sniff: Some(crate::email::is_legacy_email),
     extract: Some(ExtractHow::ExtOrSniff(crate::email::to_markdown)),
     svg: None,
-    preview: Some(PreviewHow::MarkdownOnly(crate::email::is_email, crate::email::to_markdown)),
+    preview: Some(PreviewHow::MarkdownOnly(crate::email::is_legacy_email, crate::email::to_markdown)),
 };
 
 const CALS_XML: FormatDesc = FormatDesc {

@@ -889,7 +889,7 @@ pub(super) fn convert_flow_paragraph(
                     },
                 });
             }
-            FlowRunKind::Math { math, display } => {
+            FlowRunKind::Math { math, display, .. } => {
                 let linear = math.linear();
                 let plain = if linear.is_empty() {
                     math.run_text()

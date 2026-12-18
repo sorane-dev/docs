@@ -77,8 +77,14 @@ pub fn is_mbox(data: &[u8]) -> bool {
         && (text.contains("\nFrom:") || text.contains("\nSubject:") || text.contains("\r\nSubject:"))
 }
 
+/// Legacy email containers handled by this module (TNEF `winmail.dat`, Outlook `.msg`, `.mbox`).
+/// RFC 5322 `.eml` files are handled by [`crate::eml`].
+pub fn is_legacy_email(data: &[u8]) -> bool {
+    is_tnef(data) || is_msg(data) || is_mbox(data)
+}
+
 pub fn is_email(data: &[u8]) -> bool {
-    is_tnef(data) || is_eml(data) || is_msg(data) || is_mbox(data)
+    is_legacy_email(data) || is_eml(data)
 }
 
 pub fn parse(data: &[u8]) -> Result<ParsedEmail, Error> {

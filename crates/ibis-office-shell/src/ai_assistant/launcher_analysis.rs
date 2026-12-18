@@ -16,7 +16,7 @@ impl BaseEditor {
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
-                extensions: Vec::new(),
+                filters: Vec::new(),
                 multiple: true,
                 prompt: Some("チャットに添付するファイルを選択".into()),
             });
@@ -552,12 +552,12 @@ impl BaseEditor {
         self.show_new(opened, crate::file_actions::next_new_file_name(kind), window, cx);
         self.set_file_path(None);
         self.open_ai_assistant_panel(window, cx);
+        let file_id = self.file_id;
         if let Some(panel) = self.ai_assistant.as_mut() {
-            panel.analysis_sources = Some((self.file_id, vec![path.clone()]));
+            panel.analysis_sources = Some((file_id, vec![path.clone()]));
             panel.json_lines_fields = None;
             panel.json_lines_preview = None;
         }
-        let file_id = self.file_id;
         let baseline = self.document.presentation().clone();
         let Some(sheet) = baseline.workbook.as_ref().and_then(|book| book.sheets.first()) else { return };
         let json_lines = path.extension().is_some_and(|ext| {
@@ -962,7 +962,13 @@ impl BaseEditor {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            extensions: ibis_doc_service::DATASET_EXTENSIONS.iter().map(|ext| ext.to_string()).collect(),
+            filters: vec![
+                gpui_kit::PathFilter {
+                    label: "データセット".into(),
+                    extensions: ibis_doc_service::DATASET_EXTENSIONS.iter().map(|ext| ext.to_string()).collect(),
+                },
+                crate::open_filters::all_files_filter(),
+            ],
             multiple: true,
             prompt: Some("分析する CSV・Parquet・Arrow IPC・JSON Lines・Avro・SQLite・Access・ESE・Outlook・ログファイルを選択".into()),
         });
@@ -993,13 +999,19 @@ impl BaseEditor {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT_PICK: AtomicU64 = AtomicU64::new(1);
 
+        let file_id = self.file_id;
         let Some(review) = self.ai_assistant.as_mut().and_then(|panel| panel.assistant_review.as_mut()) else { return };
         let request = NEXT_PICK.fetch_add(1, Ordering::Relaxed);
-        let file_id = self.file_id;
         review.check_binding_request = request;
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true, directories: false, multiple: false,
-            extensions: ibis_doc_service::DATASET_EXTENSIONS.iter().map(|ext| ext.to_string()).collect(),
+            filters: vec![
+                gpui_kit::PathFilter {
+                    label: "データセット".into(),
+                    extensions: ibis_doc_service::DATASET_EXTENSIONS.iter().map(|ext| ext.to_string()).collect(),
+                },
+                crate::open_filters::all_files_filter(),
+            ],
             prompt: Some("この入力に使うファイルを選択".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -1024,13 +1036,13 @@ impl BaseEditor {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT_TRIAL: AtomicU64 = AtomicU64::new(1);
 
+        let file_id = self.file_id;
         let Some(panel) = self.ai_assistant.as_mut() else {
             return;
         };
         let Some(review) = panel.assistant_review.as_mut() else {
             return;
         };
-        let file_id = self.file_id;
         if review.turn.file_id != file_id
             || review
                 .check_trial

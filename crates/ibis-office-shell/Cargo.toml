@@ -90,7 +90,7 @@ encoding_rs = "0.8"
 sha2 = "0.10"
 time = "0.3"
 tempfile = "3"
-image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg", "tiff", "bmp"] }
 ring = "0.17"
 same-file = "1"
 ibis-office-updater = { path = "../ibis-office-updater" }
