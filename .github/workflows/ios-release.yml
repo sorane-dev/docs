@@ -38,8 +38,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  wait-for-apple-runner:
+    name: Wait for Apple runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Wait for available xcode-27 runner slot
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CURRENT_WORKFLOW_PRIORITY: '2'
+        run: node scripts/wait-for-apple-runner.mjs
+
   ios-build:
     name: iOS / iPadOS App Store (arm64)
+    needs: wait-for-apple-runner
     runs-on: xcode-27
     timeout-minutes: 90
     outputs:
