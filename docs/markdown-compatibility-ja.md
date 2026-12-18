@@ -22,6 +22,7 @@ Markdownの拡張は、次の方針で選びます。拡張を追加するとき
 | [MyST Markdown](https://mystmd.org/guide/syntax-overview) | Word互換の見出し・数式ラベル、表示名付き `{ref}` の同一文書内リンク、コードフェンス・コロンフェンス内の単一段落の基本admonition | コードフェンスとコロンフェンスの図は画像・代替テキスト・単一段落のキャプション・Word互換ラベルを取り込む。自動参照番号、引用、プロジェクトの参照解決は未対応。 |
 | [Obsidian内部リンク](https://obsidian.md/help/links) と [callouts](https://obsidian.md/help/callouts) | 文書内Wikiリンク、開いたフォルダー内の別ファイル・見出しへのWikiリンク（大文字小文字無視・`aliases`・Vault内の近傍優先解決・未作成Wikiリンクの新規作成）、基本callout、原稿相対およびObsidian Vault内の画像埋め込み（`attachmentFolderPath`・Vault内探索） | Assistantのフォルダー参照は別ノートを名前またはルート基準のパスで引ける。フォルダーペインは階層ツリー表示・本文検索モード・同一ウィンドウ内の戻る／進む履歴を持ち、`.obsidian/` があるフォルダーは `.git` 併存時もフォルダーペインを優先し、ヘッダーからGitビューへ切り替えられる。ノート埋め込み、折りたたみは未対応。 |
 | [Marpit](https://marpit.marp.app/markdown) と [Marp Core](https://github.com/marp-team/marp-core/blob/main/docs/markdown.md) | スライド分割（ATX見出しの `headingDivider` を含む）、標準サイズ、発表者ノート、編集可能なページ番号のPPTX変換 | CSSテーマ、背景、元原稿への編集差分反映は未対応。 |
+| `sorane-mark` 0.5.0 | OSCAL・CSAF・SLSA・Akoma Ntoso・CSVW・JSON-LD・Arazzo（表/SVG図）・OpenSLO・CloudEvents・A2A Card・MCP Tools・AI BOM・`amendment`・`k8s preview`・`regex preview`・`qr transparent=`・HTML構文強調（`highlight_code`/`dual_theme`）・AI-Ready Markdown・`llms.txt` / `llms-full.txt`・`LintProfile`（`gov-accessible`/`agent-skill`/`madr`）・SARIF 2.1.0・自動修正・184フェンス補完/Hover | 純粋 Rust の構文・SVG・仕様表変換（OSCAL 等 12 種や `amendment` は DOCX ネイティブ仕様表、Arazzo 図と Regex 図と QR 透過は SVG/画像として埋め込み・往復保持）。CLI/MCP/デスクトップエディタで共通利用する。 |
 | [Mermaid](https://mermaid.js.org/) と [ZenUML](https://zenuml.com/docs/) | 図種別の描画、対応するグラフのOffice変換、対応する図ソースの再出力 | 図種と個別構文の対応は[構文リファレンス](markdown-reference-ja.md#mermaid)を参照。 |
 | [Lawtext](https://github.com/yamachig/Lawtext) と [法令標準XML](https://laws.e-gov.go.jp/file/XMLSchemaForJapaneseLaw_v3.xsd) | 法令構造の変換と、元XMLへの限定的な編集反映 | 法令XMLを原本とし、対応を確認できない編集は診断で知らせる。 |
 | [OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md) と [YAML 1.2.2](https://yaml.org/spec/1.2.2/) | ローカルのフォルダーで知識項目の認識、種類・タグによる絞り込み、信頼状態・鮮度の表示、参照元を指定した相対・ルート基準パスの解決 | 複数行のYAML値の編集は対象外。 |
@@ -134,6 +135,7 @@ CommonMark の公式例と比較する場合は、ibisOffice で読み込んだ�
 Setext 見出しは編集可能な見出しとして読み込み、書き戻し時は ATX 記法（`#` または `##`）を使う。通常の番号付きリストでは先頭項目の番号を保持する。段落途中の行にある `14.` などは本文として扱い、リスト項目間の空行は書き戻す。文書直下と引用内では、字下げコードを本文の空白を保ったままコードフェンスに書き戻す。見出し・段落・通常のコードブロックからなる引用は、各ブロックを引用内に保つ。通常のコードフェンスでは、短い言語名（`python` や `C++` など）と本文を保持する。リスト項目の継続段落、字下げコード、通常のコードフェンスは、親項目の下に字下げして書き戻す。コードフェンスの短い言語名も保持する。段落・見出し・対応する HTML やコードを含む引用の入れ子は、8階層まで引用の深さと区切りを保つ。引用内の箇条書きと通常の番号付きリストは、開始番号・入れ子・項目間の空行を保持する。リスト項目内で始まる引用も、段落・対応する HTML・引用の入れ子を親項目の中に保つ。リスト項目内や引用内の GFM 表は編集可能な表として読み込む。見出し行・セル内容・列揃えを保持し、元のリスト項目や引用の階層に書き戻す。リスト項目内の引用にある表も、項目の字下げと引用の深さを保持する。
 
 - `cargo test -p ibis-formats --lib markdown::tests` で構文とOffice変換の回帰を確認する。
+- `cargo test -p ibis-formats --lib sorane_mark_bridge` と `cargo test -p ibis-office-shell --lib sorane_mark_lsp` で `sorane-mark` 0.5.0 の構文・仕様表・AI出力・Lint・補完/Hoverの回帰を確認する。
 - `cargo test -p ibis-formats --lib okf::tests` で概念の判定とOKFパス規則を確認する。
 - `cargo test -p ibis-office-shell --lib folder_context::tests` でローカルフォルダー内の一覧と参照読取を確認する。
 

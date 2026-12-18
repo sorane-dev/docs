@@ -66,7 +66,7 @@ fn parse_sheet_spec_for_pptx(yaml: &str) -> Option<SheetSpec> {
     if let Ok(spec) = parse_sheet_fence(yaml) {
         return Some(spec);
     }
-    // `sorane-mark` 0.4.1 rejects `data:` image URLs in `parse_sheet_fence` to harden HTML output.
+    // `sorane-mark` 0.4.1+ rejects `data:` image URLs in `parse_sheet_fence` to harden HTML output.
     // PPTX sheet rendering decodes `data:image/` payloads directly via `load_slide_image_media`,
     // so accept them here while keeping the same nesting limit and non-image scheme rejection.
     let val = serde_saphyr::from_str::<serde_json::Value>(yaml).ok()?;
