@@ -1143,6 +1143,33 @@ impl BaseEditor {
         });
     }
 
+    /// Export the active Markdown document as edition-selected, normalized AI-Ready Markdown.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn export_markdown_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_markdown_path() { return; }
+        let Ok((_, md)) = self.live_read_markdown_source() else { return; };
+        let base_dir = self.path.as_deref().and_then(|p| p.parent());
+        let doc = match ibis_formats::markdown::export_ai_markdown_document(
+            &md,
+            &ibis_formats::markdown::AiMarkdownExportOptions {
+                base_dir,
+                ..Default::default()
+            },
+        ) {
+            Ok(doc) => doc,
+            Err(err) => return self.tell_save_failure(&err.to_string(), cx),
+        };
+        let (stem, _) = self.name_parts();
+        let tokens = doc.estimated_tokens;
+        let payload = doc.markdown;
+        self.ask_path(format!("{stem}.ai.md"), window, cx, move |this, path, _, cx| {
+            let result = crate::save::write_replacing(&path, payload.as_bytes())
+                .map(|()| format!("{} (~{tokens} tokens)", crate::i18n::text("file.ai-markdown-exported")))
+                .map_err(|error| error.to_string());
+            this.report_written(result, cx);
+        });
+    }
+
     /// Run static software-specification and international-standards diagnostics on the active Markdown.
     pub(crate) fn run_markdown_spec_diagnostics(&mut self, cx: &mut Context<Self>) {
         if !self.is_markdown_path() { return; }

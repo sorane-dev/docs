@@ -16,6 +16,7 @@ const filesOrder = [
   'getting-started.md',
   'shortcuts.md',
   'markdown-basics.md',
+  'markdown-blocks.md',
   'marp-slides.md',
   'workbook-markdown.md',
   'mermaid-diagrams.md',

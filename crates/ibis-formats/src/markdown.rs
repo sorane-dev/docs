@@ -73,8 +73,14 @@ pub use tech_slides::{SlidePatchAction, patch_markdown_slide};
 pub use document_template::watermark_commands;
 pub(crate) use document_template::restyle_flow_document_with_theme;
 pub use sorane_mark_bridge::{
-    MarkdownHtmlOptions, MarkdownHtmlOutput, export_markdown_to_html, render_markdown_to_html,
-    select_publication_markdown,
+    AiMarkdownDocument, AiMarkdownExportOptions, AiMarkdownOptions, AppliedFix, Audience,
+    FixReport, LintIssue, LintProfile, LintReport, LintSeverity, LintSummary, LlmsEntry,
+    LlmsExportOutput, LlmsOptions, ManualProfile, MarkdownHtmlOptions, MarkdownHtmlOutput,
+    PublicationSelectionOptions, RuleLevel, detect_lint_profile, estimate_markdown_tokens,
+    export_ai_markdown_document, export_directory_llms_txt, export_entries_llms_txt,
+    export_markdown_chunks_json, export_markdown_chunks_jsonl, export_markdown_to_html,
+    fix_markdown_lint, lint_markdown_sarif, lint_markdown_with_profile, render_markdown_to_html,
+    select_publication_markdown, select_publication_markdown_with_options,
 };
 pub mod roundtrip;
 

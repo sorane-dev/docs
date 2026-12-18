@@ -238,3 +238,88 @@ vectors:
     expected: "REJECT (ERR_INVALID_SIGNATURE)"
 ```
 
+## 9. API ワークフロー（`arazzo preview`）と OpenSLO（`openslo preview`）
+
+OpenAPI / Event 契約を跨ぐ一連の申請受付フロー（REQ-001, REQ-002）を Arazzo 1.0.1 の遷移図（`arazzo preview layout=diagram`）として可視化し、受付 API の稼働率・応答時間目標を `openslo preview` で構造化表へ展開します。
+
+```arazzo preview layout=diagram alt="申請受付ワークフロー遷移図"
+arazzo: "1.0.1"
+info:
+  title: Intake Submission & Verification Workflows
+  version: "1.0.0"
+  summary: End-to-end applicant submission (REQ-001) and receipt verification (REQ-002).
+sourceDescriptions:
+  - name: intakeApi
+    type: openapi
+    url: https://api.example.org/intake-openapi.yaml
+workflows:
+  - workflowId: submitAndVerifyIntake
+    summary: Validate application payload and issue COSE-signed receipt
+    steps:
+      - stepId: submitApplication
+        description: Submit application form fields (REQ-001)
+        operationId: $sourceDescriptions.intakeApi.submitApplication
+        successCriteria:
+          - condition: $statusCode == 201
+        outputs:
+          receiptId: $response.body.receipt_id
+      - stepId: verifyReceipt
+        description: Verify COSE_Sign1 receipt signature (REQ-002)
+        operationId: $sourceDescriptions.intakeApi.verifyReceipt
+        parameters:
+          - name: receiptId
+            in: path
+            value: $steps.submitApplication.outputs.receiptId
+        successCriteria:
+          - condition: $statusCode == 200
+        onSuccess:
+          - name: complete
+            type: end
+```
+
+```openslo preview
+apiVersion: openslo/v1
+kind: Service
+metadata:
+  name: intake-api
+  displayName: Electronic Intake API
+spec:
+  description: Applicant form submission and COSE receipt signing service.
+---
+apiVersion: openslo/v1
+kind: SLI
+metadata:
+  name: intake-availability-sli
+  displayName: Intake Availability SLI
+spec:
+  description: Ratio of successful 2xx/3xx intake requests to total requests.
+  ratioMetric:
+    counter: true
+    good:
+      metricSource:
+        type: Prometheus
+        spec:
+          query: sum(rate(http_requests_total{service="intake",code=~"2..|3.."}[5m]))
+    total:
+      metricSource:
+        type: Prometheus
+        spec:
+          query: sum(rate(http_requests_total{service="intake"}[5m]))
+---
+apiVersion: openslo/v1
+kind: SLO
+metadata:
+  name: intake-availability-slo
+  displayName: Intake API Availability Target
+spec:
+  service: intake-api
+  indicatorRef: intake-availability-sli
+  budgetingMethod: Occurrences
+  timeWindow:
+    - duration: 28d
+      isRolling: true
+  objectives:
+    - displayName: Availability 99.95% (REQ-001)
+      target: 0.9995
+      value: 1
+```

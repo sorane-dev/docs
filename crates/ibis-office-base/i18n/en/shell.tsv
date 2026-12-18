@@ -2859,6 +2859,8 @@ shell.distribution.error-recipients	Enter at least one recipient.
 shell.distribution.saved	Created distribution package: {dir} ({count} recipient(s), {signed} signed)
 file.export.xml2rfc	IETF xml2rfc v3 (.xml)
 file.xml2rfc-exported	Exported xml2rfc v3 XML
+file.export.ai-markdown	AI-Ready Markdown (.md)
+file.ai-markdown-exported	Exported AI-Ready Markdown
 file.spec-diagnose	Diagnose Spec / Standards
 file.spec-diagnose-ok	Spec & Standards Diagnostics: 0 issues
 file.spec-diagnose-found	Spec & Standards Diagnostics: {count} issue(s) — {first}

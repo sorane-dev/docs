@@ -473,6 +473,37 @@ impl BaseEditor {
         }
     }
 
+    /// Export the active Markdown document as an AI-Ready Markdown download in the browser.
+    pub(crate) fn export_markdown_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_markdown_path() { return; }
+        let Ok((_, md)) = self.live_read_markdown_source() else { return; };
+        match ibis_formats::markdown::export_ai_markdown_document(
+            &md,
+            &ibis_formats::markdown::AiMarkdownExportOptions::default(),
+        ) {
+            Ok(doc) => {
+                let name = self.file_name.as_deref().unwrap_or("document.md");
+                let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+                let done = format!(
+                    "{} (~{} tokens)",
+                    crate::i18n::text("file.ai-markdown-exported"),
+                    doc.estimated_tokens
+                );
+                if !self.browser_export_noted(
+                    format!("{stem}.ai.md"),
+                    "text/markdown;charset=utf-8",
+                    doc.markdown.into_bytes(),
+                    Some(done.clone()),
+                    window,
+                    cx,
+                ) {
+                    self.set_status(done, cx);
+                }
+            }
+            Err(err) => self.tell_save_failure(&err.to_string(), cx),
+        }
+    }
+
     /// The download button: the document as it is now, in its own format, goes to the embedding page.
     pub(crate) fn embed_download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_pending_edit(window, cx);

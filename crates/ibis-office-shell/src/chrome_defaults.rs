@@ -248,6 +248,7 @@ fn file_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
             }
             if editor.is_markdown_path() {
                 entries.push(item("file.export.xml2rfc", "code").on(|this, window, cx| this.export_markdown_xml2rfc(window, cx)).into());
+                entries.push(item("file.export.ai-markdown", "description").on(|this, window, cx| this.export_markdown_ai(window, cx)).into());
             }
             // The screen's own kinds of file (a presentation: OpenDocument).
             entries.extend(with_format!(editor, menu_items(editor, MenuPart::FileExport)));

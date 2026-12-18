@@ -1277,6 +1277,22 @@ SELECT dept, SUM(amount) AS total FROM monthly GROUP BY dept ORDER BY total DESC
 - **IOC / DFIR タイムライン**: `:::ioc` は Defanged 表記（`hxxps://...`, `192.0.2[.]1`）のリンク化を防いで一覧表化し、`:::timeline` は ISO 8601 時刻を時系列ソートして表に展開します。
 - **内部版 / 社外版の出し分け（`audience`）**: Frontmatter の `audience: external` 指定時、`:::internal-only` は除去され、`:::redacted` とインライン `[redacted: ...]` は `[REDACTED]` にマスクされます（`internal` または未指定時は展開）。
 
+### 7. soraneMark 0.5.0 の新機能（機械可読仕様・AI 書き出し・Lint プロファイル）
+
+`sorane-mark` 0.5.0 により、コンプライアンス・行政・クラウド・AI エージェント向けの機械可読仕様ブロック、AI 配信向け出力、およびドメイン Lint プロファイルが利用できます。
+
+- **新規 12 種の機械可読仕様ブロック（`preview` 付き）**:
+  - セキュリティ・ガバナンス・法令・オープンデータ: `oscal preview`（Catalog/Profile/SSP/SAP/SAR/POA&M）、`csaf preview`（`csaf-vex`、VEX/CVSS/CWE/ProductTree 検証）、`slsa preview`（`in-toto` / `intoto`、SLSA v1.0/v0.2・DSSE・VSA）、`akoma-ntoso preview`（`akn`、FRBR・条項ツリー/`layout=table`）、`csvw preview`（TableGroup/Schema 整合）、`json-ld preview`（`jsonld`、DCAT/Schema.org）。
+  - API・クラウド・AI エージェント: `arazzo preview`（OpenAPI Workflow 1.0.x。既定の表形式に加え、`layout=diagram` / `layout=svg`＋`alt="..."` でワークフロー遷移図 SVG を生成）、`openslo preview`（Service/SLI/SLO/AlertPolicy）、`cloudevents preview`（`cloudevent`、バッチ/分散トレース属性）、`a2a-card preview`（`agent-card`、A2A エージェント能力・認証・スキル検証）、`mcp-tools preview`（`mcp`、ツール・リソース・プロンプト定義）、`aibom preview`（`ml-bom`、CycloneDX ML/AI-BOM・SPDX 3 AI・Model Card）。
+- **追加ドメインブロック・図表と HTML 構文強調**:
+  - 新旧対照表 `amendment`（`law-diff`、改正案／現行 Diff 表＋DOCX ネイティブ表）、Kubernetes 解析 `k8s preview`（`kubernetes`、秘密情報マスキング・セキュリティ検査）、正規表現レールロード図 `regex preview`（`regexp`、テーマ対応 SVG＋DOCX 往復保持）、QR コード透過背景 `qr transparent=light`（`light|white|dark|black|none`）、HTML 書き出し時のコード構文強調・デュアルテーマ・単一ターゲットフィルタ（`highlight_code`・`dual_theme`・`targets`・`preserve_speaker_notes`）。
+- **AI 配信向け出力（AI-Ready Markdown / `llms.txt`）**:
+  - `:::internal-only` の除外と `[redacted: ...]` / `:::redacted` のマスクを適用した AI 向け Markdown と推定トークン数を書き出せます（エディタの **ファイル → エクスポート → AI 向け Markdown**、CLI `--export ai-md` / `ai-markdown`、MCP `app_export_ai_markdown`）。
+  - ディレクトリ単位で `llms.txt` / `llms-full.txt`（`llms_summary`・`llms_optional` 対応）を生成できます（CLI `--export llms-txt` / `llms-full-txt`、MCP `app_export_llms_txt`）。
+- **ドメイン Lint プロファイル（WCAG / Agent Skill / MADR）・自動修正・SARIF 2.1.0・184 フェンス補完**:
+  - フロントマターの `lint_profile: gov-accessible | agent-skill | madr` またはファイル名・パス規約（`SKILL.md` → `agent-skill`、`adr/*.md` → `madr`）に応じて静的検査を実行し、安全な自動修正（`fix`）や SARIF 2.1.0 ログ出力に対応します（CLI `--lint-profile` / `--export md-lint` / `--export md-lint-sarif`、MCP `app_get_spec_diagnostics` の `mode: "sorane-mark"`）。
+  - Split エディタで ```` ``` ```` を入力すると 184 種の全 `sorane-mark` フェンス名と属性候補を補完し、フェンス行のホバーで仕様要約を表示します。実例は [soraneMark 0.5.0 総合ショーケース](../www/samples/soranemark-v05-showcase.md) を参照してください。
+
 ## ステージング文書としての更新
 
 Markdown の機能を追加または変更する PR では、利用者の表示や保存結果が変わる場合、関連する説明と最小の例を同じ PR で更新します。例には入力、期待する結果、確認した経路を添えます。既知の差は本文に残し、対応した時点で書き換えます。

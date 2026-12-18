@@ -1884,6 +1884,90 @@ fn build_policy_refs_blocks(
     Some(blocks)
 }
 
+#[inline(never)]
+pub(super) fn try_push_sorane_mark_spec_blocks(
+    content: &str,
+    fence_info: &str,
+    ctx: &mut ParseContext<'_>,
+    blocks: &mut Vec<Block>,
+) -> bool {
+    if !sorane_mark_bridge::is_delegated_docx_spec_fence(fence_info) {
+        return false;
+    }
+    let Some(rendered) = sorane_mark_bridge::render_spec_fence_blocks(fence_info, content) else {
+        return false;
+    };
+    let bold_fmt = RunFormat {
+        bold: Some(true),
+        ..RunFormat::default()
+    };
+    let make_heading = |title: &str, ctx: &mut ParseContext<'_>| -> Block {
+        let mut hdr_p = FlowParagraph {
+            id: ctx.fresh_id(),
+            style: ctx.styles.default_paragraph.clone(),
+            direct: ParaFormat {
+                before: Some(6 * EMU_PER_PT),
+                after: Some(2 * EMU_PER_PT),
+                keep_next: Some(true),
+                ..ParaFormat::default()
+            },
+            runs: parse_inlines(title, ctx, &bold_fmt),
+            ..FlowParagraph::default()
+        };
+        hdr_p.resolve(&ctx.styles);
+        hdr_p.normalize();
+        Block::Paragraph(hdr_p)
+    };
+    let initial_len = blocks.len();
+    for item in rendered {
+        match item {
+            sorane_mark_bridge::RenderedSpecBlock::Heading(title) => {
+                blocks.push(make_heading(&title, ctx));
+            }
+            sorane_mark_bridge::RenderedSpecBlock::Table {
+                caption,
+                headers,
+                rows,
+            } => {
+                if let Some(cap) = caption.as_deref() {
+                    blocks.push(make_heading(cap, ctx));
+                }
+                let col_count = headers
+                    .len()
+                    .max(rows.iter().map(Vec::len).max().unwrap_or(0))
+                    .max(1);
+                blocks.push(build_table_block(
+                    headers,
+                    vec![None; col_count],
+                    rows,
+                    ctx,
+                    0,
+                ));
+            }
+            sorane_mark_bridge::RenderedSpecBlock::Paragraph(text) => {
+                let mut p = FlowParagraph {
+                    id: ctx.fresh_id(),
+                    style: ctx.styles.default_paragraph.clone(),
+                    direct: ParaFormat {
+                        before: Some(2 * EMU_PER_PT),
+                        after: Some(2 * EMU_PER_PT),
+                        ..ParaFormat::default()
+                    },
+                    runs: parse_inlines(&text, ctx, &RunFormat::default()),
+                    ..FlowParagraph::default()
+                };
+                p.resolve(&ctx.styles);
+                p.normalize();
+                blocks.push(Block::Paragraph(p));
+            }
+            sorane_mark_bridge::RenderedSpecBlock::Code(code) => {
+                blocks.push(build_code_block(&code, ctx));
+            }
+        }
+    }
+    blocks.len() > initial_len
+}
+
 fn apply_chart_fence_options(
     chart: &mut Chart,
     opts: &ChartFenceOptions,

@@ -16,8 +16,8 @@ use std::path::PathBuf;
 
 use ibis_formats::SaveOptions;
 use ibis_formats::markdown::sorane_mark_bridge::{
-    PublicationSelectionOptions, export_markdown_chunks_jsonl, export_markdown_to_html,
-    select_publication_markdown_with_options,
+    AiMarkdownExportOptions, PublicationSelectionOptions, export_ai_markdown_document,
+    export_markdown_chunks_jsonl, export_markdown_to_html, select_publication_markdown_with_options,
 };
 use ibis_formats::markdown::{
     open_markdown_presentation_with_base_dir, open_markdown_with_base_dir,
@@ -119,6 +119,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let html_path = out_dir.join("preview.html");
     std::fs::write(&html_path, &html)?;
     println!("Wrote {} ({} bytes)", html_path.display(), html.len());
+
+    // 6. AI-Ready Markdown (`ai-ready.md`)
+    let ai_doc = export_ai_markdown_document(
+        &raw,
+        &AiMarkdownExportOptions {
+            base_dir,
+            ..AiMarkdownExportOptions::default()
+        },
+    )?;
+    let ai_path = out_dir.join("ai-ready.md");
+    std::fs::write(&ai_path, &ai_doc.markdown)?;
+    println!(
+        "Wrote {} ({} bytes, ~{} tokens)",
+        ai_path.display(),
+        ai_doc.markdown.len(),
+        ai_doc.estimated_tokens
+    );
 
     Ok(())
 }

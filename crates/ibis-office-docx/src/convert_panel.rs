@@ -223,6 +223,7 @@ impl BaseEditor {
                             title: Some(&stem),
                             base_dir,
                             system_design_systems_dir: system_dir.as_deref(),
+                            highlight_code: true,
                             ..Default::default()
                         },
                     )

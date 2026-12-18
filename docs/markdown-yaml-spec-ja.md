@@ -27,13 +27,14 @@
 | --- | --- |
 | 形式選択 | トップレベルの `x-ibis-format` を旧形式指定より優先する。ここに示したキーは単純な一行のキーと値で指定する。 |
 | 通常文書の設定 | 文書情報、ページ、書体、段落、表示、編集に対応する定義済みキーを適用する。キー、別名、値は [文書の front matter](markdown-reference-ja.md#文書の-front-matter) を参照。 |
+| `sorane-mark` 0.5.0 制御（AI・Lint） | `lint_profile`（`gov-accessible`・`agent-skill`・`madr`）でドメイン Lint プロファイルを指定する。`llms_summary`（要約文）と `llms_optional`（`true` のとき `## Optional` 節へ分類）で `llms.txt` / `llms-full.txt` 書き出しを制御する。 |
 | 通常文書の callout 定義 | `x-ibis-blocks` は種類名をキーとするマッピング。各定義の `title` は省略時の題名、`tone` は `note`、`tip`、`important`、`warning`、`caution` のいずれか。 |
 | プレゼンテーション | `size` は `16:9` または `4:3`。Marp の `headingDivider` は 1〜6 の整数か、その範囲のレベルを並べた配列。整数 N はレベル 1 から N まで、配列は指定レベルだけが区切りになる。フロントマターの YAML 配列はフロー形式とブロック形式を受け付ける。 |
 | OKF のメタデータ | YAML マッピングを構造として読む。`type` は空白だけではない文字列。`title` と `description` は文字列。`tags` は文字列の列を使い、読み取りでは単一の文字列も受け付ける。 |
 
 標準 YAML で記述できる任意の構造が、文書設定のすべてのキーに使えるわけではない。公開原稿では同名キーの重複を避け、文字列として扱う必要のある数値や真偽値に似た値を引用符で囲む。OKF の既存 YAML は Word のカスタムプロパティに保持する。編集反映の条件は後述する。
 
-通常文書の `lang`、`class`、`vfm`、`x-ibis-blocks` など、文書設定で消費しないトップレベルのキーは、対応する値や入れ子の行を原稿の表記で DOCX のカスタムプロパティに保存する。Markdown 出力では、編集モデルから書き出した文書設定の後に保存した行を続ける。
+通常文書の `lang`、`class`、`vfm`、`x-ibis-blocks`、`lint_profile`、`llms_summary`、`llms_optional` など、文書設定で消費しないトップレベルのキーは、対応する値や入れ子の行を原稿の表記で DOCX のカスタムプロパティに保存する。Markdown 出力では、編集モデルから書き出した文書設定の後に保存した行を続ける。
 
 ### AI 利用の開示
 
@@ -58,6 +59,7 @@ euAiLabel: partially-modified
 | Obsidian | `[[#見出し|表示名]]`、`[[ファイル#見出し|表示名]]`、題名・折りたたみの印・複数ブロックの本文を持つ callout、原稿のディレクトリー内にある画像への `![[path.png]]`。画像は通常の Markdown 画像として書き出す。同じ文書へのリンクは通常のアンカー記法で書き出し、別ファイルへのリンクは Wiki 記法で保持する。 |
 | Marp | 区切り、指定した見出し、標準サイズと発表者ノートを PPTX に移す。本文のコメントで全体のサイズ・見出し区切りを上書きできる。`paginate` と `_paginate` で表示するページ番号をスライド右下に編集可能なテキストとして配置する。テーマの CSS と背景は対象外。 |
 | Mermaid・chart | 対応するフェンスの内容を図または編集可能な Office グラフへ変換する。保持した Mermaid ソースを再出力できる場合がある。図種、要素、代替表示は [Mermaid](markdown-reference-ja.md#mermaid) を参照。 |
+| `sorane-mark` 0.5.0 機械可読仕様・図 | `oscal`・`csaf`・`slsa`・`akoma-ntoso`・`csvw`・`json-ld`・`arazzo`・`openslo`・`cloudevents`・`a2a-card`・`mcp-tools`・`aibom`・`amendment`・`k8s preview` は DOCX でネイティブ仕様表へ展開し、元のフェンスも保持する。`arazzo preview layout=diagram|svg`・`regex preview`・`qr transparent=light` は SVG／PNG 画像として埋め込み、DOCX 往復で元のフェンス本文を保持する。 |
 | Office Open Markdown | ブックマーク、配置、組版、セクション、フィールド、文献引用、変更履歴、セル結合などを Office の要素に対応させる。目次には `::: toc`、参考文献には `::: bibliography` を使う。旧原稿の `[[toc]]` と `[[bibliography]]` 系は書き換えが必要。 |
 
 コードフェンス内では対応する言語名・ディレクティブだけが拡張を有効にする。一般のコードフェンスの本文はコードとして扱う。MyST からの変換は Word で表現できるラベルや内容に限定する。MyST のプロジェクト横断参照、引用、自動参照番号、および Obsidian のノート埋め込みとブロック参照は対象外。折りたたみの印は往復で保持し、編集画面では本文を展開して表示する。
@@ -92,7 +94,7 @@ euAiLabel: partially-modified
 
 | 経路 | 保証の範囲 |
 | --- | --- |
-| Markdown → DOCX → Markdown | 対応する本文要素を編集モデルへ写して再生成する。空白、書式記号、方言の構文、外部レンダラーの見た目は保持の対象外。 |
+| Markdown → DOCX → Markdown | 対応する本文要素を編集モデルへ写して再生成する。`sorane-mark` 0.5.0 の機械可読仕様表・SVG 図（`arazzo preview layout=diagram|svg`、`regex preview`、`qr transparent=light`、`oscal` 等 12 種、`amendment`、`k8s preview`）は元のフェンスブロックごと往復保持する。一般的な空白や未対応方言の見た目は保持の対象外。 |
 | OKF → DOCX → Markdown | 保存した YAML のコメント、順序、未知キーを維持する。Office で変更したタイトル・説明・キーワードは、安全に対応を確認できる `title`、`description`、`tags` だけ書き換える。カンマを含む既存タグや複数行の値など曖昧な編集は原稿側に残し、対象キーを診断に含める。 |
 | Marp → PPTX → Markdown | スライドと対応要素、発表者ノートを再生成する。ページ番号は位置付きテキストとして保持し、自動で再採番するフィールドにはしない。元の Marp の設定や区切り記法をそのまま復元する機能は対象外。 |
 | Markdown 表 → XLSX → Markdown | ワークシートの表、対応する数式とシート名を表記できる。使用できる数式と出力例は [XLSX の数式とシート間参照](markdown-reference-ja.md#xlsx-の数式とシート間参照) を参照。 |

@@ -13,8 +13,8 @@ Use [the Markdown block guide](../../../assets/help/ja/markdown-blocks.md) to ch
 2. Choose a fence that matches the source of truth:
    - **API & schema contracts**: `openapi`, `json-schema`, `api`, `protobuf` / `proto`, `graphql`, `asyncapi`.
    - **Behavior, rules & verification**: `state-table` (validated for reachability and unknown target states), `gherkin`, `dmn` / `decision-table`, `test-vectors`, `bpmn-yaml`.
-   - **Architecture & diagrams**: `arch` / `c4` (YAML declarative with 5-CSP `aws:` / `azure:` / `gcp:` / `oci:` / `sakura:` icons and `boundary` / `region` / `cidr` / `account` zone metadata), `tree`, `mermaid`, and `ascii-art` / `aasvg` / `ditaa` / `rfc-diagram` (pure-Rust SVG renderer supporting both IETF RFC packet headers and box-and-arrow diagrams).
-   - **Governance, operations, cloud & security**: `rev-history` (revision log + approval seal block), `adr`, `roadmap`, `raci`, `slo`, `stride`, `incident`, `finding` / `vuln`, `fw-rule` / `network-matrix`, and `iam-matrix`.
+   - **Architecture & diagrams**: `arch` / `c4` (YAML declarative with 5-CSP `aws:` / `azure:` / `gcp:` / `oci:` / `sakura:` icons and `boundary` / `region` / `cidr` / `account` zone metadata), `tree`, `mermaid`, `ascii-art` / `aasvg` / `ditaa` / `rfc-diagram` (pure-Rust SVG renderer), `regex preview` (`regexp` railroad SVG), and `arazzo preview layout=diagram|svg` (API workflow diagram SVG).
+   - **Governance, compliance, cloud, AI & legal specs (soraneMark 0.5.0)**: `rev-history`, `adr`, `roadmap`, `raci`, `slo` / `openslo preview`, `stride`, `incident`, `finding` / `vuln`, `fw-rule`, `iam-matrix`, `oscal preview`, `csaf preview` (`csaf-vex`), `slsa preview` (`in-toto`), `akoma-ntoso preview` (`akn`), `csvw preview`, `json-ld preview`, `arazzo preview`, `cloudevents preview`, `a2a-card preview` (`agent-card`), `mcp-tools preview` (`mcp`), `aibom preview` (`ml-bom`), `amendment` (`law-diff`), and `k8s preview` (`kubernetes`).
 3. **Separate visual UI mockups from item specifications**:
    - Put interactive/visual HTML mockups in ```` ```browser html annotate=true ```` with `data-spec-id="F-01"` attributes to auto-overlay red callout pins.
    - Put the structured field contract (labels, types, lengths, validations, API bindings, `req: REQ-*`) in ```` ```ui-spec ````.
@@ -33,7 +33,8 @@ Use [the Markdown block guide](../../../assets/help/ja/markdown-blocks.md) to ch
 
 Run the built-in MCP tools (via `ibis-mcp` or the AI Assistant) before handing off documents:
 
-- **`app_get_spec_diagnostics`**: Run static checks (`mode: "all" | "spec" | "standards"`) for `REQ-*` traceability, `ui-spec` ↔ `browser html` ID parity, `state-table` reachability, SDO normative keywords (ISO/IEC, IETF BCP 14 / RFC 2119 & 8174, ITU-T), and undefined `[[REF]]` citations. Aim for 0 diagnostics.
+- **`app_get_spec_diagnostics`**: Run static checks (`mode: "all" | "spec" | "standards" | "sorane-mark"`) for `REQ-*` traceability, `ui-spec` ↔ `browser html` ID parity, `state-table` reachability, SDO normative keywords (ISO/IEC, IETF BCP 14 / RFC 2119 & 8174, ITU-T), undefined `[[REF]]` citations, and `sorane-mark` 0.5.0 domain `lint_profile` (`gov-accessible`, `agent-skill`, `madr`) with optional `fix: true` auto-fix and `sarif: true` SARIF 2.1.0 output. Aim for 0 diagnostics.
+- **`app_export_ai_markdown` / `app_export_llms_txt`**: Export AI-Ready clean Markdown (with external audience filtering and token estimate) or directory-level `llms.txt` / `llms-full.txt` manifests.
 - **`app_export_spec_redline_docx`**: Generate a Word (`.docx`) redline with native Track Changes (`<w:ins>` / `<w:del>`) comparing an older and revised Markdown specification.
 - **`app_export_standards_xml2rfc`**: Export an IETF draft Markdown manuscript directly to submission-ready `xml2rfc v3` XML.
 - **`app_get_standards_ballot_xlsx` / `app_export_standards_ballot_xlsx`**: Round-trip ISO/IEC Ballot Commenting Template `.xlsx` files to/from structured JSON.
