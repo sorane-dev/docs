@@ -1035,7 +1035,6 @@ pub fn export_entries_llms_txt(
     })
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn collect_markdown_files_for_llms(
     root: &Path,
     cur: &Path,
@@ -1071,7 +1070,6 @@ fn collect_markdown_files_for_llms(
 }
 
 /// Recursively scan `root` for `.md` / `.markdown` files and build `llms.txt` + `llms-full.txt`.
-#[cfg(not(target_family = "wasm"))]
 pub fn export_directory_llms_txt(
     root: &Path,
     llms_options: &LlmsOptions,
