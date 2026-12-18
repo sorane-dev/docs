@@ -98,7 +98,7 @@ jobs:
       - run: npx wrangler deploy --dry-run
       - run: cargo check --locked -p ibis-office-app --lib --target wasm32-unknown-unknown
   portable-gestures:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -114,8 +114,8 @@ jobs:
           mkdir -p assets/fonts/ibm-plex-sans assets/fonts/lilex
           curl --fail --location --retry 3 "$base/ibm-plex-sans/IBMPlexSans-Regular.ttf" -o assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf
           curl --fail --location --retry 3 "$base/lilex/Lilex-Regular.ttf" -o assets/fonts/lilex/Lilex-Regular.ttf
-          echo '975dcda37d80f038dcd143c22e33ca2d97a0cc5a929aace1c749153b0fe1afa5  assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf' | shasum -a 256 -c
-          echo '8a467ad5a1941dc7c9cebaee34e3ed9364a73b48393034e363e4b528bd711d04  assets/fonts/lilex/Lilex-Regular.ttf' | shasum -a 256 -c
+          echo '975dcda37d80f038dcd143c22e33ca2d97a0cc5a929aace1c749153b0fe1afa5  assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf' | sha256sum -c
+          echo '8a467ad5a1941dc7c9cebaee34e3ed9364a73b48393034e363e4b528bd711d04  assets/fonts/lilex/Lilex-Regular.ttf' | sha256sum -c
       - name: Test portable gesture recognition and dispatch
         env:
           CARGO_PROFILE_TEST_DEBUG: '0'
