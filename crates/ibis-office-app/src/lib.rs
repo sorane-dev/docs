@@ -665,6 +665,8 @@ struct Args {
     sbom_review_inputs: [Option<std::path::PathBuf>; 4],
     /// Optional external YAML profile for `--export cbom-plan` / `cbom-check`.
     profile: Option<std::path::PathBuf>,
+    /// Optional domain lint profile (`gov-accessible`, `agent-skill`, `madr`) for `--export md-lint|md-lint-sarif`.
+    lint_profile: Option<String>,
     /// Optional host metadata CSV for `--export tls-cbom`.
     hosts_csv: Option<std::path::PathBuf>,
     ai_query: Option<std::path::PathBuf>,
@@ -831,6 +833,7 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
             "--old-scan" => args.sbom_review_inputs[2] = Some(value()?.into()),
             "--new-scan" => args.sbom_review_inputs[3] = Some(value()?.into()),
             "--profile" => args.profile = Some(value()?.into()),
+            "--lint-profile" => args.lint_profile = Some(value()?),
             "--hosts-csv" => args.hosts_csv = Some(value()?.into()),
             "--out-file" => args.out_file = Some(value()?.into()),
             "--gis-layer" => args.gis_layer = Some(value()?),
@@ -1154,6 +1157,32 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
     if args.include_xlsx_hidden_sheets && !matches!(args.export.as_deref(), Some("md" | "markdown")) {
         return Err("--include-xlsx-hidden-sheets requires --export md".into());
     }
+    if let Some(profile) = args.lint_profile.as_deref() {
+        if !matches!(args.export.as_deref(), Some("md-lint" | "md-lint-sarif")) {
+            return Err("--lint-profile requires --export md-lint or --export md-lint-sarif".into());
+        }
+        if ibis_formats::markdown::LintProfile::from_name(profile).is_none() {
+            return Err(format!(
+                "--lint-profile must be gov-accessible, agent-skill, or madr: {profile}"
+            ));
+        }
+    }
+    if matches!(
+        args.export.as_deref(),
+        Some("ai-md" | "ai-markdown" | "md-lint" | "md-lint-sarif")
+    ) && input_count != 1
+    {
+        return Err(format!(
+            "--export {} requires one Markdown input file",
+            args.export.as_deref().unwrap_or("")
+        ));
+    }
+    if matches!(args.export.as_deref(), Some("llms-txt" | "llms-full-txt")) && input_count != 1 {
+        return Err(format!(
+            "--export {} requires one Markdown folder or file input",
+            args.export.as_deref().unwrap_or("")
+        ));
+    }
     if args.include_xlsx_defined_names && !matches!(args.export.as_deref(), Some("md" | "markdown")) {
         return Err("--include-xlsx-defined-names requires --export md".into());
     }
@@ -1418,6 +1447,91 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             serde_json::to_vec_pretty(&report).map_err(|err| err.to_string())?
         };
         return write_export_bytes(args.out_file.as_deref(), &payload);
+    }
+    if matches!(format, "ai-md" | "ai-markdown") {
+        let path = args.path.as_deref().ok_or("AI Markdown export requires one Markdown input file")?;
+        let source = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let doc = ibis_formats::markdown::export_ai_markdown_document(
+            &source,
+            &ibis_formats::markdown::AiMarkdownExportOptions {
+                base_dir: path.parent(),
+                ..Default::default()
+            },
+        )
+        .map_err(|err| err.to_string())?;
+        let out_path = if args.out_file.is_some() {
+            args.out_file.clone()
+        } else if let Some(out_dir) = args.out_dir.as_deref() {
+            std::fs::create_dir_all(out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
+            Some(out_dir.join(format!("{stem}.ai.md")))
+        } else {
+            None
+        };
+        return write_export_bytes(out_path.as_deref(), doc.markdown.as_bytes());
+    }
+    if matches!(format, "llms-txt" | "llms-full-txt") {
+        let path = args.path.as_deref().ok_or("llms.txt export requires a Markdown folder or file input")?;
+        let title = path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Documentation".to_owned());
+        let llms_opts = ibis_formats::markdown::LlmsOptions {
+            title,
+            ..Default::default()
+        };
+        let out = if path.is_dir() {
+            ibis_formats::markdown::export_directory_llms_txt(path, &llms_opts, &[], None)
+        } else {
+            let source = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+            let rel = path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "document.md".into());
+            ibis_formats::markdown::export_entries_llms_txt(&[(rel.as_str(), source.as_str())], &llms_opts, &[], None)
+        }
+        .map_err(|err| err.to_string())?;
+        let text = if format == "llms-full-txt" { out.llms_full_txt } else { out.llms_txt };
+        let default_name = if format == "llms-full-txt" { "llms-full.txt" } else { "llms.txt" };
+        let out_path = if args.out_file.is_some() {
+            args.out_file.clone()
+        } else if let Some(out_dir) = args.out_dir.as_deref() {
+            std::fs::create_dir_all(out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+            Some(out_dir.join(default_name))
+        } else {
+            None
+        };
+        return write_export_bytes(out_path.as_deref(), text.as_bytes());
+    }
+    if matches!(format, "md-lint" | "md-lint-sarif") {
+        let path = args.path.as_deref().ok_or("Markdown lint requires one Markdown input file")?;
+        let source = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let path_hint = path.to_string_lossy();
+        let profile = match args.lint_profile.as_deref() {
+            Some(raw) => ibis_formats::markdown::LintProfile::from_name(raw),
+            None => ibis_formats::markdown::detect_lint_profile(&source, Some(path_hint.as_ref())),
+        };
+        let report = ibis_formats::markdown::lint_markdown_with_profile(&source, path.parent(), profile, true)
+            .map_err(|err| err.to_string())?;
+        let payload = if format == "md-lint-sarif" {
+            let uri = path.to_string_lossy();
+            let sarif = ibis_formats::markdown::lint_markdown_sarif(&uri, &report);
+            serde_json::to_vec_pretty(&sarif).map_err(|err| err.to_string())?
+        } else {
+            serde_json::to_vec_pretty(&report).map_err(|err| err.to_string())?
+        };
+        let out_path = if args.out_file.is_some() {
+            args.out_file.clone()
+        } else if let Some(out_dir) = args.out_dir.as_deref() {
+            std::fs::create_dir_all(out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "lint".into());
+            let ext = if format == "md-lint-sarif" { "sarif.json" } else { "lint.json" };
+            Some(out_dir.join(format!("{stem}.{ext}")))
+        } else {
+            None
+        };
+        return write_export_bytes(out_path.as_deref(), &payload);
     }
     if format == "tls-cbom" {
         let path = args.path.as_deref().ok_or("TLS CBOM export requires one scan file")?;
@@ -2286,6 +2400,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                             title: Some(&name),
                             base_dir: path.parent(),
                             system_design_systems_dir: system_design_systems_dir.as_deref(),
+                            highlight_code: true,
                             ..Default::default()
                         },
                     ) {
@@ -3926,3 +4041,112 @@ mod read_guard_tests {
         assert_eq!(super::catch_read_panic(path, || Ok::<u8, String>(7)), Ok(7));
     }
 }
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod sorane_mark_cli_tests {
+    use super::{parse_args_from, run_export};
+
+    fn parse(list: &[&str]) -> Result<super::Args, String> {
+        parse_args_from(list.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn parses_and_validates_sorane_mark_v05_export_flags() {
+        let ai = parse(&["--export", "ai-md", "doc.md"]).expect("ai-md parses");
+        assert_eq!(ai.export.as_deref(), Some("ai-md"));
+
+        let llms = parse(&["--export", "llms-txt", "docs"]).expect("llms-txt parses");
+        assert_eq!(llms.export.as_deref(), Some("llms-txt"));
+
+        let lint = parse(&["--export", "md-lint", "--lint-profile", "gov-accessible", "doc.md"])
+            .expect("md-lint with valid profile parses");
+        assert_eq!(lint.lint_profile.as_deref(), Some("gov-accessible"));
+
+        let sarif = parse(&["--export", "md-lint-sarif", "doc.md"]).expect("md-lint-sarif parses");
+        assert_eq!(sarif.export.as_deref(), Some("md-lint-sarif"));
+
+        assert!(parse(&["--export", "md-lint", "--lint-profile", "unknown", "doc.md"]).is_err());
+        assert!(parse(&["--export", "html", "--lint-profile", "madr", "doc.md"]).is_err());
+    }
+
+    #[test]
+    fn run_export_supports_ai_md_llms_txt_md_lint_and_sarif() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let doc_path = dir.path().join("spec.md");
+        std::fs::write(
+            &doc_path,
+            "# Public Spec\n\nSummary [redacted: Secret Contact] text.\n\n:::internal-only\nHidden rollout notes.\n:::\n",
+        )
+        .expect("write spec");
+
+        let ai_out = dir.path().join("out.ai.md");
+        let ai_args = parse(&[
+            "--export",
+            "ai-md",
+            "--out-file",
+            ai_out.to_str().unwrap(),
+            doc_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        run_export(&ai_args, "ai-md").expect("ai-md export");
+        let ai_text = std::fs::read_to_string(&ai_out).expect("read ai.md");
+        assert!(ai_text.contains("# Public Spec"));
+        assert!(ai_text.contains(r"\[REDACTED\]"), "expected escaped redaction mask: {ai_text}");
+        assert!(!ai_text.contains("Secret Contact"));
+        assert!(!ai_text.contains("Hidden rollout notes"));
+
+        let llms_dir = dir.path().join("docs-dir");
+        std::fs::create_dir_all(&llms_dir).unwrap();
+        std::fs::write(llms_dir.join("guide.md"), "# Guide\n\nOverview paragraph.\n").unwrap();
+        let llms_out_dir = dir.path().join("llms-out");
+        let llms_args = parse(&[
+            "--export",
+            "llms-txt",
+            "--out-dir",
+            llms_out_dir.to_str().unwrap(),
+            llms_dir.to_str().unwrap(),
+        ])
+        .unwrap();
+        run_export(&llms_args, "llms-txt").expect("llms-txt export");
+        let llms_text = std::fs::read_to_string(llms_out_dir.join("llms.txt")).expect("read llms.txt");
+        assert!(llms_text.contains("guide.md") || llms_text.contains("Guide"), "{llms_text}");
+
+        let adr_dir = dir.path().join("adr");
+        std::fs::create_dir_all(&adr_dir).unwrap();
+        let adr_path = adr_dir.join("0001-decision.md");
+        std::fs::write(&adr_path, "# Use PostgreSQL\n\nOnly brief body without MADR sections.\n").unwrap();
+
+        let lint_out = dir.path().join("adr.lint.json");
+        let lint_args = parse(&[
+            "--export",
+            "md-lint",
+            "--out-file",
+            lint_out.to_str().unwrap(),
+            adr_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        run_export(&lint_args, "md-lint").expect("md-lint export");
+        let lint_json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&lint_out).unwrap()).expect("valid lint json");
+        let issues = lint_json["issues"].as_array().expect("issues array");
+        assert!(
+            issues.iter().any(|i| i["rule"].as_str().is_some_and(|r| r.starts_with("madr-"))),
+            "MADR auto-detect should report madr-* issues: {lint_json}"
+        );
+
+        let sarif_out = dir.path().join("adr.sarif.json");
+        let sarif_args = parse(&[
+            "--export",
+            "md-lint-sarif",
+            "--out-file",
+            sarif_out.to_str().unwrap(),
+            adr_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        run_export(&sarif_args, "md-lint-sarif").expect("md-lint-sarif export");
+        let sarif_json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&sarif_out).unwrap()).expect("valid sarif json");
+        assert_eq!(sarif_json["version"], "2.1.0");
+    }
+}
+

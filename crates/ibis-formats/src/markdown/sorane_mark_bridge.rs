@@ -16,9 +16,16 @@ use std::path::Path;
 #[cfg(not(target_family = "wasm"))]
 use sorane_mark::ThemeTokenSource;
 use sorane_mark::{
-    Audience, ChunkOptions, CriticMarkup, Diagnostic, Heading, HeadingIds, ManualProfile, Metadata,
-    MetadataFormat, RenderOptions, Theme, chunk, parse_metadata, render, render_fence_svg,
-    render_fence_svg_with_theme, render_with_theme, select_body,
+    ChunkOptions, CriticMarkup, Diagnostic, Heading, HeadingIds, LintOptions, Metadata,
+    MetadataFormat, RenderOptions, Theme, chunk, export_ai_markdown, fix_lint,
+    generate_llms_full_txt_from_exported, generate_llms_txt, lint, llms_entry_from_source,
+    parse_metadata, render, render_fence, render_fence_svg, render_fence_svg_with_theme,
+    render_with_theme, render_with_theme_pair, sarif_log, select_body,
+};
+pub use sorane_mark::{
+    AiMarkdownDocument, AiMarkdownOptions, AppliedFix, Audience, FixReport, LintIssue,
+    LintProfile, LintReport, LintSeverity, LintSummary, LlmsEntry, LlmsOptions, ManualProfile,
+    RuleLevel, estimate_tokens,
 };
 
 pub(super) const MARKER: &str = "__sorane_mark__";
@@ -32,6 +39,10 @@ pub struct MarkdownHtmlOptions<'a> {
     pub audience: Option<Audience>,
     pub manual_profile: Option<ManualProfile>,
     pub critic_markup: CriticMarkup,
+    pub highlight_code: bool,
+    pub targets: &'a [&'a str],
+    pub preserve_speaker_notes: bool,
+    pub dual_theme: bool,
 }
 
 impl Default for MarkdownHtmlOptions<'_> {
@@ -43,6 +54,10 @@ impl Default for MarkdownHtmlOptions<'_> {
             audience: None,
             manual_profile: None,
             critic_markup: CriticMarkup::Accept,
+            highlight_code: false,
+            targets: &[],
+            preserve_speaker_notes: false,
+            dual_theme: false,
         }
     }
 }
@@ -58,17 +73,24 @@ pub struct MarkdownHtmlOutput {
 
 /// Render Markdown directly to a standalone HTML5 page using `sorane-mark` (`HeadingIds::Docs`).
 ///
-/// Resolves `design_system` front matter (`tokens.yaml`) when present and embeds
-/// `sorane_mark::BASE_CSS` plus the optional scoped theme stylesheet.
+/// Resolves `design_system` front matter (`tokens.yaml`) and local `vars_file` / `::: include`
+/// assets when present, embeds `sorane_mark::BASE_CSS` plus the optional scoped theme
+/// stylesheet, and supports automatic dual light/dark `<picture>` switching via `dual_theme`.
 pub fn render_markdown_to_html(
     source: &str,
     opts: &MarkdownHtmlOptions<'_>,
 ) -> Result<MarkdownHtmlOutput, crate::Error> {
+    let (vars, includes) = load_local_assets(source, opts.base_dir);
     let render_opts = RenderOptions {
         heading_ids: HeadingIds::Docs,
         audience: opts.audience,
         manual_profile: opts.manual_profile,
         critic_markup: opts.critic_markup,
+        highlight_code: opts.highlight_code,
+        targets: opts.targets.iter().map(|s| (*s).to_owned()).collect(),
+        preserve_speaker_notes: opts.preserve_speaker_notes,
+        vars,
+        includes,
         ..RenderOptions::default()
     };
 
@@ -76,6 +98,13 @@ pub fn render_markdown_to_html(
     let (doc, theme_css) = match theme.as_ref() {
         Some(t) => {
             let themed = render_with_theme(source, &render_opts, t)
+                .map_err(|e| crate::Error::new(e.to_string()))?;
+            (themed.document, Some(themed.stylesheet.css))
+        }
+        None if opts.dual_theme => {
+            let light = Theme::light();
+            let dark = Theme::dark();
+            let themed = render_with_theme_pair(source, &render_opts, &light, &dark)
                 .map_err(|e| crate::Error::new(e.to_string()))?;
             (themed.document, Some(themed.stylesheet.css))
         }
@@ -687,6 +716,30 @@ fn docs_edition_from_frontmatter(raw_text: &str) -> (Audience, ManualProfile) {
     (audience, manual_profile)
 }
 
+fn explicit_audience_from_frontmatter(raw_text: &str) -> Option<Audience> {
+    match super::extract_simple_frontmatter_str(raw_text, "audience")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("external" | "public" | "client" | "customer" | "社外" | "公開") => {
+            Some(Audience::External)
+        }
+        Some("internal" | "private" | "社内") => Some(Audience::Internal),
+        _ => None,
+    }
+}
+
+fn explicit_manual_profile_from_frontmatter(raw_text: &str) -> Option<ManualProfile> {
+    match super::extract_simple_frontmatter_str(raw_text, "manual_profile")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("student" | "learner") => Some(ManualProfile::Student),
+        Some("instructor" | "teacher") => Some(ManualProfile::Instructor),
+        _ => None,
+    }
+}
+
 fn has_target_or_include_markers(raw_text: &str) -> bool {
     raw_text.contains(":::only")
         || raw_text.contains("::: only")
@@ -866,12 +919,352 @@ fn build_markdown_chunks(
 }
 
 // ============================================================================
-// Step 3: SVG-only fence delegation (`render_fence_svg`)
+// Step 2b: AI-Ready Markdown, `llms.txt` / `llms-full.txt`, Lint Profiles & Fix
+// ============================================================================
+
+/// Options for exporting an AI-Ready Markdown document via `sorane-mark` 0.5.
+#[derive(Clone, Debug)]
+pub struct AiMarkdownExportOptions<'a> {
+    pub base_dir: Option<&'a Path>,
+    pub targets: &'a [&'a str],
+    pub audience: Option<Audience>,
+    pub manual_profile: Option<ManualProfile>,
+    pub critic_markup: CriticMarkup,
+    pub preserve_speaker_notes: bool,
+    pub ai: AiMarkdownOptions,
+}
+
+impl Default for AiMarkdownExportOptions<'_> {
+    fn default() -> Self {
+        Self {
+            base_dir: None,
+            targets: &[],
+            audience: None,
+            manual_profile: None,
+            critic_markup: CriticMarkup::Accept,
+            preserve_speaker_notes: false,
+            ai: AiMarkdownOptions::default(),
+        }
+    }
+}
+
+/// Estimate LLM token count for UTF-8 text using `sorane-mark` 0.5's CJK-aware heuristic.
+pub fn estimate_markdown_tokens(text: &str) -> usize {
+    sorane_mark::estimate_tokens(text)
+}
+
+/// Export edition-selected, fence-expanded, layout-normalized AI-Ready Markdown.
+pub fn export_ai_markdown_document(
+    source: &str,
+    opts: &AiMarkdownExportOptions<'_>,
+) -> Result<AiMarkdownDocument, crate::Error> {
+    let default_targets = ["rag", "doc", "list", "summary"];
+    let targets = if opts.targets.is_empty() {
+        &default_targets[..]
+    } else {
+        opts.targets
+    };
+    let audience = opts
+        .audience
+        .or_else(|| explicit_audience_from_frontmatter(source));
+    let manual_profile = opts
+        .manual_profile
+        .or_else(|| explicit_manual_profile_from_frontmatter(source));
+    let render_opts = build_render_options(
+        source,
+        &PublicationSelectionOptions {
+            targets,
+            audience,
+            manual_profile,
+            critic_markup: opts.critic_markup,
+            preserve_speaker_notes: opts.preserve_speaker_notes,
+            base_dir: opts.base_dir,
+        },
+    );
+    export_ai_markdown(source, &render_opts, &opts.ai)
+        .map_err(|e| crate::Error::new(e.to_string()))
+}
+
+/// Result of generating `llms.txt` and `llms-full.txt` across one or more Markdown documents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LlmsExportOutput {
+    pub llms_txt: String,
+    pub llms_full_txt: String,
+    pub entries: Vec<LlmsEntry>,
+    pub total_estimated_tokens: usize,
+}
+
+/// Generate `llms.txt` and `llms-full.txt` from in-memory `(rel_path, source)` pairs (WASM-safe).
+pub fn export_entries_llms_txt(
+    docs: &[(&str, &str)],
+    llms_options: &LlmsOptions,
+    targets: &[&str],
+    audience: Option<Audience>,
+) -> Result<LlmsExportOutput, crate::Error> {
+    let default_targets = ["rag", "doc", "list", "summary"];
+    let target_refs = if targets.is_empty() {
+        &default_targets[..]
+    } else {
+        targets
+    };
+    let mut items = Vec::with_capacity(docs.len());
+    let mut entries = Vec::with_capacity(docs.len());
+    let mut total_estimated_tokens = 0usize;
+    for &(rel_path, source) in docs {
+        let render_opts = RenderOptions {
+            heading_ids: HeadingIds::Docs,
+            audience: audience.or_else(|| explicit_audience_from_frontmatter(source)),
+            manual_profile: explicit_manual_profile_from_frontmatter(source),
+            critic_markup: CriticMarkup::Accept,
+            targets: target_refs.iter().map(|s| (*s).to_owned()).collect(),
+            ..RenderOptions::default()
+        };
+        let (entry, exported) = llms_entry_from_source(rel_path, source, &render_opts, llms_options)
+            .map_err(|e| crate::Error::new(e.to_string()))?;
+        total_estimated_tokens += exported.estimated_tokens;
+        entries.push(entry.clone());
+        items.push((entry, exported.markdown));
+    }
+    let llms_txt = generate_llms_txt(&entries, llms_options);
+    let llms_full_txt = generate_llms_full_txt_from_exported(&items, llms_options);
+    Ok(LlmsExportOutput {
+        llms_txt,
+        llms_full_txt,
+        entries,
+        total_estimated_tokens,
+    })
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn collect_markdown_files_for_llms(
+    root: &Path,
+    cur: &Path,
+    out: &mut Vec<(String, std::path::PathBuf)>,
+) -> Result<(), crate::Error> {
+    let rd = std::fs::read_dir(cur)
+        .map_err(|e| crate::Error::new(format!("{}: {e}", cur.display())))?;
+    for entry in rd {
+        let entry = entry.map_err(|e| crate::Error::new(e.to_string()))?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if path.is_dir() {
+            if name_str.starts_with('.') || matches!(name_str.as_ref(), "target" | "node_modules") {
+                continue;
+            }
+            collect_markdown_files_for_llms(root, &path, out)?;
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+        {
+            let rel = path.strip_prefix(root).unwrap_or(&path);
+            let rel_norm = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            out.push((rel_norm, path));
+        }
+    }
+    Ok(())
+}
+
+/// Recursively scan `root` for `.md` / `.markdown` files and build `llms.txt` + `llms-full.txt`.
+#[cfg(not(target_family = "wasm"))]
+pub fn export_directory_llms_txt(
+    root: &Path,
+    llms_options: &LlmsOptions,
+    targets: &[&str],
+    audience: Option<Audience>,
+) -> Result<LlmsExportOutput, crate::Error> {
+    let default_targets = ["rag", "doc", "list", "summary"];
+    let target_refs = if targets.is_empty() {
+        &default_targets[..]
+    } else {
+        targets
+    };
+    let mut files = Vec::new();
+    collect_markdown_files_for_llms(root, root, &mut files)?;
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut items = Vec::with_capacity(files.len());
+    let mut entries = Vec::with_capacity(files.len());
+    let mut total_estimated_tokens = 0usize;
+    for (rel_path, full_path) in files {
+        let source = std::fs::read_to_string(&full_path)
+            .map_err(|e| crate::Error::new(format!("{}: {e}", full_path.display())))?;
+        let render_opts = build_render_options(
+            &source,
+            &PublicationSelectionOptions {
+                targets: target_refs,
+                audience: audience.or_else(|| explicit_audience_from_frontmatter(&source)),
+                manual_profile: explicit_manual_profile_from_frontmatter(&source),
+                critic_markup: CriticMarkup::Accept,
+                preserve_speaker_notes: false,
+                base_dir: full_path.parent(),
+            },
+        );
+        let (entry, exported) =
+            llms_entry_from_source(&rel_path, &source, &render_opts, llms_options)
+                .map_err(|e| crate::Error::new(e.to_string()))?;
+        total_estimated_tokens += exported.estimated_tokens;
+        entries.push(entry.clone());
+        items.push((entry, exported.markdown));
+    }
+    let llms_txt = generate_llms_txt(&entries, llms_options);
+    let llms_full_txt = generate_llms_full_txt_from_exported(&items, llms_options);
+    Ok(LlmsExportOutput {
+        llms_txt,
+        llms_full_txt,
+        entries,
+        total_estimated_tokens,
+    })
+}
+
+/// Detect domain lint profile from YAML/TOML frontmatter (`lint_profile`), `SKILL.md` filename, or `adr/*.md` path conventions.
+pub fn detect_lint_profile(source: &str, file_name: Option<&str>) -> Option<LintProfile> {
+    let trimmed = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let trimmed = trimmed.trim_start_matches(['\n', '\r']);
+    if let Some(frame) = super::roundtrip::document_frontmatter(trimmed).filter(|f| !f.damaged) {
+        let format = if trimmed.starts_with("+++") {
+            MetadataFormat::Toml
+        } else {
+            MetadataFormat::Yaml
+        };
+        if let Ok(meta) = parse_metadata(frame.metadata, format) {
+            for key in ["lint_profile", "lint-profile"] {
+                if let Some(profile) = meta
+                    .values
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .and_then(LintProfile::from_name)
+                {
+                    return Some(profile);
+                }
+            }
+        }
+    }
+    if let Some(profile) = super::extract_simple_frontmatter_str(source, "lint_profile")
+        .as_deref()
+        .and_then(LintProfile::from_name)
+    {
+        return Some(profile);
+    }
+    if let Some(name) = file_name {
+        let path = Path::new(name);
+        let base = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if base.eq_ignore_ascii_case("SKILL.md") {
+            return Some(LintProfile::AgentSkill);
+        }
+        let is_md = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("md"));
+        if is_md {
+            let in_adr_dir = path.components().any(|c| match c {
+                std::path::Component::Normal(os) => os
+                    .to_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("adr") || s.eq_ignore_ascii_case("adrs")),
+                _ => false,
+            });
+            let lower_base = base.to_ascii_lowercase();
+            if in_adr_dir || lower_base.starts_with("adr-") || lower_base.starts_with("adr_") {
+                return Some(LintProfile::Madr);
+            }
+        }
+    }
+    None
+}
+
+/// Run `sorane-mark` 0.5 linting with an optional preset domain profile (`gov-accessible`, `agent-skill`, `madr`).
+pub fn lint_markdown_with_profile(
+    source: &str,
+    base_dir: Option<&Path>,
+    profile: Option<LintProfile>,
+    check_fences: bool,
+) -> Result<LintReport, crate::Error> {
+    let (vars, includes) = load_local_assets(source, base_dir);
+    let render_opts = RenderOptions {
+        heading_ids: HeadingIds::Docs,
+        vars,
+        includes,
+        ..RenderOptions::default()
+    };
+    let lint_opts = LintOptions {
+        profile,
+        check_fences,
+        ..LintOptions::default()
+    };
+    lint(source, &render_opts, &lint_opts).map_err(|e| crate::Error::new(e.to_string()))
+}
+
+/// Convert a [`LintReport`] to a SARIF 2.1.0 JSON object.
+pub fn lint_markdown_sarif(uri: &str, report: &LintReport) -> serde_json::Value {
+    sarif_log(&[(uri, report)])
+}
+
+/// Apply safe, non-destructive `sorane-mark` 0.5 lint auto-fixes.
+pub fn fix_markdown_lint(
+    source: &str,
+    base_dir: Option<&Path>,
+    profile: Option<LintProfile>,
+) -> Result<FixReport, crate::Error> {
+    let (vars, includes) = load_local_assets(source, base_dir);
+    let render_opts = RenderOptions {
+        heading_ids: HeadingIds::Docs,
+        vars,
+        includes,
+        ..RenderOptions::default()
+    };
+    let lint_opts = LintOptions {
+        profile,
+        ..LintOptions::default()
+    };
+    fix_lint(source, &render_opts, &lint_opts).map_err(|e| crate::Error::new(e.to_string()))
+}
+
+// ============================================================================
+// Step 3: SVG-only & DOCX spec fence delegation (`render_fence_svg` / `render_fence`)
 // ============================================================================
 
 pub(super) fn source_parts(alt: &ibis_doc_model::AltText) -> Option<(&str, &str)> {
     let (info, source) = alt.description.split_once('\n')?;
     (alt.title == MARKER && !info.trim().is_empty()).then_some((info, source))
+}
+
+fn fence_attr_value<'a>(info: &'a str, key: &str) -> Option<&'a str> {
+    let rest = info.trim_start();
+    let first_ws = rest.find(char::is_whitespace)?;
+    let mut s = rest[first_ws..].trim_start();
+    while !s.is_empty() {
+        let eq_or_ws = s.find(|c: char| c.is_whitespace() || c == '=');
+        let tok_end = match eq_or_ws {
+            Some(pos) if s.as_bytes()[pos] == b'=' => {
+                let after_eq = &s[pos + 1..];
+                if let Some(q) = after_eq.as_bytes().first().filter(|&&b| b == b'"' || b == b'\'') {
+                    let quote = *q as char;
+                    match after_eq[1..].find(quote) {
+                        Some(end_q) => pos + 1 + 1 + end_q + 1,
+                        None => s.len(),
+                    }
+                } else {
+                    match after_eq.find(char::is_whitespace) {
+                        Some(ws) => pos + 1 + ws,
+                        None => s.len(),
+                    }
+                }
+            }
+            Some(ws) => ws,
+            None => s.len(),
+        };
+        let token = &s[..tok_end];
+        if let Some(val) = token.strip_prefix(key).and_then(|tail| tail.strip_prefix('=')) {
+            return Some(val.trim_matches(['"', '\'']));
+        }
+        s = s[tok_end..].trim_start();
+    }
+    None
 }
 
 /// Fences newly handled (or delegated in `diagram` mode) via `sorane_mark::render_fence_svg`.
@@ -887,21 +1280,118 @@ pub(super) fn is_delegated_svg_fence(info: &str, is_document: bool) -> bool {
     let second = words.next();
     let preview = second == Some("preview");
     let diagram = second == Some("diagram");
+    let layout = fence_attr_value(info, "layout");
     match lang {
         "packet" | "bitfield" => is_document,
-        "geojson" | "topojson" | "jsoncanvas" | "trace-waterfall" | "svgbob"
-        | "cargo-metadata" | "go-mod-graph" | "package-lock" | "markdown-outline"
-        | "json-mindmap" => true,
-        "gpx" | "otel-trace" | "abnf" if preview => true,
+        "geojson" | "topojson" | "svgbob" | "cargo-metadata" | "go-mod-graph"
+        | "package-lock" | "markdown-outline" | "json-mindmap" => true,
+        "jsoncanvas" => !matches!(layout, Some("tree" | "table" | "list")),
+        "trace-waterfall" => !matches!(layout, Some("table" | "list")),
+        "gpx" if preview => true,
+        "otel-trace" if preview => !matches!(layout, Some("table" | "list")),
+        "abnf" if preview => layout != Some("source"),
+        "regex" | "regexp" if preview => layout != Some("source"),
+        "arazzo" if preview => matches!(layout, Some("diagram" | "svg")),
         "sql-ddl" | "openapi" | "json-schema" | "json" | "markdown" | "md" if diagram => true,
         _ => false,
     }
 }
 
-/// All fences recognized by `sorane-mark` SVG delegation (used by the CommonMark guard).
+/// Fences rendered via `sorane_mark::render_fence` into native DOCX tables/blocks when targeting
+/// Word documents (e.g. `amendment`, `oscal preview`, `csaf preview`, `slsa preview`, `akoma-ntoso preview`,
+/// `csvw preview`, `json-ld preview`, `arazzo preview`, `openslo preview`, `cloudevents preview`,
+/// `a2a-card preview`, `mcp-tools preview`, `aibom preview`, `k8s preview`, `ansi preview`).
+/// Never intercepts plain code fences without `preview`, SVG-delegated fences, or OOXML-native blocks.
+pub(super) fn is_delegated_docx_spec_fence(info: &str) -> bool {
+    if is_delegated_svg_fence(info, true) {
+        return false;
+    }
+    let mut words = info.split_whitespace();
+    let Some(lang) = words.next() else {
+        return false;
+    };
+    let second = words.next();
+    let preview = second == Some("preview");
+    let layout = fence_attr_value(info, "layout");
+    if matches!(layout, Some("source" | "json")) {
+        return false;
+    }
+    if matches!(lang, "amendment" | "law-diff") {
+        return true;
+    }
+    if !preview {
+        return false;
+    }
+    matches!(
+        lang,
+        "oscal"
+            | "csaf"
+            | "csaf-vex"
+            | "slsa"
+            | "in-toto"
+            | "intoto"
+            | "akoma-ntoso"
+            | "akn"
+            | "csvw"
+            | "json-ld"
+            | "jsonld"
+            | "arazzo"
+            | "openslo"
+            | "cloudevents"
+            | "cloudevent"
+            | "a2a-card"
+            | "agent-card"
+            | "mcp-tools"
+            | "mcp"
+            | "aibom"
+            | "ml-bom"
+            | "cyclonedx"
+            | "sbom"
+            | "spdx"
+            | "sarif"
+            | "openvex"
+            | "vex"
+            | "k8s"
+            | "kubernetes"
+            | "k8s-manifest"
+            | "terraform"
+            | "tf"
+            | "hcl"
+            | "tfplan"
+            | "terraform-plan"
+            | "github-actions"
+            | "docker-compose"
+            | "compose"
+            | "dockerfile"
+            | "egov-law"
+            | "law-provision"
+            | "diff"
+            | "patch"
+            | "ansi"
+            | "asciicast"
+            | "har"
+            | "jwt"
+            | "jwks"
+            | "cron"
+            | "crontab"
+            | "json"
+            | "jsonl"
+            | "ndjson"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "xml"
+            | "graphql"
+            | "jsoncanvas"
+            | "trace-waterfall"
+            | "otel-trace"
+    )
+}
+
+/// All fences recognized by `sorane-mark` delegation (used by the CommonMark guard).
 #[allow(dead_code)]
 pub(super) fn is_dialect_fence(info: &str) -> bool {
-    if is_delegated_svg_fence(info, true) {
+    if is_delegated_svg_fence(info, true) || is_delegated_docx_spec_fence(info) {
         return true;
     }
     matches!(
@@ -930,6 +1420,311 @@ pub(super) fn is_dialect_fence(info: &str) -> bool {
     )
 }
 
+/// Native DOCX block representations extracted from `sorane_mark::render_fence` HTML output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RenderedSpecBlock {
+    Heading(String),
+    Table {
+        caption: Option<String>,
+        headers: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
+    Paragraph(String),
+    Code(String),
+}
+
+fn normalize_html_fragment_for_xml(html: &str) -> String {
+    let normalized = html
+        .replace("<br>", "<br/>")
+        .replace("<br >", "<br/>")
+        .replace("<hr>", "<hr/>")
+        .replace("<hr >", "<hr/>");
+    format!("<root>{normalized}</root>")
+}
+
+fn format_inline_segment(segment: &str, marker: &str) -> String {
+    let trimmed = segment.trim();
+    if trimmed.is_empty() {
+        segment.to_owned()
+    } else {
+        let lead_len = segment.len() - segment.trim_start().len();
+        let trail_len = segment.len() - segment.trim_end().len();
+        let lead = &segment[..lead_len];
+        let trail = &segment[segment.len() - trail_len..];
+        format!("{lead}{marker}{trimmed}{marker}{trail}")
+    }
+}
+
+fn wrap_multiline_inline_marker(inner: &str, marker: &str) -> String {
+    if !inner.contains("<br>") {
+        return format_inline_segment(inner, marker);
+    }
+    inner
+        .split("<br>")
+        .map(|part| format_inline_segment(part, marker))
+        .collect::<Vec<_>>()
+        .join("<br>")
+}
+
+fn extract_cell_markdown(node: roxmltree::Node<'_, '_>, out: &mut String) {
+    if node.is_text() {
+        if let Some(t) = node.text() {
+            let mut prev_space = out.ends_with(' ') || out.ends_with('\t');
+            for ch in t.chars() {
+                if ch == '\n' || ch == '\r' || ch == '\t' || ch == ' ' {
+                    if !prev_space && !out.is_empty() && !out.ends_with("<br>") {
+                        out.push(' ');
+                        prev_space = true;
+                    }
+                } else {
+                    out.push(ch);
+                    prev_space = false;
+                }
+            }
+        }
+        return;
+    }
+    if !node.is_element() {
+        for child in node.children() {
+            extract_cell_markdown(child, out);
+        }
+        return;
+    }
+    match node.tag_name().name() {
+        "br" => {
+            while out.ends_with(' ') {
+                out.pop();
+            }
+            out.push_str("<br>");
+        }
+        "ins" => {
+            let mut inner = String::new();
+            for child in node.children() {
+                extract_cell_markdown(child, &mut inner);
+            }
+            out.push_str(&wrap_multiline_inline_marker(&inner, "**"));
+        }
+        "del" => {
+            let mut inner = String::new();
+            for child in node.children() {
+                extract_cell_markdown(child, &mut inner);
+            }
+            out.push_str(&wrap_multiline_inline_marker(&inner, "~~"));
+        }
+        "li" => {
+            if !out.is_empty() && !out.ends_with("<br>") {
+                out.push_str("<br>");
+            }
+            out.push_str("• ");
+            for child in node.children() {
+                extract_cell_markdown(child, out);
+            }
+        }
+        "p" | "div" => {
+            if !out.is_empty() && !out.ends_with("<br>") {
+                out.push_str("<br>");
+            }
+            for child in node.children() {
+                extract_cell_markdown(child, out);
+            }
+        }
+        _ => {
+            for child in node.children() {
+                extract_cell_markdown(child, out);
+            }
+        }
+    }
+}
+
+fn collect_plain_text(node: roxmltree::Node<'_, '_>, out: &mut String) {
+    if let Some(t) = node.text() {
+        out.push_str(t);
+    }
+    if node.is_element() && node.tag_name().name() == "br" {
+        out.push('\n');
+        return;
+    }
+    for child in node.children() {
+        collect_plain_text(child, out);
+    }
+}
+
+fn extract_table_block(table: roxmltree::Node<'_, '_>) -> Option<RenderedSpecBlock> {
+    let caption = table
+        .children()
+        .find(|c| c.is_element() && c.tag_name().name() == "caption")
+        .map(|cap| {
+            let mut text = String::new();
+            collect_plain_text(cap, &mut text);
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        })
+        .filter(|s| !s.is_empty());
+
+    let extract_tr = |tr: roxmltree::Node<'_, '_>| -> Vec<String> {
+        tr.children()
+            .filter(|c| c.is_element() && matches!(c.tag_name().name(), "th" | "td"))
+            .map(|cell| {
+                let mut text = String::new();
+                extract_cell_markdown(cell, &mut text);
+                text.trim().to_owned()
+            })
+            .collect()
+    };
+
+    let mut headers: Vec<String> = Vec::new();
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for section in table.children().filter(|c| c.is_element()) {
+        match section.tag_name().name() {
+            "thead" => {
+                if let Some(tr) = section
+                    .children()
+                    .find(|c| c.is_element() && c.tag_name().name() == "tr")
+                {
+                    headers = extract_tr(tr);
+                }
+            }
+            "tbody" | "tfoot" => {
+                for tr in section
+                    .children()
+                    .filter(|c| c.is_element() && c.tag_name().name() == "tr")
+                {
+                    let cells = extract_tr(tr);
+                    if !cells.is_empty() {
+                        rows.push(cells);
+                    }
+                }
+            }
+            "tr" => {
+                let cells = extract_tr(section);
+                if !cells.is_empty() {
+                    if headers.is_empty()
+                        && section
+                            .children()
+                            .filter(|c| c.is_element() && matches!(c.tag_name().name(), "th" | "td"))
+                            .all(|c| c.tag_name().name() == "th")
+                    {
+                        headers = cells;
+                    } else {
+                        rows.push(cells);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if headers.is_empty() && rows.is_empty() {
+        return None;
+    }
+    if headers.is_empty() {
+        headers = rows.remove(0);
+    }
+    let col_count = headers
+        .len()
+        .max(rows.iter().map(Vec::len).max().unwrap_or(0))
+        .max(1);
+    if headers.len() < col_count {
+        headers.resize(col_count, String::new());
+    }
+    for row in &mut rows {
+        if row.len() < col_count {
+            row.resize(col_count, String::new());
+        }
+    }
+    Some(RenderedSpecBlock::Table {
+        caption,
+        headers,
+        rows,
+    })
+}
+
+fn collect_rendered_spec_blocks(node: roxmltree::Node<'_, '_>, out: &mut Vec<RenderedSpecBlock>) {
+    for child in node.children().filter(|c| c.is_element()) {
+        match child.tag_name().name() {
+            "table" => {
+                if let Some(mut tbl) = extract_table_block(child) {
+                    if let RenderedSpecBlock::Table { caption, .. } = &mut tbl
+                        && let (Some(RenderedSpecBlock::Heading(prev)), Some(cap)) =
+                            (out.last(), caption.as_deref())
+                        && prev == cap
+                    {
+                        *caption = None;
+                    }
+                    out.push(tbl);
+                }
+            }
+            "figcaption" | "h2" | "h3" | "h4" => {
+                let mut text = String::new();
+                collect_plain_text(child, &mut text);
+                let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !normalized.is_empty() {
+                    out.push(RenderedSpecBlock::Heading(normalized));
+                }
+            }
+            "pre" => {
+                let mut text = String::new();
+                collect_plain_text(child, &mut text);
+                let trimmed = text.trim_end_matches(['\r', '\n']);
+                if !trimmed.is_empty() {
+                    out.push(RenderedSpecBlock::Code(trimmed.to_owned()));
+                }
+            }
+            "p" => {
+                let mut text = String::new();
+                collect_plain_text(child, &mut text);
+                let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !normalized.is_empty() {
+                    out.push(RenderedSpecBlock::Paragraph(normalized));
+                }
+            }
+            "details" if child.attribute("class").is_some_and(|c| c.contains("source")) => {
+                // Skip disclosure source wrapper if any; DOCX already renders structured tables.
+            }
+            _ => collect_rendered_spec_blocks(child, out),
+        }
+    }
+}
+
+/// Render a recognized specification/compliance/legal/diff/terminal fence via `sorane_mark::render_fence`
+/// and convert its semantic HTML into native DOCX blocks (`RenderedSpecBlock`).
+pub(super) fn render_spec_fence_blocks(info: &str, content: &str) -> Option<Vec<RenderedSpecBlock>> {
+    let lang = info.split_whitespace().next()?;
+    let force_table = matches!(
+        lang,
+        "akoma-ntoso"
+            | "akn"
+            | "egov-law"
+            | "law-provision"
+            | "github-actions"
+            | "docker-compose"
+            | "compose"
+            | "cyclonedx"
+            | "sbom"
+            | "spdx"
+            | "sarif"
+            | "openvex"
+            | "vex"
+            | "har"
+            | "jwt"
+            | "jwks"
+            | "cron"
+            | "crontab"
+    ) && fence_attr_value(info, "layout").is_none();
+
+    let effective_info: std::borrow::Cow<'_, str> = if force_table {
+        std::borrow::Cow::Owned(format!("{} layout=table", info.trim()))
+    } else {
+        std::borrow::Cow::Borrowed(info)
+    };
+
+    let html = render_fence(content, &effective_info)?.ok()?;
+    let wrapped = normalize_html_fragment_for_xml(&html);
+    let doc = roxmltree::Document::parse(&wrapped).ok()?;
+    let mut blocks = Vec::new();
+    collect_rendered_spec_blocks(doc.root_element(), &mut blocks);
+    (!blocks.is_empty()).then_some(blocks)
+}
+
 pub(super) fn render_svg_fence(
     info: &str,
     content: &str,
@@ -954,6 +1749,7 @@ pub(super) fn should_delegate_qr(info: &str) -> bool {
             || tok.starts_with("ec=")
             || tok.starts_with("caption=")
             || tok.starts_with("alt=")
+            || tok.starts_with("transparent=")
     })
 }
 
@@ -2298,5 +3094,313 @@ notes:
             super::super::normalised_gfm_html(&md2),
             "DOCX round-trip must be idempotent when frontmatter references inline vars\nmd1:\n{md1}\nmd2:\n{md2}"
         );
+    }
+
+    #[test]
+    fn v05_showcase_sample_renders_docx_html_ai_markdown_chunks_and_passes_gov_lint() {
+        let sample_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../www/samples/soranemark-v05-showcase.md");
+        let md = std::fs::read_to_string(&sample_path).unwrap();
+
+        assert_eq!(
+            super::detect_lint_profile(&md, Some("soranemark-v05-showcase.md")),
+            Some(sorane_mark::LintProfile::GovAccessible)
+        );
+        let lint_report = super::lint_markdown_with_profile(
+            &md,
+            sample_path.parent(),
+            Some(sorane_mark::LintProfile::GovAccessible),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            lint_report.summary.errors, 0,
+            "unexpected gov-accessible errors: {:#?}",
+            lint_report.issues
+        );
+        assert_eq!(
+            lint_report.summary.warnings, 0,
+            "unexpected gov-accessible warnings: {:#?}",
+            lint_report.issues
+        );
+
+        let opened = super::super::open_markdown_with_base_dir(
+            md.as_bytes().to_vec(),
+            sample_path.parent(),
+        )
+        .unwrap();
+        let flow = opened.presentation.flow.as_deref().unwrap();
+        let table_count = flow
+            .body
+            .iter()
+            .filter(|b| matches!(b, ibis_doc_model::Block::Table(_)))
+            .count();
+        assert!(
+            table_count >= 12,
+            "expected >= 12 native DOCX tables from 0.5.0 showcase specs, got {table_count}"
+        );
+        let pic_count = ibis_doc_model::flow_command::all_paragraphs(flow)
+            .into_iter()
+            .flat_map(|p| &p.runs)
+            .filter(|r| matches!(r.kind, ibis_doc_model::FlowRunKind::Picture { .. }))
+            .count();
+        assert!(
+            pic_count >= 2,
+            "expected >= 2 embedded diagram images (arazzo + regex), got {pic_count}"
+        );
+        let docx_bytes = opened
+            .source
+            .save(&opened.presentation, crate::SaveOptions::default())
+            .unwrap();
+        assert!(docx_bytes.starts_with(b"PK"));
+
+        let html_out = super::render_markdown_to_html(
+            &md,
+            &super::MarkdownHtmlOptions {
+                base_dir: sample_path.parent(),
+                highlight_code: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(html_out.html.contains("<table"));
+        assert!(
+            html_out.html.contains("<svg") || html_out.html.contains("data:image/svg+xml"),
+            "expected SVG diagrams in HTML export"
+        );
+
+        let ai_doc = super::export_ai_markdown_document(
+            &md,
+            &super::AiMarkdownExportOptions {
+                base_dir: sample_path.parent(),
+                audience: Some(sorane_mark::Audience::External),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            !ai_doc.markdown.contains("内部運用メモ"),
+            ":::internal-only must be stripped in External AI markdown: {}",
+            ai_doc.markdown
+        );
+        assert!(
+            !ai_doc.markdown.contains("承認担当者名"),
+            "[redacted: ...] content must be masked: {}",
+            ai_doc.markdown
+        );
+        assert!(
+            ai_doc.markdown.contains("[REDACTED]"),
+            "expected [REDACTED] placeholder in External AI markdown"
+        );
+        assert!(ai_doc.estimated_tokens > 0);
+
+        let chunks_jsonl = super::export_markdown_chunks_jsonl(
+            &md,
+            sample_path.parent(),
+            &[],
+            Some(800),
+            Some("soranemark-v05-showcase.md"),
+        )
+        .unwrap();
+        assert!(!chunks_jsonl.trim().is_empty());
+        for line in chunks_jsonl.lines() {
+            let parsed: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!(parsed["doc_id"], "soranemark-v05-showcase.md");
+        }
+    }
+
+    #[test]
+    fn llms_txt_and_llms_full_txt_directory_export_works() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("overview.md"),
+            "---\ntitle: Overview Guide\nllms_summary: Primary onboarding guide\n---\n\n# Overview Guide\n\nCore platform architecture details.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("appendix.md"),
+            "---\ntitle: Appendix\nllms_summary: Supplemental notes\nllms_optional: true\n---\n\n# Appendix\n\nExtended reference tables.\n",
+        )
+        .unwrap();
+
+        let out = super::export_directory_llms_txt(
+            dir.path(),
+            &sorane_mark::LlmsOptions::default(),
+            &[],
+            None,
+        )
+        .unwrap();
+        assert!(out.llms_txt.contains("overview.md"), "{}", out.llms_txt);
+        assert!(out.llms_txt.contains("appendix.md"), "{}", out.llms_txt);
+        assert!(out.llms_txt.contains("## Optional"), "{}", out.llms_txt);
+        assert!(
+            out.llms_full_txt.contains("Core platform architecture details."),
+            "{}",
+            out.llms_full_txt
+        );
+        assert!(
+            out.llms_full_txt.contains("Extended reference tables."),
+            "{}",
+            out.llms_full_txt
+        );
+    }
+
+    #[test]
+    fn lint_profiles_sarif_and_auto_fix_work() {
+        let gov_bad = "---\nlang: en\n---\n\n# Title\n\n### Skipped\n\n![](pic.png)\n";
+        let gov_report = super::lint_markdown_with_profile(
+            gov_bad,
+            None,
+            Some(sorane_mark::LintProfile::GovAccessible),
+            false,
+        )
+        .unwrap();
+        assert!(
+            gov_report.issues.iter().any(|i| i.rule == "missing-image-alt"),
+            "{:?}",
+            gov_report.issues
+        );
+        assert!(
+            gov_report.issues.iter().any(|i| i.rule == "heading-level-skip"),
+            "{:?}",
+            gov_report.issues
+        );
+
+        let sarif = super::lint_markdown_sarif("spec.md", &gov_report);
+        assert_eq!(sarif["version"], "2.1.0");
+        assert!(
+            !sarif["runs"][0]["results"].as_array().unwrap().is_empty(),
+            "{sarif:#?}"
+        );
+
+        assert_eq!(
+            super::detect_lint_profile("Body only", Some("SKILL.md")),
+            Some(sorane_mark::LintProfile::AgentSkill)
+        );
+        let skill_report = super::lint_markdown_with_profile(
+            "Body only",
+            None,
+            Some(sorane_mark::LintProfile::AgentSkill),
+            false,
+        )
+        .unwrap();
+        assert!(
+            skill_report
+                .issues
+                .iter()
+                .any(|i| i.rule == "skill-missing-front-matter"),
+            "{:?}",
+            skill_report.issues
+        );
+
+        assert_eq!(
+            super::detect_lint_profile("Body only", Some("adr/0001-choice.md")),
+            Some(sorane_mark::LintProfile::Madr)
+        );
+        let madr_report = super::lint_markdown_with_profile(
+            "Body only",
+            None,
+            Some(sorane_mark::LintProfile::Madr),
+            false,
+        )
+        .unwrap();
+        assert!(
+            madr_report
+                .issues
+                .iter()
+                .any(|i| i.rule == "madr-missing-h1"),
+            "{:?}",
+            madr_report.issues
+        );
+
+        let fixed = super::fix_markdown_lint(
+            gov_bad,
+            None,
+            Some(sorane_mark::LintProfile::GovAccessible),
+        )
+        .unwrap();
+        assert!(!fixed.applied.is_empty(), "{fixed:?}");
+        assert!(fixed.source.contains("## Skipped"), "{}", fixed.source);
+        assert!(fixed.source.contains("![Image](pic.png)"), "{}", fixed.source);
+    }
+
+    #[test]
+    fn arazzo_diagram_and_regex_preview_roundtrip_losslessly_through_docx() {
+        let md = concat!(
+            "# Diagram Roundtrip\n\n",
+            "```arazzo preview layout=diagram alt=\"Order flow diagram\"\n",
+            "arazzo: \"1.0.1\"\n",
+            "info:\n",
+            "  title: Order Flow\n",
+            "  version: \"1.0.0\"\n",
+            "sourceDescriptions:\n",
+            "  - name: api\n",
+            "    type: openapi\n",
+            "    url: https://api.example.org/openapi.yaml\n",
+            "workflows:\n",
+            "  - workflowId: submitOrder\n",
+            "    steps:\n",
+            "      - stepId: postOrder\n",
+            "        operationId: $sourceDescriptions.api.createOrder\n",
+            "        successCriteria:\n",
+            "          - condition: $statusCode == 201\n",
+            "```\n\n",
+            "```regex preview alt=\"Year-month regex\"\n",
+            "/^(?P<year>\\d{4})-(?P<month>0[1-9]|1[0-2])$/\n",
+            "```\n",
+        );
+
+        let opened = super::super::open_markdown_with_base_dir(md.as_bytes().to_vec(), None).unwrap();
+        let flow = opened.presentation.flow.as_deref().unwrap();
+        let pics = ibis_doc_model::flow_command::all_paragraphs(flow)
+            .into_iter()
+            .flat_map(|p| &p.runs)
+            .filter(|r| matches!(r.kind, ibis_doc_model::FlowRunKind::Picture { .. }))
+            .count();
+        assert_eq!(pics, 2, "expected 2 SVG diagrams embedded in DOCX");
+
+        let docx_bytes = opened
+            .source
+            .save(&opened.presentation, crate::SaveOptions::default())
+            .unwrap();
+        let reopened = crate::open(docx_bytes).unwrap();
+        let roundtripped =
+            super::super::export_presentation_to_markdown(&reopened.presentation).unwrap();
+        assert!(
+            roundtripped.contains("```arazzo preview"),
+            "missing arazzo fence on roundtrip:\n{roundtripped}"
+        );
+        assert!(
+            roundtripped.contains("submitOrder"),
+            "missing arazzo body on roundtrip:\n{roundtripped}"
+        );
+        assert!(
+            roundtripped.contains("```regex preview"),
+            "missing regex fence on roundtrip:\n{roundtripped}"
+        );
+        assert!(
+            roundtripped.contains("(?P<year>"),
+            "missing regex body on roundtrip:\n{roundtripped}"
+        );
+    }
+
+    #[test]
+    fn qr_transparent_attribute_delegates_to_sorane_mark() {
+        assert!(super::should_delegate_qr("qr transparent=light"));
+        assert!(!super::should_delegate_qr("qr"));
+
+        let md = "# QR Sample\n\n```qr transparent=light\nhttps://docs.sorane.dev\n```\n";
+        let opened = super::super::open_markdown_with_base_dir(md.as_bytes().to_vec(), None).unwrap();
+        let flow = opened.presentation.flow.as_deref().unwrap();
+        let has_picture = ibis_doc_model::flow_command::all_paragraphs(flow)
+            .into_iter()
+            .flat_map(|p| &p.runs)
+            .any(|r| matches!(r.kind, ibis_doc_model::FlowRunKind::Picture { .. }));
+        assert!(has_picture, "expected delegated transparent QR image in DOCX");
+        let docx_bytes = opened
+            .source
+            .save(&opened.presentation, crate::SaveOptions::default())
+            .unwrap();
+        assert!(docx_bytes.starts_with(b"PK"));
     }
 }

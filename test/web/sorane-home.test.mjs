@@ -52,6 +52,7 @@ test('sorane-start.js configures the featured samples and all bundled files exis
     'anim_stress_test.pptx',
     'dads-ds-guideline-template.md',
     'standards-protocol-showcase.md',
+    'soranemark-v05-showcase.md',
   ];
   assert.equal(startView.items.length, sampleNames.length);
   for (const name of sampleNames) {

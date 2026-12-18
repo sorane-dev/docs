@@ -2893,17 +2893,31 @@ struct CopilotInlineCompletionProvider {
 impl CompletionProvider for CopilotInlineCompletionProvider {
     fn completions(
         &self,
-        _text: &Rope,
-        _offset: usize,
+        text: &Rope,
+        offset: usize,
         _trigger: lsp_types::CompletionContext,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Task<anyhow::Result<lsp_types::CompletionResponse>> {
-        Task::ready(Ok(lsp_types::CompletionResponse::Array(vec![])))
+        let is_lawtext_file = self.slide_editor.upgrade().is_some_and(|ed| {
+            ed.read(cx)
+                .file_name
+                .as_deref()
+                .is_some_and(|n| n.ends_with(".lawtext") || n.ends_with(".law.txt"))
+        });
+        if is_lawtext_file {
+            return Task::ready(Ok(lsp_types::CompletionResponse::Array(vec![])));
+        }
+        let source = text.to_string();
+        if detect_text_content_kind(source.as_bytes()) == TextContentKind::Lawtext {
+            return Task::ready(Ok(lsp_types::CompletionResponse::Array(vec![])));
+        }
+        let items = crate::sorane_mark_lsp::build_fence_completions(&source, offset);
+        Task::ready(Ok(lsp_types::CompletionResponse::Array(items)))
     }
 
-    fn is_completion_trigger(&self, _offset: usize, _new_text: &str, _cx: &mut App) -> bool {
-        false
+    fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
+        crate::sorane_mark_lsp::is_fence_completion_trigger(new_text)
     }
 
     fn inline_completion_debounce(&self) -> std::time::Duration {

@@ -78,3 +78,4 @@
   - Phase 1B (`c48beaa3`): `sorane_mark_bridge.rs` 統合・DOCX/PPTX前処理共通化・DOCX施策カード・RAG出力.
   - Phase 2 (`9cf56a8b`): `style_set: gov-cabinet` / `公文書`（明朝本文+ゴシック見出し+表紙+中央頁番号+脚注小フォントぶら下げ+1字下げ＆7階層ぶら下げインデント）、`::: section key=value`、`::: toc depth=4` ＆ 2段組タブ幅、`::: columns N`、`<!-- table: ... -->`.
   - Phase 3: `marp.rs` (`A4-landscape`, `WxH`, `density: sheet`), `slide_layout.rs` (シート密度・上付きルビ), `overview_sheet.rs`, `tech_slides.rs` (`roadmap`・`arch` 行政拡張), および4成果物同時生成E2Eテスト。
+  - `sorane-mark` 0.5.0 統合 (`feat/sorane-mark-0.5.0`): `examples/publish_single_source.rs` に第6成果物 `ai-ready.md`（外部公開版フィルタリング＋推定トークン数算出）を追加し、`export_directory_llms_txt`（`llms.txt` / `llms-full.txt`）、`LintProfile::GovAccessible`（WCAG / 行政文書検証）、および SARIF 2.1.0 / 安全自動修正を `soraneDocs` 全体へ配線。

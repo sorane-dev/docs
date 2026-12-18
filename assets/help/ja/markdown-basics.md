@@ -78,7 +78,7 @@ soraneDocs / ibisOffice は CommonMark + GitHub Flavored Markdown (GFM) をベ�
 
 ## 6. コードブロック・脚注・区切り線
 
-コードブロックは ```` ```言語名 ```` で囲みます。水平線は `---`（空行で挟む）です。
+コードブロックは ```` ```言語名 ```` で囲みます。Split エディタで ```` ``` ```` を入力すると 184 種の対応フェンス名と属性を補完でき、HTML 出力では構文強調が有効になります。水平線は `---`（空行で挟む）です。
 
 脚注は `[^1]` で参照し、文書の末尾などで `[^1]: 脚注の説明` と記述します[^1]。
 
@@ -95,3 +95,9 @@ $$
 E = mc^2
 $$
 ```
+
+## 8. 仕様ブロック・ドメイン Lint・AI 向け書き出し
+
+- **仕様ブロック**: `oscal`・`csaf`・`slsa`・`akoma-ntoso`・`arazzo`・`openslo`・`a2a-card`・`mcp-tools`・`aibom`・`amendment`・`regex preview` などは [[help/markdown-blocks|Markdown ブロックガイド]] を参照してください。
+- **ドメイン Lint（`lint_profile:`）**: フロントマターに `lint_profile: gov-accessible`（WCAG 2.1 AA / 行政配慮）、`agent-skill`、`madr` を指定すると自動診断されます。
+- **AI 向け書き出し**: メニューの **ファイル → エクスポート → AI 向け Markdown**（CLI `--export ai-md` / `--export llms-txt`）で内部メモを除外した AI 向けテキストを保存できます。

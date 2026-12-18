@@ -137,6 +137,13 @@
       url: '/samples/ibis-office-wasm.sbom.cdx.json',
       badge: 'JSON',
     },
+    {
+      title: 'soraneMark 0.5.0 総合ショーケース（機械可読仕様・AI配信・Lint）',
+      subtitle: 'OSCAL・CSAF・SLSA・Akoma Ntoso・Arazzo・OpenSLO・A2A・MCP・AI BOM と gov-accessible Lint を収録',
+      name: 'soranemark-v05-showcase.md',
+      url: '/samples/soranemark-v05-showcase.md',
+      badge: 'Markdown',
+    },
   ];
 
   const startView = {

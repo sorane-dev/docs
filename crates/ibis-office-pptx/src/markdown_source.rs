@@ -141,6 +141,7 @@ impl BaseEditor {
 
         let weak_editor = cx.weak_entity();
         let immediate_once = self.inline_completion.immediate_once.clone();
+        let file_name = self.file_name.as_deref().map(str::to_owned);
         let editor = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .language("markdown")
@@ -152,7 +153,11 @@ impl BaseEditor {
             state.set_highlighter_factory(markdown_highlighter_factory(), cx);
             state.set_readonly(readonly, cx);
             Self::attach_inline_completion_provider(&mut state, weak_editor, immediate_once);
-            crate::shell::sorane_mark_lsp::attach_sorane_mark_lsp(&mut state, &initial);
+            crate::shell::sorane_mark_lsp::attach_sorane_mark_lsp_with_path(
+                &mut state,
+                &initial,
+                file_name.as_deref(),
+            );
             state
         });
 
@@ -166,8 +171,13 @@ impl BaseEditor {
                     return;
                 }
                 let text = ed.read(cx).value().to_string();
+                let file_name = this.file_name.as_deref().map(str::to_owned);
                 ed.update(cx, |state, _| {
-                    crate::shell::sorane_mark_lsp::sync_sorane_mark_diagnostics(state, &text);
+                    crate::shell::sorane_mark_lsp::sync_sorane_mark_diagnostics_with_path(
+                        state,
+                        &text,
+                        file_name.as_deref(),
+                    );
                 });
                 let mut should_schedule = false;
                 if let Some(ms) = this.pptx_mut().and_then(|s| s.markdown_source.as_mut()) {
