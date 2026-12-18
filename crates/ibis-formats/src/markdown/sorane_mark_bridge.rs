@@ -277,6 +277,57 @@ pub struct PublicationSelectionOptions<'a> {
     pub base_dir: Option<&'a Path>,
 }
 
+fn merge_json_objects(
+    target: &mut serde_json::Map<String, serde_json::Value>,
+    overrides: &serde_json::Map<String, serde_json::Value>,
+) {
+    for (key, value) in overrides {
+        match (target.get_mut(key), value) {
+            (Some(serde_json::Value::Object(existing)), serde_json::Value::Object(incoming)) => {
+                merge_json_objects(existing, incoming);
+            }
+            _ => {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
+fn merge_frontmatter_vars(
+    source: &str,
+    host_vars: &BTreeMap<String, serde_json::Value>,
+) -> BTreeMap<String, serde_json::Value> {
+    let mut merged = host_vars.clone();
+    let trimmed = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let trimmed = trimmed.trim_start_matches(['\n', '\r']);
+    let Some(frame) = super::roundtrip::document_frontmatter(trimmed).filter(|f| !f.damaged)
+    else {
+        return merged;
+    };
+    let format = if trimmed.starts_with("+++") {
+        MetadataFormat::Toml
+    } else {
+        MetadataFormat::Yaml
+    };
+    let Ok(meta) = parse_metadata(frame.metadata, format) else {
+        return merged;
+    };
+    let Some(serde_json::Value::Object(fm_vars)) = meta.values.get("vars") else {
+        return merged;
+    };
+    for (key, value) in fm_vars {
+        match (merged.get_mut(key), value) {
+            (Some(serde_json::Value::Object(existing)), serde_json::Value::Object(incoming)) => {
+                merge_json_objects(existing, incoming);
+            }
+            _ => {
+                merged.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    merged
+}
+
 fn expand_frontmatter_vars(
     prefix: &str,
     vars: &BTreeMap<String, serde_json::Value>,
@@ -295,7 +346,9 @@ fn expand_frontmatter_vars(
                 format!("{prefix_key}.{k}")
             };
             match v {
-                serde_json::Value::String(s) => out.push((full, s.clone())),
+                serde_json::Value::String(s) if !s.contains(['\r', '\n']) => {
+                    out.push((full, s.clone()));
+                }
                 serde_json::Value::Number(n) => out.push((full, n.to_string())),
                 serde_json::Value::Bool(b) => out.push((full, b.to_string())),
                 serde_json::Value::Object(nested) => {
@@ -306,16 +359,23 @@ fn expand_frontmatter_vars(
         }
     }
 
-    if vars.is_empty() || !prefix.contains("{{vars.") {
+    if vars.is_empty() || !prefix.contains("{{") {
         return prefix.to_owned();
     }
     let mut pairs = Vec::new();
     collect_scalars("", vars.iter(), &mut pairs);
+    pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
     let mut out = prefix.to_owned();
     for (key, val) in pairs {
-        let needle = format!("{{{{vars.{key}}}}}");
-        if out.contains(&needle) {
-            out = out.replace(&needle, &val);
+        for needle in [
+            format!("{{{{vars.{key}}}}}"),
+            format!("{{{{ vars.{key} }}}}"),
+            format!("{{{{{key}}}}}"),
+            format!("{{{{ {key} }}}}"),
+        ] {
+            if out.contains(&needle) {
+                out = out.replace(&needle, &val);
+            }
         }
     }
     out
@@ -335,7 +395,12 @@ pub fn select_publication_markdown_with_options(
     if raw_prefix.is_empty() {
         Ok(selected.text.into_owned())
     } else {
-        let prefix = expand_frontmatter_vars(raw_prefix, &render_opts.vars);
+        let prefix = if raw_prefix.contains("{{") {
+            let merged_vars = merge_frontmatter_vars(source, &render_opts.vars);
+            expand_frontmatter_vars(raw_prefix, &merged_vars)
+        } else {
+            raw_prefix.to_owned()
+        };
         let mut out = String::with_capacity(prefix.len() + selected.text.len() + 1);
         out.push_str(&prefix);
         if !prefix.ends_with('\n') && !selected.text.starts_with('\n') {
@@ -2176,5 +2241,62 @@ notes:
             })
             .expect("expected body chunk with attached AI-Ready footnote");
         assert_eq!(fn_hit["doc_id"], "priority-policy-r8.md");
+    }
+
+    #[test]
+    fn inline_frontmatter_vars_expand_in_frontmatter_and_roundtrip_idempotently() {
+        let md = concat!(
+            "---\n",
+            "marp: true\n",
+            "title: Showcase\n",
+            "vars:\n",
+            "  quarter: \"FY2026 Q2\"\n",
+            "  portal: \"https://docs.sorane.dev\"\n",
+            "footer: \"{{vars.quarter}} Engineering Vault — {{vars.portal}}\"\n",
+            "---\n\n",
+            "# {{vars.quarter}} Heading\n\n",
+            ":::notes\n",
+            "Speaker note only.\n",
+            ":::\n\n",
+            ":::handout\n",
+            "Handout for {{vars.quarter}}.\n",
+            ":::\n",
+        );
+
+        let selected = select_publication_markdown(
+            md,
+            Some(Audience::Internal),
+            Some(ManualProfile::Instructor),
+            CriticMarkup::Preserve,
+        )
+        .unwrap();
+        assert!(
+            selected.contains("footer: \"FY2026 Q2 Engineering Vault — https://docs.sorane.dev\""),
+            "expected inline vars to expand inside frontmatter: {selected}"
+        );
+
+        // Pass 1: MD -> DOCX -> MD
+        let opened0 = super::super::open_markdown_with_base_dir(md.as_bytes().to_vec(), None).unwrap();
+        let docx1 = opened0
+            .source
+            .save(&opened0.presentation, crate::SaveOptions::default())
+            .unwrap();
+        let open1 = crate::open(docx1).unwrap();
+        let md1 = super::super::export_presentation_to_markdown(&open1.presentation).unwrap();
+
+        // Pass 2: MD1 -> DOCX -> MD2
+        let opened1 = super::super::open_markdown_with_base_dir(md1.as_bytes().to_vec(), None).unwrap();
+        let docx2 = opened1
+            .source
+            .save(&opened1.presentation, crate::SaveOptions::default())
+            .unwrap();
+        let open2 = crate::open(docx2).unwrap();
+        let md2 = super::super::export_presentation_to_markdown(&open2.presentation).unwrap();
+
+        assert_eq!(
+            super::super::normalised_gfm_html(&md1),
+            super::super::normalised_gfm_html(&md2),
+            "DOCX round-trip must be idempotent when frontmatter references inline vars\nmd1:\n{md1}\nmd2:\n{md2}"
+        );
     }
 }
