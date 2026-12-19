@@ -558,7 +558,7 @@ function pickFileWithInput(accept?: string, maxBytes?: number): Promise<PickedFi
  * On Firefox/Safari (or if `showOpenFilePicker` throws a non-abort error), falls back to `<input type="file" accept="...">`.
  * Resolves to `null` when cancelled.
  */
-async function pickFile(accept?: string, filtersJson?: string, maxBytes?: number): Promise<PickedFile | null> {
+async function pickFile(accept?: string, filtersJson?: string, maxBytes?: number): Promise<PickedLocalFile | null> {
   const pickerFn = (window as unknown as {
     showOpenFilePicker?: (options?: ShowOpenFilePickerOptions) => Promise<FileSystemFileHandleLike[]>;
   }).showOpenFilePicker;
@@ -579,7 +579,7 @@ async function pickFile(accept?: string, filtersJson?: string, maxBytes?: number
         throw new Error('File is too large');
       }
       const buffer = await file.arrayBuffer();
-      return { name: file.name, bytes: new Uint8Array(buffer) };
+      return { name: file.name, bytes: new Uint8Array(buffer), handle: handle as unknown as FileSystemFileHandle };
     } catch (err) {
       if (err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError') {
         return null;
@@ -1198,7 +1198,6 @@ async function fetchSameOriginUrl(url: string): Promise<PickedFile> {
 }
 
 window.ibisOfficeDecodeHeic = decodeHeic;
-window.ibisOfficePickFile = () => pickDocumentFile();
 window.ibisOfficeFetchUrl = fetchSameOriginUrl;
 const WEB_STARTER_TEMPLATES: Record<string, { ext: string; content: string }> = {
   'new-marp': {
@@ -1378,7 +1377,7 @@ if (typeof testTabs === 'function') {
   };
 }
 
-window.ibisOfficePickFile = (accept?: string, filtersJson?: string) => pickFile(accept, filtersJson);
+window.ibisOfficePickFile = (accept?: string, filtersJson?: string) => pickDocumentFile(accept, filtersJson);
 window.ibisOfficePickFiles = pickFiles;
 window.ibisOfficePickIcc = pickIcc;
 window.ibisOfficePickDesignTokens = (maxBytes) => pickFile('.json', undefined, maxBytes);
@@ -1701,8 +1700,10 @@ window.ibisOfficeSaveLocal = async (name, mime, bytes, saveAs, original, destina
   return result?.name ?? null;
 };
 
-async function pickDocumentFile(): Promise<PickedFile | null> {
-  const picked = await pickLocalFile();
+async function pickDocumentFile(accept?: string, filtersJson?: string): Promise<PickedFile | null> {
+  const picked = (accept || filtersJson)
+    ? await pickFile(accept, filtersJson)
+    : await pickLocalFile();
   if (!picked) return null;
   window.dispatchEvent(new CustomEvent('sorane:github-file-opened', { detail: null }));
   window.dispatchEvent(new CustomEvent('sorane:google-file-opened', { detail: null }));
