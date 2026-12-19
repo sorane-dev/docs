@@ -1,11 +1,8 @@
 /**
- * Sorane WebCrypto VC Keystore (Phase 4B)
+ * Sorane Browser VC Helpers (Cross-Device QR/ECDH, Digital Credentials API, Passkey Binding, PQC JWS verify)
  *
- * Manages non-extractable ES256 (ECDSA P-256) keypairs in browser IndexedDB
- * (`sorane-vc-keys`) via `SubtleCrypto` (`extractable: false`).
- *
- * Private keys never leave WebCrypto and are never serialized to GitHub Vault or Git.
- * Only public JWK + RFC 7638 thumbprint + 64-byte IEEE P1363 signatures are exposed.
+ * Non-extractable ES256 key storage (`ibisoffice-verifiable-credentials`) and direct-to-verifier
+ * OID4VP `direct_post` live solely in `www/verifiable-credentials.ts` (`window.ibisOfficeVc*`).
  */
 
 export interface EcPublicJwk {
@@ -14,23 +11,6 @@ export interface EcPublicJwk {
   x?: string;
   y?: string;
   alg?: string;
-}
-
-export interface StoredKeyRecord {
-  role: string;
-  privateKey: CryptoKey;
-  publicKey: CryptoKey;
-  publicJwk: EcPublicJwk;
-  thumbprint: string;
-  createdAt: string;
-}
-
-export interface KeyInfo {
-  role: string;
-  publicJwk: EcPublicJwk;
-  thumbprint: string;
-  extractable: boolean;
-  backend: string;
 }
 
 export interface CrossDeviceVcSession {
@@ -65,20 +45,11 @@ declare global {
       openReconcileDeliveryModal?: (opts: Record<string, unknown>) => void;
     };
     soraneVcKeystore?: Record<string, unknown>;
-    ibisOfficeWebCryptoHolderInfo?: () => Promise<string>;
-    ibisOfficeWebCryptoSignHolder?: (signingInput: string | Uint8Array) => Promise<string>;
-    ibisOfficeOid4vpDirectPost?: (responseUri: string, formBody: string, allowRelay?: boolean) => Promise<string>;
     ibisOfficeRequestDigitalCredential?: (requestJson: string | Record<string, unknown>, protocol?: string) => Promise<string>;
     ibisOfficeOpenCrossDeviceVcModal?: () => Promise<string>;
     ibisOfficeCreatePasskeyBinding?: (optionsJson?: string) => Promise<string>;
   }
 }
-
-const DB_NAME = "sorane-vc-keys";
-const DB_VERSION = 1;
-const STORE_NAME = "keypairs";
-
-const memoryStore = new Map<string, StoredKeyRecord>();
 
 function getCrypto(): Crypto {
   const cryptoObj = globalThis.crypto;
@@ -113,203 +84,6 @@ function base64UrlToBytes(b64url: string): Uint8Array<ArrayBuffer> {
   }
   const buf = (globalThis as unknown as { Buffer: { from(s: string, enc: string): Uint8Array } }).Buffer.from(padded, "base64");
   return new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)) as Uint8Array<ArrayBuffer>;
-}
-
-/**
- * RFC 7638 JWK thumbprint for EC P-256 public JWK, truncated to 12 chars
- * to match `Es256KeyPair::thumbprint_short` in `sorane-vc`.
- */
-export async function computeJwkThumbprintShort(publicJwk: EcPublicJwk): Promise<string> {
-  const cryptoObj = getCrypto();
-  if (!publicJwk || publicJwk.kty !== "EC" || publicJwk.crv !== "P-256") {
-    throw new Error("Expected an EC P-256 public JWK.");
-  }
-  const canonical = JSON.stringify({
-    crv: "P-256",
-    kty: "EC",
-    x: publicJwk.x,
-    y: publicJwk.y,
-  });
-  const digest = await cryptoObj.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(canonical)
-  );
-  return bytesToBase64Url(new Uint8Array(digest)).slice(0, 12);
-}
-
-function openKeyDb(): Promise<IDBDatabase | null> {
-  if (typeof indexedDB === "undefined") {
-    return Promise.resolve(null);
-  }
-  return new Promise<IDBDatabase | null>((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME, { keyPath: "role" });
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error("IndexedDB open failed"));
-  });
-}
-
-async function idbGet(role: string): Promise<StoredKeyRecord | null> {
-  const db = await openKeyDb();
-  if (!db) {
-    return memoryStore.get(role) || null;
-  }
-  return new Promise<StoredKeyRecord | null>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readonly");
-    const store = tx.objectStore(STORE_NAME);
-    const req = store.get(role);
-    req.onsuccess = () => {
-      db.close();
-      resolve((req.result as StoredKeyRecord | undefined) || null);
-    };
-    req.onerror = () => {
-      db.close();
-      reject(req.error || new Error("IndexedDB get failed"));
-    };
-  });
-}
-
-async function idbPut(record: StoredKeyRecord): Promise<void> {
-  const db = await openKeyDb();
-  if (!db) {
-    memoryStore.set(record.role, record);
-    return;
-  }
-  return new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
-    const store = tx.objectStore(STORE_NAME);
-    const req = store.put(record);
-    req.onsuccess = () => {
-      db.close();
-      resolve();
-    };
-    req.onerror = () => {
-      db.close();
-      reject(req.error || new Error("IndexedDB put failed"));
-    };
-  });
-}
-
-async function idbDelete(role: string): Promise<void> {
-  const db = await openKeyDb();
-  if (!db) {
-    memoryStore.delete(role);
-    return;
-  }
-  return new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
-    const store = tx.objectStore(STORE_NAME);
-    const req = store.delete(role);
-    req.onsuccess = () => {
-      db.close();
-      resolve();
-    };
-    req.onerror = () => {
-      db.close();
-      reject(req.error || new Error("IndexedDB delete failed"));
-    };
-  });
-}
-
-export async function generateNonExtractableEs256Key(role = "holder"): Promise<KeyInfo> {
-  const cryptoObj = getCrypto();
-  const keyPair = await cryptoObj.subtle.generateKey(
-    { name: "ECDSA", namedCurve: "P-256" },
-    false,
-    ["sign", "verify"]
-  );
-  const publicJwk = await cryptoObj.subtle.exportKey("jwk", keyPair.publicKey);
-  const cleanPublicJwk: EcPublicJwk = {
-    kty: "EC",
-    crv: "P-256",
-    x: publicJwk.x,
-    y: publicJwk.y,
-    alg: "ES256",
-  };
-  const thumbprint = await computeJwkThumbprintShort(cleanPublicJwk);
-  const record: StoredKeyRecord = {
-    role,
-    privateKey: keyPair.privateKey,
-    publicKey: keyPair.publicKey,
-    publicJwk: cleanPublicJwk,
-    thumbprint,
-    createdAt: new Date().toISOString(),
-  };
-  await idbPut(record);
-  return {
-    role,
-    publicJwk: cleanPublicJwk,
-    thumbprint,
-    extractable: false,
-    backend: "webcrypto_indexeddb",
-  };
-}
-
-export async function getOrCreateKeyInfo(role = "holder"): Promise<KeyInfo> {
-  const existing = await idbGet(role);
-  if (existing && existing.privateKey && existing.publicJwk) {
-    return {
-      role,
-      publicJwk: existing.publicJwk,
-      thumbprint: existing.thumbprint,
-      extractable: false,
-      backend: "webcrypto_indexeddb",
-    };
-  }
-  return generateNonExtractableEs256Key(role);
-}
-
-export async function getKeyInfo(role = "holder"): Promise<KeyInfo | null> {
-  const existing = await idbGet(role);
-  if (!existing || !existing.publicJwk) {
-    return null;
-  }
-  return {
-    role,
-    publicJwk: existing.publicJwk,
-    thumbprint: existing.thumbprint,
-    extractable: false,
-    backend: "webcrypto_indexeddb",
-  };
-}
-
-export async function clearKey(role = "holder"): Promise<void> {
-  await idbDelete(role);
-}
-
-/**
- * Signs `signingInput` (UTF-8 string or Uint8Array) with the stored non-extractable
- * P-256 private key and returns raw 64-byte IEEE P1363 `r || s` signature.
- */
-export async function signEs256(role: string, signingInput: string | Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
-  const cryptoObj = getCrypto();
-  let existing = await idbGet(role);
-  if (!existing || !existing.privateKey) {
-    await generateNonExtractableEs256Key(role);
-    existing = await idbGet(role);
-  }
-  if (!existing?.privateKey) {
-    throw new Error("Failed to initialize ES256 private key.");
-  }
-  const data =
-    typeof signingInput === "string"
-      ? new TextEncoder().encode(signingInput)
-      : signingInput;
-  const sigBuf = await cryptoObj.subtle.sign(
-    { name: "ECDSA", hash: { name: "SHA-256" } },
-    existing.privateKey,
-    data as BufferSource
-  );
-  const sigBytes = new Uint8Array(sigBuf);
-  if (sigBytes.length !== 64) {
-    throw new Error(`Expected 64-byte IEEE P1363 signature, got ${sigBytes.length}`);
-  }
-  return sigBytes;
 }
 
 export async function verifyEs256(
@@ -399,70 +173,6 @@ export function generateRandomNonceBase64Url(byteLength = 12): string {
   const bytes = new Uint8Array(byteLength);
   cryptoObj.getRandomValues(bytes);
   return `n-${bytesToBase64Url(bytes)}`;
-}
-
-/**
- * Phase 4C: Submits an OID4VP `response_mode=direct_post` form body.
- * Tries direct browser `fetch(responseUri)` first; if blocked by CORS/network error
- * and `allowRelay === true`, relays through `/api/vc/direct-post`.
- */
-export async function submitOid4vpDirectPost(
-  responseUri: string,
-  formBody: string,
-  { allowRelay = false, relayEndpoint = "/api/vc/direct-post" }: { allowRelay?: boolean; relayEndpoint?: string } = {}
-): Promise<Record<string, unknown>> {
-  if (typeof globalThis.fetch !== "function") {
-    throw new Error("fetch is not available in this environment.");
-  }
-  try {
-    const directRes = await globalThis.fetch(responseUri, {
-      method: "POST",
-      headers: {
-        "content-type": "application/x-www-form-urlencoded",
-      },
-      body: formBody,
-    });
-    const text = await directRes.text();
-    let redirectUri: string | null = null;
-    if (text.trim().startsWith("{")) {
-      try {
-        const parsed = JSON.parse(text) as { redirect_uri?: unknown };
-        if (typeof parsed.redirect_uri === "string") {
-          redirectUri = parsed.redirect_uri;
-        }
-      } catch {
-        // ignore
-      }
-    }
-    return {
-      status: directRes.status,
-      response_uri: responseUri,
-      body: text,
-      redirect_uri: redirectUri,
-      relayed: false,
-    };
-  } catch (directErr) {
-    if (!allowRelay) {
-      throw directErr;
-    }
-    const relayRes = await globalThis.fetch(relayEndpoint, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        response_uri: responseUri,
-        form_body: formBody,
-      }),
-    });
-    const relayJson = (await relayRes.json()) as Record<string, unknown>;
-    if (!relayRes.ok) {
-      throw new Error(
-        (typeof relayJson?.error === "string" && relayJson.error) || `OID4VP relay failed (${relayRes.status})`
-      );
-    }
-    return relayJson;
-  }
 }
 
 /**
@@ -914,11 +624,13 @@ export async function createPasskeyForHolderBinding({
   rpName = "ibisOffice",
   userName = "mynumber-holder",
   userDisplayName = "My Number Card Holder",
+  holderPublicJwk,
 }: {
   rpId?: string;
   rpName?: string;
   userName?: string;
   userDisplayName?: string;
+  holderPublicJwk?: EcPublicJwk;
 } = {}) {
   if (
     typeof globalThis.navigator === "undefined" ||
@@ -926,6 +638,17 @@ export async function createPasskeyForHolderBinding({
     typeof globalThis.navigator.credentials.create !== "function"
   ) {
     throw new Error("WebAuthn Passkey creation is not supported in this environment.");
+  }
+  let resolvedHolderJwk = holderPublicJwk;
+  if (!resolvedHolderJwk) {
+    const getInfo = (globalThis as unknown as {
+      ibisOfficeVcKeyInfo?: (role: string) => Promise<{ thumbprint: string; publicJwk: string } | null>;
+    }).ibisOfficeVcKeyInfo;
+    const info = typeof getInfo === "function" ? await getInfo("holder") : null;
+    if (!info) {
+      throw new Error("Holder key is not configured. Create a holder key first.");
+    }
+    resolvedHolderJwk = JSON.parse(info.publicJwk) as EcPublicJwk;
   }
   const cryptoObj = getCrypto();
   const challenge = cryptoObj.getRandomValues(new Uint8Array(32));
@@ -966,9 +689,8 @@ export async function createPasskeyForHolderBinding({
     y: exported.y,
   };
   const passkeyCredentialId = bytesToBase64Url(new Uint8Array(cred.rawId));
-  const holderInfo = await getOrCreateKeyInfo("holder");
   const binding = await buildHolderPasskeyBindingPayload({
-    holderPublicJwk: holderInfo.publicJwk,
+    holderPublicJwk: resolvedHolderJwk,
     passkeyRpId: rpId,
     passkeyCredentialId,
     passkeyPublicJwk,
@@ -977,7 +699,7 @@ export async function createPasskeyForHolderBinding({
     rpId,
     credentialId: passkeyCredentialId,
     publicJwk: passkeyPublicJwk,
-    holderPublicJwk: holderInfo.publicJwk,
+    holderPublicJwk: resolvedHolderJwk,
     ...binding,
   };
 }
@@ -1023,21 +745,14 @@ export async function assertPasskeyPossession({
 
 if (typeof window !== "undefined") {
   window.soraneVcKeystore = {
-    computeJwkThumbprintShort,
     computeP256JwkThumbprintFull,
     buildHolderPasskeyBindingPayload,
     createPasskeyForHolderBinding,
     assertPasskeyPossession,
-    generateNonExtractableEs256Key,
-    getOrCreateKeyInfo,
-    getKeyInfo,
-    clearKey,
-    signEs256,
     verifyEs256,
     generateRandomNonceBase64Url,
     bytesToBase64Url,
     base64UrlToBytes,
-    submitOid4vpDirectPost,
     isDigitalCredentialsSupported,
     requestDigitalCredential,
     createCrossDeviceVcSession,
@@ -1045,21 +760,6 @@ if (typeof window !== "undefined") {
     decryptCrossDevicePayload,
     buildCrossDeviceQrUri,
     openCrossDeviceVcModal,
-  };
-
-  window.ibisOfficeWebCryptoHolderInfo = async () => {
-    const info = await getOrCreateKeyInfo("holder");
-    return JSON.stringify(info);
-  };
-
-  window.ibisOfficeWebCryptoSignHolder = async (signingInput: string | Uint8Array) => {
-    const sig = await signEs256("holder", signingInput);
-    return bytesToBase64Url(sig);
-  };
-
-  window.ibisOfficeOid4vpDirectPost = async (responseUri: string, formBody: string, allowRelay = true) => {
-    const outcome = await submitOid4vpDirectPost(responseUri, formBody, { allowRelay });
-    return JSON.stringify(outcome);
   };
 
   window.ibisOfficeRequestDigitalCredential = async (requestJson: string | Record<string, unknown>, protocol = "openid4vp") => {

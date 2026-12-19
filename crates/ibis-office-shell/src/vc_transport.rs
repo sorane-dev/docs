@@ -24,10 +24,19 @@ pub enum KeyRole {
 }
 
 impl KeyRole {
+    #[cfg(not(target_family = "wasm"))]
     fn account_name(self) -> &'static str {
         match self {
             Self::Holder => "holder_default",
             Self::Issuer => "issuer_default",
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub fn web_name(self) -> &'static str {
+        match self {
+            Self::Holder => "holder",
+            Self::Issuer => "issuer",
         }
     }
 }
@@ -41,21 +50,14 @@ pub enum KeyStorageBackend {
     LocalAppData,
     /// Browser WebCrypto non-extractable ES256 keypair persisted in IndexedDB.
     WebCryptoIndexedDb,
-    /// Deterministic built-in demo key (not for production trust).
-    SandboxDemo,
 }
 
 impl KeyStorageBackend {
-    pub fn is_sandbox(self) -> bool {
-        matches!(self, Self::SandboxDemo)
-    }
-
     pub fn code(self) -> &'static str {
         match self {
             Self::OsKeychain => "os_keychain",
             Self::LocalAppData => "local_app_data",
             Self::WebCryptoIndexedDb => "webcrypto_indexeddb",
-            Self::SandboxDemo => "sandbox_demo",
         }
     }
 
@@ -64,7 +66,6 @@ impl KeyStorageBackend {
             Self::OsKeychain => "OS キーチェーン",
             Self::LocalAppData => "ローカル鍵 (0600)",
             Self::WebCryptoIndexedDb => "WebCrypto 非抽出鍵 (IndexedDB)",
-            Self::SandboxDemo => "Sandbox / テスト鍵",
         }
     }
 }
@@ -78,6 +79,7 @@ pub struct LoadedKey {
 }
 
 impl LoadedKey {
+    #[cfg(not(target_family = "wasm"))]
     fn new(key: Es256KeyPair, backend: KeyStorageBackend) -> Self {
         let thumbprint = key.thumbprint_short();
         Self {
@@ -86,22 +88,9 @@ impl LoadedKey {
             thumbprint,
         }
     }
-
-    pub fn sandbox_holder() -> Self {
-        Self::new(sorane_vc::demo_holder_key(), KeyStorageBackend::SandboxDemo)
-    }
-
-    pub fn sandbox_issuer() -> Self {
-        Self::new(sorane_vc::demo_issuer_key(), KeyStorageBackend::SandboxDemo)
-    }
 }
 
-/// Validated OID4VP `response_uri`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ValidatedDirectPostUri {
-    pub uri: String,
-    pub is_loopback: bool,
-}
+pub use sorane_vc::direct_post::ValidatedDirectPostUri;
 
 /// Result of an OID4VP `response_mode=direct_post` HTTP POST.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,73 +102,28 @@ pub struct DirectPostOutcome {
     pub redirect_uri: Option<String>,
 }
 
-/// Strictly validates an OID4VP `response_uri` before transmitting credentials.
-///
-/// Allows:
-/// - `https://<host>...` (non-empty host, no whitespace/control chars/quotes)
-/// - `http://127.0.0.1[:port][/...]`, `http://localhost[:port][/...]`, `http://[::1][:port][/...]`
-///   strictly for local verifier testing (flagged with `is_loopback = true`).
+/// Strictly validates an OID4VP `response_uri` before transmitting credentials,
+/// delegating validation rules to `sorane_vc::direct_post::validate_direct_post_uri`.
 pub fn validate_direct_post_uri(raw: &str) -> Result<ValidatedDirectPostUri, String> {
-    let uri = raw.trim();
-    if uri.is_empty() {
-        return Err("送信先 response_uri が空です。".to_string());
-    }
-    if uri.len() > 2048 {
-        return Err("response_uri が長すぎます。".to_string());
-    }
-    if uri
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\'' || c == '\\')
-    {
-        return Err("response_uri に使用できない文字が含まれています。".to_string());
-    }
-
-    if let Some(rest) = uri.strip_prefix("https://") {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        if authority.is_empty() || authority.contains('@') || authority.starts_with(':') {
-            return Err("https:// のホスト名が不正です。".to_string());
+    sorane_vc::direct_post::validate_direct_post_uri(raw).map_err(|err| {
+        use sorane_vc::direct_post::DirectPostUriError;
+        match err {
+            DirectPostUriError::Empty => "送信先 response_uri が空です。".to_string(),
+            DirectPostUriError::TooLong => "response_uri が長すぎます。".to_string(),
+            DirectPostUriError::BadCharacter => {
+                "response_uri に使用できない文字が含まれています。".to_string()
+            }
+            DirectPostUriError::BadHost => "response_uri のホスト名が不正です。".to_string(),
+            DirectPostUriError::NotEncrypted => {
+                "暗号化されていない http:// への送信は禁止されています（https:// またはローカルテスト用の http://127.0.0.1 / http://localhost のみ許可）。"
+                    .to_string()
+            }
+            DirectPostUriError::NotHttp => {
+                "response_uri は https://（またはローカルテスト用の http://127.0.0.1）で始まる必要があります。"
+                    .to_string()
+            }
         }
-        return Ok(ValidatedDirectPostUri {
-            uri: uri.to_string(),
-            is_loopback: false,
-        });
-    }
-
-    if let Some(rest) = uri.strip_prefix("http://") {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        if authority.contains('@') {
-            return Err("不正な authority が含まれています。".to_string());
-        }
-        let is_loopback = is_strict_loopback_authority(authority);
-        if is_loopback {
-            return Ok(ValidatedDirectPostUri {
-                uri: uri.to_string(),
-                is_loopback: true,
-            });
-        }
-        return Err(
-            "暗号化されていない http:// への送信は禁止されています（https:// またはローカルテスト用の http://127.0.0.1 / http://localhost のみ許可）。"
-                .to_string(),
-        );
-    }
-
-    Err("response_uri は https://（またはローカルテスト用の http://127.0.0.1）で始まる必要があります。".to_string())
-}
-
-fn is_strict_loopback_authority(authority: &str) -> bool {
-    if authority == "localhost" || authority == "127.0.0.1" || authority == "[::1]" {
-        return true;
-    }
-    for prefix in ["localhost:", "127.0.0.1:", "[::1]:"] {
-        if let Some(port) = authority.strip_prefix(prefix)
-            && !port.is_empty()
-            && port.chars().all(|c| c.is_ascii_digit())
-            && port.parse::<u16>().is_ok()
-        {
-            return true;
-        }
-    }
-    false
+    })
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -445,19 +389,18 @@ mod native {
         Some(LoadedKey::new(kp, KeyStorageBackend::LocalAppData))
     }
 
+    /// Loads the persistent Holder keypair if the user generated/imported one.
+    pub fn load_holder_key() -> Option<LoadedKey> {
+        load_persisted_key(KeyRole::Holder)
+    }
+
     /// Loads the persistent Holder keypair, generating and storing a fresh CSPRNG P-256 key
-    /// outside the Vault on first use. Falls back to `SandboxDemo` only if storage fails.
-    pub fn load_or_create_holder_key() -> LoadedKey {
+    /// outside the Vault on first use. Returns an error if storage fails.
+    pub fn load_or_create_holder_key() -> Result<LoadedKey, String> {
         if let Some(existing) = load_persisted_key(KeyRole::Holder) {
-            return existing;
+            return Ok(existing);
         }
-        match generate_and_save_key(KeyRole::Holder) {
-            Ok(created) => created,
-            Err(err) => {
-                log::warn!("Failed to initialize persistent VC holder key: {err}");
-                LoadedKey::sandbox_holder()
-            }
-        }
+        generate_and_save_key(KeyRole::Holder)
     }
 
     /// Loads the persistent Issuer keypair if the user generated/imported one.
@@ -810,22 +753,26 @@ mod native {
 #[cfg(target_family = "wasm")]
 mod wasm {
     use super::{DirectPostOutcome, KeyRole, LoadedKey};
+    use js_sys::{Reflect, Uint8Array};
     use wasm_bindgen::JsCast as _;
     use wasm_bindgen::prelude::*;
 
     #[wasm_bindgen]
     extern "C" {
-        #[wasm_bindgen(catch, js_name = ibisOfficeWebCryptoHolderInfo)]
-        fn webcrypto_holder_info_js() -> Result<js_sys::Promise, JsValue>;
+        #[wasm_bindgen(catch, js_namespace = window, js_name = ibisOfficeVcKeyInfo)]
+        fn vc_key_info_js(role: &str) -> Result<js_sys::Promise, JsValue>;
 
-        #[wasm_bindgen(catch, js_name = ibisOfficeWebCryptoSignHolder)]
-        fn webcrypto_sign_holder_js(signing_input: &str) -> Result<js_sys::Promise, JsValue>;
+        #[wasm_bindgen(catch, js_namespace = window, js_name = ibisOfficeVcKeyCreate)]
+        fn vc_key_create_js(role: &str) -> Result<js_sys::Promise, JsValue>;
 
-        #[wasm_bindgen(catch, js_name = ibisOfficeOid4vpDirectPost)]
-        fn oid4vp_direct_post_js(
-            response_uri: &str,
-            form_body: &str,
-            allow_relay: bool,
+        #[wasm_bindgen(catch, js_namespace = window, js_name = ibisOfficeVcSign)]
+        fn vc_sign_js(role: &str, message: &[u8]) -> Result<js_sys::Promise, JsValue>;
+
+        #[wasm_bindgen(catch, js_namespace = window, js_name = ibisOfficeVcDirectPost)]
+        fn vc_direct_post_js(
+            uri: &str,
+            body: &str,
+            timeout_ms: u32,
         ) -> Result<js_sys::Promise, JsValue>;
 
         #[wasm_bindgen(catch, js_name = ibisOfficeOpenCrossDeviceVcModal)]
@@ -835,7 +782,7 @@ mod wasm {
     fn js_error(err: JsValue) -> String {
         err.as_string()
             .or_else(|| {
-                js_sys::Reflect::get(&err, &JsValue::from_str("message"))
+                Reflect::get(&err, &JsValue::from_str("message"))
                     .ok()
                     .and_then(|message| message.as_string())
             })
@@ -873,108 +820,97 @@ mod wasm {
         }
     }
 
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct WebCryptoHolderInfo {
-        public_jwk: WebCryptoPublicJwk,
-        thumbprint: String,
-    }
-
-    fn decode_base64url_64(b64url: &str) -> Result<[u8; 64], String> {
-        fn val(b: u8) -> Result<u8, String> {
-            match b {
-                b'A'..=b'Z' => Ok(b - b'A'),
-                b'a'..=b'z' => Ok(b - b'a' + 26),
-                b'0'..=b'9' => Ok(b - b'0' + 52),
-                b'-' | b'+' => Ok(62),
-                b'_' | b'/' => Ok(63),
-                _ => Err("Invalid base64url character in WebCrypto signature".to_string()),
-            }
+    fn parse_key_info(val: &JsValue) -> Result<Option<(sorane_vc::ClaimValue, String)>, String> {
+        if val.is_null() || val.is_undefined() {
+            return Ok(None);
         }
-        let s = b64url.trim_end_matches('=').as_bytes();
-        let mut out = Vec::with_capacity((s.len() * 3) / 4 + 1);
-        let mut i = 0;
-        while i < s.len() {
-            let rem = s.len() - i;
-            if rem == 1 {
-                return Err("Invalid base64url length".to_string());
-            }
-            let a = val(s[i])?;
-            let b = val(s[i + 1])?;
-            out.push((a << 2) | (b >> 4));
-            if rem >= 3 {
-                let c = val(s[i + 2])?;
-                out.push((b << 4) | (c >> 2));
-                if rem >= 4 {
-                    let d = val(s[i + 3])?;
-                    out.push((c << 6) | d);
-                }
-            }
-            i += 4;
-        }
-        let arr: [u8; 64] = out
-            .try_into()
-            .map_err(|_| "Expected 64-byte IEEE P1363 ES256 signature".to_string())?;
-        Ok(arr)
+        let thumbprint = Reflect::get(val, &JsValue::from_str("thumbprint"))
+            .ok()
+            .and_then(|v| v.as_string())
+            .ok_or_else(|| "WebCrypto key info missing thumbprint".to_string())?;
+        let public_jwk_json = Reflect::get(val, &JsValue::from_str("publicJwk"))
+            .ok()
+            .and_then(|v| v.as_string())
+            .ok_or_else(|| "WebCrypto key info missing publicJwk".to_string())?;
+        let parsed: WebCryptoPublicJwk = serde_json::from_str(&public_jwk_json)
+            .map_err(|e| format!("Failed to parse WebCrypto publicJwk: {e}"))?;
+        Ok(Some((parsed.to_claim_value(), thumbprint)))
     }
 
     pub fn generate_random_nonce() -> String {
-        if let Ok(ks) = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("soraneVcKeystore"))
+        if let Ok(ks) = Reflect::get(&js_sys::global(), &JsValue::from_str("soraneVcKeystore"))
             && let Ok(func) =
-                js_sys::Reflect::get(&ks, &JsValue::from_str("generateRandomNonceBase64Url"))
+                Reflect::get(&ks, &JsValue::from_str("generateRandomNonceBase64Url"))
             && let Ok(fun) = func.dyn_into::<js_sys::Function>()
             && let Ok(val) = fun.call0(&ks)
             && let Some(nonce) = val.as_string()
         {
             return nonce;
         }
-        "n-wasm-sandbox".to_string()
+        let mut bytes = [0u8; 16];
+        if getrandom::fill(&mut bytes).is_ok() {
+            return format!("n-{}", sorane_vc::base64url_encode(&bytes));
+        }
+        format!("n-{}", crate::clock::unix_millis())
     }
 
-    /// Loads (or creates) the browser WebCrypto non-extractable ES256 holder key
-    /// persisted in IndexedDB (`sorane-vc-keys`) and returns `(public_jwk, thumbprint)`.
-    pub async fn load_webcrypto_holder_info() -> Result<(sorane_vc::ClaimValue, String), String>
-    {
-        let promise = webcrypto_holder_info_js().map_err(js_error)?;
+    /// Reads the browser WebCrypto non-extractable ES256 key info for `role`
+    /// from the unified upstream keystore (`ibisoffice-verifiable-credentials`), without generating one.
+    pub async fn load_webcrypto_key_info(
+        role: KeyRole,
+    ) -> Result<Option<(sorane_vc::ClaimValue, String)>, String> {
+        let promise = vc_key_info_js(role.web_name()).map_err(js_error)?;
         let value = wasm_bindgen_futures::JsFuture::from(promise)
             .await
             .map_err(js_error)?;
-        let text = value
-            .as_string()
-            .ok_or_else(|| "WebCrypto holder info was not a string".to_string())?;
-        let parsed: WebCryptoHolderInfo = serde_json::from_str(&text)
-            .map_err(|e| format!("Failed to parse WebCrypto holder info: {e}"))?;
-        Ok((parsed.public_jwk.to_claim_value(), parsed.thumbprint))
+        parse_key_info(&value)
     }
 
-    /// Loads (or creates) the browser WebCrypto non-extractable ES256 holder key
-    /// persisted in IndexedDB (`sorane-vc-keys`) and returns its public JWK.
-    #[allow(dead_code)]
-    pub async fn load_webcrypto_holder_public_jwk() -> Result<sorane_vc::ClaimValue, String> {
-        let (jwk, _) = load_webcrypto_holder_info().await?;
-        Ok(jwk)
-    }
-
-    /// Signs a `kb+jwt` signing input using the browser's non-extractable ES256
-    /// holder key in IndexedDB and returns the raw 64-byte `r || s` signature.
-    #[allow(dead_code)]
-    pub async fn sign_with_webcrypto_holder(signing_input: &str) -> Result<[u8; 64], String> {
-        let promise = webcrypto_sign_holder_js(signing_input).map_err(js_error)?;
+    /// Explicitly creates a non-extractable ES256 key for `role` in the unified upstream keystore.
+    pub async fn create_webcrypto_key(
+        role: KeyRole,
+    ) -> Result<(sorane_vc::ClaimValue, String), String> {
+        let promise = vc_key_create_js(role.web_name()).map_err(js_error)?;
         let value = wasm_bindgen_futures::JsFuture::from(promise)
             .await
             .map_err(js_error)?;
-        let b64url = value
-            .as_string()
-            .ok_or_else(|| "WebCrypto signature was not a string".to_string())?;
-        decode_base64url_64(&b64url)
+        parse_key_info(&value)?
+            .ok_or_else(|| "WebCrypto key creation returned empty metadata".to_string())
+    }
+
+    /// Signs `message` using the browser's non-extractable ES256 key for `role` in IndexedDB
+    /// and returns the raw 64-byte IEEE P1363 `r || s` signature.
+    pub async fn sign_with_webcrypto_key(
+        role: KeyRole,
+        message: &[u8],
+    ) -> Result<[u8; 64], String> {
+        let promise = vc_sign_js(role.web_name(), message).map_err(js_error)?;
+        let value = wasm_bindgen_futures::JsFuture::from(promise)
+            .await
+            .map_err(js_error)?;
+        let arr = Uint8Array::new(&value);
+        if arr.length() != 64 {
+            return Err(format!(
+                "Expected 64-byte IEEE P1363 ES256 signature, got {}",
+                arr.length()
+            ));
+        }
+        let mut out = [0u8; 64];
+        // save-entry-ok: js_sys::Uint8Array::copy_to copies WebCrypto signature bytes into memory, not saving a document file.
+        arr.copy_to(&mut out);
+        Ok(out)
     }
 
     pub fn load_persisted_key(_role: KeyRole) -> Option<LoadedKey> {
         None
     }
 
-    pub fn load_or_create_holder_key() -> LoadedKey {
-        LoadedKey::sandbox_holder()
+    pub fn load_holder_key() -> Option<LoadedKey> {
+        None
+    }
+
+    pub fn load_or_create_holder_key() -> Result<LoadedKey, String> {
+        Err("Web 版では WebCrypto 非抽出鍵ブリッジを使用してください。".to_string())
     }
 
     pub fn load_issuer_key() -> Option<LoadedKey> {
@@ -993,38 +929,46 @@ mod wasm {
         Ok(())
     }
 
-    #[derive(serde::Deserialize)]
-    struct WasmDirectPostOutcome {
-        status: u16,
-        response_uri: String,
-        body: String,
-        redirect_uri: Option<String>,
-    }
-
-    /// Submits an OID4VP `direct_post` body from WASM, falling back to `/api/vc/direct-post`
-    /// when `allow_relay` is true and direct `fetch` is blocked by CORS.
-    #[allow(dead_code)]
+    /// Submits an OID4VP `direct_post` body directly from the browser via upstream
+    /// `window.ibisOfficeVcDirectPost` (`redirect: 'manual'`, no relay).
     pub async fn send_oid4vp_direct_post_async(
         response_uri: &str,
         form_body: &str,
-        allow_relay: bool,
     ) -> Result<DirectPostOutcome, String> {
         let validated = super::validate_direct_post_uri(response_uri)?;
-        let promise = oid4vp_direct_post_js(&validated.uri, form_body, allow_relay).map_err(js_error)?;
+        let promise = vc_direct_post_js(&validated.uri, form_body, 15_000).map_err(js_error)?;
         let value = wasm_bindgen_futures::JsFuture::from(promise)
             .await
             .map_err(js_error)?;
-        let text = value
-            .as_string()
-            .ok_or_else(|| "OID4VP direct_post bridge did not return JSON string".to_string())?;
-        let parsed: WasmDirectPostOutcome = serde_json::from_str(&text)
-            .map_err(|e| format!("Failed to parse OID4VP direct_post response: {e}"))?;
+        if let Some(failure) = Reflect::get(&value, &JsValue::from_str("failure"))
+            .ok()
+            .and_then(|v| v.as_string())
+        {
+            return Err(match failure.as_str() {
+                "timeout" => "OID4VP direct_post 送信がタイムアウトしました。".to_string(),
+                "tls" => "OID4VP direct_post 送信先の TLS 証明書検証に失敗しました。".to_string(),
+                "unreachable" => "OID4VP direct_post 送信先に到達できませんでした。".to_string(),
+                _ => "OID4VP direct_post の直接送信に失敗しました（送信先の CORS 設定または接続を確認してください）。".to_string(),
+            });
+        }
+        let status = Reflect::get(&value, &JsValue::from_str("status"))
+            .ok()
+            .and_then(|v| v.as_f64())
+            .map(|n| n as u16)
+            .ok_or_else(|| "OID4VP direct_post の応答ステータスを取得できませんでした。".to_string())?;
+        let body = Reflect::get(&value, &JsValue::from_str("body"))
+            .ok()
+            .and_then(|v| v.as_string())
+            .unwrap_or_default();
+        let redirect_uri = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| v.get("redirect_uri").and_then(|r| r.as_str()).map(str::to_string));
         Ok(DirectPostOutcome {
-            status: parsed.status,
-            response_uri: parsed.response_uri,
+            status,
+            response_uri: validated.uri,
             is_loopback: validated.is_loopback,
-            body: parsed.body,
-            redirect_uri: parsed.redirect_uri,
+            body,
+            redirect_uri,
         })
     }
 
@@ -1093,13 +1037,13 @@ mod tests {
         let path = base.join("ibisOffice").join("vc-keys.json");
         let _ = std::fs::remove_file(&path);
 
-        let holder1 = load_or_create_holder_key();
+        assert!(load_holder_key().is_none());
+        let holder1 = load_or_create_holder_key().unwrap();
         assert_eq!(holder1.backend, KeyStorageBackend::LocalAppData);
-        assert!(!holder1.backend.is_sandbox());
         assert_eq!(holder1.thumbprint.len(), 12);
 
         // Second load returns the exact same persisted keypair
-        let holder2 = load_or_create_holder_key();
+        let holder2 = load_or_create_holder_key().unwrap();
         assert_eq!(holder1.key, holder2.key);
 
         // Issuer starts empty until generated or imported
@@ -1134,7 +1078,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         // 1. Generate real CSPRNG Issuer & Holder keys via keystore
-        let holder = load_or_create_holder_key();
+        let holder = load_or_create_holder_key().unwrap();
         let issuer = generate_and_save_key(KeyRole::Issuer).unwrap();
 
         // 2. Issue an SD-JWT bound to the persistent Holder key

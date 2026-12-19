@@ -237,6 +237,20 @@ impl QuantumClass {
     }
 }
 
+/// Full algorithm metadata passed into the unified CBOM quantum-vulnerability classifier.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct AlgorithmMetadata<'a> {
+    pub name: &'a str,
+    pub primitive: &'a str,
+    pub curve: &'a str,
+    pub param_set: &'a str,
+    pub oid: &'a str,
+    pub classical_bits: Option<u64>,
+    pub nist_quantum_level: Option<u64>,
+    pub protocol: &'a str,
+    pub protocol_version: &'a str,
+}
+
 pub(crate) fn classify_algorithm_default(
     name: &str,
     primitive: &str,
@@ -244,42 +258,91 @@ pub(crate) fn classify_algorithm_default(
     param_set: &str,
     nist_quantum_level: Option<u64>,
 ) -> QuantumClass {
-    let combined = format!(
-        "{} {} {} {}",
-        name.to_ascii_lowercase(),
-        primitive.to_ascii_lowercase(),
-        curve.to_ascii_lowercase(),
-        param_set.to_ascii_lowercase()
+    classify_algorithm_with_metadata(&AlgorithmMetadata {
+        name,
+        primitive,
+        curve,
+        param_set,
+        nist_quantum_level,
+        ..AlgorithmMetadata::default()
+    })
+}
+
+pub(crate) fn classify_algorithm_with_metadata(meta: &AlgorithmMetadata<'_>) -> QuantumClass {
+    let name_lower = meta.name.to_ascii_lowercase();
+    let primitive_lower = meta.primitive.to_ascii_lowercase();
+    let curve_lower = meta.curve.to_ascii_lowercase();
+    let param_lower = meta.param_set.to_ascii_lowercase();
+    let protocol_lower = meta.protocol.to_ascii_lowercase();
+    let protocol_version_lower = meta.protocol_version.to_ascii_lowercase();
+    let oid = meta.oid;
+    let combined = format!("{name_lower} {primitive_lower} {curve_lower} {param_lower}");
+
+    // 1. Deprecated / broken classical primitives & legacy transport protocols
+    let legacy_protocol = (protocol_lower.contains("ssl") && !protocol_version_lower.is_empty())
+        || (protocol_lower.contains("tls")
+            && matches!(protocol_version_lower.as_str(), "1.0" | "1.1" | "1" | "sslv3"));
+    let legacy_oid = matches!(
+        oid,
+        "1.2.840.113549.2.5"
+            | "1.3.14.3.2.26"
+            | "1.2.840.113549.1.1.4"
+            | "1.2.840.113549.1.1.5"
+            | "1.2.840.10045.4.1"
     );
-    // Deprecated / broken classical primitives
-    if combined.contains("md5")
+    if legacy_protocol
+        || legacy_oid
+        || combined.contains("md5")
         || combined.contains("sha-1")
         || combined.contains("sha1")
         || combined.contains("3des")
         || combined.contains("des-ede")
+        || name_lower == "des"
         || combined.contains("rc4")
+        || combined.contains("dsa-1024")
+        || combined.contains("rsa-1024")
+        || combined.contains("rsa1024")
         || combined.contains("tls 1.0")
         || combined.contains("tls 1.1")
         || combined.contains("tls1.0")
         || combined.contains("tls1.1")
         || combined.contains("sslv")
+        || meta.classical_bits.is_some_and(|bits| bits > 0 && bits < 112)
     {
         return QuantumClass::Deprecated;
     }
-    // Hybrid PQC key exchange / composite signatures
-    if combined.contains("x25519mlkem")
+
+    // 2. Hybrid PQC key exchange & composite signatures (must run before single-token PQC checks)
+    if combined.contains("hybrid")
+        || combined.contains("composite")
+        || combined.contains("catalyst")
+        || combined.contains("x25519mlkem")
         || combined.contains("secp256r1mlkem")
         || combined.contains("secp384r1mlkem")
-        || combined.contains("mlkem768") && (combined.contains("x25519") || combined.contains("p256"))
-        || combined.contains("mlkem1024") && combined.contains("p384")
-        || combined.contains("kyber") && combined.contains("x25519")
+        || combined.contains("mldsa44-rsa")
+        || combined.contains("mldsa44-ecdsa")
+        || combined.contains("mldsa44-ed25519")
+        || combined.contains("mldsa65-rsa")
+        || combined.contains("mldsa65-ecdsa")
+        || combined.contains("mldsa65-ed25519")
+        || combined.contains("mldsa87-ecdsa")
+        || combined.contains("mldsa87-ed448")
+        || (combined.contains("mlkem768") && (combined.contains("x25519") || combined.contains("p256")))
+        || (combined.contains("mlkem1024") && combined.contains("p384"))
+        || (combined.contains("kyber") && combined.contains("x25519"))
         || combined.contains("0x11eb")
         || combined.contains("0x11ec")
         || combined.contains("0x11ed")
+        || oid.starts_with("1.3.6.1.5.5.7.6.37")
+        || oid.starts_with("1.3.6.1.5.5.7.6.38")
+        || oid.starts_with("1.3.6.1.5.5.7.6.39")
+        || oid.starts_with("1.3.6.1.5.5.7.6.4")
+        || oid.starts_with("1.3.6.1.5.5.7.6.5")
     {
         return QuantumClass::HybridPqc;
     }
-    // Standardized PQC primitives (FIPS 203 / 204 / 205, stateful hash-based)
+
+    // 3. Standardized & Round-3 PQC primitives (FIPS 203 / 204 / 205, stateful hash-based)
     if combined.contains("ml-kem")
         || combined.contains("mlkem")
         || combined.contains("ml-dsa")
@@ -288,14 +351,42 @@ pub(crate) fn classify_algorithm_default(
         || combined.contains("slhdsa")
         || combined.contains("falcon")
         || combined.contains("fn-dsa")
+        || combined.contains("dilithium")
+        || combined.contains("kyber")
+        || combined.contains("sphincs")
         || combined.contains("xmss")
         || combined.contains("lms")
-        || nist_quantum_level.is_some_and(|lvl| lvl >= 1)
+        || combined.contains("hss")
+        || oid.starts_with("2.16.840.1.101.3.4.3.17")
+        || oid.starts_with("2.16.840.1.101.3.4.3.18")
+        || oid.starts_with("2.16.840.1.101.3.4.3.19")
+        || oid.starts_with("2.16.840.1.101.3.4.3.2")
+        || oid.starts_with("2.16.840.1.101.3.4.3.3")
+        || oid.starts_with("2.16.840.1.101.3.4.4.")
+        || meta.nist_quantum_level.is_some_and(|lvl| lvl >= 1)
     {
         return QuantumClass::QuantumSafe;
     }
-    // Asymmetric primitives broken by Shor's algorithm
-    if combined.contains("rsa")
+
+    // 4. Asymmetric primitives broken by Shor's algorithm
+    let classical_pk_oid = matches!(
+        oid,
+        "1.2.840.113549.1.1.1"
+            | "1.2.840.113549.1.1.10"
+            | "1.2.840.113549.1.1.11"
+            | "1.2.840.113549.1.1.12"
+            | "1.2.840.113549.1.1.13"
+            | "1.2.840.10045.2.1"
+            | "1.2.840.10045.4.3.2"
+            | "1.2.840.10045.4.3.3"
+            | "1.2.840.10045.4.3.4"
+            | "1.3.101.110"
+            | "1.3.101.111"
+            | "1.3.101.112"
+            | "1.3.101.113"
+    );
+    if classical_pk_oid
+        || combined.contains("rsa")
         || combined.contains("ecdsa")
         || combined.contains("ecdh")
         || combined.contains("x25519")
@@ -305,6 +396,7 @@ pub(crate) fn classify_algorithm_default(
         || combined.contains("dsa")
         || combined.contains("dh-")
         || combined.contains("dhe")
+        || combined.contains("diffie-hellman")
         || combined.contains("secp256r1")
         || combined.contains("secp384r1")
         || combined.contains("secp521r1")
@@ -312,14 +404,33 @@ pub(crate) fn classify_algorithm_default(
         || combined.contains("p-256")
         || combined.contains("p-384")
         || combined.contains("p-521")
-        || primitive.eq_ignore_ascii_case("key-agree")
-        || primitive.eq_ignore_ascii_case("pke")
+        || curve_lower.contains("256")
+        || curve_lower.contains("384")
+        || curve_lower.contains("521")
+        || curve_lower.contains("25519")
+        || curve_lower.contains("448")
+        || meta.primitive.eq_ignore_ascii_case("key-agree")
+        || meta.primitive.eq_ignore_ascii_case("pke")
     {
         return QuantumClass::QuantumVulnerable;
     }
-    // Strong symmetric / hash primitives (Grover-resistant at >= 256-bit)
-    if combined.contains("aes-256")
+
+    // 5. Strong symmetric / hash primitives (Grover-resistant at >= 256-bit)
+    let strong_hash_oid = matches!(
+        oid,
+        "2.16.840.1.101.3.4.2.1"
+            | "2.16.840.1.101.3.4.2.2"
+            | "2.16.840.1.101.3.4.2.3"
+            | "2.16.840.1.101.3.4.2.8"
+            | "2.16.840.1.101.3.4.2.9"
+            | "2.16.840.1.101.3.4.2.10"
+            | "2.16.840.1.101.3.4.2.11"
+            | "2.16.840.1.101.3.4.2.12"
+    );
+    if strong_hash_oid
+        || combined.contains("aes-256")
         || combined.contains("aes256")
+        || (name_lower.contains("aes") && param_lower == "256")
         || combined.contains("chacha20")
         || combined.contains("sha-256")
         || combined.contains("sha256")
@@ -327,7 +438,10 @@ pub(crate) fn classify_algorithm_default(
         || combined.contains("sha384")
         || combined.contains("sha-512")
         || combined.contains("sha512")
-        || combined.contains("sha3-")
+        || combined.contains("sha3")
+        || combined.contains("shake")
+        || combined.contains("blake2")
+        || combined.contains("blake3")
     {
         return QuantumClass::QuantumSafe;
     }
@@ -506,4 +620,32 @@ fn read_sheet_grid(sheet: &Sheet) -> (Vec<String>, Vec<Vec<String>>) {
         }
     }
     (headers, rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_composite_hybrids_before_single_token_pqc_and_recognizes_round3_aliases() {
+        assert_eq!(
+            classify_algorithm_default("MLDSA44-RSA2048-PSS", "signature", "", "", None),
+            QuantumClass::HybridPqc
+        );
+        assert_eq!(
+            classify_algorithm_default("MLDSA65-ECDSA-P256", "signature", "", "", None),
+            QuantumClass::HybridPqc
+        );
+        assert_eq!(
+            classify_algorithm_default("X25519MLKEM768", "kem", "", "", Some(3)),
+            QuantumClass::HybridPqc
+        );
+        for pqc in ["CRYSTALS-Dilithium3", "CRYSTALS-Kyber768", "SPHINCS+-SHA2-128f", "HSS-LMS"] {
+            assert_eq!(
+                classify_algorithm_default(pqc, "signature", "", "", None),
+                QuantumClass::QuantumSafe,
+                "expected {pqc} to classify as QuantumSafe"
+            );
+        }
+    }
 }

@@ -1483,7 +1483,7 @@ pub(crate) fn menus(_editor: &BaseEditor, menus: &mut Menus) {
     menus.connect("docx.options.compat.use-fe-layout", |this, _, cx| this.toggle_use_fe_layout(cx));
     menus.connect("docx.options.compat.shift-return", |this, _, cx| this.toggle_do_not_expand_shift_return(cx));
     menus.connect("docx.file.convert", |this, _, cx| this.convert_docx_to_current_format(cx));
-    menus.connect("docx.file.repair", |this, window, cx| this.open_docx_repair_panel(window, cx));
+    menus.connect("docx.file.repair", |this, window, cx| this.open_docx_repair_damaged(window, cx));
     menus.connect("docx.template.attach", |this, window, cx| this.open_docx_template_panel(window, cx));
 
     let file = menus.items_mut(MenuId::File);

@@ -254,7 +254,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_export_structured_markdown",
-            description: "Export a .docx (by document_id or source_path) to structured Markdown with external image assets, tracked-changes mode (critic / accept / reject), and optional heading promotion.",
+            description: "Export a .docx (by document_id or source_path) to structured Markdown with external image assets, tracked-changes mode (critic / accept / reject), optional heading promotion, optional structured table upgrades (rev-history/raci/slo/terms), and readiness diagnostics.",
             access: Access::File,
             returns_content: false,
             schema: &|| {
@@ -266,6 +266,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                         ("assets_dir", string("Relative subfolder under output_path's folder for extracted images (default assets).")),
                         ("track_changes", json!({ "enum": ["critic", "accept", "reject"], "description": "How tracked changes are exported (default critic)." })),
                         ("promote_headings", boolean("Promote standalone numbered/article bold paragraphs to Markdown headings (default false).")),
+                        ("upgrade_tables", boolean("Upgrade matching GFM tables to rev-history/raci/slo/terms YAML blocks (default false).")),
                         ("overwrite", boolean("Replace an existing file at output_path (default false).")),
                     ],
                     &["output_path"],
@@ -1439,6 +1440,7 @@ fn export_structured_markdown_tool(service: &mut Service, args: &Value) -> Resul
         other => return Err(ToolError::invalid(format!("track_changes must be critic, accept, or reject (got {other})"))),
     };
     let promote_headings = args.opt_bool("promote_headings")?.unwrap_or(false);
+    let upgrade_tables = args.opt_bool("upgrade_tables")?.unwrap_or(false);
 
     let presentation = match (args.opt_str("document_id")?, args.opt_str("source_path")?) {
         (Some(id), None) => service.open_document(id)?.model.document.presentation().clone(),
@@ -1454,6 +1456,7 @@ fn export_structured_markdown_tool(service: &mut Service, args: &Value) -> Resul
     let options = ibis_formats::markdown::StructuredMarkdownOptions {
         track_changes,
         promote_headings,
+        upgrade_tables,
         assets_dir,
     };
     let exported = ibis_formats::markdown::export_structured_markdown(&presentation, &options)
@@ -1480,5 +1483,14 @@ fn export_structured_markdown_tool(service: &mut Service, args: &Value) -> Resul
         "path": paths::shown(&output_path),
         "bytes": exported.markdown.len(),
         "assets": written_assets,
+        "headings_promoted": exported.report.headings_promoted,
+        "tables_upgraded": exported.report.tables_upgraded,
+        "critic_substitutions_merged": exported.report.critic_substitutions_merged,
+        "tracked_changes_found": exported.report.tracked_changes_found,
+        "comments_found": exported.report.comments_found,
+        "math_expressions_found": exported.report.math_expressions_found,
+        "images_extracted": exported.report.images_extracted,
+        "spec_diagnostics_count": exported.report.spec_diagnostics_count,
+        "policy_issues_count": exported.report.policy_issues_count,
     }))
 }

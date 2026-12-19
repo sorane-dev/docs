@@ -9,9 +9,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ibis_formats::markdown::academic::{CitationStyle, process_academic_markdown};
-use ibis_formats::markdown::docx_migrate::{
-    DocxMigrationOptions, TrackChangesMode, migrate_docx_to_structured_markdown,
-};
 use ibis_formats::markdown::faq_dataset::{
     FaqRecord, export_faq_dataset_xlsx, export_faq_handbook_markdown, export_faq_schema_org_jsonld,
     export_faq_search_index_json, import_faq_dataset_xlsx, lint_faq_dataset, merge_faq_records,
@@ -861,85 +858,6 @@ fn export_vault_tasks_tool(service: &mut Service, args: &Value) -> Result<Value,
     }))
 }
 
-fn export_docx_structured_markdown(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    let input_path =
-        paths::resolve(&service.allow_dirs, args.str_arg("input_path")?, &["docx"], true)?;
-    let output_path = paths::resolve(
-        &service.allow_dirs,
-        args.str_arg("output_path")?,
-        MD_EXTS,
-        false,
-    )?;
-
-    let track_changes = args
-        .opt_str("track_changes")?
-        .map(TrackChangesMode::parse)
-        .unwrap_or(TrackChangesMode::CriticMarkup);
-    let promote_numbered_headings = args.opt_bool("promote_headings")?.unwrap_or(true);
-    let upgrade_structured_tables = args.opt_bool("upgrade_tables")?.unwrap_or(true);
-    let extract_images = args.opt_bool("extract_images")?.unwrap_or(true);
-    let raw_subdir = args.opt_str("assets_subdir")?.unwrap_or("assets");
-    let clean_subdir = sanitize_path_segment(raw_subdir);
-
-    let opts = DocxMigrationOptions {
-        track_changes,
-        promote_numbered_headings,
-        upgrade_structured_tables,
-        merge_critic_substitutions: true,
-        extract_images_subdir: extract_images.then(|| clean_subdir.clone()),
-    };
-
-    let docx_bytes = fs::read(&input_path)
-        .map_err(|e| ToolError::invalid(format!("{}: {e}", input_path.display())))?;
-    let res = migrate_docx_to_structured_markdown(&docx_bytes, &opts)
-        .map_err(|e| ToolError::invalid(format!("DOCX migration failed: {e}")))?;
-
-    fs::write(&output_path, res.markdown.as_bytes())
-        .map_err(|e| ToolError::new("internal", format!("{}: {e}", output_path.display())))?;
-
-    let mut extracted_files = Vec::new();
-    if extract_images && !res.assets.is_empty() {
-        let out_parent = output_path
-            .parent()
-            .ok_or_else(|| ToolError::invalid("output_path has no parent folder"))?;
-        let assets_dir_candidate = out_parent.join(&clean_subdir);
-        let assets_dir = paths::resolve_output_dir(
-            &service.allow_dirs,
-            &assets_dir_candidate.display().to_string(),
-        )?;
-        fs::create_dir_all(&assets_dir)
-            .map_err(|e| ToolError::new("internal", format!("{}: {e}", assets_dir.display())))?;
-        for asset in &res.assets {
-            let file_candidate = assets_dir.join(&asset.filename);
-            let target = paths::resolve(
-                &service.allow_dirs,
-                &file_candidate.display().to_string(),
-                &[],
-                false,
-            )?;
-            fs::write(&target, &asset.bytes)
-                .map_err(|e| ToolError::new("internal", format!("{}: {e}", target.display())))?;
-            extracted_files.push(target.display().to_string());
-        }
-    }
-
-    Ok(json!({
-        "input_path": input_path.display().to_string(),
-        "written": output_path.display().to_string(),
-        "bytes": res.markdown.len(),
-        "extracted_files": extracted_files,
-        "headings_promoted": res.headings_promoted,
-        "tables_upgraded": res.tables_upgraded,
-        "critic_substitutions_merged": res.critic_substitutions_merged,
-        "tracked_changes_found": res.tracked_changes_found,
-        "comments_found": res.comments_found,
-        "math_expressions_found": res.math_expressions_found,
-        "images_extracted": res.images_extracted,
-        "spec_diagnostics_count": res.spec_diagnostics_count,
-        "policy_issues_count": res.policy_issues_count,
-    }))
-}
-
 fn export_ai_markdown_tool(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let (markdown, base_dir): (String, Option<PathBuf>) = if let Some(p) = args.opt_str("path")? {
         let real = paths::resolve(&service.allow_dirs, p, MD_EXTS, true)?;
@@ -1331,27 +1249,6 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: export_vault_tasks_tool,
-        },
-        Tool {
-            name: "app_export_docx_structured_markdown",
-            description: "Reverse-migrate a Word (.docx) document into structured soraneDocs Markdown (promoting numbered/clause bold headings, upgrading rev-history/raci/slo/terms tables to YAML blocks, converting tracked changes to/from CriticMarkup, extracting embedded images into assets/, and reporting diagnostics).",
-            access: Access::File,
-            returns_content: false,
-            schema: &|| {
-                object(
-                    &[
-                        ("input_path", string("Readable .docx file path to migrate.")),
-                        ("output_path", string("Destination .md / .markdown file path.")),
-                        ("track_changes", json!({"enum": ["critic_markup", "accept", "reject"], "description": "How to handle Word tracked changes (default: critic_markup)."})),
-                        ("promote_headings", boolean("Promote bold numbered/clause lines to Markdown headings (default: true).")),
-                        ("upgrade_tables", boolean("Upgrade matching GFM tables to rev-history/raci/slo/terms YAML blocks (default: true).")),
-                        ("extract_images", boolean("Extract embedded data-URI images into assets_subdir (default: true).")),
-                        ("assets_subdir", string("Subdirectory relative to output_path for extracted images (default: 'assets').")),
-                    ],
-                    &["input_path", "output_path"],
-                )
-            },
-            run: export_docx_structured_markdown,
         },
         Tool {
             name: "app_export_ai_markdown",
@@ -2051,17 +1948,19 @@ mod tests {
         let docx_path = dir.path().join("legacy-spec.docx");
         fs::write(&docx_path, &docx_bytes).unwrap();
 
-        // 1. Default CriticMarkup migration
+        // 1. Default CriticMarkup migration via unified `app_export_structured_markdown`
         let out_md = dir.path().join("migrated-spec.md");
         let res = svc
             .call(
-                "app_export_docx_structured_markdown",
+                "app_export_structured_markdown",
                 &json!({
-                    "input_path": docx_path.display().to_string(),
+                    "source_path": docx_path.display().to_string(),
                     "output_path": out_md.display().to_string(),
+                    "promote_headings": true,
+                    "upgrade_tables": true,
                 }),
             )
-            .expect("app_export_docx_structured_markdown succeeds");
+            .expect("app_export_structured_markdown succeeds");
 
         assert!(res["headings_promoted"].as_u64().unwrap() >= 2, "res={res}");
         let upgraded = res["tables_upgraded"].as_array().unwrap();
@@ -2089,11 +1988,13 @@ mod tests {
         // 2. Accept tracked changes mode
         let out_accepted = dir.path().join("migrated-accepted.md");
         svc.call(
-            "app_export_docx_structured_markdown",
+            "app_export_structured_markdown",
             &json!({
-                "input_path": docx_path.display().to_string(),
+                "source_path": docx_path.display().to_string(),
                 "output_path": out_accepted.display().to_string(),
                 "track_changes": "accept",
+                "promote_headings": true,
+                "upgrade_tables": true,
             }),
         )
         .expect("accept mode succeeds");

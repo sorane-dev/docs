@@ -15,8 +15,8 @@ impl SoraneWorkspace {
     ) -> Div {
         let theme = cx.theme().clone();
         let using_vault_cred = self.form_assist.selected_credential_path.is_some();
-        let effective_sandbox = self.form_assist.holder_key_is_sandbox
-            || (!using_vault_cred && self.form_assist.issuer_key_is_sandbox);
+        let effective_missing = self.form_assist.holder_key_missing
+            || (!using_vault_cred && self.form_assist.issuer_key_missing);
 
         // 1. Key & Trust Card
         let mut key_card = v_flex()
@@ -24,12 +24,12 @@ impl SoraneWorkspace {
             .p_2()
             .rounded(px(6.))
             .border_1()
-            .border_color(if effective_sandbox {
+            .border_color(if effective_missing {
                 Hsla::from(rgb(0xF0C36D))
             } else {
                 theme.border
             })
-            .bg(if effective_sandbox {
+            .bg(if effective_missing {
                 Hsla::from(rgb(0xFFF8E1))
             } else {
                 theme.background
@@ -38,8 +38,8 @@ impl SoraneWorkspace {
                 div()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(if effective_sandbox {
-                        "⚠ 鍵・トラスト状態（一部 Sandbox 鍵）"
+                    .child(if effective_missing {
+                        "⚠ 鍵・トラスト状態（鍵が未設定です）"
                     } else {
                         "🔐 鍵・トラスト状態（永続鍵）"
                     }),
@@ -57,68 +57,166 @@ impl SoraneWorkspace {
                     .child(format!("Issuer 鍵: {}", self.form_assist.issuer_key_label)),
             );
         #[cfg(target_family = "wasm")]
-        if self.form_assist.holder_key_is_sandbox {
-            key_card = key_card.child(
-                Button::new("ws-vc-load-webcrypto-key")
-                    .xsmall()
-                    .label("WebCrypto 非抽出 Holder 鍵を読み込む (IndexedDB)")
-                    .on_click(cx.listener(|_this, _, window, cx| {
-                        cx.spawn_in(window, async move |this, cx| {
-                            let res =
-                                ibis_office_shell::vc_transport::load_webcrypto_holder_info().await;
-                            let _ = this.update_in(cx, |ws, _window, cx| {
-                                match res {
-                                    Ok((_, thumbprint)) => {
-                                        ws.form_assist.holder_key_label = format!(
-                                            "{} [{thumbprint}]",
-                                            ibis_office_shell::vc_transport::KeyStorageBackend::WebCryptoIndexedDb
-                                                .label_ja()
-                                        );
-                                        ws.form_assist.holder_key_is_sandbox = false;
-                                        ws.form_assist.status_message = Some((
-                                            format!(
-                                                "WebCrypto 非抽出鍵を読み込みました [{thumbprint}]"
-                                            ),
-                                            false,
-                                        ));
-                                    }
-                                    Err(err) => {
-                                        ws.form_assist.status_message = Some((err, true));
+        if self.form_assist.holder_key_missing || self.form_assist.issuer_key_missing {
+            let mut key_btns = h_flex().gap(px(4.)).flex_wrap();
+            if self.form_assist.holder_key_missing {
+                key_btns = key_btns.child(
+                    Button::new("ws-vc-load-webcrypto-key")
+                        .xsmall()
+                        .label("Holder 鍵を作成/読込")
+                        .on_click(cx.listener(|_this, _, window, cx| {
+                            cx.spawn_in(window, async move |this, cx| {
+                                let res = async {
+                                    if let Some(info) =
+                                        ibis_office_shell::vc_transport::load_webcrypto_key_info(
+                                            KeyRole::Holder,
+                                        )
+                                        .await?
+                                    {
+                                        Ok(info)
+                                    } else {
+                                        ibis_office_shell::vc_transport::create_webcrypto_key(
+                                            KeyRole::Holder,
+                                        )
+                                        .await
                                     }
                                 }
-                                cx.notify();
-                            });
-                        })
-                        .detach();
-                    })),
-            );
+                                .await;
+                                let _ = this.update_in(cx, |ws, _window, cx| {
+                                    match res {
+                                        Ok((_, thumbprint)) => {
+                                            ws.form_assist.holder_key_label = format!(
+                                                "{} [{thumbprint}]",
+                                                ibis_office_shell::vc_transport::KeyStorageBackend::WebCryptoIndexedDb
+                                                    .label_ja()
+                                            );
+                                            ws.form_assist.holder_key_missing = false;
+                                            ws.form_assist.status_message = Some((
+                                                format!(
+                                                    "WebCrypto 非抽出 Holder 鍵を用意しました [{thumbprint}]"
+                                                ),
+                                                false,
+                                            ));
+                                        }
+                                        Err(err) => {
+                                            ws.form_assist.status_message = Some((err, true));
+                                        }
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        })),
+                );
+            }
+            if self.form_assist.issuer_key_missing {
+                key_btns = key_btns.child(
+                    Button::new("ws-vc-gen-webcrypto-issuer-key")
+                        .xsmall()
+                        .label("Issuer 鍵を作成/読込")
+                        .on_click(cx.listener(|_this, _, window, cx| {
+                            cx.spawn_in(window, async move |this, cx| {
+                                let res = async {
+                                    if let Some(info) =
+                                        ibis_office_shell::vc_transport::load_webcrypto_key_info(
+                                            KeyRole::Issuer,
+                                        )
+                                        .await?
+                                    {
+                                        Ok(info)
+                                    } else {
+                                        ibis_office_shell::vc_transport::create_webcrypto_key(
+                                            KeyRole::Issuer,
+                                        )
+                                        .await
+                                    }
+                                }
+                                .await;
+                                let _ = this.update_in(cx, |ws, _window, cx| {
+                                    match res {
+                                        Ok((_, thumbprint)) => {
+                                            ws.form_assist.issuer_key_label = format!(
+                                                "{} [{thumbprint}]",
+                                                ibis_office_shell::vc_transport::KeyStorageBackend::WebCryptoIndexedDb
+                                                    .label_ja()
+                                            );
+                                            ws.form_assist.issuer_key_missing = false;
+                                            ws.form_assist.status_message = Some((
+                                                format!(
+                                                    "WebCrypto 非抽出 Issuer 鍵を用意しました [{thumbprint}]"
+                                                ),
+                                                false,
+                                            ));
+                                        }
+                                        Err(err) => {
+                                            ws.form_assist.status_message = Some((err, true));
+                                        }
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        })),
+                );
+            }
+            key_card = key_card.child(key_btns);
         }
         #[cfg(not(target_family = "wasm"))]
-        if self.form_assist.issuer_key_is_sandbox {
-            key_card = key_card.child(
-                Button::new("ws-vc-gen-issuer-key")
-                    .xsmall()
-                    .label("永続発行鍵を生成（Vault 外に 0600 保存）")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        match generate_and_save_key(KeyRole::Issuer) {
-                            Ok(loaded) => {
-                                this.form_assist.refresh_key_badges();
-                                this.form_assist.status_message = Some((
-                                    format!(
-                                        "永続発行鍵を作成しました ({} [{}])",
-                                        loaded.backend.label_ja(),
-                                        loaded.thumbprint
-                                    ),
-                                    false,
-                                ));
+        if self.form_assist.holder_key_missing || self.form_assist.issuer_key_missing {
+            let mut key_btns = h_flex().gap(px(4.)).flex_wrap();
+            if self.form_assist.holder_key_missing {
+                key_btns = key_btns.child(
+                    Button::new("ws-vc-gen-holder-key")
+                        .xsmall()
+                        .label("Holder 鍵を作成")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            match generate_and_save_key(KeyRole::Holder) {
+                                Ok(loaded) => {
+                                    this.form_assist.refresh_key_badges();
+                                    this.form_assist.status_message = Some((
+                                        format!(
+                                            "永続 Holder 鍵を作成しました ({} [{}])",
+                                            loaded.backend.label_ja(),
+                                            loaded.thumbprint
+                                        ),
+                                        false,
+                                    ));
+                                }
+                                Err(err) => {
+                                    this.form_assist.status_message = Some((err, true));
+                                }
                             }
-                            Err(err) => {
-                                this.form_assist.status_message = Some((err, true));
+                            cx.notify();
+                        })),
+                );
+            }
+            if self.form_assist.issuer_key_missing {
+                key_btns = key_btns.child(
+                    Button::new("ws-vc-gen-issuer-key")
+                        .xsmall()
+                        .label("Issuer 鍵を作成")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            match generate_and_save_key(KeyRole::Issuer) {
+                                Ok(loaded) => {
+                                    this.form_assist.refresh_key_badges();
+                                    this.form_assist.status_message = Some((
+                                        format!(
+                                            "永続発行鍵を作成しました ({} [{}])",
+                                            loaded.backend.label_ja(),
+                                            loaded.thumbprint
+                                        ),
+                                        false,
+                                    ));
+                                }
+                                Err(err) => {
+                                    this.form_assist.status_message = Some((err, true));
+                                }
                             }
-                        }
-                        cx.notify();
-                    })),
-            );
+                            cx.notify();
+                        })),
+                );
+            }
+            key_card = key_card.child(key_btns);
         }
         root = root.child(key_card);
 

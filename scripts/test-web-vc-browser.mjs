@@ -63,7 +63,10 @@ async function copyPresentation(page) {
   await nextFrames();
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+P' : 'Control+Shift+P');
   await nextFrames();
-  await page.waitForTimeout(200);
+  await page.waitForFunction(() => {
+    const el = document.activeElement;
+    return el instanceof HTMLTextAreaElement && !el.readOnly;
+  }, undefined, { timeout: 10_000 });
   await page.keyboard.type('Form Assist', { delay: 15 });
   await nextFrames();
   await page.waitForFunction(
@@ -123,11 +126,14 @@ async function copyPresentation(page) {
 }
 
 async function checkPresentationAndHolderKey(page, presentation) {
-  const first = JSON.parse(await page.evaluate(() => window.ibisOfficeWebCryptoHolderInfo()));
-  assert.equal(first.backend, 'webcrypto_indexeddb');
-  assert.equal(first.extractable, false);
-  assert.equal(first.publicJwk.d, undefined);
-  const holderKey = { key: createPublicKey({ key: first.publicJwk, format: 'jwk' }), dsaEncoding: 'ieee-p1363' };
+  const first = await page.evaluate(() => window.ibisOfficeVcKeyInfo('holder'));
+  assert.ok(first, 'Holder key must exist in ibisoffice-verifiable-credentials');
+  const firstJwk = JSON.parse(first.publicJwk);
+  assert.equal(firstJwk.kty, 'EC');
+  assert.equal(firstJwk.crv, 'P-256');
+  assert.equal(firstJwk.d, undefined);
+  assert.equal(first.thumbprint.length, 12);
+  const holderKey = { key: createPublicKey({ key: firstJwk, format: 'jwk' }), dsaEncoding: 'ieee-p1363' };
 
   const parts = presentation.split('~');
   assert.equal(parts.length, 3, 'The presentation must carry exactly one disclosure');
@@ -145,15 +151,30 @@ async function checkPresentationAndHolderKey(page, presentation) {
 
   // A fresh JS realm cannot see a key held solely in the module's memory.
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => typeof window.ibisOfficeWebCryptoHolderInfo === 'function');
-  const reloaded = JSON.parse(await page.evaluate(() => window.ibisOfficeWebCryptoHolderInfo()));
+  await page.waitForFunction(() => typeof window.ibisOfficeVcKeyInfo === 'function');
+  const reloaded = await page.evaluate(() => window.ibisOfficeVcKeyInfo('holder'));
   assert.deepEqual(reloaded, first);
-  const signature = await page.evaluate((input) => window.ibisOfficeWebCryptoSignHolder(input), challenge);
+  // Unconfigured issuer key must stay null and reject signing (no silent auto-generation).
+  const issuerInfo = await page.evaluate(() => window.ibisOfficeVcKeyInfo('issuer'));
+  assert.equal(issuerInfo, null);
+  const issuerSignErr = await page.evaluate(async () => {
+    try {
+      await window.ibisOfficeVcSign('issuer', new Uint8Array([1, 2, 3]));
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  });
+  assert.equal(issuerSignErr, 'no-key');
+  const signatureBytes = await page.evaluate(
+    async (input) => Array.from(await window.ibisOfficeVcSign('holder', new TextEncoder().encode(input))),
+    challenge,
+  );
   assert.ok(verify(
     'sha256',
     Buffer.from(challenge),
     holderKey,
-    Buffer.from(signature, 'base64url'),
+    Buffer.from(signatureBytes),
   ));
 }
 
@@ -211,6 +232,9 @@ try {
   assert.equal(imported.length, 1, 'Only the active session may import a credential');
   assert.match(imported[0].relPath, /^credentials\/mobile-.+\.sd-jwt$/);
   assert.equal(imported[0].credentialText, credential);
+
+  // Explicitly create the non-extractable holder key in the unified upstream keystore.
+  await page.evaluate(() => window.ibisOfficeVcKeyCreate('holder'));
 
   const presentation = await copyPresentation(page);
   await checkPresentationAndHolderKey(page, presentation);

@@ -486,6 +486,9 @@ fn build_redaction_options(editor: &BaseEditor) -> Result<(Vec<u8>, RedactionOpt
         regions,
         forbidden_phrases,
         label_font,
+        custom_image_decoder: Some(std::sync::Arc::new(|_dict, raw| {
+            Ok(ibis_formats::pdf_redaction::decode_pdf_image_for_redaction(raw))
+        })),
         ..RedactionOptions::default()
     };
     Ok((pdf_bytes.to_vec(), opts, d.write_audit_json))

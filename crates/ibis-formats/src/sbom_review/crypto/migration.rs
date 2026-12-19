@@ -124,14 +124,14 @@ fn is_hndl_confidentiality_asset(row: &Row) -> bool {
 }
 
 fn classify_direct(row: &Row) -> Assessment {
+    use super::super::cbom::{AlgorithmMetadata, QuantumClass, classify_algorithm_with_metadata};
+
     let name = row[COL_NAME].to_ascii_lowercase();
     let asset_type = row[COL_ASSET_TYPE].to_ascii_lowercase();
-    let oid = row[COL_OID].as_str();
     let primitive = row[COL_PRIMITIVE].to_ascii_lowercase();
     let param = row[COL_PARAM_SET].to_ascii_lowercase();
-    let curve = row[COL_CURVE].to_ascii_lowercase();
-    let classical_bits: Option<u32> = row[COL_CLASSICAL_BITS].parse().ok();
-    let quantum_level: Option<u32> = row[COL_QUANTUM_LEVEL].parse().ok();
+    let classical_bits: Option<u64> = row[COL_CLASSICAL_BITS].parse().ok();
+    let quantum_level: Option<u64> = row[COL_QUANTUM_LEVEL].parse().ok();
     let protocol = row[COL_PROTOCOL].to_ascii_lowercase();
     let protocol_version = row[COL_PROTOCOL_VERSION].to_ascii_lowercase();
 
@@ -147,214 +147,95 @@ fn classify_direct(row: &Row) -> Assessment {
         MigrationTier::ReviewRequired => HndlPriority::ManualReview,
     };
 
-    // 1. Immediate replacement: broken / legacy weak hashes, ciphers, protocols, or short keys.
     let legacy_protocol = (protocol.contains("ssl") && !protocol_version.is_empty())
         || (protocol.contains("tls")
             && matches!(protocol_version.as_str(), "1.0" | "1.1" | "1" | "sslv3"));
-    if legacy_protocol {
-        return Assessment {
-            tier: MigrationTier::Immediate,
-            hndl: HndlPriority::High,
-            rationale: format!(
-                "Deprecated transport protocol ({} {}); immediate upgrade required",
-                row[COL_PROTOCOL], row[COL_PROTOCOL_VERSION]
-            ),
-        };
-    }
 
-    let is_legacy_weak = matches!(
-        oid,
-        "1.2.840.113549.2.5"
-            | "1.3.14.3.2.26"
-            | "1.2.840.113549.1.1.4"
-            | "1.2.840.113549.1.1.5"
-            | "1.2.840.10045.4.1"
-    ) || name.contains("md5")
-        || name.contains("sha-1")
-        || name.contains("sha1")
-        || name.contains("rc4")
-        || name.contains("3des")
-        || name.contains("des-ede")
-        || name == "des"
-        || name.contains("dsa-1024")
-        || name.contains("rsa-1024")
-        || name.contains("rsa1024")
-        || classical_bits.is_some_and(|bits| bits > 0 && bits < 112);
-    if is_legacy_weak {
-        return Assessment {
-            tier: MigrationTier::Immediate,
-            hndl: hndl_for(MigrationTier::Immediate),
-            rationale:
-                "Weak legacy algorithm or < 112-bit security; NIST/CRYPTREC immediate replacement"
-                    .into(),
-        };
-    }
+    let class = classify_algorithm_with_metadata(&AlgorithmMetadata {
+        name: &row[COL_NAME],
+        primitive: &row[COL_PRIMITIVE],
+        curve: &row[COL_CURVE],
+        param_set: &row[COL_PARAM_SET],
+        oid: &row[COL_OID],
+        classical_bits,
+        nist_quantum_level: quantum_level,
+        protocol: &row[COL_PROTOCOL],
+        protocol_version: &row[COL_PROTOCOL_VERSION],
+    });
 
-    // 2. Hybrid / transition algorithms (classical + PQC).
-    let is_hybrid = name.contains("hybrid")
-        || name.contains("composite")
-        || name.contains("catalyst")
-        || name.contains("x25519mlkem")
-        || name.contains("secp256r1mlkem")
-        || name.contains("secp384r1mlkem")
-        || name.contains("mldsa44-rsa")
-        || name.contains("mldsa44-ecdsa")
-        || name.contains("mldsa44-ed25519")
-        || name.contains("mldsa65-rsa")
-        || name.contains("mldsa65-ecdsa")
-        || name.contains("mldsa65-ed25519")
-        || name.contains("mldsa87-ecdsa")
-        || name.contains("mldsa87-ed448")
-        || oid.starts_with("1.3.6.1.5.5.7.6.37")
-        || oid.starts_with("1.3.6.1.5.5.7.6.38")
-        || oid.starts_with("1.3.6.1.5.5.7.6.39")
-        || oid.starts_with("1.3.6.1.5.5.7.6.4")
-        || oid.starts_with("1.3.6.1.5.5.7.6.5");
-    if is_hybrid {
-        return Assessment {
+    match class {
+        QuantumClass::Deprecated => {
+            if legacy_protocol {
+                Assessment {
+                    tier: MigrationTier::Immediate,
+                    hndl: HndlPriority::High,
+                    rationale: format!(
+                        "Deprecated transport protocol ({} {}); immediate upgrade required",
+                        row[COL_PROTOCOL], row[COL_PROTOCOL_VERSION]
+                    ),
+                }
+            } else {
+                Assessment {
+                    tier: MigrationTier::Immediate,
+                    hndl: hndl_for(MigrationTier::Immediate),
+                    rationale:
+                        "Weak legacy algorithm or < 112-bit security; NIST/CRYPTREC immediate replacement"
+                            .into(),
+                }
+            }
+        }
+        QuantumClass::HybridPqc => Assessment {
             tier: MigrationTier::TransitionHybrid,
             hndl: HndlPriority::Low,
             rationale: "Hybrid classical + PQC transition algorithm".into(),
-        };
-    }
-
-    // 3. Post-quantum public-key algorithms (FIPS 203/204/205, stateful hash-based).
-    let is_pqc = name.contains("ml-dsa")
-        || name.contains("mldsa")
-        || name.contains("ml-kem")
-        || name.contains("mlkem")
-        || name.contains("slh-dsa")
-        || name.contains("slhdsa")
-        || name.contains("fn-dsa")
-        || name.contains("falcon")
-        || name.contains("dilithium")
-        || name.contains("kyber")
-        || name.contains("sphincs")
-        || name.contains("lms")
-        || name.contains("hss")
-        || name.contains("xmss")
-        || oid.starts_with("2.16.840.1.101.3.4.3.17")
-        || oid.starts_with("2.16.840.1.101.3.4.3.18")
-        || oid.starts_with("2.16.840.1.101.3.4.3.19")
-        || oid.starts_with("2.16.840.1.101.3.4.3.2")
-        || oid.starts_with("2.16.840.1.101.3.4.3.3")
-        || oid.starts_with("2.16.840.1.101.3.4.4.");
-    if is_pqc {
-        return Assessment {
+        },
+        QuantumClass::QuantumSafe => Assessment {
             tier: MigrationTier::QuantumResistant,
             hndl: HndlPriority::Low,
-            rationale: "Post-quantum algorithm (NIST PQC / hash-based signature)".into(),
-        };
-    }
-
-    // 4. Quantum-vulnerable classical public-key algorithms (NIST IR 8547 deprecates by 2030).
-    let is_classical_pk = name.contains("rsa")
-        || name.contains("ecdsa")
-        || name.contains("ecdh")
-        || name.contains("ed25519")
-        || name.contains("ed448")
-        || name.contains("x25519")
-        || name.contains("x448")
-        || name.contains("dh-")
-        || name.contains("diffie-hellman")
-        || curve.contains("256")
-        || curve.contains("384")
-        || curve.contains("521")
-        || curve.contains("25519")
-        || curve.contains("448")
-        || matches!(
-            oid,
-            "1.2.840.113549.1.1.1"
-                | "1.2.840.113549.1.1.10"
-                | "1.2.840.113549.1.1.11"
-                | "1.2.840.113549.1.1.12"
-                | "1.2.840.113549.1.1.13"
-                | "1.2.840.10045.2.1"
-                | "1.2.840.10045.4.3.2"
-                | "1.2.840.10045.4.3.3"
-                | "1.2.840.10045.4.3.4"
-                | "1.3.101.110"
-                | "1.3.101.111"
-                | "1.3.101.112"
-                | "1.3.101.113"
-        );
-    if is_classical_pk {
-        let tier = MigrationTier::DeprecateBy2030;
-        return Assessment {
-            tier,
-            hndl: hndl_for(tier),
-            rationale:
-                "Quantum-vulnerable classical public-key algorithm; NIST IR 8547 deprecates by 2030"
-                    .into(),
-        };
-    }
-
-    // 5. Quantum-resistant symmetric ciphers, hashes, MACs, KDFs.
-    let is_strong_symmetric_or_hash = name.contains("aes-256")
-        || name.contains("aes256")
-        || (name.contains("aes") && param == "256")
-        || name.contains("chacha20")
-        || name.contains("sha-256")
-        || name.contains("sha256")
-        || name.contains("sha-384")
-        || name.contains("sha384")
-        || name.contains("sha-512")
-        || name.contains("sha512")
-        || name.contains("sha3")
-        || name.contains("shake")
-        || name.contains("blake2")
-        || name.contains("blake3")
-        || matches!(
-            oid,
-            "2.16.840.1.101.3.4.2.1"
-                | "2.16.840.1.101.3.4.2.2"
-                | "2.16.840.1.101.3.4.2.3"
-                | "2.16.840.1.101.3.4.2.8"
-                | "2.16.840.1.101.3.4.2.9"
-                | "2.16.840.1.101.3.4.2.10"
-                | "2.16.840.1.101.3.4.2.11"
-                | "2.16.840.1.101.3.4.2.12"
-        )
-        || quantum_level.is_some_and(|level| level >= 1);
-    if is_strong_symmetric_or_hash {
-        return Assessment {
-            tier: MigrationTier::QuantumResistant,
-            hndl: HndlPriority::Low,
-            rationale: "Quantum-resistant symmetric/hash strength or NIST quantum level >= 1"
+            rationale: "Quantum-resistant algorithm (NIST PQC / >= 256-bit symmetric or hash)"
                 .into(),
-        };
-    }
-
-    // AES-128: acceptable short-term, often upgraded to AES-256 for CNSA 2.0 / Grover margin.
-    if name.contains("aes-128")
-        || name.contains("aes128")
-        || (name.contains("aes") && param == "128")
-    {
-        return Assessment {
-            tier: MigrationTier::ReviewRequired,
-            hndl: HndlPriority::Medium,
-            rationale: "AES-128 symmetric cipher; evaluate upgrade to AES-256 for CNSA 2.0 margin"
-                .into(),
-        };
-    }
-
-    // Fallback for certificates, materials, protocols, or underspecified assets.
-    let detail = if asset_type == "protocol" {
-        "Protocol entry without cipher/KEM detail; confirm negotiated key exchange and certificates"
-    } else if matches!(
-        asset_type.as_str(),
-        "certificate" | "related-crypto-material"
-    ) {
-        "Container asset without resolved algorithm reference; inspect linked key/signature algorithm"
-    } else if matches!(primitive.as_str(), "signature" | "key-agree" | "pke") {
-        "Asymmetric primitive with unspecified algorithm; verify classical vs PQC parameters"
-    } else {
-        "Insufficient algorithm metadata in CBOM; confirm algorithm and key size manually"
-    };
-    Assessment {
-        tier: MigrationTier::ReviewRequired,
-        hndl: HndlPriority::ManualReview,
-        rationale: detail.into(),
+        },
+        QuantumClass::QuantumVulnerable => {
+            let tier = MigrationTier::DeprecateBy2030;
+            Assessment {
+                tier,
+                hndl: hndl_for(tier),
+                rationale:
+                    "Quantum-vulnerable classical public-key algorithm; NIST IR 8547 deprecates by 2030"
+                        .into(),
+            }
+        }
+        QuantumClass::Unknown => {
+            if name.contains("aes-128")
+                || name.contains("aes128")
+                || (name.contains("aes") && param == "128")
+            {
+                return Assessment {
+                    tier: MigrationTier::ReviewRequired,
+                    hndl: HndlPriority::Medium,
+                    rationale:
+                        "AES-128 symmetric cipher; evaluate upgrade to AES-256 for CNSA 2.0 margin"
+                            .into(),
+                };
+            }
+            let detail = if asset_type == "protocol" {
+                "Protocol entry without cipher/KEM detail; confirm negotiated key exchange and certificates"
+            } else if matches!(
+                asset_type.as_str(),
+                "certificate" | "related-crypto-material"
+            ) {
+                "Container asset without resolved algorithm reference; inspect linked key/signature algorithm"
+            } else if matches!(primitive.as_str(), "signature" | "key-agree" | "pke") {
+                "Asymmetric primitive with unspecified algorithm; verify classical vs PQC parameters"
+            } else {
+                "Insufficient algorithm metadata in CBOM; confirm algorithm and key size manually"
+            };
+            Assessment {
+                tier: MigrationTier::ReviewRequired,
+                hndl: HndlPriority::ManualReview,
+                rationale: detail.into(),
+            }
+        }
     }
 }
 

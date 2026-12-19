@@ -28,8 +28,10 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_fl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 #[cfg(not(target_family = "wasm"))]
-use sorane_vc::present_existing_sd_jwt;
-use sorane_vc::{Oid4vpRequest, SdJwtOptions, extract_sheet_claims, issue_sd_jwt, list_sd_jwt_disclosure_paths};
+use sorane_vc::{issue_sd_jwt, present_existing_sd_jwt};
+#[cfg(target_family = "wasm")]
+use sorane_vc::prepare_sd_jwt;
+use sorane_vc::{Oid4vpRequest, SdJwtOptions, extract_sheet_claims, list_sd_jwt_disclosure_paths};
 use ibis_formats::Kind;
 use ibis_formats::binding_ir::{TrustLevel, VaultExtractedSource};
 use ibis_formats::form_assist::{
@@ -48,11 +50,10 @@ use ibis_formats::verifier_batch::{
     render_batch_verify_json, render_batch_verify_sheet_md, verify_credential_batch,
 };
 #[cfg(not(target_family = "wasm"))]
-use ibis_office_shell::vc_transport::{KeyRole, generate_and_save_key, send_oid4vp_direct_post};
 use ibis_office_shell::vc_transport::{
-    LoadedKey, generate_random_nonce, load_issuer_key, load_or_create_holder_key,
-    validate_direct_post_uri,
+    generate_and_save_key, load_holder_key, load_issuer_key, send_oid4vp_direct_post,
 };
+use ibis_office_shell::vc_transport::{KeyRole, generate_random_nonce, validate_direct_post_uri};
 use ibis_office_shell::window_editors::WorkspaceEditorHost as _;
 
 use crate::model::TabState;
@@ -118,9 +119,9 @@ pub struct FormAssistState {
     pub oid4vp_input: Entity<InputState>,
     /// Cached key display summaries (refreshed on open and key actions to avoid disk I/O per frame).
     pub holder_key_label: String,
-    pub holder_key_is_sandbox: bool,
+    pub holder_key_missing: bool,
     pub issuer_key_label: String,
-    pub issuer_key_is_sandbox: bool,
+    pub issuer_key_missing: bool,
     /// True while an async `direct_post` HTTP request is in flight.
     pub submit_busy: bool,
     /// Most recently written `submissions/*.md` receipt path (absolute) for quick jump.
@@ -175,9 +176,9 @@ impl FormAssistState {
             selected_request_path: None,
             oid4vp_input,
             holder_key_label: String::new(),
-            holder_key_is_sandbox: true,
+            holder_key_missing: true,
             issuer_key_label: String::new(),
-            issuer_key_is_sandbox: true,
+            issuer_key_missing: true,
             submit_busy: false,
             last_receipt_path: None,
             cached_pdf_fields: RefCell::new(None),
@@ -200,13 +201,33 @@ impl FormAssistState {
     }
 
     pub fn refresh_key_badges(&mut self) {
-        let holder = load_or_create_holder_key();
-        self.holder_key_label = format!("{} [{}]", holder.backend.label_ja(), holder.thumbprint);
-        self.holder_key_is_sandbox = holder.backend.is_sandbox();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if let Some(holder) = load_holder_key() {
+                self.holder_key_label =
+                    format!("{} [{}]", holder.backend.label_ja(), holder.thumbprint);
+                self.holder_key_missing = false;
+            } else {
+                self.holder_key_label = "未設定（鍵を作成してください）".to_string();
+                self.holder_key_missing = true;
+            }
 
-        let issuer = load_issuer_key().unwrap_or_else(LoadedKey::sandbox_issuer);
-        self.issuer_key_label = format!("{} [{}]", issuer.backend.label_ja(), issuer.thumbprint);
-        self.issuer_key_is_sandbox = issuer.backend.is_sandbox();
+            if let Some(issuer) = load_issuer_key() {
+                self.issuer_key_label =
+                    format!("{} [{}]", issuer.backend.label_ja(), issuer.thumbprint);
+                self.issuer_key_missing = false;
+            } else {
+                self.issuer_key_label = "未設定（シート発行時に必要）".to_string();
+                self.issuer_key_missing = true;
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.holder_key_label = "WebCrypto（未設定／未確認）".to_string();
+            self.holder_key_missing = true;
+            self.issuer_key_label = "WebCrypto（未設定／未確認）".to_string();
+            self.issuer_key_missing = true;
+        }
     }
 }
 
@@ -223,6 +244,8 @@ struct PreparedSubmission {
     source_paths: Vec<String>,
     key_storage: String,
     holder_thumbprint: String,
+    #[cfg(target_family = "wasm")]
+    issuer_thumbprint: Option<String>,
     cnf_mismatch_warning: bool,
 }
 
@@ -245,13 +268,20 @@ async fn build_wasm_prepared_submission(
     req: &Oid4vpRequest,
     now: i64,
 ) -> Result<PreparedSubmission, String> {
-    use sorane_vc::{assemble_kb_jwt_from_raw_sig, build_kb_jwt_signing_input, prepare_existing_sd_jwt_for_external_signer};
+    use sorane_vc::{
+        assemble_kb_jwt_from_raw_sig, build_kb_jwt_signing_input,
+        prepare_existing_sd_jwt_for_external_signer,
+    };
     use ibis_office_shell::vc_transport::{
-        KeyStorageBackend, load_webcrypto_holder_info, sign_with_webcrypto_holder,
+        KeyStorageBackend, load_webcrypto_key_info, sign_with_webcrypto_key,
     };
 
     req.presentation_audience()?;
-    let (holder_jwk, holder_thumbprint) = load_webcrypto_holder_info().await?;
+    let (holder_jwk, holder_thumbprint) = load_webcrypto_key_info(KeyRole::Holder)
+        .await?
+        .ok_or_else(|| {
+            "Holder 鍵が未設定です。先に「Holder 鍵を作成」を実行してください。".to_string()
+        })?;
 
     match inputs {
         WasmSubmissionInputs::ExistingSdJwt {
@@ -266,7 +296,7 @@ async fn build_wasm_prepared_submission(
             )?;
             let (normalized, sd_hash, signing_input) =
                 build_kb_jwt_signing_input(&prep.sd_jwt_without_kb, &req.client_id, &req.nonce, now);
-            let sig = sign_with_webcrypto_holder(&signing_input).await?;
+            let sig = sign_with_webcrypto_key(KeyRole::Holder, signing_input.as_bytes()).await?;
             let kb = assemble_kb_jwt_from_raw_sig(&normalized, sd_hash, &signing_input, &sig);
             Ok(PreparedSubmission {
                 vp_token: kb.vp_token,
@@ -274,6 +304,7 @@ async fn build_wasm_prepared_submission(
                 source_paths,
                 key_storage: KeyStorageBackend::WebCryptoIndexedDb.code().to_string(),
                 holder_thumbprint,
+                issuer_thumbprint: None,
                 cnf_mismatch_warning: prep.holder_cnf_matches == Some(false),
             })
         }
@@ -281,18 +312,27 @@ async fn build_wasm_prepared_submission(
             bindings,
             source_paths,
         } => {
-            let issuer = LoadedKey::sandbox_issuer();
+            let (_issuer_jwk, issuer_thumbprint) = load_webcrypto_key_info(KeyRole::Issuer)
+                .await?
+                .ok_or_else(|| {
+                    "Issuer 鍵が未設定です。先に「Issuer 鍵を作成」を実行してください。"
+                        .to_string()
+                })?;
             let mut opts = SdJwtOptions::default();
             opts.default_iat = Some(now);
             opts.holder_public_jwk = Some(holder_jwk);
-            let sd_out = issue_sd_jwt(&bindings, &opts, &issuer.key);
+            let prepared_sd = prepare_sd_jwt(&bindings, &opts);
+            let sd_sig =
+                sign_with_webcrypto_key(KeyRole::Issuer, prepared_sd.signing_input().as_bytes())
+                    .await?;
+            let sd_out = prepared_sd.finish(&sd_sig);
             let (normalized, sd_hash, signing_input) = build_kb_jwt_signing_input(
                 &sd_out.sd_jwt_presentation,
                 &req.client_id,
                 &req.nonce,
                 now,
             );
-            let sig = sign_with_webcrypto_holder(&signing_input).await?;
+            let sig = sign_with_webcrypto_key(KeyRole::Holder, signing_input.as_bytes()).await?;
             let kb = assemble_kb_jwt_from_raw_sig(&normalized, sd_hash, &signing_input, &sig);
             let disclosed_fields: Vec<String> = bindings
                 .claims
@@ -300,15 +340,14 @@ async fn build_wasm_prepared_submission(
                 .filter(|c| !c.selective || c.disclose)
                 .map(|c| c.path_str.clone())
                 .collect();
+            let backend = KeyStorageBackend::WebCryptoIndexedDb.code();
             Ok(PreparedSubmission {
                 vp_token: kb.vp_token,
                 disclosed_fields,
                 source_paths,
-                key_storage: format!(
-                    "holder:{}+issuer:sandbox_demo",
-                    KeyStorageBackend::WebCryptoIndexedDb.code()
-                ),
+                key_storage: format!("holder:{backend}+issuer:{backend}"),
                 holder_thumbprint,
+                issuer_thumbprint: Some(issuer_thumbprint),
                 cnf_mismatch_warning: false,
             })
         }

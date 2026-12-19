@@ -12,10 +12,7 @@ import {
   selectPreferredLiveModel,
 } from '../../www/sorane-gemini-live.js';
 import {
-  clearKey,
-  computeJwkThumbprintShort,
-  signEs256,
-  submitOid4vpDirectPost,
+  computeP256JwkThumbprintFull,
   verifyEs256,
 } from '../../www/sorane-webcrypto-vc.js';
 
@@ -150,22 +147,7 @@ test('sorane-gemini-live.ts pure message builders and document controller error/
   );
 });
 
-test('sorane-webcrypto-vc.ts rejects invalid JWKs, auto-initializes keys, rejects bad signatures, and handles direct post / relay errors', async () => {
-  await assert.rejects(() => computeJwkThumbprintShort({ kty: 'RSA' }), /EC P-256/);
-  await clearKey('auto-init-role');
-  const autoSig = await signEs256('auto-init-role', new Uint8Array([1, 2, 3]));
-  assert.equal(autoSig.length, 64);
-  await clearKey('auto-init-role');
+test('sorane-webcrypto-vc.ts rejects invalid JWKs and malformed signatures', async () => {
+  await assert.rejects(() => computeP256JwkThumbprintFull({ kty: 'RSA', crv: 'P-256' }), /EC P-256/);
   await assert.rejects(() => verifyEs256({ kty: 'EC', crv: 'P-256', x: 'a', y: 'b' }, 'x', new Uint8Array(10)));
-
-  const origFetch = globalThis.fetch;
-  try {
-    globalThis.fetch = async () =>
-      new Response(JSON.stringify({ redirect_uri: 'https://verifier.example.jp/ok' }), { status: 200 });
-    const direct = await submitOid4vpDirectPost('https://verifier.example.jp/post', 'vp_token=1');
-    assert.equal(direct.relayed, false);
-    assert.equal(direct.redirect_uri, 'https://verifier.example.jp/ok');
-  } finally {
-    globalThis.fetch = origFetch;
-  }
 });
