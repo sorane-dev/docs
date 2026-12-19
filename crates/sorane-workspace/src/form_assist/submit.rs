@@ -132,7 +132,9 @@ impl SoraneWorkspace {
         cx: &App,
     ) -> Result<PreparedSubmission, String> {
         req.presentation_audience()?;
-        let holder = load_or_create_holder_key();
+        let holder = load_holder_key().ok_or_else(|| {
+            "Holder 鍵が未設定です。先に「Holder 鍵を作成」を実行してください。".to_string()
+        })?;
         let now = current_unix_timestamp();
 
         if let Some(cred_rel) = &self.form_assist.selected_credential_path {
@@ -185,7 +187,9 @@ impl SoraneWorkspace {
             "このシートに claim.* / sd.* バインディングがありません。データ > 提出・証明 (SD-JWT) で設定するか、Vault の .sd-jwt を選択してください。"
                 .to_string()
         })?;
-        let issuer = load_issuer_key().unwrap_or_else(LoadedKey::sandbox_issuer);
+        let issuer = load_issuer_key().ok_or_else(|| {
+            "Issuer 鍵が未設定です。先に「Issuer 鍵を作成」を実行してください。".to_string()
+        })?;
         let mut opts = SdJwtOptions::default();
         opts.default_iat = Some(now);
         opts.holder_public_jwk = Some(holder.key.to_public_jwk());
@@ -208,11 +212,7 @@ impl SoraneWorkspace {
             source_paths.push(prof.clone());
         }
 
-        let key_storage = if issuer.backend.is_sandbox() {
-            format!("holder:{}+issuer:sandbox_demo", holder.backend.code())
-        } else {
-            format!("holder:{}+issuer:{}", holder.backend.code(), issuer.backend.code())
-        };
+        let key_storage = format!("holder:{}+issuer:{}", holder.backend.code(), issuer.backend.code());
 
         Ok(PreparedSubmission {
             vp_token: kb.vp_token,
@@ -352,7 +352,6 @@ impl SoraneWorkspace {
                         ibis_office_shell::vc_transport::send_oid4vp_direct_post_async(
                             &response_uri_for_send,
                             &form_body,
-                            true,
                         )
                         .await?;
                     Ok::<_, String>((prepared, outcome))
@@ -369,7 +368,15 @@ impl SoraneWorkspace {
                                     .label_ja(),
                                 prepared.holder_thumbprint
                             );
-                            ws.form_assist.holder_key_is_sandbox = false;
+                            ws.form_assist.holder_key_missing = false;
+                            if let Some(issuer_tp) = &prepared.issuer_thumbprint {
+                                ws.form_assist.issuer_key_label = format!(
+                                    "{} [{issuer_tp}]",
+                                    ibis_office_shell::vc_transport::KeyStorageBackend::WebCryptoIndexedDb
+                                        .label_ja()
+                                );
+                                ws.form_assist.issuer_key_missing = false;
+                            }
                             let ok_status = (200..300).contains(&outcome.status);
                             if ok_status {
                                 let warn = if prepared.cnf_mismatch_warning {
@@ -895,7 +902,15 @@ impl SoraneWorkspace {
                                     .label_ja(),
                                 prepared.holder_thumbprint
                             );
-                            ws.form_assist.holder_key_is_sandbox = false;
+                            ws.form_assist.holder_key_missing = false;
+                            if let Some(issuer_tp) = &prepared.issuer_thumbprint {
+                                ws.form_assist.issuer_key_label = format!(
+                                    "{} [{issuer_tp}]",
+                                    ibis_office_shell::vc_transport::KeyStorageBackend::WebCryptoIndexedDb
+                                        .label_ja()
+                                );
+                                ws.form_assist.issuer_key_missing = false;
+                            }
                             let payload_sha256 = sha256_hex(prepared.vp_token.as_bytes());
                             cx.write_to_clipboard(ClipboardItem::new_string(prepared.vp_token));
                             let receipt_note = if ws.vault.is_some() {
@@ -1046,8 +1061,22 @@ impl SoraneWorkspace {
 
         #[cfg(not(target_family = "wasm"))]
         {
-            let holder = load_or_create_holder_key();
-            let issuer = load_issuer_key().unwrap_or_else(LoadedKey::sandbox_issuer);
+            let Some(holder) = load_holder_key() else {
+                self.form_assist.status_message = Some((
+                    "Holder 鍵が未設定です。先に「Holder 鍵を作成」を実行してください。".into(),
+                    true,
+                ));
+                cx.notify();
+                return;
+            };
+            let Some(issuer) = load_issuer_key() else {
+                self.form_assist.status_message = Some((
+                    "Issuer 鍵が未設定です。先に「Issuer 鍵を作成」を実行してください。".into(),
+                    true,
+                ));
+                cx.notify();
+                return;
+            };
             let mut opts = SdJwtOptions::default();
             opts.default_iat = Some(now);
             opts.holder_public_jwk = Some(holder.key.to_public_jwk());
@@ -1102,41 +1131,56 @@ impl SoraneWorkspace {
             self.form_assist.status_message = Some(("SD-JWT を生成して Vault に保存中…".into(), false));
             cx.notify();
             cx.spawn_in(window, async move |this, cx| {
-                let (holder_jwk, holder_thumbprint, holder_code, used_webcrypto) =
-                    match ibis_office_shell::vc_transport::load_webcrypto_holder_info().await {
-                        Ok((jwk, thumbprint)) => (
-                            jwk,
-                            thumbprint,
-                            ibis_office_shell::vc_transport::KeyStorageBackend::WebCryptoIndexedDb
-                                .code()
-                                .to_string(),
-                            true,
-                        ),
-                        Err(_) => {
-                            let fallback = load_or_create_holder_key();
-                            (
-                                fallback.key.to_public_jwk(),
-                                fallback.thumbprint,
-                                fallback.backend.code().to_string(),
-                                false,
-                            )
-                        }
-                    };
-                let issuer = load_issuer_key().unwrap_or_else(LoadedKey::sandbox_issuer);
-                let mut opts = SdJwtOptions::default();
-                opts.default_iat = Some(now);
-                opts.holder_public_jwk = Some(holder_jwk);
-                let sd_out = issue_sd_jwt(&bindings, &opts, &issuer.key);
+                let res = async {
+                    let (holder_jwk, holder_thumbprint) =
+                        ibis_office_shell::vc_transport::load_webcrypto_key_info(KeyRole::Holder)
+                            .await?
+                            .ok_or_else(|| {
+                                "Holder 鍵が未設定です。先に「Holder 鍵を作成」を実行してください。"
+                                    .to_string()
+                            })?;
+                    let (_issuer_jwk, issuer_thumbprint) =
+                        ibis_office_shell::vc_transport::load_webcrypto_key_info(KeyRole::Issuer)
+                            .await?
+                            .ok_or_else(|| {
+                                "Issuer 鍵が未設定です。先に「Issuer 鍵を作成」を実行してください。"
+                                    .to_string()
+                            })?;
+                    let mut opts = SdJwtOptions::default();
+                    opts.default_iat = Some(now);
+                    opts.holder_public_jwk = Some(holder_jwk);
+                    let prepared_sd = prepare_sd_jwt(&bindings, &opts);
+                    let sd_sig = ibis_office_shell::vc_transport::sign_with_webcrypto_key(
+                        KeyRole::Issuer,
+                        prepared_sd.signing_input().as_bytes(),
+                    )
+                    .await?;
+                    let sd_out = prepared_sd.finish(&sd_sig);
+                    Ok::<_, String>((sd_out, holder_thumbprint, issuer_thumbprint))
+                }
+                .await;
 
                 let _ = this.update_in(cx, |ws, window, cx| {
-                    if used_webcrypto {
-                        ws.form_assist.holder_key_label = format!(
-                            "{} [{holder_thumbprint}]",
-                            ibis_office_shell::vc_transport::KeyStorageBackend::WebCryptoIndexedDb
-                                .label_ja()
-                        );
-                        ws.form_assist.holder_key_is_sandbox = false;
-                    }
+                    let (sd_out, holder_thumbprint, issuer_thumbprint) = match res {
+                        Ok(ok) => ok,
+                        Err(err) => {
+                            ws.form_assist.status_message = Some((err, true));
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    let backend_label =
+                        ibis_office_shell::vc_transport::KeyStorageBackend::WebCryptoIndexedDb
+                            .label_ja();
+                    let backend_code =
+                        ibis_office_shell::vc_transport::KeyStorageBackend::WebCryptoIndexedDb
+                            .code();
+                    ws.form_assist.holder_key_label =
+                        format!("{backend_label} [{holder_thumbprint}]");
+                    ws.form_assist.holder_key_missing = false;
+                    ws.form_assist.issuer_key_label =
+                        format!("{backend_label} [{issuer_thumbprint}]");
+                    ws.form_assist.issuer_key_missing = false;
                     let date = current_date_ymd().unwrap_or_else(|| "undated".to_string());
                     let rel_cred = format!("credentials/{date}-sheet.sd-jwt");
                     let (artifact_rel, target) =
@@ -1162,7 +1206,7 @@ impl SoraneWorkspace {
                         artifact_path: Some(artifact_rel.clone()),
                         disclosed_fields,
                         payload_sha256: sha256_hex(sd_out.sd_jwt_all.as_bytes()),
-                        key_storage: format!("holder:{holder_code}+issuer:{}", issuer.backend.code()),
+                        key_storage: format!("holder:{backend_code}+issuer:{backend_code}"),
                         holder_key_thumbprint: Some(holder_thumbprint),
                         notes: None,
                     };

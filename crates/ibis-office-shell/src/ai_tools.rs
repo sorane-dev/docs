@@ -248,7 +248,7 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
             kind: "function",
             function: ToolFunctionDef {
                 name: "issue_vc_preview".into(),
-                description: "Issue an SD-JWT or ISO/IEC 18013-5 mDOC Verifiable Credential preview from the worksheet bindings using the local demo issuer key. Optionally override which selective claims are disclosed.".into(),
+                description: "Issue an SD-JWT or ISO/IEC 18013-5 mDOC Verifiable Credential preview from the worksheet bindings using the configured issuer key. Optionally override which selective claims are disclosed.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {

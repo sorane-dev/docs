@@ -1268,7 +1268,7 @@ SELECT dept, SUM(amount) AS total FROM monthly GROUP BY dept ORDER BY total DESC
 
 ### 5. 既存 Word（`.docx`）からの逆方向移行
 
-- `app_export_docx_structured_markdown` を使うと、既存の `.docx` から太字番号・条文見出しの `#` 昇格、改版履歴 / `raci` / `slo` / `terms` 表の YAML ブロック化、変更履歴の CriticMarkup（`{~~old~>new~~}` または承認/却下済み反映）、埋め込み画像の `assets/` 抽出を自動で行い、移行直後の診断件数レポート付きで Git 管理用 Markdown を生成します。
+- `app_export_structured_markdown`（`promote_headings: true` / `upgrade_tables: true`）を使うと、既存の `.docx` から太字番号・条文見出しの `#` 昇格、改版履歴 / `raci` / `slo` / `terms` 表の YAML ブロック化、変更履歴の CriticMarkup（`{~~old~>new~~}` または承認/却下済み反映）、埋め込み画像の `assets/` 抽出を自動で行い、移行直後の診断件数レポート付きで Git 管理用 Markdown を生成します。
 
 ### 6. セキュリティ技術者向け記法（TLP / CVSS / Finding / IOC / Timeline / 出し分け）
 

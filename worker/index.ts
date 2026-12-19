@@ -10,7 +10,6 @@ import { dispatchEgovLaw } from './egov-law';
 import { dispatchEgovShinsei, type EgovShinseiEnv } from './egov-shinsei';
 import { dispatchOcrModels } from './ocr-models';
 import { dispatchAsrModels } from './asr-models';
-import { dispatchVcDirectPost } from './vc-direct-post';
 
 export default {
   async fetch(request: Request, env: CloudflareEnv): Promise<Response> {
@@ -39,8 +38,6 @@ export default {
     if (ocrModelsResponse) return ocrModelsResponse;
     const asrModelsResponse = await dispatchAsrModels(request);
     if (asrModelsResponse) return asrModelsResponse;
-    const vcDirectPostResponse = await dispatchVcDirectPost(request);
-    if (vcDirectPostResponse) return vcDirectPostResponse;
 
     const authHubResponse = await dispatchAuthHub(request, env as unknown as AuthHubEnv);
     if (authHubResponse) return authHubResponse;

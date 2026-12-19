@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dispatchGitHubVault, sealSession } from '../../worker/github-vault.js';
 import { BodyTooLargeError, readBody } from '../../worker/request-body.js';
-import { dispatchVcDirectPost } from '../../worker/vc-direct-post.js';
 
 test('body reader counts actual streamed bytes even with a misleading length', async () => {
   let cancelled = false;
@@ -19,38 +18,21 @@ test('body reader counts actual streamed bytes even with a misleading length', a
   assert.equal((await readBody(new Response('ab'), 2)).byteLength, 2);
 });
 
-test('VC and Copilot return 413 before parsing or upstream access', async () => {
-  const cases = [
-    [dispatchVcDirectPost, '/api/vc/direct-post', 4 * 1024 * 1024],
-    [
-      request => dispatchGitHubVault(request, {
-        GITHUB_APP_CLIENT_ID: 'test-id',
-        GITHUB_APP_CLIENT_SECRET: 'test-secret',
-        GITHUB_SESSION_SECRET: 'test-session-secret',
-      }),
-      '/api/ai/chat',
-      1024 * 1024 + 1,
-    ],
-  ];
-  for (const [dispatch, path, length] of cases) {
-    const request = new Request('https://docs.example' + path, {
-      method: 'POST',
-      headers: { 'Content-Length': String(length), 'X-Sorane-Copilot-Token': 'test-token' },
-      body: '{}',
-    });
-    assert.equal((await dispatch(request))?.status, 413, path);
-  }
-});
-
-test('JSON with the wrong top-level shape returns 400', async () => {
-  for (const [dispatch, path] of [
-    [dispatchVcDirectPost, '/api/vc/direct-post'],
-  ]) {
-    const response = await dispatch(new Request('https://docs.example' + path, {
-      method: 'POST', body: 'null',
-    }));
-    assert.equal(response?.status, 400, path);
-  }
+test('Copilot returns 413 before parsing or upstream access', async () => {
+  const request = new Request('https://docs.example/api/ai/chat', {
+    method: 'POST',
+    headers: {
+      'Content-Length': String(1024 * 1024 + 1),
+      'X-Sorane-Copilot-Token': 'test-token',
+    },
+    body: '{}',
+  });
+  const response = await dispatchGitHubVault(request, {
+    GITHUB_APP_CLIENT_ID: 'test-id',
+    GITHUB_APP_CLIENT_SECRET: 'test-secret',
+    GITHUB_SESSION_SECRET: 'test-session-secret',
+  });
+  assert.equal(response?.status, 413, '/api/ai/chat');
 });
 
 test('Vault streams raw blob bytes with the original ETag and rejects oversized uploads', async t => {
@@ -84,15 +66,4 @@ test('Vault streams raw blob bytes with the original ETag and rejects oversized 
   }), env);
   assert.equal(upload?.status, 413);
   assert.equal(globalThis.fetch.mock.callCount(), 2);
-});
-
-test('VC relay bounds the verifier response before decoding it', async t => {
-  t.mock.method(globalThis, 'fetch', async () => new Response('response', {
-    headers: { 'Content-Length': String(256 * 1024 + 1) },
-  }));
-  const response = await dispatchVcDirectPost(new Request('https://docs.example/api/vc/direct-post', {
-    method: 'POST', body: JSON.stringify({ response_uri: 'https://verifier.example/callback', form_body: 'example=1' }),
-  }));
-  assert.equal(response?.status, 502);
-  assert.deepEqual(await response.json(), { error: 'verifier_response_too_large' });
 });

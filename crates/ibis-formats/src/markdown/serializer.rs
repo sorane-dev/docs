@@ -1519,15 +1519,15 @@ pub(super) fn serialize_block(
     out: &mut String,
     source_diagnostics: &mut Vec<SourceDiagnostic>,
     form_layout: bool,
-    sink: Option<&mut migrate::StructuredExportSink>,
+    mut sink: Option<&mut migrate::StructuredExportSink>,
 ) {
     match block {
-        Block::Paragraph(p) => serialize_paragraph(p, doc, media, comments, out, form_layout, source_diagnostics, None),
+        Block::Paragraph(p) => serialize_paragraph_with_sink(p, doc, media, comments, out, form_layout, source_diagnostics, None, sink),
         Block::Table(t) => {
-            if !form_layout && html::serialize_html_table(t, media, comments, out, sink) {
+            if !form_layout && html::serialize_html_table(t, media, comments, out, sink.as_deref_mut()) {
                 return;
             }
-            serialize_table(t, media, comments, out, &mut |_, _, _, _, _| {});
+            serialize_table_with_sink(t, media, comments, out, &mut |_, _, _, _, _| {}, sink);
         }
     }
 }
@@ -1542,6 +1542,21 @@ pub(super) fn serialize_paragraph(
     source_diagnostics: &mut Vec<SourceDiagnostic>,
     list_label: Option<&str>,
 ) {
+    serialize_paragraph_with_sink(p, doc, media, comments, out, form_layout, source_diagnostics, list_label, None);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn serialize_paragraph_with_sink(
+    p: &FlowParagraph,
+    doc: &FlowDocument,
+    media: &[Media],
+    comments: &HashMap<u32, &Comment>,
+    out: &mut String,
+    form_layout: bool,
+    source_diagnostics: &mut Vec<SourceDiagnostic>,
+    list_label: Option<&str>,
+    mut sink: Option<&mut migrate::StructuredExportSink>,
+) {
     if let Some((_, base)) = markdown_quote_style(p.style.as_deref()) {
         let mut paragraph = p.clone();
         paragraph.style = base.map(str::to_owned);
@@ -1549,7 +1564,7 @@ pub(super) fn serialize_paragraph(
             paragraph.direct.borders[3] = None;
         }
         let mut fragment = String::new();
-        serialize_paragraph(&paragraph, doc, media, comments, &mut fragment, form_layout, source_diagnostics, list_label);
+        serialize_paragraph_with_sink(&paragraph, doc, media, comments, &mut fragment, form_layout, source_diagnostics, list_label, sink);
         for line in fragment.trim_end_matches('\n').split('\n') {
             out.push('>');
             if !line.is_empty() {
@@ -1566,7 +1581,7 @@ pub(super) fn serialize_paragraph(
         paragraph.style = Some(base.to_owned());
         let list = if starts_item { paragraph.list.take() } else { None };
         let mut fragment = String::new();
-        serialize_paragraph(&paragraph, doc, media, comments, &mut fragment, form_layout, source_diagnostics, list_label);
+        serialize_paragraph_with_sink(&paragraph, doc, media, comments, &mut fragment, form_layout, source_diagnostics, list_label, sink);
         if blank_before && !out.is_empty() && !out.ends_with("\n\n") {
             out.push('\n');
         }
@@ -1584,7 +1599,7 @@ pub(super) fn serialize_paragraph(
         out.push_str(&format!("> [!{kind}]{fold}"));
         if explicit {
             out.push(' ');
-            out.push_str(&serialize_runs(&p.runs, media, comments));
+            out.push_str(&serialize_runs_with_sink(&p.runs, media, comments, sink));
         }
         out.push('\n');
         return;
@@ -1595,7 +1610,7 @@ pub(super) fn serialize_paragraph(
         let list = first.and_then(|_| paragraph.list.take());
         paragraph.style = base_style.map(str::to_owned);
         let mut fragment = String::new();
-        serialize_paragraph(&paragraph, doc, media, comments, &mut fragment, form_layout, source_diagnostics, list_label);
+        serialize_paragraph_with_sink(&paragraph, doc, media, comments, &mut fragment, form_layout, source_diagnostics, list_label, sink);
         if !fragment.is_empty() {
             if tight != Some(true) && first != Some(false) && !out.is_empty() && !out.ends_with("\n\n") {
                 out.push('\n');
@@ -1786,7 +1801,7 @@ pub(super) fn serialize_paragraph(
                 .skip_while(|r| matches!(r.kind, FlowRunKind::LineBreak))
                 .cloned()
                 .collect();
-            let body = serialize_runs_with_notes(&rest_runs, media, comments, Some(doc));
+            let body = serialize_runs_with_notes_and_sink(&rest_runs, media, comments, Some(doc), sink);
             for line in body.lines() {
                 out.push_str("> ");
                 out.push_str(line);
@@ -1795,7 +1810,7 @@ pub(super) fn serialize_paragraph(
             out.push('\n');
             return;
         }
-        let body = serialize_runs_with_notes(&p.runs, media, comments, Some(doc));
+        let body = serialize_runs_with_notes_and_sink(&p.runs, media, comments, Some(doc), sink);
         for line in body.lines() {
             out.push_str("> ");
             out.push_str(line);
@@ -1806,13 +1821,6 @@ pub(super) fn serialize_paragraph(
     }
 
     let attr_suffix = format_block_attrs(p, form_layout && !p.runs.is_empty() && p.list.is_none());
-    let serialize_text = || {
-        if form_layout {
-            serialize_form_runs(p, media, comments, true)
-        } else {
-            serialize_runs_with_notes(&p.runs, media, comments, Some(doc))
-        }
-    };
 
     // 5. Heading
     let heading_level = p
@@ -1833,7 +1841,11 @@ pub(super) fn serialize_paragraph(
 
     if let Some(lvl) = heading_level.filter(|&l| (1..=6).contains(&l)) {
         let hashes = "#".repeat(lvl as usize);
-        let text = serialize_text();
+        let text = if form_layout {
+            serialize_form_runs(p, media, comments, true)
+        } else {
+            serialize_runs_with_notes_and_sink(&p.runs, media, comments, Some(doc), sink)
+        };
         let closing = if attr_suffix.is_empty()
             && p.bookmarks.iter().any(|b| b == "__ibis_literal_brace__")
             && text.trim_end().ends_with('}')
@@ -1871,7 +1883,7 @@ pub(super) fn serialize_paragraph(
                 .map_or(level * 2, |(indent, _, _)| indent),
         );
         let rest_runs: Vec<FlowRun> = p.runs[1..].to_vec();
-        let text = serialize_runs_with_notes(&rest_runs, media, comments, Some(doc));
+        let text = serialize_runs_with_notes_and_sink(&rest_runs, media, comments, Some(doc), sink);
         let text = text.strip_prefix(' ').unwrap_or(&text);
         let mark = if *checked { "[x]" } else { "[ ]" };
         out.push_str(&format!("{indent}- {mark} {text}{attr_suffix}\n"));
@@ -1881,13 +1893,36 @@ pub(super) fn serialize_paragraph(
     // 7. Bullet or Ordered list item
     if let Some(list) = p.list {
         let prefix = markdown_list_prefix(doc, list, list_label, markdown_quoted_list_style(p.style.as_deref()));
-        let text = serialize_text();
+        let text = if form_layout {
+            serialize_form_runs(p, media, comments, true)
+        } else {
+            serialize_runs_with_notes_and_sink(&p.runs, media, comments, Some(doc), sink)
+        };
         out.push_str(&format!("{prefix}{text}{attr_suffix}\n"));
         return;
     }
 
+    // 7b. Optional heading promotion for standalone numbered/article bold paragraphs (#420)
+    if !form_layout
+        && sink.as_deref().is_some_and(|s| s.promote_headings)
+        && let Some(level) = migrate::promoted_heading_level(p, doc)
+    {
+        if let Some(s) = sink.as_deref_mut() {
+            s.headings_promoted += 1;
+        }
+        let promoted_runs = migrate::runs_without_heading_bold(&p.runs);
+        let text = serialize_runs_with_notes_and_sink(&promoted_runs, media, comments, Some(doc), sink);
+        let hashes = "#".repeat(level as usize);
+        out.push_str(&format!("{hashes} {}{attr_suffix}\n\n", text.trim()));
+        return;
+    }
+
     // 8. Normal paragraph
-    let text = serialize_text();
+    let text = if form_layout {
+        serialize_form_runs(p, media, comments, true)
+    } else {
+        serialize_runs_with_notes_and_sink(&p.runs, media, comments, Some(doc), sink)
+    };
     if !text.is_empty() || !attr_suffix.is_empty() {
         out.push_str(&format!("{text}{attr_suffix}\n\n"));
     }
@@ -1984,6 +2019,16 @@ pub(super) fn serialize_table_paragraph(
     comments: &HashMap<u32, &Comment>,
     strip_header_bold: bool,
 ) -> String {
+    serialize_table_paragraph_with_sink(p, media, comments, strip_header_bold, None)
+}
+
+pub(super) fn serialize_table_paragraph_with_sink(
+    p: &FlowParagraph,
+    media: &[Media],
+    comments: &HashMap<u32, &Comment>,
+    strip_header_bold: bool,
+    sink: Option<&mut migrate::StructuredExportSink>,
+) -> String {
     let mut text = String::new();
     for bookmark in p.bookmarks.iter().filter(|b| is_word_bookmark(b)) {
         text.push_str(&format!("{TABLE_BOOKMARK_MARKER}{bookmark} --> "));
@@ -2002,7 +2047,7 @@ pub(super) fn serialize_table_paragraph(
     } else {
         &p.runs
     };
-    text.push_str(&serialize_runs(runs, media, comments));
+    text.push_str(&serialize_runs_with_sink(runs, media, comments, sink));
     escape_table_paragraph(text)
 }
 
@@ -2016,6 +2061,17 @@ pub(super) fn serialize_table<'a>(
     comments: &HashMap<u32, &Comment>,
     out: &mut String,
     record_cell: &mut dyn FnMut(usize, usize, &'a FlowCell, usize, usize),
+) {
+    serialize_table_with_sink(t, media, comments, out, record_cell, None);
+}
+
+pub(super) fn serialize_table_with_sink<'a>(
+    t: &'a FlowTable,
+    media: &[Media],
+    comments: &HashMap<u32, &Comment>,
+    out: &mut String,
+    record_cell: &mut dyn FnMut(usize, usize, &'a FlowCell, usize, usize),
+    mut sink: Option<&mut migrate::StructuredExportSink>,
 ) {
     if t.rows.is_empty() {
         return;
@@ -2094,15 +2150,23 @@ pub(super) fn serialize_table<'a>(
                         text.push_str(&serialize_form_runs(paragraph, media, comments, false));
                         cell_parts.push(escape_table_paragraph(text));
                     }
-                    Block::Paragraph(paragraph) => cell_parts.push(serialize_table_paragraph(
+                    Block::Paragraph(paragraph) => cell_parts.push(serialize_table_paragraph_with_sink(
                         paragraph,
                         media,
                         comments,
                         row.header && !form_layout,
+                        sink.as_deref_mut(),
                     )),
                     Block::Table(table) => {
                         let mut source = String::new();
-                        serialize_table(table, media, comments, &mut source, &mut |_, _, _, _, _| {});
+                        serialize_table_with_sink(
+                            table,
+                            media,
+                            comments,
+                            &mut source,
+                            &mut |_, _, _, _, _| {},
+                            sink.as_deref_mut(),
+                        );
                         let payload = escape_table_paragraph(source.trim_end()
                             .replace('&', "&amp;")
                             .replace('<', "&lt;")
@@ -2504,9 +2568,9 @@ pub(super) fn serialize_runs_with_sink(
     runs: &[FlowRun],
     media: &[Media],
     comments: &HashMap<u32, &Comment>,
-    _sink: Option<&mut migrate::StructuredExportSink>,
+    sink: Option<&mut migrate::StructuredExportSink>,
 ) -> String {
-    serialize_runs_with_notes(runs, media, comments, None)
+    serialize_runs_with_notes_and_sink(runs, media, comments, None, sink)
 }
 
 pub(super) fn serialize_runs_with_notes(
@@ -2515,6 +2579,17 @@ pub(super) fn serialize_runs_with_notes(
     comments: &HashMap<u32, &Comment>,
     doc: Option<&FlowDocument>,
 ) -> String {
+    serialize_runs_with_notes_and_sink(runs, media, comments, doc, None)
+}
+
+pub(super) fn serialize_runs_with_notes_and_sink(
+    runs: &[FlowRun],
+    media: &[Media],
+    comments: &HashMap<u32, &Comment>,
+    doc: Option<&FlowDocument>,
+    mut sink: Option<&mut migrate::StructuredExportSink>,
+) -> String {
+    let normalize_critic = sink.as_deref().is_some_and(|s| s.normalize_critic);
     // Drop the escape-only style before joining text with the same formatting.
     let mut escaped_paragraph;
     let runs = if runs.iter().any(markdown_run_has_escape) {
@@ -2542,7 +2617,16 @@ pub(super) fn serialize_runs_with_notes(
     } else {
         runs
     };
-    let mut pieces = Vec::new();
+    let mut pieces: Vec<(u8, String)> = Vec::new();
+    let mut critic_pieces: Vec<(Option<RevisionKind>, String)> = Vec::new();
+    let flush_plain = |pieces: &mut Vec<(u8, String)>, critic: &mut Vec<(Option<RevisionKind>, String)>| {
+        if !pieces.is_empty() {
+            let rendered = write_markdown_emphasis(std::mem::take(pieces));
+            if !rendered.is_empty() {
+                critic.push((None, rendered));
+            }
+        }
+    };
     let mut index = 0;
     while index < runs.len() {
         let run = &runs[index];
@@ -2559,29 +2643,54 @@ pub(super) fn serialize_runs_with_notes(
             }
             let common = runs[index..end].iter().fold(3, |flags, run| flags & markdown_emphasis_flags(run));
             flags = markdown_link_start(run.char_style.as_deref()).unwrap_or(0) & common;
-            let label = write_markdown_emphasis(runs[index..end].iter().map(|run| {
-                (markdown_emphasis_flags(run) & !flags, serialize_run_piece(run, media, comments, doc))
-            }).collect());
+            let mut sub_pieces = Vec::with_capacity(end - index);
+            for r in &runs[index..end] {
+                sub_pieces.push((
+                    markdown_emphasis_flags(r) & !flags,
+                    serialize_run_piece_with_sink(r, media, comments, doc, sink.as_deref_mut()),
+                ));
+            }
+            let label = write_markdown_emphasis(sub_pieces);
             if !label.is_empty() || is_markdown_empty_link(run) {
                 pieces.push((flags, format_markdown_link(&label, link)));
             }
         } else {
-            let mut piece = serialize_run_piece(run, media, comments, doc);
+            let mut piece = serialize_run_piece_with_sink(run, media, comments, doc, sink.as_deref_mut());
             if let Some(link) = &run.link && !piece.is_empty() {
                 piece = format_markdown_link(&piece, link);
             }
-            if let Some(rev) = &run.revision && !piece.is_empty() {
-                match rev.kind {
-                    RevisionKind::Insert | RevisionKind::MoveTo => piece = format!("{{++{piece}++}}"),
-                    RevisionKind::Delete | RevisionKind::MoveFrom => piece = format!("{{--{piece}--}}"),
-                    _ => {}
+            if normalize_critic {
+                if let Some(rev) = &run.revision {
+                    if !piece.is_empty() {
+                        flush_plain(&mut pieces, &mut critic_pieces);
+                        critic_pieces.push((Some(rev.kind.clone()), piece));
+                    }
+                } else {
+                    pieces.push((flags, piece));
                 }
+            } else {
+                if let Some(rev) = &run.revision && !piece.is_empty() {
+                    match rev.kind {
+                        RevisionKind::Insert | RevisionKind::MoveTo => piece = format!("{{++{piece}++}}"),
+                        RevisionKind::Delete | RevisionKind::MoveFrom => piece = format!("{{--{piece}--}}"),
+                        _ => {}
+                    }
+                }
+                pieces.push((flags, piece));
             }
-            pieces.push((flags, piece));
         }
         index = end;
     }
-    write_markdown_emphasis(pieces)
+    if normalize_critic {
+        flush_plain(&mut pieces, &mut critic_pieces);
+        let (rendered, merged) = migrate::emit_critic_pieces_counting(critic_pieces);
+        if let Some(s) = sink.as_deref_mut() {
+            s.critic_substitutions_merged += merged;
+        }
+        rendered
+    } else {
+        write_markdown_emphasis(pieces)
+    }
 }
 
 pub(super) fn is_markdown_empty_link(run: &FlowRun) -> bool {
@@ -2666,11 +2775,12 @@ pub(super) fn write_markdown_emphasis(pieces: Vec<(u8, String)>) -> String {
     output
 }
 
-pub(super) fn serialize_run_piece(
+pub(super) fn serialize_run_piece_with_sink(
     run: &FlowRun,
     media: &[Media],
     comments: &HashMap<u32, &Comment>,
     doc: Option<&FlowDocument>,
+    mut sink: Option<&mut migrate::StructuredExportSink>,
 ) -> String {
     if is_markdown_empty_link(run) {
         return String::new();
@@ -2753,18 +2863,24 @@ pub(super) fn serialize_run_piece(
                 String::new()
             }
         }
-        FlowRunKind::Picture { media: mid, size, look } => picture_attributes(
-            serialize_picture(media, *mid, *size, &look.alt_text, look.decorative),
-            look, None,
-        ),
+        FlowRunKind::Picture { media: mid, size, look } => {
+            if let Some(s) = sink.as_deref_mut() {
+                media
+                    .iter()
+                    .find(|m| m.id == *mid)
+                    .map(|m| s.format_picture(m, *size, look))
+                    .unwrap_or_default()
+            } else {
+                picture_attributes(
+                    serialize_picture(media, *mid, *size, &look.alt_text, look.decorative),
+                    look, None,
+                )
+            }
+        }
         FlowRunKind::Shape(shape) => match &shape.kind {
-            ShapeKind::Picture(picture) => picture_attributes(
-                serialize_picture(
-                    media, picture.media,
-                    EmuSize::new(shape.frame.width, shape.frame.height),
-                    &picture.alt_text, picture.decorative,
-                ),
-                &PictureLook {
+            ShapeKind::Picture(picture) => {
+                let size = EmuSize::new(shape.frame.width, shape.frame.height);
+                let look = PictureLook {
                     crop: picture.crop,
                     rotation: shape.rotation,
                     flip_h: shape.flip_h,
@@ -2773,15 +2889,49 @@ pub(super) fn serialize_run_piece(
                     duotone: picture.duotone,
                     clear: picture.clear,
                     effects: picture.effects,
+                    alt_text: picture.alt_text.clone(),
+                    decorative: picture.decorative,
                     ..Default::default()
-                },
-                shape.floating.as_ref(),
-            ),
-            ShapeKind::Auto(auto) => auto.text_box_pictures.iter()
-                .map(|picture| serialize_picture(media, picture.media, picture.size, &picture.alt_text, false))
-                .filter(|image| !image.is_empty())
-                .collect::<Vec<_>>()
-                .join(" "),
+                };
+                if let Some(s) = sink.as_deref_mut() {
+                    media
+                        .iter()
+                        .find(|m| m.id == picture.media)
+                        .map(|m| s.format_picture(m, size, &look))
+                        .unwrap_or_default()
+                } else {
+                    picture_attributes(
+                        serialize_picture(
+                            media, picture.media, size,
+                            &picture.alt_text, picture.decorative,
+                        ),
+                        &look,
+                        shape.floating.as_ref(),
+                    )
+                }
+            }
+            ShapeKind::Auto(auto) => {
+                let mut imgs = Vec::new();
+                for picture in &auto.text_box_pictures {
+                    let rendered = if let Some(s) = sink.as_deref_mut() {
+                        let look = PictureLook {
+                            alt_text: picture.alt_text.clone(),
+                            ..Default::default()
+                        };
+                        media
+                            .iter()
+                            .find(|m| m.id == picture.media)
+                            .map(|m| s.format_picture(m, picture.size, &look))
+                            .unwrap_or_default()
+                    } else {
+                        serialize_picture(media, picture.media, picture.size, &picture.alt_text, false)
+                    };
+                    if !rendered.is_empty() {
+                        imgs.push(rendered);
+                    }
+                }
+                imgs.join(" ")
+            }
             _ => String::new(),
         },
         _ => String::new(),

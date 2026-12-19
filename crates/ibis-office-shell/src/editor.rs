@@ -7647,13 +7647,19 @@ impl Render for BaseEditor {
         // K0247 R11: when focus is empty (after blur / popup dismiss) or points to an unmounted handle outside `BaseEditor`
         // (e.g. a closed right-pane input), anchor focus on `window_focus` after this frame's dispatch tree is built so window-level
         // actions (`Print`, `Save`, `⌘P`, macOS `NSMenu`) always reach `BaseEditor` while leaving text inputs blurred (K0241).
-        // Skip for embedded `grid_only` editors (chart data grid inside a panel) so they never steal focus from the host window.
-        if !self.grid_only && window.focused(cx).is_none_or(|h| h != self.window_focus && !self.window_focus.contains_focused(window, cx)) {
+        // Skip for embedded editors (`grid_only` or hosted inside `SoraneWorkspace` via `embedded_chrome`) so they never steal focus
+        // from the host window or workspace overlays (Command Palette, Vault filter, Form Assist, split panes).
+        if !self.grid_only
+            && self.embedded_chrome.is_none()
+            && window.focused(cx).is_none_or(|h| h != self.window_focus && !self.window_focus.contains_focused(window, cx))
+        {
             let editor = cx.entity().downgrade();
             window.defer(cx, move |window, cx| {
                 editor
                     .update(cx, |this, cx| {
-                        if window.focused(cx).is_none_or(|_| !this.window_focus.contains_focused(window, cx)) {
+                        if this.embedded_chrome.is_none()
+                            && window.focused(cx).is_none_or(|_| !this.window_focus.contains_focused(window, cx))
+                        {
                             this.window_focus.focus(window, cx);
                         }
                     })

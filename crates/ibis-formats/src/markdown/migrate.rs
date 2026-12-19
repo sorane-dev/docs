@@ -61,6 +61,8 @@ pub struct StructuredMarkdownOptions {
     pub track_changes: TrackChangesMode,
     /// Promote standalone numbered/article bold paragraphs (e.g. `**1. 概要**`, `**第1条 総則**`) to Markdown headings.
     pub promote_headings: bool,
+    /// Upgrade matching GFM tables into soraneDocs structured YAML blocks (`rev-history`, `raci`, `slo`, `terms`).
+    pub upgrade_tables: bool,
     /// Relative asset directory prefix inside Markdown links (default `"assets"`).
     pub assets_dir: String,
 }
@@ -70,6 +72,7 @@ impl Default for StructuredMarkdownOptions {
         Self {
             track_changes: TrackChangesMode::Critic,
             promote_headings: false,
+            upgrade_tables: false,
             assets_dir: "assets".into(),
         }
     }
@@ -83,11 +86,26 @@ pub struct ExportedAsset {
     pub data: Vec<u8>,
 }
 
+/// Summary diagnostics collected during [`export_structured_markdown`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct StructuredMarkdownReport {
+    pub headings_promoted: usize,
+    pub tables_upgraded: Vec<String>,
+    pub critic_substitutions_merged: usize,
+    pub tracked_changes_found: usize,
+    pub comments_found: usize,
+    pub math_expressions_found: usize,
+    pub images_extracted: usize,
+    pub spec_diagnostics_count: usize,
+    pub policy_issues_count: usize,
+}
+
 /// Result of [`export_structured_markdown`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructuredMarkdownOutput {
     pub markdown: String,
     pub assets: Vec<ExportedAsset>,
+    pub report: StructuredMarkdownReport,
 }
 
 /// Internal collector passed into the shared Markdown exporter when performing structured migration.
@@ -95,6 +113,8 @@ pub(super) struct StructuredExportSink {
     pub assets_dir: String,
     pub normalize_critic: bool,
     pub promote_headings: bool,
+    pub headings_promoted: usize,
+    pub critic_substitutions_merged: usize,
     media_to_path: HashMap<MediaId, String>,
     pub assets: Vec<ExportedAsset>,
 }
@@ -106,6 +126,8 @@ impl StructuredExportSink {
             assets_dir: if dir.is_empty() { "assets".into() } else { dir },
             normalize_critic: options.track_changes == TrackChangesMode::Critic,
             promote_headings: options.promote_headings,
+            headings_promoted: 0,
+            critic_substitutions_merged: 0,
             media_to_path: HashMap::new(),
             assets: Vec::new(),
         }
@@ -366,15 +388,18 @@ fn document_has_any_revision(doc: &FlowDocument) -> bool {
 }
 
 /// Export a `.docx` `Presentation` to structured Markdown with external image assets,
-/// tracked-changes resolution (`critic` / `accept` / `reject`), and optional heading promotion.
+/// tracked-changes resolution (`critic` / `accept` / `reject`), optional heading promotion,
+/// optional structured table upgrades, and migration diagnostics.
 pub fn export_structured_markdown(
     presentation: &Presentation,
     options: &StructuredMarkdownOptions,
 ) -> Result<StructuredMarkdownOutput, Error> {
     let mut working = presentation.clone();
-    if working.flow.is_none() {
-        return Err(Error::new("文書（DOCX）ではありません"));
-    }
+    let initial_flow = working
+        .flow
+        .as_ref()
+        .ok_or_else(|| Error::new("文書（DOCX）ではありません"))?;
+    let tracked_changes_found = count_revisions_in_blocks(&initial_flow.body, 0);
 
     match options.track_changes {
         TrackChangesMode::Critic => {}
@@ -406,10 +431,37 @@ pub fn export_structured_markdown(
         .as_ref()
         .ok_or_else(|| Error::new("文書（DOCX）ではありません"))?;
     let mut sink = StructuredExportSink::new(options);
-    let markdown = super::export_markdown_with_sink(flow, &working.media, Some(&mut sink));
+    let raw_markdown = super::export_markdown_with_sink(flow, &working.media, Some(&mut sink));
+    let (markdown, tables_upgraded) = if options.upgrade_tables {
+        upgrade_structured_tables(&raw_markdown)
+    } else {
+        (raw_markdown, Vec::new())
+    };
+    let comments_found = markdown.matches("{>>").count();
+    let math_expressions_found = count_math_expressions(&markdown);
+    let images_extracted = sink.assets.len();
+    let spec_diagnostics_count =
+        super::diagnose_markdown_specification(&markdown, None, None)
+            .diagnostics
+            .len();
+    let policy_issues_count = super::legal_policy::lint_policy_clauses(&markdown)
+        .issues
+        .len();
+    let report = StructuredMarkdownReport {
+        headings_promoted: sink.headings_promoted,
+        tables_upgraded,
+        critic_substitutions_merged: sink.critic_substitutions_merged,
+        tracked_changes_found,
+        comments_found,
+        math_expressions_found,
+        images_extracted,
+        spec_diagnostics_count,
+        policy_issues_count,
+    };
     Ok(StructuredMarkdownOutput {
         markdown,
         assets: sink.assets,
+        report,
     })
 }
 
@@ -582,7 +634,10 @@ pub(super) fn runs_without_heading_bold(runs: &[FlowRun]) -> Vec<FlowRun> {
 
 /// Normalize CriticMarkup runs emitted as `(Option<RevisionKind>, String)` pieces:
 /// merge consecutive same-kind Insert/Delete pieces and combine adjacent Delete+Insert into `{~~old~>new~~}`.
-pub(super) fn emit_critic_pieces(pieces: Vec<(Option<RevisionKind>, String)>) -> String {
+/// Returns `(rendered_text, substitutions_merged)`.
+pub(super) fn emit_critic_pieces_counting(
+    pieces: Vec<(Option<RevisionKind>, String)>,
+) -> (String, usize) {
     #[derive(PartialEq, Eq)]
     enum Kind {
         Plain,
@@ -608,6 +663,7 @@ pub(super) fn emit_critic_pieces(pieces: Vec<(Option<RevisionKind>, String)>) ->
         }
     }
     let mut out = String::new();
+    let mut merged = 0usize;
     let mut i = 0;
     while i < grouped.len() {
         if grouped[i].0 == Kind::Del && i + 1 < grouped.len() && grouped[i + 1].0 == Kind::Ins {
@@ -616,6 +672,7 @@ pub(super) fn emit_critic_pieces(pieces: Vec<(Option<RevisionKind>, String)>) ->
             out.push_str("~>");
             out.push_str(&grouped[i + 1].1);
             out.push_str("~~}");
+            merged += 1;
             i += 2;
             continue;
         }
@@ -634,5 +691,315 @@ pub(super) fn emit_critic_pieces(pieces: Vec<(Option<RevisionKind>, String)>) ->
         }
         i += 1;
     }
-    out
+    (out, merged)
+}
+
+fn count_revisions_in_blocks(blocks: &[Block], depth: usize) -> usize {
+    if depth >= MAX_TABLE_NESTING {
+        return 0;
+    }
+    let mut count = 0usize;
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => {
+                let mut in_rev = false;
+                for r in &p.runs {
+                    if r.revision.is_some() {
+                        if !in_rev {
+                            count += 1;
+                            in_rev = true;
+                        }
+                    } else {
+                        in_rev = false;
+                    }
+                }
+            }
+            Block::Table(t) => {
+                for row in &t.rows {
+                    if row.revision.is_some() {
+                        count += 1;
+                    }
+                    for cell in &row.cells {
+                        count += count_revisions_in_blocks(&cell.blocks, depth + 1);
+                    }
+                }
+            }
+        }
+    }
+    count
+}
+
+fn count_math_expressions(markdown: &str) -> usize {
+    let mut count = 0usize;
+    let mut in_fence = false;
+    for line in markdown.lines() {
+        let t = line.trim();
+        if t.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let mut s = t;
+        while let Some(pos) = s.find("$$") {
+            let after = &s[pos + 2..];
+            if let Some(end) = after.find("$$") {
+                count += 1;
+                s = &after[end + 2..];
+            } else {
+                count += 1;
+                break;
+            }
+        }
+        let no_disp = t.replace("$$", "");
+        let dollar_count = no_disp.bytes().filter(|&b| b == b'$').count();
+        count += dollar_count / 2;
+    }
+    count
+}
+
+fn split_gfm_row(line: &str) -> Vec<String> {
+    let trimmed = line.trim().trim_start_matches('|').trim_end_matches('|');
+    trimmed
+        .split('|')
+        .map(|c| c.trim().replace("\\|", "|"))
+        .collect()
+}
+
+fn is_gfm_separator_row(line: &str) -> bool {
+    let cells = split_gfm_row(line);
+    !cells.is_empty()
+        && cells.iter().all(|c| {
+            let ct = c.trim();
+            ct.len() >= 3
+                && ct.chars().all(|ch| ch == '-' || ch == ':' || ch == ' ')
+                && ct.contains('-')
+        })
+}
+
+fn yaml_escape(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn try_upgrade_gfm_table(
+    headers: &[String],
+    rows: &[Vec<String>],
+) -> Option<(&'static str, String)> {
+    if headers.len() < 2 || rows.is_empty() {
+        return None;
+    }
+    let lower_hdrs: Vec<String> = headers.iter().map(|h| h.trim().to_ascii_lowercase()).collect();
+
+    // 1. Revision History (`rev-history`)
+    let col_ver = lower_hdrs.iter().position(|h| {
+        h.contains("版数") || h == "版" || h.contains("バージョン") || h == "version" || h == "rev"
+    });
+    let col_date = lower_hdrs.iter().position(|h| {
+        h.contains("日付") || h.contains("改定日") || h.contains("更新日") || h == "date"
+    });
+    let col_summary = lower_hdrs.iter().position(|h| {
+        h.contains("変更内容")
+            || h == "内容"
+            || h.contains("改訂内容")
+            || h.contains("概要")
+            || h == "summary"
+            || h == "description"
+            || h == "changes"
+    });
+    if let (Some(vi), Some(di), Some(si)) = (col_ver, col_date, col_summary) {
+        let col_author = lower_hdrs
+            .iter()
+            .position(|h| h.contains("作成") || h.contains("担当") || h == "author");
+        let col_approver = lower_hdrs
+            .iter()
+            .position(|h| h.contains("承認") || h == "approver");
+        let mut out = String::from("```rev-history\nrevisions:\n");
+        for r in rows {
+            let ver = r.get(vi).map(String::as_str).unwrap_or("");
+            let date = r.get(di).map(String::as_str).unwrap_or("");
+            let summary = r.get(si).map(String::as_str).unwrap_or("");
+            let author = col_author
+                .and_then(|ai| r.get(ai))
+                .map(String::as_str)
+                .unwrap_or("—");
+            if let Some(app_i) = col_approver {
+                let approver = r.get(app_i).map(String::as_str).unwrap_or("—");
+                out.push_str(&format!(
+                    "  - {{ version: {}, date: {}, author: {}, summary: {}, approver: {} }}\n",
+                    yaml_escape(ver),
+                    yaml_escape(date),
+                    yaml_escape(author),
+                    yaml_escape(summary),
+                    yaml_escape(approver)
+                ));
+            } else {
+                out.push_str(&format!(
+                    "  - {{ version: {}, date: {}, author: {}, summary: {} }}\n",
+                    yaml_escape(ver),
+                    yaml_escape(date),
+                    yaml_escape(author),
+                    yaml_escape(summary)
+                ));
+            }
+        }
+        out.push_str("```");
+        return Some(("rev-history", out));
+    }
+
+    // 2. RACI (`raci`)
+    if headers.len() >= 3
+        && (lower_hdrs[0].contains("タスク")
+            || lower_hdrs[0].contains("業務")
+            || lower_hdrs[0].contains("作業")
+            || lower_hdrs[0].contains("項目")
+            || lower_hdrs[0] == "task"
+            || lower_hdrs[0] == "activity")
+    {
+        let valid_raci = rows.iter().all(|r| {
+            (1..headers.len()).all(|ci| {
+                let val = r.get(ci).map(|s| s.trim()).unwrap_or("");
+                val.is_empty()
+                    || matches!(
+                        val.to_ascii_uppercase().as_str(),
+                        "R" | "A" | "C" | "I" | "R/A" | "A/R" | "-" | "—" | "―"
+                    )
+            })
+        });
+        if valid_raci {
+            let roles: Vec<String> = headers[1..].iter().map(|h| yaml_escape(h.trim())).collect();
+            let mut out = format!("```raci\nroles: [{}]\ntasks:\n", roles.join(", "));
+            for r in rows {
+                let task_name = r.first().map(String::as_str).unwrap_or("");
+                let mut pairs = Vec::new();
+                for (ci, role_hdr) in headers[1..].iter().enumerate() {
+                    let val = r.get(ci + 1).map(|s| s.trim()).unwrap_or("—");
+                    if !val.is_empty() && !matches!(val, "-" | "—" | "―") {
+                        pairs.push(format!("{}: {}", yaml_escape(role_hdr.trim()), yaml_escape(val)));
+                    }
+                }
+                out.push_str(&format!(
+                    "  - name: {}\n    assignments: {{ {} }}\n",
+                    yaml_escape(task_name),
+                    pairs.join(", ")
+                ));
+            }
+            out.push_str("```");
+            return Some(("raci", out));
+        }
+    }
+
+    // 3. SLO (`slo`)
+    let col_ind = lower_hdrs.iter().position(|h| {
+        h.contains("指標") || h == "sli" || h == "indicator" || h == "metric"
+    });
+    let col_tgt = lower_hdrs
+        .iter()
+        .position(|h| h.contains("目標") || h == "target" || h == "slo");
+    let col_bgt = lower_hdrs
+        .iter()
+        .position(|h| h.contains("バジェット") || h.contains("budget"));
+    let col_alt = lower_hdrs
+        .iter()
+        .position(|h| h.contains("アラート") || h.contains("alert"));
+    if let (Some(ii), Some(ti)) = (col_ind, col_tgt)
+        && (col_bgt.is_some() || col_alt.is_some())
+    {
+        let col_name = lower_hdrs
+            .iter()
+            .position(|h| h.contains("項目") || h == "name" || h.contains("対象"))
+            .unwrap_or(0);
+        let mut out = String::from("```slo\nservice: \"Migrated Service\"\nwindow: \"30d\"\nobjectives:\n");
+        for r in rows {
+            let name = r.get(col_name).map(String::as_str).unwrap_or("SLO");
+            let ind = r.get(ii).map(String::as_str).unwrap_or("");
+            let tgt = r.get(ti).map(String::as_str).unwrap_or("");
+            let bgt = col_bgt.and_then(|bi| r.get(bi)).map(String::as_str).unwrap_or("—");
+            let alt = col_alt.and_then(|ai| r.get(ai)).map(String::as_str).unwrap_or("—");
+            out.push_str(&format!(
+                "  - {{ name: {}, indicator: {}, target: {}, budget: {}, alert: {} }}\n",
+                yaml_escape(name),
+                yaml_escape(ind),
+                yaml_escape(tgt),
+                yaml_escape(bgt),
+                yaml_escape(alt)
+            ));
+        }
+        out.push_str("```");
+        return Some(("slo", out));
+    }
+
+    // 4. Terminology (`terms`)
+    if (headers.len() == 2 || headers.len() == 3)
+        && (lower_hdrs[0].contains("用語") || lower_hdrs[0] == "term")
+        && (lower_hdrs[1].contains("定義") || lower_hdrs[1].contains("説明") || lower_hdrs[1] == "definition")
+    {
+        let mut out = String::from("```terms\n");
+        for (idx, r) in rows.iter().enumerate() {
+            let term = r.first().map(String::as_str).unwrap_or("");
+            let def = r.get(1).map(String::as_str).unwrap_or("");
+            out.push_str(&format!(
+                "- id: TERM-{:02}\n  term: {}\n  definition: {}\n",
+                idx + 1,
+                yaml_escape(term),
+                yaml_escape(def)
+            ));
+            if let Some(note) = r.get(2).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                out.push_str(&format!("  note: {}\n", yaml_escape(note)));
+            }
+        }
+        out.push_str("```");
+        return Some(("terms", out));
+    }
+
+    None
+}
+
+fn upgrade_structured_tables(markdown: &str) -> (String, Vec<String>) {
+    let lines: Vec<&str> = markdown.lines().collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut upgraded: Vec<String> = Vec::new();
+    let mut i = 0;
+    let mut in_fence = false;
+
+    while i < lines.len() {
+        let line = lines[i];
+        let t = line.trim();
+        if t.starts_with("```") {
+            in_fence = !in_fence;
+            out.push(line.to_owned());
+            i += 1;
+            continue;
+        }
+        if !in_fence
+            && t.starts_with('|')
+            && i + 2 < lines.len()
+            && is_gfm_separator_row(lines[i + 1])
+        {
+            let headers = split_gfm_row(line);
+            let mut rows = Vec::new();
+            let mut j = i + 2;
+            while j < lines.len() && lines[j].trim().starts_with('|') {
+                rows.push(split_gfm_row(lines[j]));
+                j += 1;
+            }
+            if let Some((kind, yaml_block)) = try_upgrade_gfm_table(&headers, &rows) {
+                upgraded.push(kind.to_owned());
+                out.push(yaml_block);
+                i = j;
+                continue;
+            }
+        }
+        out.push(line.to_owned());
+        i += 1;
+    }
+
+    let assembled = if out.is_empty() {
+        String::new()
+    } else if markdown.ends_with('\n') {
+        out.join("\n") + "\n"
+    } else {
+        out.join("\n")
+    };
+    (assembled, upgraded)
 }

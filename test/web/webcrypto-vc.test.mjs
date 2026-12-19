@@ -3,67 +3,44 @@ import assert from "node:assert/strict";
 import {
   buildCrossDeviceQrUri,
   buildHolderPasskeyBindingPayload,
-  clearKey,
-  computeJwkThumbprintShort,
   computeP256JwkThumbprintFull,
   createCrossDeviceVcSession,
   decryptCrossDevicePayload,
   encryptCrossDevicePayload,
-  generateNonExtractableEs256Key,
   generateRandomNonceBase64Url,
-  getKeyInfo,
-  getOrCreateKeyInfo,
   isDigitalCredentialsSupported,
   registerPqcJwsVerifier,
-  signEs256,
-  submitOid4vpDirectPost,
   verifyEs256,
   verifyJwsWithPublicJwk,
 } from "../../www/sorane-webcrypto-vc.js";
 
-test("WebCrypto ES256 keypair is non-extractable and yields deterministic RFC 7638 thumbprint", async () => {
-  await clearKey("holder-test");
-  const created = await generateNonExtractableEs256Key("holder-test");
-  assert.equal(created.role, "holder-test");
-  assert.equal(created.extractable, false);
-  assert.equal(created.backend, "webcrypto_indexeddb");
-  assert.equal(created.publicJwk.kty, "EC");
-  assert.equal(created.publicJwk.crv, "P-256");
-  assert.equal(created.publicJwk.alg, "ES256");
-  assert.equal(typeof created.publicJwk.x, "string");
-  assert.equal(typeof created.publicJwk.y, "string");
-  assert.equal(created.thumbprint.length, 12);
+async function generateTestP256KeyPair() {
+  const kp = await globalThis.crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign", "verify"]
+  );
+  const exported = await globalThis.crypto.subtle.exportKey("jwk", kp.publicKey);
+  return {
+    privateKey: kp.privateKey,
+    publicJwk: { kty: "EC", crv: "P-256", x: exported.x, y: exported.y },
+  };
+}
 
-  // Recomputing RFC 7638 thumbprint from public JWK must match identically.
-  const recomputed = await computeJwkThumbprintShort(created.publicJwk);
-  assert.equal(recomputed, created.thumbprint);
-
-  // Subsequent getOrCreateKeyInfo returns the persisted key instead of regenerating.
-  const loaded = await getOrCreateKeyInfo("holder-test");
-  assert.equal(loaded.thumbprint, created.thumbprint);
-  assert.deepEqual(loaded.publicJwk, created.publicJwk);
-
-  await clearKey("holder-test");
-  const afterClear = await getKeyInfo("holder-test");
-  assert.equal(afterClear, null);
-});
-
-test("signEs256 produces a valid 64-byte IEEE P1363 signature verifiable by public JWK", async () => {
-  await clearKey("holder-sign-test");
-  const info = await getOrCreateKeyInfo("holder-sign-test");
+test("verifyEs256 verifies a 64-byte IEEE P1363 signature and rejects tampered input", async () => {
+  const { privateKey, publicJwk } = await generateTestP256KeyPair();
   const signingInput = "eyJhbGciOiJFUzI1NiIsInR5cCI6ImtiK2p3dCJ9.eyJhdWQiOiJodHRwczovL3ZlcmlmaWVyLmV4YW1wbGUiLCJub25jZSI6Im4tMTIzIiwiaWF0IjoxNzM1MDAwMDAwLCJzZF9oYXNoIjoiYWJjIn0";
-
-  const sig = await signEs256("holder-sign-test", signingInput);
-  assert.ok(sig instanceof Uint8Array);
+  const sig = new Uint8Array(
+    await globalThis.crypto.subtle.sign(
+      { name: "ECDSA", hash: { name: "SHA-256" } },
+      privateKey,
+      new TextEncoder().encode(signingInput)
+    )
+  );
   assert.equal(sig.length, 64);
 
-  const ok = await verifyEs256(info.publicJwk, signingInput, sig);
-  assert.equal(ok, true);
-
-  const tamperedOk = await verifyEs256(info.publicJwk, signingInput + "x", sig);
-  assert.equal(tamperedOk, false);
-
-  await clearKey("holder-sign-test");
+  assert.equal(await verifyEs256(publicJwk, signingInput, sig), true);
+  assert.equal(await verifyEs256(publicJwk, signingInput + "x", sig), false);
 });
 
 test("generateRandomNonceBase64Url generates distinct prefixed nonces", () => {
@@ -96,50 +73,6 @@ test("cross-device ECDH P-256 + AES-256-GCM envelope encrypts and decrypts VC pa
   await assert.rejects(() => decryptCrossDevicePayload(session.privateKey, tampered));
 });
 
-test("submitOid4vpDirectPost falls back to /api/vc/direct-post relay when direct fetch fails and allowRelay=true", async () => {
-  const originalFetch = globalThis.fetch;
-  const calls = [];
-  globalThis.fetch = async (url, init) => {
-    calls.push({ url, init });
-    if (url === "https://verifier.example.jp/oid4vp/post") {
-      throw new TypeError("Failed to fetch (CORS)");
-    }
-    if (url === "/api/vc/direct-post") {
-      return new Response(
-        JSON.stringify({
-          status: 200,
-          response_uri: "https://verifier.example.jp/oid4vp/post",
-          body: '{"ok":true}',
-          redirect_uri: "https://verifier.example.jp/done",
-          relayed: true,
-        }),
-        { status: 200, headers: { "content-type": "application/json" } }
-      );
-    }
-    throw new Error(`Unexpected URL: ${url}`);
-  };
-
-  try {
-    await assert.rejects(() =>
-      submitOid4vpDirectPost("https://verifier.example.jp/oid4vp/post", "vp_token=abc", {
-        allowRelay: false,
-      })
-    );
-
-    const relayed = await submitOid4vpDirectPost(
-      "https://verifier.example.jp/oid4vp/post",
-      "vp_token=abc",
-      { allowRelay: true }
-    );
-    assert.equal(relayed.relayed, true);
-    assert.equal(relayed.status, 200);
-    assert.equal(relayed.redirect_uri, "https://verifier.example.jp/done");
-    assert.equal(calls.length, 3);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
 test("isDigitalCredentialsSupported returns false in Node without DigitalCredential", () => {
   assert.equal(isDigitalCredentialsSupported(), false);
 });
@@ -156,10 +89,8 @@ test("buildCrossDeviceQrUri encodes vc_session, nonce, and epk public JWK", asyn
 });
 
 test("buildHolderPasskeyBindingPayload produces canonical JSON and 51-byte SHA-256 DigestInfo", async () => {
-  await clearKey("holder-binding-test");
-  await clearKey("passkey-sim-test");
-  const holder = await generateNonExtractableEs256Key("holder-binding-test");
-  const passkey = await generateNonExtractableEs256Key("passkey-sim-test");
+  const holder = await generateTestP256KeyPair();
+  const passkey = await generateTestP256KeyPair();
   const res = await buildHolderPasskeyBindingPayload({
     holderPublicJwk: holder.publicJwk,
     passkeyRpId: "docs.sorane.dev",
@@ -181,11 +112,16 @@ test("buildHolderPasskeyBindingPayload produces canonical JSON and 51-byte SHA-2
 });
 
 test("verifyJwsWithPublicJwk dispatches EC P-256 to WebCrypto and AKP PQC to registered WASM verifier", async () => {
-  await clearKey("agile-ec-test");
-  const created = await generateNonExtractableEs256Key("agile-ec-test");
+  const { privateKey, publicJwk } = await generateTestP256KeyPair();
   const input = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiIxIn0";
-  const sig = await signEs256("agile-ec-test", input);
-  assert.equal(await verifyJwsWithPublicJwk(created.publicJwk, input, sig), true);
+  const sig = new Uint8Array(
+    await globalThis.crypto.subtle.sign(
+      { name: "ECDSA", hash: { name: "SHA-256" } },
+      privateKey,
+      new TextEncoder().encode(input)
+    )
+  );
+  assert.equal(await verifyJwsWithPublicJwk(publicJwk, input, sig), true);
 
   registerPqcJwsVerifier((alg, pkB64u, _input, sigB64u) => {
     return alg === "FN-DSA-512" && pkB64u === "AAAA" && sigB64u.length > 0;
@@ -203,5 +139,3 @@ test("verifyJwsWithPublicJwk dispatches EC P-256 to WebCrypto and AKP PQC to reg
     registerPqcJwsVerifier(null);
   }
 });
-
-

@@ -54,7 +54,6 @@ mod overview_sheet;
 mod ascii_art;
 mod dynamic_slides;
 pub mod academic;
-pub mod docx_migrate;
 pub mod faq_dataset;
 pub mod legal_policy;
 pub mod oss_manual;
@@ -1890,7 +1889,8 @@ pub fn fetch_markdown_external_image_with_transport(
 
 pub use migrate::{
     ExportedAsset, MarkdownCompareOptions, StructuredMarkdownOptions, StructuredMarkdownOutput,
-    TrackChangesMode, compare_markdown_to_docx, export_structured_markdown,
+    StructuredMarkdownReport, TrackChangesMode, compare_markdown_to_docx,
+    export_structured_markdown,
 };
 
 mod block_parser;

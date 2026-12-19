@@ -1013,7 +1013,8 @@ pub fn read_card_to_sd_jwt_native(
             c.to_bound_claims(Some(&hidden))
         }
     };
-    let holder = crate::vc_transport::load_or_create_holder_key();
+    let holder = crate::vc_transport::load_holder_key()
+        .ok_or_else(|| "VC holder key is not configured".to_string())?;
     let issuer = crate::vc_transport::load_issuer_key()
         .ok_or_else(|| "VC issuer key is not configured".to_string())?;
     let now = OffsetDateTime::now_utc().unix_timestamp();
