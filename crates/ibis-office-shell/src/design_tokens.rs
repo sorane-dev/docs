@@ -165,7 +165,7 @@ impl BaseEditor {
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
-                extensions: vec!["json".into()],
+                filters: crate::open_filters::extensions_filters("file.open-filter.subset.json", &[ibis_formats::document_types::EXT_JSON]),
                 multiple: false,
                 prompt: None,
             });

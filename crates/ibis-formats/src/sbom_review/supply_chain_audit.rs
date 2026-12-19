@@ -882,30 +882,9 @@ jobs:
             "Lockfile Changes"
         );
 
-        let lp = crate::sbom_review::LedgerProfile::from_yaml_str(include_str!(
-            "../../../../docs/templates/pqc-ledger-ds5x1-example.yaml"
-        ))
-        .unwrap();
-        let cbom = json!({
-            "bomFormat": "CycloneDX",
-            "specVersion": "1.6",
-            "components": [{
-                "type": "cryptographic-asset",
-                "bom-ref": "rsa-legacy",
-                "name": "RSA-2048",
-                "cryptoProperties": { "assetType": "algorithm", "algorithmProperties": { "primitive": "signature" } }
-            }]
-        })
-        .to_string();
-        let mut ov = BTreeMap::new();
-        ov.insert("system_name".into(), "HSM-Gateway".into());
-        ov.insert("exception_candidate".into(), "候補".into());
-        let plan = crate::sbom_review::generate_profile_ledger_xlsx(
-            ("cbom.json", cbom.as_bytes()),
-            &lp,
-            &ov,
-        )
-        .unwrap();
+        let ledger_csv = "BOM reference,Name,システム名,例外の候補,目標期限,移行方針,判断理由\n\
+                          rsa-legacy,RSA-2048,HSM-Gateway,候補,2027-03-31,移行,HSM切替待ち\n";
+        let plan = crate::csv::workbook_from_literal_fields(ledger_csv, "Ledger", None).unwrap();
         let exc_md = export_exception_requests_markdown(&plan).unwrap();
         assert!(exc_md.contains("例外申請 #1: RSA-2048 (`rsa-legacy`)"));
         assert!(exc_md.contains("HSM-Gateway"));

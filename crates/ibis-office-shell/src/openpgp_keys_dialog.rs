@@ -86,7 +86,7 @@ impl BaseEditor {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
-            extensions: Vec::new(),
+            filters: Vec::new(),
             multiple: false,
             prompt: Some(SharedString::from(prompt)),
         });
@@ -154,7 +154,13 @@ impl BaseEditor {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            extensions: vec!["asc".into(), "pgp".into(), "gpg".into()],
+            filters: vec![
+                gpui_kit::PathFilter {
+                    label: "OpenPGP Public Key".into(),
+                    extensions: vec!["asc".into(), "pgp".into(), "gpg".into()],
+                },
+                crate::open_filters::all_files_filter(),
+            ],
             multiple: false,
             prompt: Some(SharedString::from(prompt)),
         });
@@ -223,7 +229,13 @@ impl BaseEditor {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            extensions: vec!["asc".into(), "pgp".into(), "gpg".into()],
+            filters: vec![
+                gpui_kit::PathFilter {
+                    label: "OpenPGP Public Key".into(),
+                    extensions: vec!["asc".into(), "pgp".into(), "gpg".into()],
+                },
+                crate::open_filters::all_files_filter(),
+            ],
             multiple: false,
             prompt: Some(SharedString::from(prompt)),
         });

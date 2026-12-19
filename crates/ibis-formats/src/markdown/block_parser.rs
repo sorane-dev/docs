@@ -1501,6 +1501,11 @@ pub(super) fn parse_blocks_at_quote_depth(
             {
                 continue;
             }
+            if ctx.target == MarkdownTarget::Document
+                && try_push_sorane_mark_spec_blocks(&content, fence_info, ctx, &mut blocks)
+            {
+                continue;
+            }
             blocks.push(build_fenced_block(&lang, fence_info, &content, ctx)?);
             continue;
         }
@@ -2335,6 +2340,7 @@ pub(super) fn build_display_math_block(latex: &str, bookmark: Option<&str>, ctx:
             FlowRunKind::Math {
                 math,
                 display: true,
+                ole: None,
             },
             FlowRunStyle::default(),
         )],

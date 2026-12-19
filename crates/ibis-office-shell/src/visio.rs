@@ -3,10 +3,11 @@
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ibis_doc_model::{EMU_PER_POINT, Fill, LineEnd, Presentation, ShapeKind};
 use ibis_pdf::PdfRect;
-use ibis_vsdx::write::{Drawing, ShapeKind as DiagramShape, Side};
+use ibis_vsdx::write::{Drawing, PictureFormat, PictureMedia, ShapeKind as DiagramShape, Side};
 pub use ibis_vsdx::stencil::{VssxMaster, parse_vssx_masters};
 
 #[cfg(not(target_family = "wasm"))]
@@ -35,12 +36,12 @@ pub(crate) fn from_presentation(presentation: &Presentation) -> Result<Vec<u8>, 
         if matches!(shape.kind, ShapeKind::Line(_)) {
             continue;
         }
-        let (kind, sites, fill_rgb, label, image_payload): (
+        let (kind, sites, fill_rgb, label, picture_media): (
             _,
             &[Option<Side>],
             [u8; 3],
             String,
-            Option<(&'static str, Vec<u8>)>,
+            Option<PictureMedia>,
         ) = match &shape.kind {
             ShapeKind::Auto(auto) => {
                 if shape.rotation != 0 || shape.flip_h || shape.flip_v {
@@ -87,13 +88,17 @@ pub(crate) fn from_presentation(presentation: &Presentation) -> Result<Vec<u8>, 
                     .iter()
                     .find(|m| m.id == pic.media)
                     .and_then(|m| {
-                        let ext = match m.format {
-                            ibis_doc_model::MediaFormat::Png => "png",
-                            ibis_doc_model::MediaFormat::Jpeg => "jpeg",
-                            ibis_doc_model::MediaFormat::Svg => "svg",
+                        let format = match m.format {
+                            ibis_doc_model::MediaFormat::Png => PictureFormat::Png,
+                            ibis_doc_model::MediaFormat::Jpeg => PictureFormat::Jpeg,
                             _ => return None,
                         };
-                        Some((ext, m.data.to_vec()))
+                        let pixels = ibis_formats::image_limit::declared_size(&m.data)?;
+                        Some(PictureMedia {
+                            bytes: Arc::clone(&m.data),
+                            format,
+                            pixels,
+                        })
                     });
                 (DiagramShape::RoundedRectangle, &CARDINAL, [226, 232, 240], label, media_payload)
             }
@@ -106,9 +111,9 @@ pub(crate) fn from_presentation(presentation: &Presentation) -> Result<Vec<u8>, 
             x1: (points(frame.x) + points(frame.width)) as f32,
             y1: (points(frame.y) + points(frame.height)) as f32,
         };
-        let id = if let Some((ext, data)) = image_payload {
+        let id = if let Some(media) = picture_media {
             drawing
-                .add_image_shape(kind, rect, label, fill_rgb, ext, data)
+                .add_picture(rect, media)
                 .map_err(|e| e.to_string())?
         } else {
             drawing

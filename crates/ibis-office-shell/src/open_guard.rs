@@ -34,8 +34,8 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The window (other than the one whose editor is `skip`) that shows or is loading `path`.
-pub(crate) fn find_open_window(path: &Path, skip: Option<EntityId>, cx: &mut App) -> Option<AnyWindowHandle> {
+/// The window and tab index (other than the one whose editor is `skip`) that shows or is loading `path` (K0214 Q45).
+pub(crate) fn find_open_tab(path: &Path, skip: Option<EntityId>, cx: &mut App) -> Option<(AnyWindowHandle, Entity<BaseEditor>, usize)> {
     for window in cx.windows() {
         // A window that is being updated right now (the caller's own) cannot be read: it is not another window.
         let Ok(editors) = crate::window_editors::all_in_window(window, cx) else { continue };
@@ -43,24 +43,33 @@ pub(crate) fn find_open_window(path: &Path, skip: Option<EntityId>, cx: &mut App
             if Some(editor.entity_id()) == skip {
                 continue;
             }
-            if editor.read(cx).shows_path(path) {
-                return Some(window);
+            if let Some(tab_index) = editor.read(cx).tab_index_for_path(path) {
+                return Some((window, editor, tab_index));
             }
         }
     }
     None
 }
 
-/// Bring `window` to the front and make it visible (a minimized window is restored by the platform's activation).
-pub(crate) fn raise(window: AnyWindowHandle, cx: &mut App) {
-    crate::front::bring_to_front(cx, Some(window));
+/// The window (other than the one whose editor is `skip`) that shows or is loading `path`.
+#[allow(dead_code)]
+pub(crate) fn find_open_window(path: &Path, skip: Option<EntityId>, cx: &mut App) -> Option<AnyWindowHandle> {
+    find_open_tab(path, skip, cx).map(|(window, _, _)| window)
 }
 
-/// If a window other than `skip`'s already has `path`, raise it and say so.
+/// Bring `window` to the front and make it visible (a minimized window is restored by the platform's activation).
+pub(crate) fn raise(window: AnyWindowHandle, cx: &mut App) {
+    crate::front::bring_to_front(cx, window);
+}
+
+/// If a window other than `skip`'s already has `path` in any of its tabs, raise that window and activate that tab (K0214 Q45).
 pub(crate) fn raise_if_open(path: &Path, skip: Option<EntityId>, cx: &mut App) -> bool {
-    match find_open_window(path, skip, cx) {
-        Some(window) => {
+    match find_open_tab(path, skip, cx) {
+        Some((window, editor, tab_index)) => {
             let _ = crate::window_editors::activate_path_in_window(window, path, cx);
+            let _ = window.update(cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| editor.select_tab(tab_index, window, cx));
+            });
             raise(window, cx);
             true
         }
@@ -69,27 +78,34 @@ pub(crate) fn raise_if_open(path: &Path, skip: Option<EntityId>, cx: &mut App) -
 }
 
 impl BaseEditor {
-    /// Whether this window shows (or is loading) the file at `path`.
+    /// Tab index inside this window showing or loading `path`, if any (K0214 Q45).
+    pub fn tab_index_for_path(&self, path: &Path) -> Option<usize> {
+        self.tabs.iter().position(|tab| {
+            tab.path.iter().chain(tab.watch.opening_path.iter()).any(|own| same_file(own, path))
+        })
+    }
+
+    /// Whether any tab of this window shows (or is loading) the file at `path`.
     pub fn shows_path(&self, path: &Path) -> bool {
-        self.path.iter().chain(self.watch.opening_path.iter()).any(|own| same_file(own, path))
+        self.tab_index_for_path(path).is_some()
     }
 
     /// Open `path` from the user's side (the Open dialog, recent files, the start view): a file
-    /// another window has is raised instead; this window's own file is raised too (the window
-    /// is already in front, so nothing changes: opening it again must not drop its edits).
+    /// already open in any tab of any window is raised and activated instead; otherwise opens in
+    /// place when replaceable, as a new tab in tab mode (K0214 T2), or in a new window.
     pub fn open_path_or_raise(&mut self, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         if self.open_mobile_ifc(&path, window, cx) { return; }
         // The user opens it by hand: the `--background` mode ends.
         crate::front::end_background();
-        let own = self.shows_path(&path);
-        if own || raise_if_open(&path, Some(cx.entity_id()), cx) {
-            if own {
-                window.activate_window();
-            }
+        if let Some(tab_index) = self.tab_index_for_path(&path) {
+            self.select_tab(tab_index, window, cx);
+            window.activate_window();
             return;
         }
-        // A window with a document of its own keeps it: the file opens in another window (the browser's page and Android's NativeActivity have one window).
+        if raise_if_open(&path, Some(cx.entity_id()), cx) {
+            return;
+        }
         // K0170: on a phone the file is read from a copy; the copy is made again from the original now, so that what opens is the original as it is (not a copy left from an earlier
         // open), or the reason it cannot be read is shown and nothing is opened.
         #[cfg(not(target_family = "wasm"))]
@@ -100,7 +116,11 @@ impl BaseEditor {
         }
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         if !self.replaceable_by_open() {
-            crate::app::open_editor_for(path, None, cx);
+            if crate::settings::open_multiple_files_in_tabs() {
+                self.open_path_in_new_tab(path, None, window, cx);
+            } else {
+                crate::app::open_editor_for(path, None, cx);
+            }
             return;
         }
         #[cfg(not(target_family = "wasm"))]

@@ -30,7 +30,7 @@ fn web_embed_t1_no_string_evaluation() {
 #[test]
 fn host_t12_open_error_is_in_the_types_and_the_documents() {
     assert!(read("www/ibisoffice-host.ts").contains("type: 'openFailed'"));
-    for path in ["publish/docs/web-embedding.md", "publish/docs/web-embedding-ja.md"] {
+    for path in ["docs/web-embedding.md", "docs/web-embedding-ja.md"] {
         let text = read(path);
         assert!(text.contains("ibisoffice:open-failed") && text.contains("'open-failed'"), "{path}");
     }

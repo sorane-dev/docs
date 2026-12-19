@@ -88,7 +88,10 @@ pub(crate) fn export(
     let selected_request = ibis_office_base::scenario_prompt::prompt_for_paths(cx, PathPromptOptions {
         files: true,
         directories: false,
-        extensions: vec!["json".into()],
+        filters: crate::open_filters::extensions_filters(
+            "file.open-filter.subset.json",
+            &[ibis_formats::document_types::EXT_JSON],
+        ),
         multiple: false,
         prompt: Some(text("card-presentation.request").into()),
     });
@@ -150,7 +153,7 @@ pub(crate) fn export(
                     ibis_office_base::scenario_prompt::prompt_for_paths(cx, PathPromptOptions {
                         files: false,
                         directories: true,
-                        extensions: Vec::new(),
+                        filters: Vec::new(),
                         multiple: false,
                         prompt: Some(text("card-presentation.folder").into()),
                     })
@@ -220,7 +223,10 @@ pub(crate) fn export_cose_mdoc(
     let selected_request = ibis_office_base::scenario_prompt::prompt_for_paths(cx, PathPromptOptions {
         files: true,
         directories: false,
-        extensions: vec!["json".into()],
+        filters: crate::open_filters::extensions_filters(
+            "file.open-filter.subset.json",
+            &[ibis_formats::document_types::EXT_JSON],
+        ),
         multiple: false,
         prompt: Some(text("card-presentation.request").into()),
     });
@@ -272,7 +278,7 @@ pub(crate) fn export_cose_mdoc(
                     ibis_office_base::scenario_prompt::prompt_for_paths(cx, PathPromptOptions {
                         files: false,
                         directories: true,
-                        extensions: Vec::new(),
+                        filters: Vec::new(),
                         multiple: false,
                         prompt: Some(text("card-presentation.folder").into()),
                     })

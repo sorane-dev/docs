@@ -75,6 +75,10 @@ impl BaseEditor {
             "doc_template_panel" => { state.template_panel = None; }
             "list_style_panel" => { state.list_style = None; }
             "docx_theme_panel" => { state.theme_panel = None; }
+            "doc_chart_panel" => {
+                state.helper.chart = None;
+                state.helper.chart_data = None;
+            }
             _ => {}
         }
     }

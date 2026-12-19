@@ -224,6 +224,16 @@ pub(crate) fn open_document_bytes_with_password(
         let opened = crate::structured_preview::open_pki(&inspection)?;
         return Ok(Some(CommonOpen::PkiPreview(opened)));
     }
+    if ibis_formats::eml::detect(extension, data) {
+        // An RFC 5322 / MIME email file (.eml): opened as an editable converted Word document with zero external network access (K0260).
+        let opened = ibis_formats::eml::open(data).map_err(|e| e.to_string())?;
+        return Ok(Some(CommonOpen::Standard {
+            opened,
+            editable_import: Some(EditableImport::Eml),
+            bom_format: None,
+            is_law: false,
+        }));
+    }
     if let Some(ext) = extension.filter(|ext| ibis_formats::structured_preview::supports_extension(ext)) {
         let opened = crate::structured_preview::open(ext, data, None)?;
         return Ok(Some(CommonOpen::StructuredPreview(opened)));
@@ -321,7 +331,9 @@ pub(crate) fn open_document_bytes_with_password(
         return Ok(Some(CommonOpen::Standard { opened, editable_import: Some(format), bom_format: None, is_law: false }));
     }
     if let Some(format) = external_document_format {
-        let opened = ibis_formats::docx_convert::import_docx_format(data, format).map_err(|e| e.to_string())?;
+        let ui_locale = crate::i18n::language().code();
+        let opened = ibis_formats::docx_convert::import_docx_format_for_locale(data, format, ui_locale)
+            .map_err(|e| e.to_string())?;
         return Ok(Some(CommonOpen::Standard { opened, editable_import: None, bom_format: None, is_law: false }));
     }
     Ok(None)
@@ -854,6 +866,7 @@ pub(crate) enum EditableImport {
     Uot,
     Epub,
     WordPerfect,
+    Eml,
     XmlSpreadsheet,
     EdinetReport,
 }
@@ -869,8 +882,11 @@ impl EditableImport {
         if extension.is_some_and(ibis_formats::uot::is_extension) || ibis_formats::uot::is_uot(data) {
             return Some(Self::Uot);
         }
-        if extension.is_some_and(ibis_formats::wpd::is_extension) || ibis_formats::wpd::is_wpd(data) {
+        if extension.is_some_and(ibis_formats::wpd::is_extension) || ibis_formats::wpd::is_wordperfect(data) {
             return Some(Self::WordPerfect);
+        }
+        if ibis_formats::eml::detect(extension, data) {
+            return Some(Self::Eml);
         }
         // A text-document extension also routes malformed input to its importer.
         if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("odt") || ext.eq_ignore_ascii_case("ott")) {
@@ -885,6 +901,7 @@ impl EditableImport {
             Self::Epub => ibis_formats::epub::open(data),
             Self::Uot => ibis_formats::uot::open_with_base_dir(data, base_dir),
             Self::WordPerfect => ibis_formats::wpd::open(data),
+            Self::Eml => ibis_formats::eml::open(data),
             Self::EdinetReport => ibis_formats::xbrl::edinet::open_workbook(data)?
                 .ok_or_else(|| ibis_formats::Error::new("Invalid EDINET report package")),
             Self::XmlSpreadsheet => ibis_formats::xmlss::try_open(data)?
@@ -893,9 +910,10 @@ impl EditableImport {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn save_extension(self) -> &'static str {
         match self {
-            Self::Hancom(_) | Self::Uot | Self::Epub | Self::WordPerfect | Self::OpenDocument(ibis_odf::Format::Text) => "docx",
+            Self::Hancom(_) | Self::Uot | Self::Epub | Self::WordPerfect | Self::Eml | Self::OpenDocument(ibis_odf::Format::Text) => "docx",
             Self::OpenDocument(ibis_odf::Format::Spreadsheet) | Self::XmlSpreadsheet | Self::EdinetReport => "xlsx",
             Self::OpenDocument(ibis_odf::Format::Presentation) => "pptx",
         }
@@ -973,7 +991,7 @@ fn positioned_read_from() -> u64 {
 
 /// Whether `path`'s extension is one of an Office package of the three kinds (the macro, template and show forms too).
 fn is_office_package_name(path: &std::path::Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "docx" | "docm" | "dotx" | "dotm" | "xlsx" | "xlsm" | "xltx" | "xltm" | "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm"))
+    path.extension().and_then(|e| e.to_str()).is_some_and(ibis_formats::document_types::is_ooxml_package)
 }
 
 /// A big Office package opened by position (see `POSITIONED_READ_FROM`): `None` when the file is smaller, or not a package this reads that way (an encrypted file, a legacy one, a zip that is
@@ -1218,8 +1236,8 @@ fn read_file_data(
         let jtd_omissions = (format == crate::foreign::ForeignFormat::Jtd && !jtd_gallery)
             .then(|| ibis_jtd::omitted_content(&data).ok())
             .flatten();
-        let blank = ibis_formats::blank_file(ibis_formats::Kind::Document).map_err(|e| e.to_string())?;
-        let source = ibis_formats::open(blank).map_err(|e| e.to_string())?.source;
+        let blank = ibis_formats::blank_file_for_locale(ibis_formats::Kind::Document, crate::i18n::language().code()).map_err(|e| e.to_string())?;
+        let source = ibis_formats::open_blank_for_import(blank).map_err(|e| e.to_string())?.source;
         crate::render::preload::Preload::start_for_next(&presentation);
         return Ok(Loaded { presentation, source: std::sync::Arc::new(source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, foreign_original: Some((format, data)), jtd_gallery, jtd_omissions, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None, sensitivity_label: None, opened_from_encrypted_envelope: false, xml_view: false, rest: None });
     }
@@ -1249,14 +1267,19 @@ fn read_file_data(
     let mut opened_import = None;
     let mut bom_source = None;
     let named_table = extension.is_some_and(ibis_formats::Kind::is_text_table_extension);
+    let ui_locale = crate::i18n::language().code();
     let common = ibis_calc::eval::convert::with_opening_file(Some(path.to_string_lossy().into_owned()), || {
         if was_word_97 || named_table {
             return Ok(None);
         }
         if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("log")) {
             let data = log_text(&data);
-            let opened = ibis_formats::docx_convert::import_docx_format(data.as_bytes(), ibis_formats::docx_convert::DocxConvertFormat::Txt)
-                .map_err(|error| error.to_string())?;
+            let opened = ibis_formats::docx_convert::import_docx_format_for_locale(
+                data.as_bytes(),
+                ibis_formats::docx_convert::DocxConvertFormat::Txt,
+                ui_locale,
+            )
+            .map_err(|error| error.to_string())?;
             return Ok(Some(CommonOpen::Standard { opened, editable_import: None, bom_format: None, is_law: false }));
         }
         open_document_bytes_with_password(&file_name, path.parent(), &data, password)
@@ -1297,6 +1320,13 @@ fn read_file_data(
             (opened, None)
         }
         None => {
+            // K0189 D5-B / T8: refuse files outside the openable/converted list unless recognized by binary/DPC/UKE content.
+            let known_ext = extension.is_some_and(ibis_formats::document_types::is_known_openable_or_aux);
+            let known_content = is_legacy_binary || ibis_formats::dpc::is_dpc_ef(&data) || ibis_formats::uke::is_uke(&data);
+            if !known_ext && !known_content {
+                note_open_failed(path);
+                return Err(crate::fixed_layout::UNSUPPORTED_FORMAT_ERROR.to_string());
+            }
             // The volatile cells calculated again on open (CELL("filename") among them) need the file's path.
             ibis_calc::eval::convert::with_opening_file(Some(path.to_string_lossy().into_owned()), || {
                 let font = crate::settings_dialog::csv_font();

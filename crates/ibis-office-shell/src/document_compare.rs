@@ -61,10 +61,7 @@ impl BaseEditor {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            extensions: ["xml", "lawtext", "txt", "md"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            filters: crate::open_filters::subset_filters("file.open-filter.subset.compare-text", ibis_formats::document_types::PickerSubset::CompareText),
             multiple: false,
             prompt: Some(text("compare.pick-baseline")),
         });
@@ -134,7 +131,7 @@ impl BaseEditor {
         if name.ends_with(".lawtext") || name.ends_with(".law.txt") {
             return true;
         }
-        if ![".xml", ".md", ".txt"]
+        if !ibis_formats::document_types::subset_extensions(ibis_formats::document_types::PickerSubset::CompareReadable)
             .iter()
             .any(|ext| name.ends_with(ext))
         {

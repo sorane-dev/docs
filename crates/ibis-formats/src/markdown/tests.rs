@@ -1226,8 +1226,10 @@ Table {{seq:table}} {#tbl_results}
         for paragraph in paragraphs {
             for run in &paragraph.runs {
                 if let FlowRunKind::Ruby { size, raise, .. } = &run.kind {
+                    let (expected_size, expected_raise, _) = ibis_doc_model::new_ruby_defaults(run.style.size);
                     assert!(*size > 0 && *size < run.style.size);
-                    assert!(*raise >= run.style.size);
+                    assert_eq!(*size, expected_size);
+                    assert_eq!(*raise, expected_raise);
                     found += 1;
                 }
             }
@@ -1405,7 +1407,7 @@ Following paragraph.
         let formulas: Vec<_> = flow.body.iter().filter_map(|block| {
             let Block::Paragraph(paragraph) = block else { return None };
             let [run] = paragraph.runs.as_slice() else { return None };
-            let FlowRunKind::Math { math, display: true } = &run.kind else { return None };
+            let FlowRunKind::Math { math, display: true, .. } = &run.kind else { return None };
             Some(math)
         }).collect();
         use ibis_doc_model::math::Math;
@@ -1425,7 +1427,7 @@ Following paragraph.
             for block in &presentation.flow.as_ref().unwrap().body {
                 let Block::Paragraph(paragraph) = block else { continue };
                 for run in &paragraph.runs {
-                    if let FlowRunKind::Math { math, display } = &run.kind {
+                    if let FlowRunKind::Math { math, display, .. } = &run.kind {
                         let operator = match math {
                             ibis_doc_model::math::Math::Row(items) => &items[0],
                             operator => operator,
@@ -6707,7 +6709,7 @@ contact: 内線 1234
         }
 
         assert!(all_text.contains("[Ctrl]+[S]"), "expected kbd keycaps: {all_text}");
-        assert!(all_text.contains("図 1"), "expected Quarto crossref 図 1: {all_text}");
+        assert!(all_text.contains("図1"), "expected Quarto crossref 図1: {all_text}");
         assert!(all_text.contains("1)"), "expected SIST 02 citation 1): {all_text}");
         assert!(all_text.contains("参考文献"), "expected auto-generated bibliography: {all_text}");
         assert!(all_text.contains("[ 解答欄 ]"), "expected student masked answer: {all_text}");

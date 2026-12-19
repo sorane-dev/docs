@@ -4,15 +4,15 @@
 
 //! Verifying an SD-JWT or SD-JWT+KB the way RFC 9901 section 7 says (K0072 R8): the issuer's signature with a key the user gave, every Disclosure
 //! referred to once, `exp`/`nbf`, and for the Key Binding JWT its `typ`, its signature with the key in `cnf.jwk`, `sd_hash`, `aud` and `nonce`. Every
-//! check that fails is listed, so the screen shows "could not be verified" with the reasons instead of showing the values as right.
+//! check that fails is listed, so the screen shows "could not be verified" with the reasons instead of showing the values as right. An mdoc
+//! (ISO/IEC 18013-5 section 9.3.1) is checked here too, against the same expectation and with the same reasons (#444).
 
-use crate::sd_jwt::{base64url_decode, verify_es256};
+use std::cmp::Ordering;
+
 use crate::sd_jwt_binding::ClaimValue;
-use crate::sd_jwt_import::{
-    CborValue, ParsedCredential, decode_cbor, decode_mdoc_text, parse_p256_public_coords_from_jwk,
-    parse_sd_jwt, parse_single_mdoc_bytes,
-};
-use crate::sd_jwt_mdoc::{decode_mso_from_issuer_auth, parse_rfc3339_utc};
+use crate::sd_jwt_import::{CborValue, ParsedCredential, es256_matches, read_mdoc_text, sd_jwt_credential};
+use crate::sd_jwt_mdoc::{Rfc3339Time, parse_rfc3339};
+use crate::sd_jwt_read::{json_part, jws_algorithm, jws_segments, read_compact, resolve};
 
 /// What the verifier expects.
 #[derive(Clone, Debug, Default)]
@@ -34,25 +34,30 @@ pub struct Expectation<'a> {
 pub enum VerifyFailure {
     NoIssuerKey,
     IssuerSignature,
-    /// `_sd_alg` other than `sha-256`.
+    /// `_sd_alg` other than `sha-256`, `digestAlgorithm` of an mdoc other than `SHA-256`.
     HashAlgorithm,
-    /// Digest verification failed or no claims had verified digests.
-    Digests,
     UnreferencedDisclosure,
     RepeatedDisclosure,
     Expired,
     NotYetValid,
+    /// A time of the validity that is no time, or that an mdoc must have and does not: it cannot be compared with now.
+    ValidityForm,
+    /// No Key Binding though one was asked for (an mdoc: its device signature is not checked here, so none is ever there).
     KeyBindingMissing,
-    /// The Key Binding JWT's `typ` is not `kb+jwt`, or it cannot be read.
+    /// The Key Binding JWT cannot be read, is not `kb+jwt` signed with ES256, or has no `iat`, `aud` or `nonce`.
     KeyBindingForm,
     /// No `cnf.jwk` to check the Key Binding JWT with, or the signature does not match it.
     KeyBindingSignature,
     KeyBindingHash,
     Audience,
     Nonce,
+    /// An item of an mdoc does not have its own digest in the Mobile Security Object, or none is shown.
+    Digests,
+    /// The `docType` of an mdoc is not the signed one.
+    DocumentType,
 }
 
-/// A read SD-JWT and what failed in checking it.
+/// A read credential (an SD-JWT or an mdoc) and what failed in checking it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SdJwtVerification {
     pub credential: ParsedCredential,
@@ -66,76 +71,27 @@ impl SdJwtVerification {
     }
 }
 
-fn decode_json(segment: &str) -> Option<ClaimValue> {
-    let bytes = base64url_decode(segment)?;
-    ClaimValue::parse_json(std::str::from_utf8(&bytes).ok()?).ok()
-}
-
-fn es256_matches(jwk_json: &str, signing_input: &str, signature_b64: &str) -> bool {
-    let (Some((x, y)), Some(sig)) = (parse_p256_public_coords_from_jwk(jwk_json), base64url_decode(signature_b64)) else {
-        return false;
-    };
-    let Ok(sig) = <[u8; 64]>::try_from(sig.as_slice()) else {
-        return false;
-    };
-    verify_es256(&x, &y, signing_input.as_bytes(), &sig)
-}
-
-fn is_numeric_date_expired(val: &ClaimValue, now: i64) -> bool {
-    match val {
-        ClaimValue::Int(exp) => now >= *exp,
-        ClaimValue::Float(exp) => !exp.is_finite() || (now as f64) >= *exp,
-        _ => true,
+/// Where a NumericDate (RFC 7519 section 2: a number of seconds, a fraction allowed) is from `now`. `None`: it is no number, so it cannot be compared.
+fn against_now(value: &ClaimValue, now: i64) -> Option<Ordering> {
+    match value {
+        ClaimValue::Int(seconds) => Some(seconds.cmp(&now)),
+        ClaimValue::Float(seconds) if seconds.is_finite() => seconds.partial_cmp(&(now as f64)),
+        _ => None,
     }
 }
 
-fn is_numeric_date_not_yet_valid(val: &ClaimValue, now: i64) -> bool {
-    match val {
-        ClaimValue::Int(nbf) => now < *nbf,
-        ClaimValue::Float(nbf) => !nbf.is_finite() || (now as f64) < *nbf,
-        _ => true,
-    }
-}
-
-fn is_finite_number(val: &ClaimValue) -> bool {
-    match val {
-        ClaimValue::Int(_) => true,
-        ClaimValue::Float(f) => f.is_finite(),
-        _ => false,
-    }
-}
-
-fn extract_cbor_tdate(val: &CborValue) -> Option<&str> {
-    match val {
-        CborValue::Tag(0, inner) => inner.as_text(),
-        other => other.as_text(),
-    }
-}
-
-/// Reads `compact` (an SD-JWT, or an SD-JWT+KB) and checks it against `expect`. `Err` only when it cannot be read at all.
+/// Reads `compact` (an SD-JWT, or an SD-JWT+KB) and checks it against `expect`. `Err` only when it cannot be read at all, or is not in the form RFC 9901 wants.
 pub fn verify_sd_jwt(compact: &str, expect: &Expectation<'_>) -> Result<SdJwtVerification, String> {
-    let credential = parse_sd_jwt(compact, expect.issuer_jwk_json)?;
+    let compact = read_compact(compact)?;
+    let resolved = resolve(&compact.payload, &compact.disclosures)?;
+    let (credential, members) = sd_jwt_credential(&compact, resolved, expect.issuer_jwk_json);
     let mut failures = Vec::new();
-    let trimmed = compact.trim();
-    let parts: Vec<&str> = trimmed.split('~').collect();
-    let issuer_segments: Vec<&str> = parts[0].split('.').collect();
-    let issuer_header = decode_json(issuer_segments[0]).ok_or_else(|| "JWT header is not JSON".to_string())?;
-    let issuer_header_obj = issuer_header
-        .as_object()
-        .ok_or_else(|| "JWT header must be a JSON object".to_string())?;
-    let payload = decode_json(issuer_segments[1]).ok_or_else(|| "JWT payload is not JSON".to_string())?;
-    let payload = payload.as_object().ok_or_else(|| "JWT payload must be a JSON object".to_string())?;
-
     match credential.signature_valid {
         None => failures.push(VerifyFailure::NoIssuerKey),
         Some(false) => failures.push(VerifyFailure::IssuerSignature),
-        Some(true) => {
-            if issuer_header_obj.get("alg").and_then(ClaimValue::as_str) != Some("ES256") {
-                failures.push(VerifyFailure::IssuerSignature);
-            }
-        }
+        Some(true) => {}
     }
-    if payload.get("_sd_alg").is_some_and(|alg| alg.as_str() != Some("sha-256")) {
+    if compact.payload.get("_sd_alg").is_some_and(|alg| alg.as_str() != Some("sha-256")) {
         failures.push(VerifyFailure::HashAlgorithm);
     }
     if credential.unreferenced_disclosures > 0 {
@@ -144,117 +100,114 @@ pub fn verify_sd_jwt(compact: &str, expect: &Expectation<'_>) -> Result<SdJwtVer
     if credential.repeated_disclosures > 0 {
         failures.push(VerifyFailure::RepeatedDisclosure);
     }
-    if payload.get("exp").is_some_and(|exp| is_numeric_date_expired(exp, expect.now)) {
+    let exp = members.get("exp").map(|exp| against_now(exp, expect.now));
+    let nbf = members.get("nbf").map(|nbf| against_now(nbf, expect.now));
+    if exp == Some(None) || nbf == Some(None) {
+        failures.push(VerifyFailure::ValidityForm);
+    }
+    if matches!(exp, Some(Some(Ordering::Less | Ordering::Equal))) {
         failures.push(VerifyFailure::Expired);
     }
-    if payload.get("nbf").is_some_and(|nbf| is_numeric_date_not_yet_valid(nbf, expect.now)) {
+    if nbf == Some(Some(Ordering::Greater)) {
         failures.push(VerifyFailure::NotYetValid);
     }
-
-    // The Key Binding JWT is the part after the last `~` (empty when there is none).
-    let key_binding = parts.last().filter(|last| parts.len() > 1 && !last.is_empty());
-    match key_binding {
-        None => {
-            if expect.require_key_binding {
-                failures.push(VerifyFailure::KeyBindingMissing);
-            }
-        }
-        Some(kb) => {
-            let segments: Vec<&str> = kb.split('.').collect();
-            let header = segments.first().and_then(|h| decode_json(h));
-            let kb_payload = segments.get(1).and_then(|p| decode_json(p));
-            let header_obj = header.as_ref().and_then(|h| h.as_object());
-            let typ = header_obj.and_then(|h| h.get("typ")).and_then(ClaimValue::as_str);
-            let alg = header_obj.and_then(|h| h.get("alg")).and_then(ClaimValue::as_str);
-            match (segments.len(), typ, alg, kb_payload.as_ref().and_then(ClaimValue::as_object)) {
-                (3, Some("kb+jwt"), Some("ES256"), Some(kb_payload_obj)) => {
-                    if !kb_payload_obj.get("iat").is_some_and(is_finite_number) {
-                        failures.push(VerifyFailure::KeyBindingForm);
-                    }
-                    let holder_jwk = payload
-                        .get("cnf")
-                        .and_then(ClaimValue::as_object)
-                        .and_then(|cnf| cnf.get("jwk"))
-                        .map(ClaimValue::to_json);
-                    let signing_input = format!("{}.{}", segments[0], segments[1]);
-                    if !holder_jwk.is_some_and(|jwk| es256_matches(&jwk, &signing_input, segments[2])) {
-                        failures.push(VerifyFailure::KeyBindingSignature);
-                    }
-                    if credential.kb_sd_hash_valid != Some(true) {
-                        failures.push(VerifyFailure::KeyBindingHash);
-                    }
-                    let field = |name: &str| kb_payload_obj.get(name).and_then(ClaimValue::as_str);
-                    if field("aud").is_none() || expect.audience.is_some_and(|aud| field("aud") != Some(aud)) {
-                        failures.push(VerifyFailure::Audience);
-                    }
-                    if field("nonce").is_none() || expect.nonce.is_some_and(|nonce| field("nonce") != Some(nonce)) {
-                        failures.push(VerifyFailure::Nonce);
-                    }
+    match compact.key_binding {
+        None if expect.require_key_binding => failures.push(VerifyFailure::KeyBindingMissing),
+        None => {}
+        Some(kb) => match read_key_binding(kb) {
+            None => failures.push(VerifyFailure::KeyBindingForm),
+            Some(kb) => {
+                let holder_jwk = members.get("cnf").and_then(ClaimValue::as_object).and_then(|cnf| cnf.get("jwk")).map(ClaimValue::to_json);
+                if !holder_jwk.is_some_and(|jwk| es256_matches(&jwk, kb.signing_input, kb.signature)) {
+                    failures.push(VerifyFailure::KeyBindingSignature);
                 }
-                _ => failures.push(VerifyFailure::KeyBindingForm),
+                if credential.kb_sd_hash_valid != Some(true) {
+                    failures.push(VerifyFailure::KeyBindingHash);
+                }
+                if expect.audience.is_some_and(|aud| kb.audience != aud) {
+                    failures.push(VerifyFailure::Audience);
+                }
+                if expect.nonce.is_some_and(|nonce| kb.nonce != nonce) {
+                    failures.push(VerifyFailure::Nonce);
+                }
             }
-        }
+        },
     }
     Ok(SdJwtVerification { credential, failures })
 }
 
-fn decode_mso_for_verify(auth: &CborValue) -> Option<CborValue> {
-    if let Ok(mso) = decode_mso_from_issuer_auth(auth) {
-        return Some(mso);
-    }
-    let fields = crate::sd_jwt_import::unwrap_cose_sign1_array(auth)?;
-    let payload = fields.get(2)?.as_bytes()?;
-    let mso_raw = decode_cbor(payload).ok()?;
-    match mso_raw {
-        CborValue::Tag(24, inner) => decode_cbor(inner.as_bytes()?).ok(),
-        other => Some(other),
-    }
+/// A Key Binding JWT that is whole.
+struct KeyBinding<'a> {
+    signing_input: &'a str,
+    signature: &'a str,
+    audience: String,
+    nonce: String,
 }
 
-/// Reads `raw` (hex or Base64/Base64url CBOR mdoc) and checks COSE signature, MSO digests, and `validityInfo` against `expect`.
-pub fn verify_mdoc(raw: &str, expect: &Expectation<'_>) -> Result<SdJwtVerification, String> {
-    let bytes = decode_mdoc_text(raw)?;
-    let credential = parse_single_mdoc_bytes(&bytes, expect.issuer_jwk_json)?;
-    let mut failures = Vec::new();
-    match (expect.issuer_jwk_json, credential.signature_valid) {
-        (None, _) => failures.push(VerifyFailure::NoIssuerKey),
-        (Some(_), Some(true)) => {}
-        (Some(_), _) => failures.push(VerifyFailure::IssuerSignature),
+/// Reads a Key Binding JWT (RFC 9901 section 4.3): `typ` is `kb+jwt`, `alg` the one that is checked with no `crit`, and `iat` (a number), `aud` and `nonce` (strings) are there, whether they are asked for
+/// or not. (How old `iat` may be is not said there; the nonce is what keeps it from being used again.)
+fn read_key_binding(kb: &str) -> Option<KeyBinding<'_>> {
+    let [header, payload, signature] = jws_segments(kb)?;
+    let (header, payload) = (json_part(header).ok()?, json_part(payload).ok()?);
+    let (header, payload) = (header.as_object()?, payload.as_object()?);
+    let string = |members: &std::collections::BTreeMap<String, ClaimValue>, name: &str| members.get(name).and_then(ClaimValue::as_str).map(str::to_string);
+    if string(header, "typ")? != "kb+jwt" || jws_algorithm(header)? != "ES256" || !payload.get("iat")?.as_f64()?.is_finite() {
+        return None;
     }
-    if credential.digests_total == 0 || credential.digests_verified != credential.digests_total {
+    Some(KeyBinding { signing_input: &kb[..kb.len() - signature.len() - 1], signature, audience: string(payload, "aud")?, nonce: string(payload, "nonce")? })
+}
+
+/// Reads `input` (an mdoc as hex or Base64) and checks it against `expect` (ISO/IEC 18013-5 section 9.3.1): the issuer's signature, the digest of every item shown, `digestAlgorithm`, `docType`
+/// and the validity. An audience or a nonce asked for is a Key Binding that is missing: the device's signature is not checked here. `Err` only when it cannot be read.
+pub fn verify_mdoc_text(input: &str, expect: &Expectation<'_>) -> Result<SdJwtVerification, String> {
+    let mdoc = read_mdoc_text(input, expect.issuer_jwk_json)?;
+    let mut failures = Vec::new();
+    if expect.issuer_jwk_json.is_none() {
+        failures.push(VerifyFailure::NoIssuerKey);
+    } else if mdoc.credential.signature_valid != Some(true) {
+        failures.push(VerifyFailure::IssuerSignature);
+    }
+    if mdoc.credential.digests_total == 0 || mdoc.credential.digests_verified != mdoc.credential.digests_total {
         failures.push(VerifyFailure::Digests);
+    }
+    // (With no MSO there is nothing signed: the two above say so.)
+    if let Some(mso) = &mdoc.mso {
+        let string = |name: &str| mso.map_get(name).and_then(CborValue::as_text);
+        if string("digestAlgorithm") != Some("SHA-256") {
+            failures.push(VerifyFailure::HashAlgorithm);
+        }
+        if mdoc.doc_type.is_none() || mdoc.doc_type.as_deref() != string("docType") {
+            failures.push(VerifyFailure::DocumentType);
+        }
+        failures.extend(mdoc_validity_failure(mso, expect.now));
     }
     if expect.require_key_binding || expect.audience.is_some() || expect.nonce.is_some() {
         failures.push(VerifyFailure::KeyBindingMissing);
     }
+    Ok(SdJwtVerification { credential: mdoc.credential, failures })
+}
 
-    let root = decode_cbor(&bytes)?;
-    let doc = root
-        .map_get("documents")
-        .and_then(CborValue::as_array)
-        .and_then(|docs| docs.first())
-        .unwrap_or(&root);
-    if let Some(auth) = doc
-        .map_get("issuerSigned")
-        .and_then(|is| is.map_get("issuerAuth"))
-        && let Some(mso) = decode_mso_for_verify(auth)
-        && let Some(validity) = mso.map_get("validityInfo")
-    {
-        if let Some(vf) = validity.map_get("validFrom") {
-            match extract_cbor_tdate(vf).and_then(parse_rfc3339_utc) {
-                Some(from_ts) if expect.now < from_ts => failures.push(VerifyFailure::NotYetValid),
-                None => failures.push(VerifyFailure::NotYetValid),
-                _ => {}
-            }
-        }
-        if let Some(vu) = validity.map_get("validUntil") {
-            match extract_cbor_tdate(vu).and_then(parse_rfc3339_utc) {
-                Some(until_ts) if expect.now >= until_ts => failures.push(VerifyFailure::Expired),
-                None => failures.push(VerifyFailure::Expired),
-                _ => {}
-            }
-        }
+/// Checks `validityInfo` at `now`. `validFrom` and `validUntil` are both in the validity: the moment written in `validUntil` is taken as still valid, which is how 9.3.1 is understood here (the text of
+/// the standard was not at hand when this was written).
+fn mdoc_validity_failure(mso: &CborValue, now: i64) -> Option<VerifyFailure> {
+    // `tdate` (RFC 8610 appendix D): a date-time text in tag 0.
+    let time = |name: &str| -> Option<Rfc3339Time> {
+        let CborValue::Tag(0, text) = mso.map_get("validityInfo")?.map_get(name)? else { return None };
+        parse_rfc3339(text.as_text()?)
+    };
+    let (Some(from), Some(until)) = (time("validFrom"), time("validUntil")) else {
+        return Some(VerifyFailure::ValidityForm);
+    };
+    if now > until.seconds {
+        Some(VerifyFailure::Expired)
+    } else if now < from.seconds || (now == from.seconds && from.fraction) {
+        Some(VerifyFailure::NotYetValid)
+    } else {
+        None
     }
+}
 
-    Ok(SdJwtVerification { credential, failures })
+/// Compatibility alias of [`verify_mdoc_text`].
+pub fn verify_mdoc(raw: &str, expect: &Expectation<'_>) -> Result<SdJwtVerification, String> {
+    verify_mdoc_text(raw, expect)
 }

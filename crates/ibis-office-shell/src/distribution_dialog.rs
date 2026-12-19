@@ -652,7 +652,7 @@ impl BaseEditor {
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: false,
                 directories: true,
-                extensions: Vec::new(),
+                filters: Vec::new(),
                 multiple: false,
                 prompt: Some(text("shell.distribution.choose-dir")),
             });

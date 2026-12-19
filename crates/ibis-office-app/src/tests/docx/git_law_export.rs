@@ -94,8 +94,8 @@ pub(super) fn run() {
             outline_pages: false,
             notes_source: None,
             pdfa: None,
-            embed_source: None,
             handout_marks: Default::default(),
+            markup_view: Default::default(),
         },
     )
     .unwrap();

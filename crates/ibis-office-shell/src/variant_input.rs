@@ -269,7 +269,7 @@ impl BaseEditor {
         let picked = ibis_office_base::scenario_prompt::prompt_for_paths(cx, PathPromptOptions {
             files: true,
             directories: false,
-            extensions: vec!["json".into()],
+            filters: crate::open_filters::extensions_filters("file.open-filter.subset.json", &[ibis_formats::document_types::EXT_JSON]),
             multiple: false,
             prompt: Some(text("variant-input.open")),
         });

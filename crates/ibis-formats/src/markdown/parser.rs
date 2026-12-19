@@ -40,6 +40,7 @@ pub(super) struct ParseContext<'a> {
     pub(super) doc_date: Option<String>,
     pub(super) has_explicit_footer: bool,
     pub(super) media: &'a mut Vec<Media>,
+    pub(super) external_resources: Option<&'a mut Vec<ExternalResourceRef>>,
     pub(super) source: Option<&'a crate::Source>,
     pub(super) baseline_pres: Option<&'a Presentation>,
     pub(super) base_dir: Option<&'a std::path::Path>,
@@ -157,6 +158,76 @@ impl<'a> ParseContext<'a> {
             self.styles.styles.insert(ID.to_string(), style);
         }
         ID.to_string()
+    }
+
+    /// Table style tagging HTML `<table>` elements so they survive `.docx` reload cleanly (K0188 R5-8 / T38).
+    pub(super) fn ensure_html_table_style(&mut self) -> String {
+        const ID: &str = html::HTML_TABLE_STYLE_ID;
+        if !self.styles.styles.contains_key(ID) {
+            let style = FlowStyle {
+                name: "Markdown HTML Table".to_string(),
+                kind: StyleKind::Table,
+                based_on: Some("TableNormal".to_string()),
+                next: None,
+                quick: false,
+                ui_priority: None,
+                auto_update: false,
+                conditional: Vec::new(),
+                num_id: None,
+                para: ParaFormat::default(),
+                run: RunFormat::default(),
+            };
+            self.styles.styles.insert(ID.to_string(), style);
+        }
+        ID.to_string()
+    }
+
+    /// A paragraph style of this reader's own, based on Normal with `para` over it: made when first needed. Not among the quick styles.
+    pub(super) fn ensure_own_paragraph_style(&mut self, id: &str, name: &str, para: ParaFormat) -> String {
+        if !self.styles.styles.contains_key(id) {
+            let style = FlowStyle {
+                name: name.to_string(),
+                kind: StyleKind::Paragraph,
+                based_on: self.styles.default_paragraph.clone(),
+                next: None,
+                quick: false,
+                ui_priority: Some(99),
+                auto_update: false,
+                conditional: Vec::new(),
+                num_id: None,
+                para,
+                run: RunFormat::default(),
+            };
+            self.styles.styles.insert(id.to_string(), style);
+        }
+        id.to_string()
+    }
+
+    /// The style of an item of a tight list (no blank lines between its items), `Markdown List Item` (K0272 D3).
+    pub(super) fn ensure_tight_list_item_style(&mut self) -> String {
+        self.ensure_own_paragraph_style(
+            ibis_doc_model::flow::MARKDOWN_LIST_ITEM_STYLE,
+            "Markdown List Item",
+            ParaFormat { contextual_spacing: Some(true), ..ParaFormat::default() },
+        )
+    }
+
+    /// The style of the paragraphs in the cells of a table (`Markdown Table Cell`, K0272 D2).
+    pub(crate) fn ensure_table_cell_style(&mut self) -> String {
+        self.ensure_own_paragraph_style(
+            ibis_doc_model::flow::MARKDOWN_TABLE_CELL_STYLE,
+            "Markdown Table Cell",
+            ParaFormat { before: Some(0), after: Some(0), ..ParaFormat::default() },
+        )
+    }
+
+    /// The style of a list item of a loose list (blank lines between its items), `Markdown Loose Item`.
+    pub(super) fn ensure_loose_item_style(&mut self) -> String {
+        self.ensure_own_paragraph_style(
+            "MarkdownLooseItem",
+            LOOSE_ITEM_STYLE_NAME,
+            ParaFormat { after: Some(LOOSE_SPACE_AFTER), ..ParaFormat::default() },
+        )
     }
 
     pub(super) fn code_language_style(&mut self, info: &str) -> Option<String> {
@@ -292,6 +363,7 @@ pub(super) fn parse_markdown_into(
     text: &str,
     doc: &mut FlowDocument,
     media: &mut Vec<Media>,
+    external_resources: &mut Vec<ExternalResourceRef>,
     source: Option<&crate::Source>,
     baseline_pres: Option<&Presentation>,
     base_dir: Option<&std::path::Path>,
@@ -321,6 +393,7 @@ pub(super) fn parse_markdown_into(
     let text_unmodified = std::ptr::eq(text.as_ptr(), original_text.as_ptr()) && text.len() == original_text.len();
     let trimmed_start = text.trim_start_matches(['\n', '\r']);
     let frontmatter = roundtrip::document_frontmatter(trimmed_start);
+    let frontmatter_meta = frontmatter.as_ref().filter(|f| !f.damaged).map(|f| f.metadata);
     crate::ai_disclosure::clear_properties(&mut doc.properties);
     let mut body_text = frontmatter.as_ref().map_or(text, |frame| frame.body);
 
@@ -352,6 +425,7 @@ pub(super) fn parse_markdown_into(
         doc_date: None,
         has_explicit_footer: false,
         media,
+        external_resources: Some(external_resources),
         source,
         baseline_pres,
         base_dir,
@@ -426,6 +500,9 @@ pub(super) fn parse_markdown_into(
     } else {
         0
     };
+    // Preprocess #421 extended Markdown conventions (fast guard returns Cow::Borrowed on plain CommonMark).
+    let ext_preprocessed = ext::preprocess_markdown(body_text, frontmatter_meta, base_dir);
+    let body_text = ext_preprocessed.as_ref();
     let mut footnote_defs: HashMap<String, String> = HashMap::new();
     let body_text_cow = collect_markdown_links(body_text, &mut ctx);
     let body_borrowed = matches!(body_text_cow, std::borrow::Cow::Borrowed(_));
@@ -805,6 +882,7 @@ pub(super) fn unit_round_trips(unit: &str, definitions: &str, styles: &FlowStyle
         doc_date: None,
         has_explicit_footer: false,
         media: &mut media,
+        external_resources: None,
         source: None,
         baseline_pres: None,
         base_dir: None,
@@ -825,12 +903,26 @@ pub(super) fn unit_round_trips(unit: &str, definitions: &str, styles: &FlowStyle
     same
 }
 
+pub(super) fn imported_ruby(base: &str, ruby: &str, base_size: u32) -> FlowRunKind {
+    let (size, raise, align) = ibis_doc_model::new_ruby_defaults(base_size);
+    FlowRunKind::Ruby { base: base.to_string(), text: ruby.to_string(), align, size, raise, font: None }
+}
+
+pub(super) fn rubies_over_their_base(p: &mut FlowParagraph) {
+    for run in &mut p.runs {
+        if let FlowRunKind::Ruby { base, text, .. } = &run.kind {
+            run.kind = imported_ruby(base, text, run.style.size);
+        }
+    }
+}
+
 // limit-ok: the text nests at most as the tests of limits_nesting.rs show (quotes, lists, emphasis nested 20,000 deep are read in 2 MiB)
 pub(super) fn resolve_all_blocks(blocks: &mut [Block], styles: &FlowStyles) {
     for block in blocks {
         match block {
             Block::Paragraph(p) => {
                 p.resolve(styles);
+                rubies_over_their_base(p);
                 p.normalize();
             }
             Block::Table(t) => {

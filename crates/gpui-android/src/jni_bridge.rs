@@ -11,7 +11,7 @@ use jni::sys::{jboolean, jlong};
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 #[derive(Debug)]
@@ -52,13 +52,41 @@ impl KeyboardInfo {
 /// gesture grip: `shell::safe_area::compute`). The window's surface is the whole screen (the activity draws to it directly, so a margin on its view does nothing),
 /// and the app lays itself out inside this.
 static SAFE_AREA_DP: Mutex<[f32; 4]> = Mutex::new([0.0; 4]);
+static IN_MULTI_WINDOW: AtomicBool = AtomicBool::new(false);
+static DISPLAY_DENSITY_BITS: AtomicU32 = AtomicU32::new(0);
 
 pub fn safe_area() -> [f32; 4] {
     *SAFE_AREA_DP.lock()
 }
 
+pub fn in_multi_window() -> bool {
+    IN_MULTI_WINDOW.load(Ordering::Relaxed)
+}
+
+/// Latest logical display density (`densityDpi / 160.0`) pushed by `IbisActivity.java` (GitHub #435 G5-1).
+pub fn display_density() -> Option<f32> {
+    let bits = DISPLAY_DENSITY_BITS.load(Ordering::Relaxed);
+    if bits == 0 {
+        return None;
+    }
+    let val = f32::from_bits(bits);
+    (val.is_finite() && val > 0.0).then_some(val)
+}
+
+fn record_display_density(density: f32) -> bool {
+    if !density.is_finite() || density <= 0.0 {
+        return false;
+    }
+    let bits = density.to_bits();
+    DISPLAY_DENSITY_BITS.swap(bits, Ordering::Relaxed) != bits
+}
+
 pub fn keyboard() -> KeyboardInfo {
     BRIDGE.get().map_or(KeyboardInfo::HIDDEN, |state| *state.keyboard.lock())
+}
+
+pub fn has_hardware_keyboard() -> bool {
+    keyboard().kind == KeyboardKind::Hardware
 }
 
 struct BridgeState {
@@ -169,6 +197,21 @@ pub fn init(app: &AndroidApp) {
                     sig: "(JZLjava/lang/String;)V".into(),
                     fn_ptr: native_on_local_assistant_result as *mut std::ffi::c_void,
                 },
+                NativeMethod {
+                    name: "nativeOnAppearanceChanged".into(),
+                    sig: "(Z)V".into(),
+                    fn_ptr: native_on_appearance_changed as *mut std::ffi::c_void,
+                },
+                NativeMethod {
+                    name: "nativeOnMultiWindowChanged".into(),
+                    sig: "(Z)V".into(),
+                    fn_ptr: native_on_multi_window_changed as *mut std::ffi::c_void,
+                },
+                NativeMethod {
+                    name: "nativeOnDensityChanged".into(),
+                    sig: "(F)V".into(),
+                    fn_ptr: native_on_density_changed as *mut std::ffi::c_void,
+                },
             ];
             if let Err(err) = env.register_native_methods(&class, &methods) {
                 log::error!("Failed to register native JNI methods: {err}");
@@ -278,6 +321,28 @@ pub fn store_google_session(value: Option<&str>) -> bool {
         };
         env.call_method(activity, "storeGoogleSession", "(Ljava/lang/String;)Z", &[JValue::Object(&value)])?.z()
     }).unwrap_or(false)
+}
+
+/// Update Android `PointerIcon` (API 24+, GitHub #435 G3-5).
+pub fn set_pointer_icon(icon_type: i32) {
+    with_env(|env, activity| {
+        env.call_method(activity, "setPointerIcon", "(I)V", &[icon_type.into()])?;
+        Ok(())
+    });
+}
+
+/// Update Activity window title and task description (GitHub #435 G5-2).
+pub fn set_window_title(title: &str) {
+    with_env(|env, activity| {
+        let jtitle = env.new_string(title)?;
+        env.call_method(
+            activity,
+            "setWindowTitle",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&jtitle)],
+        )?;
+        Ok(())
+    });
 }
 
 pub fn open_url(url: &str) {
@@ -763,6 +828,7 @@ extern "system" fn native_safe_area<'a>(env: JNIEnv<'a>, _class: JClass<'a>, raw
         return std::ptr::null_mut();
     }
     let Some(compute) = SAFE_AREA.get() else { return std::ptr::null_mut() };
+    let _ = record_display_density(density);
     let out = compute(&buffer, density);
     let density = if density > 0.0 { density } else { 1.0 };
     *SAFE_AREA_DP.lock() = [out[0] / density, out[1] / density, out[2] / density, out[3] / density];
@@ -983,6 +1049,38 @@ extern "system" fn native_on_speech_event(mut env: JNIEnv<'_>, _class: JClass<'_
         && let Some(state) = BRIDGE.get()
     {
         state.speech_queue.lock().push_back(raw.into());
+        state.waker.wake();
+    }
+}
+
+/// K0152: Android night-mode state (`Configuration.UI_MODE_NIGHT_YES`) reported from `IbisActivity.java`.
+extern "system" fn native_on_appearance_changed(_env: JNIEnv<'_>, _class: JClass<'_>, is_dark: jni::sys::jboolean) {
+    if crate::appearance::set_dark(is_dark != 0)
+        && let Some(state) = BRIDGE.get()
+    {
+        state.waker.wake();
+    }
+}
+
+/// GitHub #435 G5-2: Android multi-window / freeform state (`Activity.isInMultiWindowMode()`).
+extern "system" fn native_on_multi_window_changed(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    in_multi_window: jni::sys::jboolean,
+) {
+    let next = in_multi_window != 0;
+    if IN_MULTI_WINDOW.swap(next, Ordering::Relaxed) != next
+        && let Some(state) = BRIDGE.get()
+    {
+        state.waker.wake();
+    }
+}
+
+/// GitHub #435 G5-1: latest logical display density reported by `IbisActivity.java` on config changes.
+extern "system" fn native_on_density_changed(_env: JNIEnv<'_>, _class: JClass<'_>, density: f32) {
+    if record_display_density(density)
+        && let Some(state) = BRIDGE.get()
+    {
         state.waker.wake();
     }
 }

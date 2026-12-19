@@ -877,6 +877,7 @@ async fn stream_bedrock_converse_inner<S: crate::ai::aws::AwsSource + Send + 'st
                 id,
                 name,
                 args,
+                ..
             }) => {
                 while outcome.tool_calls.len() <= index {
                     outcome.tool_calls.push(ToolCall {

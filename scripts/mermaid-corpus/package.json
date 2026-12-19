@@ -6,6 +6,6 @@
   "description": "Render the official Mermaid docs corpus with mermaid.js and compare it to ibisOffice SVGs.",
   "dependencies": {
     "mermaid": "12.3.0",
-    "puppeteer-core": "24.43.1"
+    "puppeteer-core": "25.19.0"
   }
 }

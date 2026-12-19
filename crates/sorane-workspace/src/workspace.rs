@@ -3337,7 +3337,7 @@ impl SoraneWorkspace {
                 files: false,
                 directories: true,
                 multiple: false,
-                extensions: Vec::new(),
+                filters: Vec::new(),
                 prompt: Some(ibis_office_shell::i18n::text("file.open-folder")),
             });
             cx.spawn_in(window, async move |this, cx| {
@@ -3504,7 +3504,7 @@ impl SoraneWorkspace {
     }
 
     /// Window close guard: verify every resident editor across all tabs/panes.
-    pub fn window_should_close(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+    pub fn window_should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // A save or discard confirmation can remove the window directly.
         self.save_workspace_session(cx);
         let mut to_check: Vec<(PaneId, usize, Entity<BaseEditor>)> = Vec::new();

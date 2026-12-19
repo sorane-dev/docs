@@ -7,7 +7,7 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
-default = ["full"]
+default = ["full", "mathtype"]
 full = [
     "geopackage-sqlite",
     "hdf5",
@@ -20,6 +20,7 @@ full = [
     "form-pdf",
     "c2pa-provenance",
 ]
+mathtype = ["dep:mt-core", "dep:mt-mtef", "dep:mt-omml", "dep:ttf-parser"]
 geopackage-sqlite = ["dep:rusqlite"]
 hdf5 = ["dep:hdf5-pure"]
 point-cloud = ["dep:laz"]
@@ -66,9 +67,10 @@ turbo-dom-raster = "=0.8.9"
 tiff = { version = "0.11", default-features = false, features = ["deflate", "fax", "lzw"] }
 ibis-ooxml.workspace = true
 ibis-emf.workspace = true
+ibis-pixels.workspace = true
 # The CommonMark guard (markdown/guard.rs, #286) cuts a Markdown text into its blocks and compares what the reader writes back (MIT).
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-sorane-mark = { version = "0.4.1", default-features = false, features = ["diagrams", "maps", "canvases", "grammars", "specifications", "terminals", "legacy-word-bibliography"] }
+sorane-mark = { version = "0.5.0", default-features = false, features = ["diagrams", "maps", "canvases", "grammars", "specifications", "terminals", "legacy-word-bibliography", "lsp"] }
 miniz_oxide = "0.8"
 quick-xml = "0.42"
 roxmltree = "0.21"
@@ -89,6 +91,12 @@ hdf5-pure = { version = "0.47.0", default-features = false, features = ["std", "
 laz = { version = "0.14.0", default-features = false, optional = true }
 krilla = { version = "=0.8.2", default-features = false, features = ["simple-text"], optional = true }
 rustybuzz = { version = "0.20.1", optional = true }
+# MathType OLE equation MTEF <-> OMML conversion (#403, d-403-mathtype A; MIT OR Apache-2.0, pure Rust, #![forbid(unsafe_code)]).
+# mt-render is NOT used (bundles GUST/LPPL / EULA fonts); edited equation previews are rasterized with ttf-parser + tiny-skia (already in Cargo.lock).
+mt-core = { version = "1.4", optional = true }
+mt-mtef = { version = "1.4", optional = true }
+mt-omml = { version = "1.4", optional = true }
+ttf-parser = { version = "0.25", optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 fontdb = "0.24"

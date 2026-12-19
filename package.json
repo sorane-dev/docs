@@ -22,18 +22,18 @@
     "test:pwa-offline": "node scripts/test-pwa-offline.mjs"
   },
   "devDependencies": {
-    "playwright-core": "1.65.1",
-    "puppeteer-core": "25.18.1",
+    "playwright-core": "1.65.2",
+    "puppeteer-core": "25.19.0",
     "typescript": "7.0.2",
-    "wrangler": "4.164.0"
+    "wrangler": "4.171.0"
   },
   "dependencies": {
     "@sqlite.org/sqlite-wasm": "3.54.1-build1",
     "fflate": "0.8.3",
     "three": "0.187.0",
-    "web-ifc": "0.0.79"
+    "web-ifc": "0.0.81"
   },
   "overrides": {
-    "ws": "8.23.0"
+    "ws": "8.23.1"
   }
 }

@@ -78,7 +78,7 @@ Standard blockquotes use `>`. Adding `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WAR
 
 ## 6. Code Blocks, Footnotes & Dividers
 
-Wrap code blocks in triple backticks (```` ```language ````). Horizontal rules use `---` surrounded by blank lines.
+Wrap code blocks in triple backticks (```` ```language ````). Typing ```` ``` ```` in the Split editor autocompletes 184 fence types and attributes, and HTML exports include syntax highlighting. Horizontal rules use `---` surrounded by blank lines.
 
 Footnotes are referenced with `[^1]` and defined as `[^1]: Footnote text`[^1].
 
@@ -95,3 +95,9 @@ $$
 E = mc^2
 $$
 ```
+
+## 8. Spec Blocks, Domain Lint & AI-Ready Export
+
+- **Structured specs**: See [Markdown Block Guide](markdown-blocks.md) for `oscal`, `csaf`, `slsa`, `akoma-ntoso`, `arazzo`, `openslo`, `a2a-card`, `mcp-tools`, `aibom`, `amendment`, and `regex preview`.
+- **Domain Lint (`lint_profile:`)**: Set `lint_profile: gov-accessible`, `agent-skill`, or `madr` in YAML frontmatter for real-time editor diagnostics.
+- **AI-Ready Export**: Use **File → Export → AI-Ready Markdown** (or CLI `--export ai-md` / `--export llms-txt`) to write clean AI-consumable Markdown with external redaction.

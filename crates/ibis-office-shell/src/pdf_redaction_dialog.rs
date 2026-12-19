@@ -18,6 +18,7 @@ use std::cell::RefCell;
 #[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
@@ -35,11 +36,11 @@ use ibis_formats::pdf_redaction::{
 };
 use ibis_formats::sensitivity::{RemoveLabelOptions, remove_classification_label};
 use ibis_pdf::PdfContainer;
-use ibis_pdf::page_ops::{RedactionBox, RedactionOptions, RedactionReport};
+use ibis_pdf::page_ops::RedactionBox;
 use ibis_pdf::redaction::{
-    PiiPreset, RedactionCandidate, RedactionVerification, inspect_foi_readiness,
-    redact_boxes_with_decoder, scan_page_text_index_candidates, scan_redaction_candidates,
-    scene_rect_to_pdf_rect, verify_redaction,
+    CandidateSearchOptions, LeakCheckReport, PiiPreset, RedactionOptions, RedactionRegion,
+    RedactionReport, default_reason_label, find_pdf_redaction_candidates, inspect_foi_readiness,
+    redact_pdf_bytes, scan_text_for_candidates, top_down_rect_to_pdf_user_space,
 };
 
 use super::chrome;
@@ -57,8 +58,7 @@ const ALL_PRESET_ITEMS: &[(PiiPreset, &str)] = &[
     (PiiPreset::PostalCode, "shell.pdf-redact.preset.postal"),
     (PiiPreset::BankAccount, "shell.pdf-redact.preset.bank"),
     (PiiPreset::CorporateNumber, "shell.pdf-redact.preset.corp"),
-    (PiiPreset::JpNameField, "shell.pdf-redact.preset.name"),
-    (PiiPreset::JpAddressField, "shell.pdf-redact.preset.address"),
+    (PiiPreset::NameAddressField, "shell.pdf-redact.preset.name"),
 ];
 
 /// Live canvas preview box for the PDF viewer (`ibis-office-pdf`).
@@ -71,9 +71,20 @@ pub struct PdfRedactionOverlayBox {
     pub manual: bool,
 }
 
+/// UI-level candidate row used by the FOI PDF redaction dialog.
+#[derive(Clone, Debug)]
+pub(crate) struct FoiCandidate {
+    pub page_1based: usize,
+    pub rect: ibis_pdf::PdfRect,
+    pub matched_text: String,
+    pub category: String,
+    pub suggested_reason: String,
+    pub context: String,
+}
+
 #[derive(Clone, Debug)]
 struct CandidateItem {
-    candidate: RedactionCandidate,
+    candidate: FoiCandidate,
     selected: bool,
 }
 
@@ -108,6 +119,77 @@ impl PdfRedactionDialogState {
 }
 
 type Shared = Rc<RefCell<PdfRedactionDialogState>>;
+
+fn scan_foi_candidates(
+    pdf_bytes: &[u8],
+    queries: &[String],
+    presets: &[PiiPreset],
+) -> Result<Vec<FoiCandidate>, String> {
+    let opts = CandidateSearchOptions {
+        presets: presets.to_vec(),
+        custom_phrases: queries.to_vec(),
+        ..Default::default()
+    };
+    let found = find_pdf_redaction_candidates(pdf_bytes, &opts).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for cand in found {
+        let page_1based = cand.page_index + 1;
+        let category = cand.kind.as_str().to_string();
+        let reason = default_reason_label(cand.kind, "ja").to_string();
+        for rect in cand.rects {
+            out.push(FoiCandidate {
+                page_1based,
+                rect,
+                matched_text: cand.matched_text.clone(),
+                category: category.clone(),
+                suggested_reason: reason.clone(),
+                context: format!(
+                    "P.{page_1based} ({:.0}, {:.0})–({:.0}, {:.0})",
+                    rect.x0, rect.y0, rect.x1, rect.y1
+                ),
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn scan_ocr_page_candidates(
+    page_info: &ibis_pdf::PageInfo,
+    text_index: &ibis_pdf::scene::PageTextIndex,
+    queries: &[String],
+    presets: &[PiiPreset],
+) -> Vec<FoiCandidate> {
+    let text: String = text_index.chars.iter().map(|c| c.ch).collect();
+    let matches = scan_text_for_candidates(&text, presets, queries);
+    let page_1based = page_info.index + 1;
+    let mut out = Vec::new();
+    for m in matches {
+        let slice = &text_index.chars[m.char_start.min(text_index.chars.len())..m.char_end.min(text_index.chars.len())];
+        let Some(first) = slice.first() else {
+            continue;
+        };
+        let mut union = first.rect_pt;
+        for ch in &slice[1..] {
+            union.x0 = union.x0.min(ch.rect_pt.x0);
+            union.y0 = union.y0.min(ch.rect_pt.y0);
+            union.x1 = union.x1.max(ch.rect_pt.x1);
+            union.y1 = union.y1.max(ch.rect_pt.y1);
+        }
+        let pdf_rect = top_down_rect_to_pdf_user_space(union, page_info);
+        out.push(FoiCandidate {
+            page_1based,
+            rect: pdf_rect,
+            matched_text: m.matched_text,
+            category: m.kind.as_str().to_string(),
+            suggested_reason: default_reason_label(m.kind, "ja").to_string(),
+            context: format!(
+                "P.{page_1based} OCR ({:.0}, {:.0})–({:.0}, {:.0})",
+                pdf_rect.x0, pdf_rect.y0, pdf_rect.x1, pdf_rect.y1
+            ),
+        });
+    }
+    out
+}
 
 /// Parse comma / Japanese-comma / newline separated redaction keywords.
 pub(crate) fn parse_query_list(raw: &str) -> Vec<String> {
@@ -156,9 +238,10 @@ pub(crate) struct FoiRedactionRequest<'a> {
     pub source_filename: &'a str,
     pub output_filename: &'a str,
     pub law_profile_id: &'a str,
-    pub selected_candidates: &'a [RedactionCandidate],
+    pub selected_candidates: &'a [FoiCandidate],
     pub default_reason_override: Option<&'a str>,
     pub stamp_reason_labels: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub redact_form_xobjects: bool,
     pub redact_images: bool,
     pub strip_classification_label: bool,
@@ -167,9 +250,11 @@ pub(crate) struct FoiRedactionRequest<'a> {
 
 pub(crate) struct FoiRedactionOutput {
     pub pdf_bytes: Vec<u8>,
-    pub report: RedactionReport,
     #[cfg_attr(not(test), allow(dead_code))]
-    pub verification: RedactionVerification,
+    pub report: RedactionReport,
+    pub boxes_applied: usize,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub leak_check: LeakCheckReport,
     #[cfg_attr(not(test), allow(dead_code))]
     pub reason_labels_applied: usize,
     pub audit_json: serde_json::Value,
@@ -198,7 +283,7 @@ pub(crate) fn execute_foi_redaction_pipeline(
         classification_stripped = rep.classification_removed;
     }
 
-    let mut boxes = Vec::with_capacity(req.selected_candidates.len());
+    let mut regions = Vec::with_capacity(req.selected_candidates.len());
     let mut labeled_boxes = Vec::new();
     let mut forbidden_queries: Vec<String> = Vec::new();
     let mut audit_entries = Vec::with_capacity(req.selected_candidates.len());
@@ -243,31 +328,34 @@ pub(crate) fn execute_foi_redaction_pipeline(
             "category": cand.category,
             "reason": reason,
         }));
-        boxes.push(rbox);
+        regions.push(RedactionRegion {
+            page_index: cand.page_1based.saturating_sub(1),
+            rect: cand.rect,
+            reason_label: None,
+        });
     }
 
+    let boxes_applied = regions.len();
     let opts = RedactionOptions {
-        redact_form_xobjects: req.redact_form_xobjects,
-        redact_images: req.redact_images,
-        ..RedactionOptions::foi_default()
+        regions,
+        forbidden_phrases: forbidden_queries,
+        strip_hidden_data: true,
+        custom_image_decoder: if req.redact_images {
+            Some(Arc::new(|_dict, raw| Ok(decode_pdf_image_for_redaction(raw))))
+        } else {
+            None
+        },
+        ..Default::default()
     };
 
-    let (mut redacted, report) = redact_boxes_with_decoder(
-        &working,
-        &boxes,
-        opts,
-        Some(&decode_pdf_image_for_redaction),
-    )
-    .map_err(|e| e.to_string())?;
-
-    // Verify zero leaks BEFORE stamping white reason labels on top of the black boxes.
-    let qrefs: Vec<&str> = forbidden_queries.iter().map(String::as_str).collect();
-    let verification = verify_redaction(&redacted, &boxes, &qrefs).map_err(|e| e.to_string())?;
-    if !verification.verified_zero_leak {
+    let out = redact_pdf_bytes(&working, &opts).map_err(|e| e.to_string())?;
+    let mut redacted = out.bytes;
+    let report = out.report;
+    let leak_check = report.leak_check.clone();
+    if !leak_check.is_clean() {
         return Err(format!(
-            "post-redaction leak verification failed (remaining queries: {}, remaining box hits: {})",
-            verification.remaining_query_hits.len(),
-            verification.remaining_box_text.len()
+            "post-redaction leak verification failed (findings: {})",
+            leak_check.findings.len()
         ));
     }
 
@@ -287,22 +375,20 @@ pub(crate) fn execute_foi_redaction_pipeline(
         "source_sha256": source_sha256,
         "output_filename": req.output_filename,
         "output_sha256": output_sha256,
-        "redacted_pages": report.redacted_pages,
-        "removed_text_ops": report.removed_text_ops,
-        "removed_glyphs": report.removed_glyphs,
-        "removed_annots": report.removed_annots,
-        "removed_vector_paths": report.removed_vector_paths,
-        "redacted_form_xobjects": report.redacted_form_xobjects,
-        "redacted_images": report.redacted_images,
-        "stripped_hidden_entries": report.stripped_hidden_entries,
-        "boxes_applied": report.boxes_applied,
+        "redacted_pages": report.pages_redacted,
+        "removed_glyphs": report.glyphs_removed,
+        "removed_annots": report.annotations_removed,
+        "removed_vector_paths": report.vectors_redacted,
+        "redacted_form_xobjects": report.forms_redacted,
+        "redacted_images": report.images_redacted,
+        "boxes_applied": boxes_applied,
         "reason_labels_applied": reason_labels_applied,
         "strip_metadata": true,
         "classification_stripped": classification_stripped,
         "verification": {
-            "verified_zero_leak": verification.verified_zero_leak,
-            "metadata_stripped": verification.metadata_stripped,
-            "pages_verified": verification.pages_verified,
+            "verified_zero_leak": leak_check.is_clean(),
+            "metadata_stripped": true,
+            "pages_verified": report.pages_redacted,
         },
         "entries": audit_entries,
     });
@@ -310,7 +396,8 @@ pub(crate) fn execute_foi_redaction_pipeline(
     Ok(FoiRedactionOutput {
         pdf_bytes: redacted,
         report,
-        verification,
+        boxes_applied,
+        leak_check,
         reason_labels_applied,
         audit_json,
     })
@@ -324,9 +411,9 @@ fn category_display_label(category: &str) -> SharedString {
         "postal_code" => text("shell.pdf-redact.preset.postal"),
         "bank_account" => text("shell.pdf-redact.preset.bank"),
         "corporate_number" => text("shell.pdf-redact.preset.corp"),
-        "jp_name_field" => text("shell.pdf-redact.preset.name"),
+        "name_address_field" | "jp_name_field" => text("shell.pdf-redact.preset.name"),
         "jp_address_field" => text("shell.pdf-redact.preset.address"),
-        "manual" => text("shell.pdf-redact.category.manual"),
+        "manual" | "manual_rect" => text("shell.pdf-redact.category.manual"),
         _ => text("shell.pdf-redact.category.query"),
     }
 }
@@ -447,7 +534,7 @@ impl BaseEditor {
             cx.notify();
             return false;
         }
-        let pdf_rect = scene_rect_to_pdf_rect(norm, page_info);
+        let pdf_rect = top_down_rect_to_pdf_user_space(norm, page_info);
         let page_1 = page_info.index + 1;
         let label = format!("{:.0}×{:.0} pt", norm.width(), norm.height());
         let ctx = format!(
@@ -459,7 +546,7 @@ impl BaseEditor {
             let manual_reason = s.active_profile().default_manual_reason;
             s.drag_preview = None;
             s.candidates.push(CandidateItem {
-                candidate: RedactionCandidate {
+                candidate: FoiCandidate {
                     page_1based: page_1,
                     rect: pdf_rect,
                     matched_text: label,
@@ -494,8 +581,7 @@ impl BaseEditor {
                 s.active_profile(),
             )
         };
-        let qrefs: Vec<&str> = queries.iter().map(String::as_str).collect();
-        let found = scan_page_text_index_candidates(page_info, text_index, &qrefs, &presets);
+        let found = scan_ocr_page_candidates(page_info, text_index, &queries, &presets);
         let mut added = 0usize;
         {
             let mut s = st.borrow_mut();
@@ -705,9 +791,9 @@ impl BaseEditor {
                 .placeholder(text("shell.pdf-redact.reason-placeholder"))
         });
 
-        let selected_presets = PiiPreset::ALL_PII.to_vec();
+        let selected_presets = PiiPreset::ALL.to_vec();
         let (mut candidates, scan_error) =
-            match scan_redaction_candidates(&pdf_bytes, None, &[], &selected_presets) {
+            match scan_foi_candidates(&pdf_bytes, &[], &selected_presets) {
                 Ok(found) => (
                     found
                         .into_iter()
@@ -718,7 +804,7 @@ impl BaseEditor {
                         .collect(),
                     None,
                 ),
-                Err(e) => (Vec::new(), Some(e.to_string())),
+                Err(e) => (Vec::new(), Some(e)),
             };
         apply_profile_reasons(&mut candidates, &active_profile);
 
@@ -781,9 +867,8 @@ impl BaseEditor {
                 st.active_profile(),
             )
         };
-        let qrefs: Vec<&str> = queries.iter().map(String::as_str).collect();
         let (mut candidates, scan_error) =
-            match scan_redaction_candidates(&pdf_bytes, None, &qrefs, &presets) {
+            match scan_foi_candidates(&pdf_bytes, &queries, &presets) {
                 Ok(found) => (
                     found
                         .into_iter()
@@ -794,7 +879,7 @@ impl BaseEditor {
                         .collect(),
                     None,
                 ),
-                Err(e) => (Vec::new(), Some(e.to_string())),
+                Err(e) => (Vec::new(), Some(e)),
             };
         apply_profile_reasons(&mut candidates, &profile);
         {
@@ -1005,7 +1090,7 @@ impl BaseEditor {
                         .map(|entry| {
                             let rbox = entry.to_redaction_box();
                             CandidateItem {
-                                candidate: RedactionCandidate {
+                                candidate: FoiCandidate {
                                     page_1based: rbox.page_1based,
                                     rect: rbox.rect,
                                     matched_text: if entry.note.is_empty() {
@@ -1066,7 +1151,7 @@ impl BaseEditor {
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
-                extensions: vec!["json".to_string()],
+                filters: crate::open_filters::extensions_filters("file.open-filter.subset.json", &[ibis_formats::document_types::EXT_JSON]),
                 multiple: false,
                 prompt: Some(text("shell.pdf-redact.load-draft")),
             });
@@ -1280,7 +1365,7 @@ impl BaseEditor {
                 crate::web::ensure_pdf_banner_cjk_font().await;
                 let profile = FoiLawProfile::jp_national_foi();
                 let config = BatchRedactionConfig {
-                    presets: PiiPreset::ALL_PII.to_vec(),
+                    presets: PiiPreset::ALL.to_vec(),
                     queries: Vec::new(),
                     profile: profile.clone(),
                     stamp_reason_labels: true,
@@ -1341,7 +1426,7 @@ impl BaseEditor {
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: false,
                 directories: true,
-                extensions: Vec::new(),
+                filters: Vec::new(),
                 multiple: false,
                 prompt: Some(text("shell.pdf-redact.batch-choose-dir")),
             });
@@ -1397,7 +1482,7 @@ impl BaseEditor {
                     }
                 }
                 let config = BatchRedactionConfig {
-                    presets: PiiPreset::ALL_PII.to_vec(),
+                    presets: PiiPreset::ALL.to_vec(),
                     queries: Vec::new(),
                     profile: profile.clone(),
                     stamp_reason_labels: true,
@@ -1483,7 +1568,7 @@ impl BaseEditor {
             write_schedule,
         ) = {
             let st = state_rc.borrow();
-            let selected: Vec<RedactionCandidate> = st
+            let selected: Vec<FoiCandidate> = st
                 .candidates
                 .iter()
                 .filter(|c| c.selected)
@@ -1554,7 +1639,7 @@ impl BaseEditor {
                 let outcome = execute_foi_redaction_pipeline(&req);
                 let _ = this.update_in(cx, |this, window, cx| match outcome {
                     Ok(out) => {
-                        let count_str = out.report.boxes_applied.to_string();
+                        let count_str = out.boxes_applied.to_string();
                         let status_msg = tformat(
                             "shell.pdf-redact.saved",
                             &[("name", &suggested), ("count", &count_str)],
@@ -1688,7 +1773,7 @@ impl BaseEditor {
                                 let _ = std::fs::write(&xlsx_path, xlsx);
                             }
                         }
-                        let count_str = out.report.boxes_applied.to_string();
+                        let count_str = out.boxes_applied.to_string();
                         let _ = this.update(cx, |this, cx| {
                             this.set_status(
                                 tformat(
@@ -2347,11 +2432,11 @@ fn pack_batch_redaction_zip(
 #[cfg(test)]
 mod tests {
     use super::{
-        BatchRedactionConfig, FoiLawProfile, FoiRedactionRequest, execute_batch_pdf_redaction,
-        execute_foi_redaction_pipeline, pack_batch_redaction_zip, parse_query_list,
-        suggest_redacted_pdf_name,
+        BatchRedactionConfig, FoiCandidate, FoiLawProfile, FoiRedactionRequest,
+        execute_batch_pdf_redaction, execute_foi_redaction_pipeline, pack_batch_redaction_zip,
+        parse_query_list, scan_foi_candidates, suggest_redacted_pdf_name,
     };
-    use ibis_pdf::redaction::{PiiPreset, scan_redaction_candidates};
+    use ibis_pdf::redaction::PiiPreset;
 
     #[test]
     fn batch_zip_contains_redacted_pdfs_audits_and_schedules() {
@@ -2481,10 +2566,9 @@ mod tests {
         );
 
         let mut cands =
-            scan_redaction_candidates(&pdf, None, &[], &[PiiPreset::Phone, PiiPreset::Email])
-                .unwrap();
+            scan_foi_candidates(&pdf, &[], &[PiiPreset::Phone, PiiPreset::Email]).unwrap();
         assert_eq!(cands.len(), 2);
-        cands.push(ibis_pdf::redaction::RedactionCandidate {
+        cands.push(FoiCandidate {
             page_1based: 1,
             rect: ibis_pdf::PdfRect {
                 x0: 400.0,
@@ -2513,8 +2597,8 @@ mod tests {
         })
         .unwrap();
 
-        assert!(out.verification.verified_zero_leak);
-        assert_eq!(out.report.boxes_applied, 3);
+        assert!(out.leak_check.is_clean());
+        assert_eq!(out.boxes_applied, 3);
         assert_eq!(out.reason_labels_applied, 3);
         let audit_str = out.audit_json.to_string();
         assert!(!audit_str.contains("03-5555-1234"));

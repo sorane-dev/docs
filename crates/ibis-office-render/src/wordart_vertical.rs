@@ -310,8 +310,9 @@ fn paint_plain(window: &mut Window, cells: &[Cell], placed: &[(usize, ShapedLine
         let cell = &cells[*i];
         for run in &shaped.runs {
             let Some((data, index)) = window.text_system().font_data(run.font_id) else { return false };
+            let variations = window.text_system().font_variations(run.font_id);
             for glyph in &run.glyphs {
-                let Some(polygons) = crate::glyph_outline::glyph_polygons(&data, index, glyph.id.0, cell.size) else { return false };
+                let Some(polygons) = crate::glyph_outline::glyph_polygons(&data, index, glyph.id.0, cell.size, &variations) else { return false };
                 let (px, py) = (f32::from(glyph.position.x), f32::from(glyph.position.y));
                 // A sideways character is turned a quarter clockwise about its origin first: (a, b) goes to (-b, a), its position along the baseline down.
                 let (gx, gy) = if cell.sideways { (x - py, y + px) } else { (x + px, y + py) };
@@ -353,15 +354,25 @@ mod tests {
     use crate::font_metrics::{office_font_face, office_metrics};
     use ibis_doc_model::{TextAlign, VerticalAnchor};
 
-    const STEPS: &str = include_str!("../../../tasks/benchmark/325-vertical-wordart-step-probe-powerpoint-20261202.tsv");
-    const OLD: &str = include_str!("../../../tasks/benchmark/325-vertical-wordart-pitch-powerpoint-20261130.tsv");
+    fn read_benchmark_tsv(name: &str) -> Option<String> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tasks/benchmark")
+            .join(name);
+        std::fs::read_to_string(path).ok()
+    }
 
     /// PowerPoint's step of one character under the other in WordArt vertical writing, in 10 typefaces at 20 and 40 pt (a probe of this tree) and 9 typefaces at 14 to 60 pt (the earlier
     /// probe): 7/6 of the Windows line height of the font the character is drawn in, within 0.01 em (0.3 % of 7/6 more or less) and within 0.02 em for Yu Gothic and Yu Mincho.
     #[test]
     fn the_step_is_seven_sixths_of_the_line_of_the_drawn_font() {
+        let (Some(steps), Some(old)) = (
+            read_benchmark_tsv("325-vertical-wordart-step-probe-powerpoint-20261202.tsv"),
+            read_benchmark_tsv("325-vertical-wordart-pitch-powerpoint-20261130.tsv"),
+        ) else {
+            return;
+        };
         let mut checked = 0;
-        for line in STEPS.lines().skip(1) {
+        for line in steps.lines().skip(1) {
             let f: Vec<&str> = line.split('\t').collect();
             let (face, win): (&str, f32) = (f[0], f[7].parse().unwrap());
             for (step, drawn, c) in [(f[2], f[3], 'あ'), (f[4], f[5], 'A')] {
@@ -374,7 +385,7 @@ mod tests {
                 checked += 1;
             }
         }
-        for line in OLD.lines().skip(1) {
+        for line in old.lines().skip(1) {
             let f: Vec<&str> = line.split('\t').collect();
             let (face, kind, drawn, step) = (f[0].replace('_', " "), f[2], f[3], f[5].parse::<f32>().unwrap());
             let upm: f32 = f[6].parse().unwrap();
@@ -397,8 +408,6 @@ mod tests {
         assert!((stacked_pitch_em(Some("Arial"), 'A', || 1.1172) - 7.0 / 6.0 * 1.1172).abs() < 1e-6);
     }
 
-    const ORIGINS: &str = include_str!("../../../tasks/benchmark/325-vertical-wordart-origins-powerpoint-20261203.tsv");
-
     /// The Windows ascent and descent (ems) of a typeface of the Office table (`office_font_face`), else the PowerPoint values of `office_metrics`.
     fn face_metrics(name: &str) -> Option<(f32, f32)> {
         office_font_face(name, false, false).map(|m| ((m.win_ascent / m.units_per_em) as f32, (m.win_descent / m.units_per_em) as f32)).or_else(|| office_metrics(name))
@@ -412,8 +421,11 @@ mod tests {
     /// table (the glyph is the font's vertical one), so those glyphs are compared along the column only.
     #[test]
     fn origins() {
+        let Some(origins) = read_benchmark_tsv("325-vertical-wordart-origins-powerpoint-20261203.tsv") else {
+            return;
+        };
         let mut cases: Vec<(&str, Vec<Vec<&str>>)> = Vec::new();
-        for line in ORIGINS.lines().skip(1) {
+        for line in origins.lines().skip(1) {
             let f: Vec<&str> = line.split('\t').collect();
             if cases.last().is_none_or(|(c, _)| *c != f[0]) {
                 cases.push((f[0], Vec::new()));

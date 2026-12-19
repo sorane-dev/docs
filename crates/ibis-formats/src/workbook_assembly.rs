@@ -13,7 +13,7 @@ use std::sync::Arc;
 pub(crate) fn assemble(
     prepare: impl FnOnce(&Sheet) -> Result<Vec<(String, Sheet)>, Error>,
 ) -> Result<Opened, Error> {
-    let mut opened = crate::open(crate::blank_file(Kind::Workbook)?)?;
+    let mut opened = crate::save::open_blank_for_import(crate::blank_file(Kind::Workbook)?)?;
     let book = &mut opened.presentation;
     let template = book
         .slides

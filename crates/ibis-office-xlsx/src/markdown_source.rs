@@ -171,6 +171,7 @@ impl BaseEditor {
 
         let weak_editor = cx.weak_entity();
         let immediate_once = self.inline_completion.immediate_once.clone();
+        let file_name = self.file_name.as_deref().map(str::to_owned);
         let editor = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .language("markdown")
@@ -182,7 +183,11 @@ impl BaseEditor {
             state.set_highlighter_factory(markdown_highlighter_factory(), cx);
             state.set_readonly(readonly, cx);
             Self::attach_inline_completion_provider(&mut state, weak_editor, immediate_once);
-            crate::shell::sorane_mark_lsp::attach_sorane_mark_lsp(&mut state, &initial);
+            crate::shell::sorane_mark_lsp::attach_sorane_mark_lsp_with_path(
+                &mut state,
+                &initial,
+                file_name.as_deref(),
+            );
             state
         });
 
@@ -196,8 +201,13 @@ impl BaseEditor {
                     return;
                 }
                 let text = ed.read(cx).value().to_string();
+                let file_name = this.file_name.as_deref().map(str::to_owned);
                 ed.update(cx, |state, _| {
-                    crate::shell::sorane_mark_lsp::sync_sorane_mark_diagnostics(state, &text);
+                    crate::shell::sorane_mark_lsp::sync_sorane_mark_diagnostics_with_path(
+                        state,
+                        &text,
+                        file_name.as_deref(),
+                    );
                 });
                 let mut should_schedule = false;
                 if let Some(ms) = this
@@ -659,7 +669,7 @@ mod tests {
         );
         let reparsed = ibis_formats::markdown::open_markdown_workbook(edited_md.as_bytes().to_vec())
             .expect("reparse edited workbook markdown");
-        doc.execute(vec![Command::ReplacePresentation(Box::new(
+        doc.execute(vec![ibis_doc_model::Command::ReplacePresentation(Box::new(
             reparsed.presentation,
         ))])
         .expect("replace workbook presentation");
@@ -668,7 +678,7 @@ mod tests {
 
         // Visual -> Source: edit cell B2 (Apple price 100 -> 150) on first sheet
         let sales_slide = doc.presentation().slides[0].id;
-        doc.execute(vec![Command::Sheet(SheetCommand::SetCells {
+        doc.execute(vec![ibis_doc_model::Command::Sheet(SheetCommand::SetCells {
             sheet: sales_slide,
             edits: vec![CellEdit {
                 row: 1,

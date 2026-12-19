@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! In-process LSP provider backed by `sorane-mark` 0.4 (`analyze` + `lint`).
+//! In-process LSP provider backed by `sorane-mark` 0.5 (`analyze` + `lint` + `fence_specs`).
 //!
 //! Works identically on native desktop and WASM without spawning an external
 //! `sorane-lsp` process:
@@ -19,9 +19,10 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::{App, Task, Window};
 use lsp_types::{
-    Diagnostic as LspDiagnostic, DiagnosticSeverity as LspDiagnosticSeverity, Hover, HoverContents,
+    CompletionItem, CompletionItemKind, CompletionTextEdit, Diagnostic as LspDiagnostic,
+    DiagnosticSeverity as LspDiagnosticSeverity, Documentation, Hover, HoverContents,
     MarkupContent, MarkupKind, NumberOrString, Position, Range as LspRange, SemanticToken,
-    SemanticTokenType, SemanticTokens, SemanticTokensLegend,
+    SemanticTokenType, SemanticTokens, SemanticTokensLegend, TextEdit,
 };
 use sorane_mark::{LintOptions, LintSeverity, RenderOptions, TextSpan};
 
@@ -231,14 +232,30 @@ pub fn build_hover_markdown(source: &str, offset: usize) -> Option<(Range<usize>
         if (fence.span.start..fence.span.end).contains(&offset) {
             let kind = if fence.is_visual {
                 "Sorane Visual / Diagram Fence"
+            } else if sorane_mark::lookup_fence_spec(&fence.language).is_some() {
+                "Sorane Visual / Specification Fence"
             } else {
                 "Code Fence"
             };
             let lines = fence.source.lines().count();
-            return Some((
-                fence.span.start..fence.span.end,
-                format!("**{kind}** (`{}`) — {lines} lines", fence.language),
-            ));
+            let mut md = format!("**{kind}** (`{}`) — {lines} lines", fence.language);
+            if let Some(spec) = sorane_mark::lookup_fence_spec(&fence.language) {
+                md.push_str("\n\n");
+                md.push_str(&spec.summary);
+                if !spec.language.eq_ignore_ascii_case(spec.canonical) {
+                    md.push_str(&format!("\n\nCanonical fence: `{}`", spec.canonical));
+                }
+                if spec.requires_preview {
+                    md.push_str("\n\n*Requires `preview` keyword after the language identifier.*");
+                }
+                if !spec.attributes.is_empty() {
+                    md.push_str("\n\n**Attributes:**\n");
+                    for &(attr, desc) in spec.attributes.iter().take(6) {
+                        md.push_str(&format!("- `{attr}` — {desc}\n"));
+                    }
+                }
+            }
+            return Some((fence.span.start..fence.span.end, md));
         }
     }
     for heading in &analysis.headings {
@@ -250,6 +267,227 @@ pub fn build_hover_markdown(source: &str, offset: usize) -> Option<(Range<usize>
         }
     }
     None
+}
+
+pub fn is_fence_completion_trigger(new_text: &str) -> bool {
+    !new_text.is_empty()
+        && (new_text.contains('`')
+            || new_text.contains('~')
+            || new_text.contains(' ')
+            || new_text.contains('=')
+            || new_text.contains('-')
+            || new_text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+fn is_inside_open_fence_before(before_line: &str) -> bool {
+    let mut open: Option<(char, usize)> = None;
+    for raw in before_line.lines() {
+        let trimmed = raw.trim_start_matches(' ');
+        let leading = raw.len() - trimmed.len();
+        if leading > 3 {
+            continue;
+        }
+        let Some(first) = trimmed.chars().next() else {
+            continue;
+        };
+        if first != '`' && first != '~' {
+            continue;
+        }
+        let run = trimmed.chars().take_while(|&c| c == first).count();
+        if run < 3 {
+            continue;
+        }
+        let after = trimmed[run..].trim();
+        match open {
+            None => {
+                if first == '`' && after.contains('`') {
+                    continue;
+                }
+                open = Some((first, run));
+            }
+            Some((open_ch, open_len)) => {
+                if first == open_ch && run >= open_len && after.is_empty() {
+                    open = None;
+                }
+            }
+        }
+    }
+    open.is_some()
+}
+
+fn format_fence_spec_docs(spec: &sorane_mark::FenceSpec) -> Option<Documentation> {
+    if spec.attributes.is_empty() && spec.language == spec.canonical && !spec.requires_preview {
+        return None;
+    }
+    let mut md = spec.summary.to_string();
+    if spec.language != spec.canonical {
+        md.push_str(&format!("\n\nAlias for `{}`", spec.canonical));
+    }
+    if spec.requires_preview {
+        md.push_str("\n\nUsage: ```` ```");
+        md.push_str(spec.language);
+        md.push_str(" preview ````");
+    }
+    if !spec.attributes.is_empty() {
+        md.push_str("\n\n**Supported attributes:**\n");
+        for &(attr, desc) in spec.attributes.iter().take(8) {
+            md.push_str(&format!("- `{attr}` — {desc}\n"));
+        }
+    }
+    Some(Documentation::MarkupContent(MarkupContent {
+        kind: MarkupKind::Markdown,
+        value: md,
+    }))
+}
+
+/// Complete built-in `sorane-mark` 0.5 fence languages (all 184 entries) and per-fence attributes.
+/// Always populates `CompletionTextEdit::Edit` so `gpui-kit` replaces the typed prefix cleanly.
+pub fn build_fence_completions(source: &str, offset: usize) -> Vec<CompletionItem> {
+    let offset = clamp_char_boundary(source, offset);
+    let line_start = source[..offset].rfind('\n').map_or(0, |i| i + 1);
+    if is_inside_open_fence_before(&source[..line_start]) {
+        return Vec::new();
+    }
+    let line_prefix = &source[line_start..offset];
+    let indent = line_prefix.bytes().take_while(|&b| b == b' ').count();
+    if indent > 3 {
+        return Vec::new();
+    }
+    let after_indent = &line_prefix[indent..];
+    let Some(fence_ch) = after_indent.chars().next().filter(|&c| c == '`' || c == '~') else {
+        return Vec::new();
+    };
+    let fence_len = after_indent.chars().take_while(|&c| c == fence_ch).count();
+    if fence_len < 3 {
+        return Vec::new();
+    }
+    let after_marker = &after_indent[fence_len..];
+    if fence_ch == '`' && after_marker.contains('`') {
+        return Vec::new();
+    }
+
+    let leading_ws = after_marker
+        .char_indices()
+        .find(|(_, c)| !c.is_whitespace())
+        .map_or(after_marker.len(), |(idx, _)| idx);
+    let lang_start = offset - after_marker.len() + leading_ws;
+    let typed_info = &after_marker[leading_ws..];
+    let map = LineMap::new(source);
+
+    if !typed_info.chars().any(char::is_whitespace) {
+        let prefix_lower = typed_info.to_ascii_lowercase();
+        let replace_range = LspRange::new(
+            map.position_at(source, lang_start),
+            map.position_at(source, offset),
+        );
+        let specs = sorane_mark::fence_specs();
+        let mut matches: Vec<&sorane_mark::FenceSpec> = specs
+            .iter()
+            .filter(|s| prefix_lower.is_empty() || s.language.starts_with(&prefix_lower))
+            .collect();
+        if matches.is_empty() && !prefix_lower.is_empty() {
+            matches = specs
+                .iter()
+                .filter(|s| s.language.contains(&prefix_lower))
+                .collect();
+        }
+        matches.truncate(50);
+
+        return matches
+            .into_iter()
+            .map(|spec| {
+                let new_text = if spec.requires_preview {
+                    format!("{} preview", spec.language)
+                } else {
+                    spec.language.to_string()
+                };
+                let filter_text = new_text
+                    .to_ascii_lowercase()
+                    .starts_with(&prefix_lower)
+                    .then(|| typed_info.to_owned());
+                CompletionItem {
+                    label: new_text.clone(),
+                    kind: Some(CompletionItemKind::KEYWORD),
+                    detail: Some(spec.summary.to_string()),
+                    documentation: format_fence_spec_docs(spec),
+                    filter_text,
+                    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                        range: replace_range,
+                        new_text,
+                    })),
+                    ..Default::default()
+                }
+            })
+            .collect();
+    }
+
+    let Some(lang) = typed_info.split_whitespace().next() else {
+        return Vec::new();
+    };
+    let Some(spec) = sorane_mark::lookup_fence_spec(lang) else {
+        return Vec::new();
+    };
+    let ends_with_ws = typed_info.chars().last().is_some_and(char::is_whitespace);
+    let (tok_start, tok_prefix) = if ends_with_ws {
+        (offset, "")
+    } else if let Some((last_ws_idx, ch)) = typed_info.char_indices().rfind(|(_, c)| c.is_whitespace())
+    {
+        let start_in_typed = last_ws_idx + ch.len_utf8();
+        (lang_start + start_in_typed, &typed_info[start_in_typed..])
+    } else {
+        return Vec::new();
+    };
+
+    let replace_range = LspRange::new(
+        map.position_at(source, tok_start),
+        map.position_at(source, offset),
+    );
+    let tok_prefix_lower = tok_prefix.to_ascii_lowercase();
+    let existing_before = &typed_info[lang.len()..(tok_start - lang_start)];
+    let has_preview = existing_before.split_whitespace().any(|t| t == "preview");
+
+    let mut items = Vec::new();
+    if spec.requires_preview
+        && !has_preview
+        && (tok_prefix_lower.is_empty() || "preview".starts_with(&tok_prefix_lower))
+    {
+        items.push(CompletionItem {
+            label: "preview".to_string(),
+            kind: Some(CompletionItemKind::KEYWORD),
+            detail: Some("Enable structured preview rendering for this fence".to_string()),
+            filter_text: "preview"
+                .starts_with(&tok_prefix_lower)
+                .then(|| tok_prefix.to_owned()),
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                range: replace_range,
+                new_text: "preview".to_string(),
+            })),
+            ..Default::default()
+        });
+    }
+    for &(attr, desc) in spec.attributes {
+        let attr_lower = attr.to_ascii_lowercase();
+        if !tok_prefix_lower.is_empty()
+            && !attr_lower.starts_with(&tok_prefix_lower)
+            && !attr_lower.contains(&tok_prefix_lower)
+        {
+            continue;
+        }
+        items.push(CompletionItem {
+            label: attr.to_string(),
+            kind: Some(CompletionItemKind::PROPERTY),
+            detail: Some(desc.to_string()),
+            filter_text: attr_lower
+                .starts_with(&tok_prefix_lower)
+                .then(|| tok_prefix.to_owned()),
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                range: replace_range,
+                new_text: attr.to_string(),
+            })),
+            ..Default::default()
+        });
+    }
+    items
 }
 
 pub struct SoraneMarkSemanticTokensProvider;
@@ -300,12 +538,16 @@ impl HoverProvider for SoraneMarkHoverProvider {
     }
 }
 
-pub fn collect_lint_diagnostics(source: &str) -> Vec<LspDiagnostic> {
-    let Ok(report) = sorane_mark::lint(
-        source,
-        &RenderOptions::default(),
-        &LintOptions::default(),
-    ) else {
+pub fn collect_lint_diagnostics_with_profile(
+    source: &str,
+    file_name: Option<&str>,
+) -> Vec<LspDiagnostic> {
+    let profile = ibis_formats::markdown::detect_lint_profile(source, file_name);
+    let lint_opts = LintOptions {
+        profile,
+        ..LintOptions::default()
+    };
+    let Ok(report) = sorane_mark::lint(source, &RenderOptions::default(), &lint_opts) else {
         return Vec::new();
     };
     let map = LineMap::new(source);
@@ -335,8 +577,16 @@ pub fn collect_lint_diagnostics(source: &str) -> Vec<LspDiagnostic> {
         .collect()
 }
 
-pub fn sync_sorane_mark_diagnostics(state: &mut EditorState, text: &str) {
-    let diagnostics = collect_lint_diagnostics(text);
+pub fn collect_lint_diagnostics(source: &str) -> Vec<LspDiagnostic> {
+    collect_lint_diagnostics_with_profile(source, None)
+}
+
+pub fn sync_sorane_mark_diagnostics_with_path(
+    state: &mut EditorState,
+    text: &str,
+    file_name: Option<&str>,
+) {
+    let diagnostics = collect_lint_diagnostics_with_profile(text, file_name);
     if let Some(set) = state.diagnostics_mut() {
         set.clear();
         for diag in diagnostics {
@@ -345,11 +595,23 @@ pub fn sync_sorane_mark_diagnostics(state: &mut EditorState, text: &str) {
     }
 }
 
-pub fn attach_sorane_mark_lsp(state: &mut EditorState, initial_text: &str) {
+pub fn sync_sorane_mark_diagnostics(state: &mut EditorState, text: &str) {
+    sync_sorane_mark_diagnostics_with_path(state, text, None);
+}
+
+pub fn attach_sorane_mark_lsp_with_path(
+    state: &mut EditorState,
+    initial_text: &str,
+    file_name: Option<&str>,
+) {
     let lsp = state.lsp_mut();
     lsp.semantic_tokens_provider = Some(Rc::new(SoraneMarkSemanticTokensProvider));
     lsp.hover_provider = Some(Rc::new(SoraneMarkHoverProvider));
-    sync_sorane_mark_diagnostics(state, initial_text);
+    sync_sorane_mark_diagnostics_with_path(state, initial_text, file_name);
+}
+
+pub fn attach_sorane_mark_lsp(state: &mut EditorState, initial_text: &str) {
+    attach_sorane_mark_lsp_with_path(state, initial_text, None);
 }
 
 #[cfg(test)]
@@ -380,22 +642,111 @@ graph LR
     }
 
     #[test]
-    fn hover_identifies_visual_fence_and_heading() {
-        let md = "# Intro\n\n```mermaid\ngraph TD\n  A-->B\n```\n";
+    fn hover_identifies_visual_and_v05_spec_fences() {
+        let md = concat!(
+            "# Intro\n\n",
+            "```mermaid\ngraph TD\n  A-->B\n```\n\n",
+            "```oscal preview\n{\"catalog\":{\"uuid\":\"1\",\"metadata\":{\"title\":\"Sec\"}}}\n```\n\n",
+            "```arazzo preview layout=diagram\narazzo: 1.0.1\ninfo: { title: Flow, version: 1.0.0 }\nworkflows:\n  - workflowId: w\n    steps:\n      - stepId: s\n        operationId: op\n```\n\n",
+            "```regex preview\n^[a-z]+$\n```\n",
+        );
         let heading_hover = build_hover_markdown(md, 2).expect("heading hover");
         assert!(heading_hover.1.contains("H1"));
-        let fence_pos = md.find("mermaid").unwrap();
-        let fence_hover = build_hover_markdown(md, fence_pos).expect("fence hover");
-        assert!(fence_hover.1.contains("Sorane Visual"));
+        let mermaid_pos = md.find("mermaid").unwrap();
+        let mermaid_hover = build_hover_markdown(md, mermaid_pos).expect("mermaid hover");
+        assert!(mermaid_hover.1.contains("Sorane Visual"));
+
+        let oscal_pos = md.find("oscal").unwrap();
+        let oscal_hover = build_hover_markdown(md, oscal_pos).expect("oscal hover");
+        assert!(oscal_hover.1.contains("OSCAL"), "{}", oscal_hover.1);
+        assert!(oscal_hover.1.contains("preview"), "{}", oscal_hover.1);
+
+        let arazzo_pos = md.find("arazzo").unwrap();
+        let arazzo_hover = build_hover_markdown(md, arazzo_pos).expect("arazzo hover");
+        assert!(arazzo_hover.1.contains("layout=diagram"), "{}", arazzo_hover.1);
+
+        let regex_pos = md.find("regex").unwrap();
+        let regex_hover = build_hover_markdown(md, regex_pos).expect("regex hover");
+        assert!(
+            regex_hover.1.to_ascii_lowercase().contains("regular expression")
+                && regex_hover.1.contains("railroad"),
+            "{}",
+            regex_hover.1
+        );
     }
 
     #[test]
-    fn lint_diagnostics_flag_broken_internal_anchor() {
+    fn fence_completions_replace_prefix_for_all_v05_specs_and_attributes() {
+        let src1 = "# Doc\n\n```osc";
+        let items1 = build_fence_completions(src1, src1.len());
+        let oscal = items1
+            .iter()
+            .find(|i| i.label == "oscal preview")
+            .expect("expected oscal preview completion");
+        match oscal.text_edit.as_ref().expect("expected text_edit") {
+            CompletionTextEdit::Edit(edit) => {
+                assert_eq!(edit.new_text, "oscal preview");
+                assert_eq!(edit.range.start, Position::new(2, 3));
+                assert_eq!(edit.range.end, Position::new(2, 6));
+            }
+            other => panic!("unexpected text_edit: {other:?}"),
+        }
+
+        let src2 = "```arazzo preview lay";
+        let items2 = build_fence_completions(src2, src2.len());
+        let layout_diag = items2
+            .iter()
+            .find(|i| i.label == "layout=diagram")
+            .expect("expected layout=diagram attribute completion");
+        match layout_diag.text_edit.as_ref().expect("expected text_edit") {
+            CompletionTextEdit::Edit(edit) => {
+                assert_eq!(edit.range.start, Position::new(0, 18));
+                assert_eq!(edit.range.end, Position::new(0, 21));
+            }
+            other => panic!("unexpected text_edit: {other:?}"),
+        }
+
+        let inside_closed = "```rust\nlet x = 1;\n```\n";
+        assert!(build_fence_completions(inside_closed, inside_closed.len()).is_empty());
+
+        let inside_open = "```rust\n```";
+        assert!(build_fence_completions(inside_open, inside_open.len()).is_empty());
+    }
+
+    #[test]
+    fn lint_diagnostics_flag_broken_anchor_and_domain_profiles() {
         let md = "# Title\n\nSee [Missing](#does-not-exist).\n";
         let diags = collect_lint_diagnostics(md);
         assert!(
             !diags.is_empty(),
             "expected sorane-mark lint diagnostic for broken anchor"
+        );
+
+        let gov_md = "---\nlint_profile: gov-accessible\n---\n\nVisit https://example.gov/bare\n";
+        let gov_diags = collect_lint_diagnostics_with_profile(gov_md, Some("policy.md"));
+        assert!(
+            gov_diags
+                .iter()
+                .any(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "missing-document-lang" || c == "bare-url-link")),
+            "expected gov-accessible profile diagnostics, got {gov_diags:#?}"
+        );
+
+        let skill_md = "# My Skill\n\nNo frontmatter or metadata.\n";
+        let skill_diags = collect_lint_diagnostics_with_profile(skill_md, Some("/tmp/SKILL.md"));
+        assert!(
+            skill_diags
+                .iter()
+                .any(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "skill-missing-front-matter")),
+            "expected agent-skill diagnostics for SKILL.md, got {skill_diags:#?}"
+        );
+
+        let madr_md = "---\nlint_profile: madr\n---\n\n# Decision\n\n## Details\n";
+        let madr_diags = collect_lint_diagnostics_with_profile(madr_md, Some("0001-adr.md"));
+        assert!(
+            madr_diags
+                .iter()
+                .any(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "madr-missing-status")),
+            "expected madr diagnostics, got {madr_diags:#?}"
         );
     }
 }

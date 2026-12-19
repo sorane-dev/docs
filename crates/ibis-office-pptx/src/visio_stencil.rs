@@ -1805,7 +1805,13 @@ pub(crate) fn render_stencil_pane(editor: &BaseEditor, cx: &mut Context<BaseEdit
                             directories: false,
                             multiple: false,
                             prompt: None,
-                            extensions: vec!["vssx".into()],
+                            filters: vec![
+                                gpui_kit::PathFilter {
+                                    label: "Visio Stencil".into(),
+                                    extensions: vec!["vssx".into()],
+                                },
+                                crate::shell::open_filters::all_files_filter(),
+                            ],
                         });
                         cx.spawn(async move |this, cx| {
                             if let Ok(Ok(Some(paths))) = rx.await

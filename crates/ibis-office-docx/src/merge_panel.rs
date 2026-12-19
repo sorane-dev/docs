@@ -203,7 +203,7 @@ impl BaseEditor {
             state.helper = Default::default();
         }
         self.watch_merge_inputs(window,cx);
-        self.sidebar_open = true;
+        self.promote_right_pane("merge_panel");
         cx.notify();
     }
 
@@ -281,9 +281,30 @@ impl BaseEditor {
 
     /// 宛先の選択: the records of a CSV, TSV, text or Excel file (its first sheet, the first row the field names).
     pub(crate) fn pick_merge_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let filters = crate::shell::open_filters::subset_filters(
+            "file.open-filter.subset.mail-merge",
+            ibis_formats::document_types::PickerSubset::MailMergeSources,
+        );
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                filters,
+                multiple: false,
+                prompt: Some(crate::shell::i18n::text("merge.flow.load")),
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else { return };
+                let Some(path) = paths.into_iter().next() else { return };
+                this.update_in(cx, |this, window, cx| this.read_merge_file(&path, window, cx)).ok();
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
         self.pick_file_bytes(
             Some(crate::shell::i18n::text("merge.flow.load")),
-            vec!["xlsx".into(), "csv".into(), "tsv".into(), "xls".into(), "xlsm".into()],
+            filters.into_iter().flat_map(|f| f.extensions).collect(),
             window,
             cx,
             |this, name, bytes, window, cx| this.read_merge_bytes(&name, &bytes, window, cx),
@@ -838,7 +859,7 @@ impl BaseEditor {
     pub(crate) fn save_merged_separately(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(not(target_family = "wasm"))]
         {
-            let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, extensions: Vec::new(), multiple: false, prompt: None });
+            let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, filters: Vec::new(), multiple: false, prompt: None });
             cx.spawn_in(window, async move |this, cx| {
                 let Ok(Ok(Some(paths))) = picked.await else { return };
                 let Some(directory) = paths.into_iter().next() else { return };
@@ -1002,7 +1023,7 @@ impl BaseEditor {
             .map_err(|e| e.to_string())?
             .filter_map(Result::ok)
             .map(|e| e.path())
-            .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")))
+            .find(|p| ibis_formats::document_types::path_has_ext(p, ibis_formats::document_types::EXT_PDF))
             .ok_or_else(|| "Could not find exported PDF".to_string())?;
         let data = std::fs::read(&made).map_err(|e| e.to_string())?;
         crate::shell::save::write_replacing(pdf_path, &data).map_err(|e| e.to_string())?;

@@ -1475,15 +1475,15 @@ pub fn converse_pieces(frame: &Frame) -> Vec<super::chat::Piece> {
             }
             if let Some(tool_input) = value.pointer("/delta/toolUse/input") {
                 if let Some(input) = tool_input.as_str() {
-                    out.push(Piece::Call { index, id: None, name: None, args: input.to_string() });
+                    out.push(Piece::Call { index, id: None, name: None, args: input.to_string(), thought_signature: None });
                 } else if tool_input.is_object() {
-                    out.push(Piece::Call { index, id: None, name: None, args: tool_input.to_string() });
+                    out.push(Piece::Call { index, id: None, name: None, args: tool_input.to_string(), thought_signature: None });
                 }
             }
             out
         }
         "contentBlockStart" => match value.pointer("/start/toolUse") {
-            Some(tool) => vec![Piece::Call { index, id: tool.get("toolUseId").and_then(|t| t.as_str()).map(str::to_string), name: tool.get("name").and_then(|t| t.as_str()).map(str::to_string), args: String::new() }],
+            Some(tool) => vec![Piece::Call { index, id: tool.get("toolUseId").and_then(|t| t.as_str()).map(str::to_string), name: tool.get("name").and_then(|t| t.as_str()).map(str::to_string), args: String::new(), thought_signature: None }],
             None => Vec::new(),
         },
         "messageStop" => match value.get("stopReason").and_then(|s| s.as_str()) {
@@ -2551,7 +2551,7 @@ sso_region = ap-northeast-1
         };
         assert_eq!(
             converse_pieces(&obj_delta),
-            vec![Piece::Call { index: 2, id: None, name: None, args: r#"{"sheet":"S1"}"#.into() }]
+            vec![Piece::Call { index: 2, id: None, name: None, args: r#"{"sheet":"S1"}"#.into(), thought_signature: None }]
         );
     }
 

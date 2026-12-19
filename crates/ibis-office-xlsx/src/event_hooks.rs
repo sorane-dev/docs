@@ -87,6 +87,7 @@ impl BaseEditor {
                 cx.notify();
             } else if let Some(state) = self.sheet_state_mut() {
                 state.cell_drag = false;
+                state.drag_lines = Default::default();
                 state.deselect_drag = None;
             }
             return true;
@@ -164,6 +165,7 @@ impl BaseEditor {
             && state.cell_drag
         {
             state.cell_drag = false;
+            state.drag_lines = Default::default();
             state.deselect_drag = None;
             { cx.notify(); return true; }
         }

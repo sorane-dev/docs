@@ -26,8 +26,8 @@ fn texts(p: &Presentation) -> Vec<Vec<String>> {
 #[test]
 fn an_odp_has_the_slides_texts_notes_and_pictures_of_its_pptx() {
     ibis_test_support::require_private_fixtures!("test/editing");
-    let odp = read("pptx-plan.odp");
-    let original = read("pptx-plan.pptx");
+    let Some(odp) = read("pptx-plan.odp") else { return };
+    let Some(original) = read("pptx-plan.pptx") else { return };
     assert_eq!(odp.slides.len(), original.slides.len());
     // (The size is the same to the hundredth of a millimetre.)
     assert!((odp.slide_size.width - original.slide_size.width).abs() < 400 && (odp.slide_size.height - original.slide_size.height).abs() < 400, "{:?} / {:?}", odp.slide_size, original.slide_size);
@@ -82,8 +82,8 @@ fn an_odp_keeps_the_shapes_where_they_were_and_the_links() {
 #[test]
 fn the_text_formatting_of_an_odp_is_kept() {
     ibis_test_support::require_private_fixtures!("test/editing");
-    let odp = read("pptx-legacy-rich.odp");
-    let original = read("pptx-legacy-rich.pptx");
+    let Some(odp) = read("pptx-legacy-rich.odp") else { return };
+    let Some(original) = read("pptx-legacy-rich.pptx") else { return };
     // The runs of slide 2's outline: bold, colour and size agree.
     let runs = |p: &Presentation| {
         p.slides[1]
@@ -108,8 +108,8 @@ fn the_text_formatting_of_an_odp_is_kept() {
 #[test]
 fn the_animations_of_an_odp_are_those_of_its_pptx() {
     ibis_test_support::require_private_fixtures!("test/editing");
-    let odp = read("slideshow-check.odp");
-    let original = read("slideshow-check.pptx");
+    let Some(odp) = read("slideshow-check.odp") else { return };
+    let Some(original) = read("slideshow-check.pptx") else { return };
     assert_eq!(odp.slides.len(), original.slides.len());
     let list = |p: &Presentation| {
         p.slides

@@ -108,10 +108,13 @@ impl BaseEditor {
             self.web_pdf_deliver(purpose, stem, made, window, cx);
             return;
         }
-        let job = match with_format!(self, pdf_job(self, printing)) {
+        let mut job = match with_format!(self, pdf_job(self, printing)) {
             Ok(job) => job,
             Err(error) => return failed(self, &error, cx),
         };
+        if !printing && job.format == "pdf" {
+            job.format = crate::settings_dialog::export_pdf_standard();
+        }
         let extra = with_format!(self, export_args(self));
         let (stem, ext) = self.name_parts();
         let file_name = format!("{stem}.{ext}");

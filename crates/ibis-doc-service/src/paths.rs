@@ -8,9 +8,6 @@ use std::path::{Path, PathBuf};
 
 use crate::error::ToolError;
 
-/// The extensions of the documents that are opened and saved.
-pub const DOCUMENT_EXTENSIONS: &[&str] = &["docx", "docm", "dotx", "xlsx", "xlsm", "pptx", "pptm"];
-
 fn extension_of(path: &Path) -> String {
     path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
 }
@@ -352,15 +349,15 @@ mod tests {
         let allow = super::canonical_dirs(&[allowed.path().to_path_buf()]);
         let link = allowed.path().join("out.docx");
         std::os::unix::fs::symlink(outside.path().join("escaped.docx"), &link).unwrap();
-        let err = super::resolve(&allow, &link.to_string_lossy(), super::DOCUMENT_EXTENSIONS, false).unwrap_err();
+        let err = super::resolve(&allow, &link.to_string_lossy(), ibis_formats::document_types::OPENABLE_EXTENSIONS, false).unwrap_err();
         assert_eq!(err.code, "not_allowed_path");
         let dir_link = allowed.path().join("outdir");
         std::os::unix::fs::symlink(outside.path().join("escaped"), &dir_link).unwrap();
         assert_eq!(super::resolve_output_dir(&allow, &dir_link.to_string_lossy()).unwrap_err().code, "not_allowed_path");
-        assert_eq!(super::locate(&allow, None, "out.docx", super::DOCUMENT_EXTENSIONS, false).err().map(|e| e.code), Some("not_allowed_path"));
+        assert_eq!(super::locate(&allow, None, "out.docx", ibis_formats::document_types::OPENABLE_EXTENSIONS, false).err().map(|e| e.code), Some("not_allowed_path"));
         // A plain new file next to it is still fine.
         let fresh = allowed.path().join("new.docx");
-        assert!(super::resolve(&allow, &fresh.to_string_lossy(), super::DOCUMENT_EXTENSIONS, false).is_ok());
+        assert!(super::resolve(&allow, &fresh.to_string_lossy(), ibis_formats::document_types::OPENABLE_EXTENSIONS, false).is_ok());
         assert!(!outside.path().join("escaped.docx").exists());
     }
 

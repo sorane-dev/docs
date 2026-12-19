@@ -6,8 +6,11 @@
 //! artifact are verified before the inherited replacement logic is entered.
 //! See docs/sorane-desktop-updates.md for activation gates and limitations.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use gpui_kit::{App, AsyncApp, ClipboardItem, PromptButton, PromptLevel};
@@ -148,7 +151,7 @@ pub fn reveal_log(cx: &mut App) {
 // ---- Start-up ----------------------------------------------------------
 
 /// What the background check found.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Found {
     /// This copy is the latest.
     Nothing,
@@ -160,6 +163,79 @@ enum Found {
     /// A newer version exists, but this copy requires manual installation.
     Manual { version: String, kind: ManualKind },
 }
+
+struct FlightSlot {
+    result: Mutex<Option<Found>>,
+    ready: Condvar,
+}
+
+/// Coalesces overlapping update checks in this process so `background_check`, `check_now` and rapid repeat calls share
+/// one network check / download instead of racing on the same update folder (#433).
+struct SingleFlight {
+    active: Mutex<Option<Arc<FlightSlot>>>,
+}
+
+impl SingleFlight {
+    const fn new() -> Self {
+        Self { active: Mutex::new(None) }
+    }
+
+    fn run(&self, work: impl FnOnce() -> Found) -> Found {
+        enum Role {
+            Leader(Arc<FlightSlot>),
+            Follower(Arc<FlightSlot>),
+        }
+        let role = {
+            let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(slot) = active.as_ref() {
+                Role::Follower(Arc::clone(slot))
+            } else {
+                let slot = Arc::new(FlightSlot { result: Mutex::new(None), ready: Condvar::new() });
+                *active = Some(Arc::clone(&slot));
+                Role::Leader(slot)
+            }
+        };
+        match role {
+            Role::Follower(slot) => {
+                let mut res = slot.result.lock().unwrap_or_else(|e| e.into_inner());
+                while res.is_none() {
+                    res = slot.ready.wait(res).unwrap_or_else(|e| e.into_inner());
+                }
+                res.clone().unwrap_or(Found::Failed)
+            }
+            Role::Leader(slot) => {
+                // Drop guard clears the active slot and wakes followers even if `work` panics.
+                struct Finish<'a> {
+                    flight: &'a SingleFlight,
+                    slot: Arc<FlightSlot>,
+                    result: Option<Found>,
+                }
+                impl Drop for Finish<'_> {
+                    fn drop(&mut self) {
+                        let outcome = self.result.take().unwrap_or(Found::Failed);
+                        {
+                            let mut res = self.slot.result.lock().unwrap_or_else(|e| e.into_inner());
+                            *res = Some(outcome);
+                        }
+                        {
+                            let mut active = self.flight.active.lock().unwrap_or_else(|e| e.into_inner());
+                            if active.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &self.slot)) {
+                                *active = None;
+                            }
+                        }
+                        self.slot.ready.notify_all();
+                    }
+                }
+                let mut finish = Finish { flight: self, slot, result: None };
+                let found = work();
+                finish.result = Some(found.clone());
+                found
+            }
+        }
+    }
+}
+
+static CHECK_FLIGHT: SingleFlight = SingleFlight::new();
 
 thread_local! {
     /// The newer version the start-up check found (kept for the About window's 「新しいバージョンがあります。」 button, which asks
@@ -301,15 +377,22 @@ pub fn check_now(cx: &mut App) {
         if CHECKING.with(|c| c.replace(true)) {
             return;
         }
+        // Advance the UI check epoch so any in-flight `background_check` knows the user's check took ownership of the prompt.
+        CHECK_EPOCH.with(|e| e.set(e.get().wrapping_add(1)));
         cx.spawn(async move |cx: &mut AsyncApp| {
             // A version the start-up check found and downloaded is asked about at once.
             let known = AVAILABLE.with(|a| a.borrow().clone());
             let found = match known {
                 Some(found @ (Found::Ready { .. } | Found::Manual { .. })) => found,
-                _ => cx.background_executor().spawn(async { check() }).await,
+                _ => {
+                    let found = cx.background_executor().spawn(async { check() }).await;
+                    LAST_BACKGROUND.with(|l| l.set(Some(crate::clock::unix_millis())));
+                    found
+                }
             };
             if matches!(found, Found::Ready { .. } | Found::Manual { .. }) {
                 AVAILABLE.with(|a| *a.borrow_mut() = Some(found.clone()));
+                cx.update(|cx| cx.refresh_windows());
             }
             match found {
         Found::Ready { version, zip, artifact } => offer(cx, version, zip, artifact, true).await,
@@ -345,6 +428,8 @@ thread_local! {
     static BACKGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When the last background check was started (`clock::unix_millis`).
     static LAST_BACKGROUND: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// Incremented whenever `check_now` takes over, so an overlapping `background_check` does not show a duplicate prompt.
+    static CHECK_EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn background_check(cx: &mut App, ask: bool, delay: Duration) {
@@ -357,19 +442,24 @@ fn background_check(cx: &mut App, ask: bool, delay: Duration) {
     #[allow(unreachable_code)]
     {
         let now = crate::clock::unix_millis();
-        // A newer version is already known; or the check was made lately, or is running (a start window opened at launch).
-        if available_version().is_some() || BACKGROUND.with(|b| b.get()) {
+        // A newer version is already known; or a check (background or user-initiated) was made lately or is running.
+        if available_version().is_some() || BACKGROUND.with(|b| b.get()) || CHECKING.with(|c| c.get()) {
             return;
         }
         if LAST_BACKGROUND.with(|l| l.get()).is_some_and(|last| now.saturating_sub(last) < RECHECK_MILLIS) {
             return;
         }
+        let epoch = CHECK_EPOCH.with(|e| e.get());
         BACKGROUND.with(|b| b.set(true));
         LAST_BACKGROUND.with(|l| l.set(Some(now)));
         cx.spawn(async move |cx: &mut AsyncApp| {
             if !delay.is_zero() {
                 // Not while the app is starting.
                 cx.background_executor().timer(delay).await;
+                if available_version().is_some() || CHECKING.with(|c| c.get()) || CHECK_EPOCH.with(|e| e.get()) != epoch {
+                    BACKGROUND.with(|b| b.set(false));
+                    return;
+                }
             }
             let found = cx.background_executor().spawn(async { check() }).await;
             BACKGROUND.with(|b| b.set(false));
@@ -378,7 +468,8 @@ fn background_check(cx: &mut App, ask: bool, delay: Duration) {
                 // The start window shows its button.
                 cx.update(|cx| cx.refresh_windows());
             }
-            if !ask {
+            // If `check_now` joined this same flight, it owns presenting the single prompt to the user.
+            if !ask || CHECKING.with(|c| c.get()) || CHECK_EPOCH.with(|e| e.get()) != epoch {
                 return;
             }
             match found {
@@ -410,8 +501,16 @@ fn signed_artifact_target(os: &str, arch: &str) -> Option<&'static str> {
     }
 }
 
-/// The steps up to the downloaded zip (run off the main thread).
+/// The steps up to the downloaded zip (run off the main thread), coalesced across overlapping callers in this process.
 fn check() -> Found {
+    run_check_with(|| installed_copy().map(|_| ()))
+}
+
+fn run_check_with(install_ok: impl FnOnce() -> Result<(), String>) -> Found {
+    CHECK_FLIGHT.run(|| check_inner(install_ok))
+}
+
+fn check_inner(install_ok: impl FnOnce() -> Result<(), String>) -> Found {
     cleanup_old_files();
     clear_attempts_if_updated();
 
@@ -440,7 +539,7 @@ fn check() -> Found {
         log.info("check", &format!("{MAX_ATTEMPTS} attempts at {latest} did not end in it running: no more offers"));
         return Found::Manual { version: latest, kind: ManualKind::Other };
     }
-    if let Err(reason) = installed_copy().map(|_| ()) {
+    if let Err(reason) = install_ok() {
         log.fail("check", &format!("this copy cannot update itself: {reason}"));
         return unusable_copy(&latest, &reason);
     }
@@ -681,6 +780,7 @@ pub(crate) fn sha256_of(file: &Path) -> Result<String, String> {
     }
     Ok(hex)
 }
+
 
 
 
@@ -952,7 +1052,10 @@ fn start_updater(log: &Log, version: &str, unpacked: &Unpacked, _artifact: Optio
 
 #[cfg(test)]
 mod tests {
-    use super::decode_hex;
+    use super::*;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn hex_requires_exact_length_and_valid_digits() {
         assert_eq!(decode_hex::<2>("00ff"), Some([0, 255]));
@@ -963,12 +1066,38 @@ mod tests {
 
     #[test]
     fn updates_require_a_supported_artifact_target() {
-        use super::signed_artifact_target;
         assert_eq!(signed_artifact_target("windows", "x86_64"), Some("windows-x64"));
         assert_eq!(signed_artifact_target("windows", "aarch64"), None);
         assert_eq!(signed_artifact_target("macos", "aarch64"), Some("macos-arm64"));
         assert_eq!(signed_artifact_target("macos", "x86_64"), Some("macos-x64"));
         assert_eq!(signed_artifact_target("linux", "x86_64"), Some("linux-x64-appimage"));
         assert_eq!(signed_artifact_target("linux", "aarch64"), Some("linux-arm64-appimage"));
+    }
+
+    #[test]
+    fn unusable_copy_classification_and_settings_toggle() {
+        let _env_lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_check = settings::get(CHECK_KEY);
+        let prev_attempt = settings::get(ATTEMPT_KEY);
+
+        settings::set(CHECK_KEY, "0");
+        assert!(!check_enabled());
+        settings::set(CHECK_KEY, "1");
+        assert!(check_enabled());
+
+        settings::set(ATTEMPT_KEY, "");
+        assert_eq!(attempts("99.0.10"), 0);
+        count_attempt("99.0.10");
+        assert_eq!(attempts("99.0.10"), 1);
+        count_attempt("99.0.10");
+        assert_eq!(attempts("99.0.10"), MAX_ATTEMPTS);
+
+        assert!(matches!(unusable_copy("99.0.10", "running from macOS's App Translocation"), Found::Manual { kind: ManualKind::Translocated, .. }));
+        assert!(matches!(unusable_copy("99.0.10", "a Flatpak (it is updated ...)"), Found::Manual { kind: ManualKind::Flatpak, .. }));
+        assert!(matches!(unusable_copy("99.0.10", "a build run from the source tree"), Found::Manual { kind: ManualKind::Source, .. }));
+        assert!(matches!(unusable_copy("99.0.10", "C:\\Program Files\\ibisOffice is not writable"), Found::Manual { kind: ManualKind::Other, .. }));
+
+        settings::set(CHECK_KEY, prev_check.as_deref().unwrap_or("1"));
+        settings::set(ATTEMPT_KEY, prev_attempt.as_deref().unwrap_or(""));
     }
 }

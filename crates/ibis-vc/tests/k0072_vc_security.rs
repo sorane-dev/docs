@@ -295,7 +295,16 @@ fn mdoc_and_cbor_reject_structural_tampering() {
     {
         *v = CborValue::Text("org.example.tampered".into());
     }
-    assert!(parse_mdoc_bytes(&encode_cbor(&CborValue::Map(root_map)), Some(&issuer_jwk)).is_err());
+    assert!(
+        verify_mdoc(&base64url_encode(&encode_cbor(&CborValue::Map(root_map))), &Expectation {
+            issuer_jwk_json: Some(&issuer_jwk),
+            now: 1_780_239_600,
+            ..Expectation::default()
+        })
+        .unwrap()
+        .failures
+        .contains(&VerifyFailure::DocumentType)
+    );
 
     // 4. Untagged IssuerSignedItem (missing Tag 24) rejected.
     let root = decode_cbor(&out.device_response_all).unwrap();
@@ -407,7 +416,7 @@ fn verify_mdoc_enforces_validity_offsets_key_and_kb() {
     );
 
     let expired = Expectation {
-        now: 1_780_326_000,
+        now: 1_780_326_001,
         ..ok_expect.clone()
     };
     assert_eq!(
@@ -457,7 +466,7 @@ fn verify_mdoc_enforces_validity_offsets_key_and_kb() {
         verify_mdoc(&bad_date_out.base64url_all, &ok_expect)
             .unwrap()
             .failures
-            .contains(&VerifyFailure::NotYetValid)
+            .contains(&VerifyFailure::ValidityForm)
     );
 }
 
@@ -586,7 +595,7 @@ fn sd_jwt_rfc9901_and_jwk_hardening() {
     )
     .unwrap();
     assert!(float_verify.failures.contains(&VerifyFailure::Expired));
-    assert!(float_verify.failures.contains(&VerifyFailure::NotYetValid));
+    assert!(float_verify.failures.contains(&VerifyFailure::ValidityForm));
 
     // Compact framing rejections.
     assert!(parse_sd_jwt(&issued.issuer_jwt, Some(&issuer_jwk)).is_err());

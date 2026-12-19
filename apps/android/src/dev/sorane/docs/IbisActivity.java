@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.media.AudioAttributes;
@@ -38,6 +39,7 @@ import android.text.InputType;
 import android.util.Base64;
 import android.util.Log;
 import android.view.KeyEvent;
+import android.view.PointerIcon;
 import android.view.View;
 import android.view.Window;
 import android.view.inputmethod.BaseInputConnection;
@@ -133,6 +135,9 @@ public class IbisActivity extends NativeActivity {
     public static native void nativeOnSpeechEvent(String eventJson);
 
     public static native void nativeOnLocalAssistantResult(long id, boolean success, String text);
+    public static native void nativeOnAppearanceChanged(boolean isDark);
+    public static native void nativeOnMultiWindowChanged(boolean inMultiWindow);
+    public static native void nativeOnDensityChanged(float density);
 
     public void runLocalAssistant(long id, String prompt) {
         runOnUiThread(() -> {
@@ -233,9 +238,50 @@ public class IbisActivity extends NativeActivity {
             uri = pendingOpenUri;
             pendingOpenUri = null;
         }
+        Configuration config = getResources().getConfiguration();
+        boolean isDark = (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        nativeOnAppearanceChanged(isDark);
+        nativeOnMultiWindowChanged(isInMultiWindowMode());
+        nativeOnDensityChanged(getResources().getDisplayMetrics().density);
         if (uri != null) {
             dispatchOpenUri(uri);
         }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (nativeReady) {
+            boolean isDark = (newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+            nativeOnAppearanceChanged(isDark);
+            nativeOnDensityChanged(getResources().getDisplayMetrics().density);
+        }
+    }
+
+    @Override
+    public void onMultiWindowModeChanged(boolean isInMultiWindowMode, Configuration newConfig) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig);
+        if (nativeReady) {
+            nativeOnMultiWindowChanged(isInMultiWindowMode);
+        }
+    }
+
+    public void setPointerIcon(final int iconType) {
+        runOnUiThread(() -> {
+            Window window = getWindow();
+            View decor = window != null ? window.getDecorView() : null;
+            if (decor != null) {
+                decor.setPointerIcon(PointerIcon.getSystemIcon(this, iconType));
+            }
+        });
+    }
+
+    public void setWindowTitle(final String title) {
+        runOnUiThread(() -> {
+            if (title != null) {
+                setTitle(title);
+            }
+        });
     }
 
     private void handleOpenIntent(Intent intent) {

@@ -28,7 +28,7 @@ use std::sync::Arc;
 use ibis_doc_model::Presentation;
 use ibis_formats::{CsvProgressiveChunk, Error, Opened, Source};
 
-pub use odp::to_pptx as odp_to_pptx;
+pub use odp::{to_pptx as odp_to_pptx, to_pptx_for_locale as odp_to_pptx_for_locale};
 pub use odt::{export_docx_to_odt, export_odt, export_odt_with_media, import_odt, import_odt_to_docx_bytes, is_odt, odt_unkept};
 
 /// The document type carried by an OpenDocument package.
@@ -73,9 +73,19 @@ pub fn write_odp(presentation: &Presentation) -> Result<Vec<u8>, Error> {
     odp_write::write(presentation)
 }
 
+/// What a presentation has that `write_odp` does not keep, as keys (`pptx.odp-unkept.<key>`).
+pub fn odp_unkept(presentation: &Presentation) -> Vec<&'static str> {
+    odp_write::unkept(presentation)
+}
+
 /// The workbook as an OpenDocument spreadsheet (`.ods`).
 pub fn write_ods(presentation: &Presentation) -> Result<Vec<u8>, Error> {
     ods_write::write(presentation)
+}
+
+/// What a workbook has that `write_ods` does not keep, as keys (`xlsx.ods-unkept.<key>`).
+pub fn ods_unkept(presentation: &Presentation) -> Vec<&'static str> {
+    ods_write::unkept(presentation)
 }
 
 /// The workbook as an OpenDocument spreadsheet, its charts' series reading the cells they read in the file `source` was
@@ -84,9 +94,26 @@ pub fn write_ods_with_source(presentation: &Presentation, source: &Source) -> Re
     ods_write::write_with(presentation, &|id, chart| source.sheet_chart_refs(id, chart))
 }
 
-/// `data` as the OOXML package made from it when it is an OpenDocument file, else `None`.
+/// `data` as the OOXML package made from it when it is an OpenDocument file, else `None`. An ODP is read for Japanese; [`to_ooxml_for_locale`]
+/// reads it for the UI language, as [`ibis_formats::blank_file`] and [`ibis_formats::blank_file_for_locale`] make a new file.
 pub fn to_ooxml(data: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-    Format::detect(data).map(|format| format.to_ooxml(data)).transpose()
+    to_ooxml_for_locale(data, "ja")
+}
+
+/// [`to_ooxml`] for the UI language `locale` (the code the app passes to [`ibis_formats::blank_file_for_locale`]): an ODP's theme typefaces
+/// are that language's.
+pub fn to_ooxml_for_locale(data: &[u8], locale: &str) -> Result<Option<Vec<u8>>, Error> {
+    let Some(format) = Format::detect(data) else {
+        return Ok(None);
+    };
+    if is_encrypted(data) {
+        return Err(Error::new("a password-protected OpenDocument file is not supported (encryption-data in the manifest)"));
+    }
+    match format {
+        Format::Text => odt::import_odt_to_docx_bytes(data).map(Some),
+        Format::Spreadsheet => ods::to_xlsx(data).map(Some),
+        Format::Presentation => odp::to_pptx_for_locale(data, locale).map(Some),
+    }
 }
 
 /// Whether an OpenDocument file has parts encrypted with a password (its `META-INF/manifest.xml` has an `encryption-data`): they cannot be read here, and that is said, not shown as a
@@ -99,20 +126,40 @@ pub fn is_encrypted(data: &[u8]) -> bool {
     archive.read_bounded("META-INF/manifest.xml", 4 << 20).ok().flatten().is_some_and(|m| m.windows(15).any(|w| w == b"encryption-data"))
 }
 
-/// `ibis_formats::read`, for OpenDocument files too.
+/// `ibis_formats::read`, for OpenDocument files too (an ODP for Japanese: [`read_for_locale`]).
 pub fn read(data: &[u8]) -> Result<Presentation, Error> {
-    match to_ooxml(data)? {
+    read_for_locale(data, "ja")
+}
+
+/// [`read`] for the UI language `locale` (see [`to_ooxml_for_locale`]).
+pub fn read_for_locale(data: &[u8], locale: &str) -> Result<Presentation, Error> {
+    match to_ooxml_for_locale(data, locale)? {
         Some(converted) => ibis_formats::read(&converted),
         None => ibis_formats::read(data),
     }
 }
 
-/// `ibis_formats::open`, for OpenDocument files too.
+/// `ibis_formats::open`, for OpenDocument files too (an ODP for Japanese: [`open_for_locale`]).
 pub fn open(data: impl Into<Arc<[u8]>>) -> Result<Opened, Error> {
+    open_for_locale(data, "ja")
+}
+
+/// [`open`] for the UI language `locale` (see [`to_ooxml_for_locale`]).
+pub fn open_for_locale(data: impl Into<Arc<[u8]>>, locale: &str) -> Result<Opened, Error> {
     let data: Arc<[u8]> = data.into();
-    match to_ooxml(&data)? {
+    match to_ooxml_for_locale(&data, locale)? {
+        Some(converted) if odt::is_odt(&data) => ibis_formats::open(converted).map(odt::with_reader_note_paragraphs),
         Some(converted) => ibis_formats::open(converted),
         None => ibis_formats::open(data),
+    }
+}
+
+/// `ibis_formats::open_named_document`, for OpenDocument files too.
+pub fn open_named_document_for_locale(data: impl Into<Arc<[u8]>>, locale: &str) -> Result<Opened, Error> {
+    let data: Arc<[u8]> = data.into();
+    match to_ooxml_for_locale(&data, locale)? {
+        Some(converted) => ibis_formats::open_named_document(converted),
+        None => ibis_formats::open_named_document(data),
     }
 }
 
@@ -124,14 +171,27 @@ pub fn open_progressive(
     open_progressive_with(data, first_chunk_rows, None)
 }
 
-/// `ibis_formats::open_progressive_with`, for OpenDocument files too.
+/// `ibis_formats::open_progressive_with`, for OpenDocument files too (an ODP for Japanese: [`open_progressive_with_locale`]).
 pub fn open_progressive_with(
     data: impl Into<Arc<[u8]>>,
     first_chunk_rows: usize,
     csv_font: Option<&ibis_formats::csv::CsvFont>,
 ) -> Result<(Opened, Option<std::sync::mpsc::Receiver<CsvProgressiveChunk>>), Error> {
+    open_progressive_with_locale(data, first_chunk_rows, csv_font, "ja")
+}
+
+/// [`open_progressive_with`] for the UI language `locale` (see [`to_ooxml_for_locale`]).
+pub fn open_progressive_with_locale(
+    data: impl Into<Arc<[u8]>>,
+    first_chunk_rows: usize,
+    csv_font: Option<&ibis_formats::csv::CsvFont>,
+    locale: &str,
+) -> Result<(Opened, Option<std::sync::mpsc::Receiver<CsvProgressiveChunk>>), Error> {
     let data: Arc<[u8]> = data.into();
-    match to_ooxml(&data)? {
+    match to_ooxml_for_locale(&data, locale)? {
+        Some(converted) if odt::is_odt(&data) => {
+            ibis_formats::open_progressive_with(converted, first_chunk_rows, csv_font).map(|(opened, rx)| (odt::with_reader_note_paragraphs(opened), rx))
+        }
         Some(converted) => ibis_formats::open_progressive_with(converted, first_chunk_rows, csv_font),
         None => ibis_formats::open_progressive_with(data, first_chunk_rows, csv_font),
     }
@@ -146,20 +206,14 @@ pub fn open_progressive_table_with(
     ibis_formats::open_progressive_table_with(data, first_chunk_rows, csv_font)
 }
 
-/// Refuses an XML part whose elements are nested deeper than `ibis_ooxml::nesting::MAX_ELEMENT_NESTING` (GitHub issue #351: the readers follow a nest with calls inside calls and a file nested thousands
-/// deep overflowed the stack, which ends the whole program).
+/// Refuses an XML part whose nesting, per-element attributes, or total elements exceed the shared limits (GitHub issue #351, K0192).
 pub(crate) fn check_nesting(name: &str, text: &str) -> Result<(), Error> {
-    if ibis_ooxml::nesting::element_nesting_exceeds(text.as_bytes(), ibis_ooxml::nesting::MAX_ELEMENT_NESTING) {
-        return Err(Error::new(format!("{name}: 要素の入れ子が深すぎます（{} 重まで）", ibis_ooxml::nesting::MAX_ELEMENT_NESTING))); // i18n-ok
-    }
-    Ok(())
+    ibis_ooxml::nesting::check(name, text).map_err(Error::new)
 }
 
-/// A part that is read where a damaged one is no more than missing (styles, meta, an embedded chart): `None` when its elements are nested deeper than `MAX_ELEMENT_NESTING` or it is not XML. Every
-/// part of an ODF package that is read goes through `check_nesting` or this (`tests::every_xml_part_is_checked_for_nesting`), GitHub issues #350, #351.
+/// A part that is read where a damaged one is no more than missing (styles, meta, an embedded chart): `None` when it exceeds the shared XML limits or is not XML. Every
+/// part of an ODF package that is read goes through `check_nesting` or this (`tests::every_xml_part_is_checked_for_nesting`), GitHub issues #350, #351, K0192.
 pub(crate) fn parse_lenient(text: &str, allow_dtd: bool) -> Option<roxmltree::Document<'_>> {
-    if ibis_ooxml::nesting::element_nesting_exceeds(text.as_bytes(), ibis_ooxml::nesting::MAX_ELEMENT_NESTING) {
-        return None;
-    }
+    ibis_ooxml::nesting::check("odf", text).ok()?;
     roxmltree::Document::parse_with_options(text, roxmltree::ParsingOptions { allow_dtd, ..Default::default() }).ok()
 }

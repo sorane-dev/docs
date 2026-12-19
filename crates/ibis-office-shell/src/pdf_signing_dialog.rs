@@ -310,7 +310,13 @@ impl BaseEditor {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            extensions: vec!["zip".into()],
+            filters: vec![
+                gpui_kit::PathFilter {
+                    label: text("file.zip-sign"),
+                    extensions: vec!["zip".into()],
+                },
+                crate::open_filters::all_files_filter(),
+            ],
             multiple: false,
             prompt: Some(text("file.zip-sign").into()),
         });
@@ -505,6 +511,13 @@ impl BaseEditor {
     }
 
     fn save_signed_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = self
+            .path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
         let Some(state) = self.pdf_signing.as_mut().filter(|state| !state.busy) else {
             return;
         };
@@ -521,13 +534,6 @@ impl BaseEditor {
             "{base}-{}.{extension}",
             time::OffsetDateTime::now_utc().unix_timestamp()
         );
-        let directory = self
-            .path
-            .as_deref()
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
         state.busy = true;
         state.error = None;
         cx.notify();

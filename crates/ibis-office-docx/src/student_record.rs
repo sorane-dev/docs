@@ -102,7 +102,13 @@ impl BaseEditor {
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
-                extensions: vec!["json".into(), "yaml".into(), "yml".into()],
+                filters: vec![
+                    gpui_kit::PathFilter {
+                        label: text(input.label()),
+                        extensions: vec!["json".into(), "yaml".into(), "yml".into()],
+                    },
+                    crate::shell::open_filters::all_files_filter(),
+                ],
                 multiple: false,
                 prompt: Some(text(input.label())),
             });

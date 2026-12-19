@@ -101,20 +101,24 @@ fn build_pqc_plan_with_profile_yaml(
     profile_yaml: &str,
 ) -> Result<ibis_formats::Opened, String> {
     let (name, bytes) = read_verified_bom_source(source)?;
-    let profile = ibis_formats::sbom_review::LedgerProfile::from_yaml_str(profile_yaml)?;
-    let defaults = std::collections::BTreeMap::new();
-    let report = ibis_formats::sbom_review::generate_profile_ledger_xlsx((&name, &bytes), &profile, &defaults)?;
-    ibis_formats::open(report).map_err(|err| err.to_string())
+    let res = ibis_formats::sbom_review::cbom::export_cbom_plan_xlsx(
+        (&name, &bytes),
+        ("profile.yaml", profile_yaml.as_bytes()),
+        None,
+    )?;
+    ibis_formats::open(res.xlsx).map_err(|err| err.to_string())
 }
 
 fn build_cbom_check_with_profile_yaml(
     source: &crate::read_file::BomSource,
     profile_yaml: &str,
-) -> Result<(ibis_formats::Opened, ibis_formats::sbom_review::ComplianceReport), String> {
-    let (_name, bytes) = read_verified_bom_source(source)?;
-    let profile = ibis_formats::sbom_review::ComplianceProfile::from_yaml_str(profile_yaml)?;
-    let summary = ibis_formats::sbom_review::check_cbom_compliance(&bytes, &profile)?;
-    let report = ibis_formats::sbom_review::cbom_compliance_with_diff_xlsx(&bytes, None, &profile)?;
+) -> Result<(ibis_formats::Opened, ibis_formats::sbom_review::cbom::ComplianceReport), String> {
+    let (name, bytes) = read_verified_bom_source(source)?;
+    let summary = ibis_formats::sbom_review::cbom::check_cbom(
+        (&name, &bytes),
+        ("profile.yaml", profile_yaml.as_bytes()),
+    )?;
+    let report = ibis_formats::sbom_review::cbom::check_cbom_xlsx(&summary)?;
     let opened = ibis_formats::open(report).map_err(|err| err.to_string())?;
     Ok((opened, summary))
 }
@@ -181,7 +185,7 @@ pub(crate) fn new_opened(kind: ibis_formats::Kind) -> Result<ibis_formats::Opene
         let source = ibis_formats::blank_file(kind).and_then(ibis_formats::open).map_err(|e| e.to_string())?.source;
         return Ok(ibis_formats::Opened { presentation: ibis_formats::blank(kind), source, import_warning: None });
     }
-    ibis_formats::blank_file_for(kind, crate::i18n::language().is_rtl()).and_then(ibis_formats::open).map_err(|e| e.to_string())
+    ibis_formats::blank_file_for_locale(kind, crate::i18n::language().code()).and_then(ibis_formats::open).map_err(|e| e.to_string())
 }
 
 impl BaseEditor {
@@ -211,7 +215,13 @@ impl BaseEditor {
             return;
         }
         if self.has_document {
-            crate::app::open_tab_or_window_with(cx, move |editor, window, cx| editor.show_new(opened, name, window, cx));
+            if crate::window_editors::has_window_factory(cx) {
+                crate::app::open_tab_or_window_with(cx, move |editor, window, cx| editor.show_new(opened, name, window, cx));
+            } else if crate::settings::open_multiple_files_in_tabs() {
+                self.open_new_tab(opened, name, window, cx);
+            } else {
+                crate::app::open_window_with(cx, move |editor, window, cx| editor.show_new(opened, name, window, cx));
+            }
         } else {
             self.show_new(opened, name, window, cx);
         }
@@ -469,7 +479,7 @@ impl BaseEditor {
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
-                extensions: vec!["json".into()],
+                filters: crate::open_filters::extensions_filters("file.open-filter.subset.json", &[ibis_formats::document_types::EXT_JSON]),
                 multiple: false,
                 prompt: Some(crate::i18n::text("xlsx.cbom-select-new").into()),
             });
@@ -548,7 +558,7 @@ impl BaseEditor {
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
-                extensions: vec!["yaml".into(), "yml".into(), "json".into()],
+                filters: crate::open_filters::extensions_filters("file.open-filter.subset.json", &["yaml", "yml", ibis_formats::document_types::EXT_JSON]),
                 multiple: false,
                 prompt: Some(crate::i18n::text("xlsx.cbom-plan-select-profile").into()),
             });
@@ -591,7 +601,7 @@ impl BaseEditor {
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
-                extensions: vec!["yaml".into(), "yml".into(), "json".into()],
+                filters: crate::open_filters::extensions_filters("file.open-filter.subset.json", &["yaml", "yml", ibis_formats::document_types::EXT_JSON]),
                 multiple: false,
                 prompt: Some(crate::i18n::text("xlsx.cbom-check-select-profile").into()),
             });
@@ -612,11 +622,11 @@ impl BaseEditor {
                     Ok((opened, summary)) => {
                         open_generated_workbook(this, opened, window, cx);
                         let msg = if summary.passed {
-                            crate::i18n::format("xlsx.cbom-check-passed", &[("warnings", &summary.warning_count.to_string())])
+                            crate::i18n::format("xlsx.cbom-check-passed", &[("warnings", &"0")])
                         } else {
                             crate::i18n::format("xlsx.cbom-check-has-errors", &[
-                                ("errors", &summary.error_count.to_string()),
-                                ("warnings", &summary.warning_count.to_string()),
+                                ("errors", &summary.violation_count.to_string()),
+                                ("warnings", &"0"),
                             ])
                         };
                         this.set_status(msg, cx);
@@ -632,11 +642,11 @@ impl BaseEditor {
                 Ok((opened, summary)) => {
                     open_generated_workbook(self, opened, window, cx);
                     let msg = if summary.passed {
-                        crate::i18n::format("xlsx.cbom-check-passed", &[("warnings", &summary.warning_count.to_string())])
+                        crate::i18n::format("xlsx.cbom-check-passed", &[("warnings", &"0")])
                     } else {
                         crate::i18n::format("xlsx.cbom-check-has-errors", &[
-                            ("errors", &summary.error_count.to_string()),
-                            ("warnings", &summary.warning_count.to_string()),
+                            ("errors", &summary.violation_count.to_string()),
+                            ("warnings", &"0"),
                         ])
                     };
                     self.set_status(msg, cx);
@@ -656,7 +666,13 @@ impl BaseEditor {
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
-                extensions: ibis_formats::pki::EXTENSIONS.iter().map(|e| (*e).into()).collect(),
+                filters: vec![
+                    gpui_kit::PathFilter {
+                        label: crate::i18n::text("xlsx.cbom-select-artifacts"),
+                        extensions: ibis_formats::pki::EXTENSIONS.iter().map(|e| (*e).to_string()).collect(),
+                    },
+                    crate::open_filters::all_files_filter(),
+                ],
                 multiple: true,
                 prompt: Some(crate::i18n::text("xlsx.cbom-select-artifacts").into()),
             });
@@ -760,7 +776,7 @@ impl BaseEditor {
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
-                extensions: vec!["json".into()],
+                filters: crate::open_filters::extensions_filters("file.open-filter.subset.json", &[ibis_formats::document_types::EXT_JSON]),
                 multiple: false,
                 prompt: Some(crate::i18n::text(prompt_key).into()),
             });
@@ -815,7 +831,7 @@ impl BaseEditor {
         {
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
-                directories: false, extensions: Vec::new(),
+                directories: false, filters: Vec::new(),
                 multiple: false,
                 prompt: Some(crate::i18n::text("pptx.new-from-template").into()),
             });
@@ -1094,7 +1110,7 @@ impl BaseEditor {
 
     #[cfg(not(target_family = "wasm"))]
     pub fn export_foreign_docx_to(&self, path: &std::path::Path) -> Result<(), String> {
-        if !self.is_foreign_read_only() || self.jtd_gallery || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("docx"))
+        if !self.is_foreign_read_only() || self.jtd_gallery || !ibis_formats::document_types::path_has_ext(path, ibis_formats::document_types::EXT_DOCX)
             || self.path.as_deref().is_some_and(|original| crate::save::same_file(original, path)) {
             return Err(self.foreign_read_only_message().to_string());
         }
@@ -1138,6 +1154,33 @@ impl BaseEditor {
         self.ask_path(format!("{stem}.xml"), window, cx, move |this, path, _, cx| {
             let result = crate::save::write_replacing(&path, xml.as_bytes())
                 .map(|()| crate::i18n::text("file.xml2rfc-exported").to_string())
+                .map_err(|error| error.to_string());
+            this.report_written(result, cx);
+        });
+    }
+
+    /// Export the active Markdown document as edition-selected, normalized AI-Ready Markdown.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn export_markdown_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_markdown_path() { return; }
+        let Ok((_, md)) = self.live_read_markdown_source() else { return; };
+        let base_dir = self.path.as_deref().and_then(|p| p.parent());
+        let doc = match ibis_formats::markdown::export_ai_markdown_document(
+            &md,
+            &ibis_formats::markdown::AiMarkdownExportOptions {
+                base_dir,
+                ..Default::default()
+            },
+        ) {
+            Ok(doc) => doc,
+            Err(err) => return self.tell_save_failure(&err.to_string(), cx),
+        };
+        let (stem, _) = self.name_parts();
+        let tokens = doc.estimated_tokens;
+        let payload = doc.markdown;
+        self.ask_path(format!("{stem}.ai.md"), window, cx, move |this, path, _, cx| {
+            let result = crate::save::write_replacing(&path, payload.as_bytes())
+                .map(|()| format!("{} (~{tokens} tokens)", crate::i18n::text("file.ai-markdown-exported")))
                 .map_err(|error| error.to_string());
             this.report_written(result, cx);
         });
@@ -1234,10 +1277,21 @@ impl BaseEditor {
     ) {
         #[cfg(not(target_family = "wasm"))]
         {
+            let filters = if extensions.is_empty() {
+                Vec::new()
+            } else {
+                vec![
+                    gpui_kit::PathFilter {
+                        label: prompt.clone().unwrap_or_else(|| crate::i18n::text("file.open-filter.all-files")),
+                        extensions,
+                    },
+                    crate::open_filters::all_files_filter(),
+                ]
+            };
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
-                extensions,
+                filters,
                 multiple: false,
                 prompt,
             });
@@ -1468,11 +1522,18 @@ impl BaseEditor {
         }
 
         let jtd_original_path = self.foreign_source_path.clone().or_else(|| self.is_foreign_read_only().then(|| self.path.clone()).flatten());
-        let crate::format::PdfJob { bytes, slides, format, args: print_args } = with_format!(self, pdf_job(self, printing))?;
+        let job = with_format!(self, pdf_job(self, printing))?;
         let (stem, mut ext) = self.name_parts();
-        if self.is_foreign_read_only() { ext = "docx".into(); }
+        if self.is_foreign_read_only() { ext = ibis_formats::document_types::EXT_DOCX.into(); }
         let own_args = with_format!(self, export_args(self));
         let export_password = (!printing).then(|| self.protection_password.clone()).flatten();
+        let job_cli_args = job.cli_args(&own_args);
+        let crate::format::PdfJob { bytes, format, .. } = job;
+        let export_format = if !printing && format == "pdf" {
+            crate::settings_dialog::export_pdf_standard()
+        } else {
+            format
+        };
         Ok(Box::new(move || {
             let dir = ibis_doc_model::app_temp::new_work_dir("ibisoffice-export").map_err(|e| e.to_string())?;
             let _guard = TempDirGuard(dir.clone());
@@ -1482,24 +1543,27 @@ impl BaseEditor {
             std::fs::write(&file, &bytes).map_err(|e| e.to_string())?;
             let program = export_program()?;
             let mut cmd = std::process::Command::new(program);
-            cmd.args(["--export", format, "--out-dir"]).arg(&out);
-            if let Some(args) = &print_args {
-                cmd.args(args);
-            } else if let Some(slides) = &slides {
-                let list = slides.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",");
-                cmd.args(["--range", &list]);
-            }
-            cmd.args(&own_args);
+            cmd.args(["--export", export_format, "--out-dir"]).arg(&out);
+            cmd.args(&job_cli_args);
             cmd.arg(&file);
-            let status = crate::save::run_export_program(&mut cmd).map_err(|e| e.to_string())?;
+            let (status, stderr) = crate::save::run_export_program_with_stderr(&mut cmd).map_err(|e| e.to_string())?;
             if !status.success() {
+                let detail: String = stderr
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty() && !l.starts_with("ibisOffice timing:"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !detail.is_empty() {
+                    return Err(detail);
+                }
                 return Err(crate::i18n::format("file.pdf-exit", &[("status", &status)]));
             }
             let made = std::fs::read_dir(&out)
                 .map_err(|e| e.to_string())?
                 .filter_map(Result::ok)
                 .map(|e| e.path())
-                .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")))
+                .find(|p| ibis_formats::document_types::path_has_ext(p, ibis_formats::document_types::EXT_PDF))
                 .ok_or(crate::i18n::text("_shell.could-not-create-the-pdf").to_string())?;
             let mut data = std::fs::read(&made).map_err(|e| e.to_string())?;
             // Preserve password protection on PDF export (avoid silent plaintext downgrade).
@@ -1599,7 +1663,7 @@ impl BaseEditor {
         let standard_original_path = self.standard_source_path.clone();
         let bytes = self.current_bytes()?;
         let (stem, mut ext) = self.name_parts();
-        if self.is_foreign_read_only() { ext = "docx".into(); }
+        if self.is_foreign_read_only() { ext = ibis_formats::document_types::EXT_DOCX.into(); }
         let own_args = with_format!(self, export_args(self));
         let use_slide_size = self.kind() == ibis_formats::Kind::Presentation;
         let read_only_message = self.foreign_read_only_message().to_string();
@@ -2229,17 +2293,9 @@ impl BaseEditor {
         #[cfg(not(target_family = "wasm"))]
         {
             let (stem, extension) = self.name_parts();
-            let plain = match extension.to_ascii_lowercase().as_str() {
-                "xlsm" => "xlsx",
-                "xltm" => "xltx",
-                "docm" => "docx",
-                "dotm" => "dotx",
-                "pptm" => "pptx",
-                "ppsm" => "ppsx",
-                "potm" => "potx",
-                other => if other.is_empty() { "xlsx" } else { other },
-            }
-            .to_string();
+            let plain = ibis_formats::document_types::macro_free_extension(&extension)
+                .unwrap_or_else(|| if extension.is_empty() { ibis_formats::document_types::EXT_XLSX } else { extension.as_str() })
+                .to_string();
             self.ask_path(format!("{stem}.{plain}"), window, cx, |this, path, window, cx| {
                 let source = match this.source.clone() {
                     Some(s) => s,
@@ -2447,26 +2503,6 @@ pub fn running_under_test() -> bool {
     crate::external::running_under_test()
 }
 
-#[cfg(all(test, not(target_family = "wasm")))]
-mod running_under_test_tests {
-    use crate::external::is_test_program_name as is_test_binary_name;
-
-    #[test]
-    fn the_app_is_not_a_test_binary_whatever_file_it_opens() {
-        // The program's name is the app's; its arguments (a file named latest.docx, a folder named test) are not looked at.
-        for name in ["ibisOffice.exe", "ibisOffice", "ibisOffice-debug.exe"] {
-            assert!(!is_test_binary_name(name), "{name}");
-        }
-    }
-
-    #[test]
-    fn test_binaries_are_told_by_their_name() {
-        for name in ["ibis_office_app-0123456789abcdef.exe", "scenarios-0123456789abcdef", "clock_rule-1a2b3c.exe"] {
-            assert!(is_test_binary_name(name), "{name}");
-        }
-    }
-}
-
 /// Open a PDF in the system's PDF viewer (printing on Windows and Linux; macOS prints through Preview instead).
 #[cfg(all(not(target_os = "macos"), not(target_family = "wasm")))]
 pub fn open_pdf_in_default_app(pdf: &std::path::Path, cx: &mut App) -> Result<(), String> {
@@ -2500,6 +2536,7 @@ pub fn set_scenario_exporter(exporter: &'static std::path::Path) {
 #[cfg(not(target_family = "wasm"))]
 const GIF_COLOUR_SPEED: i32 = 10;
 
+/// The program that exports, started with `--export`: the app itself, whatever the user named it; for a test program the ibisOffice built beside it.
 #[cfg(not(target_family = "wasm"))]
 pub fn export_program() -> Result<std::path::PathBuf, String> {
     #[cfg(feature = "scenarios")]
@@ -2507,35 +2544,27 @@ pub fn export_program() -> Result<std::path::PathBuf, String> {
         return Ok(exporter.to_path_buf());
     }
     let current = std::env::current_exe().map_err(|e| e.to_string())?;
-    let file_name = current.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if file_name.starts_with("ibisOffice") && !file_name.contains("test") {
-        return Ok(current);
+    export_program_from(&current, crate::external::is_test_program())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn export_program_from(current: &std::path::Path, test_program: bool) -> Result<std::path::PathBuf, String> {
+    if !test_program {
+        return Ok(current.to_path_buf());
     }
-    if let Some(dir) = current.parent() {
-        for name in ["ibisOffice", "ibisOffice.exe"] {
-            let c1 = dir.join(name);
-            if c1.exists() {
-                return Ok(c1);
-            }
-        }
-        if let Some(parent) = dir.parent() {
-            for name in ["ibisOffice", "ibisOffice.exe"] {
-                let c2 = parent.join(name);
-                if c2.exists() {
-                    return Ok(c2);
-                }
-            }
-        }
-    }
-    // No ibisOffice next to this program. A test binary (cargo names it `<name>-<16 hex digits>`, e.g. a scenarios binary copied out of `target/release/deps`)
-    // would start itself again with `--export`, each run starting the next and none finishing (merge014), so that is an error;
-    // any other program (an ibisOffice the user renamed) is itself.
-    let stem = file_name.trim_end_matches(".exe");
-    let cargo_test_binary = stem.rsplit_once('-').is_some_and(|(_, h)| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()));
-    if cargo_test_binary || file_name.contains("test") {
-        return Err(format!("the ibisOffice program is not next to {}", current.display()));
-    }
-    Ok(current)
+    // A test program would start itself again with `--export`, each run starting the next and none finishing (merge014, and 40 processes on 2026-12-16): never itself, whatever it is named.
+    // Next to this program, or in a folder above it: a scenarios binary built by cargo's build script lives in
+    // `target/release/build/<crate>/<hash>/out/` (Windows), the program in `target/release/` five folders up.
+    let beside = current.ancestors().skip(1).take(6).map(std::path::Path::to_path_buf);
+    // On Windows cargo-shim hard-links every test binary into `<target>/ibis-test-run/ibis-test-run[-2..-4].exe`
+    // (`scripts/cargo-shim/fixed-name-runner.py`), so `ibisOffice.exe` sits in the sibling `<target>/<profile>/` folder.
+    let folder = current.parent().filter(|p| p.file_name().is_some_and(|n| n == "ibis-test-run"));
+    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+    beside
+        .chain(folder.and_then(|p| p.parent()).map(|target| target.join(profile)))
+        .flat_map(|dir| ["ibisOffice", "ibisOffice.exe"].map(|name| dir.join(name)))
+        .find(|candidate| candidate != current && candidate.is_file())
+        .ok_or_else(|| format!("the ibisOffice program is not next to {}", current.display()))
 }
 
 
@@ -2573,5 +2602,54 @@ mod cbom_tests {
 
         source.path = new.clone();
         assert!(compare_cbom_files(&source, &new).is_err());
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod export_program_tests {
+    use super::export_program_from;
+    use std::path::{Path, PathBuf};
+
+    struct TempTree(PathBuf);
+    impl Drop for TempTree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn export_program_finds_app_from_ibis_test_run() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-export-program");
+        let _ = std::fs::remove_dir_all(&root);
+        let _guard = TempTree(root.clone());
+        // Nest 6 levels deep so `ancestors().skip(1).take(6)` cannot pick up an unrelated `target/ibisOffice.exe`.
+        let base = root.join("s1/s2/s3/s4/s5/s6");
+        let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+        let runner = base.join("ibis-test-run").join("ibis-test-run.exe");
+        std::fs::create_dir_all(runner.parent().unwrap()).unwrap();
+        std::fs::write(&runner, b"").unwrap();
+        // Without a built app binary, a test binary must return Err rather than re-exec itself.
+        assert!(export_program_from(&runner, true).is_err());
+        let app = base.join(profile).join("ibisOffice.exe");
+        std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+        std::fs::write(&app, b"").unwrap();
+        assert_eq!(export_program_from(&runner, true).unwrap(), app);
+    }
+
+    /// The app exports with itself under every name a user may give it; a test program never with itself, under any name.
+    #[test]
+    fn the_app_exports_with_itself_under_any_name_and_a_test_program_never() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-export-names");
+        let _ = std::fs::remove_dir_all(&root);
+        let _guard = TempTree(root.clone());
+        let dir = root.join("s1/s2/s3/s4/s5/s6");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["ibisOffice.exe", "ibisOffice", "ibisOffice (1).exe", "ibisOffice latest.exe", "ibisOffice-20261216.exe", "office.exe", "scenarios-eaed3d21c63e5346.exe", "scen-new.exe"] {
+            let program = dir.join(name);
+            std::fs::write(&program, b"").unwrap();
+            assert_eq!(export_program_from(&program, false).unwrap(), program, "{name}: the app");
+            assert!(export_program_from(&program, true).is_err(), "{name}: a test program");
+            std::fs::remove_file(&program).unwrap();
+        }
     }
 }

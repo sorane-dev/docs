@@ -247,7 +247,7 @@ impl View {
                 files: true,
                 directories: false,
                 multiple: false,
-                extensions: vec!["json".into()],
+                filters: crate::open_filters::extensions_filters("file.open-filter.subset.json", &[ibis_formats::document_types::EXT_JSON]),
                 prompt: Some(i18n::text("structured.schema-choose").into()),
             });
             self.schema_tools.busy = true;

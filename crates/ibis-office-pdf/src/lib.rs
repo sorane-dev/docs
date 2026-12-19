@@ -18,6 +18,7 @@ pub mod cjk_fallback;
 mod entry;
 pub mod editor;
 mod font_resolver;
+pub mod redaction_dialog;
 pub mod render;
 pub mod markdown;
 pub mod docx;

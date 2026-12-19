@@ -7,76 +7,63 @@
 use std::collections::BTreeMap;
 
 use ibis_doc_model::model::{Presentation, SlideId};
+use crate::sd_jwt_read::{CompactSdJwt, Resolved, read_compact, resolve};
 use crate::sd_jwt_binding::{BoundClaim, ClaimValue, SheetClaimBindings, extract_sheet_claims};
 
 // ---------------------------------------------------------------------------
-// SHA-256, HMAC-SHA256 and random bytes (`ring`: K0072 D2-B, no hash or arithmetic of its own)
+// SHA-256, HMAC-SHA256 and random bytes (`ring` on native, `sha2`/`hmac`/`crypto.getRandomValues` on wasm32: K0072 D2-B, D4-B)
 // ---------------------------------------------------------------------------
 
 /// SHA-256 of `data` (FIPS 180-4).
-#[cfg(not(target_family = "wasm"))]
 pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let digest = ring::digest::digest(&ring::digest::SHA256, data);
-    digest.as_ref().try_into().expect("SHA-256 is 32 bytes")
-}
-
-/// SHA-256 of `data` (FIPS 180-4).
-#[cfg(target_family = "wasm")]
-pub fn sha256(data: &[u8]) -> [u8; 32] {
-    use sha2::Digest as _;
-    sha2::Sha256::digest(data).into()
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let digest = ring::digest::digest(&ring::digest::SHA256, data);
+        digest.as_ref().try_into().expect("SHA-256 is 32 bytes")
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(data).into()
+    }
 }
 
 /// HMAC-SHA256 of `data` with `key` (RFC 2104).
-#[cfg(not(target_family = "wasm"))]
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
-    ring::hmac::sign(&key, data).as_ref().try_into().expect("HMAC-SHA256 is 32 bytes")
-}
-
-/// HMAC-SHA256 of `data` with `key` (RFC 2104).
-#[cfg(target_family = "wasm")]
-pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    use sha2::Digest as _;
-    let mut k_block = zeroize::Zeroizing::new([0u8; 64]);
-    if key.len() > 64 {
-        let hashed = zeroize::Zeroizing::new(sha256(key));
-        k_block[..32].copy_from_slice(&*hashed);
-    } else {
-        k_block[..key.len()].copy_from_slice(key);
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
+        ring::hmac::sign(&key, data).as_ref().try_into().expect("HMAC-SHA256 is 32 bytes")
     }
-    let mut ipad = zeroize::Zeroizing::new([0x36u8; 64]);
-    let mut opad = zeroize::Zeroizing::new([0x5cu8; 64]);
-    for i in 0..64 {
-        ipad[i] ^= k_block[i];
-        opad[i] ^= k_block[i];
+    #[cfg(target_family = "wasm")]
+    {
+        use hmac::Mac as _;
+        let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(key).expect("HMAC takes any key length");
+        mac.update(data);
+        mac.finalize().into_bytes().into()
     }
-    let mut inner_hasher = sha2::Sha256::new();
-    inner_hasher.update(&*ipad);
-    inner_hasher.update(data);
-    let inner_hash = zeroize::Zeroizing::new(<[u8; 32]>::from(inner_hasher.finalize()));
-
-    let mut outer_hasher = sha2::Sha256::new();
-    outer_hasher.update(&*opad);
-    outer_hasher.update(&*inner_hash);
-    outer_hasher.finalize().into()
 }
 
-/// `N` bytes from the operating system's random source.
-#[cfg(not(target_family = "wasm"))]
+/// `N` bytes from the operating system's (or browser's) cryptographic random source.
 pub fn random_bytes<const N: usize>() -> [u8; N] {
-    use ring::rand::SecureRandom as _;
-    let mut out = [0u8; N];
-    ring::rand::SystemRandom::new().fill(&mut out).expect("the operating system's random source");
-    out
-}
-
-/// `N` bytes from the operating system's random source (`getrandom`).
-#[cfg(target_family = "wasm")]
-pub fn random_bytes<const N: usize>() -> [u8; N] {
-    let mut out = [0u8; N];
-    getrandom::fill(&mut out).expect("OS CSPRNG unavailable");
-    out
+    #[cfg(not(target_family = "wasm"))]
+    {
+        use ring::rand::SecureRandom as _;
+        let mut out = [0u8; N];
+        ring::rand::SystemRandom::new().fill(&mut out).expect("the operating system's random source");
+        out
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        #[wasm_bindgen::prelude::wasm_bindgen]
+        extern "C" {
+            #[wasm_bindgen::prelude::wasm_bindgen(js_namespace = crypto, js_name = getRandomValues)]
+            fn crypto_get_random_values(buf: &mut [u8]);
+        }
+        let mut out = [0u8; N];
+        crypto_get_random_values(&mut out);
+        out
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -197,35 +184,29 @@ impl Es256KeyPair {
         }
     }
 
-    /// Parses an EC P-256 private JWK JSON string (extracting `"d"` and verifying/deriving `"x"`, `"y"`).
-    /// Refuses a JWK that is not an EC P-256 key (`kty`, `crv`), has no `d`, or whose `x`/`y` are not `d`'s public point (K0072 K9).
+    /// Reads an EC P-256 private JWK (RFC 7517, RFC 7518 section 6.2): one JSON object with its own `kty`, `crv`, `x`, `y` and `d`, each once, where `x` and `y` are the public point of `d`
+    /// (K0072 K9, #444). Other members do not matter.
     pub fn from_jwk_json(jwk_json: &str) -> Option<Self> {
-        let val = ClaimValue::parse_json(jwk_json).ok()?;
-        let obj = val.as_object()?;
-        if obj.get("kty").and_then(ClaimValue::as_str) != Some("EC")
-            || obj.get("crv").and_then(ClaimValue::as_str) != Some("P-256")
-        {
+        // `d` is borrowed from the text given, so reading it leaves no copy in memory that nothing clears (`ClaimValue::parse_json` would).
+        #[derive(serde::Deserialize)]
+        struct PrivateJwk<'a> {
+            kty: &'a str,
+            crv: &'a str,
+            x: &'a str,
+            y: &'a str,
+            d: &'a str,
+        }
+        // (A JSON array of the five would be read as the members in their order.)
+        if !jwk_json.trim_start().starts_with('{') {
             return None;
         }
-        let d_b64 = zeroize::Zeroizing::new(obj.get("d").and_then(ClaimValue::as_str)?.to_string());
-        let d_vec = zeroize::Zeroizing::new(base64url_decode(&d_b64)?);
-        let d_arr: [u8; 32] = d_vec.as_slice().try_into().ok()?;
-        let kp = Self::from_secret_bytes(d_arr)?;
-        if let Some(x_val) = obj.get("x") {
-            let x_b64 = x_val.as_str()?;
-            let x_vec = base64url_decode(x_b64)?;
-            if x_vec.as_slice() != kp.x {
-                return None;
-            }
+        let jwk: PrivateJwk<'_> = serde_json::from_str(jwk_json).ok()?;
+        if jwk.kty != "EC" || jwk.crv != "P-256" {
+            return None;
         }
-        if let Some(y_val) = obj.get("y") {
-            let y_b64 = y_val.as_str()?;
-            let y_vec = base64url_decode(y_b64)?;
-            if y_vec.as_slice() != kp.y {
-                return None;
-            }
-        }
-        Some(kp)
+        let d = zeroize::Zeroizing::new(base64url_decode(jwk.d)?);
+        let pair = Self::from_secret_bytes(d.as_slice().try_into().ok()?)?;
+        (base64url_decode(jwk.x)? == pair.x && base64url_decode(jwk.y)? == pair.y).then_some(pair)
     }
 
     /// Exports the public key as a JWK `ClaimValue::Object` (`{"crv":"P-256","kty":"EC","x":"...","y":"..."}`).
@@ -296,33 +277,24 @@ impl Es256KeyPair {
     }
 }
 
-/// Verifies a 64-byte ES256 signature `r || s` over `message` against public key `(pub_x, pub_y)` (`ring`: the point is checked to be on the curve,
-/// `r` and `s` to be in range).
-#[cfg(not(target_family = "wasm"))]
+/// Verifies a 64-byte ES256 signature `r || s` over `message` against public key `(pub_x, pub_y)` (`ring` on native, `p256` on wasm32:
+/// the point is checked to be on the curve, `r` and `s` to be in range).
 pub fn verify_es256(pub_x: &[u8; 32], pub_y: &[u8; 32], message: &[u8], sig: &[u8; 64]) -> bool {
     let mut point = [0u8; 65];
     point[0] = 0x04;
     point[1..33].copy_from_slice(pub_x);
     point[33..].copy_from_slice(pub_y);
-    ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, point).verify(message, sig).is_ok()
-}
-
-/// Verifies a 64-byte ES256 signature `r || s` over `message` against public key `(pub_x, pub_y)`.
-#[cfg(target_family = "wasm")]
-pub fn verify_es256(pub_x: &[u8; 32], pub_y: &[u8; 32], message: &[u8], sig: &[u8; 64]) -> bool {
-    use p256::ecdsa::signature::Verifier as _;
-    let mut sec1 = [0u8; 65];
-    sec1[0] = 0x04;
-    sec1[1..33].copy_from_slice(pub_x);
-    sec1[33..65].copy_from_slice(pub_y);
-    let Ok(vk) = p256::ecdsa::VerifyingKey::from_sec1_bytes(&sec1) else {
-        return false;
-    };
-    let Ok(parsed_sig) = p256::ecdsa::Signature::from_slice(sig) else {
-        return false;
-    };
-    let normalized = parsed_sig.normalize_s().unwrap_or(parsed_sig);
-    vk.verify(message, &normalized).is_ok()
+    #[cfg(not(target_family = "wasm"))]
+    {
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, point).verify(message, sig).is_ok()
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier as _};
+        let Ok(key) = VerifyingKey::from_sec1_bytes(&point) else { return false };
+        let Ok(signature) = Signature::from_slice(sig) else { return false };
+        key.verify(message, &signature).is_ok()
+    }
 }
 
 impl Es256KeyPair {
@@ -351,20 +323,14 @@ impl Es256KeyPair {
 
 /// Algorithm-agile JWS signing interface for SD-JWT and `kb+jwt` issuance.
 pub trait JwsSigner {
-    /// JWS `alg` header parameter (e.g. `"ES256"`, `"ML-DSA-65"`).
     fn alg(&self) -> &str;
-
-    /// Signs the ASCII `<b64url(header)>.<b64url(payload)>` input.
     fn sign_jws_input(&self, signing_input: &[u8]) -> Vec<u8>;
-
-    /// Signs a JWS compact serialization `<b64url(header)>.<b64url(payload)>.<b64url(sig)>`.
     fn sign_jws_compact(&self, header_json: &str, payload_json: &str) -> String {
         let h_b64 = base64url_encode(header_json.as_bytes());
         let p_b64 = base64url_encode(payload_json.as_bytes());
         let signing_input = format!("{h_b64}.{p_b64}");
         let sig = self.sign_jws_input(signing_input.as_bytes());
-        let sig_b64 = base64url_encode(&sig);
-        format!("{signing_input}.{sig_b64}")
+        format!("{signing_input}.{}", base64url_encode(&sig))
     }
 }
 
@@ -380,10 +346,7 @@ impl JwsSigner for Es256KeyPair {
 
 /// Algorithm-agile JWS verification interface for SD-JWT and `kb+jwt`.
 pub trait JwsVerifier {
-    /// Expected JWS `alg` header parameter (e.g. `"ES256"`, `"ML-DSA-65"`).
     fn alg(&self) -> &str;
-
-    /// Verifies `signature` over the ASCII `<b64url(header)>.<b64url(payload)>` input.
     fn verify_jws_input(&self, signing_input: &[u8], signature: &[u8]) -> bool;
 }
 
@@ -635,21 +598,54 @@ fn insert_sd_digest_at(root: &mut BTreeMap<String, ClaimValue>, parent_path: &[S
     }
 }
 
-/// Issues an RFC 9901 SD-JWT from extracted worksheet `bindings`, signing with `issuer_key`.
-pub fn issue_sd_jwt(
-    bindings: &SheetClaimBindings,
-    options: &SdJwtOptions,
-    issuer_key: &Es256KeyPair,
-) -> SdJwtOutput {
-    issue_sd_jwt_with_signer(bindings, options, issuer_key)
+/// An SD-JWT VC prepared for external ES256 signing (e.g., WebCrypto non-extractable `CryptoKey` in the browser, K0072 D4-B).
+#[derive(Clone, Debug)]
+pub struct PreparedSdJwt {
+    header_json: String,
+    payload: ClaimValue,
+    payload_json: String,
+    signing_input: String,
+    disclosures: Vec<SdJwtDisclosure>,
+    disclosed_claims: ClaimValue,
 }
 
-/// Algorithm-agile RFC 9901 SD-JWT issuance using any [`JwsSigner`].
-pub fn issue_sd_jwt_with_signer(
+impl PreparedSdJwt {
+    /// Compact JWS signing input `<b64url(header)>.<b64url(payload)>` to be signed with ES256.
+    pub fn signing_input(&self) -> &str {
+        &self.signing_input
+    }
+
+    /// Completes the SD-JWT from the 64-byte IEEE P1363 ES256 signature `r || s`.
+    pub fn finish(self, signature_r_s: &[u8; 64]) -> SdJwtOutput {
+        let issuer_jwt = format!("{}.{}", self.signing_input, base64url_encode(signature_r_s));
+        let mut sd_jwt_all = format!("{issuer_jwt}~");
+        let mut sd_jwt_presentation = format!("{issuer_jwt}~");
+        for d in &self.disclosures {
+            sd_jwt_all.push_str(&d.encoded);
+            sd_jwt_all.push('~');
+            if d.disclose {
+                sd_jwt_presentation.push_str(&d.encoded);
+                sd_jwt_presentation.push('~');
+            }
+        }
+        SdJwtOutput {
+            header_json: self.header_json,
+            payload: self.payload,
+            payload_json: self.payload_json,
+            issuer_jwt,
+            disclosures: self.disclosures,
+            sd_jwt_all,
+            sd_jwt_presentation,
+            disclosed_claims: self.disclosed_claims,
+        }
+    }
+}
+
+/// Prepares an RFC 9901 SD-JWT VC payload and JWS signing input without touching a private key (unified entry for both native and WebCrypto signing).
+pub fn prepare_sd_jwt(
     bindings: &SheetClaimBindings,
     options: &SdJwtOptions,
-    issuer_key: &(impl JwsSigner + ?Sized),
-) -> SdJwtOutput {
+) -> PreparedSdJwt {
     let mut payload_map: BTreeMap<String, ClaimValue> = BTreeMap::new();
     let mut disclosures: Vec<SdJwtDisclosure> = Vec::new();
 
@@ -713,6 +709,76 @@ pub fn issue_sd_jwt_with_signer(
     let payload_json = payload.to_json_pretty();
 
     let mut header_map = BTreeMap::new();
+    header_map.insert("alg".into(), ClaimValue::String("ES256".into()));
+    header_map.insert(
+        "typ".into(),
+        ClaimValue::String(if options.typ.trim().is_empty() {
+            "dc+sd-jwt".to_string()
+        } else {
+            options.typ.trim().to_string()
+        }),
+    );
+    let header_json = ClaimValue::Object(header_map).to_json();
+    let signing_input = format!(
+        "{}.{}",
+        base64url_encode(header_json.as_bytes()),
+        base64url_encode(payload_compact.as_bytes())
+    );
+    let disclosed_claims = bindings.to_disclosed_claims_json();
+
+    PreparedSdJwt {
+        header_json,
+        payload,
+        payload_json,
+        signing_input,
+        disclosures,
+        disclosed_claims,
+    }
+}
+
+pub fn issue_sd_jwt(
+    bindings: &SheetClaimBindings,
+    options: &SdJwtOptions,
+    issuer_key: &Es256KeyPair,
+) -> SdJwtOutput {
+    let prepared = prepare_sd_jwt(bindings, options);
+    let signature = issuer_key.sign_es256(prepared.signing_input().as_bytes());
+    prepared.finish(&signature)
+}
+
+/// Algorithm-agile RFC 9901 SD-JWT issuance using any [`JwsSigner`].
+pub fn issue_sd_jwt_with_signer(
+    bindings: &SheetClaimBindings,
+    options: &SdJwtOptions,
+    issuer_key: &(impl JwsSigner + ?Sized),
+) -> SdJwtOutput {
+    let prepared = prepare_sd_jwt(bindings, options);
+    if issuer_key.alg() == "ES256" {
+        let sig = issuer_key.sign_jws_input(prepared.signing_input().as_bytes());
+        let issuer_jwt = format!("{}.{}", prepared.signing_input(), base64url_encode(&sig));
+        let mut sd_jwt_all = format!("{issuer_jwt}~");
+        let mut sd_jwt_presentation = format!("{issuer_jwt}~");
+        for d in &prepared.disclosures {
+            sd_jwt_all.push_str(&d.encoded);
+            sd_jwt_all.push('~');
+            if d.disclose {
+                sd_jwt_presentation.push_str(&d.encoded);
+                sd_jwt_presentation.push('~');
+            }
+        }
+        return SdJwtOutput {
+            header_json: prepared.header_json,
+            payload: prepared.payload,
+            payload_json: prepared.payload_json,
+            issuer_jwt,
+            disclosures: prepared.disclosures,
+            sd_jwt_all,
+            sd_jwt_presentation,
+            disclosed_claims: prepared.disclosed_claims,
+        };
+    }
+    let payload_compact = prepared.payload.to_json();
+    let mut header_map = BTreeMap::new();
     header_map.insert("alg".into(), ClaimValue::String(issuer_key.alg().to_string()));
     header_map.insert(
         "typ".into(),
@@ -723,12 +789,10 @@ pub fn issue_sd_jwt_with_signer(
         }),
     );
     let header_json = ClaimValue::Object(header_map).to_json();
-
     let issuer_jwt = issuer_key.sign_jws_compact(&header_json, &payload_compact);
-
     let mut sd_jwt_all = format!("{issuer_jwt}~");
     let mut sd_jwt_presentation = format!("{issuer_jwt}~");
-    for d in &disclosures {
+    for d in &prepared.disclosures {
         sd_jwt_all.push_str(&d.encoded);
         sd_jwt_all.push('~');
         if d.disclose {
@@ -736,18 +800,15 @@ pub fn issue_sd_jwt_with_signer(
             sd_jwt_presentation.push('~');
         }
     }
-
-    let disclosed_claims = bindings.to_disclosed_claims_json();
-
     SdJwtOutput {
         header_json,
-        payload,
-        payload_json,
+        payload: prepared.payload,
+        payload_json: prepared.payload_json,
         issuer_jwt,
-        disclosures,
+        disclosures: prepared.disclosures,
         sd_jwt_all,
         sd_jwt_presentation,
-        disclosed_claims,
+        disclosed_claims: prepared.disclosed_claims,
     }
 }
 
@@ -971,7 +1032,31 @@ pub fn build_kb_jwt_signing_input(
     nonce: &str,
     iat: i64,
 ) -> (String, String, String) {
-    build_kb_jwt_signing_input_with_alg(sd_jwt_presentation, aud, nonce, iat, "ES256")
+    let normalized = if sd_jwt_presentation.ends_with('~') {
+        sd_jwt_presentation.to_string()
+    } else {
+        format!("{sd_jwt_presentation}~")
+    };
+    let sd_hash = base64url_encode(&sha256(normalized.as_bytes()));
+
+    let mut header_map = BTreeMap::new();
+    header_map.insert("alg".into(), ClaimValue::String("ES256".into()));
+    header_map.insert("typ".into(), ClaimValue::String("kb+jwt".into()));
+    let header_json = ClaimValue::Object(header_map).to_json();
+
+    let mut payload_map = BTreeMap::new();
+    payload_map.insert("aud".into(), ClaimValue::String(aud.to_string()));
+    payload_map.insert("iat".into(), ClaimValue::Int(iat));
+    payload_map.insert("nonce".into(), ClaimValue::String(nonce.to_string()));
+    payload_map.insert("sd_hash".into(), ClaimValue::String(sd_hash.clone()));
+    let payload_json = ClaimValue::Object(payload_map).to_json();
+
+    let signing_input = format!(
+        "{}.{}",
+        base64url_encode(header_json.as_bytes()),
+        base64url_encode(payload_json.as_bytes())
+    );
+    (normalized, sd_hash, signing_input)
 }
 
 /// Assembles a [`KeyBindingJwtOutput`] from a precomputed `signing_input` and a 64-byte IEEE P1363
@@ -982,7 +1067,18 @@ pub fn assemble_kb_jwt_from_raw_sig(
     signing_input: &str,
     sig_r_s: &[u8; 64],
 ) -> KeyBindingJwtOutput {
-    assemble_kb_jwt_from_sig_bytes(normalized_sd_jwt, sd_hash, signing_input, sig_r_s)
+    let normalized = if normalized_sd_jwt.ends_with('~') {
+        normalized_sd_jwt.to_string()
+    } else {
+        format!("{normalized_sd_jwt}~")
+    };
+    let kb_jwt = format!("{signing_input}.{}", base64url_encode(sig_r_s));
+    let vp_token = format!("{normalized}{kb_jwt}");
+    KeyBindingJwtOutput {
+        sd_hash,
+        kb_jwt,
+        vp_token,
+    }
 }
 
 /// Issues an RFC 9901 §4.3 Key Binding JWT (`kb+jwt`) over `sd_jwt_presentation`
@@ -994,218 +1090,32 @@ pub fn issue_kb_jwt(
     iat: i64,
     holder_key: &Es256KeyPair,
 ) -> KeyBindingJwtOutput {
-    issue_kb_jwt_with_signer(sd_jwt_presentation, aud, nonce, iat, holder_key)
+    let (normalized, sd_hash, signing_input) =
+        build_kb_jwt_signing_input(sd_jwt_presentation, aud, nonce, iat);
+    let sig = holder_key.sign_es256(signing_input.as_bytes());
+    assemble_kb_jwt_from_raw_sig(&normalized, sd_hash, &signing_input, &sig)
 }
 
-struct ResolvedDisclosure {
-    path_str: String,
-    encoded: String,
-    value: ClaimValue,
-    ancestors: Vec<String>,
-}
-
-// limit-ok: walks a claim whose nest is bounded by what made it: ClaimValue::parse_json and decode_cbor stop at 64 levels, a sheet path is a defined name (255 characters at most)
-fn collect_resolved_disclosures(
-    obj: &BTreeMap<String, ClaimValue>,
-    prefix: &[String],
-    ancestors: &[String],
-    by_digest: &BTreeMap<String, (String, Option<String>, ClaimValue)>,
-    out: &mut Vec<ResolvedDisclosure>,
-) {
-    if prefix.len() >= 32 {
-        return;
+/// An SD-JWT that its holder has, read (`sd_jwt_read`) and whole: nothing that a verifier must refuse is sent on with the holder's signature (RFC 9901 section 7.2, #444).
+fn read_own_sd_jwt(raw_sd_jwt: &str) -> Result<(CompactSdJwt<'_>, Resolved), String> {
+    let compact = read_compact(raw_sd_jwt)?;
+    if compact.alg.as_deref().is_none_or(|alg| alg == "none") {
+        return Err("the issuer's JWT is not signed, or must be read with an extension (crit)".into());
     }
-    for (k, v) in obj {
-        if k == "_sd" || k == "_sd_alg" {
-            continue;
-        }
-        let mut next_prefix = prefix.to_vec();
-        next_prefix.push(k.clone());
-        match v {
-            ClaimValue::Object(child) => {
-                collect_resolved_disclosures(child, &next_prefix, ancestors, by_digest, out);
-            }
-            ClaimValue::Array(items) => {
-                collect_resolved_array_disclosures(items, &next_prefix, ancestors, by_digest, out);
-            }
-            _ => {}
-        }
+    if compact.payload.get("_sd_alg").is_some_and(|alg| alg.as_str() != Some("sha-256")) {
+        return Err("unsupported _sd_alg in SD-JWT".into());
     }
-    if let Some(ClaimValue::Array(digests)) = obj.get("_sd") {
-        for item in digests {
-            let Some(digest) = item.as_str() else {
-                continue;
-            };
-            let Some((encoded, Some(name), val)) = by_digest.get(digest) else {
-                continue;
-            };
-            let mut next_prefix = prefix.to_vec();
-            next_prefix.push(name.clone());
-            let path_str = next_prefix.join(".");
-            out.push(ResolvedDisclosure {
-                path_str,
-                encoded: encoded.clone(),
-                value: val.clone(),
-                ancestors: ancestors.to_vec(),
-            });
-            let mut next_ancestors = ancestors.to_vec();
-            next_ancestors.push(encoded.clone());
-            match val {
-                ClaimValue::Object(child) => {
-                    collect_resolved_disclosures(child, &next_prefix, &next_ancestors, by_digest, out);
-                }
-                ClaimValue::Array(items) => {
-                    collect_resolved_array_disclosures(items, &next_prefix, &next_ancestors, by_digest, out);
-                }
-                _ => {}
-            }
-        }
+    let resolved = resolve(&compact.payload, &compact.disclosures)?;
+    if resolved.unreferenced > 0 || resolved.repeated > 0 {
+        return Err("a disclosure is there twice, or no digest refers to it".into());
     }
-}
-
-// limit-ok: walks a claim whose nest is bounded by what made it: ClaimValue::parse_json and decode_cbor stop at 64 levels, a sheet path is a defined name (255 characters at most)
-fn collect_resolved_array_disclosures(
-    items: &[ClaimValue],
-    prefix: &[String],
-    ancestors: &[String],
-    by_digest: &BTreeMap<String, (String, Option<String>, ClaimValue)>,
-    out: &mut Vec<ResolvedDisclosure>,
-) {
-    if prefix.len() >= 32 {
-        return;
-    }
-    for (idx, item) in items.iter().enumerate() {
-        let mut elem_prefix = prefix.to_vec();
-        elem_prefix.push(idx.to_string());
-        match item {
-            ClaimValue::Object(elem_obj) => {
-                if elem_obj.len() == 1
-                    && let Some(ClaimValue::String(digest)) = elem_obj.get("...")
-                {
-                    if let Some((encoded, None, val)) = by_digest.get(digest.as_str()) {
-                        out.push(ResolvedDisclosure {
-                            path_str: elem_prefix.join("."),
-                            encoded: encoded.clone(),
-                            value: val.clone(),
-                            ancestors: ancestors.to_vec(),
-                        });
-                        let mut next_ancestors = ancestors.to_vec();
-                        next_ancestors.push(encoded.clone());
-                        match val {
-                            ClaimValue::Object(child) => {
-                                collect_resolved_disclosures(child, &elem_prefix, &next_ancestors, by_digest, out);
-                            }
-                            ClaimValue::Array(nested_items) => {
-                                collect_resolved_array_disclosures(nested_items, &elem_prefix, &next_ancestors, by_digest, out);
-                            }
-                            _ => {}
-                        }
-                    }
-                } else {
-                    collect_resolved_disclosures(elem_obj, &elem_prefix, ancestors, by_digest, out);
-                }
-            }
-            ClaimValue::Array(nested_items) => {
-                collect_resolved_array_disclosures(nested_items, &elem_prefix, ancestors, by_digest, out);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn inspect_sd_jwt_disclosures(
-    raw_sd_jwt: &str,
-) -> Result<(String, BTreeMap<String, ClaimValue>, Vec<String>, Vec<ResolvedDisclosure>), String> {
-    let trimmed = raw_sd_jwt.trim();
-    if !trimmed.contains('~') {
-        return Err("SD-JWT must contain at least one '~' separator".to_string());
-    }
-    let parts: Vec<&str> = trimmed.split('~').collect();
-    if parts.is_empty() || parts[0].is_empty() {
-        return Err("missing issuer-signed JWT".to_string());
-    }
-    let issuer_jwt = parts[0].trim().to_string();
-    let jwt_segs: Vec<&str> = issuer_jwt.split('.').collect();
-    if jwt_segs.len() != 3 {
-        return Err("issuer JWT must have 3 segments".to_string());
-    }
-    let payload_bytes =
-        base64url_decode(jwt_segs[1]).ok_or_else(|| "invalid base64url in JWT payload".to_string())?;
-    let payload_str =
-        std::str::from_utf8(&payload_bytes).map_err(|_| "JWT payload is not UTF-8".to_string())?;
-    let payload_val = ClaimValue::parse_json(payload_str)?;
-    let payload_obj = payload_val
-        .as_object()
-        .ok_or_else(|| "JWT payload must be a JSON object".to_string())?
-        .clone();
-    if let Some(alg) = payload_obj.get("_sd_alg")
-        && alg.as_str() != Some("sha-256")
-    {
-        return Err("unsupported _sd_alg in SD-JWT payload".to_string());
-    }
-
-    let mut raw_disclosures = Vec::new();
-    let mut by_digest: BTreeMap<String, (String, Option<String>, ClaimValue)> = BTreeMap::new();
-    let trailing = &parts[1..];
-    for (idx, part) in trailing.iter().enumerate() {
-        let p = *part;
-        if p.contains(char::is_whitespace) {
-            return Err(format!("disclosure #{idx} contains unexpected whitespace"));
-        }
-        if p.is_empty() {
-            if idx + 1 == trailing.len() {
-                continue;
-            }
-            return Err("empty disclosure segment in SD-JWT".to_string());
-        }
-        // Skip trailing KB-JWT
-        if idx == trailing.len() - 1 && p.contains('.') {
-            continue;
-        }
-        let disc_bytes = base64url_decode(p)
-            .ok_or_else(|| format!("invalid base64url in disclosure #{idx}"))?;
-        let disc_str = std::str::from_utf8(&disc_bytes)
-            .map_err(|_| format!("disclosure #{idx} is not UTF-8"))?;
-        let disc_val = ClaimValue::parse_json(disc_str)?;
-        let arr = disc_val
-            .as_array()
-            .ok_or_else(|| format!("disclosure #{idx} must be a JSON array"))?;
-        if arr.first().and_then(ClaimValue::as_str).is_none() {
-            return Err(format!("disclosure #{idx} salt must be a string"));
-        }
-        let digest = base64url_encode(&sha256(p.as_bytes()));
-        let entry = match arr.len() {
-            3 => {
-                let name = arr[1]
-                    .as_str()
-                    .ok_or_else(|| format!("disclosure #{idx} claim name must be a string"))?
-                    .to_string();
-                if name == "_sd" || name == "..." {
-                    return Err(format!("disclosure #{idx} uses reserved claim name '{name}'"));
-                }
-                (p.to_string(), Some(name), arr[2].clone())
-            }
-            2 => (p.to_string(), None, arr[1].clone()),
-            _ => return Err(format!("disclosure #{idx} must have 2 or 3 elements")),
-        };
-        raw_disclosures.push(p.to_string());
-        if by_digest.insert(digest, entry).is_some() {
-            return Err(format!("duplicate disclosure digest at #{idx}"));
-        }
-    }
-
-    let mut resolved = Vec::new();
-    collect_resolved_disclosures(&payload_obj, &[], &[], &by_digest, &mut resolved);
-    Ok((issuer_jwt, payload_obj, raw_disclosures, resolved))
+    Ok((compact, resolved))
 }
 
 /// Lists selectively disclosable `(path_str, value)` entries in an existing compact `.sd-jwt`.
 pub fn list_sd_jwt_disclosure_paths(raw_sd_jwt: &str) -> Result<Vec<(String, ClaimValue)>, String> {
-    let (_, _, _, resolved) = inspect_sd_jwt_disclosures(raw_sd_jwt)?;
-    Ok(resolved
-        .into_iter()
-        .map(|d| (d.path_str, d.value))
-        .collect())
+    let (compact, resolved) = read_own_sd_jwt(raw_sd_jwt)?;
+    Ok(resolved.placed.into_iter().map(|p| (p.path, compact.disclosures[p.disclosure].value.clone())).collect())
 }
 
 /// Result of preparing an existing `.sd-jwt` for key-binding signing by an external signer
@@ -1225,14 +1135,14 @@ pub fn prepare_existing_sd_jwt_for_external_signer(
     selected_paths: Option<&[String]>,
     holder_public_jwk: Option<&ClaimValue>,
 ) -> Result<PreparedExternalSdJwtPresentation, String> {
-    let (issuer_jwt, payload_obj, raw_disclosures, resolved) =
-        inspect_sd_jwt_disclosures(raw_sd_jwt)?;
+    let (compact, resolved) = read_own_sd_jwt(raw_sd_jwt)?;
 
     let holder_cnf_matches = holder_public_jwk.and_then(|expected| {
         let expected_obj = expected.as_object()?;
         let ex = expected_obj.get("x")?.as_str()?;
         let ey = expected_obj.get("y")?.as_str()?;
-        let cnf_jwk = payload_obj
+        let cnf_jwk = resolved
+            .members
             .get("cnf")
             .and_then(ClaimValue::as_object)
             .and_then(|cnf| cnf.get("jwk"))
@@ -1242,39 +1152,24 @@ pub fn prepare_existing_sd_jwt_for_external_signer(
         Some(cx == ex && cy == ey)
     });
 
-    let mut kept_encoded = std::collections::BTreeSet::<String>::new();
+    let mut kept = std::collections::BTreeSet::<usize>::new();
     let mut disclosed_paths = Vec::new();
     let mut omitted_paths = Vec::new();
-
-    match selected_paths {
-        None => {
-            for r in &resolved {
-                kept_encoded.insert(r.encoded.clone());
-                for anc in &r.ancestors {
-                    kept_encoded.insert(anc.clone());
-                }
-                disclosed_paths.push(r.path_str.clone());
-            }
-        }
-        Some(wanted) => {
-            for r in &resolved {
-                if wanted.iter().any(|w| w == &r.path_str) {
-                    kept_encoded.insert(r.encoded.clone());
-                    for anc in &r.ancestors {
-                        kept_encoded.insert(anc.clone());
-                    }
-                    disclosed_paths.push(r.path_str.clone());
-                } else {
-                    omitted_paths.push(r.path_str.clone());
-                }
-            }
+    for placed in resolved.placed {
+        if selected_paths.is_none_or(|wanted| wanted.contains(&placed.path)) {
+            // (What it is inside of must be sent too.)
+            kept.insert(placed.disclosure);
+            kept.extend(placed.ancestors);
+            disclosed_paths.push(placed.path);
+        } else {
+            omitted_paths.push(placed.path);
         }
     }
 
-    let mut sd_jwt_without_kb = format!("{issuer_jwt}~");
-    for raw in &raw_disclosures {
-        if kept_encoded.contains(raw) {
-            sd_jwt_without_kb.push_str(raw);
+    let mut sd_jwt_without_kb = format!("{}~", compact.issuer_jwt);
+    for (n, disclosure) in compact.disclosures.iter().enumerate() {
+        if kept.contains(&n) {
+            sd_jwt_without_kb.push_str(disclosure.encoded);
             sd_jwt_without_kb.push('~');
         }
     }

@@ -37,6 +37,11 @@ fn view_start(editor: &BaseEditor) -> Vec<MenuEntry> {
         item("docx.view.read-mode", "chrome_reader_mode").into(),
         item("docx.print-layout", "description").into(),
         item("docx.view.web-layout", "web").into(),
+        sub("docx.view.web-layout-width", "swap_horiz", vec![
+            item("docx.view.web-layout-width-standard", "description").into(),
+            item("docx.view.web-layout-width-wide", "view_column").into(),
+            item("docx.view.web-layout-width-window", "fit_screen").into(),
+        ]),
         item("docx.view.outline", "view_list").into(),
         item("docx.view.draft", "article").into(),
         item("docx.view.markdown-source", "code").shortcut("⌘⇧M").into(),

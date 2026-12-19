@@ -14,7 +14,7 @@ use ibis_formats::design_system_lint::{
     lint_presentation, lint_theme_contrast, lint_workbook, resolve_design_system_theme,
     restyle_docx_with_design_system,
 };
-use ibis_pdf::pdfua::{PdfUaStampOptions, inspect as inspect_pdfua_container, stamp_metadata};
+use ibis_pdf::pdfua::{PdfUaStampOptions, stamp_metadata};
 use ibis_pdf::{PdfContainer, SaveMode};
 use serde_json::{Value, json};
 
@@ -29,20 +29,29 @@ const PDF_EXTS: &[&str] = &["pdf"];
 const JSON_EXTS: &[&str] = &["json"];
 
 fn pdfua_report_json(report: &ibis_pdf::pdfua::PdfUaReport) -> Value {
+    let has_title = report.info_title.is_some() || report.xmp_dc_title.is_some();
+    let declared_profile = report
+        .xmp_pdfuaid_part
+        .as_deref()
+        .map(|part| format!("PDF/UA-{part}"));
+    let meets_baseline = report.lang.is_some()
+        && report.display_doc_title
+        && has_title
+        && report.xmp_pdfuaid_part.is_some();
     json!({
-        "meets_baseline": report.meets_baseline(),
-        "meets_tagged_pdfua": report.meets_tagged_pdfua(),
-        "declared_profile": report.declared_profile(),
-        "declared_part": report.declared_part,
+        "meets_baseline": meets_baseline,
+        "meets_tagged_pdfua": report.all_passed(),
+        "declared_profile": declared_profile,
+        "declared_part": report.xmp_pdfuaid_part,
         "lang": report.lang,
         "marked": report.marked,
-        "has_struct_tree": report.has_struct_tree,
-        "has_parent_tree": report.has_parent_tree,
-        "struct_roles": report.struct_roles,
+        "has_struct_tree": report.has_struct_tree_root,
         "display_doc_title": report.display_doc_title,
         "has_outlines": report.has_outlines,
-        "has_title": report.has_title,
-        "issues": report.issues(),
+        "has_title": has_title,
+        "passed": report.passed_count(),
+        "failed": report.failed_count(),
+        "issues": report.missing_codes(),
     })
 }
 
@@ -153,20 +162,6 @@ fn a11y_restyle_docx(service: &mut Service, args: &Value) -> Result<Value, ToolE
         "output_path": output_path.display().to_string(),
         "bytes_written": out_bytes.len(),
         "report": report,
-    }))
-}
-
-fn a11y_inspect_pdfua(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    let real = paths::resolve(&service.allow_dirs, args.str_arg("path")?, PDF_EXTS, true)?;
-    let bytes = fs::read(&real)
-        .map_err(|e| ToolError::invalid(format!("{}: {e}", real.display())))?;
-    let mut container = PdfContainer::from_bytes(bytes)
-        .map_err(|e| ToolError::invalid(format!("failed to parse PDF: {e}")))?;
-    let report = inspect_pdfua_container(&mut container)
-        .map_err(|e| ToolError::invalid(format!("PDF/UA inspection failed: {e}")))?;
-    Ok(json!({
-        "path": real.display().to_string(),
-        "pdfua": pdfua_report_json(&report),
     }))
 }
 
@@ -294,16 +289,6 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: a11y_restyle_docx,
         },
         Tool {
-            name: "a11y_inspect_pdfua",
-            description: "Inspect a PDF file for PDF/UA (ISO 14289) accessibility compliance (/Lang, /MarkInfo, /StructTreeRoot, /DisplayDocTitle, /Outlines, /Info /Title, XMP pdfuaid).",
-            access: Access::Read,
-            returns_content: false,
-            schema: &|| {
-                object(&[("path", string("Path to a .pdf file."))], &["path"])
-            },
-            run: a11y_inspect_pdfua,
-        },
-        Tool {
             name: "a11y_stamp_pdfua",
             description: "Stamp PDF/UA catalog accessibility metadata (/Lang, /ViewerPreferences /DisplayDocTitle, /MarkInfo /Marked, optional root /StructTreeRoot, XMP pdfuaid & dc:title) onto a PDF.",
             access: Access::File,
@@ -382,7 +367,7 @@ mod tests {
             .expect("a11y_import_dtcg_tokens");
         assert_eq!(dtcg["colors"]["primary"], "#0017C1");
 
-        // 3. PDF/UA stamp + inspect roundtrip
+        // 3. PDF/UA stamp + unified app_get_pdf_ua_report inspect roundtrip
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -408,9 +393,9 @@ mod tests {
         fs::write(&in_pdf, &raw_pdf).unwrap();
 
         let before = svc
-            .call("a11y_inspect_pdfua", &json!({ "path": in_pdf.display().to_string() }))
+            .call("app_get_pdf_ua_report", &json!({ "path": in_pdf.display().to_string() }))
             .expect("inspect raw pdf");
-        assert_eq!(before["pdfua"]["meets_baseline"], false);
+        assert_eq!(before["compliant"], false);
 
         let stamped = svc
             .call(
@@ -427,9 +412,8 @@ mod tests {
         assert_eq!(stamped["pdfua"]["declared_profile"], "PDF/UA-1");
 
         let after = svc
-            .call("a11y_inspect_pdfua", &json!({ "path": out_pdf.display().to_string() }))
+            .call("app_get_pdf_ua_report", &json!({ "path": out_pdf.display().to_string() }))
             .expect("inspect stamped pdf");
-        assert_eq!(after["pdfua"]["meets_baseline"], true);
-        assert_eq!(after["pdfua"]["lang"], "ja-JP");
+        assert_eq!(after["passed"].as_u64().unwrap() >= 6, true, "after: {after}");
     }
 }

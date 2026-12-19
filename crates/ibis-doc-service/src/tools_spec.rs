@@ -27,7 +27,10 @@ use ibis_formats::markdown::standards::{
 use ibis_formats::markdown::vault_impact::analyze_vault_impact;
 use ibis_formats::markdown::vault_tasks::{collect_vault_tasks, export_vault_tasks_xlsx};
 use ibis_formats::markdown::{
-    diagnose_markdown_specification, export_markdown_spec_redline_docx,
+    AiMarkdownExportOptions, AiMarkdownOptions, Audience, LintProfile, LlmsOptions,
+    detect_lint_profile, diagnose_markdown_specification, export_ai_markdown_document,
+    export_directory_llms_txt, export_markdown_spec_redline_docx, fix_markdown_lint,
+    lint_markdown_sarif, lint_markdown_with_profile,
 };
 use serde_json::{Value, json};
 
@@ -38,28 +41,78 @@ use crate::{Service, ToolError};
 
 const MD_EXTS: &[&str] = &["md", "markdown"];
 
+fn parse_audience_arg(args: &Value) -> Result<Option<Audience>, ToolError> {
+    match args.opt_str("audience")? {
+        None => Ok(None),
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "internal" => Ok(Some(Audience::Internal)),
+            "external" | "public" | "client" => Ok(Some(Audience::External)),
+            other => Err(ToolError::invalid(format!(
+                "unsupported audience '{other}' (expected internal or external)"
+            ))),
+        },
+    }
+}
+
+fn parse_targets_arg(args: &Value) -> Result<Vec<String>, ToolError> {
+    let Some(val) = args.get("targets").filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let arr = val
+        .as_array()
+        .ok_or_else(|| ToolError::invalid("targets must be an array of strings"))?;
+    arr.iter()
+        .map(|v| {
+            v.as_str()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ToolError::invalid("each element of targets must be a non-empty string"))
+        })
+        .collect()
+}
+
 fn spec_diagnose(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let mode = args.opt_str("mode")?.unwrap_or("all");
-    let (markdown, base_dir, source_label): (String, Option<PathBuf>, String) =
-        if let Some(p) = args.opt_str("path")? {
-            let real = paths::resolve(&service.allow_dirs, p, MD_EXTS, true)?;
-            let text = fs::read_to_string(&real)
-                .map_err(|e| ToolError::invalid(format!("{}: {e}", real.display())))?;
-            let parent = real.parent().map(Path::to_path_buf);
-            (text, parent, real.display().to_string())
-        } else if let Some(raw) = args.opt_str("markdown")? {
-            (raw.to_owned(), None, "<inline>".to_owned())
-        } else {
-            return Err(ToolError::invalid(
-                "either 'path' or 'markdown' must be provided",
-            ));
-        };
+    let explicit_profile = match args.opt_str("lint_profile")? {
+        Some(raw) => Some(LintProfile::from_name(raw).ok_or_else(|| {
+            ToolError::invalid(format!(
+                "unsupported lint_profile '{raw}' (expected gov-accessible, agent-skill, or madr)"
+            ))
+        })?),
+        None => None,
+    };
+    let fix = args.opt_bool("fix")?.unwrap_or(false);
+    let sarif = args.opt_bool("sarif")?.unwrap_or(false);
+
+    let (markdown, base_dir, source_label, file_name): (
+        String,
+        Option<PathBuf>,
+        String,
+        Option<String>,
+    ) = if let Some(p) = args.opt_str("path")? {
+        let real = paths::resolve(&service.allow_dirs, p, MD_EXTS, true)?;
+        let text = fs::read_to_string(&real)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", real.display())))?;
+        let parent = real.parent().map(Path::to_path_buf);
+        let fname = real
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned);
+        (text, parent, real.display().to_string(), fname)
+    } else if let Some(raw) = args.opt_str("markdown")? {
+        (raw.to_owned(), None, "<inline>".to_owned(), None)
+    } else {
+        return Err(ToolError::invalid(
+            "either 'path' or 'markdown' must be provided",
+        ));
+    };
 
     let run_spec = matches!(mode, "all" | "spec");
     let run_standards = matches!(mode, "all" | "standards");
-    if !run_spec && !run_standards {
+    let run_sorane_mark = mode == "sorane-mark" || explicit_profile.is_some() || fix || sarif;
+    if !run_spec && !run_standards && !run_sorane_mark {
         return Err(ToolError::invalid(format!(
-            "unsupported mode '{mode}' (expected all, spec, or standards)"
+            "unsupported mode '{mode}' (expected all, spec, standards, or sorane-mark)"
         )));
     }
 
@@ -67,16 +120,65 @@ fn spec_diagnose(service: &mut Service, args: &Value) -> Result<Value, ToolError
         .then(|| diagnose_markdown_specification(&markdown, base_dir.as_deref(), None));
     let standards_report = run_standards.then(|| diagnose_standards_document(&markdown));
 
-    let total_diagnostics = spec_report.as_ref().map_or(0, |r| r.diagnostics.len())
-        + standards_report.as_ref().map_or(0, |r| r.diagnostics.len());
+    let effective_profile =
+        explicit_profile.or_else(|| detect_lint_profile(&markdown, file_name.as_deref()));
 
-    Ok(json!({
+    let (sorane_mark_report, applied_fixes, fixed_markdown) = if run_sorane_mark {
+        if fix {
+            let fixed =
+                fix_markdown_lint(&markdown, base_dir.as_deref(), effective_profile)
+                    .map_err(|e| ToolError::invalid(format!("sorane-mark lint fix failed: {e}")))?;
+            (
+                Some(fixed.remaining),
+                Some(fixed.applied),
+                Some(fixed.source),
+            )
+        } else {
+            let report = lint_markdown_with_profile(
+                &markdown,
+                base_dir.as_deref(),
+                effective_profile,
+                true,
+            )
+            .map_err(|e| ToolError::invalid(format!("sorane-mark lint failed: {e}")))?;
+            (Some(report), None, None)
+        }
+    } else {
+        (None, None, None)
+    };
+
+    let sarif_report = match (sarif, sorane_mark_report.as_ref()) {
+        (true, Some(rep)) => Some(lint_markdown_sarif(&source_label, rep)),
+        _ => None,
+    };
+
+    let total_diagnostics = spec_report.as_ref().map_or(0, |r| r.diagnostics.len())
+        + standards_report.as_ref().map_or(0, |r| r.diagnostics.len())
+        + sorane_mark_report.as_ref().map_or(0, |r| r.issues.len());
+
+    let mut out = json!({
         "source": source_label,
         "mode": mode,
         "total_diagnostics": total_diagnostics,
         "spec": spec_report,
         "standards": standards_report,
-    }))
+    });
+    if let Some(report) = sorane_mark_report {
+        out["sorane_mark"] = json!(report);
+        out["lint_profile"] = effective_profile
+            .map(|p| json!(p.as_str()))
+            .unwrap_or(Value::Null);
+    }
+    if let Some(applied) = applied_fixes {
+        out["applied_fixes"] = json!(applied);
+    }
+    if let Some(fixed) = fixed_markdown {
+        out["fixed_markdown"] = json!(fixed);
+    }
+    if let Some(sarif_json) = sarif_report {
+        out["sarif"] = sarif_json;
+    }
+    Ok(out)
 }
 
 fn spec_export_redline_docx(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
@@ -838,11 +940,122 @@ fn export_docx_structured_markdown(service: &mut Service, args: &Value) -> Resul
     }))
 }
 
+fn export_ai_markdown_tool(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let (markdown, base_dir): (String, Option<PathBuf>) = if let Some(p) = args.opt_str("path")? {
+        let real = paths::resolve(&service.allow_dirs, p, MD_EXTS, true)?;
+        let text = fs::read_to_string(&real)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", real.display())))?;
+        (text, real.parent().map(Path::to_path_buf))
+    } else if let Some(raw) = args.opt_str("markdown")? {
+        (raw.to_owned(), None)
+    } else {
+        return Err(ToolError::invalid(
+            "either 'path' or 'markdown' must be provided",
+        ));
+    };
+
+    let targets = parse_targets_arg(args)?;
+    let target_refs: Vec<&str> = targets.iter().map(String::as_str).collect();
+    let audience = parse_audience_arg(args)?;
+    let include_front_matter = args.opt_bool("include_front_matter")?.unwrap_or(false);
+    let expand_structured_fences = args.opt_bool("expand_structured_fences")?.unwrap_or(true);
+    let strip_layout_containers = args.opt_bool("strip_layout_containers")?.unwrap_or(true);
+
+    let doc = export_ai_markdown_document(
+        &markdown,
+        &AiMarkdownExportOptions {
+            base_dir: base_dir.as_deref(),
+            targets: &target_refs,
+            audience,
+            ai: AiMarkdownOptions {
+                include_front_matter,
+                expand_structured_fences,
+                strip_layout_containers,
+                normalize_blank_lines: true,
+            },
+            ..Default::default()
+        },
+    )
+    .map_err(|e| ToolError::invalid(format!("AI Markdown export failed: {e}")))?;
+
+    let mut result = json!({
+        "title": doc.title,
+        "description": doc.description,
+        "estimated_tokens": doc.estimated_tokens,
+        "bytes": doc.markdown.len(),
+    });
+    if let Some(out_raw) = args.opt_str("output_path")? {
+        let out_path = paths::resolve(&service.allow_dirs, out_raw, MD_EXTS, false)?;
+        fs::write(&out_path, doc.markdown.as_bytes())
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", out_path.display())))?;
+        result["written"] = json!(out_path.display().to_string());
+    } else {
+        result["markdown"] = json!(doc.markdown);
+    }
+    Ok(result)
+}
+
+fn export_llms_txt_tool(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let dir_raw = args.str_arg("input_dir")?;
+    let input_dir = paths::resolve_output_dir(&service.allow_dirs, dir_raw)?;
+    if !input_dir.is_dir() {
+        return Err(ToolError::new("file_not_found", dir_raw.to_owned()));
+    }
+
+    let targets = parse_targets_arg(args)?;
+    let target_refs: Vec<&str> = targets.iter().map(String::as_str).collect();
+    let audience = parse_audience_arg(args)?;
+
+    let mut llms_opts = LlmsOptions::default();
+    if let Some(title) = args.opt_str("title")? {
+        llms_opts.title = title.to_owned();
+    }
+    if let Some(summary) = args.opt_str("summary")? {
+        llms_opts.summary = Some(summary.to_owned());
+    }
+    if let Some(base_url) = args.opt_str("base_url")? {
+        llms_opts.base_url = Some(base_url.to_owned());
+    }
+    if let Some(sec) = args.opt_str("default_section")? {
+        llms_opts.default_section = sec.to_owned();
+    }
+
+    let out = export_directory_llms_txt(&input_dir, &llms_opts, &target_refs, audience)
+        .map_err(|e| ToolError::invalid(format!("llms.txt export failed: {e}")))?;
+
+    let llms_path_str = match args.opt_str("output_path")? {
+        Some(p) => p.to_owned(),
+        None => input_dir.join("llms.txt").display().to_string(),
+    };
+    let llms_path = paths::resolve(&service.allow_dirs, &llms_path_str, &["txt", "md"], false)?;
+    fs::write(&llms_path, out.llms_txt.as_bytes())
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", llms_path.display())))?;
+
+    let mut res = json!({
+        "input_dir": input_dir.display().to_string(),
+        "written": llms_path.display().to_string(),
+        "bytes": out.llms_txt.len(),
+        "entry_count": out.entries.len(),
+        "total_estimated_tokens": out.total_estimated_tokens,
+        "entries": out.entries,
+    });
+
+    if let Some(full_raw) = args.opt_str("full_output_path")? {
+        let full_path = paths::resolve(&service.allow_dirs, full_raw, &["txt", "md"], false)?;
+        fs::write(&full_path, out.llms_full_txt.as_bytes())
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", full_path.display())))?;
+        res["full_written"] = json!(full_path.display().to_string());
+        res["full_bytes"] = json!(out.llms_full_txt.len());
+    }
+
+    Ok(res)
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "app_get_spec_diagnostics",
-            description: "Run static diagnostics on a software specification or international standard Markdown document (REQ-* traceability, ui-spec <-> browser html ID cross-check, state-table reachability, ISO/IEC/IETF RFC 2119/ITU-T normative linter, undefined [[REF]] checks).",
+            description: "Run static diagnostics on a software specification, international standard, GOV-accessible, Agent Skill, or MADR Markdown document (REQ-* traceability, ui-spec <-> browser html ID cross-check, state-table reachability, ISO/IEC/IETF RFC 2119/ITU-T normative linter, sorane-mark 0.5 domain lint profiles with auto-fix and SARIF 2.1.0 output).",
             access: Access::Read,
             returns_content: true,
             schema: &|| {
@@ -850,7 +1063,10 @@ pub(crate) fn tools() -> Vec<Tool> {
                     &[
                         ("path", string("Readable .md / .markdown file path (mutually exclusive with markdown).")),
                         ("markdown", string("Inline Markdown text to diagnose when path is omitted.")),
-                        ("mode", json!({"enum": ["all", "spec", "standards"], "description": "Which linter suite to run (default: all)."})),
+                        ("mode", json!({"enum": ["all", "spec", "standards", "sorane-mark"], "description": "Which linter suite to run (default: all; use sorane-mark or set lint_profile/fix/sarif to run sorane-mark 0.5 linting)."})),
+                        ("lint_profile", json!({"enum": ["gov-accessible", "agent-skill", "madr"], "description": "Preset domain lint profile for sorane-mark 0.5 (auto-detected from frontmatter lint_profile or SKILL.md when omitted)."})),
+                        ("fix", boolean("Apply safe non-destructive sorane-mark auto-fixes and return fixed_markdown + applied_fixes (default: false).")),
+                        ("sarif", boolean("Include a SARIF 2.1.0 JSON log in the 'sarif' field (default: false).")),
                     ],
                     &[],
                 )
@@ -1136,6 +1352,51 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: export_docx_structured_markdown,
+        },
+        Tool {
+            name: "app_export_ai_markdown",
+            description: "Export edition-selected, fence-expanded, layout-normalized AI-Ready Markdown with token estimation (via sorane-mark 0.5), either writing output_path or returning markdown directly.",
+            access: Access::File,
+            returns_content: true,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable .md / .markdown file path (mutually exclusive with markdown).")),
+                        ("markdown", string("Inline Markdown text when path is omitted.")),
+                        ("output_path", string("Optional destination .md / .markdown file path (when omitted, returns exported markdown in JSON).")),
+                        ("targets", json!({"type": "array", "items": {"type": "string"}, "description": "Optional publication targets filter (default: ['rag', 'doc', 'list', 'summary'])."})),
+                        ("audience", json!({"enum": ["internal", "external"], "description": "Optional audience filter overriding front matter."})),
+                        ("include_front_matter", boolean("Preserve YAML/TOML front matter in exported Markdown (default: false).")),
+                        ("expand_structured_fences", boolean("Expand policy/arch/roadmap/spec fences into readable plain text (default: true).")),
+                        ("strip_layout_containers", boolean("Convert tabs/columns/cards/MyST layout directives to portable Markdown (default: true).")),
+                    ],
+                    &[],
+                )
+            },
+            run: export_ai_markdown_tool,
+        },
+        Tool {
+            name: "app_export_llms_txt",
+            description: "Generate llmstxt.org-compliant llms.txt index (and optional llms-full.txt concatenated corpus) with per-page summaries and token counts across a Markdown folder.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("input_dir", string("Readable folder containing Markdown documents to scan recursively.")),
+                        ("output_path", string("Destination path for llms.txt (default: '<input_dir>/llms.txt').")),
+                        ("full_output_path", string("Optional destination path for llms-full.txt concatenated AI-Ready Markdown corpus.")),
+                        ("title", string("Top-level H1 title for llms.txt (default: 'Documentation').")),
+                        ("summary", string("Optional blockquote summary under the H1 title.")),
+                        ("base_url", string("Optional URL prefix prepended to relative entry links.")),
+                        ("default_section", string("Default H2 section name for root-level files (default: 'Docs').")),
+                        ("targets", json!({"type": "array", "items": {"type": "string"}, "description": "Optional publication targets filter."})),
+                        ("audience", json!({"enum": ["internal", "external"], "description": "Optional audience filter."})),
+                    ],
+                    &["input_dir"],
+                )
+            },
+            run: export_llms_txt_tool,
         },
     ]
 }
@@ -1840,5 +2101,113 @@ mod tests {
         assert!(accepted_text.contains("新仕様"), "accepted_text={accepted_text}");
         assert!(!accepted_text.contains("旧仕様"), "accepted_text={accepted_text}");
         assert!(!accepted_text.contains("{--"), "accepted_text={accepted_text}");
+    }
+
+    #[test]
+    fn sorane_mark_05_ai_markdown_llms_txt_and_lint_profile_mcp_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let allow = vec![dir.path().canonicalize().unwrap()];
+        let mut svc = Service::new(&allow, false, Limits::default());
+
+        let docs_dir = dir.path().join("vault");
+        fs::create_dir_all(&docs_dir).unwrap();
+        let guide_path = docs_dir.join("policy-guide.md");
+        fs::write(
+            &guide_path,
+            concat!(
+                "---\n",
+                "title: Digital Services Guide\n",
+                "lang: ja\n",
+                "lint_profile: gov-accessible\n",
+                "---\n\n",
+                "# ガバメントクラウド指針\n\n",
+                "### スキップした見出し\n\n",
+                ":::internal-only\n",
+                "職員限り情報\n",
+                ":::\n\n",
+                ":::tabs\n",
+                ":::tab[CLI]\n",
+                "`sorane --export ai-md`\n",
+                ":::\n",
+                ":::\n\n",
+                "```openslo preview\n",
+                "apiVersion: openslo/v1\n",
+                "kind: SLO\n",
+                "metadata:\n",
+                "  name: api-availability\n",
+                "spec:\n",
+                "  service: portal\n",
+                "  target: 0.999\n",
+                "```\n",
+            ),
+        )
+        .unwrap();
+
+        // 1. sorane-mark 0.5 diagnostics with gov-accessible auto-detection, fix, and SARIF 2.1.0
+        let diag = svc
+            .call(
+                "app_get_spec_diagnostics",
+                &json!({
+                    "path": guide_path.display().to_string(),
+                    "mode": "sorane-mark",
+                    "fix": true,
+                    "sarif": true,
+                }),
+            )
+            .expect("app_get_spec_diagnostics sorane-mark succeeds");
+        assert_eq!(diag["lint_profile"], "gov-accessible");
+        assert_eq!(diag["sarif"]["version"], "2.1.0");
+        assert!(
+            !diag["applied_fixes"].as_array().unwrap().is_empty(),
+            "expected heading-level-skip auto-fix: {diag}"
+        );
+        assert!(
+            diag["fixed_markdown"]
+                .as_str()
+                .unwrap()
+                .contains("## スキップした見出し"),
+            "{diag}"
+        );
+
+        // 2. app_export_ai_markdown strips internal-only, expands openslo & tabs, and estimates tokens
+        let ai_out_path = dir.path().join("policy-guide.ai.md");
+        let ai_res = svc
+            .call(
+                "app_export_ai_markdown",
+                &json!({
+                    "path": guide_path.display().to_string(),
+                    "output_path": ai_out_path.display().to_string(),
+                }),
+            )
+            .expect("app_export_ai_markdown succeeds");
+        assert!(ai_res["estimated_tokens"].as_u64().unwrap() > 10);
+        let ai_text = fs::read_to_string(&ai_out_path).unwrap();
+        assert!(!ai_text.contains("職員限り情報"), "{ai_text}");
+        assert!(ai_text.contains("ガバメントクラウド指針"), "{ai_text}");
+        assert!(ai_text.contains("api-availability"), "{ai_text}");
+
+        // 3. app_export_llms_txt generates llms.txt & llms-full.txt across directory
+        let llms_path = dir.path().join("llms.txt");
+        let llms_full_path = dir.path().join("llms-full.txt");
+        let llms_res = svc
+            .call(
+                "app_export_llms_txt",
+                &json!({
+                    "input_dir": docs_dir.display().to_string(),
+                    "output_path": llms_path.display().to_string(),
+                    "full_output_path": llms_full_path.display().to_string(),
+                    "title": "Public Portal Docs",
+                    "base_url": "https://docs.sorane.dev",
+                }),
+            )
+            .expect("app_export_llms_txt succeeds");
+        assert_eq!(llms_res["entry_count"], 1);
+        assert!(llms_res["total_estimated_tokens"].as_u64().unwrap() > 10);
+        let llms_txt = fs::read_to_string(&llms_path).unwrap();
+        assert!(llms_txt.contains("# Public Portal Docs"), "{llms_txt}");
+        assert!(llms_txt.contains("https://docs.sorane.dev/policy-guide.md"), "{llms_txt}");
+        let llms_full = fs::read_to_string(&llms_full_path).unwrap();
+        assert!(llms_full.contains("api-availability"), "{llms_full}");
+        assert!(!llms_full.contains("職員限り情報"), "{llms_full}");
     }
 }

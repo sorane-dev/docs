@@ -104,7 +104,7 @@ fn read_input_bytes(input: &SqlInput, data: &[u8]) -> Result<QTable, String> {
         _ => return Err(crate::shell::i18n::format("query.sql-unknown-file", &[("name", &input.name)])),
     }
     let text_data = ibis_formats::csv::decode(data).map_err(|error| error.to_string())?;
-    let delimiter = if input.name.to_lowercase().ends_with(".tsv") { '\t' } else { ',' };
+    let delimiter = if ibis_formats::document_types::name_has_ext(&input.name, ibis_formats::document_types::EXT_TSV) { '\t' } else { ',' };
     let mut records = ibis_formats::csv::parse_with_delimiter(&text_data, delimiter).into_iter();
     let head = records.next().ok_or("The file is empty")?;
     if head.is_empty() || head.len() > 16_384 {
@@ -147,11 +147,11 @@ fn run_inputs(inputs: &[(SqlInput, Located)], sql: &str, checks: &[SqlCheck]) ->
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn all_extensions() -> Vec<String> {
-    [SqlInputKind::Csv, SqlInputKind::Parquet, SqlInputKind::Sqlite, SqlInputKind::ArrowIpc, SqlInputKind::JsonLines, SqlInputKind::Avro, SqlInputKind::Access]
-        .into_iter()
-        .flat_map(|kind| kind.extensions().iter().map(|e| (*e).to_string()))
-        .collect()
+fn sql_data_filters() -> Vec<gpui_kit::PathFilter> {
+    crate::shell::open_filters::subset_filters(
+        "file.open-filter.subset.sql-data",
+        ibis_formats::document_types::PickerSubset::SqlDataSources,
+    )
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
@@ -201,7 +201,7 @@ impl BaseEditor {
     #[cfg(not(target_family = "wasm"))]
     /// 「ファイルを追加」: the files are added as inputs (a SQLite file gives one input per table).
     fn add_sql_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions { files: true, directories: false, extensions: all_extensions(), multiple: true, prompt: None });
+        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions { files: true, directories: false, filters: sql_data_filters(), multiple: true, prompt: None });
         let document_id = self.file_id;
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
@@ -360,7 +360,7 @@ impl BaseEditor {
         let document_id = self.file_id;
         let missing = inputs.iter().any(|(_, path)| path.is_none());
         #[cfg(not(target_family = "wasm"))]
-        let picked = missing.then(|| cx.prompt_for_paths(gpui_kit::PathPromptOptions { files: true, directories: false, extensions: all_extensions(), multiple: true, prompt: None }));
+        let picked = missing.then(|| cx.prompt_for_paths(gpui_kit::PathPromptOptions { files: true, directories: false, filters: sql_data_filters(), multiple: true, prompt: None }));
         #[cfg(target_family = "wasm")]
         let _ = missing;
         cx.spawn_in(window, async move |this, cx| {
@@ -437,7 +437,7 @@ impl BaseEditor {
             return self.set_status(text("query.sql-none").to_string(), cx);
         }
         #[cfg(not(target_family = "wasm"))]
-        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions { files: true, directories: false, extensions: all_extensions(), multiple: true, prompt: None });
+        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions { files: true, directories: false, filters: sql_data_filters(), multiple: true, prompt: None });
         let document_id = self.file_id;
         cx.spawn_in(window, async move |this, cx| {
             #[cfg(not(target_family = "wasm"))]
@@ -543,9 +543,9 @@ impl BaseEditor {
                     .on_click(cx.listener(|this, _, window, cx| this.add_sql_inputs(window, cx))),
             ),
         );
-        body = body.child(heading("query.sql-sql")).child(div().min_h(px(120.)).child(crate::shell::chrome::text_area_field(&p.sql)));
+        body = body.child(heading("query.sql-sql")).child(div().min_h(px(120.)).child(crate::shell::chrome::text_area_field(&p.sql).tab_indents()));
         body = body.child(heading("query.sql-check")).child(div().text_sm().child(text("query.sql-check-note")));
-        body = body.child(div().min_h(px(60.)).child(crate::shell::chrome::text_area_field(&p.check_sql)));
+        body = body.child(div().min_h(px(60.)).child(crate::shell::chrome::text_area_field(&p.check_sql).tab_indents()));
         body = body.child(crate::shell::chrome::text_field_row(text("query.sql-check-max"), crate::shell::chrome::text_field(&p.check_max)));
         if !p.message.is_empty() {
             body = body.children(crate::shell::chrome::panel_message(&p.message));
