@@ -8933,7 +8933,7 @@ impl BaseEditor {
                 speech: _,
                 #[cfg(not(target_family = "wasm"))]
                 assistant_output: _,
-                #[cfg(not(target_family = "wasm"))]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 assistant_socket: _,
                 ai_assistant: _,
                 assistant_sidebar_suspended: _,

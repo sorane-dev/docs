@@ -378,7 +378,7 @@ impl BaseEditor {
         let picked = ibis_office_base::scenario_prompt::prompt_for_paths(cx, PathPromptOptions {
             files: false,
             directories: true,
-            extensions: Vec::new(),
+            filters: Vec::new(),
             multiple: false,
             prompt: Some(text("card-scan.select-issuer").into()),
         });

@@ -18,6 +18,9 @@ jobs:
   web-fonts:
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    env:
+      # Debug OOXML/Markdown/XML round-trip tests can exceed libtest's 2 MiB default thread stack on nightly.
+      RUST_MIN_STACK: '16777216'
     steps:
       - uses: actions/checkout@v4
         with:
