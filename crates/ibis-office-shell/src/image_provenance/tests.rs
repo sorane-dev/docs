@@ -389,7 +389,8 @@ pub(crate) fn image_provenance_open_save() {
     std::fs::write(&next, image_bytes(ImageFormat::Png)).unwrap();
     let mut scenario = Scenario::start_view();
     let open = |scenario: &mut Scenario, path: &std::path::Path, expected| {
-        let name = format!("{}.docx", path.file_stem().unwrap().to_string_lossy());
+        // K0173 R1/R4/R12: unwritable imported formats keep their original file name with `path == None`.
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
         scenario.update(|e, w, cx| e.open_path(path.to_path_buf(), None, w, cx));
         for _ in 0..500 {
             scenario.settle();
