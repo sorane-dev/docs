@@ -848,8 +848,8 @@ pub fn diagnose_markdown_specification(
                         }
                     }
                 }
-                if super::browser_html::arguments(&cur_fence_info).is_some() {
-                    for id in super::browser_html::extract_browser_spec_ids(&cur_fence_body) {
+                if super::sorane_mark_bridge::is_browser_html_info(&cur_fence_info) {
+                    for id in super::sorane_mark_bridge::extract_browser_spec_ids(&cur_fence_body) {
                         browser_ids.insert(id);
                     }
                 } else if matches!(first, "ui-spec" | "screen-spec") {

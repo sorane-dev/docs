@@ -62,15 +62,13 @@ j2k-rs = { workspace = true, features = ["color-managed-preview"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga", "tiff", "webp"] }
 png = "0.18"
 tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
-turbo-dom-layout = { version = "=0.8.9", default-features = false }
-turbo-dom-raster = "=0.8.9"
 tiff = { version = "0.11", default-features = false, features = ["deflate", "fax", "lzw"] }
 ibis-ooxml.workspace = true
 ibis-emf.workspace = true
 ibis-pixels.workspace = true
 # The CommonMark guard (markdown/guard.rs, #286) cuts a Markdown text into its blocks and compares what the reader writes back (MIT).
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-sorane-mark = { version = "0.5.0", default-features = false, features = ["diagrams", "maps", "canvases", "grammars", "specifications", "terminals", "legacy-word-bibliography", "lsp"] }
+sorane-mark = { version = "0.7.0", default-features = false, features = ["diagrams", "maps", "canvases", "grammars", "specifications", "terminals", "legacy-word-bibliography", "lsp", "references", "rdf", "calendars", "plantuml", "browser-mockups"] }
 miniz_oxide = "0.8"
 quick-xml = "0.42"
 roxmltree = "0.21"

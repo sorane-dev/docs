@@ -83,6 +83,7 @@ fn is_dialect(events: &[Event<'_>], unit: &str, images_load: bool) -> bool {
             CodeBlockKind::Fenced(info) => {
                 let lang = info.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
                 matches!(lang.as_str(), "math" | "latex" | "tex" | "chart" | "mermaid" | "plantuml" | "puml" | "bibtex")
+                    || super::sorane_mark_bridge::is_dialect_fence(info)
             }
             CodeBlockKind::Indented => false,
         };

@@ -1739,7 +1739,6 @@ main { display: grid; grid-template-columns: 1fr 1fr; }
 @media (max-width: 400px) { main { grid-template-columns: 1fr; } }
 </style>
 <main><section class="first"></section><section class="second"></section></main>
-<script>document.querySelector('main').remove()</script>
 <pre>
 ```
 通知設定 &amp; 保存
@@ -1773,6 +1772,20 @@ main { display: grid; grid-template-columns: 1fr 1fr; }
         let slide = format!("---\nmarp: true\n---\n# Settings\n\n{screens}");
         let pptx = import_markdown_to_pptx_bytes(slide.as_bytes()).unwrap();
         verify(&crate::read(&pptx).unwrap());
+
+        // Security policy: `<script>` is rejected by sorane-mark and preserved as a diagnostic SVG.
+        let with_script = "````browser html width=480 height=120\n<main>Hi</main><script>alert(1)</script>\n````\n";
+        let script_pres = read_markdown(with_script.as_bytes()).unwrap();
+        let svgs = script_pres
+            .media
+            .iter()
+            .filter(|m| m.format == MediaFormat::Svg)
+            .map(|m| std::str::from_utf8(&m.data).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(svgs.len(), 1);
+        assert!(svgs[0].contains("Browser HTML preview unavailable"), "{}", svgs[0]);
+        let rt = export_presentation_to_markdown(&script_pres).unwrap();
+        assert!(rt.contains("<script>alert(1)</script>"), "{rt}");
     }
 
     #[test]
@@ -1781,13 +1794,15 @@ main { display: grid; grid-template-columns: 1fr 1fr; }
         let plain = "```browser\nurl: https://example.org\n<button>Submit</button>\n```";
         let markdown = format!("{bad}\n\n{plain}\n");
         let p = read_markdown(markdown.as_bytes()).unwrap();
-        let images = p.media.iter().filter(|m| m.format == MediaFormat::Svg)
+        let svgs = p.media.iter().filter(|m| m.format == MediaFormat::Svg)
             .map(|m| std::str::from_utf8(&m.data).unwrap()).collect::<Vec<_>>();
-        assert_eq!(images.len(), 2);
-        assert!(images[0].contains("Browser HTML preview unavailable"));
-        assert!(images[1].contains("&lt;button&gt;Submit&lt;/button&gt;"));
+        let pngs = p.media.iter().filter(|m| m.format == MediaFormat::Png).count();
+        assert_eq!(svgs.len(), 1);
+        assert!(svgs[0].contains("Browser HTML preview unavailable"));
+        assert_eq!(pngs, 1, "expected plain browser mockup rendered as PNG via sorane-mark");
         let exported = export_presentation_to_markdown(&p).unwrap();
         assert!(exported.contains(&bad.replace("~~~", "```")), "{exported}");
+        assert!(exported.contains("```browser\nurl: https://example.org\n<button>Submit</button>\n```"), "{exported}");
     }
 
     #[test]

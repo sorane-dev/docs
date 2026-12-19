@@ -1221,7 +1221,7 @@ pub fn export_presentation_markdown(p: &Presentation) -> String {
                         write_mermaid_fence(&alt.description, &mut out);
                     } else if let Some(fence) = crate::bpmn::source_fence(&alt.title) {
                         write_named_fence(fence, &alt.description, &mut out);
-                    } else if let Some((info, source)) = browser_html::source_parts(alt)
+                    } else if let Some((info, source)) = sorane_mark_bridge::legacy_browser_html_source_parts(alt)
                         .or_else(|| design_spec::source_parts(alt))
                         .or_else(|| sorane_mark_bridge::source_parts(alt))
                     {

@@ -1106,6 +1106,31 @@ pub(super) fn render_plantuml_block(
     area: Option<EmuSize>,
     ctx: &mut ParseContext<'_>,
 ) -> Block {
+    if let Some((bytes, width_px, height_px)) =
+        sorane_mark_bridge::render_svg_fence(fence_info, content, ctx.sorane_mark_theme.as_ref())
+    {
+        let size = diagram_picture_size(width_px, height_px, area);
+        let is_non_sequence_header = {
+            let lower = content.trim_start().to_ascii_lowercase();
+            !lower.starts_with("@startuml")
+        };
+        if area.is_some()
+            && !is_non_sequence_header
+            && !String::from_utf8_lossy(&bytes).contains("data-activity-kind=")
+        {
+            let scale = (size.width as f64 / (width_px.max(1) as i64 * EMU_PER_PX) as f64)
+                .min(size.height as f64 / (height_px.max(1) as i64 * EMU_PER_PX) as f64);
+            if 11.5 * 0.75 * scale < 7.5 {
+                let mut text = format!(
+                    "{PLANTUML_DIAGNOSTIC_PREFIX}図の幅が段組に収まらず、文字サイズが可読下限（7.5pt）を下回るためソースのまま保持しました。\n"
+                );
+                write_named_fence(fence_lang, content, &mut text);
+                return build_code_block(text.trim_end_matches('\n'), ctx);
+            }
+        }
+        let marker = format!("__plantuml__:{fence_lang}");
+        return build_sized_picture_paragraph(MediaFormat::Svg, bytes, size, &marker, content, ctx);
+    }
     let to_px = |emu: i64| (emu / EMU_PER_PX).clamp(1, u32::MAX as i64) as u32;
     let viewport = area.map(|area| (to_px(area.width), to_px(area.height)));
     let rendered = crate::mermaid::render_plantuml_in_viewport(content, viewport);
@@ -1402,24 +1427,12 @@ pub(super) fn build_sorane_mark_svg_block(fence_info: &str, content: &str, ctx: 
 
 #[inline(never)]
 pub(super) fn build_qr_block(fence_info: &str, content: &str, ctx: &mut ParseContext<'_>) -> Block {
-    if sorane_mark_bridge::should_delegate_qr(fence_info) {
-        return build_sorane_mark_or_fallback(
-            fence_info,
-            content,
-            |ctx| build_code_block(content, ctx),
-            ctx,
-        );
-    }
-    if let Some((bytes, w, h)) = qr::render_qr_svg(content) {
-        build_diagram_svg_paragraph(bytes, w, h, "__qr__", content.trim(), ctx)
-    } else {
-        build_sorane_mark_or_fallback(
-            fence_info,
-            content,
-            |ctx| build_code_block(content, ctx),
-            ctx,
-        )
-    }
+    build_sorane_mark_or_fallback(
+        fence_info,
+        content,
+        |ctx| build_code_block(content, ctx),
+        ctx,
+    )
 }
 
 #[inline(never)]
@@ -1433,28 +1446,36 @@ pub(super) fn build_link_card_block(content: &str, ctx: &mut ParseContext<'_>) -
 
 #[inline(never)]
 pub(super) fn build_browser_block(fence_info: &str, content: &str, ctx: &mut ParseContext<'_>) -> Block {
-    if let Some(args) = browser_html::arguments(fence_info) {
-        let mut source = format!("{}\n{content}", fence_info.trim());
-        if !content.is_empty() {
-            source.push('\n');
-        }
-        return match browser_html::render(args, content) {
-            Ok((png, viewport)) => build_picture_paragraph(
-                MediaFormat::Png, png, viewport.width, viewport.height, browser_html::SOURCE_MARKER, &source, ctx,
-            ),
-            Err(message) => {
-                let svg = format!(
-                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="560" height="76" viewBox="0 0 560 76"><rect width="560" height="76" rx="8" fill="#F8FAFC"/><text x="16" y="30" font-family="sans-serif" font-size="16" fill="#0F172A">Browser HTML preview unavailable</text><text x="16" y="54" font-family="sans-serif" font-size="14" fill="#475569">{}</text></svg>"##,
-                    crate::docx_convert::xml_escape(message),
-                );
-                build_diagram_svg_paragraph(svg.into_bytes(), 560, 76, browser_html::SOURCE_MARKER, &source, ctx)
-            }
-        };
+    let is_html = sorane_mark_bridge::is_browser_html_info(fence_info);
+    let mut source = format!("{}\n{content}", fence_info.trim());
+    if is_html && !content.is_empty() {
+        source.push('\n');
     }
-    if let Some((bytes, w, h)) = qr::render_browser_mock_svg(content) {
-        build_diagram_svg_paragraph(bytes, w, h, "__browser__", content.trim(), ctx)
-    } else {
-        build_code_block(content, ctx)
+    match sorane_mark_bridge::render_browser_fence(fence_info, content, ctx.sorane_mark_theme.as_ref()) {
+        Ok((png, w, h)) => build_picture_paragraph(
+            MediaFormat::Png,
+            png,
+            w,
+            h,
+            sorane_mark_bridge::MARKER,
+            &source,
+            ctx,
+        ),
+        Err(message) if is_html => {
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="560" height="76" viewBox="0 0 560 76"><rect width="560" height="76" rx="8" fill="#F8FAFC"/><text x="16" y="30" font-family="sans-serif" font-size="16" fill="#0F172A">Browser HTML preview unavailable</text><text x="16" y="54" font-family="sans-serif" font-size="14" fill="#475569">{}</text></svg>"##,
+                crate::docx_convert::xml_escape(&message),
+            );
+            build_diagram_svg_paragraph(
+                svg.into_bytes(),
+                560,
+                76,
+                sorane_mark_bridge::MARKER,
+                &source,
+                ctx,
+            )
+        }
+        Err(_) => build_code_block(content, ctx),
     }
 }
 
@@ -1463,13 +1484,7 @@ pub(super) fn build_dot_block(fence_info: &str, content: &str, ctx: &mut ParseCo
     build_sorane_mark_or_fallback(
         fence_info,
         content,
-        |ctx| {
-            if let Some((bytes, w, h)) = diagrams::render_dot_svg(content) {
-                build_diagram_svg_paragraph(bytes, w, h, "__dot__", content.trim(), ctx)
-            } else {
-                build_code_block(content, ctx)
-            }
-        },
+        |ctx| build_code_block(content, ctx),
         ctx,
     )
 }
@@ -1479,13 +1494,7 @@ pub(super) fn build_d2_block(fence_info: &str, content: &str, ctx: &mut ParseCon
     build_sorane_mark_or_fallback(
         fence_info,
         content,
-        |ctx| {
-            if let Some((bytes, w, h)) = diagrams::render_d2_svg(content) {
-                build_diagram_svg_paragraph(bytes, w, h, "__d2__", content.trim(), ctx)
-            } else {
-                build_code_block(content, ctx)
-            }
-        },
+        |ctx| build_code_block(content, ctx),
         ctx,
     )
 }
@@ -1884,19 +1893,228 @@ fn build_policy_refs_blocks(
     Some(blocks)
 }
 
-#[inline(never)]
-pub(super) fn try_push_sorane_mark_spec_blocks(
-    content: &str,
+fn push_fence_inlines(
+    inlines: &[sorane_mark_bridge::FenceInline],
+    base_fmt: &RunFormat,
+    base_link: Option<&Link>,
+    base_rev: Option<&Revision>,
+    out: &mut Vec<FlowRun>,
+) {
+    use sorane_mark_bridge::FenceInline;
+    let make_run = |kind: FlowRunKind, fmt: &RunFormat, link: Option<&Link>, rev: Option<&Revision>| FlowRun {
+        kind,
+        style: FlowRunStyle::default(),
+        format: fmt.clone(),
+        char_style: None,
+        link: link.cloned(),
+        revision: rev.cloned(),
+        show_field_code: false,
+        field_locked: false,
+        control: None,
+    };
+    for node in inlines {
+        match node {
+            FenceInline::Text { text } => {
+                if !text.is_empty() {
+                    out.push(make_run(FlowRunKind::Text(text.clone()), base_fmt, base_link, base_rev));
+                }
+            }
+            FenceInline::Strong { children } => {
+                let mut fmt = base_fmt.clone();
+                fmt.bold = Some(true);
+                push_fence_inlines(children, &fmt, base_link, base_rev, out);
+            }
+            FenceInline::Emphasis { children } => {
+                let mut fmt = base_fmt.clone();
+                fmt.italic = Some(true);
+                push_fence_inlines(children, &fmt, base_link, base_rev, out);
+            }
+            FenceInline::Code { text } => {
+                let mut fmt = base_fmt.clone();
+                fmt.font = Some(CODE_FONT.to_owned());
+                out.push(make_run(FlowRunKind::Text(text.clone()), &fmt, base_link, base_rev));
+            }
+            FenceInline::Ins { children } => {
+                let rev = Revision {
+                    kind: RevisionKind::Insert,
+                    author: "sorane-mark".to_owned(),
+                    date: "2026-01-01T00:00:00Z".to_owned(),
+                };
+                push_fence_inlines(children, base_fmt, base_link, Some(&rev), out);
+            }
+            FenceInline::Del { children } => {
+                let mut fmt = base_fmt.clone();
+                fmt.strike = Some(true);
+                let rev = Revision {
+                    kind: RevisionKind::Delete,
+                    author: "sorane-mark".to_owned(),
+                    date: "2026-01-01T00:00:00Z".to_owned(),
+                };
+                push_fence_inlines(children, &fmt, base_link, Some(&rev), out);
+            }
+            FenceInline::Link { href, children } => {
+                let link = if let Some(anchor) = href.strip_prefix('#') {
+                    Link::Anchor(anchor.to_owned())
+                } else {
+                    Link::Url(href.clone())
+                };
+                push_fence_inlines(children, base_fmt, Some(&link), base_rev, out);
+            }
+            FenceInline::LineBreak => {
+                out.push(make_run(FlowRunKind::LineBreak, base_fmt, base_link, base_rev));
+            }
+        }
+    }
+}
+
+fn build_fence_table_block(
+    headers: &[sorane_mark_bridge::FenceTableCell],
+    rows: &[Vec<sorane_mark_bridge::FenceTableCell>],
+    ctx: &mut ParseContext<'_>,
+) -> Block {
+    let all_rows: Vec<(bool, &[sorane_mark_bridge::FenceTableCell])> = if !headers.is_empty() {
+        std::iter::once((true, headers))
+            .chain(rows.iter().map(|r| (false, r.as_slice())))
+            .collect()
+    } else {
+        rows.iter().map(|r| (false, r.as_slice())).collect()
+    };
+    let col_count = all_rows
+        .iter()
+        .map(|(_, r)| r.iter().map(|c| c.colspan.max(1)).sum::<usize>())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+
+    let usable_w = (ctx.page.size.width - ctx.page.left - ctx.page.right).max(EMU_PER_INCH);
+    let col_w = usable_w / col_count as i64;
+    let grid_border = Some(FlowBorder {
+        style: BorderStyle::Single,
+        width: EMU_PER_PT / 2,
+        color: Rgb(0xCBD5E1),
+        space: 0,
+        art: None,
+        auto: false,
+        theme: None,
+    });
+    let header_bg = Rgb(0xF1F5F9);
+    let mut active_rowspans: Vec<usize> = vec![0; col_count];
+    let mut flow_rows = Vec::with_capacity(all_rows.len());
+
+    for (is_hdr_row, cells) in all_rows {
+        let mut flow_cells = Vec::new();
+        let mut col_idx = 0usize;
+        let mut cell_iter = cells.iter();
+        while col_idx < col_count {
+            if active_rowspans[col_idx] > 0 {
+                active_rowspans[col_idx] -= 1;
+                let mut cont_p = FlowParagraph {
+                    id: ctx.fresh_id(),
+                    style: ctx.styles.default_paragraph.clone(),
+                    ..FlowParagraph::default()
+                };
+                cont_p.resolve(&ctx.styles);
+                flow_cells.push(FlowCell {
+                    id: ctx.fresh_id(),
+                    span: 1,
+                    merge: VerticalMerge::Continue,
+                    blocks: vec![Block::Paragraph(cont_p)],
+                    borders: [grid_border; 4],
+                    ..FlowCell::default()
+                });
+                col_idx += 1;
+                continue;
+            }
+            let Some(cell) = cell_iter.next() else {
+                let mut empty_p = FlowParagraph {
+                    id: ctx.fresh_id(),
+                    style: ctx.styles.default_paragraph.clone(),
+                    ..FlowParagraph::default()
+                };
+                empty_p.resolve(&ctx.styles);
+                flow_cells.push(FlowCell {
+                    id: ctx.fresh_id(),
+                    span: 1,
+                    blocks: vec![Block::Paragraph(empty_p)],
+                    borders: [grid_border; 4],
+                    shading: is_hdr_row.then_some(header_bg),
+                    ..FlowCell::default()
+                });
+                col_idx += 1;
+                continue;
+            };
+            let colspan = cell.colspan.max(1).min(col_count - col_idx);
+            let rowspan = cell.rowspan.max(1);
+            let is_header = is_hdr_row || cell.is_header;
+            let base_fmt = RunFormat {
+                bold: is_header.then_some(true),
+                ..RunFormat::default()
+            };
+            let mut runs = Vec::new();
+            if !cell.inlines.is_empty() {
+                push_fence_inlines(&cell.inlines, &base_fmt, None, None, &mut runs);
+            } else if !cell.text.is_empty() {
+                runs = parse_inlines(&cell.text, ctx, &base_fmt);
+            }
+            let mut p = FlowParagraph {
+                id: ctx.fresh_id(),
+                style: ctx.styles.default_paragraph.clone(),
+                direct: ParaFormat {
+                    before: Some(EMU_PER_PT),
+                    after: Some(EMU_PER_PT),
+                    ..ParaFormat::default()
+                },
+                runs,
+                ..FlowParagraph::default()
+            };
+            p.resolve(&ctx.styles);
+            p.normalize();
+            let merge = if rowspan > 1 {
+                for slot in &mut active_rowspans[col_idx..col_idx + colspan] {
+                    *slot = rowspan - 1;
+                }
+                VerticalMerge::Start
+            } else {
+                VerticalMerge::None
+            };
+            flow_cells.push(FlowCell {
+                id: ctx.fresh_id(),
+                span: colspan as u32,
+                merge,
+                blocks: vec![Block::Paragraph(p)],
+                borders: [grid_border; 4],
+                shading: is_header.then_some(header_bg),
+                margins: [3 * EMU_PER_PT, 5 * EMU_PER_PT, 3 * EMU_PER_PT, 5 * EMU_PER_PT],
+                ..FlowCell::default()
+            });
+            col_idx += colspan;
+        }
+        flow_rows.push(FlowRow {
+            id: ctx.fresh_id(),
+            header: is_hdr_row,
+            cant_split: true,
+            cells: flow_cells,
+            ..FlowRow::default()
+        });
+    }
+
+    Block::Table(FlowTable {
+        id: ctx.fresh_id(),
+        borders: [Some(grid_border); 6],
+        columns: vec![col_w; col_count],
+        rows: flow_rows,
+        ..FlowTable::default()
+    })
+}
+
+fn push_fence_blocks_into(
+    items: &[sorane_mark_bridge::FenceBlock],
     fence_info: &str,
+    content: &str,
     ctx: &mut ParseContext<'_>,
     blocks: &mut Vec<Block>,
-) -> bool {
-    if !sorane_mark_bridge::is_delegated_docx_spec_fence(fence_info) {
-        return false;
-    }
-    let Some(rendered) = sorane_mark_bridge::render_spec_fence_blocks(fence_info, content) else {
-        return false;
-    };
+) {
+    use sorane_mark_bridge::FenceBlock;
     let bold_fmt = RunFormat {
         bold: Some(true),
         ..RunFormat::default()
@@ -1918,13 +2136,12 @@ pub(super) fn try_push_sorane_mark_spec_blocks(
         hdr_p.normalize();
         Block::Paragraph(hdr_p)
     };
-    let initial_len = blocks.len();
-    for item in rendered {
+    for item in items {
         match item {
-            sorane_mark_bridge::RenderedSpecBlock::Heading(title) => {
-                blocks.push(make_heading(&title, ctx));
+            FenceBlock::Heading { text, .. } => {
+                blocks.push(make_heading(text, ctx));
             }
-            sorane_mark_bridge::RenderedSpecBlock::Table {
+            FenceBlock::Table {
                 caption,
                 headers,
                 rows,
@@ -1932,19 +2149,15 @@ pub(super) fn try_push_sorane_mark_spec_blocks(
                 if let Some(cap) = caption.as_deref() {
                     blocks.push(make_heading(cap, ctx));
                 }
-                let col_count = headers
-                    .len()
-                    .max(rows.iter().map(Vec::len).max().unwrap_or(0))
-                    .max(1);
-                blocks.push(build_table_block(
-                    headers,
-                    vec![None; col_count],
-                    rows,
-                    ctx,
-                    0,
-                ));
+                blocks.push(build_fence_table_block(headers, rows, ctx));
             }
-            sorane_mark_bridge::RenderedSpecBlock::Paragraph(text) => {
+            FenceBlock::Paragraph { inlines, text } => {
+                let mut runs = Vec::new();
+                if !inlines.is_empty() {
+                    push_fence_inlines(inlines, &RunFormat::default(), None, None, &mut runs);
+                } else {
+                    runs = parse_inlines(text, ctx, &RunFormat::default());
+                }
                 let mut p = FlowParagraph {
                     id: ctx.fresh_id(),
                     style: ctx.styles.default_paragraph.clone(),
@@ -1953,18 +2166,121 @@ pub(super) fn try_push_sorane_mark_spec_blocks(
                         after: Some(2 * EMU_PER_PT),
                         ..ParaFormat::default()
                     },
-                    runs: parse_inlines(&text, ctx, &RunFormat::default()),
+                    runs,
                     ..FlowParagraph::default()
                 };
                 p.resolve(&ctx.styles);
                 p.normalize();
                 blocks.push(Block::Paragraph(p));
             }
-            sorane_mark_bridge::RenderedSpecBlock::Code(code) => {
-                blocks.push(build_code_block(&code, ctx));
+            FenceBlock::List { ordered, items: list_items } => {
+                for (idx, item_inlines) in list_items.iter().enumerate() {
+                    let prefix = if *ordered {
+                        format!("{}. ", idx + 1)
+                    } else {
+                        "• ".to_owned()
+                    };
+                    let mut runs = vec![FlowRun::new(FlowRunKind::Text(prefix), FlowRunStyle::default())];
+                    push_fence_inlines(item_inlines, &RunFormat::default(), None, None, &mut runs);
+                    let mut p = FlowParagraph {
+                        id: ctx.fresh_id(),
+                        style: ctx.styles.default_paragraph.clone(),
+                        direct: ParaFormat {
+                            left: Some(12 * EMU_PER_PT),
+                            before: Some(EMU_PER_PT),
+                            after: Some(EMU_PER_PT),
+                            ..ParaFormat::default()
+                        },
+                        runs,
+                        ..FlowParagraph::default()
+                    };
+                    p.resolve(&ctx.styles);
+                    p.normalize();
+                    blocks.push(Block::Paragraph(p));
+                }
+            }
+            FenceBlock::Callout {
+                kind,
+                title,
+                blocks: inner_blocks,
+            } => {
+                let accent = match kind.to_ascii_lowercase().as_str() {
+                    "warning" | "caution" => Rgb(0xD97706),
+                    "danger" | "error" => Rgb(0xDC2626),
+                    "tip" | "success" => Rgb(0x059669),
+                    _ => Rgb(0x2563EB),
+                };
+                let start = blocks.len();
+                if let Some(t) = title.as_deref() {
+                    blocks.push(make_heading(t, ctx));
+                }
+                push_fence_blocks_into(inner_blocks, fence_info, content, ctx, blocks);
+                for b in &mut blocks[start..] {
+                    if let Block::Paragraph(p) = b {
+                        p.direct.shading = Some(Some(Rgb(0xF8FAFC)));
+                        p.direct.borders[3] = Some(Some(FlowBorder {
+                            style: BorderStyle::Single,
+                            width: 3 * EMU_PER_PT,
+                            color: accent,
+                            space: 0,
+                            art: None,
+                            auto: false,
+                            theme: None,
+                        }));
+                        p.direct.left = Some(8 * EMU_PER_PT);
+                        p.resolve(&ctx.styles);
+                    }
+                }
+            }
+            FenceBlock::Code { language, text } => {
+                let lang_info = language.as_deref().unwrap_or("");
+                blocks.push(build_styled_code_block(text, lang_info, ctx));
+            }
+            FenceBlock::Svg {
+                svg,
+                width,
+                height,
+                ..
+            } => {
+                let svg_tag = svg
+                    .find("<svg")
+                    .map_or(svg.as_str(), |idx| &svg[idx..]);
+                let (parsed_w, parsed_h) = parse_svg_dimensions(svg_tag);
+                let w = width.unwrap_or(parsed_w);
+                let h = height.unwrap_or(parsed_h);
+                let source = format!("{}\n{}", fence_info.trim(), content.trim_end_matches('\n'));
+                blocks.push(build_diagram_svg_paragraph(
+                    svg.as_bytes().to_vec(),
+                    w,
+                    h,
+                    sorane_mark_bridge::MARKER,
+                    &source,
+                    ctx,
+                ));
             }
         }
     }
+}
+
+#[inline(never)]
+pub(super) fn try_push_sorane_mark_spec_blocks(
+    content: &str,
+    fence_info: &str,
+    ctx: &mut ParseContext<'_>,
+    blocks: &mut Vec<Block>,
+) -> bool {
+    if !sorane_mark_bridge::is_delegated_docx_spec_fence(fence_info) {
+        return false;
+    }
+    let Some(doc) = sorane_mark_bridge::render_fence_blocks_for_docx(
+        fence_info,
+        content,
+        ctx.sorane_mark_theme.as_ref(),
+    ) else {
+        return false;
+    };
+    let initial_len = blocks.len();
+    push_fence_blocks_into(&doc.blocks, fence_info, content, ctx, blocks);
     blocks.len() > initial_len
 }
 

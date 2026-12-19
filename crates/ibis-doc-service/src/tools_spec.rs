@@ -25,8 +25,9 @@ use ibis_formats::markdown::vault_impact::analyze_vault_impact;
 use ibis_formats::markdown::vault_tasks::{collect_vault_tasks, export_vault_tasks_xlsx};
 use ibis_formats::markdown::{
     AiMarkdownExportOptions, AiMarkdownOptions, Audience, LintProfile, LlmsOptions,
-    detect_lint_profile, diagnose_markdown_specification, export_ai_markdown_document,
-    export_directory_llms_txt, export_markdown_spec_redline_docx, fix_markdown_lint,
+    PublicationEntry, TypstExportOptions, detect_lint_profile, diagnose_markdown_specification,
+    export_ai_markdown_document, export_directory_llms_txt, export_markdown_spec_redline_docx,
+    export_markdown_typst, export_markdown_webpub_manifest, fix_markdown_lint,
     lint_markdown_sarif, lint_markdown_with_profile,
 };
 use serde_json::{Value, json};
@@ -969,6 +970,63 @@ fn export_llms_txt_tool(service: &mut Service, args: &Value) -> Result<Value, To
     Ok(res)
 }
 
+fn export_typst_tool(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let (markdown, base_dir) = if let Some(path_raw) = args.opt_str("path")? {
+        let real = paths::resolve(&service.allow_dirs, path_raw, MD_EXTS, true)?;
+        let text = fs::read_to_string(&real)
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", real.display())))?;
+        (text, real.parent().map(std::path::Path::to_path_buf))
+    } else if let Some(raw) = args.opt_str("markdown")? {
+        (raw.to_owned(), None)
+    } else {
+        return Err(ToolError::invalid("either 'path' or 'markdown' must be provided"));
+    };
+
+    let typst = export_markdown_typst(&markdown, base_dir.as_deref(), &TypstExportOptions::default())
+        .map_err(|e| ToolError::invalid(format!("typst export failed: {e}")))?;
+
+    if let Some(out_raw) = args.opt_str("output_path")? {
+        let out_path = paths::resolve(&service.allow_dirs, out_raw, &["typ"], false)?;
+        fs::write(&out_path, typst.as_bytes())
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", out_path.display())))?;
+        Ok(json!({ "written": out_path.display().to_string(), "bytes": typst.len() }))
+    } else {
+        Ok(json!({ "typst": typst, "bytes": typst.len() }))
+    }
+}
+
+fn export_webpub_manifest_tool(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let (markdown, stem) = if let Some(path_raw) = args.opt_str("path")? {
+        let real = paths::resolve(&service.allow_dirs, path_raw, MD_EXTS, true)?;
+        let text = fs::read_to_string(&real)
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", real.display())))?;
+        let s = real.file_stem().and_then(|n| n.to_str()).unwrap_or("document").to_owned();
+        (text, s)
+    } else if let Some(raw) = args.opt_str("markdown")? {
+        (raw.to_owned(), "document".to_owned())
+    } else {
+        return Err(ToolError::invalid("either 'path' or 'markdown' must be provided"));
+    };
+
+    let entries = vec![PublicationEntry {
+        url: format!("{stem}.html"),
+        title: stem,
+        rel: None,
+    }];
+    let manifest = export_markdown_webpub_manifest(&markdown, &entries, &[])
+        .map_err(|e| ToolError::invalid(format!("webpub manifest export failed: {e}")))?;
+    if let Some(out_raw) = args.opt_str("output_path")? {
+        let out_path = paths::resolve(&service.allow_dirs, out_raw, &["json"], false)?;
+        let json_str = serde_json::to_string_pretty(&manifest)
+            .map_err(|e| ToolError::new("internal", e.to_string()))?;
+        fs::write(&out_path, json_str.as_bytes())
+            .map_err(|e| ToolError::new("internal", format!("{}: {e}", out_path.display())))?;
+        Ok(json!({ "written": out_path.display().to_string(), "bytes": json_str.len() }))
+    } else {
+        Ok(json!({ "manifest": manifest }))
+    }
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -1252,7 +1310,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_export_ai_markdown",
-            description: "Export edition-selected, fence-expanded, layout-normalized AI-Ready Markdown with token estimation (via sorane-mark 0.5), either writing output_path or returning markdown directly.",
+            description: "Export edition-selected, fence-expanded, layout-normalized AI-Ready Markdown with token estimation (via sorane-mark 0.7), either writing output_path or returning markdown directly.",
             access: Access::File,
             returns_content: true,
             schema: &|| {
@@ -1294,6 +1352,40 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: export_llms_txt_tool,
+        },
+        Tool {
+            name: "app_export_typst",
+            description: "Export a Markdown document to pure-Rust Typst (.typ) source via sorane-mark 0.7.",
+            access: Access::File,
+            returns_content: true,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable .md / .markdown file path (mutually exclusive with markdown).")),
+                        ("markdown", string("Inline Markdown text when path is omitted.")),
+                        ("output_path", string("Optional destination .typ file path.")),
+                    ],
+                    &[],
+                )
+            },
+            run: export_typst_tool,
+        },
+        Tool {
+            name: "app_export_webpub_manifest",
+            description: "Generate a W3C / Vivliostyle Web Publication Manifest (publication.json) populated from Markdown front matter metadata via sorane-mark 0.7.",
+            access: Access::File,
+            returns_content: true,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Readable .md / .markdown file path (mutually exclusive with markdown).")),
+                        ("markdown", string("Inline Markdown text when path is omitted.")),
+                        ("output_path", string("Optional destination .json file path.")),
+                    ],
+                    &[],
+                )
+            },
+            run: export_webpub_manifest_tool,
         },
     ]
 }
