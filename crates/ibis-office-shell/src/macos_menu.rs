@@ -266,9 +266,23 @@ fn apply_menu_images(entries: &[(BarMenu, SharedString, Vec<Item>)]) {
     use objc::{class, msg_send, runtime::Object, sel, sel_impl};
     unsafe {
         let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+        if app.is_null() {
+            return;
+        }
         let bar: *mut Object = msg_send![app, mainMenu];
+        if bar.is_null() {
+            return;
+        }
+        let bar_count: isize = msg_send![bar, numberOfItems];
         for (index, (_, _, items)) in entries.iter().enumerate() {
-            let item: *mut Object = msg_send![bar, itemAtIndex: (index + 1) as isize];
+            let slot = (index + 1) as isize;
+            if slot >= bar_count {
+                break;
+            }
+            let item: *mut Object = msg_send![bar, itemAtIndex: slot];
+            if item.is_null() {
+                continue;
+            }
             let menu: *mut Object = msg_send![item, submenu];
             apply_item_images(menu, items);
         }
@@ -284,6 +298,9 @@ fn apply_item_images(menu: *mut objc::runtime::Object, items: &[Item]) {
         let count: isize = msg_send![menu, numberOfItems];
         for (index, item) in items.iter().take(count.max(0) as usize).enumerate() {
             let native: *mut Object = msg_send![menu, itemAtIndex: index as isize];
+            if native.is_null() {
+                continue;
+            }
             match item {
                 Item::Submenu { icon, items: children, .. } => {
                     if let Some(icon) = icon {
@@ -317,7 +334,13 @@ fn set_item_image(item: *mut objc::runtime::Object, icon: &'static str) {
             let svg = crate::icons::icon_svg_bytes(icon)?;
             unsafe {
                 let data: *mut Object = msg_send![class!(NSData), dataWithBytes: svg.as_ptr() length: svg.len()];
+                if data.is_null() {
+                    return None;
+                }
                 let image: *mut Object = msg_send![class!(NSImage), alloc];
+                if image.is_null() {
+                    return None;
+                }
                 let image: *mut Object = msg_send![image, initWithData: data];
                 if image.is_null() {
                     return None;
