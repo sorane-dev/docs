@@ -157,7 +157,7 @@ fn assert_updater_pe_resources(exe: &Path, expected_machine: u16) {
     let version_bytes = extract_pe_resource(&pe, RT_VERSION, 1)
         .unwrap_or_else(|| panic!("{}: missing RT_VERSION (Type 16, ID 1)", exe.display()));
     let win_ver = expected_windows_version();
-    assert!(contains_utf16le(&version_bytes, "ibisOffice Updater"), "RT_VERSION keeps FileDescription");
+    assert!(contains_utf16le(&version_bytes, "Docs Updater"), "RT_VERSION keeps FileDescription");
     assert!(contains_utf16le(&version_bytes, "ibisOfficeUpdater.exe"), "RT_VERSION keeps OriginalFilename");
     assert!(contains_utf16le(&version_bytes, &win_ver), "RT_VERSION keeps ProductVersion {win_ver}");
 }

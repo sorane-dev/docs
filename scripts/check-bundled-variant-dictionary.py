@@ -13,7 +13,7 @@ def main():
 
     dictionary = (
         Path(__file__).resolve().parents[1]
-        / "crates/ibis-doc-model/resources/gjs-variant-clusters.zst"
+        / "crates/ibis-doc-model/data/variant-clusters/basic/variant-clusters.zst"
     ).read_bytes()
     if not dictionary or dictionary not in args.executable.read_bytes():
         raise SystemExit(f"Bundled gjs dictionary missing from {args.executable}")

@@ -646,7 +646,10 @@ fn save_document(service: &mut Service, args: &Value) -> Result<Value, ToolError
     let (facts, default_path, implicit_overwrite) = {
         let open = service.open_document(id)?;
         let name = open.path.file_name().map(|n| n.to_string_lossy().into_owned());
-        let facts = ibis_formats::save_format::SaveFacts::of(open.model.document.presentation(), name.as_deref());
+        let mut facts = ibis_formats::save_format::SaveFacts::of(open.model.document.presentation(), name.as_deref());
+        if facts.kind == ibis_formats::Kind::Presentation && open.source.is_generated_from_markdown() {
+            facts.marp = true;
+        }
         let (default_path, implicit_overwrite) = if args.opt_str("path")?.is_none() {
             if open.path.as_os_str().is_empty() {
                 return Err(ToolError::invalid("path is required for a new document"));

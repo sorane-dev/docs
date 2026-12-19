@@ -4016,7 +4016,10 @@ impl BaseEditor {
     /// `rest`: the rest of a workbook opened a sheet at a time (`set_book_rest`).
     pub fn apply_opened(&mut self, name: SharedString, opened: ibis_formats::Opened, rest: Option<ibis_formats::BookRest>, window: &mut Window, cx: &mut Context<Self>) {
         let is_ppsx = name.rsplit_once('.').is_some_and(|(_, e)| ibis_formats::is_slideshow(e));
-        let facts = ibis_formats::save_format::SaveFacts::of(&opened.presentation, Some(&name));
+        let mut facts = ibis_formats::save_format::SaveFacts::of(&opened.presentation, Some(&name));
+        if facts.kind == ibis_formats::Kind::Presentation && opened.source.is_generated_from_markdown() {
+            facts.marp = true;
+        }
         // K0173 R1/R12: keep the original name for every format except templates, via the single `open_policy`.
         let doc_name = if ibis_formats::save_format::open_policy(facts, &name) == ibis_formats::save_format::OpenPolicy::NewFromTemplate {
             crate::file_actions::next_new_file_name(facts.kind)
@@ -4294,6 +4297,9 @@ impl BaseEditor {
                     // The update log (K0125): shown as a copy of its text that cannot be changed, and no file: saving asks where (as `updater-log.docx`), and never writes `updater.log`.
                     let is_update_log = ibis_office_updater::paths::log_file().is_some_and(|log| crate::open_guard::same_file(&log, &path));
                     let mut facts = ibis_formats::save_format::SaveFacts::of(&loaded.presentation, Some(&name));
+                    if facts.kind == ibis_formats::Kind::Presentation && loaded.source.is_generated_from_markdown() {
+                        facts.marp = true;
+                    }
                     if loaded.xml_view {
                         facts.law = false;
                     }
