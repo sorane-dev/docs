@@ -54,10 +54,9 @@ PLATFORMS = {
     "windows-x64": ("Windows", "x86_64-pc-windows-msvc", ("ibis-office-app", "ibis-office-updater", "ibis-mcp"), False, "windows"),
     "windows-arm64": ("Windows", "aarch64-pc-windows-msvc", ("ibis-office-app", "ibis-office-updater", "ibis-mcp"), False, "windows"),
     "android-arm64": ("Android", "aarch64-linux-android", ("ibis-office-app",), True, "android"),
+    "android-x86_64": ("Android", "x86_64-linux-android", ("ibis-office-app",), True, "android"),
     "ios-arm64": ("iOS", "aarch64-apple-ios", ("ibis-office-app",), True, "ios"),
     "wasm": ("wasm", "wasm32-unknown-unknown", ("ibis-office-app",), False, "web"),
-    "android-arm64": ("Android", "aarch64-linux-android", ("ibis-office-app",), True, "android"),
-    "android-x86_64": ("Android", "x86_64-linux-android", ("ibis-office-app",), True, "android"),
 }
 PACKAGE = re.compile(r"(\d+)\s*(\S+) v(\S+)(?: \((.*)\))?")
 # The GPUI forks published on GitHub (scripts/publishForks.sh's FORKS).
@@ -611,7 +610,7 @@ def main():
         add_payload(args.appdir, components, edges, "flatpak")
         payload_scope = "Flatpak application files and ELF DT_NEEDED; Freedesktop runtime inventory is outside scope."
     elif args.platform.startswith("android-"):
-        add_zip_payload(args.image, components)
+        add_zip_payload(args.image, components, edges, app_ref)
         payload_scope = ("Android App Bundle (AAB) ZIP payload entries; Android OS/ART runtime and "
                          "Google Play App Signing delivery wrapper are outside scope.")
     else:
