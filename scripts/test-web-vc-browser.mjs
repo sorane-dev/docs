@@ -56,16 +56,24 @@ async function copyPresentation(page) {
   const [issuerJwt] = credential.split('~');
   await page.evaluate(() => navigator.clipboard.writeText(''));
   // Open Form Assist from the Command Palette, then click through Submit.
-  await page.mouse.click(640, 200);
-  await page.waitForTimeout(150);
-  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+P' : 'Control+Shift+P');
-  await page.waitForTimeout(200);
-  await page.keyboard.insertText('Form Assist');
-  await page.waitForTimeout(200);
-  await page.keyboard.press('Enter');
-  await page.evaluate(() => new Promise((resolve) => {
+  const nextFrames = () => page.evaluate(() => new Promise((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(resolve));
   }));
+  await page.mouse.click(640, 200);
+  await nextFrames();
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+P' : 'Control+Shift+P');
+  await nextFrames();
+  await page.waitForTimeout(200);
+  await page.keyboard.type('Form Assist', { delay: 15 });
+  await nextFrames();
+  await page.waitForFunction(
+    () => (document.querySelector('textarea')?.value ?? '').includes('Form Assist'),
+    null,
+    { timeout: 10_000 },
+  );
+  await nextFrames();
+  await page.keyboard.press('Enter');
+  await nextFrames();
   // GPUI draws its controls on a canvas. Try the CI BIZUDGothic subset layout first,
   // then the local CJK-font layout offsets if clipboard has not been populated yet.
   const sequences = [

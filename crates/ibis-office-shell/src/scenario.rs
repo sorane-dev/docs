@@ -650,6 +650,9 @@ impl Scenario {
         loaded.presentation.view_zoom = None;
         let name: SharedString = full.file_name().unwrap().to_string_lossy().into_owned().into();
         let mut facts = ibis_formats::save_format::SaveFacts::of(&loaded.presentation, Some(&name));
+        if facts.kind == ibis_formats::Kind::Presentation && loaded.source.is_generated_from_markdown() {
+            facts.marp = true;
+        }
         if loaded.xml_view {
             facts.law = false;
         }
