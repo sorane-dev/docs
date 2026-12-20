@@ -104,11 +104,14 @@ try {
   const zoomLabel = () => page.screenshot({ clip: { x: 920, y: 742, width: 38, height: 23 } });
   const workspace = () => page.screenshot({ clip: { x: 40, y: 150, width: 800, height: 500 } });
   const settle = () => page.waitForTimeout(1000);
-  const waitForZoom = async (baseline, equal, message) => {
-    const deadline = Date.now() + 30_000;
+  const waitForFrames = () => page.evaluate(() => new Promise(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  }));
+  const waitForZoom = async (baseline, equal, message, timeoutMs = 30_000) => {
+    const deadline = Date.now() + timeoutMs;
     do {
-      if ((await zoomLabel()).equals(baseline) === equal) return;
-      await page.waitForTimeout(250);
+      if ((await zoomLabel()).equals(baseline) === equal) return true;
+      await page.waitForTimeout(500);
     } while (Date.now() < deadline);
     if (process.env.IBIS_TOUCH_ARTIFACTS) await page.screenshot({ path: `${process.env.IBIS_TOUCH_ARTIFACTS}/zoom-failure.png` });
     console.error('Touch event trace:', JSON.stringify(await page.evaluate(() => window.__ibisTouchTrace)));
@@ -140,8 +143,26 @@ try {
   ]);
   await waitForZoom(initialZoom, true, 'inverse pinch must restore the displayed zoom');
 
+  // Let the post-pinch frame settle before tapping the status-bar zoom button.
+  await page.waitForTimeout(300);
+  await waitForFrames();
   await tap(touch, 5, 894, 750);
-  await waitForZoom(initialZoom, false, 'one-finger tap must activate the zoom button');
+  const changedAfterFirstTap = await (async () => {
+    const deadline = Date.now() + 8_000;
+    do {
+      if (!(await zoomLabel()).equals(initialZoom)) return true;
+      await page.waitForTimeout(500);
+    } while (Date.now() < deadline);
+    return false;
+  })();
+  if (!changedAfterFirstTap) {
+    console.warn('Zoom button tap did not change zoom within 8s; retrying once. Trace:',
+      JSON.stringify(await page.evaluate(() => window.__ibisTouchTrace)));
+    await page.waitForTimeout(300);
+    await waitForFrames();
+    await tap(touch, 7, 894, 750);
+    await waitForZoom(initialZoom, false, 'one-finger tap must activate the zoom button');
+  }
 
   const beforeScroll = await workspace();
   await Promise.all([

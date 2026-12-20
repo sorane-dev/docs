@@ -31,22 +31,75 @@ for (const ext of ['xlsx', 'pptx']) {
       // the grid again. Enter must not jump past H4 to the next row.
       const activeInputHasValue = value =>
         document.activeElement instanceof HTMLTextAreaElement && document.activeElement.value === value;
-      for (const nameBoxY of [150, 123, 150]) {
-        await page.mouse.move(50, nameBoxY);
-        await page.mouse.click(50, nameBoxY, { delay: 120 });
+      const waitForFrames = () => page.evaluate(() => new Promise(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }));
+      const readActiveState = () => page.evaluate(() => {
+        const el = document.activeElement;
+        return el instanceof HTMLTextAreaElement
+          ? { tag: el.tagName, value: el.value, inputMode: el.inputMode, selectionStart: el.selectionStart, selectionEnd: el.selectionEnd }
+          : { tag: el?.tagName ?? null };
+      });
+      const hasNonEmptyFocus = () =>
+        page.evaluate(() => document.activeElement instanceof HTMLTextAreaElement && document.activeElement.value !== '');
+      const focusNameBox = async () => {
+        if (await hasNonEmptyFocus()) {
+          return 'already-focused';
+        }
+        // html-export.xlsx shows the machine-readability banner above the formula bar,
+        // placing the A1 name box at y=150 (y=123 hits the banner). Wait long enough on
+        // y=150 so a slow software-WebGL click does not trigger a stray banner click.
+        for (const nameBoxY of [150, 123]) {
+          await page.mouse.move(50, nameBoxY);
+          await page.mouse.click(50, nameBoxY, { delay: 120 });
+          try {
+            await page.waitForFunction(activeInputHasValue, 'A1', { timeout: 5000 });
+            await waitForFrames();
+            if (await page.evaluate(activeInputHasValue, 'A1')) {
+              return nameBoxY;
+            }
+          } catch (error) {
+            if (!(error instanceof playwrightErrors.TimeoutError)) throw error;
+          }
+          await waitForFrames();
+          if (await page.evaluate(activeInputHasValue, 'A1')) {
+            return nameBoxY;
+          }
+        }
+        if (process.env.IBIS_HTML_ARTIFACTS) {
+          await page.screenshot({ path: `${process.env.IBIS_HTML_ARTIFACTS}/xlsx-name-box-failure.png` });
+        }
+        console.warn('Name box failed to focus A1:', JSON.stringify(await readActiveState()));
+        await page.waitForFunction(activeInputHasValue, 'A1', { timeout: 2000 });
+      };
+      await waitForFrames();
+      let setNameBox = false;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const focusedY = await focusNameBox();
+        await page.keyboard.press('ControlOrMeta+a');
+        await waitForFrames();
+        if (!(await hasNonEmptyFocus())) {
+          console.warn(`Name box attempt ${attempt} (y=${focusedY}) lost focus after select-all:`,
+            JSON.stringify(await readActiveState()));
+          continue;
+        }
+        await page.keyboard.insertText('H4');
         try {
-          await page.waitForFunction(activeInputHasValue, 'A1', { timeout: 1500 });
+          await page.waitForFunction(activeInputHasValue, 'H4', { timeout: 5000 });
+          setNameBox = true;
           break;
         } catch (error) {
           if (!(error instanceof playwrightErrors.TimeoutError)) throw error;
+          const state = await readActiveState();
+          console.warn(`Name box attempt ${attempt} (y=${focusedY}) did not settle to H4:`, JSON.stringify(state));
         }
       }
-      // The grid's input is empty in navigation mode. Wait for the name box
-      // to own the input before typing a reference into the workbook UI.
-      await page.waitForFunction(activeInputHasValue, 'A1', { timeout: 2000 });
-      await page.keyboard.press('ControlOrMeta+a');
-      await page.keyboard.insertText('H4');
-      await page.waitForFunction(activeInputHasValue, 'H4');
+      if (!setNameBox) {
+        if (process.env.IBIS_HTML_ARTIFACTS) {
+          await page.screenshot({ path: `${process.env.IBIS_HTML_ARTIFACTS}/xlsx-name-box-failure.png` });
+        }
+        await page.waitForFunction(activeInputHasValue, 'H4', { timeout: 5000 });
+      }
       await page.keyboard.press('Enter');
       await page.waitForFunction(activeInputHasValue, '');
       await page.keyboard.press('F2');

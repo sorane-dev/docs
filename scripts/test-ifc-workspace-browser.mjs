@@ -32,33 +32,40 @@ async function waitForTitle(page, name) {
   await page.waitForFunction(name => document.title.includes(name), name, { polling: 100 });
 }
 
+async function createWorkspacePage(fallback, width) {
+  const mobile = fallback ? { isMobile: true, hasTouch: true } : {};
+  const page = await browser.newPage({ viewport: { width, height: 810 }, deviceScaleFactor: softwareGpu ? 1 : 2, serviceWorkers: 'block', ...mobile });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => {
+    if (message.type() === 'warning' && message.text().includes('could not open')) console.log(message.text());
+  });
+  if (fallback) {
+    // Mobile browsers use the input picker instead of the File System Access API.
+    await page.addInitScript(() => {
+      delete window.showOpenFilePicker;
+      delete Window.prototype.showOpenFilePicker;
+    });
+    await page.route('**/pkg/mesh-viewport/ibis_wgpu_viewport.js', route => route.fulfill({
+      contentType: 'text/javascript',
+      body: "throw new Error('Forced WebGPU initialization failure');",
+    }));
+  }
+  await page.addInitScript(version => {
+    localStorage.setItem('ibisoffice-lang', 'ja');
+    localStorage.setItem('ibisOffice.app.last-started-version', version);
+    localStorage.setItem('ibisOffice.font-setup.checked-version', version);
+  }, wasmVersion);
+  await page.bringToFront();
+  return { page, errors };
+}
+
+let activePage;
 try {
   for (const fallback of [false, true]) {
-    const mobile = fallback ? { isMobile: true, hasTouch: true } : {};
     const width = fallback ? 430 : 1100;
-    const page = await browser.newPage({ viewport: { width, height: 810 }, deviceScaleFactor: softwareGpu ? 1 : 2, serviceWorkers: 'block', ...mobile });
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    page.on('console', message => {
-      if (message.type() === 'warning' && message.text().includes('could not open')) console.log(message.text());
-    });
-    if (fallback) {
-      // Mobile browsers use the input picker instead of the File System Access API.
-      await page.addInitScript(() => {
-        delete window.showOpenFilePicker;
-        delete Window.prototype.showOpenFilePicker;
-      });
-      await page.route('**/pkg/mesh-viewport/ibis_wgpu_viewport.js', route => route.fulfill({
-        contentType: 'text/javascript',
-        body: "throw new Error('Forced WebGPU initialization failure');",
-      }));
-    }
-    await page.addInitScript(version => {
-      localStorage.setItem('ibisoffice-lang', 'ja');
-      localStorage.setItem('ibisOffice.app.last-started-version', version);
-      localStorage.setItem('ibisOffice.font-setup.checked-version', version);
-    }, wasmVersion);
-    await page.bringToFront();
+    const { page, errors } = await createWorkspacePage(fallback, width);
+    activePage = page;
     await page.goto(`${root}/www/?start=1`, { waitUntil: 'domcontentloaded' });
     console.log(`Waiting for the workspace (${width}px)`);
     const ready = await page.evaluateHandle(async () => (await import('/www/pkg/ibis_office_app.js')).local_file_ready);
@@ -114,19 +121,29 @@ try {
     assert.equal(page.context().pages().length, 1);
     assert.deepEqual(errors, []);
     console.log(`PASS: ${backend} IFC tab, source properties, and document tab switching`);
+    await page.close();
+    activePage = undefined;
 
     if (fallback) {
-      await page.goto(`${root}/www/?open=../test/fixtures/mesh-preview/preview-wall.ifc`, { waitUntil: 'domcontentloaded' });
-      await waitForTitle(page, 'preview-wall.ifc');
-      await canvas.waitFor({ timeout: 30_000 });
-      await child.locator('#status').getByText('IFC4 · 1 部材').waitFor();
-      assert.deepEqual(errors, []);
+      // Open a fresh page after closing the prior WebGL tab so SwiftShader
+      // releases the previous editor and iframe contexts before allocating new ones.
+      const startup = await createWorkspacePage(true, width);
+      activePage = startup.page;
+      const startupCanvas = startup.page.locator('iframe.ifc-workspace-frame').contentFrame()
+        .locator('#viewport[data-renderer="WebGL"] canvas');
+      await startup.page.goto(`${root}/www/?open=../test/fixtures/mesh-preview/preview-wall.ifc`, { waitUntil: 'domcontentloaded' });
+      await waitForTitle(startup.page, 'preview-wall.ifc');
+      await startupCanvas.waitFor({ timeout: 30_000 });
+      await startup.page.locator('iframe.ifc-workspace-frame').contentFrame()
+        .locator('#status').getByText('IFC4 · 1 部材').waitFor();
+      assert.deepEqual(startup.errors, []);
       console.log('PASS: startup URL opens the IFC workspace tab');
+      await startup.page.close();
+      activePage = undefined;
     }
-    await page.close();
   }
 } catch (error) {
-  const page = browser.contexts().at(-1)?.pages().at(-1);
+  const page = activePage ?? browser.contexts().at(-1)?.pages().at(-1);
   if (page && process.env.IBIS_HTML_ARTIFACTS) {
     await page.screenshot({ path: join(process.env.IBIS_HTML_ARTIFACTS, 'ifc-workspace-failure.png') }).catch(console.warn);
   }
