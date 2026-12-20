@@ -3,7 +3,6 @@
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
 use ibis_doc_model::{Block, Presentation};
-use ibis_formats::docx_convert::import_odt as import_formats_odt;
 use ibis_odf::import_odt;
 use ibis_ooxml::zip::{EntryMeta, STORED, Writer, crc32};
 
@@ -106,7 +105,6 @@ fn preserves_list_and_section_paragraphs_in_order() {
             </tbl:table-row></tbl:table>
             <t:p>後</t:p>
         </o:text>"#);
-    check_body(&import_formats_odt(&data).unwrap().presentation);
     let opened = import_odt(&data).unwrap();
     check_body(&opened.presentation);
     let saved = opened
@@ -165,7 +163,6 @@ fn preserves_merged_and_repeated_table_cells_in_their_grid_positions() {
             );
         }
     };
-    check(&import_formats_odt(&data).unwrap().presentation);
     let opened = import_odt(&data).unwrap();
     check(&opened.presentation);
     let saved = opened
@@ -196,8 +193,6 @@ fn odt_export_entry_points_preserve_the_heading_style() {
     let input = odt(r#"<o:text><t:h t:outline-level="2">見出し</t:h></o:text>"#);
     let opened = import_odt(&input).unwrap();
     let exported = ibis_odf::export_docx_to_odt(&opened.presentation).unwrap();
-    let legacy = ibis_formats::docx_convert::export_docx_to_odt(&opened.presentation).unwrap();
-    assert_eq!(exported, legacy);
 
     let archive = ibis_formats::zip::Archive::new(&exported).unwrap();
     let content = String::from_utf8(archive.read("content.xml").unwrap().unwrap()).unwrap();

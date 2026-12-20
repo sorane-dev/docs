@@ -10367,6 +10367,7 @@ dependencies = [
  "ibis-ooxml",
  "ibis-test-support",
  "roxmltree 0.21.1",
+ "sorane-format-kit",
 ]
 
 [[package]]

@@ -11,6 +11,7 @@ ibis-calc.workspace = true
 ibis-doc-model = { path = "../ibis-doc-model", default-features = false }
 ibis-formats.workspace = true
 ibis-ooxml.workspace = true
+sorane-format-kit.workspace = true
 roxmltree = "0.21"
 
 [dev-dependencies]

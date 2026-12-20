@@ -233,6 +233,7 @@ impl BaseEditor {
                 export_docx_format(self.presentation(), format).map_err(|error| error.to_string())
             }
             DocxConvertFormat::Docx if self.is_markdown_path() => self.markdown_word_bytes(false),
+            DocxConvertFormat::Odt => ibis_odf::export_docx_to_odt(self.presentation()).map_err(|error| error.to_string()),
             _ => export_docx_format(self.presentation(), format).map_err(|error| error.to_string()),
         }
     }
@@ -248,7 +249,10 @@ impl BaseEditor {
         let format = DocxConvertFormat::from_path(path)
             .or_else(|| DocxConvertFormat::sniff(&bytes))
             .unwrap_or(DocxConvertFormat::Txt);
-        let opened = import_docx_format(&bytes, format).map_err(|e| e.to_string())?;
+        let opened = match format {
+            DocxConvertFormat::Odt => ibis_odf::import_odt(&bytes).map_err(|e| e.to_string())?,
+            _ => import_docx_format(&bytes, format).map_err(|e| e.to_string())?,
+        };
         let stem = path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())

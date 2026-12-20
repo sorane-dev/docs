@@ -198,7 +198,6 @@ mod theme;
 mod drawing_props;
 #[doc(hidden)]
 pub mod odf;
-mod odt_import;
 mod xlsb;
 mod xlsb_formula;
 mod xls;
