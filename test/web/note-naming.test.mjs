@@ -59,3 +59,20 @@ test('suggestNoteFileNameFromContent renames auto-generated names from H1 while 
     'custom-name.md',
   );
 });
+
+test('note save suggestions avoid Windows device names without changing ordinary dotted titles', () => {
+  for (const [name, heading, expected] of [
+    ['Untitled.md', 'NUL.tar.gz', 'NUL_.tar.gz.md'],
+    ['Untitled.marp.md', 'com¹.backup', 'com¹_.backup.marp.md'],
+    ['Untitled.sheet.md', 'LPT³', 'LPT³_.sheet.md'],
+    ['Untitled.md', 'manual.CON', 'manual.CON.md'],
+    ['Untitled.md', 'COM10.release', 'COM10.release.md'],
+    ['custom.md', 'NUL.tar.gz', 'custom.md'],
+  ]) {
+    assert.equal(
+      suggestNoteFileNameFromContent(name, new TextEncoder().encode('# ' + heading + '\n')),
+      expected,
+      heading,
+    );
+  }
+});

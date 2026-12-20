@@ -3,7 +3,9 @@ const COMPOUND_NOTE_EXTENSIONS = ['.marp.md', '.sheet.md', '.markdown', '.md', '
 const WINDOWS_RESERVED_STEMS = new Set([
   'con', 'prn', 'aux', 'nul',
   'com1', 'com2', 'com3', 'com4', 'com5', 'com6', 'com7', 'com8', 'com9',
+  'com¹', 'com²', 'com³',
   'lpt1', 'lpt2', 'lpt3', 'lpt4', 'lpt5', 'lpt6', 'lpt7', 'lpt8', 'lpt9',
+  'lpt¹', 'lpt²', 'lpt³',
 ]);
 
 function pad2(n: number): string {
@@ -119,8 +121,11 @@ export function sanitizeNoteFileStem(raw: string, maxCodePoints = 80): string | 
   }
 
   if (!cleaned) return null;
-  if (WINDOWS_RESERVED_STEMS.has(cleaned.toLowerCase())) {
-    cleaned = `${cleaned}_`;
+  // Windows reserves device names even with one or more extensions.
+  const firstDot = cleaned.indexOf('.');
+  const baseEnd = firstDot < 0 ? cleaned.length : firstDot;
+  if (WINDOWS_RESERVED_STEMS.has(cleaned.slice(0, baseEnd).toLowerCase())) {
+    cleaned = `${cleaned.slice(0, baseEnd)}_${cleaned.slice(baseEnd)}`;
   }
   return cleaned;
 }
