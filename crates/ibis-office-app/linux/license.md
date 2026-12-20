@@ -20,7 +20,7 @@ ibisOffice の Linux 版（AppImage）に含まれる、ibisOffice 以外の部�
 | Lucide | アイコン（実行ファイルに埋め込み） | ISC |
 | Material Symbols（Google） | タイトル行・メニュー・ツールバー・サイドバーのアイコン（実行ファイルに埋め込み） | Apache-2.0 |
 
-## Rust の部品（1231 件）
+## Rust の部品（1228 件）
 
 | 名前 | 版 | ライセンス | 入手先 |
 |---|---|---|---|
@@ -491,7 +491,6 @@ ibisOffice の Linux 版（AppImage）に含まれる、ibisOffice 以外の部�
 | hashbrown | 0.15.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown |
 | hashbrown | 0.16.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown |
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown |
-| hashlink | 0.12.3 | MIT OR Apache-2.0 | https://github.com/djc/hashlink |
 | hayagriva | 0.10.1 | MIT OR Apache-2.0 | https://github.com/typst/hayagriva |
 | hayro-ccitt | 0.6.0 | Apache-2.0 OR MIT | https://github.com/LaurenzV/hayro |
 | hayro-cmap | 0.1.2 | Apache-2.0 OR MIT | https://github.com/LaurenzV/hayro |
@@ -826,7 +825,6 @@ ibisOffice の Linux 版（AppImage）に含まれる、ibisOffice 以外の部�
 | pulldown-cmark-escape | 0.11.0 | MIT | https://github.com/raphlinus/pulldown-cmark |
 | pulp | 0.22.3 | MIT | https://github.com/sarah-quinones/pulp/ |
 | pulp-wasm-simd-flag | 0.1.1 | MIT | https://github.com/sarah-quinones/pulp/ |
-| puml | 0.2.6 | MIT | https://github.com/alliecatowo/puml |
 | pure_jpegls | 2.1.0 | MIT OR Apache-2.0 | https://github.com/jpfielding/dicos.rs |
 | pxfm | 0.1.30 | BSD-3-Clause OR Apache-2.0 | https://github.com/awxkee/pxfm |
 | qoi | 0.4.1 | MIT/Apache-2.0 | https://github.com/aldanor/qoi-rust |
@@ -1002,7 +1000,7 @@ ibisOffice の Linux 版（AppImage）に含まれる、ibisOffice 以外の部�
 | sorane-github | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-github |
 | sorane-http | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-http |
 | sorane-identity | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-identity |
-| sorane-mark | 0.7.0 | MIT OR Apache-2.0 | https://github.com/sorane-dev/mark |
+| sorane-mark | 0.8.0 | MIT OR Apache-2.0 | https://github.com/sorane-dev/mark |
 | sorane-pki | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-pki |
 | sorane-vc | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-vc |
 | sorane-workspace | 0.8.0 | AGPL-3.0-only | https://crates.io/crates/sorane-workspace |
@@ -1213,7 +1211,6 @@ ibisOffice の Linux 版（AppImage）に含まれる、ibisOffice 以外の部�
 | xmlwriter | 0.1.0 | MIT | https://github.com/RazrFalcon/xmlwriter |
 | xmp-writer | 0.3.3 | MIT OR Apache-2.0 | https://github.com/typst/xmp-writer |
 | xxhash-rust | 0.8.19 | BSL-1.0 | https://github.com/DoumanAsh/xxhash-rust |
-| yaml-rust2 | 0.13.2 | MIT OR Apache-2.0 | https://github.com/Ethiraric/yaml-rust2 |
 | yansi | 1.0.1 | MIT OR Apache-2.0 | https://github.com/SergioBenitez/yansi |
 | yazi | 0.2.1 | Apache-2.0 OR MIT | https://github.com/dfrg/yazi |
 | yeslogic-fontconfig-sys | 6.0.1 | MIT | https://github.com/yeslogic/fontconfig-rs |
@@ -2627,7 +2624,6 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **hashbrown 0.15.5**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2016 Amanieu d'Antras
 - **hashbrown 0.16.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2016 Amanieu d'Antras
 - **hashbrown 0.17.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2016 Amanieu d'Antras
-- **hashlink 0.12.3**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works
 - **hayagriva 0.10.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright [2021] [Martin Haug, Laurenz Mädje, and Hayagriva Contributors]
 - **hayro-ccitt 0.6.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) The Hayro Authors
 - **hayro-cmap 0.1.2**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) The Hayro Authors
@@ -2915,7 +2911,6 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **pulldown-cmark 0.13.6**：Copyright 2015 Google Inc. All rights reserved.
 - **pulldown-cmark-escape 0.11.0**：Copyright 2015 Google Inc. All rights reserved.
 - **pulp 0.22.3**：Copyright (c) 2021 sarah
-- **puml 0.2.6**：Copyright (c) 2026
 - **pxfm 0.1.30**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright 2024 Radzivon Bartoshyk / Copyright (c) Radzivon Bartoshyk. All rights reserved.
 - **qoi 0.4.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2022 Ivan Smirnov
 - **qrcode 0.15.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2016 kennytm / COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
@@ -3075,7 +3070,7 @@ Copyright Google LLC. Apache License 2.0（本文は下の「ライセンス本�
 - **socket2 0.6.5**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2014 Alex Crichton
 - **softaes 0.1.8**：Copyright (c) 2020-2026 Frank Denis
 - **solana-nohash-hasher 0.2.1**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright 2018 Parity Technologies (UK) Ltd.
-- **sorane-mark 0.7.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2023-2026 Masanori Kusunoki
+- **sorane-mark 0.8.0**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2023-2026 Masanori Kusunoki
 - **spin 0.10.1**：Copyright (c) 2014 Mathijs van de Nes
 - **spin 0.9.9**：Copyright (c) 2014 Mathijs van de Nes
 - **spki 0.7.3**：copyright notice that is included in or attached to the work / copyright license to reproduce, prepare Derivative Works of, / (c) You must retain, in the Source form of any Derivative Works / Copyright (c) 2021-2023 The RustCrypto Project Developers

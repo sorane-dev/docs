@@ -9319,15 +9319,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hashlink"
-version = "0.12.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae"
-dependencies = [
- "hashbrown 0.17.1",
-]
-
-[[package]]
 name = "hayagriva"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15864,19 +15855,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d8f70e07b9c3962945a74e59ca1c511bba65b6419468acc217c457d93f3c740"
 
 [[package]]
-name = "puml"
-version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c61ca82fe19b920080f646a5e5be507ec3de6d5ac2a13d3ab42eefe833116ab"
-dependencies = [
- "flate2",
- "serde",
- "serde_json",
- "winnow 1.0.4",
- "yaml-rust2",
-]
-
-[[package]]
 name = "pure_jpegls"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -18621,9 +18599,9 @@ dependencies = [
 
 [[package]]
 name = "sorane-mark"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7fdf71bcdcf58c0a025938ed25a9630745a8433f72681f237acd860f686f924d"
+checksum = "3b203cfc8e1f415384132ef5beebdd60b117585a96c0951c4c1444e98c42d04c"
 dependencies = [
  "abnf",
  "base64 0.23.1",
@@ -18641,7 +18619,6 @@ dependencies = [
  "oxrdf",
  "oxttl",
  "pulldown-cmark",
- "puml",
  "qrcode",
  "railroad",
  "regex",
@@ -19613,7 +19590,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.5",
  "windows-sys 0.61.2",
@@ -23785,16 +23762,6 @@ name = "y4m"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
-
-[[package]]
-name = "yaml-rust2"
-version = "0.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a8af4469040402b7fe43c26575bab9a3069f0717c4a2931ecf4fb8728ee4cec"
-dependencies = [
- "arraydeque",
- "hashlink",
-]
 
 [[package]]
 name = "yansi"

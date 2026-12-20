@@ -1106,6 +1106,7 @@ pub(super) fn render_plantuml_block(
     area: Option<EmuSize>,
     ctx: &mut ParseContext<'_>,
 ) -> Block {
+    let mut unreadable_sorane_mark = false;
     if let Some((bytes, width_px, height_px)) =
         sorane_mark_bridge::render_svg_fence(fence_info, content, ctx.sorane_mark_theme.as_ref())
     {
@@ -1121,15 +1122,14 @@ pub(super) fn render_plantuml_block(
             let scale = (size.width as f64 / (width_px.max(1) as i64 * EMU_PER_PX) as f64)
                 .min(size.height as f64 / (height_px.max(1) as i64 * EMU_PER_PX) as f64);
             if 11.5 * 0.75 * scale < 7.5 {
-                let mut text = format!(
-                    "{PLANTUML_DIAGNOSTIC_PREFIX}図の幅が段組に収まらず、文字サイズが可読下限（7.5pt）を下回るためソースのまま保持しました。\n"
-                );
-                write_named_fence(fence_lang, content, &mut text);
-                return build_code_block(text.trim_end_matches('\n'), ctx);
+                // Fall through to the viewport-aware native renderer before emitting a diagnostic.
+                unreadable_sorane_mark = true;
             }
         }
-        let marker = format!("__plantuml__:{fence_lang}");
-        return build_sized_picture_paragraph(MediaFormat::Svg, bytes, size, &marker, content, ctx);
+        if !unreadable_sorane_mark {
+            let marker = format!("__plantuml__:{fence_lang}");
+            return build_sized_picture_paragraph(MediaFormat::Svg, bytes, size, &marker, content, ctx);
+        }
     }
     let to_px = |emu: i64| (emu / EMU_PER_PX).clamp(1, u32::MAX as i64) as u32;
     let viewport = area.map(|area| (to_px(area.width), to_px(area.height)));
@@ -1142,10 +1142,21 @@ pub(super) fn render_plantuml_block(
             return build_code_block(text.trim_end_matches('\n'), ctx);
         }
         if let Some(crate::mermaid::MermaidOutput::Svg { bytes, width_px, height_px }) = rendered.output {
-            let marker = format!("__plantuml__:{fence_lang}");
             let size = diagram_picture_size(width_px, height_px, area);
-            return build_sized_picture_paragraph(MediaFormat::Svg, bytes, size, &marker, content, ctx);
+            let scale = (size.width as f64 / (width_px.max(1) as i64 * EMU_PER_PX) as f64)
+                .min(size.height as f64 / (height_px.max(1) as i64 * EMU_PER_PX) as f64);
+            if !unreadable_sorane_mark || area.is_none() || 11.5 * 0.75 * scale >= 7.5 {
+                let marker = format!("__plantuml__:{fence_lang}");
+                return build_sized_picture_paragraph(MediaFormat::Svg, bytes, size, &marker, content, ctx);
+            }
         }
+    }
+    if unreadable_sorane_mark {
+        let mut text = format!(
+            "{PLANTUML_DIAGNOSTIC_PREFIX}図の幅が段組に収まらず、文字サイズが可読下限（7.5pt）を下回るためソースのまま保持しました。\n"
+        );
+        write_named_fence(fence_lang, content, &mut text);
+        return build_code_block(text.trim_end_matches('\n'), ctx);
     }
     build_styled_code_block(content, fence_info, ctx)
 }

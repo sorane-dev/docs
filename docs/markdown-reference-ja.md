@@ -1277,9 +1277,9 @@ SELECT dept, SUM(amount) AS total FROM monthly GROUP BY dept ORDER BY total DESC
 - **IOC / DFIR タイムライン**: `:::ioc` は Defanged 表記（`hxxps://...`, `192.0.2[.]1`）のリンク化を防いで一覧表化し、`:::timeline` は ISO 8601 時刻を時系列ソートして表に展開します。
 - **内部版 / 社外版の出し分け（`audience`）**: Frontmatter の `audience: external` 指定時、`:::internal-only` は除去され、`:::redacted` とインライン `[redacted: ...]` は `[REDACTED]` にマスクされます（`internal` または未指定時は展開）。
 
-### 7. soraneMark 0.5.0〜0.7.0 の新機能（機械可読仕様・AI 書き出し・Lint プロファイル・深い統合）
+### 7. soraneMark 0.5.0〜0.8.0 の新機能（機械可読仕様・AI 書き出し・Lint プロファイル・深い統合）
 
-`sorane-mark` 0.5.0〜0.7.0 により、コンプライアンス・行政・クラウド・AI エージェント向けの機械可読仕様ブロック、AI 配信向け出力、ドメイン Lint プロファイル、および Docs との深い統合機能（`#600`）が利用できます。
+`sorane-mark` 0.5.0〜0.8.0 により、コンプライアンス・行政・クラウド・AI エージェント向けの機械可読仕様ブロック、AI 配信向け出力、ドメイン Lint プロファイル、および Docs との深い統合機能（`#600`）が利用できます。
 
 - **新規 12 種の機械可読仕様ブロック（`preview` 付き、0.5.0〜）**:
   - セキュリティ・ガバナンス・法令・オープンデータ: `oscal preview`（Catalog/Profile/SSP/SAP/SAR/POA&M）、`csaf preview`（`csaf-vex`、VEX/CVSS/CWE/ProductTree 検証）、`slsa preview`（`in-toto` / `intoto`、SLSA v1.0/v0.2・DSSE・VSA）、`akoma-ntoso preview`（`akn`、FRBR・条項ツリー/`layout=table`）、`csvw preview`（TableGroup/Schema 整合）、`json-ld preview`（`jsonld`、DCAT/Schema.org）。
@@ -1292,8 +1292,8 @@ SELECT dept, SUM(amount) AS total FROM monthly GROUP BY dept ORDER BY total DESC
 - **ドメイン Lint プロファイル（WCAG / Agent Skill / MADR）・自動修正・SARIF 2.1.0・フェンス補完**:
   - フロントマターの `lint_profile: gov-accessible | agent-skill | madr` またはファイル名・パス規約（`SKILL.md` → `agent-skill`、`adr/*.md` → `madr`）に応じて静的検査を実行し、安全な自動修正（`fix`）や SARIF 2.1.0 ログ出力に対応します（CLI `--lint-profile` / `--export md-lint` / `--export md-lint-sarif`、MCP `app_get_spec_diagnostics` の `mode: "sorane-mark"`）。
   - Split エディタで ```` ``` ```` を入力すると全 `sorane-mark` フェンス名と属性候補を補完し、フェンス行のホバーで仕様要約を表示します。実例は [soraneMark 0.5.0 総合ショーケース](../www/samples/soranemark-v05-showcase.md) を参照してください。
-- **`sorane-mark` 0.7.0 深い統合（`#600`）**:
-  - **全 13 オプション機能を有効化**: `diagrams`、`maps`、`canvases`、`grammars`、`specifications`、`terminals`、`legacy-word-bibliography`、`lsp` に加え、`references`（CSL-JSON / BibTeX 引用）、`rdf`（Turtle / JSON-LD グラフ）、`calendars`（`icalendar preview`、`from=YYYY-MM-DD to=YYYY-MM-DD` の期間指定）、`plantuml`（`puml` 0.2.6、`@startsalt` の SVG 描画対応。未対応構文は `mermaid::plantuml*` へフォールバック）、`browser-mockups`（`turbo-dom-raster` による PNG レンダリング。`<script>` を含む HTML は安全ポリシーにより診断 SVG を出力）を統合。
+- **`sorane-mark` 0.8.0 深い統合（`#600`）**:
+  - **全 13 オプション機能を有効化**: `diagrams`、`maps`、`canvases`、`grammars`、`specifications`、`terminals`、`legacy-word-bibliography`、`lsp` に加え、`references`（CSL-JSON / BibTeX 引用）、`rdf`（Turtle / JSON-LD グラフ）、`calendars`（`icalendar preview`、`from=YYYY-MM-DD to=YYYY-MM-DD` の期間指定）、`plantuml`（pure-Rust PlantUML、`@startsalt` の SVG 描画対応。未対応構文は `mermaid::plantuml*` へフォールバック）、`browser-mockups`（`turbo-dom-raster` による PNG レンダリング。`<script>` を含む HTML は安全ポリシーにより診断 SVG を出力）を統合。
   - **構造化 IR（`FenceBlockDocument`）と能力照会ルーティング**: `roxmltree` による HTML スクレイピングおよび重複していた `browser_html.rs`・`diagrams.rs` を廃止し、`sorane_mark::fence_capabilities` と `FenceBlockDocument` から Word/PPTX ネイティブの段落・見出し・表（`colspan`/`rowspan`）・箇条書き・コールアウト・SVG を直接生成します（`aasvg` は `marker-end` 矢印保持のため `ascii_art.rs` を優先）。
   - **`sorane-mark.toml` プロジェクト設定自動検出とオプトイン Lint**: ワークスペースルートの `sorane-mark.toml` を自動検出し、`unresolved-variable` / `unresolved-clause-ref` を Warning レベルで検査します。Split エディタにはワンクリックの **「自動修正」** ボタン、エンティティ／引用／フェンス能力ホバー、`source_map` ブロックバッジを追加しています。
   - **CriticMarkup・CSS Paged Media・Typst・W3C WebPub Manifest・Wasm API**: `{~~author: old~>new~~}` の作成者指定と `{==highlight==}` 強調に対応。フロントマターの `paper` / `orientation` / `margin` / `writing_mode`（`tategaki` / `vertical-rl` 等）をスタンドアロン HTML の `@page` および組版へ反映し、Typst 出力（CLI `--export typst`、MCP `app_export_typst`）と W3C / Vivliostyle Web Publication Manifest（CLI `--export webpub`、MCP `app_export_webpub_manifest`、`name` / `author` / `inLanguage` / `readingProgression`）に対応。WebAssembly でも `sorane_mark_fence_capabilities_json`・`sorane_mark_render_fence_blocks_json`・`sorane_mark_detect_lint_profile`・`sorane_mark_extract_critic_markup_json`・`sorane_mark_source_map_json`・`sorane_mark_export_typst`・`sorane_mark_webpub_manifest_json`・`sorane_mark_json_schema_json` を公開しています。

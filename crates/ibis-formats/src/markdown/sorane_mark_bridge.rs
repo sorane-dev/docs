@@ -2,7 +2,7 @@
 // Copyright (c) masanork
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.7.
+//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.8.
 //!
 //! Keeps OOXML roundtrip paths isolated while sharing:
 //! 1. Direct Markdown -> standalone HTML5 rendering (`render_markdown_to_html` via `standalone_html_from_document`).
@@ -3110,7 +3110,7 @@ Model answer kept for instructor.
         assert!(preprocessed.contains(":::answer"), "{preprocessed}");
         assert!(preprocessed.contains("title: \"Staging Manual\""), "{preprocessed}");
 
-        // 3. Structured FenceBlock IR & new 0.7.0 enabled features (calendars/rdf/references)
+        // 3. Structured FenceBlock IR & new 0.8.0 enabled features (calendars/rdf/references)
         assert!(super::is_delegated_docx_spec_fence("icalendar preview"));
         assert!(super::is_delegated_docx_spec_fence("turtle preview"));
         assert!(super::is_delegated_docx_spec_fence("bibtex preview"));
