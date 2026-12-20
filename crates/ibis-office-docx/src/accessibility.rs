@@ -1587,14 +1587,14 @@ impl BaseEditor {
 
 #[cfg(test)]
 mod tests {
-    use super::{mermaid_acc_title, picture_has_alt, picture_spoken_label};
+    use super::{mermaid_acc_title, picture_spoken_label};
 
     #[test]
     fn mermaid_marker_is_not_a_name_and_acc_title_is_spoken() {
-        assert!(picture_has_alt("__mermaid__", "pie\n  \"A\" : 1"));
-        assert!(!picture_has_alt("__mermaid__", "  "));
-        assert!(!picture_has_alt("", ""));
-        assert!(picture_has_alt("図", ""));
+        assert!(picture_spoken_label("__mermaid__", "pie\n  \"A\" : 1").is_some());
+        assert!(picture_spoken_label("__mermaid__", "  ").is_none());
+        assert!(picture_spoken_label("", "").is_none());
+        assert!(picture_spoken_label("図", "").is_some());
 
         let source = "pie\naccTitle: \"売上構成\"\n  \"A\" : 1\n";
         assert_eq!(mermaid_acc_title(source).as_deref(), Some("売上構成"));
