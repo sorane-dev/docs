@@ -225,6 +225,7 @@ jobs:
           name: wasm-ci-bom
           path: ci-wasm/
           if-no-files-found: error
+          overwrite: true
           retention-days: 14
       - name: Exercise Web VC import and holder signing in Chrome
         env:

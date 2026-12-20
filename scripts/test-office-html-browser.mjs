@@ -41,12 +41,46 @@ for (const ext of ['xlsx', 'pptx']) {
           if (!(error instanceof playwrightErrors.TimeoutError)) throw error;
         }
       }
+      const waitForFrames = () => page.evaluate(() => new Promise(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }));
       // The grid's input is empty in navigation mode. Wait for the name box
-      // to own the input before typing a reference into the workbook UI.
+      // to own the input and finish its on_mouse_up select_all before typing.
       await page.waitForFunction(activeInputHasValue, 'A1', { timeout: 2000 });
-      await page.keyboard.press('ControlOrMeta+a');
-      await page.keyboard.insertText('H4');
-      await page.waitForFunction(activeInputHasValue, 'H4');
+      await waitForFrames();
+      let setNameBox = false;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        await page.keyboard.press('ControlOrMeta+a');
+        await waitForFrames();
+        await page.keyboard.insertText('H4');
+        try {
+          await page.waitForFunction(activeInputHasValue, 'H4', { timeout: 5000 });
+          setNameBox = true;
+          break;
+        } catch (error) {
+          if (!(error instanceof playwrightErrors.TimeoutError)) throw error;
+          const state = await page.evaluate(() => {
+            const el = document.activeElement;
+            return el instanceof HTMLTextAreaElement
+              ? { tag: el.tagName, value: el.value, inputMode: el.inputMode, selectionStart: el.selectionStart, selectionEnd: el.selectionEnd }
+              : { tag: el?.tagName ?? null };
+          });
+          console.warn(`Name box attempt ${attempt} did not settle to H4:`, JSON.stringify(state));
+          // Do not retry insertText if focus left the name box (grid input is empty).
+          if (state.tag !== 'TEXTAREA' || state.value === '') {
+            if (process.env.IBIS_HTML_ARTIFACTS) {
+              await page.screenshot({ path: `${process.env.IBIS_HTML_ARTIFACTS}/xlsx-name-box-failure.png` });
+            }
+            throw error;
+          }
+        }
+      }
+      if (!setNameBox) {
+        if (process.env.IBIS_HTML_ARTIFACTS) {
+          await page.screenshot({ path: `${process.env.IBIS_HTML_ARTIFACTS}/xlsx-name-box-failure.png` });
+        }
+        await page.waitForFunction(activeInputHasValue, 'H4', { timeout: 5000 });
+      }
       await page.keyboard.press('Enter');
       await page.waitForFunction(activeInputHasValue, '');
       await page.keyboard.press('F2');
