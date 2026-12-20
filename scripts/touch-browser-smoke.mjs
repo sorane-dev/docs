@@ -291,13 +291,24 @@ try {
   const viewerCdp = await viewer.context().newCDPSession(viewer);
   const viewerTouch = (type, touchPoints) => viewerCdp.send('Input.dispatchTouchEvent', { type, touchPoints });
   const viewerMirror = viewer.locator('textarea');
+  const nextFrames = () => viewer.evaluate(() => new Promise(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  }));
   const editFromViewer = async id => {
+    await nextFrames();
     await tap(viewerTouch, id, 362, 24); // Open the viewing overflow menu.
-    await viewer.waitForTimeout(650);
+    await viewer.waitForTimeout(800);
+    await nextFrames();
     await tap(viewerTouch, id + 1, 277, 354); // Edit below the command search and menu entries.
-    await viewer.waitForTimeout(550);
+    await viewer.waitForTimeout(700);
+    await nextFrames();
     await tap(viewerTouch, id + 2, 120, 145); // Focus the paragraph under the title.
-    await viewer.waitForFunction(() => document.querySelector('textarea')?.inputMode === 'text');
+    await viewer.waitForFunction(() => document.querySelector('textarea')?.inputMode === 'text').catch(async err => {
+      if (process.env.IBIS_TOUCH_ARTIFACTS) {
+        await viewer.screenshot({ path: `${process.env.IBIS_TOUCH_ARTIFACTS}/viewer-edit-${id}-failure.png` });
+      }
+      throw err;
+    });
   };
   await tap(viewerTouch, 99, 120, 150);
   assert.equal(await viewerMirror.getAttribute('inputmode'), 'none', 'viewing must not open the virtual keyboard');
@@ -314,7 +325,12 @@ try {
 
   await tap(viewerTouch, 103, 27, 24); // Done in the editing top bar.
   await viewer.waitForFunction(() => document.querySelector('textarea')?.inputMode === 'none');
+  // dismiss_virtual_keyboard() flips inputMode synchronously before GPUI paints the viewing top bar.
+  await viewer.waitForTimeout(500);
+  await nextFrames();
   await tap(viewerTouch, 104, 120, 145);
+  await viewer.waitForTimeout(300);
+  await nextFrames();
   assert.equal(await viewerMirror.getAttribute('inputmode'), 'none', 'returning to viewing must suppress the keyboard');
 
   await editFromViewer(115);

@@ -63,7 +63,7 @@ impl SoraneWorkspace {
                 key_btns = key_btns.child(
                     Button::new("ws-vc-load-webcrypto-key")
                         .xsmall()
-                        .label("Holder 鍵を作成/読込")
+                        .label("Holder 鍵を作成")
                         .on_click(cx.listener(|_this, _, window, cx| {
                             cx.spawn_in(window, async move |this, cx| {
                                 let res = async {
@@ -113,7 +113,7 @@ impl SoraneWorkspace {
                 key_btns = key_btns.child(
                     Button::new("ws-vc-gen-webcrypto-issuer-key")
                         .xsmall()
-                        .label("Issuer 鍵を作成/読込")
+                        .label("Issuer 鍵を作成")
                         .on_click(cx.listener(|_this, _, window, cx| {
                             cx.spawn_in(window, async move |this, cx| {
                                 let res = async {

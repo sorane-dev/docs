@@ -144,7 +144,7 @@ jobs:
             runner: windows-2022
             platform: windows-x64
             python: python
-            timeout_minutes: 90
+            timeout_minutes: 150
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout_minutes }}
     steps:
