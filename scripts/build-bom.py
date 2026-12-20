@@ -206,6 +206,20 @@ def sha256(path):
         return stream_sha256(stream)
 
 
+def docs_build_describe(label):
+    """Load Docs build metadata via importlib so this works under `python3 -I`."""
+    script = Path(__file__).with_name("docs_build.py")
+    if not script.is_file():
+        return {}
+    spec = importlib.util.spec_from_file_location("docs_build", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        return module.describe(label)
+    except (KeyError, OSError, subprocess.CalledProcessError):
+        return {}
+
+
 def inventory(platform, image_hash, components, edges, scope, app_ref):
     label = PLATFORMS[platform][0]
     target = PLATFORMS[platform][1]
@@ -213,6 +227,7 @@ def inventory(platform, image_hash, components, edges, scope, app_ref):
     # The version the tag's source carries (version.txt on GitHub's main moves only after the release).
     version = next(line.split("\t", 1)[1].strip() for line in Path("crates/build-version.txt").read_text().splitlines()
                    if line.startswith(f"{label}\t"))
+    build = docs_build_describe(label)
     return {
         "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
         "metadata": {
@@ -224,6 +239,9 @@ def inventory(platform, image_hash, components, edges, scope, app_ref):
             },
             "properties": [
                 {"name": "ibisOffice:sourceCommit", "value": revision},
+                *[{"name": f"ibisOffice:{name}", "value": str(build[key])}
+                  for name, key in (("buildNumber", "build_number"), ("buildName", "build_name"))
+                  if key in build],
                 {"name": "ibisOffice:cargoTarget", "value": target},
                 {"name": "ibisOffice:inventoryScope", "value": scope},
             ],
@@ -629,6 +647,22 @@ def main():
                      " Cryptography: the uses reviewed in the source of every crate that uses a cryptographic crate directly, the "
                      "updater's and downloads' HTTPS and SHA-256 (the OS's tools), and the browser's for the Web file.", app_ref)
     args.output.mkdir(parents=True, exist_ok=True)
+    build = docs_build_describe(PLATFORMS[args.platform][0])
+    if build:
+        name = build["build_name"]
+        properties = {p["name"]: p["value"] for p in sbom["metadata"]["properties"]}
+        record = {
+            **build,
+            "platform": args.platform,
+            "source_sha": properties["ibisOffice:sourceCommit"],
+            "package": args.image.name,
+            "sha256": image_hash,
+        }
+        record_path = args.output / f"{name}-{args.platform}.json"
+        record_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with Path(summary).open("a", encoding="utf-8") as output:
+                output.write(f"**{name}** · {args.platform} · `{record['source_sha']}`\n")
     for kind, data in (("sbom", sbom), ("cbom", cbom)):
         # actions/attest-sbom takes a CycloneDX BOM only with a serialNumber ("Unsupported SBOM format", 0.8.11). The same
         # file, platform and kind give the same number (UUID v5), so a BOM written again for the same file is the same BOM.
