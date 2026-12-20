@@ -17,7 +17,10 @@ def build_number():
 
 
 def version_for(platform):
-    versions = dict(line.split("\t", 1) for line in Path("version.txt").read_text().splitlines() if line)
+    version_path = Path("crates/build-version.txt")
+    if not version_path.is_file():
+        version_path = Path("version.txt")
+    versions = dict(line.split("\t", 1) for line in version_path.read_text().splitlines() if line)
     return versions[platform].strip()
 
 
