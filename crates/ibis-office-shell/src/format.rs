@@ -620,6 +620,9 @@ pub trait FormatEditor {
         false
     }
 
+    /// Open the format's interactive PDF redaction dialog (only implemented for PDF).
+    fn open_pdf_redaction(_editor: &mut BaseEditor, _window: &mut Window, _cx: &mut Context<BaseEditor>) {}
+
     /// The panel state of the dialog `key` is thrown away (the command's UI draft; the document's edits stay).
     fn discard_dialog(_editor: &mut BaseEditor, _key: &'static str) {}
 
@@ -1689,6 +1692,7 @@ pub trait FormatDriver: Sync {
     fn finish_range_pick(&self, _editor: &mut BaseEditor, _accept: bool, _window: &mut Window, _cx: &mut Context<BaseEditor>);
     fn range_pick_panel(&self, _editor: &mut BaseEditor, _cx: &mut Context<BaseEditor>) -> Option<SidebarPanel>;
     fn close_dialog(&self, _editor: &mut BaseEditor, _window: &mut Window, _cx: &mut Context<BaseEditor>) -> bool;
+    fn open_pdf_redaction(&self, _editor: &mut BaseEditor, _window: &mut Window, _cx: &mut Context<BaseEditor>);
     fn discard_dialog(&self, _editor: &mut BaseEditor, _key: &'static str);
     fn keeps_sidebar_after_dialog(&self, _editor: &BaseEditor) -> bool;
     fn autocorrect_dialog_parent_open(&self, _editor: &BaseEditor) -> bool;
@@ -2090,6 +2094,9 @@ impl<F: FormatEditor> FormatDriver for Driver<F> {
     }
     fn close_dialog(&self, _editor: &mut BaseEditor, _window: &mut Window, _cx: &mut Context<BaseEditor>) -> bool {
         F::close_dialog(_editor, _window, _cx)
+    }
+    fn open_pdf_redaction(&self, _editor: &mut BaseEditor, _window: &mut Window, _cx: &mut Context<BaseEditor>) {
+        F::open_pdf_redaction(_editor, _window, _cx)
     }
     fn discard_dialog(&self, _editor: &mut BaseEditor, _key: &'static str) {
         F::discard_dialog(_editor, _key)

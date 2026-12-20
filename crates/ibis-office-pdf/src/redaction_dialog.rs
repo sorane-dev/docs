@@ -7,13 +7,23 @@
 //! `ActionBar::ok_cancel`, `SidebarPanel::with_footer`, `dialog::on_field_enter`).
 //! All per-window state lives inside `editor::State::redaction` (zero global/thread_local UI state).
 
+use std::collections::BTreeMap;
+
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::v_flex;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window,
     div, px,
+};
+use ibis_formats::foi_workflow::{
+    FoiLawProfile, FoiProjectEntry, FoiRedactionProject, build_schedule_rows,
+    render_foi_schedule_csv, sha256_hex,
+};
+use ibis_formats::pdf_redaction::{
+    decode_pdf_image_for_redaction, generate_foi_review_preview_pdf,
+    stamp_redaction_reason_labels,
 };
 use ibis_office_shell::chrome::{
     ActionBar, SidebarPanel, action_button, checkbox_button, checkbox_row, control_action_row,
@@ -22,10 +32,12 @@ use ibis_office_shell::chrome::{
 use ibis_office_shell::dialog;
 use ibis_office_shell::editor::BaseEditor;
 use ibis_office_shell::i18n::{format as i18n_format, text};
+use ibis_pdf::page_ops::RedactionBox;
 use ibis_pdf::redaction::{
-    AuditCertificate, CandidateKind, CandidateSearchOptions, LabelFont, PiiPreset,
-    RedactionCandidate, RedactionOptions, default_reason_label, find_pdf_redaction_candidates,
-    redact_pdf_bytes, top_down_rect_to_pdf_user_space,
+    AuditCertificate, CandidateKind, CandidateSearchOptions, FoiAuditExtension, LabelFont,
+    PiiPreset, RedactionCandidate, RedactionOptions, default_reason_label,
+    find_pdf_redaction_candidates, inspect_foi_readiness, redact_pdf_bytes,
+    scan_text_for_candidates, top_down_rect_to_pdf_user_space,
 };
 use ibis_pdf::scene::PdfRect;
 
@@ -74,12 +86,25 @@ pub(crate) struct RedactionDialog {
     pub reason_input: Entity<InputState>,
     pub candidates: Vec<RedactionCandidate>,
     pub selected: Option<usize>,
+    pub profiles: Vec<FoiLawProfile>,
+    pub active_profile_idx: usize,
     pub write_audit_json: bool,
+    pub strip_classification_label: bool,
+    pub write_schedule: bool,
     pub drag_mode: bool,
     pub drag: Option<DragBox>,
     pub error_message: Option<String>,
+    pub readiness_message: Option<String>,
     next_manual_id: usize,
     _subscriptions: Vec<Subscription>,
+}
+
+impl RedactionDialog {
+    fn active_profile(&self) -> &FoiLawProfile {
+        self.profiles
+            .get(self.active_profile_idx)
+            .unwrap_or(&self.profiles[0])
+    }
 }
 
 fn current_locale() -> String {
@@ -94,11 +119,49 @@ fn active_presets(flags: &[bool; 7]) -> Vec<PiiPreset> {
         .collect()
 }
 
+fn discover_profiles(editor: &BaseEditor) -> (Vec<FoiLawProfile>, usize) {
+    #[allow(unused_mut)]
+    let mut profiles = FoiLawProfile::all_builtins();
+    #[allow(unused_mut)]
+    let mut active_idx = 0usize;
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(path) = editor.file_path()
+        && let Some((_, custom)) = FoiLawProfile::discover_for_dir(&path)
+    {
+        if let Some(pos) = profiles.iter().position(|existing| existing.id == custom.id) {
+            profiles[pos] = custom;
+            active_idx = pos;
+        } else {
+            profiles.insert(0, custom);
+            active_idx = 0;
+        }
+    }
+    (profiles, active_idx)
+}
+
+fn companion_name(editor: &BaseEditor, suffix: &str) -> String {
+    let (stem, _) = editor.name_parts();
+    let stem = if stem.is_empty() { "document" } else { stem.as_str() };
+    format!("{stem}{suffix}")
+}
+
+fn source_filename(editor: &BaseEditor) -> String {
+    let (stem, ext) = editor.name_parts();
+    if stem.is_empty() {
+        "document.pdf".to_string()
+    } else if ext.is_empty() {
+        format!("{stem}.pdf")
+    } else {
+        format!("{stem}.{ext}")
+    }
+}
+
 /// Open the PDF redaction dialog and scan the open PDF for initial candidates.
 pub fn open(editor: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>) {
     let Some(bytes) = editor.presentation().pdf_bytes.clone() else {
         return;
     };
+    let (profiles, active_profile_idx) = discover_profiles(editor);
     let presets = [true; 7];
     let locale = current_locale();
     let (scanned, scan_error) = match find_pdf_redaction_candidates(
@@ -150,10 +213,15 @@ pub fn open(editor: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseE
             reason_input,
             candidates: scanned,
             selected,
+            profiles,
+            active_profile_idx,
             write_audit_json: false,
+            strip_classification_label: false,
+            write_schedule: false,
             drag_mode: false,
             drag: None,
             error_message: scan_error,
+            readiness_message: None,
             next_manual_id: 100_000,
             _subscriptions: subscriptions,
         });
@@ -294,6 +362,165 @@ pub fn add_manual_rect(
         d.error_message = None;
         cx.notify();
     }
+}
+
+fn set_strip_classification_label(
+    editor: &mut BaseEditor,
+    on: bool,
+    cx: &mut Context<BaseEditor>,
+) {
+    if let Some(d) = editor
+        .format_state_mut::<State>()
+        .and_then(|s| s.redaction.as_mut())
+    {
+        d.strip_classification_label = on;
+        cx.notify();
+    }
+}
+
+fn set_write_schedule(editor: &mut BaseEditor, on: bool, cx: &mut Context<BaseEditor>) {
+    if let Some(d) = editor
+        .format_state_mut::<State>()
+        .and_then(|s| s.redaction.as_mut())
+    {
+        d.write_schedule = on;
+        cx.notify();
+    }
+}
+
+fn cycle_profile(
+    editor: &mut BaseEditor,
+    window: &mut Window,
+    cx: &mut Context<BaseEditor>,
+) {
+    let sync = {
+        let Some(d) = editor
+            .format_state_mut::<State>()
+            .and_then(|s| s.redaction.as_mut())
+        else {
+            return;
+        };
+        if d.profiles.is_empty() {
+            return;
+        }
+        d.active_profile_idx = (d.active_profile_idx + 1) % d.profiles.len();
+        let profile = d.active_profile().clone();
+        for cand in &mut d.candidates {
+            cand.reason_label = profile.reason_for_category(cand.kind.as_str()).to_string();
+        }
+        d.readiness_message = None;
+        d.selected
+            .and_then(|i| d.candidates.get(i))
+            .map(|c| (d.reason_input.clone(), c.reason_label.clone()))
+    };
+    if let Some((input, val)) = sync {
+        input.update(cx, |field, cx| field.set_value(val, window, cx));
+    }
+    cx.notify();
+}
+
+fn cycle_candidate_reason(
+    editor: &mut BaseEditor,
+    index: usize,
+    window: &mut Window,
+    cx: &mut Context<BaseEditor>,
+) {
+    let sync = {
+        let Some(d) = editor
+            .format_state_mut::<State>()
+            .and_then(|s| s.redaction.as_mut())
+        else {
+            return;
+        };
+        let profile = d.active_profile().clone();
+        let Some(c) = d.candidates.get_mut(index) else {
+            return;
+        };
+        c.reason_label = profile.next_reason_code(&c.reason_label);
+        d.selected = Some(index);
+        d.error_message = None;
+        Some((d.reason_input.clone(), c.reason_label.clone()))
+    };
+    if let Some((input, val)) = sync {
+        input.update(cx, |field, cx| field.set_value(val, window, cx));
+    }
+    cx.notify();
+}
+
+/// Scan an OCR-produced [`PageTextIndex`] using the active presets and custom phrases,
+/// merging any newly detected candidates without duplicating existing boxes.
+pub(crate) fn ingest_ocr_page(
+    editor: &mut BaseEditor,
+    page_info: &ibis_pdf::PageInfo,
+    text_index: &ibis_pdf::scene::PageTextIndex,
+    cx: &mut Context<BaseEditor>,
+) -> usize {
+    let (presets, phrases, profile) = {
+        let Some(d) = editor
+            .format_state::<State>()
+            .and_then(|s| s.redaction.as_ref())
+        else {
+            return 0;
+        };
+        (
+            active_presets(&d.presets),
+            d.custom_phrases.clone(),
+            d.active_profile().clone(),
+        )
+    };
+    let text_buf: String = text_index.chars.iter().map(|c| c.ch).collect();
+    let matches = scan_text_for_candidates(&text_buf, &presets, &phrases);
+    let mut added = 0usize;
+    if let Some(d) = editor
+        .format_state_mut::<State>()
+        .and_then(|s| s.redaction.as_mut())
+    {
+        for m in matches {
+            let start = m.char_start.min(text_index.chars.len());
+            let end = m.char_end.min(text_index.chars.len());
+            let slice = &text_index.chars[start..end];
+            let Some(first) = slice.first() else {
+                continue;
+            };
+            let mut union = first.rect_pt;
+            for ch in &slice[1..] {
+                union.x0 = union.x0.min(ch.rect_pt.x0);
+                union.y0 = union.y0.min(ch.rect_pt.y0);
+                union.x1 = union.x1.max(ch.rect_pt.x1);
+                union.y1 = union.y1.max(ch.rect_pt.y1);
+            }
+            let pdf_rect = top_down_rect_to_pdf_user_space(union, page_info);
+            let dup = d.candidates.iter().any(|existing| {
+                existing.page_index == page_info.index
+                    && existing.rects.iter().any(|r| {
+                        (r.x0 - pdf_rect.x0).abs() < 2.0
+                            && (r.y0 - pdf_rect.y0).abs() < 2.0
+                            && (r.x1 - pdf_rect.x1).abs() < 2.0
+                            && (r.y1 - pdf_rect.y1).abs() < 2.0
+                    })
+            });
+            if dup {
+                continue;
+            }
+            let id = d.next_manual_id;
+            d.next_manual_id += 1;
+            let reason_label = profile.reason_for_category(m.kind.as_str()).to_string();
+            d.candidates.push(RedactionCandidate {
+                id,
+                page_index: page_info.index,
+                rects: vec![pdf_rect],
+                matched_text: m.matched_text,
+                kind: m.kind,
+                reason_label,
+                enabled: true,
+            });
+            added += 1;
+        }
+    }
+    if added > 0 {
+        cx.notify();
+    }
+    added
 }
 
 fn add_phrase_impl(
@@ -451,8 +678,19 @@ fn apply_reason_to_selected(
     }
 }
 
+struct BuiltRedactionOptions {
+    input_bytes: Vec<u8>,
+    options: RedactionOptions,
+    write_audit: bool,
+    original_reasons: Vec<Option<String>>,
+    reason_summary: BTreeMap<String, usize>,
+    law_profile_id: String,
+    source_name: String,
+    classification_stripped: bool,
+}
+
 /// Build the redaction options from the open dialog state.
-fn build_redaction_options(editor: &BaseEditor) -> Result<(Vec<u8>, RedactionOptions, bool), String> {
+fn build_redaction_options(editor: &BaseEditor) -> Result<BuiltRedactionOptions, String> {
     let pdf_bytes = editor
         .presentation()
         .pdf_bytes
@@ -465,11 +703,25 @@ fn build_redaction_options(editor: &BaseEditor) -> Result<(Vec<u8>, RedactionOpt
 
     let mut regions = Vec::new();
     let mut forbidden_phrases = Vec::new();
+    let mut original_reasons = Vec::new();
+    let mut reason_summary: BTreeMap<String, usize> = BTreeMap::new();
     for cand in &d.candidates {
         if !cand.enabled {
             continue;
         }
-        regions.extend(cand.to_regions());
+        let reason_trimmed = cand.reason_label.trim();
+        for &r in &cand.rects {
+            let reason_opt = (!reason_trimmed.is_empty()).then(|| reason_trimmed.to_string());
+            original_reasons.push(reason_opt.clone());
+            if let Some(ref lbl) = reason_opt {
+                *reason_summary.entry(lbl.clone()).or_insert(0) += 1;
+            }
+            regions.push(ibis_pdf::redaction::RedactionRegion {
+                page_index: cand.page_index,
+                rect: r,
+                reason_label: reason_opt,
+            });
+        }
         if cand.kind != CandidateKind::ManualRect
             && !cand.matched_text.is_empty()
             && !forbidden_phrases.contains(&cand.matched_text)
@@ -481,17 +733,43 @@ fn build_redaction_options(editor: &BaseEditor) -> Result<(Vec<u8>, RedactionOpt
         return Err(text("pdf.redact.no-selection").to_string());
     }
 
+    let source_name = source_filename(editor);
+    let mut working_bytes = pdf_bytes.to_vec();
+    let mut classification_stripped = false;
+    if d.strip_classification_label {
+        let mut strip_opts = ibis_formats::sensitivity::RemoveLabelOptions::default();
+        strip_opts.allow_confidential = true;
+        strip_opts.sanitize = false;
+        if let Ok((cleaned, rep)) = ibis_formats::sensitivity::remove_classification_label(
+            &working_bytes,
+            Some(source_name.as_str()),
+            &strip_opts,
+        ) {
+            working_bytes = cleaned;
+            classification_stripped = rep.classification_removed;
+        }
+    }
+
     let label_font = resolve_label_font();
-    let opts = RedactionOptions {
+    let options = RedactionOptions {
         regions,
         forbidden_phrases,
         label_font,
         custom_image_decoder: Some(std::sync::Arc::new(|_dict, raw| {
-            Ok(ibis_formats::pdf_redaction::decode_pdf_image_for_redaction(raw))
+            Ok(decode_pdf_image_for_redaction(raw))
         })),
         ..RedactionOptions::default()
     };
-    Ok((pdf_bytes.to_vec(), opts, d.write_audit_json))
+    Ok(BuiltRedactionOptions {
+        input_bytes: working_bytes,
+        options,
+        write_audit: d.write_audit_json,
+        original_reasons,
+        reason_summary,
+        law_profile_id: d.active_profile().id.clone(),
+        source_name,
+        classification_stripped,
+    })
 }
 
 fn resolve_label_font() -> Option<LabelFont> {
@@ -515,19 +793,80 @@ fn resolve_label_font() -> Option<LabelFont> {
 
 /// Produce verified redacted PDF bytes and optional audit certificate JSON string.
 pub fn build_redacted_copy(editor: &BaseEditor) -> Result<(Vec<u8>, Option<String>), String> {
-    let (input_bytes, mut opts, write_audit) = build_redaction_options(editor)?;
-    // If no CJK font is available on this machine, strip non-ASCII reason labels cleanly only when no font exists.
-    if opts.label_font.is_none() {
-        for r in &mut opts.regions {
-            if r.reason_label.as_ref().is_some_and(|s| !s.is_ascii()) {
-                r.reason_label = Some("Redacted".to_string());
+    let mut built = build_redaction_options(editor)?;
+    // If no CJK font is available for krilla embedding, clear only non-ASCII labels before
+    // core redaction and fall back to overlay stamping solely for those boxes afterwards.
+    let mut fallback_boxes: Vec<(RedactionBox, String)> = Vec::new();
+    if built.options.label_font.is_none() {
+        for r in &mut built.options.regions {
+            if let Some(label) = r.reason_label.as_ref().filter(|s| !s.is_ascii()) {
+                fallback_boxes.push((
+                    RedactionBox {
+                        page_1based: r.page_index + 1,
+                        rect: r.rect,
+                    },
+                    label.clone(),
+                ));
+                r.reason_label = None;
             }
         }
     }
-    let redacted = redact_pdf_bytes(&input_bytes, &opts).map_err(|e| e.to_string())?;
-    let audit = write_audit
-        .then(|| AuditCertificate::from_redaction(&opts, &redacted.report).to_json_string());
-    Ok((redacted.bytes, audit))
+    let redacted =
+        redact_pdf_bytes(&built.input_bytes, &built.options).map_err(|e| e.to_string())?;
+    let mut out_bytes = redacted.bytes;
+    if !fallback_boxes.is_empty() {
+        if let Ok(stamped) = stamp_redaction_reason_labels(&out_bytes, &fallback_boxes) {
+            out_bytes = stamped;
+        }
+    }
+    let audit = built.write_audit.then(|| {
+        let mut cert = AuditCertificate::from_redaction(&built.options, &redacted.report)
+            .with_output_sha256(sha256_hex(&out_bytes))
+            .with_foi(FoiAuditExtension {
+                created_unix: (ibis_office_shell::clock::unix_millis() / 1000) as i64,
+                law_profile: built.law_profile_id,
+                source_filename: Some(built.source_name),
+                output_filename: None,
+                classification_stripped: built.classification_stripped,
+                reason_summary: built.reason_summary,
+                foi_ready: None,
+                readiness_failed_checks: Vec::new(),
+            });
+        for (reg, reason) in cert.regions.iter_mut().zip(built.original_reasons.iter()) {
+            if reason.is_some() {
+                reg.reason = reason.clone();
+            }
+        }
+        cert.to_json_string()
+    });
+    Ok((out_bytes, audit))
+}
+
+fn build_schedule_csv(editor: &BaseEditor) -> Option<Vec<u8>> {
+    let d = editor.format_state::<State>()?.redaction.as_ref()?;
+    if !d.write_schedule {
+        return None;
+    }
+    let profile = d.active_profile();
+    let entries: Vec<(usize, String, String, String)> = d
+        .candidates
+        .iter()
+        .filter(|c| c.enabled)
+        .flat_map(|c| {
+            let page = c.page_index + 1;
+            let category = c.kind.as_str().to_string();
+            let reason = c.reason_label.clone();
+            c.rects
+                .iter()
+                .map(move |_| (page, category.clone(), reason.clone(), String::new()))
+        })
+        .collect();
+    if entries.is_empty() {
+        return None;
+    }
+    let src = source_filename(editor);
+    let rows = build_schedule_rows(&src, &entries, profile);
+    Some(render_foi_schedule_csv(&rows, profile))
 }
 
 /// Write a verified redacted copy (and optional audit JSON) directly to `dest_pdf` (used by OS save handler and scenarios).
@@ -573,6 +912,18 @@ fn default_audit_path_for(pdf_path: &std::path::Path) -> std::path::PathBuf {
         .join(format!("{stem}.audit.json"))
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn default_schedule_path_for(pdf_path: &std::path::Path) -> std::path::PathBuf {
+    let stem = pdf_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("redacted");
+    pdf_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join(format!("{stem}-schedule.csv"))
+}
+
 /// Run the OK / Save action from the dialog footer.
 fn save_redacted_copy(editor: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>) {
     // Flush pending reason text from input field if edited without pressing Enter.
@@ -598,6 +949,7 @@ fn save_redacted_copy(editor: &mut BaseEditor, window: &mut Window, cx: &mut Con
             return;
         }
     };
+    let schedule_csv = build_schedule_csv(editor);
 
     #[cfg(target_family = "wasm")]
     {
@@ -621,6 +973,18 @@ fn save_redacted_copy(editor: &mut BaseEditor, window: &mut Window, cx: &mut Con
                 audit_name,
                 "application/json",
                 json.into_bytes(),
+                None,
+                ibis_office_shell::host::LocalSaveKind::Save,
+                window,
+                cx,
+            );
+        }
+        if let Some(csv) = schedule_csv {
+            let csv_name = format!("{stem}-redacted-schedule.csv");
+            let _ = editor.browser_export_kind(
+                csv_name,
+                "text/csv",
+                csv,
                 None,
                 ibis_office_shell::host::LocalSaveKind::Save,
                 window,
@@ -680,10 +1044,394 @@ fn save_redacted_copy(editor: &mut BaseEditor, window: &mut Window, cx: &mut Con
                         return;
                     }
                 }
+                if let Some(csv) = schedule_csv {
+                    let csv_path = default_schedule_path_for(&path);
+                    if let Err(err) = save::write_replacing(&csv_path, &csv) {
+                        editor.report_written(Err(err.to_string()), cx);
+                        return;
+                    }
+                }
                 close(editor, window, cx);
                 editor.report_written(Ok(text("pdf.redact.saved").to_string()), cx);
             })
             .ok();
+        })
+        .detach();
+    }
+}
+
+fn export_review_preview(
+    editor: &mut BaseEditor,
+    window: &mut Window,
+    cx: &mut Context<BaseEditor>,
+) {
+    let Some(pdf_bytes) = editor.presentation().pdf_bytes.as_deref().map(Vec::from) else {
+        return;
+    };
+    let labeled_boxes: Vec<(RedactionBox, String)> = {
+        let Some(d) = editor
+            .format_state::<State>()
+            .and_then(|s| s.redaction.as_ref())
+        else {
+            return;
+        };
+        d.candidates
+            .iter()
+            .filter(|c| c.enabled)
+            .flat_map(|c| {
+                c.rects.iter().map(move |&rect| {
+                    (
+                        RedactionBox {
+                            page_1based: c.page_index + 1,
+                            rect,
+                        },
+                        c.reason_label.clone(),
+                    )
+                })
+            })
+            .collect()
+    };
+    if labeled_boxes.is_empty() {
+        let msg = text("shell.pdf-redact.error-empty").to_string();
+        if let Some(d) = editor
+            .format_state_mut::<State>()
+            .and_then(|s| s.redaction.as_mut())
+        {
+            d.error_message = Some(msg);
+        }
+        cx.notify();
+        return;
+    }
+    let suggested = companion_name(editor, "-review-preview.pdf");
+
+    #[cfg(target_family = "wasm")]
+    {
+        ibis_office_shell::web::local_fonts_start();
+        cx.spawn_in(window, async move |this, cx| {
+            ibis_office_shell::web::ensure_pdf_banner_cjk_font().await;
+            let generated = generate_foi_review_preview_pdf(&pdf_bytes, &labeled_boxes, None);
+            let _ = this.update_in(cx, |this, window, cx| match generated {
+                Ok(bytes) => {
+                    let msg = i18n_format("shell.pdf-redact.review-saved", &[("name", &suggested)]);
+                    if !this.browser_export_kind(
+                        suggested,
+                        "application/pdf",
+                        bytes,
+                        Some(msg.clone()),
+                        ibis_office_shell::host::LocalSaveKind::Export,
+                        window,
+                        cx,
+                    ) {
+                        this.set_status(msg, cx);
+                    }
+                }
+                Err(err) => {
+                    this.report(Err(err), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let dir = editor.save_dialog_folder();
+        let picked = ibis_office_shell::save::prompt_new_path(cx, &dir, Some(&suggested), &[]);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(dest))) = picked.await else {
+                return;
+            };
+            let dest_name = dest
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or(suggested);
+            let res = generate_foi_review_preview_pdf(&pdf_bytes, &labeled_boxes, None)
+                .and_then(|bytes| ibis_office_shell::save::write_replacing(&dest, &bytes).map_err(|e| e.to_string()));
+            let _ = this.update(cx, |editor, cx| match res {
+                Ok(()) => editor.set_status(
+                    i18n_format("shell.pdf-redact.review-saved", &[("name", &dest_name)]),
+                    cx,
+                ),
+                Err(err) => {
+                    if let Some(d) = editor
+                        .format_state_mut::<State>()
+                        .and_then(|s| s.redaction.as_mut())
+                    {
+                        d.error_message = Some(err.clone());
+                    }
+                    editor.report(Err(err), cx);
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+fn run_foi_readiness(editor: &mut BaseEditor, cx: &mut Context<BaseEditor>) {
+    let (presets, phrases) = {
+        let Some(d) = editor
+            .format_state::<State>()
+            .and_then(|s| s.redaction.as_ref())
+        else {
+            return;
+        };
+        (active_presets(&d.presets), d.custom_phrases.clone())
+    };
+    let query_refs: Vec<&str> = phrases.iter().map(String::as_str).collect();
+    let msg = match build_redacted_copy(editor).and_then(|(bytes, _)| {
+        inspect_foi_readiness(&bytes, &presets, &query_refs).map_err(|e| e.to_string())
+    }) {
+        Ok(report) if report.ready => {
+            i18n_format("shell.pdf-redact.readiness-pass", &[("pages", &report.page_count)])
+        }
+        Ok(report) => {
+            let failed = report
+                .checks
+                .iter()
+                .filter(|c| !c.passed)
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            i18n_format(
+                "shell.pdf-redact.readiness-fail",
+                &[
+                    ("failed", &failed),
+                    ("pii", &report.residual_pii_candidates.len()),
+                ],
+            )
+        }
+        Err(err) => err,
+    };
+    if let Some(d) = editor
+        .format_state_mut::<State>()
+        .and_then(|s| s.redaction.as_mut())
+    {
+        d.readiness_message = Some(msg.clone());
+    }
+    editor.set_status(msg, cx);
+    cx.notify();
+}
+
+fn save_draft(editor: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>) {
+    let Some(pdf_bytes) = editor.presentation().pdf_bytes.as_deref() else {
+        return;
+    };
+    let src_name = source_filename(editor);
+    let project = {
+        let Some(d) = editor
+            .format_state::<State>()
+            .and_then(|s| s.redaction.as_ref())
+        else {
+            return;
+        };
+        let entries: Vec<FoiProjectEntry> = d
+            .candidates
+            .iter()
+            .flat_map(|c| {
+                let page_1based = c.page_index + 1;
+                let category = c.kind.as_str().to_string();
+                let reason = c.reason_label.clone();
+                let selected = c.enabled;
+                c.rects.iter().map(move |r| FoiProjectEntry {
+                    page_1based,
+                    rect: [r.x0, r.y0, r.x1, r.y1],
+                    category: category.clone(),
+                    reason: reason.clone(),
+                    note: String::new(),
+                    selected,
+                })
+            })
+            .collect();
+        let mut proj = FoiRedactionProject::new(
+            d.active_profile().id.clone(),
+            &src_name,
+            pdf_bytes,
+            (ibis_office_shell::clock::unix_millis() / 1000) as i64,
+            entries,
+        );
+        proj.strip_classification_label = d.strip_classification_label;
+        proj
+    };
+    let suggested = companion_name(editor, ".sorane-redact.json");
+    let count = project.entries.len();
+
+    #[cfg(target_family = "wasm")]
+    {
+        match project.to_json_pretty() {
+            Ok(json) => {
+                let msg = i18n_format(
+                    "shell.pdf-redact.draft-saved",
+                    &[("name", &suggested), ("count", &count)],
+                );
+                if !editor.browser_export_kind(
+                    suggested,
+                    "application/json",
+                    json.into_bytes(),
+                    Some(msg.clone()),
+                    ibis_office_shell::host::LocalSaveKind::Save,
+                    window,
+                    cx,
+                ) {
+                    editor.set_status(msg, cx);
+                }
+            }
+            Err(err) => editor.report(Err(err), cx),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let dir = editor.save_dialog_folder();
+        let picked = ibis_office_shell::save::prompt_new_path(cx, &dir, Some(&suggested), &[]);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(dest))) = picked.await else {
+                return;
+            };
+            let dest_name = dest
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or(suggested);
+            let res = project
+                .to_json_pretty()
+                .and_then(|s| ibis_office_shell::save::write_replacing(&dest, s.as_bytes()).map_err(|e| e.to_string()));
+            let _ = this.update(cx, |editor, cx| match res {
+                Ok(()) => editor.set_status(
+                    i18n_format(
+                        "shell.pdf-redact.draft-saved",
+                        &[("name", &dest_name), ("count", &count)],
+                    ),
+                    cx,
+                ),
+                Err(err) => editor.report(Err(err), cx),
+            });
+        })
+        .detach();
+    }
+}
+
+fn apply_loaded_draft(
+    editor: &mut BaseEditor,
+    name: &str,
+    parsed: Result<FoiRedactionProject, String>,
+    cx: &mut Context<BaseEditor>,
+) {
+    let project = match parsed {
+        Ok(p) => p,
+        Err(err) => {
+            if let Some(d) = editor
+                .format_state_mut::<State>()
+                .and_then(|s| s.redaction.as_mut())
+            {
+                d.error_message = Some(err.clone());
+            }
+            editor.report(Err(err), cx);
+            cx.notify();
+            return;
+        }
+    };
+    let Some(pdf_bytes) = editor.presentation().pdf_bytes.as_deref() else {
+        return;
+    };
+    let hash_ok = project.verify_source_sha256(pdf_bytes);
+    let count = project.entries.len();
+    if let Some(d) = editor
+        .format_state_mut::<State>()
+        .and_then(|s| s.redaction.as_mut())
+    {
+        if let Some(pos) = d.profiles.iter().position(|p| p.id == project.law_profile) {
+            d.active_profile_idx = pos;
+        }
+        d.strip_classification_label = project.strip_classification_label;
+        d.candidates.clear();
+        for entry in project.entries {
+            let rbox = entry.to_redaction_box();
+            let page_index = rbox.page_1based.saturating_sub(1);
+            let id = d.next_manual_id;
+            d.next_manual_id += 1;
+            let label = if entry.note.is_empty() {
+                i18n_format("pdf.redact.manual-box", &[("page", &rbox.page_1based)])
+            } else {
+                entry.note
+            };
+            d.candidates.push(RedactionCandidate {
+                id,
+                page_index,
+                rects: vec![rbox.rect],
+                matched_text: label,
+                kind: CandidateKind::ManualRect,
+                reason_label: entry.reason,
+                enabled: entry.selected,
+            });
+        }
+        d.selected = (!d.candidates.is_empty()).then_some(0);
+        d.error_message = (!hash_ok)
+            .then(|| text("shell.pdf-redact.draft-hash-mismatch").to_string());
+    }
+    editor.set_status(
+        i18n_format(
+            "shell.pdf-redact.draft-loaded",
+            &[("name", &name), ("count", &count)],
+        ),
+        cx,
+    );
+    cx.notify();
+}
+
+fn load_draft(editor: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>) {
+    if !is_open(editor) {
+        return;
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            filters: ibis_office_shell::open_filters::extensions_filters(
+                "file.open-filter.subset.json",
+                &[ibis_formats::document_types::EXT_JSON],
+            ),
+            multiple: false,
+            prompt: Some(text("shell.pdf-redact.load-draft")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "draft.sorane-redact.json".to_string());
+            let parsed = std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|s| FoiRedactionProject::from_json_str(&s));
+            let _ = this.update(cx, |editor, cx| {
+                apply_loaded_draft(editor, &name, parsed, cx);
+            });
+        })
+        .detach();
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = ibis_office_shell::web::pick_files(".json,.sorane-redact.json").await;
+            let (name, parsed) = match picked {
+                Ok(mut files) => {
+                    let Some((name, bytes)) = files.drain(..).next() else {
+                        return;
+                    };
+                    let parsed = String::from_utf8(bytes)
+                        .map_err(|e| e.to_string())
+                        .and_then(|s| FoiRedactionProject::from_json_str(&s));
+                    (name, parsed)
+                }
+                Err(err) => ("draft.sorane-redact.json".to_string(), Err(err)),
+            };
+            let _ = this.update(cx, |editor, cx| {
+                apply_loaded_draft(editor, &name, parsed, cx);
+            });
         })
         .detach();
     }
@@ -817,9 +1565,13 @@ pub(crate) fn render(
     let phrase_input = d.phrase_input.clone();
     let reason_input = d.reason_input.clone();
     let selected = d.selected;
+    let profile_title = d.active_profile().title.clone();
     let write_audit = d.write_audit_json;
+    let strip_classification = d.strip_classification_label;
+    let write_schedule = d.write_schedule;
     let drag_mode = d.drag_mode;
     let error_msg = d.error_message.clone();
+    let readiness_msg = d.readiness_message.clone();
     let candidates: Vec<(usize, usize, String, String, bool)> = d
         .candidates
         .iter()
@@ -840,7 +1592,7 @@ pub(crate) fn render(
             .text_sm()
             .text_color(ibis_office_shell::palette::rgb(0x5f6368))
             .font_weight(FontWeight::SEMIBOLD)
-            .mt_2()
+            .mt_1()
             .child(text(key))
     };
 
@@ -900,29 +1652,35 @@ pub(crate) fn render(
     } else {
         text("pdf.redact.drag-rect")
     };
-    let drag_row = inline_row(
+    let profile_row = inline_row(
         "",
-        [action_button("pdf-redact-drag-mode")
-            .small()
-            .label(drag_btn_label)
-            .on_click(cx.listener(|e, _, _, cx| {
-                if let Some(d) = e
-                    .format_state_mut::<State>()
-                    .and_then(|s| s.redaction.as_mut())
-                {
-                    d.drag_mode = !d.drag_mode;
-                    if !d.drag_mode {
-                        d.drag = None;
+        [
+            action_button("pdf-redact-profile")
+                .small()
+                .label(SharedString::from(profile_title))
+                .on_click(cx.listener(|e, _, w, cx| cycle_profile(e, w, cx))),
+            action_button("pdf-redact-drag-mode")
+                .small()
+                .label(drag_btn_label)
+                .on_click(cx.listener(|e, _, _, cx| {
+                    if let Some(d) = e
+                        .format_state_mut::<State>()
+                        .and_then(|s| s.redaction.as_mut())
+                    {
+                        d.drag_mode = !d.drag_mode;
+                        if !d.drag_mode {
+                            d.drag = None;
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
-                }
-            }))],
+                })),
+        ],
     );
 
     let mut candidate_list = v_flex()
         .id("pdf-redact-cand-list")
         .gap_1()
-        .max_h(px(200.0))
+        .max_h(px(150.0))
         .overflow_y_scroll();
     if candidates.is_empty() {
         candidate_list = candidate_list.child(
@@ -936,6 +1694,10 @@ pub(crate) fn render(
             let i = *idx;
             let label = format!("p.{page}  {matched}  [{reason}]");
             let is_sel = selected == Some(i);
+            let reason_btn = action_button(SharedString::from(format!("pdf-redact-reason-cycle-{i}")))
+                .small()
+                .label(SharedString::from(reason.clone()))
+                .on_click(cx.listener(move |e, _, w, cx| cycle_candidate_reason(e, i, w, cx)));
             let sel_btn = action_button(SharedString::from(format!("pdf-redact-select-{i}")))
                 .small()
                 .label(if is_sel { "●" } else { "○" })
@@ -949,7 +1711,7 @@ pub(crate) fn render(
                     false,
                     cx.listener(move |e, _, _, cx| toggle_candidate(e, i, cx)),
                 ),
-                [sel_btn],
+                [reason_btn, sel_btn],
             );
             candidate_list = candidate_list.child(row);
         }
@@ -972,26 +1734,75 @@ pub(crate) fn render(
         [apply_reason_btn],
     );
 
-    let audit_row = checkbox_row(
+    let options_row = checkbox_row(
         "",
-        [checkbox_button(
-            "pdf-redact-write-audit",
-            text("pdf.redact.write-audit"),
-            write_audit,
-            false,
-            cx.listener(move |e, _, _, cx| set_write_audit_json(e, !write_audit, cx)),
-        )],
+        [
+            checkbox_button(
+                "pdf-redact-write-audit",
+                text("pdf.redact.write-audit"),
+                write_audit,
+                false,
+                cx.listener(move |e, _, _, cx| set_write_audit_json(e, !write_audit, cx)),
+            ),
+            checkbox_button(
+                "pdf-redact-strip-classification",
+                text("shell.pdf-redact.opt-strip-label"),
+                strip_classification,
+                false,
+                cx.listener(move |e, _, _, cx| {
+                    set_strip_classification_label(e, !strip_classification, cx)
+                }),
+            ),
+            checkbox_button(
+                "pdf-redact-write-schedule",
+                text("shell.pdf-redact.opt-schedule"),
+                write_schedule,
+                false,
+                cx.listener(move |e, _, _, cx| set_write_schedule(e, !write_schedule, cx)),
+            ),
+        ],
+    );
+
+    let workflow_row_1 = inline_row(
+        "",
+        [
+            action_button("pdf-redact-review-preview")
+                .small()
+                .label(text("shell.pdf-redact.review-preview"))
+                .on_click(cx.listener(|e, _, w, cx| export_review_preview(e, w, cx))),
+            action_button("pdf-redact-readiness")
+                .small()
+                .label(text("shell.pdf-redact.readiness-check"))
+                .on_click(cx.listener(|e, _, _, cx| run_foi_readiness(e, cx))),
+        ],
+    );
+    let workflow_row_2 = inline_row(
+        "",
+        [
+            action_button("pdf-redact-save-draft")
+                .small()
+                .label(text("shell.pdf-redact.save-draft"))
+                .on_click(cx.listener(|e, _, w, cx| save_draft(e, w, cx))),
+            action_button("pdf-redact-load-draft")
+                .small()
+                .label(text("shell.pdf-redact.load-draft"))
+                .on_click(cx.listener(|e, _, w, cx| load_draft(e, w, cx))),
+            action_button("pdf-redact-batch")
+                .small()
+                .label(text("shell.pdf-redact.batch-title"))
+                .on_click(cx.listener(|e, _, w, cx| e.open_pdf_batch_redaction(w, cx))),
+        ],
     );
 
     let mut body = v_flex()
-        .gap_2()
+        .gap_1()
         .px(px(18.0))
-        .py(px(8.0))
+        .py(px(6.0))
         .child(heading("pdf.redact.presets"))
         .child(preset_row_1)
         .child(preset_row_2)
         .child(phrase_row)
-        .child(drag_row);
+        .child(profile_row);
 
     if drag_mode {
         body = body.child(
@@ -1006,7 +1817,18 @@ pub(crate) fn render(
         .child(heading("pdf.redact.candidates"))
         .child(candidate_list)
         .child(reason_row)
-        .child(audit_row);
+        .child(options_row)
+        .child(workflow_row_1)
+        .child(workflow_row_2);
+
+    if let Some(msg) = readiness_msg {
+        body = body.child(
+            div()
+                .text_xs()
+                .text_color(ibis_office_shell::palette::rgb(0x1f2937))
+                .child(SharedString::from(msg)),
+        );
+    }
 
     if let Some(err) = error_msg {
         body = body.child(

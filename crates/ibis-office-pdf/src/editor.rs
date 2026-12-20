@@ -54,7 +54,6 @@ pub struct State {
 pub struct Ui {
     pub canvas: Option<(f32, f32, f32)>,
     pub dragging: bool,
-    pub redaction_drag_anchor: Option<(usize, f32, f32)>,
     /// The width in points of the widest page (kept here: the zoom that fits the width is asked for while the viewer's lock is held).
     pub widest: f32,
 }
@@ -636,6 +635,14 @@ impl FormatEditor for PdfDocument {
         crate::redaction_dialog::close(editor, window, cx)
     }
 
+    fn open_pdf_redaction(
+        editor: &mut BaseEditor,
+        window: &mut Window,
+        cx: &mut Context<BaseEditor>,
+    ) {
+        crate::redaction_dialog::open(editor, window, cx);
+    }
+
     fn menu_items(editor: &BaseEditor, part: ibis_office_shell::chrome::MenuPart) -> Vec<ibis_office_shell::chrome::MenuEntry> {
         ibis_office_docx::viewer_menu_items(editor, part)
     }
@@ -689,11 +696,6 @@ impl FormatEditor for PdfDocument {
         // (⌘F on a Mac, Ctrl+F elsewhere; the Super key too, as in the text keys.)
         if in_field && !((keystroke.modifiers.platform || (keystroke.modifiers.control && !ibis_office_shell::app::is_mac())) && keystroke.key == "f") {
             return false;
-        }
-        // Escape in PDF redaction draw mode returns directly to the redaction modal dialog.
-        if editor.pdf_redaction_draw_mode() && keystroke.key == "escape" {
-            editor.pdf_redaction_set_draw_mode(false, window, cx);
-            return true;
         }
         // PageDown and PageUp: the next and the previous page.
         let m = &keystroke.modifiers;
@@ -973,9 +975,6 @@ impl FormatEditor for PdfDocument {
         });
         let geometry_handles = editor.format_state::<State>().and_then(|s| s.geometry_edit.as_ref())
             .map(|mode| (mode.targets_page, mode.targets.clone(), mode.drag.as_ref().map(|drag| geometry_drag::ghost(drag, &mode.targets)), mode.hover));
-        let redaction_boxes = editor.pdf_redaction_overlay_boxes();
-        let redaction_drag = editor.pdf_redaction_drag_preview();
-        let redaction_bar = editor.pdf_redaction_draw_mode().then(|| redaction_draw_bar(editor, cx));
         let redaction_overlays = crate::redaction_dialog::canvas_overlays(editor);
         // The information bar (a signed file, the CJK fonts missing #362) over the pages, as the other screens have it.
         let infobar = editor.render_infobar(cx);
@@ -1052,43 +1051,6 @@ impl FormatEditor for PdfDocument {
                                                     cx,
                                                 );
                                                 paint_marks(&mut guard, idx, x, y, scale, window);
-                                                {
-                                                    let page_info = guard.pages[idx].clone();
-                                                    for rbox in redaction_boxes.iter().filter(|b| b.page_0based == idx) {
-                                                        let sr = ibis_pdf::redaction::pdf_user_space_to_top_down_rect(rbox.pdf_rect, &page_info);
-                                                        let bx = x + sr.x0.min(sr.x1) * scale;
-                                                        let by = y + sr.y0.min(sr.y1) * scale;
-                                                        let bw = sr.width().max(2.0) * scale;
-                                                        let bh = sr.height().max(2.0) * scale;
-                                                        let (bg, border, width) = if rbox.selected {
-                                                            let border = if rbox.manual { rgb(0x991b1b) } else { rgb(0xdc2626) };
-                                                            (hsla(0.0, 0.85, 0.45, 0.25), border, 2.0)
-                                                        } else {
-                                                            (gpui_kit::transparent_black(), hsla(0.0, 0.0, 0.45, 0.50).into(), 1.0)
-                                                        };
-                                                        window.paint_quad(
-                                                            fill(Bounds { origin: point(px(bx), px(by)), size: size(px(bw), px(bh)) }, bg)
-                                                                .border_widths(px(width))
-                                                                .border_color(border),
-                                                        );
-                                                    }
-                                                    if let Some((drag_page, sr)) = redaction_drag
-                                                        && drag_page == idx
-                                                    {
-                                                        let bx = x + sr.x0.min(sr.x1) * scale;
-                                                        let by = y + sr.y0.min(sr.y1) * scale;
-                                                        let bw = sr.width().max(1.0) * scale;
-                                                        let bh = sr.height().max(1.0) * scale;
-                                                        window.paint_quad(
-                                                            fill(
-                                                                Bounds { origin: point(px(bx), px(by)), size: size(px(bw), px(bh)) },
-                                                                hsla(0.0, 0.90, 0.48, 0.22),
-                                                            )
-                                                            .border_widths(px(2.0))
-                                                            .border_color(rgb(0xef4444)),
-                                                        );
-                                                    }
-                                                }
                                                 if let Some(overlays) = &redaction_overlays {
                                                     for (c_page, rect, enabled) in &overlays.candidate_boxes {
                                                         if *c_page == idx {
@@ -1181,8 +1143,7 @@ impl FormatEditor for PdfDocument {
             .scrollbar(&editor.workspace_scroll, ScrollbarAxis::Both)
             .children(find_bar)
             .children(page_bar)
-            .children(label_bar)
-            .children(redaction_bar);
+            .children(label_bar);
         div().flex().flex_col().flex_1().min_w_0().min_h_0().children(infobar).child(body).into_any_element()
     }
 }
@@ -1211,16 +1172,6 @@ fn paint_marks(viewer: &mut PdfViewerState, page: usize, left: f32, top: f32, sc
 fn press(editor: &mut BaseEditor, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<BaseEditor>) {
     window.focus(&editor.focus_handle, cx);
     let Some((page, x, y)) = pdf_point(editor, event.position) else { return };
-    if editor.pdf_redaction_draw_mode() {
-        if let Some(state) = editor.format_state::<State>() {
-            state.ui.lock().expect("pdf ui lock").redaction_drag_anchor = Some((page, x, y));
-        }
-        editor.pdf_redaction_set_drag_preview(
-            Some((page, ibis_pdf::PdfRect { x0: x, y0: y, x1: x, y1: y })),
-            cx,
-        );
-        return;
-    }
     if crate::redaction_dialog::on_canvas_press(editor, page, x, y, cx) { return; }
     if geometry_drag::press(editor, page, x, y, cx) { return; }
     let Some(state) = editor.format_state::<State>() else { return };
@@ -1239,38 +1190,6 @@ fn press(editor: &mut BaseEditor, event: &MouseDownEvent, window: &mut Window, c
 
 /// The drag: the selection reaches to the character under the pointer.
 fn drag(editor: &mut BaseEditor, event: &MouseMoveEvent, cx: &mut Context<BaseEditor>) {
-    if editor.pdf_redaction_draw_mode() {
-        if event.pressed_button == Some(MouseButton::Left)
-            && let Some(anchor) = editor
-                .format_state::<State>()
-                .and_then(|s| s.ui.lock().expect("pdf ui lock").redaction_drag_anchor)
-            && let Some((cur_page, cx_pt, cy_pt)) = pdf_point(editor, event.position)
-        {
-            let (start_page, sx, sy) = anchor;
-            let (ex, ey) = if cur_page == start_page {
-                (cx_pt, cy_pt)
-            } else {
-                // Clamp vertically to the starting page if the pointer dragged across a page gap.
-                let page_h = viewer_of(editor)
-                    .and_then(|v| v.lock().ok()?.pages.get(start_page).map(|p| p.crop_box.height()))
-                    .unwrap_or(842.0);
-                (cx_pt, if cur_page > start_page { page_h } else { 0.0 })
-            };
-            editor.pdf_redaction_set_drag_preview(
-                Some((
-                    start_page,
-                    ibis_pdf::PdfRect {
-                        x0: sx.min(ex),
-                        y0: sy.min(ey),
-                        x1: sx.max(ex),
-                        y1: sy.max(ey),
-                    },
-                )),
-                cx,
-            );
-        }
-        return;
-    }
     if event.pressed_button == Some(MouseButton::Left)
         && let Some((page, x, y)) = pdf_point(editor, event.position)
         && crate::redaction_dialog::on_canvas_drag(editor, page, x, y, cx)
@@ -1302,22 +1221,6 @@ fn drag(editor: &mut BaseEditor, event: &MouseMoveEvent, cx: &mut Context<BaseEd
 
 /// The release ends the drag; a press that picked a single character and did not move picks nothing.
 fn release(editor: &mut BaseEditor, cx: &mut Context<BaseEditor>) {
-    if editor.pdf_redaction_draw_mode() {
-        let anchor = editor
-            .format_state::<State>()
-            .and_then(|s| s.ui.lock().expect("pdf ui lock").redaction_drag_anchor.take());
-        let preview = editor.pdf_redaction_drag_preview();
-        if anchor.is_some()
-            && let Some((page, rect)) = preview
-            && let Some(page_info) = viewer_of(editor)
-                .and_then(|v| v.lock().ok()?.pages.get(page).cloned())
-        {
-            editor.pdf_redaction_add_manual_box(&page_info, rect, cx);
-        } else {
-            editor.pdf_redaction_set_drag_preview(None, cx);
-        }
-        return;
-    }
     if crate::redaction_dialog::on_canvas_release(editor, cx) {
         return;
     }
@@ -1699,51 +1602,6 @@ fn geometry_edit_bar(mode: &GeometryEditor, cx: &mut Context<BaseEditor>) -> Any
         .into_any_element()
 }
 
-fn redaction_draw_bar(editor: &BaseEditor, cx: &mut Context<BaseEditor>) -> AnyElement {
-    use ibis_office_shell::chrome::action_button;
-    use ibis_office_shell::i18n::{format, text};
-    let (selected, manual) = editor.pdf_redaction_selected_counts();
-    let status = format(
-        "shell.pdf-redact.draw-bar-status",
-        &[("selected", &selected.to_string()), ("manual", &manual.to_string())],
-    );
-    #[allow(unused_mut)]
-    let mut bar = bar_style()
-        .id("pdf-redaction-draw-bar")
-        .absolute()
-        .top(px(12.0))
-        .right(px(24.0))
-        .child(div().text_xs().child(status));
-    #[cfg(any(feature = "ocr", target_family = "wasm"))]
-    {
-        bar = bar.child(
-            action_button("pdf-redact-ocr-scan")
-                .small()
-                .label(text("shell.pdf-redact.ocr-scan-page"))
-                .on_click(cx.listener(|editor, _, window, cx| {
-                    run_ocr_on_current_page(editor, window, cx);
-                })),
-        );
-    }
-    bar.child(
-        action_button("pdf-redact-back-dialog")
-            .small()
-            .label(text("shell.pdf-redact.back-to-dialog"))
-            .on_click(cx.listener(|editor, _, window, cx| {
-                editor.pdf_redaction_set_draw_mode(false, window, cx);
-            })),
-    )
-    .child(
-        action_button("pdf-redact-cancel-draw")
-            .small()
-            .label(text("_shell.close"))
-            .on_click(cx.listener(|editor, _, window, cx| {
-                editor.pdf_redaction_discard_session(window, cx);
-            })),
-    )
-    .into_any_element()
-}
-
 fn label_edit_bar(mode: &LabelEdit, cx: &mut Context<BaseEditor>) -> AnyElement {
     use gpui_kit::prelude::FluentBuilder;
     use ibis_office_shell::chrome::{FindNav, action_button, find_nav_button, keep_field_focus, text_field};
@@ -1854,10 +1712,10 @@ fn apply_recognized_text_index(
             viewer.text_found = Some(true);
         }
     }
-    if editor.pdf_redaction_session_active()
+    if crate::redaction_dialog::is_open(editor)
         && let Some(ref page_info) = page_info_opt
     {
-        let added = editor.pdf_redaction_ingest_ocr_page(page_info, &text_index, cx);
+        let added = crate::redaction_dialog::ingest_ocr_page(editor, page_info, &text_index, cx);
         editor.set_status(
             ibis_office_shell::i18n::format(
                 "shell.pdf-redact.ocr-added",
@@ -1917,11 +1775,11 @@ fn run_ocr_on_current_page(
         };
 
         if !scene.text_index.chars.is_empty() {
-            if editor.pdf_redaction_session_active()
+            if crate::redaction_dialog::is_open(editor)
                 && let Some(page_info) = viewer_of(editor)
                     .and_then(|v| v.lock().ok()?.pages.get(page_index).cloned())
             {
-                let added = editor.pdf_redaction_ingest_ocr_page(&page_info, &scene.text_index, cx);
+                let added = crate::redaction_dialog::ingest_ocr_page(editor, &page_info, &scene.text_index, cx);
                 editor.set_status(
                     ibis_office_shell::i18n::format(
                         "shell.pdf-redact.ocr-added",
@@ -2001,11 +1859,11 @@ fn run_ocr_on_current_page(
         };
 
         if !scene.text_index.chars.is_empty() {
-            if editor.pdf_redaction_session_active()
+            if crate::redaction_dialog::is_open(editor)
                 && let Some(page_info) = viewer_of(editor)
                     .and_then(|v| v.lock().ok()?.pages.get(page_index).cloned())
             {
-                let added = editor.pdf_redaction_ingest_ocr_page(&page_info, &scene.text_index, cx);
+                let added = crate::redaction_dialog::ingest_ocr_page(editor, &page_info, &scene.text_index, cx);
                 editor.set_status(
                     ibis_office_shell::i18n::format(
                         "shell.pdf-redact.ocr-added",
