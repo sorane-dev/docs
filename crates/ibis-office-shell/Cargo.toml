@@ -41,7 +41,7 @@ ibis-emf.workspace = true
 gpui-kit.workspace = true
 anyhow = "1"
 lsp-types = "0.97"
-sorane-mark = { version = "0.5.0", default-features = false, features = ["lsp"] }
+sorane-mark = { version = "0.8.0", default-features = false, features = ["lsp"] }
 sorane-github.workspace = true
 sorane-http.workspace = true
 sorane-egov-law.workspace = true

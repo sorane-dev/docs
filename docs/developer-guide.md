@@ -68,20 +68,22 @@ flowchart TB
 
 ### Key Crates
 
-- **Core Office & Rendering**: `ibis-doc-model`, `ibis-calc`, `ibis-ooxml`, `ibis-odf`, `ibis-office-base`, `ibis-office-macros`, `ibis-office-render`, `ibis-office-docx`, `ibis-office-xlsx`, `ibis-office-pptx`, `ibis-office-pdf`, `ibis-wgpu-viewport` (WebGL 2 / WebGPU 3D viewer), `ibis-office-shell` (unified AI panel, pure-Rust Bedrock SSO, DLP guard, FOI redaction & anonymization modals, AccessKit UIA), `ibis-office-app`.
+- **Core Office & Rendering**: `ibis-doc-model`, `ibis-calc`, `ibis-ooxml`, `ibis-odf`, `ibis-office-base`, `ibis-office-macros`, `ibis-office-render`, `ibis-office-docx`, `ibis-office-xlsx`, `ibis-office-pptx`, `ibis-office-pdf`, `ibis-office-vsdx`, `ibis-office-shellext`, `ibis-quicklook`, `ibis-pixels`, `ibis-secret-store`, `ibis-vc`, `ibis-wgpu-viewport` (WebGL 2 / WebGPU 3D viewer), `ibis-office-shell` (unified AI panel, pure-Rust Bedrock SSO, DLP guard, FOI redaction & anonymization modals, AccessKit UIA, `sorane_mark_lsp.rs` Quick Fix/hover/source map), `ibis-office-app`.
 - **Extended Formats & Domain Engines**:
-  - `ibis-formats`: Central format hub — Markdown/Mermaid/PlantUML/Marp, design-system templates (`styles.yaml`/`layouts.yaml`/DADS), IETF RFC import, OASYS, WordPerfect (`.wpd` + WPG 2), HWP/HWPX, UOF (`.uot`), EPUB 3, production images & GeoTIFF, CAD (DXF/SXF/JWW), BIM/GIS (IFC/CityGML/FGD GML/GeoJSON/Shapefile/KML/KMZ/GPX/GTFS), Access/MDB, DICOM, FHIR/UKE/DPC, Building Confirmation & ICBA XML, Unified `binding_ir`, and `extract` (Markdown/SVG).
+  - `ibis-formats`: Central format hub — Markdown/Mermaid/PlantUML/Marp, **`sorane-mark` 0.8.0 bridge** (`crates/ibis-formats/src/markdown/sorane_mark_bridge.rs`, all 13 fence features + `FenceBlockDocument` IR + Typst/WebPub exports + `sorane-mark.toml` discovery), design-system templates (`styles.yaml`/`layouts.yaml`/DADS), IETF RFC import, OASYS, WordPerfect (`.wpd` + WPG 2), HWP/HWPX, UOF (`.uot`), EPUB 3, production images & GeoTIFF, CAD (DXF/SXF/JWW), BIM/GIS (IFC/CityGML/FGD GML/GeoJSON/Shapefile/KML/KMZ/GPX/GTFS), Access/MDB, DICOM, FHIR/UKE/DPC, Building Confirmation & ICBA XML, Unified `binding_ir`, and `extract` (Markdown/SVG).
   - `ibis-jtd`: Ichitaro (`.jtd`/`.jtt`/`.jttc`) reader/preview.
-  - `ibis-vsdx`, `ibis-xdw` / `ibis-xdw-read`, `ibis-ofd`, `ibis-xps`, `ibis-pdf` (including surgical FOI redaction & PDF/UA-1 tagging), `ibis-emf`, `ibis-eot`, `j2k-rs`, `ibis-heic-web`.
+  - `ibis-vsdx`, `ibis-xdw` / `ibis-xdw-read`, `ibis-ofd`, `ibis-xps`, `ibis-pdf` (including surgical FOI redaction & PDF/UA-1 tagging), `ibis-emf`, `ibis-eot`, `j2k-rs`.
   - `ibis-ocr` / `ibis-asr`: Pure-Rust NDL OCR-Lite (`tract-onnx` / `burn-wgpu`) and Whisper ONNX speech-to-text engines.
+  - **Web Worker Crates**: `ibis-c2pa-web`, `ibis-codec-web`, `ibis-heic-web`, `ibis-ocr-web`, `ibis-asr-web`, `ibis-spelling-web`.
   - `ibis-lawtext` / `ibis-law-viewer`: e-Gov Law XML / Lawtext bidirectional conversion and comparison.
   - `ibis-m-lang`: Zero-dependency Power Query M lexer, parser, and lazy evaluator.
 - **Headless Service & AI/MCP**:
-  - `ibis-doc-service`: Shared headless document/data/VC/building/binding/FOI/anonymization/a11y tool catalog (`crates/ibis-doc-service/src/tools_*.rs`).
+  - `ibis-doc-service`: Shared headless document/data/VC/building/binding/FOI/anonymization/a11y/spec tool catalog (`crates/ibis-doc-service/src/tools_*.rs`).
   - `ibis-mcp`: MCP server (stdio & `--http`) exposing the `ibis-doc-service` catalog plus the live Desktop Assistant bridge.
-- **Sorane Workspace, Trust, Mobile & Pocket**:
+- **Sorane Workspace, Trust, Civic, Mobile & Pocket**:
   - `sorane-workspace`: Obsidian-style multi-pane knowledge shell, Live Base View, Wiki links, OKF v0.3, Local Graph, Proofread, Binary Inspector, AI sidecar extraction, and `form_assist` (Binding IR + VC).
-  - `sorane-pki` / `sorane-vc` / `sorane-identity` / `sorane-format-kit`: Modular pure-Rust RustCrypto PKI/PQC/C2PA/envelope inspection, SD-JWT/mDOC/OID4VP credentials, PC/SC IC card evidence, and shared format helpers.
+  - `sorane-pki` / `sorane-vc` / `sorane-identity` / `sorane-format-kit`: Modular pure-Rust RustCrypto PKI/PQC/C2PA/envelope inspection, SD-JWT/mDOC/OID4VP credentials (browser WebCrypto key store unified onto upstream `ibis-vc`), PC/SC IC card evidence, and shared format helpers.
+  - `sorane-egov-filing` / `sorane-egov-law` / `sorane-etax` / `sorane-http` / `sorane-send-adapter`: e-Gov filing & law API clients, e-Tax/eLTAX processing, shared HTTP abstraction, and `sorane-dev/send` adapter boundary.
   - `sorane-github`: Platform-agnostic GitHub App Vault client (also backed by Web Vault persistence & Account Auth Hub in `www/` and `worker/`).
   - `sorane-pocket`: Lightweight Slint UI (320×170) for M5Stack Cardputer Zero.
   - `gpui-android` / `gpui-ios`: Native mobile GPUI + `gpui-pre-wgpu` backends.
@@ -131,6 +133,14 @@ cargo build --release -p ibis-office-app
 cargo test -p ibis-formats --lib
 cargo test -p ibis-doc-service --lib
 cargo test -p ibis-jtd --lib
+
+# WebAssembly check (matches web-fonts.yml; requires nightly-2026-09-17 for wasm_thread)
+cargo +nightly-2026-09-17 check --locked -p ibis-office-app --lib --target wasm32-unknown-unknown
+
+# scenarios -D dead_code check (matches scenarios-dead-code.yml)
+for crate in ibis-office-shell ibis-office-docx ibis-office-pptx ibis-office-xlsx ibis-office-app; do
+  cargo rustc --locked -p "$crate" --features scenarios --lib -- -D dead_code
+done
 
 # Web & Worker TypeScript + unit tests (140+ tests)
 npm ci

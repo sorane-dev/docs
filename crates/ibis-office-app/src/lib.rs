@@ -2654,6 +2654,42 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 println!("{}", written.display());
                 return Ok(());
             }
+            "typst" => {
+                let path = args.path.as_deref().ok_or("name the .md file to export as Typst")?;
+                let out_dir = args.out_dir.clone().unwrap_or_else(|| ".".into());
+                std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+                let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
+                let source = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let typst = ibis_formats::markdown::export_markdown_typst(
+                    &source,
+                    path.parent(),
+                    &ibis_formats::markdown::TypstExportOptions::default(),
+                )
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+                let out_path = args.out_file.clone().unwrap_or_else(|| out_dir.join(format!("{name}.typ")));
+                std::fs::write(&out_path, typst).map_err(|e| format!("{}: {e}", out_path.display()))?;
+                println!("{}", out_path.display());
+                return Ok(());
+            }
+            "webpub" => {
+                let path = args.path.as_deref().ok_or("name the .md file to export Web Publication Manifest")?;
+                let out_dir = args.out_dir.clone().unwrap_or_else(|| ".".into());
+                std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+                let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
+                let source = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let entries = [ibis_formats::markdown::PublicationEntry {
+                    url: format!("{name}.html"),
+                    title: name.clone(),
+                    rel: None,
+                }];
+                let manifest = ibis_formats::markdown::export_markdown_webpub_manifest(&source, &entries, &[])
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                let out_path = args.out_file.clone().unwrap_or_else(|| out_dir.join("publication.json"));
+                let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+                std::fs::write(&out_path, json).map_err(|e| format!("{}: {e}", out_path.display()))?;
+                println!("{}", out_path.display());
+                return Ok(());
+            }
             "pptx" => {
                 // A presentation as a .pptx (GitHub #404: a Marp deck, its boxes fitted as its window fits them).
                 let path = args.path.as_deref().ok_or("name the presentation (.pptx, .odp, a Marp .md) to export")?;
@@ -3425,6 +3461,84 @@ mod web {
         ibis_doc_model::reconcile_datasets::update_current(|datasets| {
             datasets.register_abr_town_v1(gzip, snapshot)
         }).map_err(JsValue::from_str)
+    }
+
+    /// Return `sorane-mark` fence capabilities JSON for a fence info string.
+    #[wasm_bindgen]
+    pub fn sorane_mark_fence_capabilities_json(info: &str) -> Option<String> {
+        let caps = ibis_formats::markdown::sorane_mark_bridge::fence_capabilities_info(info)?;
+        serde_json::to_string(&caps).ok()
+    }
+
+    /// Render a recognized `sorane-mark` fence into structured `FenceBlockDocument` JSON.
+    #[wasm_bindgen]
+    pub fn sorane_mark_render_fence_blocks_json(
+        source: &str,
+        info: &str,
+    ) -> Result<Option<String>, JsValue> {
+        ibis_formats::markdown::sorane_mark_bridge::render_fence_blocks_json(source, info)
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Detect the `sorane-mark` domain lint profile (`gov-accessible`, `agent-skill`, `madr`).
+    #[wasm_bindgen]
+    pub fn sorane_mark_detect_lint_profile(source: &str, file_name: Option<String>) -> Option<String> {
+        ibis_formats::markdown::detect_lint_profile(source, file_name.as_deref())
+            .map(|p| p.as_str().to_owned())
+    }
+
+    /// Extract structured CriticMarkup changes as JSON.
+    #[wasm_bindgen]
+    pub fn sorane_mark_extract_critic_markup_json(source: &str) -> Result<String, JsValue> {
+        let changes = ibis_formats::markdown::extract_markdown_critic_markup(
+            source,
+            &ibis_formats::markdown::PublicationSelectionOptions::default(),
+        )
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        serde_json::to_string(&changes).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Compute block-level `sorane-mark` source map JSON.
+    #[wasm_bindgen]
+    pub fn sorane_mark_source_map_json(source: &str) -> Result<String, JsValue> {
+        let sm = ibis_formats::markdown::build_markdown_source_map(source, None)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        serde_json::to_string(&sm).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Export Markdown to pure-Rust Typst (`.typ`) source.
+    #[wasm_bindgen]
+    pub fn sorane_mark_export_typst(source: &str) -> Result<String, JsValue> {
+        ibis_formats::markdown::export_markdown_typst(
+            source,
+            None,
+            &ibis_formats::markdown::TypstExportOptions::default(),
+        )
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Generate a W3C / Vivliostyle Web Publication Manifest (`publication.json`) JSON string.
+    #[wasm_bindgen]
+    pub fn sorane_mark_webpub_manifest_json(
+        source: &str,
+        entries_json: &str,
+        resources_json: &str,
+    ) -> Result<String, JsValue> {
+        let entries: Vec<ibis_formats::markdown::PublicationEntry> =
+            serde_json::from_str(entries_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let resources: Vec<String> =
+            serde_json::from_str(resources_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let manifest =
+            ibis_formats::markdown::export_markdown_webpub_manifest(source, &entries, &resources)
+                .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        serde_json::to_string(&manifest).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Return the Draft 2020-12 JSON Schema for `config`, `options`, or `lint`.
+    #[wasm_bindgen]
+    pub fn sorane_mark_json_schema_json(target: &str) -> Result<String, JsValue> {
+        ibis_formats::markdown::sorane_mark_bridge::json_schema_json(target)
+            .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     #[wasm_bindgen]

@@ -2001,13 +2001,13 @@ Order *-- Item
 ```
 ";
         let pres = crate::markdown::read_markdown(md.as_bytes()).expect("read markdown");
-        // Sequence and Class blocks render as SVG pictures; Salt falls back to code block.
+        // Sequence, Class, and Salt blocks render as SVG pictures via sorane-mark 0.8.0 (pure-Rust PlantUML).
         let svg_count = pres
             .media
             .iter()
             .filter(|m| m.format == ibis_doc_model::MediaFormat::Svg)
             .count();
-        assert_eq!(svg_count, 2, "expected 2 rendered PlantUML SVGs");
+        assert_eq!(svg_count, 3, "expected 3 rendered PlantUML SVGs");
 
         let exported =
             crate::markdown::export_presentation_to_markdown(&pres).expect("export markdown");

@@ -31,9 +31,7 @@
 //!   - CriticMarkup Tracked Changes & Comments: `{++insert++}`, `{--delete--}`, `{~~old~>new~~}`, `{>>author: comment<<}`
 //!   - Inline Data URI images `![alt](data:image/png;base64,...){width=... height=...}`
 
-mod browser_html;
 mod document_template;
-mod diagrams;
 mod design_spec;
 mod marp;
 mod metafile_preview;
@@ -73,12 +71,18 @@ pub use document_template::watermark_commands;
 pub(crate) use document_template::restyle_flow_document_with_theme;
 pub use sorane_mark_bridge::{
     AiMarkdownDocument, AiMarkdownExportOptions, AiMarkdownOptions, AppliedFix, Audience,
+    CriticChange, CriticChangeKind, DocumentSourceMap, EditionContainerMode, FenceBlock,
+    FenceBlockDocument, FenceCapabilities, FenceInline, FenceOutputKind, FenceTableCell,
     FixReport, LintIssue, LintProfile, LintReport, LintSeverity, LintSummary, LlmsEntry,
     LlmsExportOutput, LlmsOptions, ManualProfile, MarkdownHtmlOptions, MarkdownHtmlOutput,
-    PublicationSelectionOptions, RuleLevel, detect_lint_profile, estimate_markdown_tokens,
-    export_ai_markdown_document, export_directory_llms_txt, export_entries_llms_txt,
-    export_markdown_chunks_json, export_markdown_chunks_jsonl, export_markdown_to_html,
-    fix_markdown_lint, lint_markdown_sarif, lint_markdown_with_profile, render_markdown_to_html,
+    PublicationConfig, PublicationEntry, PublicationSelectionOptions, RuleLevel, SourceBlock,
+    SourceBlockKind, SpecDiffReport, SpecGraph, TypstExportOptions, WritingMode,
+    build_markdown_source_map, build_markdown_spec_graph, detect_lint_profile,
+    diff_markdown_specs, estimate_markdown_tokens, export_ai_markdown_document,
+    export_directory_llms_txt, export_entries_llms_txt, export_markdown_chunks_json,
+    export_markdown_chunks_jsonl, export_markdown_to_html, export_markdown_typst,
+    export_markdown_webpub_manifest, extract_markdown_critic_markup, fix_markdown_lint,
+    lint_markdown_sarif, lint_markdown_with_profile, render_markdown_to_html,
     select_publication_markdown, select_publication_markdown_with_options,
 };
 pub mod roundtrip;

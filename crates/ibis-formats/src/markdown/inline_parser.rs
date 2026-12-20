@@ -918,17 +918,18 @@ pub(super) fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &R
             }
         }
 
-        // CriticMarkup Substitution: `{~~old~>new~~}`
+        // CriticMarkup Substitution: `{~~old~>new~~}` (with optional `author:` prefix)
         if let Some(after) = rest.strip_prefix("{~~") {
             if let Some(end) = after.find("~~}") {
                 let inner = &after[..end];
-                if let Some((old_part, new_part)) = inner.split_once("~>") {
+                if let Some((raw_old, new_part)) = inner.split_once("~>") {
                     flush_plain(&mut plain, &mut out, base_fmt);
+                    let (author, old_part) = split_critic_author(raw_old);
                     let mut del_runs = parse_inlines(old_part, ctx, base_fmt);
                     for r in &mut del_runs {
                         r.revision = Some(Revision {
                             kind: RevisionKind::Delete,
-                            author: "Author".to_string(),
+                            author: author.clone(),
                             date: "2026-01-01T00:00:00Z".to_string(),
                         });
                     }
@@ -936,7 +937,7 @@ pub(super) fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &R
                     for r in &mut ins_runs {
                         r.revision = Some(Revision {
                             kind: RevisionKind::Insert,
-                            author: "Author".to_string(),
+                            author: author.clone(),
                             date: "2026-01-01T00:00:00Z".to_string(),
                         });
                     }
@@ -945,6 +946,20 @@ pub(super) fn parse_inlines(text: &str, ctx: &mut ParseContext<'_>, base_fmt: &R
                     i += 3 + end + 3;
                     continue;
                 }
+            }
+        }
+
+        // CriticMarkup Highlight: `{==text==}` (supports nested `{++...++}`, `{--...--}`, `{~~...~~}`)
+        if let Some(after) = rest.strip_prefix("{==") {
+            if let Some(end) = after.find("==}") {
+                flush_plain(&mut plain, &mut out, base_fmt);
+                let inner = &after[..end];
+                let mut hl_fmt = base_fmt.clone();
+                hl_fmt.highlight = Some(Some(ibis_doc_model::Rgb(0xFF_F1_76)));
+                let runs = parse_inlines(inner, ctx, &hl_fmt);
+                out.extend(runs);
+                i += 3 + end + 3;
+                continue;
             }
         }
 

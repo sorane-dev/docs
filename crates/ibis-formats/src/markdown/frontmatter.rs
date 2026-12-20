@@ -49,16 +49,16 @@ pub(super) fn is_document_frontmatter_key(key: &str) -> bool {
         key.as_str(),
         "title" | "subtitle" | "subject" | "author" | "creator" | "keywords" | "tags" |
         "description" | "summary" | "category" | "company" | "size" | "paper" | "page" |
-        "orientation" | "margins" | "margin_top" | "margin_bottom" | "margin_left" |
+        "orientation" | "margin" | "margins" | "margin_top" | "margin_bottom" | "margin_left" |
         "margin_right" | "page_grid" | "page_line_pitch" | "page_char_space_4096pt" |
-        "columns" | "column_separator" | "direction" | "text_direction" | "line_numbers" |
+        "columns" | "column_separator" | "direction" | "text_direction" | "writing_mode" | "line_numbers" |
         "font" | "font_family" | "east_asian_font" | "font_size" | "style_set" |
         "paragraph_spacing" | "even_and_odd_headers" | "header" | "footer" | "watermark" |
         "page_color" | "track_changes" |
-        "page.size" | "page.paper" | "page.orientation" | "page.margins" |
+        "page.size" | "page.paper" | "page.orientation" | "page.margin" | "page.margins" |
         "page.margins.top" | "page.margins.bottom" | "page.margins.left" | "page.margins.right" |
         "margins.top" | "margins.bottom" | "margins.left" | "margins.right" |
-        "page.columns" | "page.column_separator" | "page.direction" | "page.line_numbers" |
+        "page.columns" | "page.column_separator" | "page.direction" | "page.writing_mode" | "page.line_numbers" |
         "sensitivity" | "confidentiality" | "classification" | "security_classification" |
         "securityclassification" | "sensitivity_level" | "classification_profile" | "tlp" |
         "classification_tags" | "handling_tags" | "restriction_tags" | "distribution_scope" |
@@ -250,7 +250,12 @@ pub(super) fn apply_frontmatter(fm: &str, doc: &mut FlowDocument, ctx: &mut Pars
     }
 
     // Margins
-    if let Some(margin_preset) = map.get("margins").or_else(|| map.get("page.margins")) {
+    if let Some(margin_preset) = map
+        .get("margins")
+        .or_else(|| map.get("margin"))
+        .or_else(|| map.get("page.margins"))
+        .or_else(|| map.get("page.margin"))
+    {
         match margin_preset.to_ascii_lowercase().as_str() {
             "narrow" | "狭い" => {
                 let m = (12.7 * EMU_PER_MM as f64).round() as Emu;
@@ -331,11 +336,17 @@ pub(super) fn apply_frontmatter(fm: &str, doc: &mut FlowDocument, ctx: &mut Pars
     if let Some(dir) = map
         .get("direction")
         .or_else(|| map.get("text_direction"))
+        .or_else(|| map.get("writing_mode"))
         .or_else(|| map.get("page.direction"))
+        .or_else(|| map.get("page.writing_mode"))
     {
         match dir.to_ascii_lowercase().as_str() {
-            "vertical" | "tbrl" | "縦書き" => doc.page.direction = CellDirection::TbRl,
-            "horizontal" | "lrtb" | "横書き" => doc.page.direction = CellDirection::LrTb,
+            "vertical" | "vertical-rl" | "tategaki" | "rl" | "tb-rl" | "tbrl" | "縦書き" => {
+                doc.page.direction = CellDirection::TbRl;
+            }
+            "horizontal" | "horizontal-tb" | "yokogaki" | "lr-tb" | "lrtb" | "横書き" => {
+                doc.page.direction = CellDirection::LrTb;
+            }
             _ => {}
         }
     }

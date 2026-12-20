@@ -533,7 +533,10 @@ impl BaseEditor {
 
         let weak_editor = cx.weak_entity();
         let immediate_once = self.inline_completion.immediate_once.clone();
-        let file_name = self.file_name.as_deref().map(str::to_owned);
+        let file_path = self
+            .file_path()
+            .map(|p| p.to_string_lossy().into_owned())
+            .or_else(|| self.file_name.as_deref().map(str::to_owned));
         let editor = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .language(dialect.language_id())
@@ -549,7 +552,7 @@ impl BaseEditor {
                 crate::shell::sorane_mark_lsp::attach_sorane_mark_lsp_with_path(
                     &mut state,
                     &initial,
-                    file_name.as_deref(),
+                    file_path.as_deref(),
                 );
             }
             state
@@ -570,12 +573,15 @@ impl BaseEditor {
                     .and_then(|s| s.markdown_source.as_ref())
                     .is_some_and(|ms| ms.dialect == SourceDialect::Markdown);
                 if is_markdown {
-                    let file_name = this.file_name.as_deref().map(str::to_owned);
+                    let file_path = this
+                        .file_path()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .or_else(|| this.file_name.as_deref().map(str::to_owned));
                     ed.update(cx, |state, _| {
                         crate::shell::sorane_mark_lsp::sync_sorane_mark_diagnostics_with_path(
                             state,
                             &text,
-                            file_name.as_deref(),
+                            file_path.as_deref(),
                         );
                     });
                 }
@@ -1377,13 +1383,18 @@ impl BaseEditor {
                     let label = span.title.as_deref().unwrap_or("条文");
                     Some(format!("{line_part} ↔ {label}"))
                 } else {
-                    let span = ms.source_map.span_for_block(idx)?;
-                    let start_l = span.line_range.start + 1;
-                    let end_l = span.line_range.end.max(start_l);
-                    if start_l == end_l {
-                        Some(format!("L{start_l} ↔ #{}", idx + 1))
+                    if let Some(span) = ms.source_map.span_for_block(idx) {
+                        let start_l = span.line_range.start + 1;
+                        let end_l = span.line_range.end.max(start_l);
+                        if start_l == end_l {
+                            Some(format!("L{start_l} ↔ #{}", idx + 1))
+                        } else {
+                            Some(format!("L{start_l}–{end_l} ↔ #{}", idx + 1))
+                        }
                     } else {
-                        Some(format!("L{start_l}–{end_l} ↔ #{}", idx + 1))
+                        let sm = crate::shell::sorane_mark_lsp::build_sorane_source_map(&ms.current_text)?;
+                        let blk = sm.blocks.get(idx)?;
+                        Some(format!("L{} ↔ {:?}", blk.span.line, blk.kind))
                     }
                 }
             });
@@ -1434,7 +1445,8 @@ impl BaseEditor {
                 .into_any_element()
         });
 
-        let extra_right = is_law.then(|| {
+        let readonly = self.docx_markdown_readonly();
+        let extra_right = if is_law {
             let dialect_btn = |id: &'static str, label: &'static str, target: SourceDialect| {
                 let active = dialect == target;
                 div()
@@ -1461,31 +1473,98 @@ impl BaseEditor {
                     }))
             };
 
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(2.))
-                .p(px(2.))
-                .rounded(px(6.))
-                .bg(theme.muted)
-                .child(dialect_btn(
-                    "law-dialect-lawtext",
-                    "Lawtext",
-                    SourceDialect::Lawtext,
-                ))
-                .child(dialect_btn(
-                    "law-dialect-xml",
-                    "XML",
-                    SourceDialect::LawXml,
-                ))
-                .child(dialect_btn(
-                    "law-dialect-md",
-                    "MD",
-                    SourceDialect::Markdown,
-                ))
-                .into_any_element()
-        });
+            Some(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(2.))
+                    .p(px(2.))
+                    .rounded(px(6.))
+                    .bg(theme.muted)
+                    .child(dialect_btn(
+                        "law-dialect-lawtext",
+                        "Lawtext",
+                        SourceDialect::Lawtext,
+                    ))
+                    .child(dialect_btn(
+                        "law-dialect-xml",
+                        "XML",
+                        SourceDialect::LawXml,
+                    ))
+                    .child(dialect_btn(
+                        "law-dialect-md",
+                        "MD",
+                        SourceDialect::Markdown,
+                    ))
+                    .into_any_element(),
+            )
+        } else if !readonly && ms.is_some() {
+            Some(
+                div()
+                    .id("sorane-mark-quick-fix")
+                    .px(px(7.))
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_size(px(10.5))
+                    .bg(theme.muted)
+                    .text_color(theme.foreground)
+                    .hover(|h| h.bg(theme.secondary))
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(
+                            "sorane-mark Lint 自動修正 (Quick Fix)",
+                        )
+                        .build(window, cx)
+                    })
+                    .child("自動修正")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let file_path = this
+                            .file_path()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .or_else(|| this.file_name.as_deref().map(str::to_owned));
+                        let Some(editor) = this
+                            .doc_state()
+                            .and_then(|s| s.markdown_source.as_ref())
+                            .map(|ms| ms.editor.clone())
+                        else {
+                            return;
+                        };
+                        let current = editor.read(cx).value().to_string();
+                        let Some(report) = crate::shell::sorane_mark_lsp::apply_lint_quick_fixes(
+                            &current,
+                            file_path.as_deref(),
+                        ) else {
+                            return;
+                        };
+                        if !report.applied.is_empty() && report.source != current {
+                            editor.update(cx, |state, cx| {
+                                state.set_value(report.source.clone(), window, cx);
+                                crate::shell::sorane_mark_lsp::sync_sorane_mark_diagnostics_with_path(
+                                    state,
+                                    &report.source,
+                                    file_path.as_deref(),
+                                );
+                            });
+                            if let Some(ms) = this
+                                .doc_state_mut()
+                                .and_then(|s| s.markdown_source.as_mut())
+                            {
+                                ms.current_text = report.source;
+                                ms.dirty = true;
+                                ms.visual_dirty = false;
+                                ms.authority = SyncAuthority::Source;
+                                ms.sync_generation = ms.sync_generation.wrapping_add(1);
+                                this.schedule_source_to_visual_sync(cx);
+                            }
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
 
         let callbacks = Self::docx_split_callbacks();
         self.render_shared_markdown_mode_bar(
@@ -1495,7 +1574,7 @@ impl BaseEditor {
             MarkdownModeBarOptions {
                 format_badge: is_law.then(|| dialect.badge_label()),
                 section_badge: block_badge,
-                readonly: self.docx_markdown_readonly(),
+                readonly,
                 sync_scroll_tooltip: "スクロール・カーソル連動 (SourceMap / 条文)",
                 extra_left,
                 extra_right,

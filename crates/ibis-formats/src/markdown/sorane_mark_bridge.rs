@@ -2,33 +2,57 @@
 // Copyright (c) masanork
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-//! Integration bridge between `soraneDocs` and crates.io `sorane-mark`.
+//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.8.
 //!
 //! Keeps OOXML roundtrip paths isolated while sharing:
-//! 1. Direct Markdown -> HTML / Sites-compatible standalone rendering (`render_markdown_to_html`).
-//! 2. Unified publication edition selection (`select_publication_markdown` & `preprocess_publication_edition`).
-//! 3. SVG-only fence delegation (`render_svg_fence`) with lossless `__sorane_mark__` roundtrip.
+//! 1. Direct Markdown -> standalone HTML5 rendering (`render_markdown_to_html` via `standalone_html_from_document`).
+//! 2. Unified publication edition selection (`select_publication_markdown_with_options`, `preprocess_publication_edition`
+//!    using `EditionContainerMode::PreserveAuthoring` and `ResolveOptions::expand_front_matter_vars`).
+//! 3. Host-agnostic asset resolution (`resolve_document_assets` with native `FsAssetResolver` / wasm `MemoryAssetResolver`).
+//! 4. Capability-driven blacklist fence routing (`fence_capabilities`) & structured block IR (`render_fence_blocks`).
+//! 5. Browser HTML / plain mockup PNG delegation (`render_browser_fence`) with `annotate=true` spec pins.
+//! 6. CriticMarkup extraction, Typst / WebPub manifest export, source map, spec graph/diff, and project config discovery.
 
-use std::collections::{BTreeMap, HashSet};
-use std::fmt::Write as _;
+use std::collections::BTreeMap;
 use std::path::Path;
 
+use base64::Engine as _;
 #[cfg(not(target_family = "wasm"))]
-use sorane_mark::ThemeTokenSource;
+use sorane_mark::{FsAssetResolver, ThemeTokenSource, discover_project_config};
 use sorane_mark::{
-    ChunkOptions, CriticMarkup, Diagnostic, Heading, HeadingIds, LintOptions, Metadata,
-    MetadataFormat, RenderOptions, Theme, chunk, export_ai_markdown, fix_lint,
-    generate_llms_full_txt_from_exported, generate_llms_txt, lint, llms_entry_from_source,
-    parse_metadata, render, render_fence, render_fence_svg, render_fence_svg_with_theme,
-    render_with_theme, render_with_theme_pair, sarif_log, select_body,
+    AssetResolver, ChunkOptions, CriticMarkup, Diagnostic, Heading, HeadingIds, LintOptions,
+    Metadata, RenderOptions, ResolveOptions, StandaloneOptions, Theme, build_spec_graph, chunk,
+    diff_specs, export_ai_markdown, export_typst, extract_critic_markup, fence_capabilities,
+    fix_lint, generate_llms_full_txt_from_exported, generate_llms_txt, generate_webpub_manifest,
+    lint, llms_entry_from_source, render, render_fence, render_fence_blocks,
+    render_fence_blocks_with_theme, render_fence_svg, render_fence_svg_with_theme,
+    render_fence_with_theme, render_with_theme, render_with_theme_pair, resolve_document_assets,
+    resolve_markdown, sarif_log, source_map, standalone_html_from_document,
 };
 pub use sorane_mark::{
-    AiMarkdownDocument, AiMarkdownOptions, AppliedFix, Audience, FixReport, LintIssue,
-    LintProfile, LintReport, LintSeverity, LintSummary, LlmsEntry, LlmsOptions, ManualProfile,
-    RuleLevel, estimate_tokens,
+    AiMarkdownDocument, AiMarkdownOptions, AppliedFix, Audience, CriticChange, CriticChangeKind,
+    DocumentSourceMap, EditionContainerMode, FenceBlock, FenceBlockDocument, FenceCapabilities,
+    FenceInline, FenceOutputKind, FenceTableCell, FixReport, LintIssue, LintProfile, LintReport,
+    LintSeverity, LintSummary, LlmsEntry, LlmsOptions, ManualProfile, PublicationConfig,
+    PublicationEntry, RuleLevel, SourceBlock, SourceBlockKind, SpecDiffReport, SpecGraph,
+    TypstExportOptions, WritingMode, estimate_tokens,
 };
 
 pub(super) const MARKER: &str = "__sorane_mark__";
+pub(super) const LEGACY_BROWSER_MARKER: &str = "__browser_html__";
+
+/// In-memory [`AssetResolver`] for Wasm/virtual callers without filesystem access.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct MemoryAssetResolver {
+    pub files: BTreeMap<String, String>,
+}
+
+impl AssetResolver for MemoryAssetResolver {
+    fn read_utf8(&self, rel_path: &str) -> Result<Option<String>, String> {
+        Ok(self.files.get(rel_path).cloned())
+    }
+}
 
 /// Options for rendering a Markdown manuscript directly to standalone HTML via `sorane-mark`.
 #[derive(Clone, Debug)]
@@ -74,8 +98,9 @@ pub struct MarkdownHtmlOutput {
 /// Render Markdown directly to a standalone HTML5 page using `sorane-mark` (`HeadingIds::Docs`).
 ///
 /// Resolves `design_system` front matter (`tokens.yaml`) and local `vars_file` / `::: include`
-/// assets when present, embeds `sorane_mark::BASE_CSS` plus the optional scoped theme
-/// stylesheet, and supports automatic dual light/dark `<picture>` switching via `dual_theme`.
+/// assets via `resolve_document_assets`, maps front matter page setup onto
+/// [`StandaloneOptions::from_metadata`], and wraps the rendered document using
+/// `sorane_mark::standalone_html_from_document`.
 pub fn render_markdown_to_html(
     source: &str,
     opts: &MarkdownHtmlOptions<'_>,
@@ -95,18 +120,18 @@ pub fn render_markdown_to_html(
     };
 
     let theme = load_theme_for_source(source, opts.base_dir, opts.system_design_systems_dir);
-    let (doc, theme_css) = match theme.as_ref() {
+    let (doc, stylesheet) = match theme.as_ref() {
         Some(t) => {
             let themed = render_with_theme(source, &render_opts, t)
                 .map_err(|e| crate::Error::new(e.to_string()))?;
-            (themed.document, Some(themed.stylesheet.css))
+            (themed.document, Some(themed.stylesheet))
         }
         None if opts.dual_theme => {
             let light = Theme::light();
             let dark = Theme::dark();
             let themed = render_with_theme_pair(source, &render_opts, &light, &dark)
                 .map_err(|e| crate::Error::new(e.to_string()))?;
-            (themed.document, Some(themed.stylesheet.css))
+            (themed.document, Some(themed.stylesheet))
         }
         None => {
             let doc =
@@ -115,40 +140,22 @@ pub fn render_markdown_to_html(
         }
     };
 
-    let lang = infer_html_lang(source, doc.metadata.as_ref());
-    let title = doc
+    let mut standalone = doc
         .metadata
         .as_ref()
-        .and_then(|m| m.values.get("title"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(|| doc.headings.first().map(|h| h.text.clone()))
-        .or_else(|| opts.title.map(str::to_owned))
-        .unwrap_or_else(|| "Document".to_owned());
-
-    let mut page = String::with_capacity(doc.html.len() + sorane_mark::BASE_CSS.len() + 512);
-    let _ = write!(
-        page,
-        "<!DOCTYPE html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n<style>\n{}\n</style>\n",
-        escape_html(&lang),
-        escape_html(&title),
-        sorane_mark::BASE_CSS,
-    );
-    if let Some(css) = theme_css.as_deref()
-        && !css.trim().is_empty()
-    {
-        let _ = write!(page, "<style>\n{css}\n</style>\n");
+        .map(StandaloneOptions::from_metadata)
+        .unwrap_or_default();
+    if standalone.lang.is_none() {
+        standalone.lang = Some(infer_html_lang(source, doc.metadata.as_ref()));
     }
-    let _ = write!(
-        page,
-        "</head>\n<body>\n<main class=\"sorane-mark\">\n{}\n</main>\n</body>\n</html>\n",
-        doc.html
-    );
+    if standalone.title.is_none() && doc.headings.is_empty() {
+        standalone.title = opts.title.map(str::to_owned);
+    }
+
+    let html = standalone_html_from_document(&doc, stylesheet.as_ref(), &standalone);
 
     Ok(MarkdownHtmlOutput {
-        html: page,
+        html,
         fragment: doc.html,
         headings: doc.headings,
         diagnostics: doc.diagnostics,
@@ -170,6 +177,123 @@ pub fn export_markdown_to_html(
         },
     )?;
     Ok(out.html)
+}
+
+/// Export a Markdown document to pure-Rust Typst (`.typ`) source via `sorane-mark`.
+pub fn export_markdown_typst(
+    source: &str,
+    base_dir: Option<&Path>,
+    typst_options: &TypstExportOptions,
+) -> Result<String, crate::Error> {
+    let (vars, includes) = load_local_assets(source, base_dir);
+    let render_opts = RenderOptions {
+        heading_ids: HeadingIds::Docs,
+        vars,
+        includes,
+        ..RenderOptions::default()
+    };
+    export_typst(source, &render_opts, typst_options).map_err(|e| crate::Error::new(e.to_string()))
+}
+
+/// Build a W3C / Vivliostyle Web Publication Manifest (`publication.json`) populated from
+/// front matter metadata (`PublicationConfig::apply_metadata`).
+pub fn export_markdown_webpub_manifest(
+    source: &str,
+    entries: &[PublicationEntry],
+    resources: &[String],
+) -> Result<serde_json::Value, crate::Error> {
+    let mut cfg = PublicationConfig::default();
+    let trimmed = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let trimmed = trimmed.trim_start_matches(['\n', '\r']);
+    if let Some(frame) = super::roundtrip::document_frontmatter(trimmed).filter(|f| !f.damaged) {
+        let format = if trimmed.starts_with("+++") {
+            sorane_mark::MetadataFormat::Toml
+        } else {
+            sorane_mark::MetadataFormat::Yaml
+        };
+        if let Ok(meta) = sorane_mark::parse_metadata(frame.metadata, format) {
+            cfg.apply_metadata(&meta);
+        }
+    }
+    Ok(generate_webpub_manifest(&cfg, entries, resources))
+}
+
+/// Compute block-level source map spans via `sorane_mark::source_map`.
+pub fn build_markdown_source_map(
+    source: &str,
+    base_dir: Option<&Path>,
+) -> Result<DocumentSourceMap, crate::Error> {
+    let (vars, includes) = load_local_assets(source, base_dir);
+    let render_opts = RenderOptions {
+        heading_ids: HeadingIds::Docs,
+        vars,
+        includes,
+        ..RenderOptions::default()
+    };
+    source_map(source, &render_opts).map_err(|e| crate::Error::new(e.to_string()))
+}
+
+/// Build a unified specification dependency graph across `(path, source)` files via `sorane-mark`.
+pub fn build_markdown_spec_graph(
+    files: &[(&str, &str)],
+    base_dir: Option<&Path>,
+) -> Result<SpecGraph, crate::Error> {
+    let render_opts = if let Some((_, first_source)) = files.first() {
+        let (vars, includes) = load_local_assets(first_source, base_dir);
+        RenderOptions {
+            heading_ids: HeadingIds::Docs,
+            vars,
+            includes,
+            ..RenderOptions::default()
+        }
+    } else {
+        RenderOptions {
+            heading_ids: HeadingIds::Docs,
+            ..RenderOptions::default()
+        }
+    };
+    build_spec_graph(files, &render_opts).map_err(|e| crate::Error::new(e.to_string()))
+}
+
+/// Semantically diff two Markdown specification documents via `sorane_mark::diff_specs`.
+pub fn diff_markdown_specs(
+    before_source: &str,
+    after_source: &str,
+    base_dir: Option<&Path>,
+) -> Result<SpecDiffReport, crate::Error> {
+    let (vars, includes) = load_local_assets(after_source, base_dir);
+    let render_opts = RenderOptions {
+        heading_ids: HeadingIds::Docs,
+        vars,
+        includes,
+        ..RenderOptions::default()
+    };
+    diff_specs(before_source, after_source, &render_opts)
+        .map_err(|e| crate::Error::new(e.to_string()))
+}
+
+/// Query `sorane_mark::fence_capabilities` for a fence info string.
+pub fn fence_capabilities_info(info: &str) -> Option<FenceCapabilities> {
+    fence_capabilities(info)
+}
+
+/// Render a recognized `sorane-mark` fence into structured [`FenceBlockDocument`] JSON.
+pub fn render_fence_blocks_json(source: &str, info: &str) -> Result<Option<String>, crate::Error> {
+    let Some(res) = render_fence_blocks(source, info) else {
+        return Ok(None);
+    };
+    let doc = res.map_err(|e| crate::Error::new(e.to_string()))?;
+    serde_json::to_string(&doc)
+        .map(Some)
+        .map_err(|e| crate::Error::new(e.to_string()))
+}
+
+/// Return the Draft 2020-12 JSON Schema for `config`, `options`, or `lint`.
+pub fn json_schema_json(target: &str) -> Result<String, crate::Error> {
+    let schema_target = sorane_mark::SchemaTarget::from_name(target)
+        .ok_or_else(|| crate::Error::new(format!("unknown schema target {target}")))?;
+    let schema = sorane_mark::json_schema(schema_target);
+    serde_json::to_string(&schema).map_err(|e| crate::Error::new(e.to_string()))
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -276,23 +400,8 @@ fn is_japanese_char(ch: char) -> bool {
     )
 }
 
-fn escape_html(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 // ============================================================================
-// Step 2: Publication edition preprocessing (`select_body`)
+// Step 2: Publication edition preprocessing (`resolve_markdown` + `PreserveAuthoring`)
 // ============================================================================
 
 /// Options for selecting a single-source Markdown edition via `sorane-mark`.
@@ -302,146 +411,30 @@ pub struct PublicationSelectionOptions<'a> {
     pub audience: Option<Audience>,
     pub manual_profile: Option<ManualProfile>,
     pub critic_markup: CriticMarkup,
+    pub edition_containers: EditionContainerMode,
     pub preserve_speaker_notes: bool,
     pub base_dir: Option<&'a Path>,
 }
 
-fn merge_json_objects(
-    target: &mut serde_json::Map<String, serde_json::Value>,
-    overrides: &serde_json::Map<String, serde_json::Value>,
-) {
-    for (key, value) in overrides {
-        match (target.get_mut(key), value) {
-            (Some(serde_json::Value::Object(existing)), serde_json::Value::Object(incoming)) => {
-                merge_json_objects(existing, incoming);
-            }
-            _ => {
-                target.insert(key.clone(), value.clone());
-            }
-        }
-    }
-}
-
-fn merge_frontmatter_vars(
-    source: &str,
-    host_vars: &BTreeMap<String, serde_json::Value>,
-) -> BTreeMap<String, serde_json::Value> {
-    let mut merged = host_vars.clone();
-    let trimmed = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let trimmed = trimmed.trim_start_matches(['\n', '\r']);
-    let Some(frame) = super::roundtrip::document_frontmatter(trimmed).filter(|f| !f.damaged)
-    else {
-        return merged;
-    };
-    let format = if trimmed.starts_with("+++") {
-        MetadataFormat::Toml
-    } else {
-        MetadataFormat::Yaml
-    };
-    let Ok(meta) = parse_metadata(frame.metadata, format) else {
-        return merged;
-    };
-    let Some(serde_json::Value::Object(fm_vars)) = meta.values.get("vars") else {
-        return merged;
-    };
-    for (key, value) in fm_vars {
-        match (merged.get_mut(key), value) {
-            (Some(serde_json::Value::Object(existing)), serde_json::Value::Object(incoming)) => {
-                merge_json_objects(existing, incoming);
-            }
-            _ => {
-                merged.insert(key.clone(), value.clone());
-            }
-        }
-    }
-    merged
-}
-
-fn expand_frontmatter_vars(
-    prefix: &str,
-    vars: &BTreeMap<String, serde_json::Value>,
-) -> String {
-    fn collect_scalars<'a, I>(
-        prefix_key: &str,
-        entries: I,
-        out: &mut Vec<(String, String)>,
-    ) where
-        I: Iterator<Item = (&'a String, &'a serde_json::Value)>,
-    {
-        for (k, v) in entries {
-            let full = if prefix_key.is_empty() {
-                k.clone()
-            } else {
-                format!("{prefix_key}.{k}")
-            };
-            match v {
-                serde_json::Value::String(s) if !s.contains(['\r', '\n']) => {
-                    out.push((full, s.clone()));
-                }
-                serde_json::Value::Number(n) => out.push((full, n.to_string())),
-                serde_json::Value::Bool(b) => out.push((full, b.to_string())),
-                serde_json::Value::Object(nested) => {
-                    collect_scalars(&full, nested.iter(), out);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    if vars.is_empty() || !prefix.contains("{{") {
-        return prefix.to_owned();
-    }
-    let mut pairs = Vec::new();
-    collect_scalars("", vars.iter(), &mut pairs);
-    pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-    let mut out = prefix.to_owned();
-    for (key, val) in pairs {
-        for needle in [
-            format!("{{{{vars.{key}}}}}"),
-            format!("{{{{ vars.{key} }}}}"),
-            format!("{{{{{key}}}}}"),
-            format!("{{{{ {key} }}}}"),
-        ] {
-            if out.contains(&needle) {
-                out = out.replace(&needle, &val);
-            }
-        }
-    }
-    out
-}
-
 /// Select a publication edition (`targets`, `audience`, `manual_profile`, `critic_markup`,
-/// `vars_file:` + `vars:` expansion, and `::: include` resolution) while preserving the
-/// original front matter block verbatim (expanding any `{{vars.*}}` references inside frontmatter).
+/// `edition_containers`, `vars_file:` + `vars:` expansion, and `::: include` resolution)
+/// via `sorane_mark::resolve_markdown` while preserving and expanding front matter variables.
 pub fn select_publication_markdown_with_options(
     source: &str,
     opts: &PublicationSelectionOptions<'_>,
 ) -> Result<String, crate::Error> {
     let render_opts = build_render_options(source, opts);
-    let selected =
-        select_body(source, &render_opts).map_err(|e| crate::Error::new(e.to_string()))?;
-    let raw_prefix = frontmatter_prefix(source);
-    if raw_prefix.is_empty() {
-        Ok(selected.text.into_owned())
-    } else {
-        let prefix = if raw_prefix.contains("{{") {
-            let merged_vars = merge_frontmatter_vars(source, &render_opts.vars);
-            expand_frontmatter_vars(raw_prefix, &merged_vars)
-        } else {
-            raw_prefix.to_owned()
-        };
-        let mut out = String::with_capacity(prefix.len() + selected.text.len() + 1);
-        out.push_str(&prefix);
-        if !prefix.ends_with('\n') && !selected.text.starts_with('\n') {
-            out.push('\n');
-        }
-        out.push_str(&selected.text);
-        Ok(out)
-    }
+    let resolve_opts = ResolveOptions {
+        include_front_matter: true,
+        expand_front_matter_vars: true,
+        normalize_blank_lines: true,
+    };
+    resolve_markdown(source, &render_opts, &resolve_opts)
+        .map_err(|e| crate::Error::new(e.to_string()))
 }
 
 /// Select a publication edition (`audience`, `manual_profile`, `critic_markup`, `vars:` expansion)
-/// via `sorane_mark::select_body` while preserving the original front matter block verbatim.
+/// via `sorane_mark::resolve_markdown` while preserving the original front matter block.
 pub fn select_publication_markdown(
     source: &str,
     audience: Option<Audience>,
@@ -459,6 +452,15 @@ pub fn select_publication_markdown(
     )
 }
 
+/// Extract structured CriticMarkup changes filtered by edition options via `sorane_mark::extract_critic_markup`.
+pub fn extract_markdown_critic_markup(
+    source: &str,
+    opts: &PublicationSelectionOptions<'_>,
+) -> Result<Vec<CriticChange>, crate::Error> {
+    let render_opts = build_render_options(source, opts);
+    extract_critic_markup(source, &render_opts).map_err(|e| crate::Error::new(e.to_string()))
+}
+
 fn build_render_options(source: &str, opts: &PublicationSelectionOptions<'_>) -> RenderOptions {
     let (vars, includes) = load_local_assets(source, opts.base_dir);
     RenderOptions {
@@ -466,6 +468,7 @@ fn build_render_options(source: &str, opts: &PublicationSelectionOptions<'_>) ->
         audience: opts.audience,
         manual_profile: opts.manual_profile,
         critic_markup: opts.critic_markup,
+        edition_containers: opts.edition_containers,
         targets: opts.targets.iter().map(|s| (*s).to_owned()).collect(),
         preserve_speaker_notes: opts.preserve_speaker_notes,
         vars,
@@ -474,21 +477,19 @@ fn build_render_options(source: &str, opts: &PublicationSelectionOptions<'_>) ->
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
-fn is_safe_relative_path(raw: &str) -> Option<&Path> {
-    let trimmed = raw.trim().trim_start_matches("./");
-    if trimmed.is_empty() {
-        return None;
+/// Load `vars_file`/`vars_files` and recursive `:::include`/`{{include:...}}` using a custom [`AssetResolver`].
+#[allow(dead_code)]
+pub(super) fn load_assets_with_resolver(
+    source: &str,
+    resolver: &dyn AssetResolver,
+) -> (
+    BTreeMap<String, serde_json::Value>,
+    BTreeMap<String, String>,
+) {
+    match resolve_document_assets(source, resolver) {
+        Ok(loaded) => (loaded.vars, loaded.includes),
+        Err(_) => (BTreeMap::new(), BTreeMap::new()),
     }
-    let path = Path::new(trimmed);
-    if path.is_absolute()
-        || path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)))
-    {
-        return None;
-    }
-    Some(path)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -502,9 +503,8 @@ fn load_local_assets(
     let Some(base_dir) = base_dir else {
         return (BTreeMap::new(), BTreeMap::new());
     };
-    let vars = load_vars_files(source, base_dir);
-    let includes = load_local_includes(source, base_dir);
-    (vars, includes)
+    let resolver = FsAssetResolver::new(base_dir);
+    load_assets_with_resolver(source, &resolver)
 }
 
 #[cfg(target_family = "wasm")]
@@ -516,186 +516,6 @@ fn load_local_assets(
     BTreeMap<String, String>,
 ) {
     (BTreeMap::new(), BTreeMap::new())
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn load_vars_files(source: &str, base_dir: &Path) -> BTreeMap<String, serde_json::Value> {
-    let mut vars = BTreeMap::new();
-    let trimmed = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let trimmed = trimmed.trim_start_matches(['\n', '\r']);
-    let Some(frame) = super::roundtrip::document_frontmatter(trimmed).filter(|f| !f.damaged)
-    else {
-        return vars;
-    };
-    let format = if trimmed.starts_with("+++") {
-        MetadataFormat::Toml
-    } else {
-        MetadataFormat::Yaml
-    };
-    let Ok(meta) = parse_metadata(frame.metadata, format) else {
-        return vars;
-    };
-    let mut paths = Vec::new();
-    for key in ["vars_file", "vars_files"] {
-        if let Some(val) = meta.values.get(key) {
-            match val {
-                serde_json::Value::String(s) => paths.push(s.as_str()),
-                serde_json::Value::Array(arr) => {
-                    for item in arr {
-                        if let Some(s) = item.as_str() {
-                            paths.push(s);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    for raw_path in paths {
-        let Some(rel) = is_safe_relative_path(raw_path) else {
-            continue;
-        };
-        let full = base_dir.join(rel);
-        let Ok(raw) = std::fs::read_to_string(&full) else {
-            continue;
-        };
-        let is_json = full
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("json"));
-        let parsed: Option<BTreeMap<String, serde_json::Value>> = if is_json {
-            serde_json::from_str(&raw).ok()
-        } else {
-            parse_metadata(&raw, MetadataFormat::Yaml)
-                .ok()
-                .map(|m| m.values)
-        };
-        if let Some(map) = parsed {
-            for (k, v) in map {
-                vars.insert(k, v);
-            }
-        }
-    }
-    vars
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn load_local_includes(source: &str, base_dir: &Path) -> BTreeMap<String, String> {
-    let mut includes = BTreeMap::new();
-    let mut visited = HashSet::new();
-    collect_includes_recursive(source, base_dir, 0, &mut visited, &mut includes);
-    includes
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn collect_includes_recursive(
-    source: &str,
-    base_dir: &Path,
-    depth: usize,
-    visited: &mut HashSet<String>,
-    includes: &mut BTreeMap<String, String>,
-) {
-    if depth >= 8
-        || (!source.contains(":::")
-            && !source.contains("{{include:")
-            && !source.contains("{{ include:"))
-    {
-        return;
-    }
-    let mut in_fence = false;
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
-        if let Some(path) = extract_include_path_from_line(trimmed) {
-            load_single_include(path, base_dir, depth, visited, includes);
-        }
-        let mut rest = trimmed;
-        while let Some(pos) = rest.find("{{") {
-            let after = &rest[pos + 2..];
-            if let Some(end) = after.find("}}") {
-                let inner = after[..end].trim();
-                if let Some(path) = inner.strip_prefix("include:") {
-                    load_single_include(path.trim(), base_dir, depth, visited, includes);
-                }
-                rest = &after[end + 2..];
-            } else {
-                break;
-            }
-        }
-    }
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn extract_include_path_from_line(trimmed: &str) -> Option<&str> {
-    let after_colons = trimmed.strip_prefix(":::")?.trim_start();
-    let head = after_colons.get(.."include".len())?;
-    if !head.eq_ignore_ascii_case("include") {
-        return None;
-    }
-    let rest = &after_colons["include".len()..];
-    if !rest.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let path = rest.trim().trim_matches(['"', '\'']).trim();
-    (!path.is_empty()).then_some(path)
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn load_single_include(
-    raw_path: &str,
-    base_dir: &Path,
-    depth: usize,
-    visited: &mut HashSet<String>,
-    includes: &mut BTreeMap<String, String>,
-) {
-    let key = raw_path.trim().to_owned();
-    if !visited.insert(key.clone()) {
-        return;
-    }
-    let Some(rel) = is_safe_relative_path(raw_path) else {
-        return;
-    };
-    let full = base_dir.join(rel);
-    if !full.is_file() {
-        return;
-    }
-    let Ok(content) = std::fs::read_to_string(&full) else {
-        return;
-    };
-    includes.insert(key, content.clone());
-    collect_includes_recursive(&content, base_dir, depth + 1, visited, includes);
-}
-
-fn frontmatter_prefix(source: &str) -> &str {
-    let after_bom = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let (delim, rest) = if let Some(r) = after_bom.strip_prefix("---\n") {
-        ("---", r)
-    } else if let Some(r) = after_bom.strip_prefix("---\r\n") {
-        ("---", r)
-    } else if let Some(r) = after_bom.strip_prefix("+++\n") {
-        ("+++", r)
-    } else if let Some(r) = after_bom.strip_prefix("+++\r\n") {
-        ("+++", r)
-    } else {
-        return "";
-    };
-
-    let mut offset = 0usize;
-    for line in rest.split_inclusive('\n') {
-        offset += line.len();
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed == delim || (delim == "---" && trimmed == "...") {
-            let prefix_len = source.len() - rest.len() + offset;
-            return &source[..prefix_len];
-        }
-    }
-    ""
 }
 
 fn docs_edition_from_frontmatter(raw_text: &str) -> (Audience, ManualProfile) {
@@ -762,12 +582,13 @@ fn has_target_or_include_markers(raw_text: &str) -> bool {
 /// Preprocess publication controls (`:::handout`, `:::doc-only`, `:::only[...]`, `:::exclude[...]`,
 /// `:::notes`, `:::speaker-notes`, `:::internal-only`, `:::redacted`, `[redacted: ...]`,
 /// `:::instructor-only`, `:::answer`, `::: include`, and `vars_file:` / `vars:` substitution) for
-/// DOCX ingestion via `sorane_mark::select_body` with `CriticMarkup::Preserve`.
+/// DOCX ingestion via `sorane_mark::resolve_markdown` with `CriticMarkup::Preserve` and
+/// `EditionContainerMode::PreserveAuthoring`.
 ///
-/// Preserves authoring-mode callouts (`:::internal-only` under `Internal`, `:::answer` /
-/// `:::instructor-only` under `Instructor`) for `security_blocks.rs` and `oss_manual.rs`
-/// unless external/student redaction is active. Falls back to `None` when strict YAML parsing
-/// fails so legacy inputs retain their fallback path.
+/// Under `Internal` / `Instructor` authoring modes, `:::include`, `vars:`, and `:::only[...]`
+/// still resolve cleanly while visible `:::internal-only`, `:::answer`, and `:::instructor-only`
+/// containers remain intact for `security_blocks.rs` and `oss_manual.rs` to turn into callouts.
+/// Under `External` / `Student` modes, hidden containers are redacted/omitted by `sorane-mark`.
 pub(super) fn preprocess_publication_edition(
     raw_text: &str,
     base_dir: Option<&Path>,
@@ -790,16 +611,6 @@ pub(super) fn preprocess_publication_edition(
     }
 
     let (audience, manual_profile) = docs_edition_from_frontmatter(raw_text);
-    // Authoring mode expects `security_blocks.rs` / `oss_manual.rs` to turn `:::internal-only`,
-    // `:::answer`, and `:::instructor-only` into styled callouts rather than plain unwrapped prose.
-    let needs_authoring_internal =
-        audience == Audience::Internal && raw_text.contains(":::internal-only");
-    let needs_authoring_training = manual_profile == ManualProfile::Instructor
-        && (raw_text.contains(":::answer") || raw_text.contains(":::instructor-only"));
-    if needs_authoring_internal || needs_authoring_training {
-        return None;
-    }
-
     let selected = select_publication_markdown_with_options(
         raw_text,
         &PublicationSelectionOptions {
@@ -807,6 +618,7 @@ pub(super) fn preprocess_publication_edition(
             audience: Some(audience),
             manual_profile: Some(manual_profile),
             critic_markup: CriticMarkup::Preserve,
+            edition_containers: EditionContainerMode::PreserveAuthoring,
             preserve_speaker_notes: false,
             base_dir,
         },
@@ -818,7 +630,6 @@ pub(super) fn preprocess_publication_edition(
 /// Preprocess single-source presentation decks (`:::only[...]`, `:::exclude[...]`, `:::slide-only`,
 /// `:::handout`, `::: include`, `vars_file:` / `vars:`) for PPTX ingestion while preserving
 /// `:::notes` / `:::speaker-notes` for `Slide.notes`.
-/// Falls back to `None` when no target/publication markers are present or strict YAML parsing fails.
 pub(super) fn preprocess_presentation_edition(
     raw_text: &str,
     base_dir: Option<&Path>,
@@ -843,6 +654,7 @@ pub(super) fn preprocess_presentation_edition(
             audience: Some(audience),
             manual_profile: Some(manual_profile),
             critic_markup: CriticMarkup::Accept,
+            edition_containers: EditionContainerMode::Unwrap,
             preserve_speaker_notes: true,
             base_dir,
         },
@@ -901,6 +713,7 @@ fn build_markdown_chunks(
             audience: Some(audience),
             manual_profile: Some(manual_profile),
             critic_markup: CriticMarkup::Accept,
+            edition_containers: EditionContainerMode::Unwrap,
             preserve_speaker_notes: false,
             base_dir,
         },
@@ -922,7 +735,7 @@ fn build_markdown_chunks(
 // Step 2b: AI-Ready Markdown, `llms.txt` / `llms-full.txt`, Lint Profiles & Fix
 // ============================================================================
 
-/// Options for exporting an AI-Ready Markdown document via `sorane-mark` 0.5.
+/// Options for exporting an AI-Ready Markdown document via `sorane-mark`.
 #[derive(Clone, Debug)]
 pub struct AiMarkdownExportOptions<'a> {
     pub base_dir: Option<&'a Path>,
@@ -948,7 +761,7 @@ impl Default for AiMarkdownExportOptions<'_> {
     }
 }
 
-/// Estimate LLM token count for UTF-8 text using `sorane-mark` 0.5's CJK-aware heuristic.
+/// Estimate LLM token count for UTF-8 text using `sorane-mark`'s CJK-aware heuristic.
 pub fn estimate_markdown_tokens(text: &str) -> usize {
     sorane_mark::estimate_tokens(text)
 }
@@ -977,6 +790,7 @@ pub fn export_ai_markdown_document(
             audience,
             manual_profile,
             critic_markup: opts.critic_markup,
+            edition_containers: EditionContainerMode::Unwrap,
             preserve_speaker_notes: opts.preserve_speaker_notes,
             base_dir: opts.base_dir,
         },
@@ -1099,6 +913,7 @@ pub fn export_directory_llms_txt(
                 audience: audience.or_else(|| explicit_audience_from_frontmatter(&source)),
                 manual_profile: explicit_manual_profile_from_frontmatter(&source),
                 critic_markup: CriticMarkup::Accept,
+                edition_containers: EditionContainerMode::Unwrap,
                 preserve_speaker_notes: false,
                 base_dir: full_path.parent(),
             },
@@ -1120,80 +935,84 @@ pub fn export_directory_llms_txt(
     })
 }
 
-/// Detect domain lint profile from YAML/TOML frontmatter (`lint_profile`), `SKILL.md` filename, or `adr/*.md` path conventions.
+/// Detect domain lint profile using `sorane_mark::LintProfile::detect`.
 pub fn detect_lint_profile(source: &str, file_name: Option<&str>) -> Option<LintProfile> {
-    let trimmed = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let trimmed = trimmed.trim_start_matches(['\n', '\r']);
-    if let Some(frame) = super::roundtrip::document_frontmatter(trimmed).filter(|f| !f.damaged) {
-        let format = if trimmed.starts_with("+++") {
-            MetadataFormat::Toml
-        } else {
-            MetadataFormat::Yaml
-        };
-        if let Ok(meta) = parse_metadata(frame.metadata, format) {
-            for key in ["lint_profile", "lint-profile"] {
-                if let Some(profile) = meta
-                    .values
-                    .get(key)
-                    .and_then(|v| v.as_str())
-                    .and_then(LintProfile::from_name)
-                {
-                    return Some(profile);
-                }
-            }
-        }
-    }
-    if let Some(profile) = super::extract_simple_frontmatter_str(source, "lint_profile")
-        .as_deref()
-        .and_then(LintProfile::from_name)
-    {
-        return Some(profile);
-    }
-    if let Some(name) = file_name {
-        let path = Path::new(name);
-        let base = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if base.eq_ignore_ascii_case("SKILL.md") {
-            return Some(LintProfile::AgentSkill);
-        }
-        let is_md = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("md"));
-        if is_md {
-            let in_adr_dir = path.components().any(|c| match c {
-                std::path::Component::Normal(os) => os
-                    .to_str()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("adr") || s.eq_ignore_ascii_case("adrs")),
-                _ => false,
-            });
-            let lower_base = base.to_ascii_lowercase();
-            if in_adr_dir || lower_base.starts_with("adr-") || lower_base.starts_with("adr_") {
-                return Some(LintProfile::Madr);
-            }
-        }
-    }
-    None
+    LintProfile::detect(source, file_name)
 }
 
-/// Run `sorane-mark` 0.5 linting with an optional preset domain profile (`gov-accessible`, `agent-skill`, `madr`).
+/// Build [`RenderOptions`] and [`LintOptions`] by discovering `sorane-mark.toml` (native only),
+/// resolving local assets via `FsAssetResolver`, detecting the domain lint profile, and enabling
+/// opt-in `unresolved-variable` / `unresolved-clause-ref` rules when relevant markers appear.
+pub fn discover_lint_options(
+    source: &str,
+    base_dir: Option<&Path>,
+    file_name: Option<&str>,
+    profile_override: Option<LintProfile>,
+    check_fences: bool,
+) -> (RenderOptions, LintOptions) {
+    let mut render_opts = RenderOptions {
+        heading_ids: HeadingIds::Docs,
+        ..RenderOptions::default()
+    };
+    let mut lint_opts = LintOptions {
+        check_fences,
+        ..LintOptions::default()
+    };
+
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(dir) = base_dir
+        && let Ok(Some((_cfg_path, cfg))) = discover_project_config(dir)
+    {
+        if let Some(opts) = cfg.options {
+            render_opts = opts;
+        }
+        if let Some(l) = cfg.lint {
+            lint_opts = l;
+            lint_opts.check_fences = check_fences;
+        }
+    }
+
+    let (vars, includes) = load_local_assets(source, base_dir);
+    for (k, v) in vars {
+        render_opts.vars.entry(k).or_insert(v);
+    }
+    for (k, v) in includes {
+        render_opts.includes.entry(k).or_insert(v);
+    }
+
+    if let Some(profile) = profile_override {
+        lint_opts.profile = Some(profile);
+    } else if lint_opts.profile.is_none() {
+        lint_opts.profile = LintProfile::detect(source, file_name);
+    }
+
+    if (source.contains("{{vars.") || source.contains("vars:") || source.contains("vars_file"))
+        && !lint_opts.rules.contains_key("unresolved-variable")
+    {
+        lint_opts
+            .rules
+            .insert("unresolved-variable".to_owned(), RuleLevel::Warning);
+    }
+    if (source.contains('条') || source.contains("Article "))
+        && !lint_opts.rules.contains_key("unresolved-clause-ref")
+    {
+        lint_opts
+            .rules
+            .insert("unresolved-clause-ref".to_owned(), RuleLevel::Warning);
+    }
+
+    (render_opts, lint_opts)
+}
+
+/// Run `sorane-mark` linting with project config discovery, asset resolution, and optional preset domain profile.
 pub fn lint_markdown_with_profile(
     source: &str,
     base_dir: Option<&Path>,
     profile: Option<LintProfile>,
     check_fences: bool,
 ) -> Result<LintReport, crate::Error> {
-    let (vars, includes) = load_local_assets(source, base_dir);
-    let render_opts = RenderOptions {
-        heading_ids: HeadingIds::Docs,
-        vars,
-        includes,
-        ..RenderOptions::default()
-    };
-    let lint_opts = LintOptions {
-        profile,
-        check_fences,
-        ..LintOptions::default()
-    };
+    let (render_opts, lint_opts) =
+        discover_lint_options(source, base_dir, None, profile, check_fences);
     lint(source, &render_opts, &lint_opts).map_err(|e| crate::Error::new(e.to_string()))
 }
 
@@ -1202,33 +1021,196 @@ pub fn lint_markdown_sarif(uri: &str, report: &LintReport) -> serde_json::Value 
     sarif_log(&[(uri, report)])
 }
 
-/// Apply safe, non-destructive `sorane-mark` 0.5 lint auto-fixes.
+/// Apply safe, non-destructive `sorane-mark` lint auto-fixes.
 pub fn fix_markdown_lint(
     source: &str,
     base_dir: Option<&Path>,
     profile: Option<LintProfile>,
 ) -> Result<FixReport, crate::Error> {
-    let (vars, includes) = load_local_assets(source, base_dir);
-    let render_opts = RenderOptions {
-        heading_ids: HeadingIds::Docs,
-        vars,
-        includes,
-        ..RenderOptions::default()
-    };
-    let lint_opts = LintOptions {
-        profile,
-        ..LintOptions::default()
-    };
+    let (render_opts, lint_opts) = discover_lint_options(source, base_dir, None, profile, false);
     fix_lint(source, &render_opts, &lint_opts).map_err(|e| crate::Error::new(e.to_string()))
 }
 
 // ============================================================================
-// Step 3: SVG-only & DOCX spec fence delegation (`render_fence_svg` / `render_fence`)
+// Step 3: Capability-driven blacklist routing & structured FenceBlock IR
 // ============================================================================
 
 pub(super) fn source_parts(alt: &ibis_doc_model::AltText) -> Option<(&str, &str)> {
     let (info, source) = alt.description.split_once('\n')?;
     (alt.title == MARKER && !info.trim().is_empty()).then_some((info, source))
+}
+
+/// Legacy reader for older `.docx`/`.pptx` files written with `__browser_html__`.
+pub(super) fn legacy_browser_html_source_parts(
+    alt: &ibis_doc_model::AltText,
+) -> Option<(&str, &str)> {
+    let (info, source) = alt.description.split_once('\n')?;
+    (alt.title == LEGACY_BROWSER_MARKER && !info.contains('\r') && is_browser_html_info(info))
+        .then_some((info, source))
+}
+
+/// Returns `true` when `info` names a `browser html` or `window html` fence.
+pub(crate) fn is_browser_html_info(info: &str) -> bool {
+    let mut words = info.split_ascii_whitespace();
+    let Some(fence) = words.next() else {
+        return false;
+    };
+    let Some(mode) = words.next() else {
+        return false;
+    };
+    (fence.eq_ignore_ascii_case("browser") || fence.eq_ignore_ascii_case("window"))
+        && mode.eq_ignore_ascii_case("html")
+}
+
+/// Extracts all `data-spec-id="..."` values in document order from a `browser html` block
+/// so `spec_diagnose` can cross-check visual UI elements against `ui-spec` item tables.
+pub(crate) fn extract_browser_spec_ids(source: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut rest = source;
+    while let Some(pos) = rest.find("data-spec-id=") {
+        let after = &rest[pos + "data-spec-id=".len()..];
+        let (val, next_rest) = if let Some(quoted) = after.strip_prefix('"') {
+            if let Some(end) = quoted.find('"') {
+                (&quoted[..end], &quoted[end + 1..])
+            } else {
+                break;
+            }
+        } else if let Some(quoted) = after.strip_prefix('\'') {
+            if let Some(end) = quoted.find('\'') {
+                (&quoted[..end], &quoted[end + 1..])
+            } else {
+                break;
+            }
+        } else {
+            let end = after
+                .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+                .unwrap_or(after.len());
+            (&after[..end], &after[end..])
+        };
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            ids.push(trimmed.to_owned());
+        }
+        rest = next_rest;
+    }
+    ids
+}
+
+fn annotate_spec_ids(source: &str) -> String {
+    let mut out = String::with_capacity(source.len() + 256);
+    let mut rest = source;
+    while let Some(pos) = rest.find("data-spec-id=") {
+        let after = &rest[pos + "data-spec-id=".len()..];
+        let (val, val_end_in_rest) = if let Some(quoted) = after.strip_prefix('"') {
+            if let Some(end) = quoted.find('"') {
+                (&quoted[..end], pos + "data-spec-id=".len() + 1 + end + 1)
+            } else {
+                break;
+            }
+        } else if let Some(quoted) = after.strip_prefix('\'') {
+            if let Some(end) = quoted.find('\'') {
+                (&quoted[..end], pos + "data-spec-id=".len() + 1 + end + 1)
+            } else {
+                break;
+            }
+        } else {
+            let end = after
+                .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+                .unwrap_or(after.len());
+            (&after[..end], pos + "data-spec-id=".len() + end)
+        };
+        let Some(tag_close_rel) = rest[val_end_in_rest..].find('>') else {
+            break;
+        };
+        let insert_at = val_end_in_rest + tag_close_rel + 1;
+        out.push_str(&rest[..insert_at]);
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            let escaped = trimmed
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            out.push_str(&format!(
+                "<span style=\"display:inline-block;margin-left:4px;padding:1px 6px;border-radius:999px;background:#DC2626;color:#FFFFFF;font:700 11px/1.3 sans-serif;vertical-align:top;\">{escaped}</span>"
+            ));
+        }
+        rest = &rest[insert_at..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_annotate_flag(info: &str) -> (String, bool) {
+    let mut annotate = false;
+    let mut kept = Vec::new();
+    for tok in info.split_whitespace() {
+        if tok.eq_ignore_ascii_case("annotate") {
+            annotate = true;
+            continue;
+        }
+        if let Some((k, v)) = tok.split_once('=')
+            && k.eq_ignore_ascii_case("annotate")
+        {
+            annotate = matches!(
+                v.to_ascii_lowercase().as_str(),
+                "true" | "1" | "yes"
+            );
+            continue;
+        }
+        kept.push(tok);
+    }
+    (kept.join(" "), annotate)
+}
+
+fn png_dimensions_from_ihdr(bytes: &[u8]) -> Option<(u32, u32)> {
+    const SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.len() < 24 || &bytes[..8] != SIG || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+fn extract_embedded_png(html: &str) -> Option<Vec<u8>> {
+    let needle = "data:image/png;base64,";
+    let start = html.find(needle)? + needle.len();
+    let end = html[start..].find(['"', '\'', ')', ' ', '\n', '\r'])?;
+    let b64 = &html[start..start + end];
+    base64::engine::general_purpose::STANDARD.decode(b64).ok()
+}
+
+/// Render a `browser` / `window` (including `browser html ... annotate=true`) fence via
+/// `sorane-mark`'s `browser-mockups` engine, returning raw PNG bytes and pixel dimensions.
+pub(super) fn render_browser_fence(
+    info: &str,
+    content: &str,
+    theme: Option<&Theme>,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let (cleaned_info, annotate) = strip_annotate_flag(info);
+    let body = if annotate && is_browser_html_info(&cleaned_info) {
+        std::borrow::Cow::Owned(annotate_spec_ids(content))
+    } else {
+        std::borrow::Cow::Borrowed(content)
+    };
+    let rendered = match theme {
+        Some(t) => render_fence_with_theme(&body, &cleaned_info, t),
+        None => render_fence(&body, &cleaned_info),
+    }
+    .ok_or_else(|| "Browser HTML preview unavailable.".to_owned())?
+    .map_err(|e| e.message)?;
+    let png = extract_embedded_png(&rendered)
+        .ok_or_else(|| "Browser mockup did not produce a PNG image.".to_owned())?;
+    let (w, h) = png_dimensions_from_ihdr(&png).unwrap_or_else(|| {
+        let width = fence_attr_value(&cleaned_info, "width")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(720);
+        let height = fence_attr_value(&cleaned_info, "height")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(480);
+        (width, height)
+    });
+    Ok((png, w, h))
 }
 
 fn fence_attr_value<'a>(info: &'a str, key: &str) -> Option<&'a str> {
@@ -1265,427 +1247,109 @@ fn fence_attr_value<'a>(info: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-/// Fences newly handled (or delegated in `diagram` mode) via `sorane_mark::render_fence_svg`.
-/// Never intercepts OOXML-native fences (`math`, `chart`, `mermaid`, `plantuml`, `bpmn`,
-/// `browser`, `spec_blocks`, `standards`, or plain `design_spec`).
-/// `packet` and `bitfield` are delegated only on `Document` (on `Presentation`, `slide_layout.rs`
-/// renders them as native editable PPTX AutoShapes).
-pub(super) fn is_delegated_svg_fence(info: &str, is_document: bool) -> bool {
-    let mut words = info.split_whitespace();
-    let Some(lang) = words.next() else {
-        return false;
-    };
-    let second = words.next();
-    let preview = second == Some("preview");
-    let diagram = second == Some("diagram");
-    let layout = fence_attr_value(info, "layout");
-    match lang {
-        "packet" | "bitfield" => is_document,
-        "geojson" | "topojson" | "svgbob" | "cargo-metadata" | "go-mod-graph"
-        | "package-lock" | "markdown-outline" | "json-mindmap" => true,
-        "jsoncanvas" => !matches!(layout, Some("tree" | "table" | "list")),
-        "trace-waterfall" => !matches!(layout, Some("table" | "list")),
-        "gpx" if preview => true,
-        "otel-trace" if preview => !matches!(layout, Some("table" | "list")),
-        "abnf" if preview => layout != Some("source"),
-        "regex" | "regexp" if preview => layout != Some("source"),
-        "arazzo" if preview => matches!(layout, Some("diagram" | "svg")),
-        "sql-ddl" | "openapi" | "json-schema" | "json" | "markdown" | "md" if diagram => true,
-        _ => false,
-    }
-}
-
-/// Fences rendered via `sorane_mark::render_fence` into native DOCX tables/blocks when targeting
-/// Word documents (e.g. `amendment`, `oscal preview`, `csaf preview`, `slsa preview`, `akoma-ntoso preview`,
-/// `csvw preview`, `json-ld preview`, `arazzo preview`, `openslo preview`, `cloudevents preview`,
-/// `a2a-card preview`, `mcp-tools preview`, `aibom preview`, `k8s preview`, `ansi preview`).
-/// Never intercepts plain code fences without `preview`, SVG-delegated fences, or OOXML-native blocks.
-pub(super) fn is_delegated_docx_spec_fence(info: &str) -> bool {
-    if is_delegated_svg_fence(info, true) {
-        return false;
-    }
-    let mut words = info.split_whitespace();
-    let Some(lang) = words.next() else {
-        return false;
-    };
-    let second = words.next();
-    let preview = second == Some("preview");
-    let layout = fence_attr_value(info, "layout");
-    if matches!(layout, Some("source" | "json")) {
-        return false;
-    }
-    if matches!(lang, "amendment" | "law-diff") {
+/// Explicit OOXML-native exception blacklist: fences owned by `soraneDocs` native renderers
+/// (OMML math, native OOXML charts, Mermaid, raw SVG, BPMN, policy/sheet/timeline/annotated-image
+/// cards, legacy Word bibliography, CSV/TSV tables, link cards, design specs, spec blocks,
+/// standards blocks, and PPTX-native editable `packet`/`bitfield` AutoShapes).
+pub(super) fn is_ooxml_native_fence(lang: &str, is_document: bool) -> bool {
+    let lower = lang.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "math"
+            | "latex"
+            | "tex"
+            | "chart"
+            | "mermaid"
+            | "svg"
+            | "bpmn"
+            | "bpmn-yaml"
+            | "policy"
+            | "policy-list"
+            | "policy-refs"
+            | "sheet"
+            | "overview-sheet"
+            | "policy-sheet"
+            | "era-timeline"
+            | "policy-timeline"
+            | "annotated-image"
+            | "callout-image"
+            | "word-bibliography"
+            | "csv"
+            | "tsv"
+            | "link"
+            | "url"
+            | "browser"
+            | "window"
+            | "plantuml"
+            | "puml"
+    ) {
         return true;
     }
-    if !preview {
-        return false;
+    if !is_document && matches!(lower.as_str(), "packet" | "bitfield" | "tree" | "filetree" | "c4" | "arch") {
+        return true;
     }
-    matches!(
-        lang,
-        "oscal"
-            | "csaf"
-            | "csaf-vex"
-            | "slsa"
-            | "in-toto"
-            | "intoto"
-            | "akoma-ntoso"
-            | "akn"
-            | "csvw"
-            | "json-ld"
-            | "jsonld"
-            | "arazzo"
-            | "openslo"
-            | "cloudevents"
-            | "cloudevent"
-            | "a2a-card"
-            | "agent-card"
-            | "mcp-tools"
-            | "mcp"
-            | "aibom"
-            | "ml-bom"
-            | "cyclonedx"
-            | "sbom"
-            | "spdx"
-            | "sarif"
-            | "openvex"
-            | "vex"
-            | "k8s"
-            | "kubernetes"
-            | "k8s-manifest"
-            | "terraform"
-            | "tf"
-            | "hcl"
-            | "tfplan"
-            | "terraform-plan"
-            | "github-actions"
-            | "docker-compose"
-            | "compose"
-            | "dockerfile"
-            | "egov-law"
-            | "law-provision"
-            | "diff"
-            | "patch"
-            | "ansi"
-            | "asciicast"
-            | "har"
-            | "jwt"
-            | "jwks"
-            | "cron"
-            | "crontab"
-            | "json"
-            | "jsonl"
-            | "ndjson"
-            | "yaml"
-            | "yml"
-            | "toml"
-            | "xml"
-            | "graphql"
-            | "jsoncanvas"
-            | "trace-waterfall"
-            | "otel-trace"
-    )
+    super::design_spec::is_spec(&lower)
+        || (is_document && super::spec_blocks::is_docx_spec_table_block(&lower))
+        || super::standards::is_standards_table_block(&lower)
 }
 
-/// All fences recognized by `sorane-mark` delegation (used by the CommonMark guard).
+/// Fences delegated to `sorane_mark::render_fence_svg`, computed dynamically from
+/// `sorane_mark::fence_capabilities` minus the explicit OOXML-native exception blacklist.
+pub(super) fn is_delegated_svg_fence(info: &str, is_document: bool) -> bool {
+    let Some(lang) = info.split_whitespace().next() else {
+        return false;
+    };
+    if is_ooxml_native_fence(lang, is_document) {
+        return false;
+    }
+    fence_capabilities(info).is_some_and(|c| c.is_enabled && c.produces_svg)
+}
+
+/// Fences rendered via `sorane_mark::render_fence_blocks` into native DOCX blocks
+/// (structured tables, headings, paragraphs, lists, callouts, code, SVG).
+pub(super) fn is_delegated_docx_spec_fence(info: &str) -> bool {
+    let Some(lang) = info.split_whitespace().next() else {
+        return false;
+    };
+    if is_ooxml_native_fence(lang, true) {
+        return false;
+    }
+    if matches!(fence_attr_value(info, "layout"), Some("source" | "json")) {
+        return false;
+    }
+    let Some(caps) = fence_capabilities(info) else {
+        return false;
+    };
+    if !caps.is_enabled || caps.produces_svg || caps.output_kind != FenceOutputKind::StructuredBlocks
+    {
+        return false;
+    }
+    // Keep bare `openapi` / `json-schema` / `sql-ddl` / `graphql` / `protobuf` on their native
+    // handlers above; only `preview` or explicitly non-native structured fences delegate here.
+    !matches!(lang, "prompt" | "vtt" | "webvtt" | "srt" | "typst")
+}
+
+/// All fences recognized by `sorane-mark` or OOXML-native dialect handlers (used by `guard.rs`).
+/// Plain code fences like ```` ```json ```` or ```` ```yaml ```` without `preview`/`diagram` return `false`
+/// because `fence_capabilities("json")` is `None`.
 #[allow(dead_code)]
 pub(super) fn is_dialect_fence(info: &str) -> bool {
-    if is_delegated_svg_fence(info, true) || is_delegated_docx_spec_fence(info) {
+    let Some(lang) = info.split_whitespace().next() else {
+        return false;
+    };
+    if is_ooxml_native_fence(lang, true) {
         return true;
     }
-    matches!(
-        info.split_whitespace().next(),
-        Some(
-            "dot"
-                | "graphviz"
-                | "d2"
-                | "ascii-art"
-                | "aasvg"
-                | "ditaa"
-                | "rfc-diagram"
-                | "qr"
-                | "qrcode"
-                | "policy"
-                | "policy-list"
-                | "policy-refs"
-                | "sheet"
-                | "overview-sheet"
-                | "policy-sheet"
-                | "era-timeline"
-                | "policy-timeline"
-                | "annotated-image"
-                | "callout-image"
-        )
-    )
+    fence_capabilities(info).is_some_and(|c| c.is_enabled)
 }
 
-/// Native DOCX block representations extracted from `sorane_mark::render_fence` HTML output.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum RenderedSpecBlock {
-    Heading(String),
-    Table {
-        caption: Option<String>,
-        headers: Vec<String>,
-        rows: Vec<Vec<String>>,
-    },
-    Paragraph(String),
-    Code(String),
-}
-
-fn normalize_html_fragment_for_xml(html: &str) -> String {
-    let normalized = html
-        .replace("<br>", "<br/>")
-        .replace("<br >", "<br/>")
-        .replace("<hr>", "<hr/>")
-        .replace("<hr >", "<hr/>");
-    format!("<root>{normalized}</root>")
-}
-
-fn format_inline_segment(segment: &str, marker: &str) -> String {
-    let trimmed = segment.trim();
-    if trimmed.is_empty() {
-        segment.to_owned()
-    } else {
-        let lead_len = segment.len() - segment.trim_start().len();
-        let trail_len = segment.len() - segment.trim_end().len();
-        let lead = &segment[..lead_len];
-        let trail = &segment[segment.len() - trail_len..];
-        format!("{lead}{marker}{trimmed}{marker}{trail}")
-    }
-}
-
-fn wrap_multiline_inline_marker(inner: &str, marker: &str) -> String {
-    if !inner.contains("<br>") {
-        return format_inline_segment(inner, marker);
-    }
-    inner
-        .split("<br>")
-        .map(|part| format_inline_segment(part, marker))
-        .collect::<Vec<_>>()
-        .join("<br>")
-}
-
-fn extract_cell_markdown(node: roxmltree::Node<'_, '_>, out: &mut String) {
-    if node.is_text() {
-        if let Some(t) = node.text() {
-            let mut prev_space = out.ends_with(' ') || out.ends_with('\t');
-            for ch in t.chars() {
-                if ch == '\n' || ch == '\r' || ch == '\t' || ch == ' ' {
-                    if !prev_space && !out.is_empty() && !out.ends_with("<br>") {
-                        out.push(' ');
-                        prev_space = true;
-                    }
-                } else {
-                    out.push(ch);
-                    prev_space = false;
-                }
-            }
-        }
-        return;
-    }
-    if !node.is_element() {
-        for child in node.children() {
-            extract_cell_markdown(child, out);
-        }
-        return;
-    }
-    match node.tag_name().name() {
-        "br" => {
-            while out.ends_with(' ') {
-                out.pop();
-            }
-            out.push_str("<br>");
-        }
-        "ins" => {
-            let mut inner = String::new();
-            for child in node.children() {
-                extract_cell_markdown(child, &mut inner);
-            }
-            out.push_str(&wrap_multiline_inline_marker(&inner, "**"));
-        }
-        "del" => {
-            let mut inner = String::new();
-            for child in node.children() {
-                extract_cell_markdown(child, &mut inner);
-            }
-            out.push_str(&wrap_multiline_inline_marker(&inner, "~~"));
-        }
-        "li" => {
-            if !out.is_empty() && !out.ends_with("<br>") {
-                out.push_str("<br>");
-            }
-            out.push_str("• ");
-            for child in node.children() {
-                extract_cell_markdown(child, out);
-            }
-        }
-        "p" | "div" => {
-            if !out.is_empty() && !out.ends_with("<br>") {
-                out.push_str("<br>");
-            }
-            for child in node.children() {
-                extract_cell_markdown(child, out);
-            }
-        }
-        _ => {
-            for child in node.children() {
-                extract_cell_markdown(child, out);
-            }
-        }
-    }
-}
-
-fn collect_plain_text(node: roxmltree::Node<'_, '_>, out: &mut String) {
-    if let Some(t) = node.text() {
-        out.push_str(t);
-    }
-    if node.is_element() && node.tag_name().name() == "br" {
-        out.push('\n');
-        return;
-    }
-    for child in node.children() {
-        collect_plain_text(child, out);
-    }
-}
-
-fn extract_table_block(table: roxmltree::Node<'_, '_>) -> Option<RenderedSpecBlock> {
-    let caption = table
-        .children()
-        .find(|c| c.is_element() && c.tag_name().name() == "caption")
-        .map(|cap| {
-            let mut text = String::new();
-            collect_plain_text(cap, &mut text);
-            text.split_whitespace().collect::<Vec<_>>().join(" ")
-        })
-        .filter(|s| !s.is_empty());
-
-    let extract_tr = |tr: roxmltree::Node<'_, '_>| -> Vec<String> {
-        tr.children()
-            .filter(|c| c.is_element() && matches!(c.tag_name().name(), "th" | "td"))
-            .map(|cell| {
-                let mut text = String::new();
-                extract_cell_markdown(cell, &mut text);
-                text.trim().to_owned()
-            })
-            .collect()
-    };
-
-    let mut headers: Vec<String> = Vec::new();
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    for section in table.children().filter(|c| c.is_element()) {
-        match section.tag_name().name() {
-            "thead" => {
-                if let Some(tr) = section
-                    .children()
-                    .find(|c| c.is_element() && c.tag_name().name() == "tr")
-                {
-                    headers = extract_tr(tr);
-                }
-            }
-            "tbody" | "tfoot" => {
-                for tr in section
-                    .children()
-                    .filter(|c| c.is_element() && c.tag_name().name() == "tr")
-                {
-                    let cells = extract_tr(tr);
-                    if !cells.is_empty() {
-                        rows.push(cells);
-                    }
-                }
-            }
-            "tr" => {
-                let cells = extract_tr(section);
-                if !cells.is_empty() {
-                    if headers.is_empty()
-                        && section
-                            .children()
-                            .filter(|c| c.is_element() && matches!(c.tag_name().name(), "th" | "td"))
-                            .all(|c| c.tag_name().name() == "th")
-                    {
-                        headers = cells;
-                    } else {
-                        rows.push(cells);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if headers.is_empty() && rows.is_empty() {
-        return None;
-    }
-    if headers.is_empty() {
-        headers = rows.remove(0);
-    }
-    let col_count = headers
-        .len()
-        .max(rows.iter().map(Vec::len).max().unwrap_or(0))
-        .max(1);
-    if headers.len() < col_count {
-        headers.resize(col_count, String::new());
-    }
-    for row in &mut rows {
-        if row.len() < col_count {
-            row.resize(col_count, String::new());
-        }
-    }
-    Some(RenderedSpecBlock::Table {
-        caption,
-        headers,
-        rows,
-    })
-}
-
-fn collect_rendered_spec_blocks(node: roxmltree::Node<'_, '_>, out: &mut Vec<RenderedSpecBlock>) {
-    for child in node.children().filter(|c| c.is_element()) {
-        match child.tag_name().name() {
-            "table" => {
-                if let Some(mut tbl) = extract_table_block(child) {
-                    if let RenderedSpecBlock::Table { caption, .. } = &mut tbl
-                        && let (Some(RenderedSpecBlock::Heading(prev)), Some(cap)) =
-                            (out.last(), caption.as_deref())
-                        && prev == cap
-                    {
-                        *caption = None;
-                    }
-                    out.push(tbl);
-                }
-            }
-            "figcaption" | "h2" | "h3" | "h4" => {
-                let mut text = String::new();
-                collect_plain_text(child, &mut text);
-                let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                if !normalized.is_empty() {
-                    out.push(RenderedSpecBlock::Heading(normalized));
-                }
-            }
-            "pre" => {
-                let mut text = String::new();
-                collect_plain_text(child, &mut text);
-                let trimmed = text.trim_end_matches(['\r', '\n']);
-                if !trimmed.is_empty() {
-                    out.push(RenderedSpecBlock::Code(trimmed.to_owned()));
-                }
-            }
-            "p" => {
-                let mut text = String::new();
-                collect_plain_text(child, &mut text);
-                let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                if !normalized.is_empty() {
-                    out.push(RenderedSpecBlock::Paragraph(normalized));
-                }
-            }
-            "details" if child.attribute("class").is_some_and(|c| c.contains("source")) => {
-                // Skip disclosure source wrapper if any; DOCX already renders structured tables.
-            }
-            _ => collect_rendered_spec_blocks(child, out),
-        }
-    }
-}
-
-/// Render a recognized specification/compliance/legal/diff/terminal fence via `sorane_mark::render_fence`
-/// and convert its semantic HTML into native DOCX blocks (`RenderedSpecBlock`).
-pub(super) fn render_spec_fence_blocks(info: &str, content: &str) -> Option<Vec<RenderedSpecBlock>> {
+/// Render a recognized specification/compliance/legal/diff/terminal fence via
+/// `sorane_mark::render_fence_blocks` into structured [`FenceBlockDocument`] IR without HTML scraping.
+pub(super) fn render_fence_blocks_for_docx(
+    info: &str,
+    content: &str,
+    theme: Option<&Theme>,
+) -> Option<FenceBlockDocument> {
     let lang = info.split_whitespace().next()?;
     let force_table = matches!(
         lang,
@@ -1715,12 +1379,12 @@ pub(super) fn render_spec_fence_blocks(info: &str, content: &str) -> Option<Vec<
         std::borrow::Cow::Borrowed(info)
     };
 
-    let html = render_fence(content, &effective_info)?.ok()?;
-    let wrapped = normalize_html_fragment_for_xml(&html);
-    let doc = roxmltree::Document::parse(&wrapped).ok()?;
-    let mut blocks = Vec::new();
-    collect_rendered_spec_blocks(doc.root_element(), &mut blocks);
-    (!blocks.is_empty()).then_some(blocks)
+    let result = match theme {
+        Some(t) => render_fence_blocks_with_theme(content, &effective_info, t),
+        None => render_fence_blocks(content, &effective_info),
+    }?;
+    let doc = result.ok()?;
+    (!doc.blocks.is_empty()).then_some(doc)
 }
 
 pub(super) fn render_svg_fence(
@@ -1739,16 +1403,6 @@ pub(super) fn render_svg_fence(
         .map_or(fence_svg.svg.as_str(), |idx| &fence_svg.svg[idx..]);
     let (w, h) = super::parse_svg_dimensions(svg_tag);
     Some((fence_svg.svg.into_bytes(), w, h))
-}
-
-pub(super) fn should_delegate_qr(info: &str) -> bool {
-    info.split_whitespace().skip(1).any(|tok| {
-        tok.starts_with("size=")
-            || tok.starts_with("ec=")
-            || tok.starts_with("caption=")
-            || tok.starts_with("alt=")
-            || tok.starts_with("transparent=")
-    })
 }
 
 #[cfg(test)]
@@ -3384,9 +3038,6 @@ notes:
 
     #[test]
     fn qr_transparent_attribute_delegates_to_sorane_mark() {
-        assert!(super::should_delegate_qr("qr transparent=light"));
-        assert!(!super::should_delegate_qr("qr"));
-
         let md = "# QR Sample\n\n```qr transparent=light\nhttps://docs.sorane.dev\n```\n";
         let opened = super::super::open_markdown_with_base_dir(md.as_bytes().to_vec(), None).unwrap();
         let flow = opened.presentation.flow.as_deref().unwrap();
@@ -3400,5 +3051,176 @@ notes:
             .save(&opened.presentation, crate::SaveOptions::default())
             .unwrap();
         assert!(docx_bytes.starts_with(b"PK"));
+    }
+
+    #[test]
+    fn sorane_mark_0_7_deep_integration_suite() {
+        // 1. Blacklist routing & PPTX packet/bitfield non-regression
+        assert!(super::is_delegated_svg_fence("packet", true));
+        assert!(!super::is_delegated_svg_fence("packet", false));
+        assert!(super::is_delegated_svg_fence("bitfield bits=8", true));
+        assert!(!super::is_delegated_svg_fence("bitfield bits=8", false));
+        assert!(!super::is_delegated_svg_fence("mermaid", true));
+        assert!(!super::is_delegated_svg_fence("chart", true));
+        assert!(!super::is_delegated_svg_fence("browser html", true));
+        // Plain JSON/YAML without `preview` must NOT be treated as dialect fences in guard.rs
+        assert!(!super::is_dialect_fence("json"));
+        assert!(!super::is_dialect_fence("yaml"));
+        assert!(super::is_dialect_fence("json preview"));
+        assert!(super::is_dialect_fence("oscal preview"));
+        assert!(super::is_dialect_fence("rust") == false);
+
+        // 2. Authoring mode (`EditionContainerMode::PreserveAuthoring`) resolves includes + vars
+        //    while preserving `:::internal-only` for security_blocks.rs callout styling!
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("common.md"), "Included line for {{vars.env}}.\n").unwrap();
+        let authoring_md = "\
+---
+title: \"{{vars.env}} Manual\"
+audience: internal
+manual_profile: instructor
+vars:
+  env: Staging
+---
+
+:::include common.md
+
+:::only[doc]
+Doc-only body.
+:::
+
+:::only[slides]
+Slides-only body.
+:::
+
+:::internal-only
+Internal note kept as callout.
+:::
+
+:::answer
+Model answer kept for instructor.
+:::
+";
+        let preprocessed =
+            super::preprocess_publication_edition(authoring_md, Some(dir.path())).unwrap();
+        assert!(preprocessed.contains("Included line for Staging."), "{preprocessed}");
+        assert!(preprocessed.contains("Doc-only body."), "{preprocessed}");
+        assert!(!preprocessed.contains("Slides-only body."), "{preprocessed}");
+        assert!(preprocessed.contains(":::internal-only"), "{preprocessed}");
+        assert!(preprocessed.contains(":::answer"), "{preprocessed}");
+        assert!(preprocessed.contains("title: \"Staging Manual\""), "{preprocessed}");
+
+        // 3. Structured FenceBlock IR & new 0.8.0 enabled features (calendars/rdf/references)
+        assert!(super::is_delegated_docx_spec_fence("icalendar preview"));
+        assert!(super::is_delegated_docx_spec_fence("turtle preview"));
+        assert!(super::is_delegated_docx_spec_fence("bibtex preview"));
+        let ical = "BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Sorane//Docs//EN\nBEGIN:VEVENT\nUID:rel-1\nSUMMARY:Release\nDTSTART:20261220T090000Z\nDTEND:20261220T100000Z\nEND:VEVENT\nEND:VCALENDAR\n";
+        let ical_blocks = super::render_fence_blocks_for_docx(
+            "icalendar preview from=2026-12-01 to=2026-12-31",
+            ical,
+            None,
+        )
+        .expect("icalendar preview blocks");
+        assert!(!ical_blocks.blocks.is_empty());
+        let rdf_blocks = super::render_fence_blocks_for_docx(
+            "turtle preview",
+            "@prefix ex: <https://example.org/> .\nex:doc ex:title \"Sorane\" .\n",
+            None,
+        )
+        .expect("turtle preview blocks");
+        assert!(!rdf_blocks.blocks.is_empty());
+        let bib_blocks = super::render_fence_blocks_for_docx(
+            "bibtex preview",
+            "@book{knuth1984, author={Donald Knuth}, title={The TeXbook}, year={1984}}\n",
+            None,
+        )
+        .expect("bibtex preview blocks");
+        assert!(!bib_blocks.blocks.is_empty());
+
+        // 4. CriticMarkup extraction + highlight nested DOCX round-trip
+        let critic_md = "# Review\n\n{++Alice: added++} {~~Bob: old~>new~~} {==focus {++nested++}==}\n";
+        let changes = super::extract_markdown_critic_markup(
+            critic_md,
+            &super::PublicationSelectionOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(changes.len(), 3, "{changes:?}");
+        assert_eq!(changes[0].kind, super::CriticChangeKind::Insertion);
+        assert_eq!(changes[0].author.as_deref(), Some("Alice"));
+        assert_eq!(changes[1].kind, super::CriticChangeKind::Substitution);
+        assert_eq!(changes[2].kind, super::CriticChangeKind::Highlight);
+        let opened = super::super::open_markdown(critic_md.as_bytes().to_vec()).unwrap();
+        let flow = opened.presentation.flow.as_deref().unwrap();
+        let has_hl = ibis_doc_model::flow_command::all_paragraphs(flow)
+            .into_iter()
+            .flat_map(|p| &p.runs)
+            .any(|r| r.format.highlight.is_some());
+        assert!(has_hl, "expected CriticMarkup highlight run in DOCX");
+
+        // 5. Standalone HTML page setup, Typst export, WebPub manifest, source map, spec graph/diff
+        let pub_md = "\
+---
+title: Annual Report
+author: Digital Agency
+lang: ja
+paper: JIS-B5
+orientation: landscape
+writing_mode: tategaki
+---
+
+# 第1章 概要
+
+:::pagebreak
+
+本文段落。
+";
+        let html = super::render_markdown_to_html(pub_md, &super::MarkdownHtmlOptions::default()).unwrap();
+        assert!(html.html.contains("JIS-B5 landscape"), "{}", html.html);
+        assert!(html.html.contains("sorane-vertical"), "{}", html.html);
+        let opened_pub = super::super::open_markdown(pub_md.as_bytes().to_vec()).unwrap();
+        assert_eq!(
+            opened_pub.presentation.flow.as_deref().unwrap().page.direction,
+            ibis_doc_model::CellDirection::TbRl
+        );
+
+        let typst = super::export_markdown_typst(pub_md, None, &super::TypstExportOptions::default()).unwrap();
+        assert!(typst.contains("Annual Report") || typst.contains("第1章"), "{typst}");
+
+        let manifest = super::export_markdown_webpub_manifest(
+            pub_md,
+            &[super::PublicationEntry {
+                url: "index.html".into(),
+                title: "Annual Report".into(),
+                rel: None,
+            }],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(manifest["name"], "Annual Report");
+        assert_eq!(manifest["author"], "Digital Agency");
+        assert_eq!(manifest["inLanguage"], "ja");
+        assert_eq!(manifest["readingProgression"], "rtl");
+
+        let sm = super::build_markdown_source_map(pub_md, None).unwrap();
+        assert!(sm.blocks.iter().any(|b| b.kind == super::SourceBlockKind::PageBreak));
+
+        let spec_v1 = ":::requirement{id=REQ-1}\nInitial requirement\n:::\n";
+        let spec_v2 = ":::requirement{id=REQ-1}\nUpdated requirement\n:::\n\n:::requirement{id=REQ-2}\nAdded\n:::\n";
+        let graph = super::build_markdown_spec_graph(&[("spec.md", spec_v2)], None).unwrap();
+        assert!(!graph.nodes.is_empty());
+        let diff = super::diff_markdown_specs(spec_v1, spec_v2, None).unwrap();
+        assert!(!diff.entity_changes.is_empty());
+
+        // 6. Project config discovery (`sorane-mark.toml`) + opt-in lint rules
+        std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+        std::fs::write(dir.path().join("sorane-mark.toml"), "[lint]\n[lint.rules]\n").unwrap();
+        let lint_md = "---\nvars:\n  ok: Ready\n---\n\n# 規約\n\n## 第1条（目的）\n\n{{vars.missing}} 第99条\n";
+        let report = super::lint_markdown_with_profile(lint_md, Some(dir.path()), None, false).unwrap();
+        assert!(report.issues.iter().any(|i| i.rule == "unresolved-variable"), "{:?}", report.issues);
+        assert!(report.issues.iter().any(|i| i.rule == "unresolved-clause-ref"), "{:?}", report.issues);
+
+        // 7. JSON Schema helper
+        let schema_str = super::json_schema_json("config").unwrap();
+        assert!(schema_str.contains("https://json-schema.org/draft/2020-12/schema"));
     }
 }

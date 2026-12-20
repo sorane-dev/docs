@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! In-process LSP provider backed by `sorane-mark` 0.5 (`analyze` + `lint` + `fence_specs`).
+//! In-process LSP provider backed by `sorane-mark` 0.8 (`analyze` + `lint` + `fence_capabilities` + `fence_specs`).
 //!
 //! Works identically on native desktop and WASM without spawning an external
 //! `sorane-lsp` process:
 //! - [`SoraneMarkSemanticTokensProvider`] maps `sorane_mark::analyze` structural
 //!   spans (headings, visual/code fences, links, images, labels, footnotes, table
 //!   headers) into LSP `SemanticTokens` resolved by `gpui-base`'s `HighlightTheme`.
-//! - [`SoraneMarkHoverProvider`] surfaces fence/link/heading/label metadata on hover.
+//! - [`SoraneMarkHoverProvider`] surfaces fence/link/entity-ref/heading/label metadata on hover.
 //! - [`sync_sorane_mark_diagnostics`] pushes `sorane_mark::lint` issues into
 //!   `EditorState::diagnostics_mut()`.
 
@@ -24,7 +24,7 @@ use lsp_types::{
     MarkupContent, MarkupKind, NumberOrString, Position, Range as LspRange, SemanticToken,
     SemanticTokenType, SemanticTokens, SemanticTokensLegend, TextEdit,
 };
-use sorane_mark::{LintOptions, LintSeverity, RenderOptions, TextSpan};
+use sorane_mark::{LintSeverity, RenderOptions, TextSpan};
 
 const TOKEN_TITLE: u32 = 0;
 const TOKEN_KEYWORD: u32 = 1;
@@ -214,10 +214,16 @@ pub fn build_hover_markdown(source: &str, offset: usize) -> Option<(Range<usize>
     let analysis = sorane_mark::analyze(source, &RenderOptions::default()).ok()?;
     for link in &analysis.links {
         if (link.span.start..link.span.end).contains(&offset) {
-            return Some((
-                link.span.start..link.span.end,
-                format!("**{:?}** -> `{}`", link.kind, link.target),
-            ));
+            let label = match link.kind {
+                sorane_mark::LinkKind::EntityRef => {
+                    format!("**Entity Reference** (`@{}`)", link.target)
+                }
+                sorane_mark::LinkKind::Citation => {
+                    format!("**Citation** (`{}`)", link.target)
+                }
+                _ => format!("**{:?}** -> `{}`", link.kind, link.target),
+            };
+            return Some((link.span.start..link.span.end, label));
         }
     }
     for label in &analysis.labels {
@@ -230,6 +236,7 @@ pub fn build_hover_markdown(source: &str, offset: usize) -> Option<(Range<usize>
     }
     for fence in &analysis.fences {
         if (fence.span.start..fence.span.end).contains(&offset) {
+            let caps = sorane_mark::fence_capabilities(&fence.info);
             let kind = if fence.is_visual {
                 "Sorane Visual / Diagram Fence"
             } else if sorane_mark::lookup_fence_spec(&fence.language).is_some() {
@@ -239,6 +246,12 @@ pub fn build_hover_markdown(source: &str, offset: usize) -> Option<(Range<usize>
             };
             let lines = fence.source.lines().count();
             let mut md = format!("**{kind}** (`{}`) — {lines} lines", fence.language);
+            if let Some(c) = caps {
+                md.push_str(&format!("\n\nOutput: `{:?}`", c.output_kind));
+                if c.produces_svg {
+                    md.push_str(" (SVG)");
+                }
+            }
             if let Some(spec) = sorane_mark::lookup_fence_spec(&fence.language) {
                 md.push_str("\n\n");
                 md.push_str(&spec.summary);
@@ -538,16 +551,33 @@ impl HoverProvider for SoraneMarkHoverProvider {
     }
 }
 
+fn base_dir_for_path(file_path: Option<&str>) -> Option<&std::path::Path> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let raw = file_path?;
+        let p = std::path::Path::new(raw);
+        p.parent().filter(|parent| !parent.as_os_str().is_empty() && parent.exists())
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = file_path;
+        None
+    }
+}
+
 pub fn collect_lint_diagnostics_with_profile(
     source: &str,
     file_name: Option<&str>,
 ) -> Vec<LspDiagnostic> {
-    let profile = ibis_formats::markdown::detect_lint_profile(source, file_name);
-    let lint_opts = LintOptions {
-        profile,
-        ..LintOptions::default()
-    };
-    let Ok(report) = sorane_mark::lint(source, &RenderOptions::default(), &lint_opts) else {
+    let base_dir = base_dir_for_path(file_name);
+    let (render_opts, lint_opts) = ibis_formats::markdown::sorane_mark_bridge::discover_lint_options(
+        source,
+        base_dir,
+        file_name,
+        None,
+        false,
+    );
+    let Ok(report) = sorane_mark::lint(source, &render_opts, &lint_opts) else {
         return Vec::new();
     };
     let map = LineMap::new(source);
@@ -575,6 +605,21 @@ pub fn collect_lint_diagnostics_with_profile(
             }
         })
         .collect()
+}
+
+/// Apply safe, non-destructive `sorane-mark` lint auto-fixes (Quick Fix) to `source`.
+pub fn apply_lint_quick_fixes(
+    source: &str,
+    file_path: Option<&str>,
+) -> Option<sorane_mark::FixReport> {
+    let base_dir = base_dir_for_path(file_path);
+    let profile = ibis_formats::markdown::detect_lint_profile(source, file_path);
+    ibis_formats::markdown::fix_markdown_lint(source, base_dir, profile).ok()
+}
+
+/// Build block-level `sorane-mark` source map spans for editor navigation & preview sync.
+pub fn build_sorane_source_map(source: &str) -> Option<sorane_mark::DocumentSourceMap> {
+    sorane_mark::source_map(source, &RenderOptions::default()).ok()
 }
 
 pub fn collect_lint_diagnostics(source: &str) -> Vec<LspDiagnostic> {
@@ -748,5 +793,27 @@ graph LR
                 .any(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "madr-missing-status")),
             "expected madr diagnostics, got {madr_diags:#?}"
         );
+    }
+
+    #[test]
+    fn v0_7_hover_quick_fix_and_source_map() {
+        let md = "# Title\n\n### Skipped\n\n![](pic.png)\n\n:::pagebreak\n";
+        let fixed = apply_lint_quick_fixes(md, None).expect("quick fix report");
+        assert!(!fixed.applied.is_empty(), "{fixed:?}");
+        assert!(fixed.source.contains("## Skipped"), "{}", fixed.source);
+
+        let sm = build_sorane_source_map(md).expect("source map");
+        assert!(
+            sm.blocks
+                .iter()
+                .any(|b| b.kind == sorane_mark::SourceBlockKind::PageBreak),
+            "{:?}",
+            sm.blocks
+        );
+
+        let oscal_md = "```oscal preview\n{\"catalog\":{\"uuid\":\"1\"}}\n```\n";
+        let pos = oscal_md.find("oscal").unwrap();
+        let (_, hover) = build_hover_markdown(oscal_md, pos).expect("oscal hover");
+        assert!(hover.contains("Output:"), "{hover}");
     }
 }

@@ -153,10 +153,14 @@ impl BaseEditor {
             state.set_highlighter_factory(markdown_highlighter_factory(), cx);
             state.set_readonly(readonly, cx);
             Self::attach_inline_completion_provider(&mut state, weak_editor, immediate_once);
+            let file_path = self
+                .file_path()
+                .map(|p| p.to_string_lossy().into_owned())
+                .or_else(|| file_name.clone());
             crate::shell::sorane_mark_lsp::attach_sorane_mark_lsp_with_path(
                 &mut state,
                 &initial,
-                file_name.as_deref(),
+                file_path.as_deref(),
             );
             state
         });
@@ -171,12 +175,15 @@ impl BaseEditor {
                     return;
                 }
                 let text = ed.read(cx).value().to_string();
-                let file_name = this.file_name.as_deref().map(str::to_owned);
+                let file_path = this
+                    .file_path()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .or_else(|| this.file_name.as_deref().map(str::to_owned));
                 ed.update(cx, |state, _| {
                     crate::shell::sorane_mark_lsp::sync_sorane_mark_diagnostics_with_path(
                         state,
                         &text,
-                        file_name.as_deref(),
+                        file_path.as_deref(),
                     );
                 });
                 let mut should_schedule = false;

@@ -245,9 +245,11 @@ LIMIT 20
 
 ### ソフトウェア設計書・国際標準化・自治体 FAQ（`app_*`）
 
-- `app_get_spec_diagnostics`: Markdown 仕様書・国際標準文書に対して、`REQ-*` トレーサビリティ、`ui-spec` ↔ `browser html annotate=true` の ID 突合、`state-table` 到達性、ISO/IEC・IETF（RFC 2119/8174）・ITU-T の規範語 linter、未定義 `[[REF]]` 検出を実行します。さらに `mode: "sorane-mark"` と `lint_profile`（`gov-accessible` / `agent-skill` / `madr`）を指定するとドメイン Lint、`fix: true` による安全自動修正、`sarif: true` による SARIF 2.1.0 出力を行えます。
-- `app_export_ai_markdown`: Markdown 原稿から AI 向けクリーン Markdown（`:::internal-only` 除外・`[redacted: ...]` マスク・推定トークン数算出）を書き出します。
+- `app_get_spec_diagnostics`: Markdown 仕様書・国際標準文書に対して、`REQ-*` トレーサビリティ、`ui-spec` ↔ `browser html annotate=true` の ID 突合、`state-table` 到達性、ISO/IEC・IETF（RFC 2119/8174）・ITU-T の規範語 linter、未定義 `[[REF]]` 検出を実行します。さらに `mode: "sorane-mark"` と `lint_profile`（`gov-accessible` / `agent-skill` / `madr`）を指定するとドメイン Lint、`fix: true` による安全自動修正、`sarif: true` による SARIF 2.1.0 出力を行えます（`sorane-mark` 0.8.0 では `sorane-mark.toml` 自動検出とオプトイン `unresolved-variable` / `unresolved-clause-ref` 警告に対応）。
+- `app_export_ai_markdown`: `sorane-mark` 0.8.0 を用いて Markdown 原稿から AI 向けクリーン Markdown（`:::internal-only` 除外・`[redacted: ...]` マスク・推定トークン数算出）を書き出します。
 - `app_export_llms_txt`: 許可された Markdown ディレクトリを走査し、`llms.txt`（および `include_full: true` で `llms-full.txt`）を生成します。
+- `app_export_typst`: `sorane-mark` 0.8.0 で Markdown（`path` またはインライン `markdown`）を Typst 形式へ変換し、任意で `output_path`（`.typ`）に書き出します。
+- `app_export_webpub_manifest`: `sorane-mark` 0.8.0 で Markdown フロントマターから W3C / Vivliostyle Web Publication Manifest（`name`・`author`・`inLanguage`・`readingProgression` を含む `publication.json`）を生成し、任意で `output_path`（`.json`）に書き出します。
 - `app_export_spec_redline_docx`: 改訂前後 2 つの Markdown 仕様書を比較し、Word ネイティブの変更履歴（`<w:ins>` / `<w:del>`）付き `.docx` を書き出します。
 - `app_export_standards_xml2rfc`: IETF Internet-Draft / RFC 向け Markdown から提出用 `xml2rfc v3` XML（`<bcp14>`・72 桁 ASCII `bitfield` `<artwork>`・Normative/Informative `<references>`）を生成します。
 - `app_get_standards_ballot_xlsx` / `app_export_standards_ballot_xlsx`: ISO/IEC Ballot Commenting Template（`.xlsx`）と構造化 `BallotComment` JSON の双方向変換（`ge`/`te`/`ed` 種別フィルタ対応）を行います。

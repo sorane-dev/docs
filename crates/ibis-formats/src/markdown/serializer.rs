@@ -1692,7 +1692,7 @@ pub(super) fn serialize_paragraph_with_sink(
                     write_named_fence(fence, &look.alt_text.description, out);
                     return;
                 }
-                if let Some((info, source)) = browser_html::source_parts(&look.alt_text)
+                if let Some((info, source)) = sorane_mark_bridge::legacy_browser_html_source_parts(&look.alt_text)
                     .or_else(|| design_spec::source_parts(&look.alt_text))
                     .or_else(|| sorane_mark_bridge::source_parts(&look.alt_text))
                 {
