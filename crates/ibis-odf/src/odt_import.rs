@@ -24,21 +24,7 @@ const DOC_NS: &str = concat!(
     r#"xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml""#,
 );
 
-fn esc(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            c if c.is_control() && !matches!(c, '\t' | '\n' | '\r') => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
+use sorane_format_kit::escape_xml as esc;
 
 /// The value of the attribute whose local name is `name` (the ODF names are told apart by their element, not by the prefix).
 fn attr<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
