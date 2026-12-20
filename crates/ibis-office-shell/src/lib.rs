@@ -218,7 +218,7 @@ pub mod icon_pack_setup;
 pub mod resource_list;
 pub mod font_setup_dialog;
 pub mod classification_dialog;
-pub mod pdf_redaction_dialog;
+mod pdf_redaction_bridge;
 #[cfg(not(target_family = "wasm"))]
 mod jpki_document_signing;
 #[cfg_attr(target_family = "wasm", path = "pdf_signing_handoff.rs")]

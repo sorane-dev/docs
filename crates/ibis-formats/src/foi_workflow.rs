@@ -18,8 +18,9 @@ use std::sync::Arc;
 
 use ibis_pdf::page_ops::RedactionBox;
 use ibis_pdf::redaction::{
-    CandidateSearchOptions, PiiPreset, RedactionOptions as PdfRedactionOptions, RedactionRegion,
-    find_pdf_redaction_candidates, inspect_foi_readiness, redact_pdf_bytes,
+    AuditCertificate, CandidateSearchOptions, FoiAuditExtension, PiiPreset,
+    RedactionOptions as PdfRedactionOptions, RedactionRegion, find_pdf_redaction_candidates,
+    inspect_foi_readiness, redact_pdf_bytes,
 };
 use ibis_pdf::scene::PdfRect;
 use serde::{Deserialize, Serialize};
@@ -990,31 +991,25 @@ pub fn execute_batch_pdf_redaction(
             counts
         };
 
-        let audit_value = serde_json::json!({
-            "schema": "sorane.docs.pdf_redaction_audit.v1",
-            "created_unix": config.created_unix,
-            "law_profile": config.profile.id,
-            "source_filename": filename,
-            "source_sha256": source_sha,
-            "output_filename": redacted_filename,
-            "output_sha256": output_sha,
-            "redacted_pages": report.pages_redacted,
-            "boxes_applied": boxes_applied,
-            "removed_text_ops": report.glyphs_removed,
-            "removed_glyphs": report.glyphs_removed,
-            "removed_annots": report.annotations_removed,
-            "removed_vector_paths": report.vectors_redacted,
-            "redacted_form_xobjects": report.forms_redacted,
-            "redacted_images": report.images_redacted,
-            "stripped_hidden_entries": usize::from(options.strip_hidden_data),
-            "strip_metadata": options.strip_hidden_data,
-            "classification_stripped": classification_stripped,
-            "reason_summary": reason_counts,
-            "verified_zero_leak": verified_zero_leak,
-            "foi_ready": foi_ready,
-            "readiness_failed_checks": readiness_failed_checks,
-        });
-        let audit_json = serde_json::to_string_pretty(&audit_value).ok();
+        let mut cert = AuditCertificate::from_redaction(&options, &report)
+            .with_output_sha256(output_sha.clone())
+            .with_foi(FoiAuditExtension {
+                created_unix: config.created_unix,
+                law_profile: config.profile.id.clone(),
+                source_filename: Some(filename.clone()),
+                output_filename: Some(redacted_filename.clone()),
+                classification_stripped,
+                reason_summary: reason_counts,
+                foi_ready: Some(foi_ready),
+                readiness_failed_checks: readiness_failed_checks.clone(),
+            });
+        for (reg, (_, reason)) in cert.regions.iter_mut().zip(labeled.iter()) {
+            let trimmed = reason.trim();
+            if !trimmed.is_empty() {
+                reg.reason = Some(trimmed.to_string());
+            }
+        }
+        let audit_json = Some(cert.to_json_string());
 
         succeeded_files += 1;
         if verified_zero_leak {
@@ -1259,6 +1254,10 @@ reasons:
             assert!(file.summary.verified_zero_leak);
             assert!(file.summary.foi_ready);
             let audit = file.audit_json.as_ref().unwrap();
+            assert!(audit.contains("\"schema_version\": \"ibis.pdf.redaction.audit.v1\""));
+            assert!(audit.contains("\"foi\": {"));
+            assert!(audit.contains("\"law_profile\": \"tokyo-foi\""));
+            assert!(audit.contains("7条2号"));
             assert!(!audit.contains("090-1234-5678"));
             assert!(!audit.contains("secret@example.jp"));
         }

@@ -30,7 +30,7 @@ use crate::cos::{CosDict, CosObj, CosString, ObjectId, StreamData};
 use crate::scene::{PageInfo, PdfRect, collect_pages};
 use crate::{Error, Result};
 
-pub use audit::{AUDIT_SCHEMA_VERSION, AuditCertificate, AuditRegionEntry};
+pub use audit::{AUDIT_SCHEMA_VERSION, AuditCertificate, AuditRegionEntry, FoiAuditExtension};
 pub use content::{pdf_user_space_to_top_down_rect, top_down_rect_to_pdf_user_space};
 pub use foi::{
     FoiReadinessCheck, FoiReadinessReport, generate_foi_review_vector_overlay_pdf,

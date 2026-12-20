@@ -13,12 +13,29 @@
 //!
 //! This crate touches no file: the caller writes the JSON (`AuditCertificate::to_json_string`).
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::redaction::{RedactionOptions, RedactionReport};
 
 /// Schema identifier for the JSON audit certificate.
 pub const AUDIT_SCHEMA_VERSION: &str = "ibis.pdf.redaction.audit.v1";
+
+/// Optional non-sensitive Freedom of Information (FOI) metadata extension on [`AuditCertificate`].
+///
+/// Security invariant (R19): NEVER stores original redacted phrases, substrings of secrets,
+/// or hashes of secret phrases.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FoiAuditExtension {
+    pub created_unix: i64,
+    pub law_profile: String,
+    pub source_filename: Option<String>,
+    pub output_filename: Option<String>,
+    pub classification_stripped: bool,
+    pub reason_summary: BTreeMap<String, usize>,
+    pub foi_ready: Option<bool>,
+    pub readiness_failed_checks: Vec<String>,
+}
 
 /// A single redacted region entry in the audit certificate (no original text).
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +68,7 @@ pub struct AuditCertificate {
     pub streams_checked: usize,
     pub pages_checked: usize,
     pub regions: Vec<AuditRegionEntry>,
+    pub foi: Option<FoiAuditExtension>,
 }
 
 impl AuditCertificate {
@@ -99,7 +117,20 @@ impl AuditCertificate {
             streams_checked: report.leak_check.streams_checked,
             pages_checked: report.leak_check.pages_checked,
             regions,
+            foi: None,
         }
+    }
+
+    /// Attach optional non-sensitive FOI workflow metadata.
+    pub fn with_foi(mut self, foi: FoiAuditExtension) -> Self {
+        self.foi = Some(foi);
+        self
+    }
+
+    /// Override `output_sha256` after post-redaction label stamping updates the output bytes.
+    pub fn with_output_sha256(mut self, sha256_hex: impl Into<String>) -> Self {
+        self.output_sha256 = sha256_hex.into();
+        self
     }
 
     /// Serialize this audit certificate to deterministic, pretty-printed RFC 8259 JSON.
@@ -133,8 +164,9 @@ impl AuditCertificate {
         let _ = writeln!(out, "    \"streams_checked\": {},", self.streams_checked);
         let _ = writeln!(out, "    \"pages_checked\": {}", self.pages_checked);
         out.push_str("  },\n");
+        let trailing = if self.foi.is_some() { "," } else { "" };
         if self.regions.is_empty() {
-            out.push_str("  \"regions\": []\n");
+            let _ = writeln!(out, "  \"regions\": []{trailing}");
         } else {
             out.push_str("  \"regions\": [\n");
             for (i, reg) in self.regions.iter().enumerate() {
@@ -159,7 +191,47 @@ impl AuditCertificate {
                     out.push_str("    }\n");
                 }
             }
-            out.push_str("  ]\n");
+            let _ = writeln!(out, "  ]{trailing}");
+        }
+        if let Some(foi) = &self.foi {
+            out.push_str("  \"foi\": {\n");
+            let _ = writeln!(out, "    \"created_unix\": {},", foi.created_unix);
+            let _ = writeln!(out, "    \"law_profile\": {},", json_str(&foi.law_profile));
+            if let Some(src) = &foi.source_filename {
+                let _ = writeln!(out, "    \"source_filename\": {},", json_str(src));
+            }
+            if let Some(dst) = &foi.output_filename {
+                let _ = writeln!(out, "    \"output_filename\": {},", json_str(dst));
+            }
+            let _ = writeln!(
+                out,
+                "    \"classification_stripped\": {},",
+                foi.classification_stripped
+            );
+            if foi.reason_summary.is_empty() {
+                out.push_str("    \"reason_summary\": {},\n");
+            } else {
+                out.push_str("    \"reason_summary\": {\n");
+                for (i, (k, v)) in foi.reason_summary.iter().enumerate() {
+                    let comma = if i + 1 < foi.reason_summary.len() { "," } else { "" };
+                    let _ = writeln!(out, "      {}: {v}{comma}", json_str(k));
+                }
+                out.push_str("    },\n");
+            }
+            if let Some(ready) = foi.foi_ready {
+                let _ = writeln!(out, "    \"foi_ready\": {ready},");
+            }
+            if foi.readiness_failed_checks.is_empty() {
+                out.push_str("    \"readiness_failed_checks\": []\n");
+            } else {
+                out.push_str("    \"readiness_failed_checks\": [\n");
+                for (i, check) in foi.readiness_failed_checks.iter().enumerate() {
+                    let comma = if i + 1 < foi.readiness_failed_checks.len() { "," } else { "" };
+                    let _ = writeln!(out, "      {}{comma}", json_str(check));
+                }
+                out.push_str("    ]\n");
+            }
+            out.push_str("  }\n");
         }
         out.push_str("}\n");
         out

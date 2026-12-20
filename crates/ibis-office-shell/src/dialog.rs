@@ -550,7 +550,6 @@ impl BaseEditor {
             "font_setup_dialog" => { self.font_setup_discard(); return; }
             "classification_dialog" => { self.classification_dialog_discard(); return; }
             crate::pdf_signing_dialog::DIALOG_KEY => { self.pdf_signing = None; return; }
-            "foi_pdf_redaction_dialog" => { self.pdf_redaction_dialog_discard(); return; }
             "sanitize_dialog" => { self.sanitize_dialog_discard(); return; }
             "tabular_anonymize_dialog" => { self.tabular_anonymize_dialog_discard(); return; }
             "openpgp_keys_dialog" => { self.openpgp_keys_dialog_discard(); return; }

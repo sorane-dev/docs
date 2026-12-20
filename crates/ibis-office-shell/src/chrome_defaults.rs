@@ -262,22 +262,42 @@ fn file_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
             "file.sorane-security",
             "security",
             crate::i18n::text("menu.group.protect"),
-            vec![
-                item("file.pdf-sign", "draw").disabled(!editor.can_sign_pdf()).on(|this, window, cx| this.open_pdf_signing(window, cx)).into(),
-                item("file.ooxml-sign", "draw").disabled(!editor.can_sign_ooxml()).on(|this, window, cx| this.open_ooxml_signing(window, cx)).into(),
-                item("file.zip-sign", "draw").disabled(crate::host::is_connected()).on(|this, window, cx| this.pick_zip_for_signing(window, cx)).into(),
-                item("file.classification", "label").disabled(!editor.has_document).on(|this, window, cx| this.open_classification_dialog(window, cx)).into(),
+            {
+                let mut protect_items = vec![
+                    item("file.pdf-sign", "draw").disabled(!editor.can_sign_pdf()).on(|this, window, cx| this.open_pdf_signing(window, cx)).into(),
+                    item("file.ooxml-sign", "draw").disabled(!editor.can_sign_ooxml()).on(|this, window, cx| this.open_ooxml_signing(window, cx)).into(),
+                    item("file.zip-sign", "draw").disabled(crate::host::is_connected()).on(|this, window, cx| this.pick_zip_for_signing(window, cx)).into(),
+                    item("file.classification", "label").disabled(!editor.has_document).on(|this, window, cx| this.open_classification_dialog(window, cx)).into(),
+                ];
                 #[cfg(target_family = "wasm")]
-                item("file.pdf-pages", "picture_as_pdf").disabled(crate::host::is_connected())
-                    .on(|_, _, _| crate::web::trigger_start_action("pdf-page-tools")).into(),
-                item("file.pdf-redact", "visibility_off").disabled(!editor.has_document).on(|this, window, cx| this.open_pdf_redaction_dialog(window, cx)).into(),
-                item("file.sanitize", "fact_check").disabled(!editor.has_document).on(|this, window, cx| this.open_sanitize_dialog(window, cx)).into(),
-                item("file.anonymize-table", "table").disabled(!editor.has_document || !editor.is_workbook()).on(|this, window, cx| this.open_tabular_anonymize_dialog(window, cx)).into(),
-                item("file.pdf-batch-redact", "visibility_off").on(|this, window, cx| this.open_pdf_batch_redaction(window, cx)).into(),
-                item("file.export-public", "download").disabled(!editor.has_document).on(|this, window, cx| this.export_public_copy(false, window, cx)).into(),
-                item("file.distribution-package", "send").disabled(!editor.has_document).on(|this, window, cx| this.open_distribution_dialog(window, cx)).into(),
-                item("file.openpgp-keys", "key").on(|this, window, cx| this.open_openpgp_keys_dialog(window, cx)).into(),
-            ],
+                protect_items.push(
+                    item("file.pdf-pages", "picture_as_pdf").disabled(crate::host::is_connected())
+                        .on(|_, _, _| crate::web::trigger_start_action("pdf-page-tools")).into(),
+                );
+                // #405 T22a: PDF screens expose redaction only under Tools > Redact (`tools.redact-pdf`).
+                if editor.presentation().pdf_bytes.is_none() {
+                    protect_items.push(
+                        item("file.pdf-redact", "visibility_off").disabled(!editor.has_document).on(|this, window, cx| this.open_pdf_redaction_dialog(window, cx)).into(),
+                    );
+                }
+                protect_items.push(
+                    item("file.sanitize", "fact_check").disabled(!editor.has_document).on(|this, window, cx| this.open_sanitize_dialog(window, cx)).into(),
+                );
+                protect_items.push(
+                    item("file.anonymize-table", "table").disabled(!editor.has_document || !editor.is_workbook()).on(|this, window, cx| this.open_tabular_anonymize_dialog(window, cx)).into(),
+                );
+                if editor.presentation().pdf_bytes.is_none() {
+                    protect_items.push(
+                        item("file.pdf-batch-redact", "visibility_off").on(|this, window, cx| this.open_pdf_batch_redaction(window, cx)).into(),
+                    );
+                }
+                protect_items.extend([
+                    item("file.export-public", "download").disabled(!editor.has_document).on(|this, window, cx| this.export_public_copy(false, window, cx)).into(),
+                    item("file.distribution-package", "send").disabled(!editor.has_document).on(|this, window, cx| this.open_distribution_dialog(window, cx)).into(),
+                    item("file.openpgp-keys", "key").on(|this, window, cx| this.open_openpgp_keys_dialog(window, cx)).into(),
+                ]);
+                protect_items
+            },
         )
         .into(),
         item("file.protect", "lock").on(|this, window, cx| this.protect_with_password(window, cx)).into(),
