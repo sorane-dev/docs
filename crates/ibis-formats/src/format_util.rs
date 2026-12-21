@@ -6,6 +6,7 @@ use crate::{Error, Opened};
 pub(crate) use sorane_format_kit::{
     BBox2D, SvgCanvas, decode_text_auto, escape_md_cell, escape_xml, matches_xml_root,
 };
+pub(crate) use sorane_gov_xml::xml_util::strip_external_doctype;
 
 pub(crate) fn svg_to_presentation(svg: &str, notes: Option<String>) -> Result<Opened, Error> {
     let mut opened = crate::save::open(crate::blank::blank_file(crate::Kind::Presentation)?)?;
@@ -158,79 +159,23 @@ pub(crate) fn looks_like_json(data: &[u8]) -> bool {
         .is_some_and(|b| b == b'{')
 }
 
-/// Decode XML bytes honoring UTF-8 BOM, Shift_JIS/Windows-31J/MS932, EUC-JP, ISO-2022-JP, or UTF-8.
+/// Decode XML using its BOM or declaration, with legacy ISO-2022-JP auto-detection.
 pub(crate) fn decode_xml_bytes(data: &[u8]) -> String {
-    let head: String = data
-        .iter()
-        .take(512)
-        .map(|&b| if b.is_ascii() { b as char } else { ' ' })
-        .collect();
-    let lower = head.to_ascii_lowercase();
-    if lower.contains("encoding=\"shift_jis\"")
-        || lower.contains("encoding='shift_jis'")
-        || lower.contains("encoding=\"windows-31j\"")
-        || lower.contains("encoding='windows-31j'")
-        || lower.contains("encoding=\"ms932\"")
-        || lower.contains("encoding='ms932'")
-    {
-        return encoding_rs::SHIFT_JIS.decode(data).0.into_owned();
+    let mut text = sorane_gov_xml::xml_util::decode_xml_bytes(data);
+    // An undeclared ISO-2022-JP stream is also valid UTF-8 until its escape sequences
+    // are interpreted. Preserve the existing preview fallback for those streams.
+    if text.contains('\u{1b}') && std::str::from_utf8(data).is_ok() {
+        text = decode_text_auto(data);
     }
-    if lower.contains("encoding=\"euc-jp\"") || lower.contains("encoding='euc-jp'") {
-        return encoding_rs::EUC_JP.decode(data).0.into_owned();
-    }
-    decode_text_auto(data)
-        .trim_start_matches('\u{FEFF}')
-        .to_string()
+    let bom_bytes = text.len() - text.trim_start_matches('\u{feff}').len();
+    text.drain(..bom_bytes);
+    text
 }
 
 /// Decode at most `max_bytes` prefix for fast format sniffing without decoding multi-megabyte bodies.
 pub(crate) fn xml_sniff_head(data: &[u8], max_bytes: usize) -> String {
     let slice = &data[..data.len().min(max_bytes)];
     decode_xml_bytes(slice)
-}
-
-/// Strip an external-only `<!DOCTYPE ...>` declaration in the XML prologue (before any root element),
-/// never stripping if an internal entity subset (`[...]`) is present. `roxmltree` still rejects any
-/// remaining DTD or entity declarations.
-pub(crate) fn strip_external_doctype(text: &str) -> std::borrow::Cow<'_, str> {
-    let trimmed = text.trim_start_matches('\u{FEFF}');
-    let head = &trimmed[..trimmed.len().min(8192)];
-    let Some(dt_start) = head.find("<!DOCTYPE") else {
-        return std::borrow::Cow::Borrowed(trimmed);
-    };
-    // Ensure <!DOCTYPE appears in the prologue before any normal root element tag.
-    let before = &head[..dt_start];
-    let mut i = 0usize;
-    let bytes = before.as_bytes();
-    while i < bytes.len() {
-        if bytes[i] == b'<' {
-            if before[i..].starts_with("<?") {
-                if let Some(end) = before[i..].find("?>") {
-                    i += end + 2;
-                    continue;
-                }
-            } else if before[i..].starts_with("<!--") {
-                if let Some(end) = before[i..].find("-->") {
-                    i += end + 3;
-                    continue;
-                }
-            }
-            // Any other `<tag` means we already reached the root element; do not strip.
-            return std::borrow::Cow::Borrowed(trimmed);
-        }
-        i += 1;
-    }
-    let after = &trimmed[dt_start..];
-    if let Some(dt_end) = after.find('>') {
-        let decl = &after[..=dt_end];
-        if !decl.contains('[') {
-            let mut out = String::with_capacity(trimmed.len() - decl.len());
-            out.push_str(&trimmed[..dt_start]);
-            out.push_str(&after[dt_end + 1..]);
-            return std::borrow::Cow::Owned(out);
-        }
-    }
-    std::borrow::Cow::Borrowed(trimmed)
 }
 
 /// Parse XML with byte-size and node-count budgets (and DTD disabled).
@@ -297,3 +242,34 @@ pub(crate) fn zip_any_xml_entry(
     false
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{decode_xml_bytes, parse_xml_bounded, strip_external_doctype};
+
+    #[test]
+    fn decodes_declared_cp932_and_undeclared_iso_2022_jp() {
+        let declared = "<?xml version=\"1.0\" encoding = 'CP932'?><sample>ﾂｩ</sample>";
+        let (encoded, _, errors) = encoding_rs::SHIFT_JIS.encode(declared);
+        assert!(!errors);
+        assert!(std::str::from_utf8(&encoded).is_ok());
+        assert_eq!(decode_xml_bytes(&encoded), declared);
+
+        let undeclared = "<文書>日本語</文書>";
+        let (encoded, _, errors) = encoding_rs::ISO_2022_JP.encode(undeclared);
+        assert!(!errors);
+        assert_eq!(decode_xml_bytes(&encoded), undeclared);
+    }
+
+    #[test]
+    fn strips_external_doctype_without_interpreting_internal_subsets() {
+        let prologue = r#"<!-- <!DOCTYPE ignored> --><!DOCTYPE 文書 SYSTEM "sample>name.dtd"><文書/>"#;
+        let cleaned = strip_external_doctype(prologue);
+        let doc = parse_xml_bounded(&cleaned, "XML", 1024, 16).unwrap();
+        assert_eq!(doc.root_element().tag_name().name(), "文書");
+
+        let subset = r#"<!DOCTYPE 文書 [<!ENTITY sample "文書">]><文書>&sample;</文書>"#;
+        let cleaned = strip_external_doctype(subset);
+        assert_eq!(cleaned, subset);
+        assert!(parse_xml_bounded(&cleaned, "XML", 1024, 16).is_err());
+    }
+}

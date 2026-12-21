@@ -10270,6 +10270,7 @@ dependencies = [
  "sevenz-rust2",
  "sha2 0.10.9",
  "sorane-format-kit",
+ "sorane-gov-xml",
  "sorane-mark",
  "sorane-pki",
  "sorane-vc",
@@ -18564,6 +18565,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sorane-gov-xml"
+version = "0.1.0"
+source = "git+https://github.com/sorane-dev/mark.git?rev=042181b8f3629782ef1382557a4f874720b3c41e#042181b8f3629782ef1382557a4f874720b3c41e"
+dependencies = [
+ "encoding_rs",
+ "roxmltree 0.21.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sorane-http"
 version = "0.8.0"
 dependencies = [
@@ -18600,9 +18612,9 @@ dependencies = [
 
 [[package]]
 name = "sorane-mark"
-version = "0.8.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b203cfc8e1f415384132ef5beebdd60b117585a96c0951c4c1444e98c42d04c"
+checksum = "8cedf1d8f2e3947c69332572ec9ac171298e73f1b4e6da7d4a6229e5ce4fde6a"
 dependencies = [
  "abnf",
  "base64 0.23.1",
@@ -18628,6 +18640,7 @@ dependencies = [
  "serde-saphyr 2.2.0",
  "serde_json",
  "sqlparser",
+ "time",
  "toml 1.2.3+spec-1.1.0",
  "toml_parser",
  "turbo-dom-raster",
