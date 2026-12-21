@@ -492,7 +492,7 @@ pub(crate) fn stream_request(service: Service, base: &str, model: &str, key: &st
                 }
             }
             let mut body = json!({"model": model, "max_tokens": 8192, "stream": true, "system": system_prompt(guide), "messages": turns});
-            let mut all: Vec<Value> = tools.iter().map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.parameters})).collect();
+            let mut all: Vec<Value> = tools.iter().map(|t| json!({"name": t.name, "description": t.description, "input_schema": claude_tool_schema(t.parameters.clone())})).collect();
             // K0195: the service's own web search and page reading (it runs them itself; nothing of ibisOffice's tools is involved).
             if web_search {
                 all.push(json!({"type": "web_search_20250305", "name": "web_search"}));
@@ -1030,6 +1030,26 @@ pub fn parse_responses_event(data: &str) -> Vec<Piece> {
     }
 }
 
+/// Claude rejects composition keywords at the root of a tool input schema.
+/// An always-true conditional keeps the composition and any existing conditional together.
+pub(crate) fn claude_tool_schema(mut schema: serde_json::Value) -> serde_json::Value {
+    use serde_json::{Value, json};
+    let Some(root) = schema.as_object_mut() else {
+        return json!({"type": "object", "properties": {}});
+    };
+    let composition = ["oneOf", "allOf", "anyOf"];
+    if composition.iter().any(|key| root.contains_key(*key)) {
+        let conditions = composition
+            .into_iter()
+            .chain(["if", "then", "else"])
+            .filter_map(|key| root.remove(key).map(|value| (key.to_string(), value)))
+            .collect();
+        root.insert("if".into(), json!({}));
+        root.insert("then".into(), Value::Object(conditions));
+    }
+    schema
+}
+
 /// The body of Bedrock's `converse-stream`: the system words, the turns (a tool's call and result in Bedrock's shape), the tools.
 fn bedrock_body(messages: &[ChatMsg], tools: &[ToolDef], guide: &str) -> String {
     use serde_json::{Value, json};
@@ -1094,11 +1114,7 @@ fn bedrock_body(messages: &[ChatMsg], tools: &[ToolDef], guide: &str) -> String 
         let tool_list: Vec<Value> = tools
             .iter()
             .map(|t| {
-                let schema = if t.parameters.is_object() {
-                    t.parameters.clone()
-                } else {
-                    json!({"type": "object", "properties": {}})
-                };
+                let schema = claude_tool_schema(t.parameters.clone());
                 if t.description.trim().is_empty() {
                     json!({"toolSpec": {"name": t.name, "inputSchema": {"json": schema}}})
                 } else {
@@ -1431,7 +1447,7 @@ fn run(service: Service, model: &str, key: &str, plan: Plan, tx: Sender<Item>, c
                 if let Plan::Bedrock { base, model: bedrock_model, region, aws_profile, fallback_models, tried_fallbacks, profile_required, initial_failure, fallback_failures, .. } = &mut plan {
                     if !*tried_fallbacks {
                         let need_profile = super::aws::is_bedrock_inference_profile_required(status, &body);
-                        let try_global_swap = matches!(status, 400 | 403) && bedrock_model.starts_with("global.");
+                        let try_global_swap = super::aws::is_bedrock_global_profile_retry(bedrock_model, status, &body);
                         if need_profile || try_global_swap {
                             *tried_fallbacks = true;
                             *profile_required = need_profile;
@@ -2555,7 +2571,16 @@ mod tests {
             ToolDef {
                 name: "docx_replace_text".into(),
                 description: "Replace text".into(),
-                parameters: serde_json::json!({"type": "object", "properties": {}}),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {"text": {"oneOf": [{"type": "string"}, {"type": "null"}]}},
+                    "allOf": [{"required": ["text"]}],
+                    "anyOf": [{"required": ["text"]}],
+                    "oneOf": [{"required": ["text"]}],
+                    "if": {"required": ["text"]},
+                    "then": {"minProperties": 1},
+                    "else": {"maxProperties": 0}
+                }),
                 edits: true,
             },
         ];
@@ -2578,6 +2603,16 @@ mod tests {
         assert!(specs[0]["toolSpec"].get("description").is_none(), "empty description must be omitted: {}", specs[0]);
         assert!(specs[0]["toolSpec"]["inputSchema"]["json"].is_object());
         assert_eq!(specs[1]["toolSpec"]["description"], "Replace text");
+        let schema = &specs[1]["toolSpec"]["inputSchema"]["json"];
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["if"], serde_json::json!({}));
+        assert_eq!(schema["properties"], tools[1].parameters["properties"]);
+        for keyword in ["oneOf", "allOf", "anyOf", "if", "then", "else"] {
+            assert_eq!(schema["then"][keyword], tools[1].parameters[keyword]);
+        }
+        for keyword in ["oneOf", "allOf", "anyOf", "else"] {
+            assert!(schema.get(keyword).is_none());
+        }
     }
 
     #[test]

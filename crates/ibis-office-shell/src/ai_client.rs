@@ -578,11 +578,12 @@ fn bedrock_converse_body(messages: &[ChatMessage], tools: &[ToolDefinition]) -> 
         let tool_list: Vec<Value> = tools
             .iter()
             .map(|tool| {
+                let schema = crate::ai::chat::claude_tool_schema(tool.function.parameters.clone());
                 if tool.function.description.trim().is_empty() {
                     json!({
                         "toolSpec": {
                             "name": tool.function.name,
-                            "inputSchema": { "json": tool.function.parameters },
+                            "inputSchema": { "json": schema },
                         }
                     })
                 } else {
@@ -590,7 +591,7 @@ fn bedrock_converse_body(messages: &[ChatMessage], tools: &[ToolDefinition]) -> 
                         "toolSpec": {
                             "name": tool.function.name,
                             "description": tool.function.description,
-                            "inputSchema": { "json": tool.function.parameters },
+                            "inputSchema": { "json": schema },
                         }
                     })
                 }
@@ -744,7 +745,7 @@ async fn stream_bedrock_converse_inner<S: crate::ai::aws::AwsSource + Send + 'st
                 OpenStream::Ok(resp) => resp,
                 OpenStream::Http(status, text) => {
                     let profile_required = aws::is_bedrock_inference_profile_required(status as u32, &text);
-                    let global_retry = matches!(status, 400 | 403) && initial_model.starts_with("global.");
+                    let global_retry = aws::is_bedrock_global_profile_retry(&initial_model, status as u32, &text);
                     if profile_required || global_retry {
                         let catalog = crate::ai::client::discover_bedrock_profile_summaries_with_source(
                             &checked.url,
@@ -2243,7 +2244,7 @@ fn messages_request(
                 .map(|tool| json!({
                     "name": tool.function.name,
                     "description": tool.function.description,
-                    "input_schema": tool.function.parameters,
+                    "input_schema": crate::ai::chat::claude_tool_schema(tool.function.parameters),
                 }))
                 .collect::<Vec<_>>()
         );

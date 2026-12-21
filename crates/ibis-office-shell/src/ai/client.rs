@@ -454,14 +454,14 @@ pub(crate) fn ordered_models(service: Service, mut models: Vec<String>, unusable
 }
 
 /// The model a test, the panel and a send ask, decided here and nowhere else (K0138): the one the connection last used (`chosen`: what the person chose or typed, or what answered last) whenever it is not one the connection was
-/// told it cannot use, WHATEVER the list says (an Azure deployment is in no list; a list that is read later does not take it back: "it answered yesterday, and today the start moved it": M3); only when there is none, the default the
-/// credentials give while the list is not read (a variable's `ANTHROPIC_MODEL`), else the first of `list` in the order of `ordered_models`. Empty when there is none.
+/// told it cannot use. Without a selection, use the credentials' default while the list is loading or for Bedrock, whose profile list may require a separate permission.
+/// Otherwise use the first of `list` in the order of `ordered_models`. Empty when there is none.
 pub(crate) fn model_to_ask(service: Service, chosen: &str, list: &[String], ready: bool, unusable: &[String], default: &str) -> String {
     let chosen = chosen.trim();
     if !chosen.is_empty() && !unusable.iter().any(|m| m == chosen) {
         return chosen.to_string();
     }
-    if !default.is_empty() && !ready {
+    if !default.is_empty() && (!ready || service == Service::Bedrock) {
         return default.to_string();
     }
     ordered_models(service, list.to_vec(), unusable).into_iter().next().unwrap_or_default()
@@ -977,7 +977,7 @@ fn test_bedrock(target: &TestTarget, started: crate::clock::Instant) -> Result<T
             );
             let global_retry = matches!(
                 http_info,
-                Some((status, _)) if matches!(status, 400 | 403) && initial_model.starts_with("global.")
+                Some((status, ref body)) if aws::is_bedrock_global_profile_retry(initial_model, status, body)
             );
             let retries: Vec<String> = if profile_required || global_retry {
                 let catalog = discover_bedrock_profile_summaries(
@@ -1783,6 +1783,14 @@ mod tests {
         let ordered = ordered_models(Service::Gemini, vec!["gemini-2.5-computer-use-preview".into(), "gemini-3-flash".into()], &[]);
         assert_eq!(ordered.first().map(String::as_str), Some("gemini-3-flash"), "not the default");
         assert_eq!(model_to_ask(Service::Gemini, "", &["gemini-2.5-computer-use-preview".to_string(), "gemini-3-flash".to_string()], true, &[], ""), "gemini-3-flash");
+    }
+
+    #[test]
+    fn bedrock_keeps_the_environment_model_after_the_model_list_loads() {
+        let list = ["global.anthropic.claude-sonnet-5-5".to_string()];
+        let default = "global.anthropic.claude-opus-5-5";
+        assert_eq!(model_to_ask(Service::Bedrock, "", &list, true, &[], default), default);
+        assert_eq!(model_to_ask(Service::Bedrock, &list[0], &list, true, &[], default), list[0]);
     }
 
     /// (AM1, default) With no model chosen, Gemini's models with a free tier are asked first (Flash before Pro, image and speech models last), whatever the list's order.
