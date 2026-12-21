@@ -24,9 +24,11 @@ rustPlatform.buildRustPackage {
   pname = "ibisoffice";
   inherit version src;
 
-  # The GPUI forks are path dependencies (forks/), so every package of the
-  # lock file is from crates.io and no output hash is needed.
-  cargoLock.lockFile = ./Cargo.lock;
+  cargoLock = {
+    lockFile = ./Cargo.lock;
+    # sorane-gov-xml is pinned to the Mark v0.10.0 release commit in Cargo.lock.
+    outputHashes."sorane-gov-xml-0.1.0" = "sha256-q6C3pUT0ju+0DEzIKF9EekQrolGbegTaGSMfj8g5YP8=";
+  };
 
   cargoBuildFlags = [
     "-p"
