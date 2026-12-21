@@ -12,7 +12,9 @@ use crate::format_util::{
     DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, SvgCanvas, decode_xml_bytes, escape_md_cell,
     escape_xml, looks_like_xml, parse_xml_bounded, xml_sniff_head,
 };
-use crate::xmldsig::{XmlSigCheck, inspect_signatures, verify_xml_signatures};
+use crate::xmldsig::{
+    StandaloneXmlSigCheck, XmlSigCheck, XmlSignatureInfo, inspect_signatures, verify_xml_signatures,
+};
 use crate::zip::Archive;
 use crate::{Error, Opened};
 
@@ -128,9 +130,17 @@ fn collect_fields(node: Node<'_, '_>, prefix: &str, out: &mut Vec<(String, Strin
     }
 }
 
-fn format_xml_report(name: Option<&str>, data: &[u8]) -> Result<String, Error> {
+struct EgovXmlPreview {
+    root_name: String,
+    namespace: Option<String>,
+    stylesheet_href: Option<String>,
+    fields: Vec<(String, String)>,
+    signatures: Vec<XmlSignatureInfo>,
+    signature_checks: Vec<StandaloneXmlSigCheck>,
+}
+
+fn inspect_xml_preview(data: &[u8]) -> Result<EgovXmlPreview, Error> {
     let text = decode_xml_bytes(data);
-    let stylesheet_href = extract_stylesheet_href(&text);
     let doc = parse_xml_bounded(
         &text,
         "e-Gov XML",
@@ -139,24 +149,42 @@ fn format_xml_report(name: Option<&str>, data: &[u8]) -> Result<String, Error> {
     )?;
     let root = doc.root_element();
     let mut fields = Vec::new();
-    for child in root.children().filter(|n| n.is_element()) {
+    for child in root.children().filter(Node::is_element) {
         collect_fields(child, "", &mut fields);
     }
-    let sigs = inspect_signatures(&doc);
+    Ok(EgovXmlPreview {
+        root_name: root.tag_name().name().to_owned(),
+        namespace: root.default_namespace().map(str::to_owned),
+        stylesheet_href: extract_stylesheet_href(&text),
+        fields,
+        signatures: inspect_signatures(&doc),
+        signature_checks: verify_xml_signatures(text.as_bytes()),
+    })
+}
+
+fn format_xml_report(name: Option<&str>, data: &[u8]) -> Result<String, Error> {
+    let EgovXmlPreview {
+        root_name,
+        namespace,
+        stylesheet_href,
+        fields,
+        signatures,
+        signature_checks,
+    } = inspect_xml_preview(data)?;
 
     let mut md = String::new();
     let title = name.unwrap_or("e-Gov 電子申請・公文書 XML");
     let _ = writeln!(md, "# {title}\n");
     md.push_str("| 項目 | 値 |\n| --- | --- |\n");
-    let _ = writeln!(md, "| ルート要素 | `{}` |", root.tag_name().name());
-    if let Some(ns) = root.default_namespace() {
-        let _ = writeln!(md, "| 名前空間 | `{}` |", escape_md_cell(ns));
+    let _ = writeln!(md, "| ルート要素 | `{root_name}` |");
+    if let Some(ns) = namespace {
+        let _ = writeln!(md, "| 名前空間 | `{}` |", escape_md_cell(&ns));
     }
     if let Some(href) = stylesheet_href {
         let _ = writeln!(md, "| 参照スタイルシート (XSL) | `{}` |", escape_md_cell(&href));
     }
     let _ = writeln!(md, "| 抽出フィールド数 | {} |", fields.len());
-    let _ = writeln!(md, "| 電子署名 (XMLDSig) | {} 件 |", sigs.len());
+    let _ = writeln!(md, "| 電子署名 (XMLDSig) | {} 件 |", signatures.len());
 
     // Highlight key administrative metadata if present
     let key_names = [
@@ -188,8 +216,7 @@ fn format_xml_report(name: Option<&str>, data: &[u8]) -> Result<String, Error> {
         }
     }
 
-    let sig_checks = crate::xmldsig::verify_xml_signatures(text.as_bytes());
-    crate::xmldsig::append_signature_markdown_with_checks(&mut md, &sigs, &sig_checks);
+    crate::xmldsig::append_signature_markdown_with_checks(&mut md, &signatures, &signature_checks);
 
     if !fields.is_empty() {
         md.push_str("\n## 記載項目一覧\n\n| パス | 値 |\n| --- | --- |\n");
@@ -300,21 +327,14 @@ fn render_xml_form_svg(
     data: &[u8],
     zip_stats: Option<(usize, usize)>,
 ) -> Result<String, Error> {
-    let text = decode_xml_bytes(data);
-    let stylesheet_href = extract_stylesheet_href(&text);
-    let doc = parse_xml_bounded(
-        &text,
-        "e-Gov XML",
-        DEFAULT_MAX_XML_BYTES,
-        DEFAULT_MAX_XML_NODES,
-    )?;
-    let root = doc.root_element();
-    let mut fields = Vec::new();
-    for child in root.children().filter(|n| n.is_element()) {
-        collect_fields(child, "", &mut fields);
-    }
-    let sigs = inspect_signatures(&doc);
-    let sig_checks = verify_xml_signatures(text.as_bytes());
+    let EgovXmlPreview {
+        root_name,
+        stylesheet_href,
+        fields,
+        signatures: sigs,
+        signature_checks: sig_checks,
+        ..
+    } = inspect_xml_preview(data)?;
 
     let find_meta = |names: &[&str]| -> Option<String> {
         for wanted in names {
@@ -329,7 +349,7 @@ fn render_xml_form_svg(
     };
 
     let form_title = find_meta(&["通知書名称", "手続名称", "申請書様式名称", "件名"])
-        .unwrap_or_else(|| root.tag_name().name().to_string());
+        .unwrap_or_else(|| root_name.clone());
     let agency = find_meta(&["発行機関", "提出先行政機関"]);
     let arrival_no = find_meta(&["到達番号", "受付番号"]);
     let arrival_dt = find_meta(&["到達日時", "作成日"]);
@@ -450,7 +470,7 @@ fn render_xml_form_svg(
         }
         (Some((files, xsls)), None) => format!("ZIP同梱: {files}件 (XSL {xsls}件)"),
         (None, Some(xsl)) => format!("参照XSL: {xsl} / 抽出項目: {}件", fields.len()),
-        (None, None) => format!("ルート: <{}> / 抽出項目: {}件", root.tag_name().name(), fields.len()),
+        (None, None) => format!("ルート: <{root_name}> / 抽出項目: {}件", fields.len()),
     };
     let _ = writeln!(
         body,

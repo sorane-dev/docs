@@ -10270,6 +10270,7 @@ dependencies = [
  "sevenz-rust2",
  "sha2 0.10.9",
  "sorane-format-kit",
+ "sorane-gov-xml",
  "sorane-mark",
  "sorane-pki",
  "sorane-vc",
@@ -18559,6 +18560,17 @@ name = "sorane-github"
 version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "sorane-gov-xml"
+version = "0.1.0"
+source = "git+https://github.com/sorane-dev/mark.git?rev=042181b8f3629782ef1382557a4f874720b3c41e#042181b8f3629782ef1382557a4f874720b3c41e"
+dependencies = [
+ "encoding_rs",
+ "roxmltree 0.21.1",
  "serde",
  "serde_json",
 ]

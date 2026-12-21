@@ -2,7 +2,7 @@
 
 use roxmltree::Node;
 
-use crate::Error;
+use crate::{Error, format_util::decode_xml_bytes};
 
 #[derive(Debug, Clone)]
 pub struct EtaxField {
@@ -33,10 +33,6 @@ pub struct EtaxReport {
     pub forms: Vec<(String, Option<String>)>,
     pub signature: Option<EtaxSignatureInfo>,
     pub fields: Vec<EtaxField>,
-}
-
-fn decode_xml_bytes(data: &[u8]) -> String {
-    crate::format_util::decode_xml_bytes(data)
 }
 
 /// バイト列が e-Tax (`.xtx`/`.xml`) または eLTAX XML かどうかを判定する。
