@@ -58,8 +58,7 @@ pub fn choices(connection: &Connection) -> Vec<String> {
     if ordered.is_empty() { super::client::ordered_models(connection.service, list, &[]) } else { ordered }
 }
 
-/// The model a send with this connection goes to: the one chosen before when the service has it (or the list is not known: it is trusted), else the first the service lists, else the
-/// first built-in candidate, else (a variable's, `ANTHROPIC_MODEL`) the default the credentials give.
+/// The model a send with this connection goes to, using the last selection, credentials' default and model list.
 pub fn model_in_use(connection: &Connection, default: &str) -> String {
     let list = choices(connection);
     let ready = matches!(known(&connection.id), Some(Models::Ready(l)) if !l.is_empty());

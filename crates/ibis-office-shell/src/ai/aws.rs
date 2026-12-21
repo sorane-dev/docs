@@ -1528,6 +1528,23 @@ pub(crate) fn is_bedrock_inference_profile_required(status: u32, body: &str) -> 
         || (normalized.contains("on-demand throughput") && normalized.contains("inference profile"))
 }
 
+/// Try a regional profile for an unavailable global profile. Payload validation applies to every profile.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn is_bedrock_global_profile_retry(model: &str, status: u32, body: &str) -> bool {
+    model.starts_with("global.")
+        && (status == 403 || (status == 400 && body.to_ascii_lowercase().contains("model identifier is invalid")))
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn bedrock_global_profile_retry_excludes_tool_schema_errors() {
+    let model = "global.anthropic.claude-opus-5-5";
+    assert!(!is_bedrock_global_profile_retry(model, 400, "tools.71.custom.input_schema: input_schema does not support oneOf, allOf, or anyOf at the top level"));
+    assert!(is_bedrock_global_profile_retry(model, 400, "The provided model identifier is invalid."));
+    assert!(is_bedrock_global_profile_retry(model, 403, "Access denied"));
+    assert!(!is_bedrock_global_profile_retry("jp.anthropic.claude-opus-5-5", 403, "Access denied"));
+}
+
 /// Active AWS Bedrock inference profile metadata from `ListInferenceProfiles`.
 #[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
