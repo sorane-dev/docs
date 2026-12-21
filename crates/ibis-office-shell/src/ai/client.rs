@@ -1813,7 +1813,7 @@ mod tests {
         assert!(client.contains("ordered_models(target.service") && models.contains("client::ordered_models("));
         assert!(!models.contains("gemini_free_first"));
         // The choice of the model (the chosen, else the variable's, else the first of the order) is one function too, for the test and for the panel and the send.
-        assert_eq!(client.matches("model_to_ask(").count(), 2, "its definition and the test connection's use");
+        assert_eq!(client.matches("model_to_ask(").count(), 3, "its definition and the native and browser connection tests");
         assert!(models.contains("client::model_to_ask(") && !models.contains(".first()") && !models.contains("list.first"), "the panel and the send take it from there");
     }
 
