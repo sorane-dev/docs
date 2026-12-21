@@ -1080,17 +1080,14 @@ fn bedrock_body(messages: &[ChatMsg], tools: &[ToolDef], guide: &str) -> String 
                     for r in &m.reasoning {
                         if let Some(redacted) = r.redacted.as_deref().filter(|s| !s.is_empty()) {
                             blocks.push(json!({"reasoningContent": {"redactedContent": redacted}}));
-                        } else {
-                            let mut rt = serde_json::Map::new();
-                            if !r.text.is_empty() {
-                                rt.insert("text".into(), json!(r.text));
-                            }
+                        } else if !r.text.is_empty() || r.signature.as_deref().is_some_and(|s| !s.is_empty()) {
+                            // Claude can omit the visible thinking text while returning a signature.
+                            // Converse still requires the text field when replaying that signed block.
+                            let mut rt = json!({"text": r.text});
                             if let Some(sig) = r.signature.as_deref().filter(|s| !s.is_empty()) {
-                                rt.insert("signature".into(), json!(sig));
+                                rt["signature"] = json!(sig);
                             }
-                            if !rt.is_empty() {
-                                blocks.push(json!({"reasoningContent": {"reasoningText": rt}}));
-                            }
+                            blocks.push(json!({"reasoningContent": {"reasoningText": rt}}));
                         }
                     }
                 }
@@ -2625,6 +2622,8 @@ mod tests {
                 vec![
                     ReasoningBlock { text: "thinking".into(), signature: Some("sig-1".into()), redacted: None },
                     ReasoningBlock { text: String::new(), signature: None, redacted: Some("red-blob".into()) },
+                    ReasoningBlock { text: String::new(), signature: Some("sig-omitted".into()), redacted: None },
+                    ReasoningBlock { text: String::new(), signature: None, redacted: None },
                 ],
                 vec![call.clone()],
             ),
@@ -2653,7 +2652,12 @@ mod tests {
             turns[1]["content"][1],
             serde_json::json!({"reasoningContent": {"redactedContent": "red-blob"}})
         );
-        assert_eq!(turns[1]["content"][2]["toolUse"]["toolUseId"], "tu-1");
+        assert_eq!(
+            turns[1]["content"][2],
+            serde_json::json!({"reasoningContent": {"reasoningText": {"text": "", "signature": "sig-omitted"}}})
+        );
+        assert_eq!(turns[1]["content"][3]["toolUse"]["toolUseId"], "tu-1");
+        assert_eq!(turns[1]["content"].as_array().unwrap().len(), 4);
         assert_eq!(turns[2]["role"], "user");
         assert_eq!(turns[3]["role"], "assistant");
         assert_eq!(
