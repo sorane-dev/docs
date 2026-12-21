@@ -9,6 +9,7 @@
   rustPlatform,
   pkg-config,
   makeWrapper,
+  aws-lc,
   fontconfig,
   freetype,
   libxcb,
@@ -46,6 +47,7 @@ rustPlatform.buildRustPackage {
     makeWrapper
   ];
   buildInputs = [
+    aws-lc
     fontconfig
     freetype
     libxcb
