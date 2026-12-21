@@ -18600,9 +18600,9 @@ dependencies = [
 
 [[package]]
 name = "sorane-mark"
-version = "0.8.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b203cfc8e1f415384132ef5beebdd60b117585a96c0951c4c1444e98c42d04c"
+checksum = "8cedf1d8f2e3947c69332572ec9ac171298e73f1b4e6da7d4a6229e5ce4fde6a"
 dependencies = [
  "abnf",
  "base64 0.23.1",
@@ -18628,6 +18628,7 @@ dependencies = [
  "serde-saphyr 2.2.0",
  "serde_json",
  "sqlparser",
+ "time",
  "toml 1.2.3+spec-1.1.0",
  "toml_parser",
  "turbo-dom-raster",
