@@ -80,11 +80,7 @@ fn is_dialect(events: &[Event<'_>], unit: &str, images_load: bool) -> bool {
     // (Fixes CommonMark 0.31.2 Example 143 `~~~~ ruby startline=3 $%@#$` and keeps code fences untouched.)
     if let Some(Event::Start(Tag::CodeBlock(kind))) = events.first() {
         return match kind {
-            CodeBlockKind::Fenced(info) => {
-                let lang = info.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-                matches!(lang.as_str(), "math" | "latex" | "tex" | "chart" | "mermaid" | "plantuml" | "puml" | "bibtex")
-                    || super::sorane_mark_bridge::is_dialect_fence(info)
-            }
+            CodeBlockKind::Fenced(info) => super::fence_routing::is_dialect_fence(info),
             CodeBlockKind::Indented => false,
         };
     }
@@ -96,13 +92,10 @@ fn is_dialect(events: &[Event<'_>], unit: &str, images_load: bool) -> bool {
             | Event::InlineMath(_)
             | Event::DisplayMath(_) => return true,
             Event::Start(Tag::BlockQuote(Some(_))) => return true,
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
-                let lang = info.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-                if matches!(lang.as_str(), "math" | "latex" | "tex" | "chart" | "mermaid" | "plantuml" | "puml" | "bibtex")
-                    || super::sorane_mark_bridge::is_dialect_fence(info)
-                {
-                    return true;
-                }
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
+                if super::fence_routing::is_dialect_fence(info) =>
+            {
+                return true;
             }
             _ => {}
         }
