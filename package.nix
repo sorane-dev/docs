@@ -14,6 +14,7 @@
   freetype,
   libxcb,
   libxkbcommon,
+  sqlite,
   vulkan-loader,
   wayland,
   libglvnd,
@@ -52,6 +53,7 @@ rustPlatform.buildRustPackage {
     freetype
     libxcb
     libxkbcommon
+    sqlite
     wayland
   ];
 
