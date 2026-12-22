@@ -1294,65 +1294,151 @@ pub(super) fn parse_svg_dimensions(svg: &str) -> (u32, u32) {
 }
 
 #[inline(never)]
-pub(super) fn build_fenced_block(
-    lang: &str,
+pub(super) fn push_fenced_block(
     fence_info: &str,
     content: &str,
     ctx: &mut ParseContext<'_>,
-) -> Result<Block, Error> {
-    let first = lang.split_whitespace().next().unwrap_or("");
-    let block = match first {
-        "math" | "latex" | "tex" => build_display_math_block(content, None, ctx),
-        "chart" => build_chart_block(content, ctx)?,
-        "mermaid" => build_mermaid_block(content, ctx)?,
-        "plantuml" | "puml" => build_plantuml_block(first, fence_info, content, ctx),
-        "svg" => build_svg_block(content, ctx),
-        "qr" | "qrcode" => build_qr_block(fence_info, content, ctx),
-        "link" | "url" => build_link_card_block(content, ctx),
-        "browser" | "window" => build_browser_block(fence_info, content, ctx),
-        "dot" | "graphviz" => build_dot_block(fence_info, content, ctx),
-        "d2" => build_d2_block(fence_info, content, ctx),
-        "ascii-art" | "aasvg" | "ditaa" | "rfc-diagram" => build_ascii_art_block(fence_info, content, ctx),
-        "bpmn" | "bpmn-yaml" => build_bpmn_block(first, fence_info, content, ctx),
-        "policy" | "policy-list" if ctx.target == MarkdownTarget::Document => {
-            if let Some(tbl) = build_policy_table_block(first, fence_info, content, ctx) {
-                tbl
-            } else {
-                build_styled_code_block(content, fence_info, ctx)
+    blocks: &mut Vec<Block>,
+) -> Result<(), Error> {
+    use super::fence_routing::{FenceRoute, NativeFenceKind, classify_fence, fence_language};
+
+    let first = fence_language(fence_info).to_ascii_lowercase();
+    match classify_fence(fence_info, ctx.target) {
+        FenceRoute::Native(NativeFenceKind::PolicyRefs) => {
+            if !try_push_policy_refs_blocks(content, fence_info, ctx, blocks) {
+                blocks.push(build_styled_code_block(content, fence_info, ctx));
             }
         }
-        _ if sorane_mark_bridge::is_delegated_svg_fence(
-            fence_info,
-            ctx.target == MarkdownTarget::Document,
-        ) => {
-            build_sorane_mark_svg_block(fence_info, content, ctx)
+        FenceRoute::Native(kind) => {
+            let block = match kind {
+                NativeFenceKind::DisplayMath => build_display_math_block(content, None, ctx),
+                NativeFenceKind::Chart => build_chart_block(content, ctx)?,
+                NativeFenceKind::Mermaid => build_mermaid_block(content, ctx)?,
+                NativeFenceKind::PlantUml => build_plantuml_block(&first, fence_info, content, ctx),
+                NativeFenceKind::RawSvg => build_svg_block(content, ctx),
+                NativeFenceKind::LinkCard => build_link_card_block(content, ctx),
+                NativeFenceKind::Browser => build_browser_block(fence_info, content, ctx),
+                NativeFenceKind::AsciiArt => build_ascii_art_block(fence_info, content, ctx),
+                NativeFenceKind::Bpmn => build_bpmn_block(&first, fence_info, content, ctx),
+                NativeFenceKind::PolicyTable => {
+                    if let Some(tbl) = build_policy_table_block(&first, fence_info, content, ctx) {
+                        tbl
+                    } else {
+                        build_styled_code_block(content, fence_info, ctx)
+                    }
+                }
+                NativeFenceKind::PolicyRefs => unreachable!(),
+                NativeFenceKind::DesignSpec => build_design_spec_block(fence_info, content, ctx),
+                NativeFenceKind::DocxSpecTable => {
+                    if let Some(tbl) = spec_blocks::render_docx_spec_table(&first, content) {
+                        build_table_block(tbl.headers, tbl.alignments, tbl.rows, ctx, 0)
+                    } else {
+                        build_styled_code_block(content, fence_info, ctx)
+                    }
+                }
+                NativeFenceKind::StandardsTable => {
+                    if let Some(tbl) = standards::render_standards_docx_table(&first, content) {
+                        build_table_block(tbl.headers, tbl.alignments, tbl.rows, ctx, 0)
+                    } else {
+                        build_styled_code_block(content, fence_info, ctx)
+                    }
+                }
+                NativeFenceKind::CsvTable => {
+                    let delim = if first == "tsv" { '\t' } else { ',' };
+                    if let Some(tbl) = build_csv_table_block(content, delim, ctx, 0) {
+                        tbl
+                    } else {
+                        build_styled_code_block(content, fence_info, ctx)
+                    }
+                }
+                NativeFenceKind::PassthroughCode => build_styled_code_block(content, fence_info, ctx),
+            };
+            blocks.push(block);
         }
-        kind if design_spec::is_spec(kind) => build_design_spec_block(fence_info, content, ctx),
-        kind if ctx.target == MarkdownTarget::Document && spec_blocks::is_docx_spec_table_block(kind) => {
-            if let Some(tbl) = spec_blocks::render_docx_spec_table(kind, content) {
-                build_table_block(tbl.headers, tbl.alignments, tbl.rows, ctx, 0)
+        FenceRoute::SoraneMarkSvg { preserve_code_style } => {
+            blocks.push(build_sorane_mark_or_fallback(
+                fence_info,
+                content,
+                |ctx| {
+                    if preserve_code_style {
+                        build_styled_code_block(content, fence_info, ctx)
+                    } else {
+                        build_code_block(content, ctx)
+                    }
+                },
+                ctx,
+            ));
+        }
+        FenceRoute::SoraneMarkBlocks => {
+            if let Some(doc) = sorane_mark_bridge::render_fence_blocks_for_docx(
+                fence_info,
+                content,
+                ctx.sorane_mark_theme.as_ref(),
+            ) {
+                push_fence_blocks_into(&doc.blocks, fence_info, content, ctx, blocks);
             } else {
-                build_styled_code_block(content, fence_info, ctx)
+                blocks.push(build_styled_code_block(content, fence_info, ctx));
             }
         }
-        kind if standards::is_standards_table_block(kind) => {
-            if let Some(tbl) = standards::render_standards_docx_table(kind, content) {
-                build_table_block(tbl.headers, tbl.alignments, tbl.rows, ctx, 0)
-            } else {
-                build_styled_code_block(content, fence_info, ctx)
+        FenceRoute::SoraneMarkSvgAndBlocks => {
+            let initial_len = blocks.len();
+            if let Some((bytes, w, h)) = sorane_mark_bridge::render_svg_fence(
+                fence_info,
+                content,
+                ctx.sorane_mark_theme.as_ref(),
+            ) {
+                let source = format!("{}\n{}", fence_info.trim(), content.trim_end_matches('\n'));
+                blocks.push(build_diagram_svg_paragraph(
+                    bytes,
+                    w,
+                    h,
+                    sorane_mark_bridge::MARKER,
+                    &source,
+                    ctx,
+                ));
+            }
+            if let Some(doc) = sorane_mark_bridge::render_fence_table_companion_for_docx(
+                fence_info,
+                content,
+                ctx.sorane_mark_theme.as_ref(),
+            ) {
+                push_fence_blocks_into(&doc.blocks, fence_info, content, ctx, blocks);
+            }
+            if blocks.len() == initial_len {
+                blocks.push(build_styled_code_block(content, fence_info, ctx));
             }
         }
-        "csv" | "tsv" => {
-            let delim = if first == "tsv" { '\t' } else { ',' };
-            if let Some(tbl) = build_csv_table_block(content, delim, ctx, 0) {
-                tbl
+        FenceRoute::GovXml { svg_mode: true } => {
+            if let Some((bytes, w, h)) =
+                sorane_mark_bridge::render_gov_xml_svg_fence(fence_info, content)
+            {
+                let source = format!("{}\n{}", fence_info.trim(), content.trim_end_matches('\n'));
+                blocks.push(build_diagram_svg_paragraph(
+                    bytes,
+                    w,
+                    h,
+                    sorane_mark_bridge::MARKER,
+                    &source,
+                    ctx,
+                ));
             } else {
-                build_styled_code_block(content, fence_info, ctx)
+                blocks.push(build_styled_code_block(content, fence_info, ctx));
             }
         }
-        _ => build_styled_code_block(content, fence_info, ctx),
-    };
-    Ok(block)
+        FenceRoute::GovXml { svg_mode: false } => {
+            if let Some(doc) =
+                sorane_mark_bridge::render_gov_xml_fence_blocks_for_docx(fence_info, content)
+            {
+                push_fence_blocks_into(&doc.blocks, fence_info, content, ctx, blocks);
+            } else {
+                blocks.push(build_styled_code_block(content, fence_info, ctx));
+            }
+        }
+        FenceRoute::OrdinaryCode => {
+            blocks.push(build_styled_code_block(content, fence_info, ctx));
+        }
+    }
+    Ok(())
 }
 
 #[inline(never)]
@@ -1427,26 +1513,6 @@ pub(super) fn build_sorane_mark_or_fallback(
 }
 
 #[inline(never)]
-pub(super) fn build_sorane_mark_svg_block(fence_info: &str, content: &str, ctx: &mut ParseContext<'_>) -> Block {
-    build_sorane_mark_or_fallback(
-        fence_info,
-        content,
-        |ctx| build_styled_code_block(content, fence_info, ctx),
-        ctx,
-    )
-}
-
-#[inline(never)]
-pub(super) fn build_qr_block(fence_info: &str, content: &str, ctx: &mut ParseContext<'_>) -> Block {
-    build_sorane_mark_or_fallback(
-        fence_info,
-        content,
-        |ctx| build_code_block(content, ctx),
-        ctx,
-    )
-}
-
-#[inline(never)]
 pub(super) fn build_link_card_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
     if let Some((bytes, w, h)) = qr::render_link_card_svg(content) {
         build_diagram_svg_paragraph(bytes, w, h, "__link__", content.trim(), ctx)
@@ -1488,26 +1554,6 @@ pub(super) fn build_browser_block(fence_info: &str, content: &str, ctx: &mut Par
         }
         Err(_) => build_code_block(content, ctx),
     }
-}
-
-#[inline(never)]
-pub(super) fn build_dot_block(fence_info: &str, content: &str, ctx: &mut ParseContext<'_>) -> Block {
-    build_sorane_mark_or_fallback(
-        fence_info,
-        content,
-        |ctx| build_code_block(content, ctx),
-        ctx,
-    )
-}
-
-#[inline(never)]
-pub(super) fn build_d2_block(fence_info: &str, content: &str, ctx: &mut ParseContext<'_>) -> Block {
-    build_sorane_mark_or_fallback(
-        fence_info,
-        content,
-        |ctx| build_code_block(content, ctx),
-        ctx,
-    )
 }
 
 #[inline(never)]
@@ -2271,28 +2317,6 @@ fn push_fence_blocks_into(
             }
         }
     }
-}
-
-#[inline(never)]
-pub(super) fn try_push_sorane_mark_spec_blocks(
-    content: &str,
-    fence_info: &str,
-    ctx: &mut ParseContext<'_>,
-    blocks: &mut Vec<Block>,
-) -> bool {
-    if !sorane_mark_bridge::is_delegated_docx_spec_fence(fence_info) {
-        return false;
-    }
-    let Some(doc) = sorane_mark_bridge::render_fence_blocks_for_docx(
-        fence_info,
-        content,
-        ctx.sorane_mark_theme.as_ref(),
-    ) else {
-        return false;
-    };
-    let initial_len = blocks.len();
-    push_fence_blocks_into(&doc.blocks, fence_info, content, ctx, blocks);
-    blocks.len() > initial_len
 }
 
 fn apply_chart_fence_options(

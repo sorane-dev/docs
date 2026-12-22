@@ -5729,39 +5729,7 @@ fn layout_vertical_stack(
             .max(840_000),
             FlowItem::Code { language, code } => {
                 let meta = super::tech_slides::parse_code_fence_meta(language.as_deref());
-                match meta.lang.as_str() {
-                    "chat" | "progress" => {
-                        let count = code.lines().filter(|l| !l.trim().is_empty()).count().max(1) as i64;
-                        (count * 900_000).clamp(1_200_000, area.height)
-                    }
-                    "sheet" | "overview-sheet" | "policy-sheet" => area.height,
-                    "era-timeline" | "policy-timeline" | "annotated-image" | "callout-image" => {
-                        area.height
-                    }
-                    "arch" | "c4" | "adr" | "bitfield" | "packet" | "api" | "http" | "agenda"
-                    | "incident" | "postmortem" | "roadmap" | "gantt" | "wordcloud"
-                    | "tagcloud" | "bar-race" | "bar-race-frame" | "animated-chart"
-                    | "waterfall" | "code-morph" | "code-morph-frame" | "quiz" | "sankey" => {
-                        area.height.clamp(2_400_000, 4_800_000)
-                    }
-                    "tree" | "filetree" => {
-                        let lines = code.lines().count().max(1) as i64;
-                        (lines * 230_000 + 680_000).clamp(1_000_000, 4_200_000)
-                    }
-                    "bench" => {
-                        let count = code.lines().filter(|l| !l.trim().is_empty()).count().max(2) as i64;
-                        (count * 520_000 + 600_000).clamp(1_600_000, area.height)
-                    }
-                    "terminal" | "console" | "shell-session" => {
-                        let lines = code.lines().count().max(1) as i64;
-                        (lines * 230_000 + 680_000).clamp(900_000, 4_000_000)
-                    }
-                    _ => {
-                        let lines = code.lines().count().max(1) as i64 + i64::from(language.is_some());
-                        let header_extra = if meta.title.is_some() { 380_000 } else { 0 };
-                        (lines * 220_000 + 240_000 + header_extra).clamp(520_000, 3_800_000)
-                    }
-                }
+                estimate_visual_code_height(&meta, language.is_some(), code, area.height)
             }
             FlowItem::DisplayMath { paragraph } => {
                 estimate_paragraph_height(paragraph, area.width).max(500_000)
@@ -5885,39 +5853,136 @@ fn layout_visual_grid(
     Ok(())
 }
 
+/// Single source of truth for native editable PPTX visual code fence kinds.
+/// Adding a new slide visual block only requires adding one variant here and handling its
+/// exhaustive match arms in [`SlideVisualKind::is_layout_visual`],
+/// [`estimate_visual_code_height`], and [`emit_visual_code_block`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlideVisualKind {
+    Chat,
+    Progress,
+    Terminal,
+    CodeMorphFrame,
+    Quiz,
+    Sankey,
+    Arch,
+    WordCloud,
+    BarRaceFrame,
+    AnimatedChart,
+    OverviewSheet,
+    EraTimeline,
+    AnnotatedImage,
+    Roadmap,
+    Bitfield,
+    Api,
+    Agenda,
+    Tree,
+    Incident,
+    Adr,
+    Bench,
+}
+
+impl SlideVisualKind {
+    fn from_lang(lang: &str) -> Option<Self> {
+        match lang {
+            "chat" => Some(Self::Chat),
+            "progress" => Some(Self::Progress),
+            "terminal" | "console" | "shell-session" => Some(Self::Terminal),
+            "code-morph-frame" => Some(Self::CodeMorphFrame),
+            "quiz" => Some(Self::Quiz),
+            "sankey" => Some(Self::Sankey),
+            "arch" | "c4" => Some(Self::Arch),
+            "wordcloud" | "tagcloud" => Some(Self::WordCloud),
+            "bar-race-frame" => Some(Self::BarRaceFrame),
+            "animated-chart" | "waterfall" => Some(Self::AnimatedChart),
+            "sheet" | "overview-sheet" | "policy-sheet" => Some(Self::OverviewSheet),
+            "era-timeline" | "policy-timeline" => Some(Self::EraTimeline),
+            "annotated-image" | "callout-image" => Some(Self::AnnotatedImage),
+            "roadmap" | "gantt" => Some(Self::Roadmap),
+            "bitfield" | "packet" => Some(Self::Bitfield),
+            "api" | "http" => Some(Self::Api),
+            "agenda" => Some(Self::Agenda),
+            "tree" | "filetree" => Some(Self::Tree),
+            "incident" | "postmortem" => Some(Self::Incident),
+            "adr" => Some(Self::Adr),
+            "bench" => Some(Self::Bench),
+            _ => None,
+        }
+    }
+
+    /// Whether two-column / DADS slide layouts treat this block as a visual-pane element.
+    const fn is_layout_visual(self) -> bool {
+        !matches!(
+            self,
+            Self::Terminal | Self::CodeMorphFrame | Self::BarRaceFrame | Self::Quiz | Self::Agenda
+        )
+    }
+}
+
+fn estimate_visual_code_height(
+    meta: &super::tech_slides::CodeFenceMeta,
+    has_language: bool,
+    code: &str,
+    area_height: Emu,
+) -> Emu {
+    match SlideVisualKind::from_lang(&meta.lang) {
+        Some(SlideVisualKind::Chat | SlideVisualKind::Progress) => {
+            let count = code.lines().filter(|l| !l.trim().is_empty()).count().max(1) as i64;
+            (count * 900_000).clamp(1_200_000, area_height)
+        }
+        Some(
+            SlideVisualKind::OverviewSheet
+            | SlideVisualKind::EraTimeline
+            | SlideVisualKind::AnnotatedImage,
+        ) => area_height,
+        Some(
+            SlideVisualKind::Arch
+            | SlideVisualKind::Adr
+            | SlideVisualKind::Bitfield
+            | SlideVisualKind::Api
+            | SlideVisualKind::Agenda
+            | SlideVisualKind::Incident
+            | SlideVisualKind::Roadmap
+            | SlideVisualKind::WordCloud
+            | SlideVisualKind::BarRaceFrame
+            | SlideVisualKind::AnimatedChart
+            | SlideVisualKind::CodeMorphFrame
+            | SlideVisualKind::Quiz
+            | SlideVisualKind::Sankey,
+        ) => area_height.clamp(2_400_000, 4_800_000),
+        Some(SlideVisualKind::Tree) => {
+            let lines = code.lines().count().max(1) as i64;
+            (lines * 230_000 + 680_000).clamp(1_000_000, 4_200_000)
+        }
+        Some(SlideVisualKind::Bench) => {
+            let count = code.lines().filter(|l| !l.trim().is_empty()).count().max(2) as i64;
+            (count * 520_000 + 600_000).clamp(1_600_000, area_height)
+        }
+        Some(SlideVisualKind::Terminal) => {
+            let lines = code.lines().count().max(1) as i64;
+            (lines * 230_000 + 680_000).clamp(900_000, 4_000_000)
+        }
+        None if matches!(meta.lang.as_str(), "bar-race" | "code-morph") => {
+            area_height.clamp(2_400_000, 4_800_000)
+        }
+        None => {
+            let lines = code.lines().count().max(1) as i64 + i64::from(has_language);
+            let header_extra = if meta.title.is_some() { 380_000 } else { 0 };
+            (lines * 220_000 + 240_000 + header_extra).clamp(520_000, 3_800_000)
+        }
+    }
+}
+
 #[inline(never)]
 pub(super) fn is_visual_code_lang(lang: &str) -> bool {
-    matches!(
-        lang,
-        "arch"
-            | "c4"
-            | "roadmap"
-            | "gantt"
-            | "sheet"
-            | "overview-sheet"
-            | "policy-sheet"
-            | "era-timeline"
-            | "policy-timeline"
-            | "annotated-image"
-            | "callout-image"
-            | "sankey"
-            | "animated-chart"
-            | "waterfall"
-            | "progress"
-            | "bench"
-            | "wordcloud"
-            | "tagcloud"
-            | "bitfield"
-            | "packet"
-            | "api"
-            | "http"
-            | "adr"
-            | "incident"
-            | "postmortem"
-            | "tree"
-            | "filetree"
-            | "chat"
-    )
+    SlideVisualKind::from_lang(lang).is_some_and(SlideVisualKind::is_layout_visual)
+}
+
+/// Returns `true` for every fenced language that `slide_layout` renders natively as editable
+/// PowerPoint AutoShapes (including layout-non-visual kinds like `terminal`, `quiz`, `agenda`,
+/// and multi-slide animation source fences `code-morph` / `bar-race`).
+pub(super) fn is_slide_native_code_lang(lang: &str) -> bool {
+    SlideVisualKind::from_lang(lang).is_some() || matches!(lang, "bar-race" | "code-morph")
 }
 
 #[inline(never)]
@@ -5943,16 +6008,20 @@ pub(super) fn emit_visual_code_block(
         );
         presentation.slides[idx].shapes.extend(shapes);
     };
-    match meta.lang.as_str() {
-        "chat" => {
+    let Some(kind) = SlideVisualKind::from_lang(&meta.lang) else {
+        push_fallback(presentation, fresh_shape_id);
+        return;
+    };
+    match kind {
+        SlideVisualKind::Chat => {
             let shapes = build_chat_shapes(frame, code, palette, fresh_shape_id);
             presentation.slides[idx].shapes.extend(shapes);
         }
-        "progress" => {
+        SlideVisualKind::Progress => {
             let shapes = build_progress_shapes(frame, code, palette, fresh_shape_id);
             presentation.slides[idx].shapes.extend(shapes);
         }
-        "terminal" | "console" | "shell-session" => {
+        SlideVisualKind::Terminal => {
             let (shapes, animations) = super::tech_slides::build_terminal_shapes(
                 frame,
                 language,
@@ -5962,7 +6031,7 @@ pub(super) fn emit_visual_code_block(
             presentation.slides[idx].shapes.extend(shapes);
             presentation.slides[idx].animations.extend(animations);
         }
-        "code-morph-frame" => {
+        SlideVisualKind::CodeMorphFrame => {
             if let Some(dyn_out) = super::dynamic_slides::build_code_morph_frame_shapes(
                 frame,
                 code,
@@ -5991,7 +6060,7 @@ pub(super) fn emit_visual_code_block(
                 push_fallback(presentation, fresh_shape_id);
             }
         }
-        "quiz" => {
+        SlideVisualKind::Quiz => {
             if let Some(dyn_out) =
                 super::dynamic_slides::build_quiz_shapes(frame, code, palette, fresh_shape_id)
             {
@@ -6002,7 +6071,7 @@ pub(super) fn emit_visual_code_block(
                 push_fallback(presentation, fresh_shape_id);
             }
         }
-        "sankey" => {
+        SlideVisualKind::Sankey => {
             if let Some(dyn_out) =
                 super::dynamic_slides::build_sankey_shapes(frame, code, palette, fresh_shape_id)
             {
@@ -6013,7 +6082,7 @@ pub(super) fn emit_visual_code_block(
                 push_fallback(presentation, fresh_shape_id);
             }
         }
-        "arch" | "c4" => {
+        SlideVisualKind::Arch => {
             if let Some(dyn_out) = super::tech_slides::build_arch_shapes(
                 frame,
                 code,
@@ -6040,7 +6109,7 @@ pub(super) fn emit_visual_code_block(
                 push_fallback(presentation, fresh_shape_id);
             }
         }
-        "wordcloud" | "tagcloud" => {
+        SlideVisualKind::WordCloud => {
             if let Some(dyn_out) =
                 super::dynamic_slides::build_wordcloud_shapes(frame, code, palette, fresh_shape_id)
             {
@@ -6054,7 +6123,7 @@ pub(super) fn emit_visual_code_block(
                 push_fallback(presentation, fresh_shape_id);
             }
         }
-        "bar-race-frame" => {
+        SlideVisualKind::BarRaceFrame => {
             if let Some(dyn_out) = super::dynamic_slides::build_bar_race_frame_shapes(
                 frame,
                 code,
@@ -6083,7 +6152,7 @@ pub(super) fn emit_visual_code_block(
                 push_fallback(presentation, fresh_shape_id);
             }
         }
-        "animated-chart" | "waterfall" => {
+        SlideVisualKind::AnimatedChart => {
             if let Some(dyn_out) = super::dynamic_slides::build_animated_chart_shapes(
                 frame,
                 &meta.lang,
@@ -6101,7 +6170,7 @@ pub(super) fn emit_visual_code_block(
                 push_fallback(presentation, fresh_shape_id);
             }
         }
-        "sheet" | "overview-sheet" | "policy-sheet" => {
+        SlideVisualKind::OverviewSheet => {
             if let Some(shapes) = super::overview_sheet::build_overview_sheet_shapes(
                 frame,
                 code,
@@ -6115,7 +6184,7 @@ pub(super) fn emit_visual_code_block(
                 push_fallback(presentation, fresh_shape_id);
             }
         }
-        "era-timeline" | "policy-timeline" => {
+        SlideVisualKind::EraTimeline => {
             if let Some(shapes) = super::dads_layouts::build_era_timeline_shapes(
                 frame,
                 code,
@@ -6127,7 +6196,7 @@ pub(super) fn emit_visual_code_block(
                 push_fallback(presentation, fresh_shape_id);
             }
         }
-        "annotated-image" | "callout-image" => {
+        SlideVisualKind::AnnotatedImage => {
             if let Some(shapes) = super::dads_layouts::build_annotated_image_shapes(
                 frame,
                 code,
@@ -6140,7 +6209,7 @@ pub(super) fn emit_visual_code_block(
                 push_fallback(presentation, fresh_shape_id);
             }
         }
-        "roadmap" | "gantt" => {
+        SlideVisualKind::Roadmap => {
             if let Some(shapes) =
                 super::tech_slides::build_roadmap_shapes(frame, code, palette, fresh_shape_id)
             {
@@ -6149,7 +6218,7 @@ pub(super) fn emit_visual_code_block(
                 push_fallback(presentation, fresh_shape_id);
             }
         }
-        "bitfield" | "packet" => {
+        SlideVisualKind::Bitfield => {
             if let Some(shapes) =
                 super::tech_slides::build_bitfield_shapes(frame, code, palette, fresh_shape_id)
             {
@@ -6158,7 +6227,7 @@ pub(super) fn emit_visual_code_block(
                 push_fallback(presentation, fresh_shape_id);
             }
         }
-        "api" | "http" => {
+        SlideVisualKind::Api => {
             if let Some(shapes) =
                 super::tech_slides::build_api_shapes(frame, code, palette, fresh_shape_id)
             {
@@ -6167,7 +6236,7 @@ pub(super) fn emit_visual_code_block(
                 push_fallback(presentation, fresh_shape_id);
             }
         }
-        "agenda" => {
+        SlideVisualKind::Agenda => {
             if let Some(shapes) = super::tech_slides::build_agenda_shapes(
                 frame,
                 code,
@@ -6180,7 +6249,7 @@ pub(super) fn emit_visual_code_block(
                 push_fallback(presentation, fresh_shape_id);
             }
         }
-        "tree" | "filetree" => {
+        SlideVisualKind::Tree => {
             if let Some(shapes) =
                 super::tech_slides::build_tree_shapes(frame, language, code, palette, fresh_shape_id)
             {
@@ -6189,7 +6258,7 @@ pub(super) fn emit_visual_code_block(
                 push_fallback(presentation, fresh_shape_id);
             }
         }
-        "incident" | "postmortem" => {
+        SlideVisualKind::Incident => {
             if let Some(shapes) =
                 super::tech_slides::build_incident_shapes(frame, code, palette, fresh_shape_id)
             {
@@ -6198,7 +6267,7 @@ pub(super) fn emit_visual_code_block(
                 push_fallback(presentation, fresh_shape_id);
             }
         }
-        "adr" => {
+        SlideVisualKind::Adr => {
             if let Some(shapes) =
                 super::tech_slides::build_adr_shapes(frame, code, palette, fresh_shape_id)
             {
@@ -6207,7 +6276,7 @@ pub(super) fn emit_visual_code_block(
                 push_fallback(presentation, fresh_shape_id);
             }
         }
-        "bench" => {
+        SlideVisualKind::Bench => {
             if let Some(shapes) =
                 super::tech_slides::build_bench_shapes(frame, code, palette, fresh_shape_id)
             {
@@ -6215,9 +6284,6 @@ pub(super) fn emit_visual_code_block(
             } else {
                 push_fallback(presentation, fresh_shape_id);
             }
-        }
-        _ => {
-            push_fallback(presentation, fresh_shape_id);
         }
     }
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! In-process LSP provider backed by `sorane-mark` 0.8 (`analyze` + `lint` + `fence_capabilities` + `fence_specs`).
+//! In-process LSP provider backed by `sorane-mark` 0.10.1 (`analyze` + `lint` + `fence_capabilities` + `fence_specs`)
+//! plus host extension fence specs (`sorane-gov-xml`).
 //!
 //! Works identically on native desktop and WASM without spawning an external
 //! `sorane-lsp` process:
@@ -237,9 +238,14 @@ pub fn build_hover_markdown(source: &str, offset: usize) -> Option<(Range<usize>
     for fence in &analysis.fences {
         if (fence.span.start..fence.span.end).contains(&offset) {
             let caps = sorane_mark::fence_capabilities(&fence.info);
+            let ext_spec = ibis_formats::markdown::sorane_mark_bridge::lookup_extension_fence_spec(
+                &fence.language,
+            );
             let kind = if fence.is_visual {
                 "Sorane Visual / Diagram Fence"
-            } else if sorane_mark::lookup_fence_spec(&fence.language).is_some() {
+            } else if sorane_mark::lookup_fence_spec(&fence.language).is_some()
+                || ext_spec.is_some()
+            {
                 "Sorane Visual / Specification Fence"
             } else {
                 "Code Fence"
@@ -251,6 +257,8 @@ pub fn build_hover_markdown(source: &str, offset: usize) -> Option<(Range<usize>
                 if c.produces_svg {
                     md.push_str(" (SVG)");
                 }
+            } else if let Some(ext) = ext_spec {
+                md.push_str(&format!("\n\nExtension provider: `{}`", ext.provider));
             }
             if let Some(spec) = sorane_mark::lookup_fence_spec(&fence.language) {
                 md.push_str("\n\n");
@@ -264,6 +272,15 @@ pub fn build_hover_markdown(source: &str, offset: usize) -> Option<(Range<usize>
                 if !spec.attributes.is_empty() {
                     md.push_str("\n\n**Attributes:**\n");
                     for &(attr, desc) in spec.attributes.iter().take(6) {
+                        md.push_str(&format!("- `{attr}` — {desc}\n"));
+                    }
+                }
+            } else if let Some(ext) = ext_spec {
+                md.push_str("\n\n");
+                md.push_str(ext.summary);
+                if !ext.attributes.is_empty() {
+                    md.push_str("\n\n**Attributes:**\n");
+                    for &(attr, desc) in ext.attributes.iter().take(6) {
                         md.push_str(&format!("- `{attr}` — {desc}\n"));
                     }
                 }
@@ -353,7 +370,24 @@ fn format_fence_spec_docs(spec: &sorane_mark::FenceSpec) -> Option<Documentation
     }))
 }
 
-/// Complete built-in `sorane-mark` 0.5 fence languages (all 184 entries) and per-fence attributes.
+fn format_extension_fence_docs(
+    spec: &ibis_formats::markdown::sorane_mark_bridge::ExtensionFenceSpec,
+) -> Option<Documentation> {
+    let mut md = format!("{}\n\nExtension provider: `{}`", spec.summary, spec.provider);
+    if !spec.attributes.is_empty() {
+        md.push_str("\n\n**Supported attributes:**\n");
+        for &(attr, desc) in spec.attributes.iter().take(8) {
+            md.push_str(&format!("- `{attr}` — {desc}\n"));
+        }
+    }
+    Some(Documentation::MarkupContent(MarkupContent {
+        kind: MarkupKind::Markdown,
+        value: md,
+    }))
+}
+
+/// Complete built-in `sorane-mark` fence languages, host extension fences (`sorane-gov-xml`),
+/// and per-fence attributes.
 /// Always populates `CompletionTextEdit::Edit` so `gpui-kit` replaces the typed prefix cleanly.
 pub fn build_fence_completions(source: &str, offset: usize) -> Vec<CompletionItem> {
     let offset = clamp_char_boundary(source, offset);
@@ -394,20 +428,10 @@ pub fn build_fence_completions(source: &str, offset: usize) -> Vec<CompletionIte
             map.position_at(source, offset),
         );
         let specs = sorane_mark::fence_specs();
-        let mut matches: Vec<&sorane_mark::FenceSpec> = specs
+        let ext_specs = ibis_formats::markdown::sorane_mark_bridge::extension_fence_specs();
+        let mut items: Vec<CompletionItem> = specs
             .iter()
             .filter(|s| prefix_lower.is_empty() || s.language.starts_with(&prefix_lower))
-            .collect();
-        if matches.is_empty() && !prefix_lower.is_empty() {
-            matches = specs
-                .iter()
-                .filter(|s| s.language.contains(&prefix_lower))
-                .collect();
-        }
-        matches.truncate(50);
-
-        return matches
-            .into_iter()
             .map(|spec| {
                 let new_text = if spec.requires_preview {
                     format!("{} preview", spec.language)
@@ -432,14 +456,84 @@ pub fn build_fence_completions(source: &str, offset: usize) -> Vec<CompletionIte
                 }
             })
             .collect();
+        for ext in ext_specs
+            .iter()
+            .filter(|s| prefix_lower.is_empty() || s.language.starts_with(&prefix_lower))
+        {
+            let new_text = ext.language.to_string();
+            let filter_text = new_text
+                .to_ascii_lowercase()
+                .starts_with(&prefix_lower)
+                .then(|| typed_info.to_owned());
+            items.push(CompletionItem {
+                label: new_text.clone(),
+                kind: Some(CompletionItemKind::KEYWORD),
+                detail: Some(ext.summary.to_string()),
+                documentation: format_extension_fence_docs(ext),
+                filter_text,
+                text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                    range: replace_range,
+                    new_text,
+                })),
+                ..Default::default()
+            });
+        }
+        if items.is_empty() && !prefix_lower.is_empty() {
+            for spec in specs.iter().filter(|s| s.language.contains(&prefix_lower)) {
+                let new_text = if spec.requires_preview {
+                    format!("{} preview", spec.language)
+                } else {
+                    spec.language.to_string()
+                };
+                items.push(CompletionItem {
+                    label: new_text.clone(),
+                    kind: Some(CompletionItemKind::KEYWORD),
+                    detail: Some(spec.summary.to_string()),
+                    documentation: format_fence_spec_docs(spec),
+                    filter_text: None,
+                    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                        range: replace_range,
+                        new_text,
+                    })),
+                    ..Default::default()
+                });
+            }
+            for ext in ext_specs
+                .iter()
+                .filter(|s| s.language.contains(&prefix_lower))
+            {
+                let new_text = ext.language.to_string();
+                items.push(CompletionItem {
+                    label: new_text.clone(),
+                    kind: Some(CompletionItemKind::KEYWORD),
+                    detail: Some(ext.summary.to_string()),
+                    documentation: format_extension_fence_docs(ext),
+                    filter_text: None,
+                    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                        range: replace_range,
+                        new_text,
+                    })),
+                    ..Default::default()
+                });
+            }
+        }
+        items.truncate(50);
+        return items;
     }
 
     let Some(lang) = typed_info.split_whitespace().next() else {
         return Vec::new();
     };
-    let Some(spec) = sorane_mark::lookup_fence_spec(lang) else {
-        return Vec::new();
-    };
+    let (requires_preview, attributes): (bool, &[(&str, &str)]) =
+        if let Some(spec) = sorane_mark::lookup_fence_spec(lang) {
+            (spec.requires_preview, spec.attributes)
+        } else if let Some(ext) =
+            ibis_formats::markdown::sorane_mark_bridge::lookup_extension_fence_spec(lang)
+        {
+            (false, ext.attributes)
+        } else {
+            return Vec::new();
+        };
     let ends_with_ws = typed_info.chars().last().is_some_and(char::is_whitespace);
     let (tok_start, tok_prefix) = if ends_with_ws {
         (offset, "")
@@ -460,7 +554,7 @@ pub fn build_fence_completions(source: &str, offset: usize) -> Vec<CompletionIte
     let has_preview = existing_before.split_whitespace().any(|t| t == "preview");
 
     let mut items = Vec::new();
-    if spec.requires_preview
+    if requires_preview
         && !has_preview
         && (tok_prefix_lower.is_empty() || "preview".starts_with(&tok_prefix_lower))
     {
@@ -478,7 +572,7 @@ pub fn build_fence_completions(source: &str, offset: usize) -> Vec<CompletionIte
             ..Default::default()
         });
     }
-    for &(attr, desc) in spec.attributes {
+    for &(attr, desc) in attributes {
         let attr_lower = attr.to_ascii_lowercase();
         if !tok_prefix_lower.is_empty()
             && !attr_lower.starts_with(&tok_prefix_lower)
@@ -815,5 +909,45 @@ graph LR
         let pos = oscal_md.find("oscal").unwrap();
         let (_, hover) = build_hover_markdown(oscal_md, pos).expect("oscal hover");
         assert!(hover.contains("Output:"), "{hover}");
+    }
+
+    #[test]
+    fn v0_10_1_stix_incident_and_gov_xml_extension_lsp_support() {
+        // 1. Built-in STIX 2.1 completion
+        let stix_src = "```sti";
+        let stix_items = build_fence_completions(stix_src, stix_src.len());
+        assert!(
+            stix_items.iter().any(|i| i.label == "stix preview"),
+            "expected stix preview completion, got {stix_items:#?}"
+        );
+
+        // 2. Incident event attributes completion
+        let inc_src = "```incident ";
+        let inc_items = build_fence_completions(inc_src, inc_src.len());
+        assert!(
+            inc_items.iter().any(|i| i.label == "format=events"),
+            "expected format=events attribute completion, got {inc_items:#?}"
+        );
+
+        // 3. Extension fence (sorane-gov-xml) language + attribute completion and hover
+        let gov_src = "```et";
+        let gov_items = build_fence_completions(gov_src, gov_src.len());
+        assert!(
+            gov_items.iter().any(|i| i.label == "etax"),
+            "expected etax extension completion, got {gov_items:#?}"
+        );
+
+        let gov_attr_src = "```gov-xml lay";
+        let gov_attr_items = build_fence_completions(gov_attr_src, gov_attr_src.len());
+        assert!(
+            gov_attr_items.iter().any(|i| i.label == "layout=svg"),
+            "expected layout=svg attribute completion for gov-xml, got {gov_attr_items:#?}"
+        );
+
+        let gov_md = "```etax\n<DATA/>\n```\n";
+        let pos = gov_md.find("etax").unwrap();
+        let (_, hover) = build_hover_markdown(gov_md, pos).expect("etax hover");
+        assert!(hover.contains("sorane-gov-xml"), "{hover}");
+        assert!(hover.contains("layout=table"), "{hover}");
     }
 }

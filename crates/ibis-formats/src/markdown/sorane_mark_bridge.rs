@@ -2,32 +2,38 @@
 // Copyright (c) masanork
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.8.
+//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.10.1 + `sorane-gov-xml` 0.3.0.
 //!
 //! Keeps OOXML roundtrip paths isolated while sharing:
-//! 1. Direct Markdown -> standalone HTML5 rendering (`render_markdown_to_html` via `standalone_html_from_document`).
+//! 1. Direct Markdown -> standalone HTML5 rendering (`render_markdown_to_html` via `Renderer::render_with_extensions` + `GovXmlFenceRenderer` + `standalone_html_from_document`).
 //! 2. Unified publication edition selection (`select_publication_markdown_with_options`, `preprocess_publication_edition`
 //!    using `EditionContainerMode::PreserveAuthoring` and `ResolveOptions::expand_front_matter_vars`).
 //! 3. Host-agnostic asset resolution (`resolve_document_assets` with native `FsAssetResolver` / wasm `MemoryAssetResolver`).
-//! 4. Capability-driven blacklist fence routing (`fence_capabilities`) & structured block IR (`render_fence_blocks`).
+//! 4. Unified declarative fence routing (`fence_routing`) & structured block IR (`render_fence_blocks` + `GovDocument`).
 //! 5. Browser HTML / plain mockup PNG delegation (`render_browser_fence`) with `annotate=true` spec pins.
-//! 6. CriticMarkup extraction, Typst / WebPub manifest export, source map, spec graph/diff, and project config discovery.
+//! 6. CriticMarkup extraction, Typst / WebPub manifest export, Japanese typesetting profiles, source map, spec graph/diff, and project config discovery.
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use base64::Engine as _;
+use sorane_gov_xml::{FormatRegistry as GovXmlRegistry, GovDocument, GovXmlFenceRenderer};
 #[cfg(not(target_family = "wasm"))]
 use sorane_mark::{FsAssetResolver, ThemeTokenSource, discover_project_config};
 use sorane_mark::{
     AssetResolver, ChunkOptions, CriticMarkup, Diagnostic, Heading, HeadingIds, LintOptions,
-    Metadata, RenderOptions, ResolveOptions, StandaloneOptions, Theme, build_spec_graph, chunk,
-    diff_specs, export_ai_markdown, export_typst, extract_critic_markup, fence_capabilities,
-    fix_lint, generate_llms_full_txt_from_exported, generate_llms_txt, generate_webpub_manifest,
-    lint, llms_entry_from_source, render, render_fence, render_fence_blocks,
-    render_fence_blocks_with_theme, render_fence_svg, render_fence_svg_with_theme,
-    render_fence_with_theme, render_with_theme, render_with_theme_pair, resolve_document_assets,
+    Metadata, RenderExtensions, RenderOptions, Renderer, ResolveOptions, StandaloneOptions, Theme,
+    build_spec_graph, chunk, diff_specs, export_ai_markdown, export_typst, extract_critic_markup,
+    fence_capabilities, fix_lint, generate_llms_full_txt_from_exported, generate_llms_txt,
+    generate_webpub_manifest, lint, llms_entry_from_source, lookup_fence_spec, render_fence,
+    render_fence_blocks, render_fence_blocks_with_theme, render_fence_svg,
+    render_fence_svg_with_theme, render_fence_with_theme, resolve_document_assets,
     resolve_markdown, sarif_log, source_map, standalone_html_from_document,
+};
+pub use sorane_mark::typesetting::{
+    Font as TypesettingFont, Grid as TypesettingGrid, Profile as TypesettingProfile,
+    Settings as TypesettingSettings,
 };
 pub use sorane_mark::{
     AiMarkdownDocument, AiMarkdownOptions, AppliedFix, Audience, CriticChange, CriticChangeKind,
@@ -40,6 +46,69 @@ pub use sorane_mark::{
 
 pub(super) const MARKER: &str = "__sorane_mark__";
 pub(super) const LEGACY_BROWSER_MARKER: &str = "__browser_html__";
+
+/// Metadata for an extension-provided Markdown fence (such as `sorane-gov-xml`) shared with
+/// editor LSP completion and hover tooling.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionFenceSpec {
+    pub language: &'static str,
+    pub provider: &'static str,
+    pub summary: &'static str,
+    pub attributes: &'static [(&'static str, &'static str)],
+}
+
+const GOV_XML_FENCE_ATTRS: &[(&str, &str)] = &[
+    ("layout=table", "Render structured metadata and record tables (default)"),
+    ("layout=svg", "Render a summary SVG card"),
+    ("layout=markdown", "Render extracted Markdown summary"),
+    ("layout=source", "Show original XML source only"),
+    ("source=full", "Include collapsible original XML source"),
+];
+
+/// Return metadata specifications for all host-registered extension fences (currently
+/// `sorane-gov-xml` official Japanese XML formats).
+pub fn extension_fence_specs() -> &'static [ExtensionFenceSpec] {
+    static SPECS: OnceLock<Vec<ExtensionFenceSpec>> = OnceLock::new();
+    SPECS.get_or_init(|| {
+        sorane_gov_xml::SUPPORTED_FENCE_LANGUAGES
+            .iter()
+            .map(|&language| ExtensionFenceSpec {
+                language,
+                provider: "sorane-gov-xml",
+                summary: gov_xml_fence_summary(language),
+                attributes: GOV_XML_FENCE_ATTRS,
+            })
+            .collect()
+    })
+}
+
+/// Look up an extension fence specification by language identifier (case-insensitive).
+pub fn lookup_extension_fence_spec(lang: &str) -> Option<&'static ExtensionFenceSpec> {
+    extension_fence_specs()
+        .iter()
+        .find(|spec| spec.language.eq_ignore_ascii_case(lang))
+}
+
+fn gov_xml_fence_summary(lang: &str) -> &'static str {
+    match lang {
+        "gov-xml" => "Japanese official XML auto-detected preview (e-Gov, e-Tax, MOJ, MynaPortal, FHIR, ISO 20022, etc.).",
+        "egov-xml" | "egov-notice" => "e-Gov / Japan Pension Service official notice or application XML preview.",
+        "etax" => "NTA e-Tax national tax filing XML preview.",
+        "eltax" => "eLTAX local tax filing XML preview.",
+        "tax-deduction" | "kojo-xml" => "NTA electronic tax deduction certificate & payment report XML (TEG/HSZ) preview.",
+        "moj-touki" | "touki-xml" => "MOJ online registration & deposit (登記・供託) XML preview.",
+        "myna-xml" => "MynaPortal HL7 CDA health checkup / medical expense / e-prescription XML preview.",
+        "fhir-xml" | "jp-fhir" => "HL7 FHIR R4 / JP Core clinical XML document preview.",
+        "jp-pint" => "JP PINT / UBL 2.1 Invoice & CreditNote XML preview.",
+        "jma-xml" => "Japan Meteorological Agency (JMA) disaster prevention XML preview.",
+        "l-alert" => "L-Alert / Public Information Commons EDXL XML preview.",
+        "egov-law-xml" | "law-xml" => "e-Gov standard Japanese law XML (<Law> / <LawFullText>) preview.",
+        "jpo-xml" => "Japan Patent Office (JPO) / WIPO ST.96 & ST.36 patent XML preview.",
+        "iso20022" | "zengin-xml" => "ISO 20022 / Zengin EDI (ZEDI) financial XML preview.",
+        "cals-xml" => "MLIT/MAFF/municipal CALS/EC electronic delivery XML preview.",
+        _ => "Official XML document preview via sorane-gov-xml.",
+    }
+}
 
 /// In-memory [`AssetResolver`] for Wasm/virtual callers without filesystem access.
 #[allow(dead_code)]
@@ -98,7 +167,8 @@ pub struct MarkdownHtmlOutput {
 /// Render Markdown directly to a standalone HTML5 page using `sorane-mark` (`HeadingIds::Docs`).
 ///
 /// Resolves `design_system` front matter (`tokens.yaml`) and local `vars_file` / `::: include`
-/// assets via `resolve_document_assets`, maps front matter page setup onto
+/// assets via `resolve_document_assets`, attaches extension fence renderers (`GovXmlFenceRenderer`)
+/// through `RenderExtensions`, maps front matter page/typography/typesetting setup onto
 /// [`StandaloneOptions::from_metadata`], and wraps the rendered document using
 /// `sorane_mark::standalone_html_from_document`.
 pub fn render_markdown_to_html(
@@ -120,25 +190,19 @@ pub fn render_markdown_to_html(
     };
 
     let theme = load_theme_for_source(source, opts.base_dir, opts.system_design_systems_dir);
-    let (doc, stylesheet) = match theme.as_ref() {
-        Some(t) => {
-            let themed = render_with_theme(source, &render_opts, t)
-                .map_err(|e| crate::Error::new(e.to_string()))?;
-            (themed.document, Some(themed.stylesheet))
-        }
-        None if opts.dual_theme => {
-            let light = Theme::light();
-            let dark = Theme::dark();
-            let themed = render_with_theme_pair(source, &render_opts, &light, &dark)
-                .map_err(|e| crate::Error::new(e.to_string()))?;
-            (themed.document, Some(themed.stylesheet))
-        }
-        None => {
-            let doc =
-                render(source, &render_opts).map_err(|e| crate::Error::new(e.to_string()))?;
-            (doc, None)
-        }
+    let light = Theme::light();
+    let dark = Theme::dark();
+    let renderer = match theme.as_ref() {
+        Some(t) => Renderer::with_options(&render_opts).theme(t),
+        None if opts.dual_theme => Renderer::with_options(&render_opts).theme_pair(&light, &dark),
+        None => Renderer::with_options(&render_opts),
     };
+    let mut extensions = RenderExtensions::new().after_builtin(GovXmlFenceRenderer::new());
+    let rendered = renderer
+        .render_with_extensions(source, &mut extensions)
+        .map_err(|e| crate::Error::new(e.to_string()))?;
+    let doc = rendered.document;
+    let stylesheet = rendered.stylesheet;
 
     let mut standalone = doc
         .metadata
@@ -1202,10 +1266,10 @@ pub(super) fn render_browser_fence(
     let png = extract_embedded_png(&rendered)
         .ok_or_else(|| "Browser mockup did not produce a PNG image.".to_owned())?;
     let (w, h) = png_dimensions_from_ihdr(&png).unwrap_or_else(|| {
-        let width = fence_attr_value(&cleaned_info, "width")
+        let width = super::fence_routing::fence_attr_value(&cleaned_info, "width")
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(720);
-        let height = fence_attr_value(&cleaned_info, "height")
+        let height = super::fence_routing::fence_attr_value(&cleaned_info, "height")
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(480);
         (width, height)
@@ -1213,165 +1277,67 @@ pub(super) fn render_browser_fence(
     Ok((png, w, h))
 }
 
-fn fence_attr_value<'a>(info: &'a str, key: &str) -> Option<&'a str> {
-    let rest = info.trim_start();
-    let first_ws = rest.find(char::is_whitespace)?;
-    let mut s = rest[first_ws..].trim_start();
-    while !s.is_empty() {
-        let eq_or_ws = s.find(|c: char| c.is_whitespace() || c == '=');
-        let tok_end = match eq_or_ws {
-            Some(pos) if s.as_bytes()[pos] == b'=' => {
-                let after_eq = &s[pos + 1..];
-                if let Some(q) = after_eq.as_bytes().first().filter(|&&b| b == b'"' || b == b'\'') {
-                    let quote = *q as char;
-                    match after_eq[1..].find(quote) {
-                        Some(end_q) => pos + 1 + 1 + end_q + 1,
-                        None => s.len(),
-                    }
-                } else {
-                    match after_eq.find(char::is_whitespace) {
-                        Some(ws) => pos + 1 + ws,
-                        None => s.len(),
-                    }
-                }
-            }
-            Some(ws) => ws,
-            None => s.len(),
-        };
-        let token = &s[..tok_end];
-        if let Some(val) = token.strip_prefix(key).and_then(|tail| tail.strip_prefix('=')) {
-            return Some(val.trim_matches(['"', '\'']));
-        }
-        s = s[tok_end..].trim_start();
-    }
-    None
-}
-
-/// Explicit OOXML-native exception blacklist: fences owned by `soraneDocs` native renderers
-/// (OMML math, native OOXML charts, Mermaid, raw SVG, BPMN, policy/sheet/timeline/annotated-image
-/// cards, legacy Word bibliography, CSV/TSV tables, link cards, design specs, spec blocks,
-/// standards blocks, and PPTX-native editable `packet`/`bitfield` AutoShapes).
-pub(super) fn is_ooxml_native_fence(lang: &str, is_document: bool) -> bool {
-    let lower = lang.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "math"
-            | "latex"
-            | "tex"
-            | "chart"
-            | "mermaid"
-            | "svg"
-            | "bpmn"
-            | "bpmn-yaml"
-            | "policy"
-            | "policy-list"
-            | "policy-refs"
-            | "sheet"
-            | "overview-sheet"
-            | "policy-sheet"
-            | "era-timeline"
-            | "policy-timeline"
-            | "annotated-image"
-            | "callout-image"
-            | "word-bibliography"
-            | "csv"
-            | "tsv"
-            | "link"
-            | "url"
-            | "browser"
-            | "window"
-            | "plantuml"
-            | "puml"
-    ) {
-        return true;
-    }
-    if !is_document && matches!(lower.as_str(), "packet" | "bitfield" | "tree" | "filetree" | "c4" | "arch") {
-        return true;
-    }
-    super::design_spec::is_spec(&lower)
-        || (is_document && super::spec_blocks::is_docx_spec_table_block(&lower))
-        || super::standards::is_standards_table_block(&lower)
-}
-
-/// Fences delegated to `sorane_mark::render_fence_svg`, computed dynamically from
-/// `sorane_mark::fence_capabilities` minus the explicit OOXML-native exception blacklist.
+#[cfg(test)]
 pub(super) fn is_delegated_svg_fence(info: &str, is_document: bool) -> bool {
-    let Some(lang) = info.split_whitespace().next() else {
-        return false;
-    };
-    if is_ooxml_native_fence(lang, is_document) {
-        return false;
-    }
-    fence_capabilities(info).is_some_and(|c| c.is_enabled && c.produces_svg)
+    super::fence_routing::is_delegated_svg_fence(info, is_document)
 }
 
-/// Fences rendered via `sorane_mark::render_fence_blocks` into native DOCX blocks
-/// (structured tables, headings, paragraphs, lists, callouts, code, SVG).
+#[cfg(test)]
 pub(super) fn is_delegated_docx_spec_fence(info: &str) -> bool {
-    let Some(lang) = info.split_whitespace().next() else {
-        return false;
-    };
-    if is_ooxml_native_fence(lang, true) {
-        return false;
-    }
-    if matches!(fence_attr_value(info, "layout"), Some("source" | "json")) {
-        return false;
-    }
-    let Some(caps) = fence_capabilities(info) else {
-        return false;
-    };
-    if !caps.is_enabled || caps.produces_svg || caps.output_kind != FenceOutputKind::StructuredBlocks
-    {
-        return false;
-    }
-    // Keep bare `openapi` / `json-schema` / `sql-ddl` / `graphql` / `protobuf` on their native
-    // handlers above; only `preview` or explicitly non-native structured fences delegate here.
-    !matches!(lang, "prompt" | "vtt" | "webvtt" | "srt" | "typst")
+    super::fence_routing::is_delegated_docx_spec_fence(info)
 }
 
-/// All fences recognized by `sorane-mark` or OOXML-native dialect handlers (used by `guard.rs`).
-/// Plain code fences like ```` ```json ```` or ```` ```yaml ```` without `preview`/`diagram` return `false`
-/// because `fence_capabilities("json")` is `None`.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(super) fn is_dialect_fence(info: &str) -> bool {
-    let Some(lang) = info.split_whitespace().next() else {
-        return false;
-    };
-    if is_ooxml_native_fence(lang, true) {
-        return true;
+    super::fence_routing::is_dialect_fence(info)
+}
+
+fn supports_table_layout(lang: &str) -> bool {
+    lookup_fence_spec(lang).is_some_and(|spec| {
+        spec.attributes
+            .iter()
+            .any(|&(attr, _)| attr == "layout=table")
+    })
+}
+
+fn replace_layout_attr_with_table(info: &str) -> String {
+    let mut tokens = Vec::new();
+    let mut replaced = false;
+    for (idx, tok) in info.split_whitespace().enumerate() {
+        if idx > 0
+            && let Some((k, _)) = tok.split_once('=')
+            && k.eq_ignore_ascii_case("layout")
+        {
+            if !replaced {
+                tokens.push("layout=table");
+                replaced = true;
+            }
+            continue;
+        }
+        tokens.push(tok);
     }
-    fence_capabilities(info).is_some_and(|c| c.is_enabled)
+    if !replaced {
+        tokens.push("layout=table");
+    }
+    tokens.join(" ")
 }
 
 /// Render a recognized specification/compliance/legal/diff/terminal fence via
 /// `sorane_mark::render_fence_blocks` into structured [`FenceBlockDocument`] IR without HTML scraping.
+///
+/// Automatically selects `layout=table` for DOCX when the author omitted `layout=` and
+/// `sorane_mark::lookup_fence_spec` advertises `layout=table` support.
 pub(super) fn render_fence_blocks_for_docx(
     info: &str,
     content: &str,
     theme: Option<&Theme>,
 ) -> Option<FenceBlockDocument> {
-    let lang = info.split_whitespace().next()?;
-    let force_table = matches!(
-        lang,
-        "akoma-ntoso"
-            | "akn"
-            | "egov-law"
-            | "law-provision"
-            | "github-actions"
-            | "docker-compose"
-            | "compose"
-            | "cyclonedx"
-            | "sbom"
-            | "spdx"
-            | "sarif"
-            | "openvex"
-            | "vex"
-            | "har"
-            | "jwt"
-            | "jwks"
-            | "cron"
-            | "crontab"
-    ) && fence_attr_value(info, "layout").is_none();
+    let lang = super::fence_routing::fence_language(info);
+    if lang.is_empty() {
+        return None;
+    }
+    let force_table = super::fence_routing::fence_attr_value(info, "layout").is_none()
+        && supports_table_layout(lang);
 
     let effective_info: std::borrow::Cow<'_, str> = if force_table {
         std::borrow::Cow::Owned(format!("{} layout=table", info.trim()))
@@ -1382,6 +1348,22 @@ pub(super) fn render_fence_blocks_for_docx(
     let result = match theme {
         Some(t) => render_fence_blocks_with_theme(content, &effective_info, t),
         None => render_fence_blocks(content, &effective_info),
+    }?;
+    let doc = result.ok()?;
+    (!doc.blocks.is_empty()).then_some(doc)
+}
+
+/// Render the companion table blocks for a dual-mode SVG+table fence (such as
+/// `incident format=events layout=diagram table=true`) by switching `layout=` to `layout=table`.
+pub(super) fn render_fence_table_companion_for_docx(
+    info: &str,
+    content: &str,
+    theme: Option<&Theme>,
+) -> Option<FenceBlockDocument> {
+    let table_info = replace_layout_attr_with_table(info);
+    let result = match theme {
+        Some(t) => render_fence_blocks_with_theme(content, &table_info, t),
+        None => render_fence_blocks(content, &table_info),
     }?;
     let doc = result.ok()?;
     (!doc.blocks.is_empty()).then_some(doc)
@@ -1403,6 +1385,172 @@ pub(super) fn render_svg_fence(
         .map_or(fence_svg.svg.as_str(), |idx| &fence_svg.svg[idx..]);
     let (w, h) = super::parse_svg_dimensions(svg_tag);
     Some((fence_svg.svg.into_bytes(), w, h))
+}
+
+fn plain_fence_cell(text: impl Into<String>, is_header: bool) -> FenceTableCell {
+    let text = text.into();
+    let inlines = if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![FenceInline::Text { text: text.clone() }]
+    };
+    FenceTableCell {
+        inlines,
+        text,
+        colspan: 1,
+        rowspan: 1,
+        is_header,
+    }
+}
+
+fn gov_document_to_fence_blocks(lang: &str, doc: &GovDocument) -> FenceBlockDocument {
+    let mut blocks = Vec::new();
+    let kind_label = doc.kind.label();
+    let heading = if doc.title.trim().is_empty() {
+        kind_label.to_owned()
+    } else if doc.title == kind_label {
+        doc.title.clone()
+    } else {
+        format!("{} — {}", doc.title, kind_label)
+    };
+    blocks.push(FenceBlock::Heading {
+        level: 3,
+        text: heading,
+    });
+
+    if !doc.metadata.is_empty() {
+        let headers = vec![
+            plain_fence_cell("項目", true),
+            plain_fence_cell("値", true),
+        ];
+        let rows = doc
+            .metadata
+            .iter()
+            .map(|kv| {
+                vec![
+                    plain_fence_cell(&kv.label, false),
+                    plain_fence_cell(&kv.value, false),
+                ]
+            })
+            .collect();
+        blocks.push(FenceBlock::Table {
+            caption: None,
+            headers,
+            rows,
+        });
+    }
+
+    for section in &doc.sections {
+        if section.headers.is_empty() && section.rows.is_empty() {
+            continue;
+        }
+        let headers = section
+            .headers
+            .iter()
+            .map(|h| plain_fence_cell(h, true))
+            .collect();
+        let rows = section
+            .rows
+            .iter()
+            .map(|row| row.iter().map(|c| plain_fence_cell(c, false)).collect())
+            .collect();
+        blocks.push(FenceBlock::Table {
+            caption: (!section.title.trim().is_empty()).then(|| section.title.clone()),
+            headers,
+            rows,
+        });
+    }
+
+    if !doc.fields.is_empty() {
+        let headers = vec![
+            plain_fence_cell("項目パス", true),
+            plain_fence_cell("値", true),
+        ];
+        let rows = doc
+            .fields
+            .iter()
+            .take(200)
+            .map(|f| {
+                vec![
+                    plain_fence_cell(&f.path, false),
+                    plain_fence_cell(&f.value, false),
+                ]
+            })
+            .collect();
+        blocks.push(FenceBlock::Table {
+            caption: Some("XML 項目".to_owned()),
+            headers,
+            rows,
+        });
+    }
+
+    if !doc.signatures.is_empty() {
+        let items = doc
+            .signatures
+            .iter()
+            .map(|sig| {
+                let mut parts = Vec::new();
+                if let Some(cert) = sig.x509_cert.as_ref() {
+                    if let Some(cn) = cert.subject_cn.as_deref() {
+                        parts.push(cn.to_owned());
+                    }
+                    if let Some(ca) = cert.authority_hint.as_deref() {
+                        parts.push(format!("({ca})"));
+                    }
+                } else if let Some(subj) = sig.x509_subject_name.as_deref() {
+                    parts.push(subj.to_owned());
+                }
+                if let Some(ts) = sig.xades_signing_time.as_deref() {
+                    parts.push(format!("署名時刻: {ts}"));
+                }
+                if parts.is_empty() {
+                    parts.push("XMLDSig 署名要素あり（暗号検証未実施）".to_owned());
+                }
+                vec![FenceInline::Text {
+                    text: parts.join(" "),
+                }]
+            })
+            .collect();
+        blocks.push(FenceBlock::Callout {
+            kind: "note".to_owned(),
+            title: Some(format!("電子署名メタデータ ({} 件)", doc.signatures.len())),
+            blocks: vec![FenceBlock::List {
+                ordered: false,
+                items,
+            }],
+        });
+    }
+
+    FenceBlockDocument {
+        canonical: lang.to_ascii_lowercase(),
+        output_kind: FenceOutputKind::StructuredBlocks,
+        blocks,
+    }
+}
+
+/// Inspect a `sorane-gov-xml` fenced block into structured [`FenceBlockDocument`] IR for DOCX.
+pub(super) fn render_gov_xml_fence_blocks_for_docx(
+    info: &str,
+    content: &str,
+) -> Option<FenceBlockDocument> {
+    let lang = super::fence_routing::fence_language(info).to_ascii_lowercase();
+    let doc = GovXmlRegistry::default_builtin()
+        .inspect_for_fence(&lang, content.as_bytes())
+        .ok()?;
+    let fence_doc = gov_document_to_fence_blocks(&lang, &doc);
+    (!fence_doc.blocks.is_empty()).then_some(fence_doc)
+}
+
+/// Render a `sorane-gov-xml` fenced block (`layout=svg`) into an embedded SVG summary card.
+pub(super) fn render_gov_xml_svg_fence(info: &str, content: &str) -> Option<(Vec<u8>, u32, u32)> {
+    let lang = super::fence_routing::fence_language(info).to_ascii_lowercase();
+    let doc = GovXmlRegistry::default_builtin()
+        .inspect_for_fence(&lang, content.as_bytes())
+        .ok()?;
+    let svg = doc.to_summary_svg();
+    let svg_tag = svg.find("<svg").map_or(svg.as_str(), |idx| &svg[idx..]);
+    let (w, h) = super::parse_svg_dimensions(svg_tag);
+    Some((svg.into_bytes(), w, h))
 }
 
 #[cfg(test)]
@@ -3222,5 +3370,177 @@ writing_mode: tategaki
         // 7. JSON Schema helper
         let schema_str = super::json_schema_json("config").unwrap();
         assert!(schema_str.contains("https://json-schema.org/draft/2020-12/schema"));
+    }
+
+    #[test]
+    fn sorane_mark_0_10_1_and_gov_xml_fence_integration_suite() {
+        // 1. STIX 2.1 preview in HTML export and native DOCX tables
+        let stix_md = r#"# Threat Intel
+
+```stix preview
+{
+  "type": "bundle",
+  "id": "bundle--11111111-1111-4111-8111-111111111111",
+  "objects": [
+    {
+      "type": "indicator",
+      "spec_version": "2.1",
+      "id": "indicator--22222222-2222-4222-8222-222222222222",
+      "created": "2026-12-20T00:00:00Z",
+      "modified": "2026-12-20T00:00:00Z",
+      "name": "Suspicious Beacon",
+      "pattern": "[ipv4-addr:value = '198.51.100.42']",
+      "pattern_type": "stix",
+      "valid_from": "2026-12-20T00:00:00Z"
+    }
+  ]
+}
+```
+"#;
+        let stix_html =
+            render_markdown_to_html(stix_md, &MarkdownHtmlOptions::default()).unwrap();
+        assert!(stix_html.diagnostics.is_empty(), "{:?}", stix_html.diagnostics);
+        assert!(stix_html.html.contains("Suspicious Beacon"), "{}", stix_html.html);
+
+        let stix_docx = super::super::open_markdown(stix_md.as_bytes().to_vec()).unwrap();
+        let stix_flow = stix_docx.presentation.flow.as_deref().unwrap();
+        assert!(
+            stix_flow
+                .body
+                .iter()
+                .any(|b| matches!(b, ibis_doc_model::Block::Table(_))),
+            "expected native DOCX table for stix preview"
+        );
+        let stix_text: String = ibis_doc_model::flow_command::all_paragraphs(stix_flow)
+            .into_iter()
+            .map(|p| p.text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(stix_text.contains("Suspicious Beacon"), "{stix_text}");
+
+        // 2. Incident event timeline (SVG + companion table) coexisting with legacy incident card
+        let incident_md = r#"# Incident Analysis
+
+```incident format=events layout=diagram table=true lang=ja
+title: API 障害タイムライン
+events:
+  - id: E1
+    time: "2026-12-21T09:00:00Z"
+    system: Edge
+    phase: Detection
+    summary: 5xx 急増を検知
+  - id: E2
+    time: "2026-12-21T09:15:00Z"
+    system: API
+    phase: Mitigation
+    summary: 切り戻しを実施
+```
+
+```incident
+id: INC-101
+title: Cache Saturation
+severity: SEV-2
+```
+"#;
+        let inc_html =
+            render_markdown_to_html(incident_md, &MarkdownHtmlOptions::default()).unwrap();
+        assert!(inc_html.html.contains("5xx 急増を検知"), "{}", inc_html.html);
+        assert!(
+            inc_html.html.contains("data:image/svg+xml;base64,") || inc_html.html.contains("<svg"),
+            "expected timeline SVG in HTML:\n{}",
+            inc_html.html
+        );
+
+        let inc_docx = super::super::open_markdown(incident_md.as_bytes().to_vec()).unwrap();
+        let inc_flow = inc_docx.presentation.flow.as_deref().unwrap();
+        let svg_count = inc_docx
+            .presentation
+            .media
+            .iter()
+            .filter(|m| matches!(m.format, ibis_doc_model::MediaFormat::Svg))
+            .count();
+        assert_eq!(svg_count, 1, "expected 1 SVG diagram from incident layout=diagram");
+        let table_count = inc_flow
+            .body
+            .iter()
+            .filter(|b| matches!(b, ibis_doc_model::Block::Table(_)))
+            .count();
+        assert!(
+            table_count >= 2,
+            "expected companion event table + legacy incident card table, got {table_count}"
+        );
+        let inc_text: String = ibis_doc_model::flow_command::all_paragraphs(inc_flow)
+            .into_iter()
+            .map(|p| p.text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(inc_text.contains("5xx 急増を検知"), "{inc_text}");
+        assert!(inc_text.contains("INC-101"), "{inc_text}");
+
+        // 3. sorane-gov-xml 0.3.0 fences in HTML export (RenderExtensions) and DOCX (table + SVG roundtrip)
+        let gov_xml_md = r#"---
+title: 公文書 XML プレビュー
+typesetting:
+  profile: jp-government
+---
+
+# 申告書
+
+```etax
+<?xml version="1.0" encoding="UTF-8"?>
+<DATA xmlns="http://xml.e-tax.nta.go.jp/XSD/shotoku">
+  <IT><ZEIMUSHO>麹町税務署</ZEIMUSHO></IT>
+</DATA>
+```
+
+```gov-xml layout=svg
+<?xml version="1.0" encoding="UTF-8"?>
+<DATA xmlns="http://xml.e-tax.nta.go.jp/XSD/shotoku">
+  <IT><ZEIMUSHO>品川税務署</ZEIMUSHO></IT>
+</DATA>
+```
+"#;
+        let gov_html =
+            render_markdown_to_html(gov_xml_md, &MarkdownHtmlOptions::default()).unwrap();
+        assert!(gov_html.diagnostics.is_empty(), "{:?}", gov_html.diagnostics);
+        assert!(gov_html.html.contains("麹町税務署"), "{}", gov_html.html);
+        assert!(
+            gov_html.html.contains("sorane.typesetting")
+                && gov_html.html.contains("jp-government"),
+            "expected typesetting profile metadata in HTML:\n{}",
+            gov_html.html
+        );
+
+        let gov_docx = super::super::open_markdown(gov_xml_md.as_bytes().to_vec()).unwrap();
+        let gov_flow = gov_docx.presentation.flow.as_deref().unwrap();
+        assert!(
+            gov_flow
+                .body
+                .iter()
+                .any(|b| matches!(b, ibis_doc_model::Block::Table(_))),
+            "expected native DOCX table for etax fence"
+        );
+        let gov_svg_count = gov_docx
+            .presentation
+            .media
+            .iter()
+            .filter(|m| matches!(m.format, ibis_doc_model::MediaFormat::Svg))
+            .count();
+        assert_eq!(gov_svg_count, 1, "expected 1 summary SVG for gov-xml layout=svg");
+        let gov_text: String = ibis_doc_model::flow_command::all_paragraphs(gov_flow)
+            .into_iter()
+            .map(|p| p.text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(gov_text.contains("麹町税務署"), "{gov_text}");
+
+        // Lossless round-trip of the SVG gov-xml fence through DOCX
+        let saved = gov_docx
+            .source
+            .save(&gov_docx.presentation, crate::SaveOptions::default())
+            .unwrap();
+        let exported = super::super::export_docx_to_markdown(&saved).unwrap();
+        assert!(exported.contains("```gov-xml layout=svg"), "{exported}");
+        assert!(exported.contains("品川税務署"), "{exported}");
     }
 }

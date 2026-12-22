@@ -1495,18 +1495,7 @@ pub(super) fn parse_blocks_at_quote_depth(
             } else {
                 content_lines.join("\n")
             };
-            if ctx.target == MarkdownTarget::Document
-                && lang == "policy-refs"
-                && try_push_policy_refs_blocks(&content, fence_info, ctx, &mut blocks)
-            {
-                continue;
-            }
-            if ctx.target == MarkdownTarget::Document
-                && try_push_sorane_mark_spec_blocks(&content, fence_info, ctx, &mut blocks)
-            {
-                continue;
-            }
-            blocks.push(build_fenced_block(&lang, fence_info, &content, ctx)?);
+            push_fenced_block(fence_info, &content, ctx, &mut blocks)?;
             continue;
         }
 

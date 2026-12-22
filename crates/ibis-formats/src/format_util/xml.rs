@@ -4,8 +4,10 @@
 
 use std::borrow::Cow;
 
-use sorane_format_kit::decode_text_auto;
-use sorane_gov_xml::xml_util;
+use sorane_gov_xml::{
+    DoctypePolicy, GovXmlError, XmlParseOptions, looks_like_xml as gov_looks_like_xml,
+    parse_xml_with_options, sniff_head, xml_util,
+};
 
 use crate::Error;
 
@@ -13,21 +15,12 @@ pub(crate) const DEFAULT_MAX_XML_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) const DEFAULT_MAX_XML_NODES: u32 = 2_000_000;
 
 pub(crate) fn looks_like_xml(data: &[u8]) -> bool {
-    let head = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
-    head.iter()
-        .copied()
-        .find(|b| !b.is_ascii_whitespace())
-        .is_some_and(|b| b == b'<')
+    gov_looks_like_xml(data)
 }
 
-/// Decode XML using its BOM or declaration, with legacy ISO-2022-JP auto-detection.
+/// Decode XML using its BOM or declaration, with UTF-16 and legacy ISO-2022-JP/CP932 auto-detection.
 pub(crate) fn decode_xml_bytes(data: &[u8]) -> String {
     let mut text = xml_util::decode_xml_bytes(data);
-    // An undeclared ISO-2022-JP stream is also valid UTF-8 until its escape sequences
-    // are interpreted. Preserve the existing preview fallback for those streams.
-    if text.contains('\u{1b}') && std::str::from_utf8(data).is_ok() {
-        text = decode_text_auto(data);
-    }
     let bom_bytes = text.len() - text.trim_start_matches('\u{feff}').len();
     text.drain(..bom_bytes);
     text
@@ -35,8 +28,10 @@ pub(crate) fn decode_xml_bytes(data: &[u8]) -> String {
 
 /// Decode at most `max_bytes` prefix for fast format sniffing without decoding multi-megabyte bodies.
 pub(crate) fn xml_sniff_head(data: &[u8], max_bytes: usize) -> String {
-    let slice = &data[..data.len().min(max_bytes)];
-    decode_xml_bytes(slice)
+    let mut text = sniff_head(data, max_bytes);
+    let bom_bytes = text.len() - text.trim_start_matches('\u{feff}').len();
+    text.drain(..bom_bytes);
+    text
 }
 
 /// Strip an external-only DOCTYPE before parsing formats that allow one.
@@ -51,20 +46,14 @@ pub(crate) fn parse_xml_bounded<'a>(
     max_bytes: usize,
     nodes_limit: u32,
 ) -> Result<roxmltree::Document<'a>, Error> {
-    if text.len() > max_bytes {
-        return Err(Error::new(format!(
-            "{label} exceeds maximum size ({max_bytes} bytes)"
-        )));
-    }
-    roxmltree::Document::parse_with_options(
-        text,
-        roxmltree::ParsingOptions {
-            allow_dtd: false,
-            nodes_limit,
-            ..Default::default()
-        },
-    )
-    .map_err(|e| Error::new(format!("Invalid {label}: {e}")))
+    let opts = XmlParseOptions::new(max_bytes, nodes_limit)
+        .with_doctype_policy(DoctypePolicy::RejectAll);
+    parse_xml_with_options(text, opts).map_err(|err| match err {
+        GovXmlError::SizeLimit(_) => {
+            Error::new(format!("{label} exceeds maximum size ({max_bytes} bytes)"))
+        }
+        other => Error::new(format!("Invalid {label}: {other}")),
+    })
 }
 
 /// Collect and whitespace-normalize all descendant text nodes of an XML element.
@@ -86,7 +75,9 @@ pub(crate) fn collect_xml_text(node: roxmltree::Node<'_, '_>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_xml_bytes, parse_xml_bounded, strip_external_doctype};
+    use super::{
+        decode_xml_bytes, looks_like_xml, parse_xml_bounded, strip_external_doctype, xml_sniff_head,
+    };
 
     #[test]
     fn decodes_declared_cp932_and_undeclared_iso_2022_jp() {
@@ -100,6 +91,21 @@ mod tests {
         let (encoded, _, errors) = encoding_rs::ISO_2022_JP.encode(undeclared);
         assert!(!errors);
         assert_eq!(decode_xml_bytes(&encoded), undeclared);
+    }
+
+    #[test]
+    fn sniffs_utf16_and_utf8_char_boundaries_safely() {
+        let mut utf16le = vec![0xFF, 0xFE];
+        for unit in "<文書>test</文書>".encode_utf16() {
+            utf16le.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert!(looks_like_xml(&utf16le));
+        assert!(xml_sniff_head(&utf16le, 8).starts_with("<文書>"));
+
+        let utf8 = "<文書>日本語</文書>".as_bytes();
+        // Cut right inside a multi-byte UTF-8 sequence — must not fall back to Shift_JIS gibberish.
+        let head = xml_sniff_head(utf8, 5);
+        assert!(head.starts_with("<文"), "unexpected head: {head:?}");
     }
 
     #[test]
