@@ -403,6 +403,22 @@ mod tests {
         assert!(is_dialect_fence("gov-xml"));
         assert!(is_dialect_fence("fhir-xml"));
         assert!(is_dialect_fence("iso20022"));
+        assert_eq!(
+            classify_fence("moj-map", MarkdownTarget::Document),
+            FenceRoute::GovXml { svg_mode: false }
+        );
+        assert_eq!(
+            classify_fence("chizu-xml layout=svg", MarkdownTarget::Presentation),
+            FenceRoute::GovXml { svg_mode: true }
+        );
+        assert_eq!(
+            classify_fence("edinet-xbrl", MarkdownTarget::Document),
+            FenceRoute::GovXml { svg_mode: false }
+        );
+        assert!(is_dialect_fence("moj-map"));
+        assert!(is_dialect_fence("chizu-xml"));
+        assert!(is_dialect_fence("edinet-xbrl"));
+        assert!(is_dialect_fence("xbrl-xml"));
     }
 
     #[test]
