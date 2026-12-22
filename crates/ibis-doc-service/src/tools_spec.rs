@@ -1310,7 +1310,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_export_ai_markdown",
-            description: "Export edition-selected, fence-expanded, layout-normalized AI-Ready Markdown with token estimation (via sorane-mark 0.10.1), either writing output_path or returning markdown directly.",
+            description: "Export edition-selected, fence-expanded, layout-normalized AI-Ready Markdown with token estimation (via sorane-mark 0.10.2), either writing output_path or returning markdown directly.",
             access: Access::File,
             returns_content: true,
             schema: &|| {
@@ -1355,7 +1355,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_export_typst",
-            description: "Export a Markdown document to pure-Rust Typst (.typ) source via sorane-mark 0.10.1.",
+            description: "Export a Markdown document to pure-Rust Typst (.typ) source via sorane-mark 0.10.2.",
             access: Access::File,
             returns_content: true,
             schema: &|| {
@@ -1372,7 +1372,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_export_webpub_manifest",
-            description: "Generate a W3C / Vivliostyle Web Publication Manifest (publication.json) populated from Markdown front matter metadata via sorane-mark 0.10.1.",
+            description: "Generate a W3C / Vivliostyle Web Publication Manifest (publication.json) populated from Markdown front matter metadata via sorane-mark 0.10.2.",
             access: Access::File,
             returns_content: true,
             schema: &|| {

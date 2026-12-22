@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! In-process LSP provider backed by `sorane-mark` 0.10.1 (`analyze` + `lint` + `fence_capabilities` + `fence_specs`)
+//! In-process LSP provider backed by `sorane-mark` 0.10.2 (`analyze` + `lint` + `fence_capabilities` + `fence_specs`)
 //! plus host extension fence specs (`sorane-gov-xml`).
 //!
 //! Works identically on native desktop and WASM without spawning an external
@@ -949,5 +949,17 @@ graph LR
         let (_, hover) = build_hover_markdown(gov_md, pos).expect("etax hover");
         assert!(hover.contains("sorane-gov-xml"), "{hover}");
         assert!(hover.contains("layout=table"), "{hover}");
+
+        // 4. sorane-gov-xml 0.4.0 newly added fences auto-discovered via extension_fence_specs()
+        let map_src = "```moj-m";
+        let map_items = build_fence_completions(map_src, map_src.len());
+        assert!(
+            map_items.iter().any(|i| i.label == "moj-map"),
+            "expected moj-map completion, got {map_items:#?}"
+        );
+        let xbrl_md = "```edinet-xbrl\n<xbrli:xbrl/>\n```\n";
+        let xbrl_pos = xbrl_md.find("edinet-xbrl").unwrap();
+        let (_, xbrl_hover) = build_hover_markdown(xbrl_md, xbrl_pos).expect("edinet-xbrl hover");
+        assert!(xbrl_hover.contains("EDINET"), "{xbrl_hover}");
     }
 }

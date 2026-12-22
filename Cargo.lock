@@ -18566,9 +18566,9 @@ dependencies = [
 
 [[package]]
 name = "sorane-gov-xml"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2fab8e3780dda52788fc2585b0e3898d9ae98f2ca027498fb322ee8e80b91e52"
+checksum = "417d6268a71bdaa72cb30dee0f99c32b418e4ed0c015dfb07a5e9c403370d2e8"
 dependencies = [
  "encoding_rs",
  "roxmltree 0.21.1",
@@ -18614,9 +18614,9 @@ dependencies = [
 
 [[package]]
 name = "sorane-mark"
-version = "0.10.1"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a6cda2a8fa2846aab88164393b8f4c69acc19486505395871f736b851f1ffbf"
+checksum = "049f3d5a1cde8665168fe6a783f2d6f634856f625fbda6210413008ca83e12f8"
 dependencies = [
  "abnf",
  "base64 0.23.1",

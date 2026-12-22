@@ -2,7 +2,7 @@
 // Copyright (c) masanork
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.10.1 + `sorane-gov-xml` 0.3.0.
+//! Integration bridge between `soraneDocs` and crates.io `sorane-mark` 0.10.2 + `sorane-gov-xml` 0.4.0.
 //!
 //! Keeps OOXML roundtrip paths isolated while sharing:
 //! 1. Direct Markdown -> standalone HTML5 rendering (`render_markdown_to_html` via `Renderer::render_with_extensions` + `GovXmlFenceRenderer` + `standalone_html_from_document`).
@@ -97,6 +97,8 @@ fn gov_xml_fence_summary(lang: &str) -> &'static str {
         "eltax" => "eLTAX local tax filing XML preview.",
         "tax-deduction" | "kojo-xml" => "NTA electronic tax deduction certificate & payment report XML (TEG/HSZ) preview.",
         "moj-touki" | "touki-xml" => "MOJ online registration & deposit (登記・供託) XML preview.",
+        "moj-map" | "chizu-xml" => "MOJ cadastral map XML (登記所備付地図) with North-up SVG parcel boundary preview.",
+        "edinet-xbrl" | "xbrl-xml" => "EDINET / FSA XBRL financial disclosure XML preview.",
         "myna-xml" => "MynaPortal HL7 CDA health checkup / medical expense / e-prescription XML preview.",
         "fhir-xml" | "jp-fhir" => "HL7 FHIR R4 / JP Core clinical XML document preview.",
         "jp-pint" => "JP PINT / UBL 2.1 Invoice & CreditNote XML preview.",
@@ -1437,6 +1439,18 @@ fn gov_document_to_fence_blocks(lang: &str, doc: &GovDocument) -> FenceBlockDocu
             caption: None,
             headers,
             rows,
+        });
+    }
+
+    if let Some(svg) = doc.preview_svg.as_deref()
+        && !svg.trim().is_empty()
+    {
+        blocks.push(FenceBlock::Svg {
+            svg: svg.to_owned(),
+            width: None,
+            height: None,
+            alt: (!doc.title.trim().is_empty()).then(|| doc.title.clone()),
+            caption: None,
         });
     }
 
@@ -3542,5 +3556,94 @@ typesetting:
         let exported = super::super::export_docx_to_markdown(&saved).unwrap();
         assert!(exported.contains("```gov-xml layout=svg"), "{exported}");
         assert!(exported.contains("品川税務署"), "{exported}");
+
+        // 4. sorane-gov-xml 0.4.0: moj-map (North-up SVG parcel preview + table) & edinet-xbrl
+        for lang in ["moj-map", "chizu-xml", "edinet-xbrl", "xbrl-xml"] {
+            assert!(
+                lookup_extension_fence_spec(lang).is_some(),
+                "expected extension_fence_specs() to auto-discover {lang}"
+            );
+        }
+
+        let v04_md = r#"# 地図と有報
+
+```moj-map
+<?xml version="1.0" encoding="UTF-8"?>
+<地図 xmlns="http://www.moj.go.jp/MINJI/tizu/v1">
+  <地図名>千代田区霞が関一丁目</地図名>
+  <市区町村コード>13101</市区町村コード>
+  <市区町村名>千代田区</市区町村名>
+  <座標系>公共座標9系</座標系>
+  <縮尺分母>500</縮尺分母>
+  <空間属性>
+    <GM_Point id="P1"><GM_Point.position><DirectPosition><X>100.0</X><Y>200.0</Y></DirectPosition></GM_Point.position></GM_Point>
+    <GM_Point id="P2"><GM_Point.position><DirectPosition><X>100.0</X><Y>220.0</Y></DirectPosition></GM_Point.position></GM_Point>
+    <GM_Point id="P3"><GM_Point.position><DirectPosition><X>110.0</X><Y>220.0</Y></DirectPosition></GM_Point.position></GM_Point>
+    <GM_Point id="P4"><GM_Point.position><DirectPosition><X>110.0</X><Y>200.0</Y></DirectPosition></GM_Point.position></GM_Point>
+    <GM_Curve id="C1"><GM_Curve.segment><GM_LineStringSegment><GM_LineStringSegment.controlPoint><GM_PointArray.column><GM_Position.indirect><GM_PointRef idref="P1"/></GM_Position.indirect></GM_PointArray.column><GM_PointArray.column><GM_Position.indirect><GM_PointRef idref="P2"/></GM_Position.indirect></GM_PointArray.column><GM_PointArray.column><GM_Position.indirect><GM_PointRef idref="P3"/></GM_Position.indirect></GM_PointArray.column><GM_PointArray.column><GM_Position.indirect><GM_PointRef idref="P4"/></GM_Position.indirect></GM_PointArray.column><GM_PointArray.column><GM_Position.indirect><GM_PointRef idref="P1"/></GM_Position.indirect></GM_PointArray.column></GM_LineStringSegment.controlPoint></GM_LineStringSegment></GM_Curve.segment></GM_Curve>
+    <GM_Surface id="S1"><GM_Surface.patch><GM_Polygon><GM_Polygon.boundary><GM_SurfaceBoundary><GM_SurfaceBoundary.exterior><GM_Ring><GM_CompositeCurve.generator idref="C1"/></GM_Ring></GM_SurfaceBoundary.exterior></GM_SurfaceBoundary></GM_Polygon.boundary></GM_Polygon></GM_Surface.patch></GM_Surface>
+  </空間属性>
+  <主題属性>
+    <筆 id="H1"><大字名>霞が関</大字名><丁目名>一丁目</丁目名><地番>1-1</地番><形状 idref="S1"/></筆>
+  </主題属性>
+</地図>
+```
+
+```edinet-xbrl
+<?xml version="1.0" encoding="UTF-8"?>
+<xbrli:xbrl
+  xmlns:xbrli="http://www.xbrl.org/2003/instance"
+  xmlns:iso4217="http://www.xbrl.org/2003/iso4217"
+  xmlns:jpdei_cor="http://disclosure.edinet-fsa.go.jp/taxonomy/jpdei/2023-11-01/jpdei_cor"
+  xmlns:jppfs_cor="http://disclosure.edinet-fsa.go.jp/taxonomy/jppfs/2023-11-01/jppfs_cor">
+  <xbrli:context id="CurrentYearDuration">
+    <xbrli:entity><xbrli:identifier scheme="http://disclosure.edinet-fsa.go.jp">E99999-000</xbrli:identifier></xbrli:entity>
+    <xbrli:period><xbrli:startDate>2025-04-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period>
+  </xbrli:context>
+  <xbrli:unit id="JPY"><xbrli:measure>iso4217:JPY</xbrli:measure></xbrli:unit>
+  <jpdei_cor:DocumentTypeDEI contextRef="CurrentYearDuration">有価証券報告書</jpdei_cor:DocumentTypeDEI>
+  <jpdei_cor:FilerNameInJapaneseDEI contextRef="CurrentYearDuration">株式会社そらねホールディングス</jpdei_cor:FilerNameInJapaneseDEI>
+  <jppfs_cor:NetSales contextRef="CurrentYearDuration" unitRef="JPY">1250000000</jppfs_cor:NetSales>
+</xbrli:xbrl>
+```
+"#;
+        let v04_html =
+            render_markdown_to_html(v04_md, &MarkdownHtmlOptions::default()).unwrap();
+        assert!(v04_html.diagnostics.is_empty(), "{:?}", v04_html.diagnostics);
+        assert!(
+            v04_html.html.contains("sorane-gov-preview-svg")
+                && v04_html.html.contains("<polygon "),
+            "expected MOJ cadastral map SVG preview in HTML:\n{}",
+            v04_html.html
+        );
+        assert!(
+            v04_html.html.contains("株式会社そらねホールディングス"),
+            "expected EDINET XBRL filer in HTML:\n{}",
+            v04_html.html
+        );
+
+        let v04_docx = super::super::open_markdown(v04_md.as_bytes().to_vec()).unwrap();
+        let v04_flow = v04_docx.presentation.flow.as_deref().unwrap();
+        let v04_svg_count = v04_docx
+            .presentation
+            .media
+            .iter()
+            .filter(|m| matches!(m.format, ibis_doc_model::MediaFormat::Svg))
+            .count();
+        assert_eq!(
+            v04_svg_count, 1,
+            "expected MOJ cadastral map preview_svg embedded in DOCX"
+        );
+        let v04_text: String = ibis_doc_model::flow_command::all_paragraphs(v04_flow)
+            .into_iter()
+            .map(|p| p.text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(v04_text.contains("千代田区霞が関一丁目"), "{v04_text}");
+        assert!(v04_text.contains("200.00"), "{v04_text}");
+        assert!(
+            v04_text.contains("株式会社そらねホールディングス"),
+            "{v04_text}"
+        );
     }
 }
