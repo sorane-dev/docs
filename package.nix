@@ -9,10 +9,12 @@
   rustPlatform,
   pkg-config,
   makeWrapper,
+  aws-lc,
   fontconfig,
   freetype,
   libxcb,
   libxkbcommon,
+  sqlite,
   vulkan-loader,
   wayland,
   libglvnd,
@@ -44,10 +46,12 @@ rustPlatform.buildRustPackage {
     makeWrapper
   ];
   buildInputs = [
+    aws-lc
     fontconfig
     freetype
     libxcb
     libxkbcommon
+    sqlite
     wayland
   ];
 
@@ -58,13 +62,14 @@ rustPlatform.buildRustPackage {
   };
 
   postInstall = ''
+    app_id=dev.sorane.Docs
     install -Dm644 crates/ibis-office-app/linux/ibisoffice.desktop \
-      "$out/share/applications/ibisoffice.desktop"
-    install -Dm644 crates/ibis-office-app/linux/jp.ne.ibis.ibisOffice.metainfo.xml \
-      "$out/share/metainfo/jp.ne.ibis.ibisOffice.metainfo.xml"
+      "$out/share/applications/$app_id.desktop"
+    install -Dm644 "crates/ibis-office-app/linux/$app_id.metainfo.xml" \
+      "$out/share/metainfo/$app_id.metainfo.xml"
     for size in 16 24 32 48 256; do
-      install -Dm644 "crates/ibis-office-shell/logo/png/ico/ibisOffice_icon_win_''${size}px_transparent.png" \
-        "$out/share/icons/hicolor/''${size}x''${size}/apps/ibisoffice.png"
+      install -Dm644 "crates/ibis-office-app/branding/png/$size.png" \
+        "$out/share/icons/hicolor/''${size}x''${size}/apps/$app_id.png"
     done
     install -Dm644 -t "$out/share/ibisOffice/artborders" \
       crates/ibis-formats/data/artborders/{OfficeOpenXML-WordprocessingMLArtBorders.zip,ECMA-NOTICE.txt}
