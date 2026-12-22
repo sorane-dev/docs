@@ -87,8 +87,10 @@ jobs:
             cat "$bin" >&2
             exit 1
           fi
-          test -f "$pkg/share/applications/ibisoffice.desktop"
-          test -f "$pkg/share/icons/hicolor/256x256/apps/ibisoffice.png"
+          app_id=dev.sorane.Docs
+          test -f "$pkg/share/applications/$app_id.desktop"
+          test -f "$pkg/share/metainfo/$app_id.metainfo.xml"
+          test -f "$pkg/share/icons/hicolor/256x256/apps/$app_id.png"
           test -f "$pkg/share/ibisOffice/artborders/OfficeOpenXML-WordprocessingMLArtBorders.zip"
           test -f "$pkg/share/doc/ibisOffice/LICENSE"
           out=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' | timeout 60 "$bin" --mcp)
