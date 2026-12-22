@@ -29,8 +29,6 @@ rustPlatform.buildRustPackage {
     outputHashes = {
       # The Send workspace crates share one pinned Git source.
       "send-client-0.1.0" = "sha256-mbbLb1E+8/8cPslho/ObuQ9jcTnBEbovQ88wMSGD/A0=";
-      # This crate is pinned to the Mark v0.10.0 release commit.
-      "sorane-gov-xml-0.1.0" = "sha256-q6C3pUT0ju+0DEzIKF9EekQrolGbegTaGSMfj8g5YP8=";
     };
   };
 

@@ -18567,7 +18567,8 @@ dependencies = [
 [[package]]
 name = "sorane-gov-xml"
 version = "0.1.0"
-source = "git+https://github.com/sorane-dev/mark.git?rev=042181b8f3629782ef1382557a4f874720b3c41e#042181b8f3629782ef1382557a4f874720b3c41e"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "085823e3febdfb9e126c57f0ccddef3b1df038b59af31e9ba4785a50ae67e3e6"
 dependencies = [
  "encoding_rs",
  "roxmltree 0.21.1",
