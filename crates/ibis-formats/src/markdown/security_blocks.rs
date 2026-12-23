@@ -83,26 +83,31 @@ pub struct CvssResult {
     pub vector: String,
 }
 
-fn cvss_roundup(x: f64) -> f64 {
-    let int_input = (x * 100_000.0).round() as i64;
-    if int_input % 10_000 == 0 {
-        (int_input as f64) / 100_000.0
-    } else {
-        ((int_input / 10_000) + 1) as f64 / 10.0
-    }
-}
-
 /// Parse and score a CVSS v3.0 / v3.1 / v4.0 vector string (or plain numeric score).
 pub fn evaluate_cvss(input: &str) -> Option<CvssResult> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.starts_with("CVSS:3.1/") || trimmed.starts_with("CVSS:3.0/") {
-        return evaluate_cvss_v3(trimmed);
-    }
-    if trimmed.starts_with("CVSS:4.0/") {
-        return evaluate_cvss_v4(trimmed);
+    if let Ok(res) = sorane_mark::calculate_cvss(trimmed) {
+        let version = match res.version {
+            sorane_mark::CvssVersion::V3_0 => "3.0",
+            sorane_mark::CvssVersion::V3_1 => "3.1",
+            sorane_mark::CvssVersion::V4_0 => "4.0",
+        };
+        let severity = match res.severity {
+            sorane_mark::CvssSeverity::None => SeverityRating::None,
+            sorane_mark::CvssSeverity::Low => SeverityRating::Low,
+            sorane_mark::CvssSeverity::Medium => SeverityRating::Medium,
+            sorane_mark::CvssSeverity::High => SeverityRating::High,
+            sorane_mark::CvssSeverity::Critical => SeverityRating::Critical,
+        };
+        return Some(CvssResult {
+            version: version.to_string(),
+            score: res.base_score,
+            severity,
+            vector: res.vector,
+        });
     }
     if let Ok(score) = trimmed.parse::<f64>()
         && (0.0..=10.0).contains(&score)
@@ -116,156 +121,6 @@ pub fn evaluate_cvss(input: &str) -> Option<CvssResult> {
         });
     }
     None
-}
-
-fn parse_cvss_metrics(vector: &str) -> BTreeMap<&str, &str> {
-    let mut map = BTreeMap::new();
-    for part in vector.split('/').skip(1) {
-        if let Some((k, v)) = part.split_once(':') {
-            map.insert(k.trim(), v.trim());
-        }
-    }
-    map
-}
-
-fn evaluate_cvss_v3(vector: &str) -> Option<CvssResult> {
-    let version = if vector.starts_with("CVSS:3.1/") {
-        "3.1"
-    } else {
-        "3.0"
-    };
-    let m = parse_cvss_metrics(vector);
-    let av = match *m.get("AV")? {
-        "N" => 0.85,
-        "A" => 0.62,
-        "L" => 0.55,
-        "P" => 0.20,
-        _ => return None,
-    };
-    let ac = match *m.get("AC")? {
-        "L" => 0.77,
-        "H" => 0.44,
-        _ => return None,
-    };
-    let scope_changed = match *m.get("S")? {
-        "U" => false,
-        "C" => true,
-        _ => return None,
-    };
-    let pr = match (*m.get("PR")?, scope_changed) {
-        ("N", _) => 0.85,
-        ("L", false) => 0.62,
-        ("L", true) => 0.68,
-        ("H", false) => 0.27,
-        ("H", true) => 0.50,
-        _ => return None,
-    };
-    let ui = match *m.get("UI")? {
-        "N" => 0.85,
-        "R" => 0.62,
-        _ => return None,
-    };
-    let cia_val = |k: &str| -> Option<f64> {
-        match *m.get(k)? {
-            "N" => Some(0.0),
-            "L" => Some(0.22),
-            "H" => Some(0.56),
-            _ => None,
-        }
-    };
-    let c = cia_val("C")?;
-    let i = cia_val("I")?;
-    let a = cia_val("A")?;
-
-    let iss = 1.0 - ((1.0 - c) * (1.0 - i) * (1.0 - a));
-    let impact = if !scope_changed {
-        6.42 * iss
-    } else {
-        7.52 * (iss - 0.029) - 3.25 * (iss - 0.02).powi(15)
-    };
-    let exploitability = 8.22 * av * ac * pr * ui;
-    let score = if impact <= 0.0 {
-        0.0
-    } else if !scope_changed {
-        cvss_roundup((impact + exploitability).min(10.0))
-    } else {
-        cvss_roundup((1.08 * (impact + exploitability)).min(10.0))
-    };
-
-    Some(CvssResult {
-        version: version.to_string(),
-        score,
-        severity: SeverityRating::from_score(score),
-        vector: vector.to_string(),
-    })
-}
-
-fn evaluate_cvss_v4(vector: &str) -> Option<CvssResult> {
-    let m = parse_cvss_metrics(vector);
-    let av = match *m.get("AV")? {
-        "N" => 0.0,
-        "A" => 0.1,
-        "L" => 0.2,
-        "P" => 0.3,
-        _ => return None,
-    };
-    let ac = match *m.get("AC")? {
-        "L" => 0.0,
-        "H" => 0.2,
-        _ => return None,
-    };
-    let at = match *m.get("AT")? {
-        "N" => 0.0,
-        "P" => 0.1,
-        _ => return None,
-    };
-    let pr = match *m.get("PR")? {
-        "N" => 0.0,
-        "L" => 0.1,
-        "H" => 0.2,
-        _ => return None,
-    };
-    let ui = match *m.get("UI")? {
-        "N" => 0.0,
-        "P" => 0.1,
-        "A" => 0.2,
-        _ => return None,
-    };
-
-    let imp = |k: &str| -> Option<f64> {
-        match *m.get(k)? {
-            "H" => Some(1.0),
-            "L" => Some(0.5),
-            "N" => Some(0.0),
-            _ => None,
-        }
-    };
-    let vc = imp("VC")?;
-    let vi = imp("VI")?;
-    let va = imp("VA")?;
-    let sc = imp("SC")?;
-    let si = imp("SI")?;
-    let sa = imp("SA")?;
-
-    let vuln_impact = vc.max(vi).max(va) * 0.65 + (vc + vi + va) / 3.0 * 0.35;
-    let sub_impact = sc.max(si).max(sa) * 0.65 + (sc + si + sa) / 3.0 * 0.35;
-    let total_impact = vuln_impact.max(sub_impact * 0.95);
-
-    let score = if total_impact <= 0.0 {
-        0.0
-    } else {
-        let exploit_penalty: f64 = av * 2.2 + ac * 2.0 + at * 1.5 + pr * 2.0 + ui * 1.8;
-        let raw: f64 = (total_impact * 6.5 + (1.0 - (exploit_penalty / 3.5).min(0.85)) * 3.5)
-            .clamp(0.1, 10.0);
-        (raw * 10.0).round() / 10.0
-    };
-
-    Some(CvssResult {
-        version: "4.0".to_string(),
-        score,
-        severity: SeverityRating::from_score(score),
-        vector: vector.to_string(),
-    })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -493,17 +348,21 @@ fn render_ioc_table_markdown(body: &str) -> String {
         match parts.as_slice() {
             [kind, val, ctx @ ..] => {
                 let note = ctx.join(" / ");
+                let defanged = sorane_mark::defang_ioc(val);
                 rows.push((
                     (*kind).to_string(),
-                    format!("`{}`", val.replace('`', "")),
+                    format!("`{}`", defanged.replace('`', "")),
                     if note.is_empty() { "-".to_string() } else { note },
                 ));
             }
-            _ => rows.push((
-                "IOC".to_string(),
-                format!("`{}`", cleaned.replace('`', "")),
-                "-".to_string(),
-            )),
+            _ => {
+                let defanged = sorane_mark::defang_ioc(cleaned);
+                rows.push((
+                    "IOC".to_string(),
+                    format!("`{}`", defanged.replace('`', "")),
+                    "-".to_string(),
+                ));
+            }
         }
     }
     if rows.is_empty() {
@@ -541,7 +400,11 @@ fn render_timeline_markdown(body: &str) -> String {
             _ => entries.push((cleaned.to_string(), "-".to_string(), String::new())),
         }
     }
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries.sort_by(|a, b| {
+        let ka = sorane_mark::parse_iso_timestamp_sort_key(&a.0);
+        let kb = sorane_mark::parse_iso_timestamp_sort_key(&b.0);
+        (ka, &a.0).cmp(&(kb, &b.0))
+    });
     if entries.is_empty() {
         return String::new();
     }
@@ -757,21 +620,25 @@ status: open
 
 :::ioc
 - URL | hxxps://evil[.]example/login | Phishing page
+- URL | https://bad.example/a | Raw URL should be defanged
 - IPv4 | 192.0.2[.]10 | C2
 :::
 
 :::timeline
 - 2026-12-01T14:30:00Z | Containment | Isolated host
 - 2026-12-01T10:00:00Z | Detection | EDR alert
+- 2026-12-01T18:00:00+09:00 | Triage | 09:00Z equivalent
 :::
 ";
         let processed = preprocess_security_markdown(md).unwrap();
         assert!(processed.contains("| Critical | 1 |"));
         assert!(processed.contains("| VULN-001 | Auth Bypass | Critical | 9.8 | open | CWE-287 |"));
         assert!(processed.contains("`hxxps://evil[.]example/login`"));
+        assert!(processed.contains("`hxxps://bad[.]example/a`"));
+        let triage_pos = processed.find("2026-12-01T18:00:00+09:00").unwrap();
         let det_pos = processed.find("2026-12-01T10:00:00Z").unwrap();
         let iso_pos = processed.find("2026-12-01T14:30:00Z").unwrap();
-        assert!(det_pos < iso_pos, "timeline should be sorted chronologically");
+        assert!(triage_pos < det_pos && det_pos < iso_pos, "timeline should be sorted chronologically across timezones");
     }
 
     #[test]

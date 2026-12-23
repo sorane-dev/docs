@@ -480,96 +480,100 @@ pub(super) fn build_chart_block(content: &str, ctx: &mut ParseContext<'_>) -> Re
         opts = spec.opts;
     }
 
-    // Line-by-line + CSV fallback (handles `- name: X, values: [..]` without `{}` or CSV bodies).
+    // Delegate CSV and alternative YAML series formats to `sorane_mark::parse_chart_spec`.
+    if parsed_series.is_empty()
+        && let Ok(spec) = sorane_mark::parse_chart_spec(content, "", None)
+        && !spec.series.is_empty()
+    {
+        kind = parse_chart_kind(&spec.kind);
+        if title.is_none() {
+            title = spec.title;
+        }
+        if categories.is_empty() {
+            categories = spec.categories;
+        }
+        parsed_series = spec
+            .series
+            .into_iter()
+            .map(|s| ParsedChartSeriesItem {
+                name: s.name,
+                values: s.values.into_iter().map(|v| v.map(Number)).collect(),
+                is_line: None,
+                secondary_axis: false,
+                color: s.color.as_deref().and_then(parse_hex_rgb),
+            })
+            .collect();
+        if opts.y_range.is_none() && (spec.y_min.is_some() || spec.y_max.is_some()) {
+            opts.y_range = Some((spec.y_min, spec.y_max));
+        }
+        if opts.data_labels.is_none() && spec.show_values {
+            opts.data_labels = Some(ChartDataLabelSpec {
+                show_value: true,
+                ..ChartDataLabelSpec::default()
+            });
+        }
+        if opts.legend.is_none() {
+            if let Some(pos) = spec.legend_position.as_deref() {
+                opts.legend = parse_legend_option(&serde_json::Value::String(pos.to_owned()));
+            } else if let Some(show) = spec.legend_show {
+                opts.legend = parse_legend_option(&serde_json::Value::Bool(show));
+            }
+        }
+        if opts.palette.is_empty() && !spec.palette.is_empty() {
+            opts.palette = spec
+                .palette
+                .iter()
+                .filter_map(|c| parse_hex_rgb(c))
+                .collect();
+        }
+    }
+
+    // Minimal line-by-line fallback for `- name: X, values: [..]` without braces.
     if parsed_series.is_empty() {
-        let mut csv_lines: Vec<&str> = Vec::new();
         for line in content.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            if let Some(rest) = trimmed.strip_prefix("- ") {
-                if let Some((sname, svals)) = parse_yaml_series_item(rest) {
-                    parsed_series.push(ParsedChartSeriesItem {
-                        name: sname,
-                        values: svals,
-                        is_line: None,
-                        secondary_axis: false,
-                        color: None,
-                    });
-                    continue;
-                }
+            if let Some(rest) = trimmed.strip_prefix("- ")
+                && let Some((sname, svals)) = parse_yaml_series_item(rest)
+            {
+                parsed_series.push(ParsedChartSeriesItem {
+                    name: sname,
+                    values: svals,
+                    is_line: None,
+                    secondary_axis: false,
+                    color: None,
+                });
+                continue;
             }
             if let Some((k, v)) = trimmed.split_once(':') {
                 let key = k.trim().to_ascii_lowercase();
                 let val = v.trim();
                 match key.as_str() {
-                    "type" | "kind" | "chart" => {
-                        kind = parse_chart_kind(val);
-                        continue;
-                    }
+                    "type" | "kind" | "chart" => kind = parse_chart_kind(val),
                     "title" => {
                         let t = unquote_yaml(val);
                         if !t.is_empty() {
                             title = Some(t);
                         }
-                        continue;
                     }
                     "width" => {
                         if let Some(w) = parse_length_emu(val, UnitlessLength::Millimeters) {
                             size.width = w.max(EMU_PER_INCH);
                         }
-                        continue;
                     }
                     "height" => {
                         if let Some(h) = parse_length_emu(val, UnitlessLength::Millimeters) {
                             size.height = h.max(EMU_PER_INCH);
                         }
-                        continue;
                     }
                     "categories" | "labels" | "x" => {
                         if categories.is_empty() {
                             categories = parse_yaml_string_list(val);
                         }
-                        continue;
-                    }
-                    "series" | "data" | "legend" | "colors" | "palette" | "data_labels" | "show_values"
-                    | "label_position" | "y_range" | "y_min" | "y_max" | "y2_range" | "y2_min" | "y2_max"
-                    | "badge" | "trend" | "trend_label" | "unit" | "y_unit" | "note" | "source" | "callout" => {
-                        continue;
                     }
                     _ => {}
-                }
-            }
-            if trimmed.contains(',') {
-                csv_lines.push(trimmed);
-            }
-        }
-
-        if parsed_series.is_empty() && !csv_lines.is_empty() {
-            let rows: Vec<Vec<String>> = csv_lines
-                .iter()
-                .map(|l| l.split(',').map(|c| unquote_yaml(c.trim())).collect())
-                .collect();
-            if rows.len() >= 2 && rows[0].len() >= 2 {
-                let header = &rows[0];
-                categories = rows[1..]
-                    .iter()
-                    .map(|r| r.first().cloned().unwrap_or_default())
-                    .collect();
-                for col in 1..header.len() {
-                    let name = header[col].clone();
-                    let values = rows[1..]
-                        .iter()
-                        .map(|r| r.get(col).and_then(|s| s.trim().parse::<f64>().ok()).map(Number))
-                        .collect();
-                    parsed_series.push(ParsedChartSeriesItem {
-                        name,
-                        values,
-                        is_line: None,
-                        secondary_axis: false,
-                        color: None,
-                    });
                 }
             }
         }

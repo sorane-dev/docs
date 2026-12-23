@@ -811,8 +811,6 @@ pub fn diagnose_markdown_specification(
     let mut diagnostics = Vec::new();
     let mut defined_reqs = BTreeSet::new();
     let mut referenced_reqs = BTreeSet::new();
-    let mut browser_ids = BTreeSet::new();
-    let mut ui_ids = BTreeSet::new();
     let mut closed_arch_nodes = BTreeSet::new();
     let mut arch_edges: Vec<(String, String, bool)> = Vec::new();
     let mut fw_pairs: BTreeSet<(String, String)> = BTreeSet::new();
@@ -848,14 +846,9 @@ pub fn diagnose_markdown_specification(
                         }
                     }
                 }
-                if super::sorane_mark_bridge::is_browser_html_info(&cur_fence_info) {
-                    for id in super::sorane_mark_bridge::extract_browser_spec_ids(&cur_fence_body) {
-                        browser_ids.insert(id);
-                    }
-                } else if matches!(first, "ui-spec" | "screen-spec") {
+                if matches!(first, "ui-spec" | "screen-spec") {
                     if let Ok(spec) = serde_saphyr::from_str::<UiSpec>(&cur_fence_body) {
                         for item in spec.items {
-                            ui_ids.insert(item.id);
                             if let Some(req) = item.req {
                                 for r in extract_req_ids(&req) {
                                     referenced_reqs.insert(r);
@@ -902,10 +895,15 @@ pub fn diagnose_markdown_specification(
         }
     }
 
-    // 1. Cross-check browser html data-spec-id <-> ui-spec items
-    if !browser_ids.is_empty() || !ui_ids.is_empty() {
-        for bid in &browser_ids {
-            if !ui_ids.contains(bid) {
+    // 1. Cross-check browser html data-spec-id <-> ui-spec items via sorane-mark
+    let ui_check = sorane_mark::check_ui_spec_cross_references(
+        markdown,
+        &sorane_mark::RenderOptions::default(),
+    )
+    .ok();
+    let (browser_spec_ids, ui_spec_ids) = if let Some(check) = ui_check {
+        if !check.annotated_ids.is_empty() || !check.declared_ids.is_empty() {
+            for bid in &check.missing_in_spec {
                 diagnostics.push(SpecDiagnostic {
                     severity: "warning",
                     kind: "undocumented_ui_control",
@@ -913,10 +911,8 @@ pub fn diagnose_markdown_specification(
                     suggestion: Some(format!("`ui-spec` の `items:` に `id: {bid}` の行を追加してください。")),
                 });
             }
-        }
-        if !browser_ids.is_empty() {
-            for uid in &ui_ids {
-                if !browser_ids.contains(uid) {
+            if !check.annotated_ids.is_empty() {
+                for uid in &check.unused_in_mockup {
                     diagnostics.push(SpecDiagnostic {
                         severity: "warning",
                         kind: "orphan_ui_spec_item",
@@ -926,7 +922,10 @@ pub fn diagnose_markdown_specification(
                 }
             }
         }
-    }
+        (check.annotated_ids, check.declared_ids)
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
     // 2. Cross-check defined REQ-* vs referenced REQ-*
     for req in &defined_reqs {
@@ -969,8 +968,8 @@ pub fn diagnose_markdown_specification(
     SpecDiagnosticsReport {
         defined_requirements: defined_reqs.into_iter().collect(),
         referenced_requirements: referenced_reqs.into_iter().collect(),
-        browser_spec_ids: browser_ids.into_iter().collect(),
-        ui_spec_ids: ui_ids.into_iter().collect(),
+        browser_spec_ids,
+        ui_spec_ids,
         diagnostics,
     }
 }

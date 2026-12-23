@@ -1164,40 +1164,6 @@ pub(crate) fn is_browser_html_info(info: &str) -> bool {
         && mode.eq_ignore_ascii_case("html")
 }
 
-/// Extracts all `data-spec-id="..."` values in document order from a `browser html` block
-/// so `spec_diagnose` can cross-check visual UI elements against `ui-spec` item tables.
-pub(crate) fn extract_browser_spec_ids(source: &str) -> Vec<String> {
-    let mut ids = Vec::new();
-    let mut rest = source;
-    while let Some(pos) = rest.find("data-spec-id=") {
-        let after = &rest[pos + "data-spec-id=".len()..];
-        let (val, next_rest) = if let Some(quoted) = after.strip_prefix('"') {
-            if let Some(end) = quoted.find('"') {
-                (&quoted[..end], &quoted[end + 1..])
-            } else {
-                break;
-            }
-        } else if let Some(quoted) = after.strip_prefix('\'') {
-            if let Some(end) = quoted.find('\'') {
-                (&quoted[..end], &quoted[end + 1..])
-            } else {
-                break;
-            }
-        } else {
-            let end = after
-                .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
-                .unwrap_or(after.len());
-            (&after[..end], &after[end..])
-        };
-        let trimmed = val.trim();
-        if !trimmed.is_empty() {
-            ids.push(trimmed.to_owned());
-        }
-        rest = next_rest;
-    }
-    ids
-}
-
 fn normalize_browser_annotate_info(info: &str) -> std::borrow::Cow<'_, str> {
     let mut changed = false;
     let tokens: Vec<std::borrow::Cow<'_, str>> = info

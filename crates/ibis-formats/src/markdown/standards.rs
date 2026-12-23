@@ -513,97 +513,6 @@ fn is_valid_ref_id(id: &str) -> bool {
             || id.starts_with("BCP"))
 }
 
-fn check_abnf_or_cddl_rules(lang: &str, body: &str, diagnostics: &mut Vec<StandardsDiagnostic>) {
-    let mut defined: BTreeSet<String> = BTreeSet::new();
-    let mut referenced: BTreeSet<String> = BTreeSet::new();
-
-    for line in body.lines() {
-        let code = line.split(';').next().unwrap_or("").trim();
-        if code.is_empty() {
-            continue;
-        }
-        let split = if lang == "abnf" {
-            code.split_once("=/").or_else(|| code.split_once('='))
-        } else {
-            code.split_once("/=").or_else(|| code.split_once('='))
-        };
-        if let Some((lhs, rhs)) = split {
-            let name = lhs.trim().trim_start_matches('$');
-            if !name.is_empty() {
-                defined.insert(if lang == "abnf" {
-                    name.to_ascii_lowercase()
-                } else {
-                    name.to_owned()
-                });
-            }
-            // Extract identifier tokens on RHS outside quotes
-            let mut in_quote = false;
-            let mut cur = String::new();
-            for ch in rhs.chars() {
-                if ch == '"' || ch == '\'' {
-                    in_quote = !in_quote;
-                    if !cur.is_empty() {
-                        referenced.insert(std::mem::take(&mut cur));
-                    }
-                    continue;
-                }
-                if in_quote {
-                    continue;
-                }
-                if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-                    cur.push(ch);
-                } else if !cur.is_empty() {
-                    referenced.insert(std::mem::take(&mut cur));
-                }
-            }
-            if !cur.is_empty() {
-                referenced.insert(cur);
-            }
-        }
-    }
-
-    let builtins: &[&str] = if lang == "abnf" {
-        &[
-            "alpha", "bit", "char", "cr", "crlf", "ctl", "digit", "dquote", "hexdig", "htab",
-            "lf", "lwsp", "octet", "sp", "vchar", "wsp",
-        ]
-    } else {
-        &[
-            "any", "bool", "bstr", "bytes", "false", "float", "float16", "float32", "float64",
-            "int", "nint", "null", "number", "text", "true", "tstr", "uint", "undefined", "uri",
-            "b64url", "tdate", "time", "regexp",
-        ]
-    };
-    let builtin_set: BTreeSet<&str> = builtins.iter().copied().collect();
-
-    for raw_ref in referenced {
-        if raw_ref.chars().all(|c| c.is_ascii_digit())
-            || raw_ref.starts_with("0x")
-            || raw_ref.starts_with("x") && raw_ref[1..].chars().all(|c| c.is_ascii_hexdigit())
-            || raw_ref.starts_with("d") && raw_ref[1..].chars().all(|c| c.is_ascii_digit())
-        {
-            continue;
-        }
-        let norm = if lang == "abnf" {
-            raw_ref.to_ascii_lowercase()
-        } else {
-            raw_ref.clone()
-        };
-        if !defined.contains(&norm) && !builtin_set.contains(norm.as_str()) {
-            diagnostics.push(StandardsDiagnostic {
-                severity: "warning",
-                kind: if lang == "abnf" {
-                    "abnf_undefined_rule"
-                } else {
-                    "cddl_undefined_rule"
-                },
-                message: format!("{lang} 構文内で未定義のルール `{raw_ref}` が参照されています。"),
-                suggestion: Some(format!("`{raw_ref} = ...` の定義を同ブロック内に追加してください。")),
-            });
-        }
-    }
-}
-
 /// Diagnoses an international standard draft against ISO/IEC Directives Part 2,
 /// IETF RFC 2119/8174, or ITU-T Author's Guide rules, plus reference & ABNF/CDDL checks.
 pub fn diagnose_standards_document(markdown: &str) -> StandardsDiagnosticsReport {
@@ -632,6 +541,7 @@ pub fn diagnose_standards_document(markdown: &str) -> StandardsDiagnosticsReport
     let mut normative_citations = BTreeSet::new();
     let mut informative_citations = BTreeSet::new();
     let mut defined_refs = BTreeSet::new();
+    let mut cddl_plain_defs = BTreeSet::new();
     let mut headings: Vec<String> = Vec::new();
     let mut has_itu_header = false;
     let mut uses_bcp14_keywords = false;
@@ -660,7 +570,26 @@ pub fn diagnose_standards_document(markdown: &str) -> StandardsDiagnosticsReport
                         }
                     }
                     "itu-header" => has_itu_header = true,
-                    "abnf" | "cddl" => check_abnf_or_cddl_rules(&fence_lang, &fence_body, &mut diagnostics),
+                    "cddl" => {
+                        for cline in fence_body.lines() {
+                            let code = cline.split(';').next().unwrap_or("").trim();
+                            if let Some((lhs, _)) = code.split_once('=') {
+                                let name = lhs
+                                    .trim()
+                                    .trim_end_matches('/')
+                                    .trim()
+                                    .trim_start_matches('$');
+                                if !name.is_empty()
+                                    && name.bytes().all(|b| {
+                                        b.is_ascii_alphanumeric()
+                                            || matches!(b, b'-' | b'_' | b'.' | b'@')
+                                    })
+                                {
+                                    cddl_plain_defs.insert(name.to_owned());
+                                }
+                            }
+                        }
+                    }
                     _ => {}
                 }
                 in_fence = false;
@@ -785,6 +714,39 @@ pub fn diagnose_standards_document(markdown: &str) -> StandardsDiagnosticsReport
             }
         }
         _ => {}
+    }
+
+    // Delegate ABNF (RFC 5234) and CDDL (RFC 8610) undefined rule detection to sorane-mark.
+    if let Ok(lint_report) =
+        sorane_mark::lint_standards(markdown, &sorane_mark::RenderOptions::default())
+    {
+        for issue in lint_report.issues {
+            let kind = match issue.rule_id.as_str() {
+                "abnf-undefined-rule" => "abnf_undefined_rule",
+                "cddl-undefined-rule" => {
+                    // Work around sorane-mark 0.11.0 `def_re` (`(?://?=|/=)`) missing plain `=`.
+                    if let Some(after_open) = issue.message.split_once('`').map(|(_, r)| r)
+                        && let Some((rule_name, _)) = after_open.split_once('`')
+                        && cddl_plain_defs.contains(rule_name)
+                    {
+                        continue;
+                    }
+                    "cddl_undefined_rule"
+                }
+                _ => continue,
+            };
+            let lang = if kind == "abnf_undefined_rule" {
+                "abnf"
+            } else {
+                "cddl"
+            };
+            diagnostics.push(StandardsDiagnostic {
+                severity: "warning",
+                kind,
+                message: format!("{lang} 構文診断: {}", issue.message),
+                suggestion: Some("未定義ルールの定義を同ブロック内に追加してください。".to_owned()),
+            });
+        }
     }
 
     StandardsDiagnosticsReport {
