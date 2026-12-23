@@ -102,6 +102,15 @@ const TOOLS: &[Tool] = &[
             ("path", string("Path to a local .mdb or .accdb file under an allowed folder.")),
             ("mode", json!({"type": "string", "enum": ["metadata", "code", "full"], "description": "Bundle detail level: 'metadata' (schema, queries, decoded forms), 'code' (metadata + VBA source, default), or 'full' (code + bounded table rows)."})),
             ("max_rows_per_table", integer("Maximum rows per table in 'full' mode (default 100, maximum 1000).")),
+            ("sections", json!({
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "string",
+                    "enum": ["database_properties", "tables", "linked_tables", "relationships", "queries", "forms", "macros", "vba_modules", "cross_references", "table_data"]
+                },
+                "description": "Optional list of bundle sections to return (format, mode, and summary are always retained)."
+            })),
             ("password", string("Optional database password for encrypted .mdb/.accdb files.")),
         ], &[PATH]),
         run: export_jet_bundle,

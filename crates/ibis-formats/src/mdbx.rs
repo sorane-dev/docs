@@ -97,7 +97,7 @@ pub fn build_mdbx_bytes_with_media(
         .add(PART_RELS, meta, rels.as_bytes())
         .map_err(|e| e.to_string())?;
 
-    let manifest = json!({
+    let mut manifest = json!({
         "format": "mdbx",
         "version": 1,
         "source_backend": source_backend,
@@ -106,6 +106,26 @@ pub fn build_mdbx_bytes_with_media(
         "media_count": media_entries.len(),
         "created_by": "soraneDocs",
     });
+    if let Some(props) = design_json
+        .and_then(|d| d.get("database_properties"))
+        .and_then(Value::as_object)
+    {
+        if let Some(title) = props
+            .get("app_title")
+            .or_else(|| props.get("title"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            manifest["title"] = json!(title);
+        }
+        if let Some(startup) = props
+            .get("startup_form")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            manifest["startup_form"] = json!(startup);
+        }
+    }
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
     writer
         .add(PART_MANIFEST, meta, &manifest_bytes)
@@ -473,7 +493,7 @@ fn merge_design_sheets_into_json(design_json: &mut Option<Value>, presentation: 
                     }
                     let kind = r.get(i_kind).map(|s| s.trim()).unwrap_or("select");
                     let sql = r.get(i_sql).map(|s| s.as_str()).unwrap_or("");
-                    Some(json!({ "name": name, "kind": kind, "sql": sql }))
+                    Some(json!({ "name": name, "query_type": kind, "kind": kind, "sql": sql }))
                 })
                 .collect();
             ensure_obj(&mut |obj| {
@@ -495,7 +515,7 @@ fn merge_design_sheets_into_json(design_json: &mut Option<Value>, presentation: 
                         return None;
                     }
                     let ty = r.get(i_type).map(|s| s.trim()).unwrap_or("Form/Report");
-                    Some(json!({ "name": name, "type": ty }))
+                    Some(json!({ "name": name, "object_type": ty, "type": ty }))
                 })
                 .collect();
             ensure_obj(&mut |obj| {
@@ -528,7 +548,11 @@ fn merge_design_sheets_into_json(design_json: &mut Option<Value>, presentation: 
                         let prev_code = existing_modules
                             .iter()
                             .find(|m| m.get("name").and_then(|v| v.as_str()) == Some(name))
-                            .and_then(|m| m.get("code").and_then(|v| v.as_str()));
+                            .and_then(|m| {
+                                m.get("source")
+                                    .or_else(|| m.get("code"))
+                                    .and_then(|v| v.as_str())
+                            });
                         let final_code = if let Some(prev) = prev_code
                             && prev.chars().take(4_000).collect::<String>() == sheet_code
                         {
@@ -539,6 +563,7 @@ fn merge_design_sheets_into_json(design_json: &mut Option<Value>, presentation: 
                         Some(json!({
                             "name": name,
                             "module_type": kind,
+                            "source": final_code,
                             "code": final_code,
                         }))
                     })
@@ -913,5 +938,23 @@ mod tests {
 
         let _ = std::fs::remove_file(&src_sqlite);
         let _ = std::fs::remove_file(&mdbx_path);
+    }
+
+    #[test]
+    fn mdbx_propagates_database_properties_to_manifest() {
+        let design = json!({
+            "database_properties": {
+                "app_title": "Sample App",
+                "title": "Fallback Title",
+                "startup_form": "メインメニュー",
+            },
+            "queries": [],
+        });
+        let bytes = build_mdbx_bytes_with_media(b"SQLite format 3\0", Some(&design), "jet", &[], &[]).unwrap();
+        let archive = ZipArchive::new(Arc::from(bytes)).unwrap();
+        let manifest_bytes = read_entry(&archive, PART_MANIFEST).unwrap().unwrap();
+        let manifest: Value = serde_json::from_slice(&manifest_bytes).unwrap();
+        assert_eq!(manifest["title"], json!("Sample App"));
+        assert_eq!(manifest["startup_form"], json!("メインメニュー"));
     }
 }

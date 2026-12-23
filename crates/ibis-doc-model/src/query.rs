@@ -33,13 +33,15 @@ pub use jet_source::{
     jet_inspect_schema,
     jet_inspect_schema_from_bytes, jet_inspect_schema_from_bytes_with_password,
     jet_inspect_schema_with_password, jet_inspect_vba, jet_inspect_vba_from_bytes_with_password,
+    jet_inspect_vba_with_password,
     jet_migration_markdown,
     jet_migration_markdown_from_bytes, jet_migration_markdown_from_bytes_with_password,
     jet_migration_markdown_with_password, jet_read_workbook_snapshot_from_bytes_with_password,
     jet_tables, jet_tables_from_bytes,
     jet_tables_from_bytes_with_password, jet_tables_with_password, jet_transpile_vba,
     read_jet_table_bounded, read_jet_table_bounded_from_bytes_with_password,
-    read_jet_table_bounded_with_password, transpile_vba_source_to_js,
+    read_jet_table_bounded_with_password, read_jet_table_capped_with_password,
+    transpile_vba_source_to_js,
 };
 #[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use jet_source::{

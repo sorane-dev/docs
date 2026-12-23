@@ -13,7 +13,7 @@ use crate::drawing::Rgb;
 use crate::geometry::{Emu, EmuRect, EmuSize};
 use crate::model::{Presentation, Shape, ShapeKind, Slide};
 use crate::query::dbf_source::{dbf_inspect_schema, is_dbf_extension, visit_dbf};
-use crate::query::jet_source::{JetBundleMode, is_jet_extension, jet_export_bundle_with_password, jet_inspect_schema_with_password, jet_inspect_vba, jet_tables_with_password, read_jet_table_bounded_with_password};
+use crate::query::jet_source::{JetBundleMode, is_jet_extension, jet_export_bundle_with_password, jet_inspect_schema_with_password, jet_inspect_vba_with_password, jet_tables_with_password, read_jet_table_capped_with_password};
 use crate::query::sqlite_source::{SqliteScalar, sqlite_columns, sqlite_execute_iter, sqlite_query, sqlite_tables};
 use crate::sheet::{
     CellAlign, CellKind, CellStyle, Cells, Sheet, SheetCell, SheetState, Workbook, WorkbookSheet,
@@ -279,11 +279,18 @@ pub fn append_access_design_sheets(presentation: &mut Presentation, design: &ser
         let rows: Vec<Vec<CellValue>> = queries
             .iter()
             .map(|q| {
-                let s = |k: &str| q.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let name = q.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let kind = q
+                    .get("query_type")
+                    .or_else(|| q.get("kind"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let sql = q.get("sql").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 vec![
-                    CellValue::Text(s("name")),
-                    CellValue::Text(s("kind")),
-                    CellValue::Text(s("sql")),
+                    CellValue::Text(name),
+                    CellValue::Text(kind),
+                    CellValue::Text(sql),
                 ]
             })
             .collect();
@@ -303,7 +310,12 @@ pub fn append_access_design_sheets(presentation: &mut Presentation, design: &ser
                     vec![CellValue::Text(s.to_string()), CellValue::Text("Form/Report".to_string())]
                 } else {
                     let name = f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let ty = f.get("type").and_then(|v| v.as_str()).unwrap_or("Form/Report").to_string();
+                    let ty = f
+                        .get("object_type")
+                        .or_else(|| f.get("type"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Form/Report")
+                        .to_string();
                     vec![CellValue::Text(name), CellValue::Text(ty)]
                 }
             })
@@ -327,7 +339,11 @@ pub fn append_access_design_sheets(presentation: &mut Presentation, design: &ser
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                let code = m.get("code").and_then(|v| v.as_str()).unwrap_or("");
+                let code = m
+                    .get("source")
+                    .or_else(|| m.get("code"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 let lines = code.lines().count() as f64;
                 let truncated: String = code.chars().take(4_000).collect();
                 vec![
@@ -563,26 +579,61 @@ pub fn db_to_workbook_with_password(
         let schema_json = jet_inspect_schema_with_password(path, password).ok();
         let tables = jet_tables_with_password(path, password)?;
         for table in tables {
-            let max_cells = max_rows.saturating_mul(128).max(10_000);
-            let qtable = read_jet_table_bounded_with_password(path, &table, &[], max_cells, 16 * 1024 * 1024, password)?;
+            let max_cells = max_rows.saturating_mul(256).max(50_000);
+            let qtable = read_jet_table_capped_with_password(
+                path,
+                &table,
+                &[],
+                max_rows,
+                max_cells,
+                16 * 1024 * 1024,
+                password,
+            )?;
             let headers: Vec<String> = qtable.columns.iter().map(|c| c.name.clone()).collect();
-            let rows: Vec<Vec<CellValue>> = qtable.rows.into_iter().take(max_rows).collect();
+            let rows: Vec<Vec<CellValue>> = qtable.rows;
             let sheet_name = unique_sheet_name(&table, &mut used_names);
             let sheet = build_sheet_from_grid(&headers, &rows);
 
-            let pk_label = schema_json
+            let table_schema = schema_json
                 .as_ref()
                 .and_then(|s| s.get("tables"))
                 .and_then(|t| t.as_array())
-                .and_then(|arr| arr.iter().find(|entry| entry.get("name").and_then(|v| v.as_str()) == Some(&table)))
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|entry| entry.get("name").and_then(|v| v.as_str()) == Some(&table))
+                });
+            let mut primary_keys: Vec<String> = table_schema
                 .and_then(|entry| entry.get("indexes"))
                 .and_then(|idxs| idxs.as_array())
-                .and_then(|idxs| idxs.iter().find(|i| i.get("primary_key").and_then(|v| v.as_bool()) == Some(true)))
+                .and_then(|idxs| {
+                    idxs.iter()
+                        .find(|i| i.get("primary_key").and_then(|v| v.as_bool()) == Some(true))
+                })
                 .and_then(|pk| pk.get("columns"))
                 .and_then(|cols| cols.as_array())
-                .map(|cols| cols.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", "))
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "(none)".to_string());
+                .map(|cols| {
+                    cols.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if primary_keys.is_empty()
+                && let Some(auto_col) = table_schema
+                    .and_then(|entry| entry.get("columns"))
+                    .and_then(|cols| cols.as_array())
+                    .and_then(|cols| {
+                        cols.iter()
+                            .find(|c| c.get("auto_number").and_then(|v| v.as_bool()) == Some(true))
+                    })
+                    .and_then(|c| c.get("name").and_then(|v| v.as_str()))
+            {
+                primary_keys.push(auto_col.to_string());
+            }
+            let pk_label = if primary_keys.is_empty() {
+                "(none)".to_string()
+            } else {
+                primary_keys.join(", ")
+            };
 
             let col_detail = qtable
                 .columns
@@ -604,7 +655,7 @@ pub fn db_to_workbook_with_password(
                 sheet_name: sheet_name.clone(),
                 table_name: table,
                 columns: headers,
-                primary_keys: Vec::new(),
+                primary_keys,
                 uses_rowid: false,
                 row_count: rows.len(),
             });
@@ -622,7 +673,12 @@ pub fn db_to_workbook_with_password(
                     .iter()
                     .map(|q| {
                         let name = q.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        let kind = q.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let kind = q
+                            .get("query_type")
+                            .or_else(|| q.get("kind"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
                         let sql = q.get("sql").and_then(|v| v.as_str()).unwrap_or("").to_string();
                         vec![
                             CellValue::Text(name),
@@ -646,7 +702,12 @@ pub fn db_to_workbook_with_password(
                             vec![CellValue::Text(s.to_string()), CellValue::Text("Form/Report".to_string())]
                         } else {
                             let name = f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                            let ty = f.get("type").and_then(|v| v.as_str()).unwrap_or("Form/Report").to_string();
+                            let ty = f
+                                .get("object_type")
+                                .or_else(|| f.get("type"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("Form/Report")
+                                .to_string();
                             vec![CellValue::Text(name), CellValue::Text(ty)]
                         }
                     })
@@ -655,7 +716,7 @@ pub fn db_to_workbook_with_password(
                 table_sheets.push((f_sheet_name, build_sheet_from_grid(&f_headers, &f_rows)));
             }
 
-            if let Ok(vba) = jet_inspect_vba(path, None)
+            if let Ok(vba) = jet_inspect_vba_with_password(path, None, password)
                 && let Some(modules) = vba.get("modules").and_then(|v| v.as_array())
                 && !modules.is_empty()
             {
@@ -664,8 +725,17 @@ pub fn db_to_workbook_with_password(
                     .iter()
                     .map(|m| {
                         let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        let kind = m.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        let code = m.get("code").and_then(|v| v.as_str()).unwrap_or("");
+                        let kind = m
+                            .get("module_type")
+                            .or_else(|| m.get("kind"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let code = m
+                            .get("source")
+                            .or_else(|| m.get("code"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
                         let lines = code.lines().count() as f64;
                         let truncated: String = code.chars().take(4_000).collect();
                         vec![
@@ -1533,14 +1603,29 @@ pub fn db_export_web_app_with_password(
                 for rel in rels {
                     let Some(from_tbl) = rel.get("from_table").and_then(|v| v.as_str()) else { continue };
                     let Some(to_tbl) = rel.get("to_table").and_then(|v| v.as_str()) else { continue };
-                    let Some(from_cols) = rel.get("from_columns").and_then(|v| v.as_array()) else { continue };
-                    let Some(to_cols) = rel.get("to_columns").and_then(|v| v.as_array()) else { continue };
-                    for (fc, tc) in from_cols.iter().zip(to_cols.iter()) {
-                        if let (Some(fc_s), Some(tc_s)) = (fc.as_str(), tc.as_str()) {
-                            fk_by_table
-                                .entry(from_tbl.to_string())
-                                .or_default()
-                                .insert(fc_s.to_string(), json!({ "refTable": to_tbl, "refCol": tc_s }));
+                    if let Some(cols) = rel.get("columns").and_then(|v| v.as_array()) {
+                        for pair in cols {
+                            if let (Some(fc_s), Some(tc_s)) = (
+                                pair.get("from").and_then(|v| v.as_str()),
+                                pair.get("to").and_then(|v| v.as_str()),
+                            ) {
+                                fk_by_table
+                                    .entry(from_tbl.to_string())
+                                    .or_default()
+                                    .insert(fc_s.to_string(), json!({ "refTable": to_tbl, "refCol": tc_s }));
+                            }
+                        }
+                    } else if let (Some(from_cols), Some(to_cols)) = (
+                        rel.get("from_columns").and_then(|v| v.as_array()),
+                        rel.get("to_columns").and_then(|v| v.as_array()),
+                    ) {
+                        for (fc, tc) in from_cols.iter().zip(to_cols.iter()) {
+                            if let (Some(fc_s), Some(tc_s)) = (fc.as_str(), tc.as_str()) {
+                                fk_by_table
+                                    .entry(from_tbl.to_string())
+                                    .or_default()
+                                    .insert(fc_s.to_string(), json!({ "refTable": to_tbl, "refCol": tc_s }));
+                            }
                         }
                     }
                 }
@@ -2113,6 +2198,10 @@ pub fn jet_export_reports_html(
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
+    let table_data = bundle
+        .get("table_data")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
 
     let selected_forms: Vec<serde_json::Value> = if let Some(target) = report_name {
         let matched: Vec<_> = forms
@@ -2136,6 +2225,7 @@ pub fn jet_export_reports_html(
             "title": path.file_name().and_then(|s| s.to_str()).unwrap_or("Access Reports"),
             "forms": selected_forms,
             "tables": tables,
+            "table_data": table_data,
         }))
         .map_err(|e| e.to_string())?,
     );
@@ -2179,7 +2269,21 @@ const BUNDLE = {payload};
 const sel = document.getElementById("rep-select");
 function findTableRows(recSrc) {{
   if (!recSrc) return [{{}}];
-  const tbl = BUNDLE.tables.find(t => t.name && t.name.toLowerCase() === recSrc.toLowerCase());
+  const target = String(recSrc).toLowerCase();
+  if (BUNDLE.table_data && typeof BUNDLE.table_data === "object") {{
+    const key = Object.keys(BUNDLE.table_data).find(k => k.toLowerCase() === target);
+    const entry = key ? BUNDLE.table_data[key] : null;
+    if (entry && Array.isArray(entry.rows) && entry.rows.length > 0) {{
+      const cols = Array.isArray(entry.columns) ? entry.columns : [];
+      return entry.rows.map(r => {{
+        if (!Array.isArray(r)) return r || {{}};
+        const obj = {{}};
+        cols.forEach((c, i) => {{ obj[c] = r[i]; }});
+        return obj;
+      }});
+    }}
+  }}
+  const tbl = (BUNDLE.tables || []).find(t => t.name && t.name.toLowerCase() === target);
   if (!tbl || !Array.isArray(tbl.rows) || tbl.rows.length === 0) return [{{}}];
   return tbl.rows;
 }}
@@ -2580,5 +2684,67 @@ mod tests {
 
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_file(&out_html);
+    }
+
+    #[test]
+    fn append_access_design_sheets_accepts_canonical_and_legacy_keys() {
+        let mut pres = Presentation::new();
+        let wb = Workbook::default();
+        pres.workbook = Some(Arc::new(wb));
+
+        let design = json!({
+            "queries": [
+                {"name": "qCanon", "query_type": "Select", "sql": "SELECT 1"},
+                {"name": "qLegacy", "kind": "Append", "sql": "INSERT INTO t VALUES (1)"},
+            ],
+            "forms": [
+                {"name": "fCanon", "object_type": "Report"},
+                {"name": "fLegacy", "type": "Form"},
+            ],
+            "vba_modules": [
+                {"name": "modCanon", "module_type": "Standard", "source": "Sub A()\n  x = 1\nEnd Sub"},
+                {"name": "modLegacy", "kind": "Class", "code": "Sub B()\nEnd Sub"},
+            ],
+        });
+        append_access_design_sheets(&mut pres, &design);
+
+        let wb = pres.workbook.as_ref().unwrap();
+        let find_sheet_cells = |name: &str| -> Vec<(u32, u32, String)> {
+            let slide_id = wb.sheets.iter().find(|s| s.name == name).unwrap().slide.unwrap();
+            let slide = pres.slides.iter().find(|s| s.id == slide_id).unwrap();
+            let sh = slide
+                .shapes
+                .iter()
+                .find_map(|sp| match &sp.kind {
+                    ShapeKind::Sheet(sh) => Some(sh.clone()),
+                    _ => None,
+                })
+                .unwrap();
+            sh.cells.iter().map(|c| (c.row, c.column, c.text.clone())).collect()
+        };
+
+        let cell_at = |cells: &[(u32, u32, String)], r: u32, c: u32| -> String {
+            cells
+                .iter()
+                .find(|(rr, cc, _)| *rr == r && *cc == c)
+                .map(|(_, _, t)| t.clone())
+                .unwrap_or_default()
+        };
+
+        let q = find_sheet_cells("_Queries");
+        assert_eq!(cell_at(&q, 1, 1), "Select");
+        assert_eq!(cell_at(&q, 2, 1), "Append");
+
+        let f = find_sheet_cells("_Forms");
+        assert_eq!(cell_at(&f, 1, 1), "Report");
+        assert_eq!(cell_at(&f, 2, 1), "Form");
+
+        let v = find_sheet_cells("_VBA");
+        assert_eq!(cell_at(&v, 1, 1), "Standard");
+        assert_eq!(cell_at(&v, 1, 2), "3");
+        assert_eq!(cell_at(&v, 1, 3), "Sub A()\n  x = 1\nEnd Sub");
+        assert_eq!(cell_at(&v, 2, 1), "Class");
+        assert_eq!(cell_at(&v, 2, 2), "2");
+        assert_eq!(cell_at(&v, 2, 3), "Sub B()\nEnd Sub");
     }
 }

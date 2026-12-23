@@ -134,8 +134,8 @@ pub fn open_workbook_with_password(data: &[u8], _password: Option<&str>) -> Resu
         if data.len() <= 256 * 1024 * 1024 {
             match ibis_doc_model::query::jet_read_workbook_snapshot_from_bytes_with_password(
                 data.to_vec(),
-                32,
-                50_000,
+                64,
+                200_000,
                 8 * 1024 * 1024,
                 _password,
             ) {

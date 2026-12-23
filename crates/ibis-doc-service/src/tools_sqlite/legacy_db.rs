@@ -202,7 +202,19 @@ pub(super) fn inspect_jet_form(service: &mut Service, args: &Value) -> Result<Va
 }
 
 pub(super) fn export_jet_bundle(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    crate::edit::only_known(args, &[PATH, "mode", "max_rows_per_table", "password"])?;
+    const ALLOWED_SECTIONS: &[&str] = &[
+        "database_properties",
+        "tables",
+        "linked_tables",
+        "relationships",
+        "queries",
+        "forms",
+        "macros",
+        "vba_modules",
+        "cross_references",
+        "table_data",
+    ];
+    crate::edit::only_known(args, &[PATH, "mode", "max_rows_per_table", "sections", "password"])?;
     let path = paths::resolve(&service.allow_dirs, args.str_arg(PATH)?, JET_EXTENSIONS, true)?;
     let metadata = std::fs::metadata(&path).map_err(sqlite_error)?;
     if !metadata.is_file() {
@@ -218,17 +230,45 @@ pub(super) fn export_jet_bundle(service: &mut Service, args: &Value) -> Result<V
         Some(raw) => JetBundleMode::parse(&raw).map_err(ToolError::invalid)?,
         None => JetBundleMode::Code,
     };
+    let sections: Option<Vec<String>> = match args.get("sections") {
+        None => None,
+        Some(Value::Array(items)) => {
+            if items.is_empty() {
+                return Err(ToolError::invalid("sections must not be empty"));
+            }
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let s = item
+                    .as_str()
+                    .ok_or_else(|| ToolError::invalid("sections entries must be strings"))?;
+                if !ALLOWED_SECTIONS.contains(&s) {
+                    return Err(ToolError::invalid(format!(
+                        "Unknown bundle section '{s}'; expected one of: {}",
+                        ALLOWED_SECTIONS.join(", ")
+                    )));
+                }
+                if !out.iter().any(|x| x == s) {
+                    out.push(s.to_owned());
+                }
+            }
+            Some(out)
+        }
+        Some(_) => return Err(ToolError::invalid("sections must be an array of section names")),
+    };
     let max_rows_per_table = args
         .get("max_rows_per_table")
         .and_then(Value::as_u64)
         .map(|v| (v as usize).clamp(1, 1_000))
         .unwrap_or(100);
     let password = args.opt_str("password")?;
-    let result = jet_export_bundle_with_password(&path, mode, max_rows_per_table, password.as_deref()).map_err(sqlite_error)?;
+    let mut result = jet_export_bundle_with_password(&path, mode, max_rows_per_table, password.as_deref()).map_err(sqlite_error)?;
+    if let (Some(want), Some(obj)) = (sections.as_deref(), result.as_object_mut()) {
+        obj.retain(|k, _| matches!(k.as_str(), "format" | "mode" | "summary") || want.iter().any(|w| w == k));
+    }
     if result.to_string().len() > service.limits.page_bytes {
         return Err(ToolError::new(
             "result_too_large",
-            "Access bundle exceeds the response size limit; try mode='metadata' or lower max_rows_per_table",
+            "Access bundle exceeds the response size limit; try mode='metadata', pass 'sections', or lower max_rows_per_table",
         ));
     }
     Ok(result)

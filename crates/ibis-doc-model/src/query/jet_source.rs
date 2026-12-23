@@ -5,10 +5,11 @@ use super::{db_workbook, sqlite_source};
 use crate::CellValue;
 use jetdb::{
     BlobValue, ColumnType, ComplexColumn, ComplexValues, MacroDef, MacroStatement, PageReader,
-    TableRows, Value, calculated_column_types_in, column_flags, control_type_name, find_table,
-    list_forms, list_macros, query_to_sql, read_catalog, read_complex_column,
-    read_embedded_macros, read_form_properties, read_macro, read_queries, read_relationships,
-    read_table_def, read_vba_project, table_names,
+    PropertyMap, TableRows, Value, calculated_column_types_in, column_flags, control_type_name,
+    find_table, list_forms, list_macros, query_to_sql, read_catalog, read_complex_column,
+    read_embedded_macros_of_type, read_form_properties, read_form_properties_of_type, read_macro,
+    read_object_properties, read_queries, read_relationships, read_table_def, read_vba_project,
+    table_names,
 };
 use serde_json::json;
 use std::io::Cursor;
@@ -280,6 +281,17 @@ fn scan_jet_table_from_reader(
     table: &str,
     selected: &[String],
     schema_only: bool,
+    visit: impl FnMut(&[QColumn], Option<Vec<CellValue>>) -> Result<(), String>,
+) -> Result<usize, String> {
+    scan_jet_table_from_reader_capped(reader, table, selected, schema_only, None, visit)
+}
+
+fn scan_jet_table_from_reader_capped(
+    reader: &mut PageReader,
+    table: &str,
+    selected: &[String],
+    schema_only: bool,
+    max_rows: Option<usize>,
     mut visit: impl FnMut(&[QColumn], Option<Vec<CellValue>>) -> Result<(), String>,
 ) -> Result<usize, String> {
     let catalog = read_catalog(reader).map_err(|error| error.to_string())?;
@@ -288,7 +300,7 @@ fn scan_jet_table_from_reader(
         read_table_def(reader, &entry.name, entry.table_page).map_err(|error| error.to_string())?;
     let (columns, indices) = resolve_projection(&table_def, selected)?;
     visit(&columns, None)?;
-    if schema_only {
+    if schema_only || max_rows == Some(0) {
         return Ok(0);
     }
     let complex_cols: Vec<Option<ComplexColumn>> = if schema_only {
@@ -333,6 +345,11 @@ fn scan_jet_table_from_reader(
             values.push(jet_value_to_cell(val));
         }
         visit(&columns, Some(values))?;
+        if let Some(limit) = max_rows
+            && count >= limit
+        {
+            break;
+        }
     }
     rows.warn_skipped(&table_def.name);
     Ok(rows.skipped_rows())
@@ -434,6 +451,20 @@ pub struct JetWorkbookSnapshot {
     pub tables: Vec<(String, QTable)>,
 }
 
+/// Read one password-protected Access table into memory, stopping cleanly when reaching row, cell, or text budgets.
+pub fn read_jet_table_capped_with_password(
+    path: &Path,
+    table: &str,
+    selected: &[String],
+    max_rows: usize,
+    max_cells: usize,
+    max_text: usize,
+    password: Option<&str>,
+) -> Result<QTable, String> {
+    let mut reader = open_jet_with_password(path, password)?;
+    read_jet_table_capped_from_reader(&mut reader, table, selected, max_rows, max_cells, max_text)
+}
+
 /// Read schema, VBA modules, and bounded table rows from an in-memory Access database using a single `PageReader`.
 pub fn jet_read_workbook_snapshot_from_bytes_with_password(
     bytes: Vec<u8>,
@@ -451,10 +482,11 @@ pub fn jet_read_workbook_snapshot_from_bytes_with_password(
     let table_names = jet_tables_from_reader(&mut reader)?;
     let mut tables = Vec::new();
     for tname in table_names.into_iter().take(max_tables) {
-        if let Ok(qtable) = read_jet_table_bounded_from_reader(
+        if let Ok(qtable) = read_jet_table_capped_from_reader(
             &mut reader,
             &tname,
             &[],
+            1_000,
             max_cells_per_table,
             max_text_per_table,
         ) {
@@ -466,6 +498,74 @@ pub fn jet_read_workbook_snapshot_from_bytes_with_password(
         vba_modules,
         tables,
     })
+}
+
+fn read_jet_table_capped_from_reader(
+    reader: &mut PageReader,
+    table: &str,
+    selected: &[String],
+    max_rows: usize,
+    max_cells: usize,
+    max_text: usize,
+) -> Result<QTable, String> {
+    let mut table_out = QTable::default();
+    let mut text_budget = max_text.min(MAX_TEXT_BYTES);
+    let mut cell_budget = max_cells.min(MAX_CELLS);
+    let mut stopped = false;
+    let catalog = read_catalog(reader).map_err(|error| error.to_string())?;
+    let entry = find_table(&catalog, table).map_err(|error| error.to_string())?;
+    let table_def =
+        read_table_def(reader, &entry.name, entry.table_page).map_err(|error| error.to_string())?;
+    let (columns, indices) = resolve_projection(&table_def, selected)?;
+    table_out.columns = columns.clone();
+    if max_rows == 0 || columns.is_empty() {
+        return Ok(table_out);
+    }
+    let mut complex_cols = Vec::with_capacity(indices.len());
+    for &idx in &indices {
+        let col = &table_def.columns[idx];
+        if col.col_type == ColumnType::ComplexType {
+            complex_cols.push(
+                read_complex_column(reader, &catalog, &table_def, col)
+                    .ok()
+                    .flatten(),
+            );
+        } else {
+            complex_cols.push(None);
+        }
+    }
+    let calculated = calculated_column_types_in(&catalog, &table_def);
+    let mut rows = if selected.is_empty() {
+        TableRows::new(&table_def, &calculated)
+    } else {
+        TableRows::new(&table_def, &calculated).with_columns(&indices)
+    };
+    while let Some(row) = rows.next_row(reader).map_err(|error| error.to_string())? {
+        if table_out.rows.len() >= max_rows || cell_budget < columns.len() {
+            stopped = true;
+            break;
+        }
+        let mut values = Vec::with_capacity(row.values.len());
+        for (pos, val) in row.values.into_iter().enumerate() {
+            if let (Some(Some(cc)), Value::Long(complex_id)) = (complex_cols.get(pos), &val) {
+                if let Ok(cv) = cc.values(reader, *complex_id) {
+                    values.push(complex_values_to_cell(cv));
+                    continue;
+                }
+            }
+            values.push(jet_value_to_cell(val));
+        }
+        if charge_dataset_text(&values, &mut text_budget).is_err() {
+            stopped = true;
+            break;
+        }
+        cell_budget -= columns.len();
+        table_out.rows.push(values);
+    }
+    if !stopped {
+        rows.warn_skipped(&table_def.name);
+    }
+    Ok(table_out)
 }
 
 fn read_jet_table_bounded_from_reader(
@@ -501,7 +601,11 @@ struct JetQueryParam {
 
 fn parse_jet_parameters(sql: &str) -> (Vec<JetQueryParam>, &str) {
     let trimmed = sql.trim_start();
-    if trimmed.len() < 11 || !trimmed[..10].eq_ignore_ascii_case("PARAMETERS") {
+    if trimmed.len() < 11
+        || !trimmed
+            .get(..10)
+            .is_some_and(|p| p.eq_ignore_ascii_case("PARAMETERS"))
+    {
         return (Vec::new(), sql);
     }
     if !trimmed[10..].chars().next().is_some_and(char::is_whitespace) {
@@ -537,52 +641,208 @@ fn parse_jet_parameters(sql: &str) -> (Vec<JetQueryParam>, &str) {
     (params, body)
 }
 
-fn replace_param_placeholders(sqlite_sql: &str, params: &[JetQueryParam]) -> (String, Vec<String>) {
-    if params.is_empty() {
-        return (sqlite_sql.to_owned(), Vec::new());
-    }
-    let mut out = String::with_capacity(sqlite_sql.len());
-    let mut positional = Vec::new();
-    let bytes = sqlite_sql.as_bytes();
+fn extract_form_control_params(sql: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let chars: Vec<(usize, char)> = sql.char_indices().collect();
     let mut i = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_bracket = false;
 
-    while i < bytes.len() {
-        if bytes[i] == b'\'' {
-            out.push('\'');
+    while i < chars.len() {
+        let (byte_pos, ch) = chars[i];
+        if in_single {
+            if ch == '\'' {
+                if i + 1 < chars.len() && chars[i + 1].1 == '\'' {
+                    i += 2;
+                    continue;
+                }
+                in_single = false;
+            }
             i += 1;
-            while i < bytes.len() {
-                out.push(bytes[i] as char);
-                if bytes[i] == b'\'' {
-                    if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
-                        out.push('\'');
-                        i += 2;
+            continue;
+        }
+        if in_double {
+            if ch == '"' {
+                if i + 1 < chars.len() && chars[i + 1].1 == '"' {
+                    i += 2;
+                    continue;
+                }
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_bracket {
+            if ch == ']' {
+                in_bracket = false;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '\'' {
+            in_single = true;
+            i += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_double = true;
+            i += 1;
+            continue;
+        }
+        let prev_is_ident = byte_pos > 0
+            && sql[..byte_pos]
+                .chars()
+                .next_back()
+                .is_some_and(is_ident_char);
+        if !prev_is_ident {
+            let rest = &sql[byte_pos..];
+            let form_prefix_len = if rest.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("[forms]!")) {
+                Some(8)
+            } else if rest.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("forms!")) {
+                Some(6)
+            } else {
+                None
+            };
+            if let Some(plen) = form_prefix_len
+                && let Some((name, _consumed)) = parse_form_ref_tail(&rest[plen..])
+            {
+                if !out.iter().any(|existing| existing.eq_ignore_ascii_case(&name)) {
+                    out.push(name);
+                }
+                let target_end = byte_pos + plen + _consumed;
+                while i < chars.len() && chars[i].0 < target_end {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        if ch == '[' {
+            in_bracket = true;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Parses `<FormName>!<ControlName>` after `Forms!` / `[Forms]!`, returning `(normalized_name, byte_len)`.
+fn parse_form_ref_tail(tail: &str) -> Option<(String, usize)> {
+    let parse_segment = |s: &str| -> Option<(String, usize)> {
+        if let Some(rest) = s.strip_prefix('[') {
+            let end = rest.find(']')?;
+            let inner = rest[..end].trim();
+            if inner.is_empty() {
+                return None;
+            }
+            Some((inner.to_owned(), end + 2))
+        } else if let Some(rest) = s.strip_prefix('"') {
+            let mut end = 0usize;
+            let mut name = String::new();
+            let mut chars = rest.char_indices().peekable();
+            while let Some((idx, ch)) = chars.next() {
+                if ch == '"' {
+                    if let Some(&(_, '"')) = chars.peek() {
+                        name.push('"');
+                        chars.next();
                         continue;
                     }
-                    i += 1;
+                    end = idx + 1;
                     break;
                 }
-                i += 1;
+                name.push(ch);
+            }
+            if end == 0 || name.is_empty() {
+                return None;
+            }
+            Some((name, end + 1))
+        } else {
+            let len = s
+                .char_indices()
+                .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
+                .map(|(i, c)| i + c.len_utf8())
+                .last()?;
+            let name = s[..len].trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some((name.to_owned(), len))
+        }
+    };
+
+    let (form_name, len1) = parse_segment(tail)?;
+    let after1 = tail.get(len1..)?;
+    let after_bang = after1.strip_prefix('!')?;
+    let (ctrl_name, len2) = parse_segment(after_bang)?;
+    let total = len1 + 1 + len2;
+    Some((format!("Forms!{form_name}!{ctrl_name}"), total))
+}
+
+fn replace_param_placeholders(sqlite_sql: &str, params: &[JetQueryParam]) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(sqlite_sql.len());
+    let mut positional = Vec::new();
+    let mut i = 0usize;
+
+    while i < sqlite_sql.len() {
+        let rest = &sqlite_sql[i..];
+        let ch = rest.chars().next().unwrap();
+        if ch == '\'' {
+            out.push('\'');
+            i += 1;
+            while i < sqlite_sql.len() {
+                let c = sqlite_sql[i..].chars().next().unwrap();
+                out.push(c);
+                i += c.len_utf8();
+                if c == '\'' {
+                    if sqlite_sql[i..].starts_with('\'') {
+                        out.push('\'');
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
             }
             continue;
         }
-        if bytes[i] == b'"' {
+        let prev_is_ident = i > 0
+            && sqlite_sql[..i]
+                .chars()
+                .next_back()
+                .is_some_and(is_ident_char);
+        if !prev_is_ident {
+            let form_prefix_len = if rest.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("\"forms\"!")) {
+                Some(8)
+            } else if rest.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("forms!")) {
+                Some(6)
+            } else {
+                None
+            };
+            if let Some(plen) = form_prefix_len
+                && let Some((name, consumed)) = parse_form_ref_tail(&rest[plen..])
+            {
+                out.push('?');
+                positional.push(name);
+                i += plen + consumed;
+                continue;
+            }
+        }
+        if !params.is_empty() && ch == '"' {
             let mut end = i + 1;
             let mut ident = String::new();
-            while end < bytes.len() {
-                if bytes[end] == b'"' {
-                    if end + 1 < bytes.len() && bytes[end + 1] == b'"' {
+            while end < sqlite_sql.len() {
+                let c = sqlite_sql[end..].chars().next().unwrap();
+                if c == '"' {
+                    if sqlite_sql[end + 1..].starts_with('"') {
                         ident.push('"');
                         end += 2;
                         continue;
                     }
                     break;
                 }
-                let ch = sqlite_sql[end..].chars().next().unwrap();
-                ident.push(ch);
-                end += ch.len_utf8();
+                ident.push(c);
+                end += c.len_utf8();
             }
-            if end < bytes.len()
-                && bytes[end] == b'"'
+            if end < sqlite_sql.len()
+                && sqlite_sql.as_bytes()[end] == b'"'
                 && let Some(matched) = params.iter().find(|p| p.name.eq_ignore_ascii_case(&ident))
             {
                 out.push('?');
@@ -591,7 +851,6 @@ fn replace_param_placeholders(sqlite_sql: &str, params: &[JetQueryParam]) -> (St
                 continue;
             }
         }
-        let ch = sqlite_sql[i..].chars().next().unwrap();
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -601,7 +860,15 @@ fn replace_param_placeholders(sqlite_sql: &str, params: &[JetQueryParam]) -> (St
 
 fn query_def_to_json(qdef: &jetdb::QueryDef) -> serde_json::Value {
     let sql = query_to_sql(qdef);
-    let (params, body) = parse_jet_parameters(&sql);
+    let (mut params, body) = parse_jet_parameters(&sql);
+    for form_param in extract_form_control_params(body) {
+        if !params.iter().any(|p| p.name.eq_ignore_ascii_case(&form_param)) {
+            params.push(JetQueryParam {
+                name: form_param,
+                jet_type: "FormControl".to_owned(),
+            });
+        }
+    }
     let sqlite_sql = jet_sql_to_sqlite(body);
     let (sqlite_parameterized_sql, positional_params) =
         replace_param_placeholders(&sqlite_sql, &params);
@@ -699,6 +966,9 @@ fn jet_inspect_schema_from_reader(reader: &mut PageReader) -> Result<serde_json:
                 json!({
                     "name": idx.name,
                     "columns": cols,
+                    "primary_key": idx.index_type == 0x01,
+                    "unique": (idx.flags & 0x01) != 0,
+                    "index_type": idx.index_type,
                 })
             })
             .collect();
@@ -765,9 +1035,11 @@ fn jet_inspect_schema_from_reader(reader: &mut PageReader) -> Result<serde_json:
         .collect();
 
     let linked_tables = read_linked_tables(reader, &catalog);
+    let database_properties = read_database_properties(reader);
 
     Ok(json!({
         "format": version,
+        "database_properties": database_properties,
         "tables": tables,
         "linked_tables": linked_tables,
         "relationships": relationships,
@@ -776,6 +1048,50 @@ fn jet_inspect_schema_from_reader(reader: &mut PageReader) -> Result<serde_json:
         "macros": macros,
         "vba_modules": vba_modules,
     }))
+}
+
+fn find_prop_in_maps(maps: &[PropertyMap], target: &str) -> Option<serde_json::Value> {
+    for map in maps {
+        for prop in &map.properties {
+            if prop.name.eq_ignore_ascii_case(target) {
+                return Some(jet_value_to_json(prop.value.clone()));
+            }
+        }
+    }
+    None
+}
+
+fn read_database_properties(reader: &mut PageReader) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    if let Ok(msys) = read_object_properties(reader, "MSysDb") {
+        for (src, dst) in [
+            ("StartUpForm", "startup_form"),
+            ("AppTitle", "app_title"),
+            ("AccessVersion", "access_version"),
+            ("Build", "build"),
+        ] {
+            if let Some(v) = find_prop_in_maps(&msys.maps, src)
+                && !v.is_null()
+            {
+                out.insert(dst.to_owned(), v);
+            }
+        }
+    }
+    if let Ok(summary) = read_object_properties(reader, "SummaryInfo") {
+        for (src, dst) in [
+            ("Title", "title"),
+            ("Author", "author"),
+            ("Company", "company"),
+            ("Subject", "subject"),
+        ] {
+            if let Some(v) = find_prop_in_maps(&summary.maps, src)
+                && !v.is_null()
+            {
+                out.insert(dst.to_owned(), v);
+            }
+        }
+    }
+    serde_json::Value::Object(out)
 }
 
 fn read_linked_tables(reader: &mut PageReader, catalog: &[jetdb::CatalogEntry]) -> Vec<serde_json::Value> {
@@ -903,6 +1219,18 @@ fn jet_migration_markdown_from_schema(
     let mut md = String::new();
     let _ = writeln!(md, "# Access Migration Specification: `{file_name}`\n");
     let _ = writeln!(md, "- Engine Format: `{format}`");
+    if let Some(props) = schema.get("database_properties").and_then(serde_json::Value::as_object) {
+        if let Some(app_title) = props.get("app_title").and_then(serde_json::Value::as_str)
+            && !app_title.is_empty()
+        {
+            let _ = writeln!(md, "- App Title: `{app_title}`");
+        }
+        if let Some(startup) = props.get("startup_form").and_then(serde_json::Value::as_str)
+            && !startup.is_empty()
+        {
+            let _ = writeln!(md, "- Startup Form: `{startup}`");
+        }
+    }
 
     let tables = schema["tables"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let rels = schema["relationships"]
@@ -1007,6 +1335,8 @@ fn jet_migration_markdown_from_schema(
 fn blob_value_to_json(val: &BlobValue) -> serde_json::Value {
     match val {
         BlobValue::Bool(b) => json!(b),
+        BlobValue::NotDefault => json!("not_default"),
+        BlobValue::Short(s) => json!(s),
         BlobValue::Long(l) => json!(l),
         BlobValue::Double(d) => json!(d),
         BlobValue::Guid(s) | BlobValue::Text(s) => json!(s),
@@ -1017,7 +1347,16 @@ fn blob_value_to_json(val: &BlobValue) -> serde_json::Value {
 
 /// Extract VBA module source code from an Access database.
 pub fn jet_inspect_vba(path: &Path, module: Option<&str>) -> Result<serde_json::Value, String> {
-    let mut reader = open_jet(path)?;
+    jet_inspect_vba_with_password(path, module, None)
+}
+
+/// Extract VBA module source code from a password-protected Access database.
+pub fn jet_inspect_vba_with_password(
+    path: &Path,
+    module: Option<&str>,
+    password: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let mut reader = open_jet_with_password(path, password)?;
     jet_inspect_vba_from_reader(&mut reader, module)
 }
 
@@ -1411,6 +1750,14 @@ fn json_as_f64(val: Option<&serde_json::Value>) -> Option<f64> {
     val.and_then(|v| v.as_f64().or_else(|| v.as_i64().map(|i| i as f64)))
 }
 
+fn bool_default_true(val: Option<&serde_json::Value>) -> serde_json::Value {
+    match val {
+        Some(serde_json::Value::Bool(b)) => json!(*b),
+        Some(serde_json::Value::String(s)) if s == "not_default" => json!(false),
+        _ => serde_json::Value::Null,
+    }
+}
+
 fn extract_control_layout(named: &serde_json::Map<String, serde_json::Value>) -> serde_json::Value {
     let left_twips = json_as_f64(named.get("Left"));
     let top_twips = json_as_f64(named.get("Top"));
@@ -1419,21 +1766,51 @@ fn extract_control_layout(named: &serde_json::Map<String, serde_json::Value>) ->
     let control_source = named.get("ControlSource").and_then(|v| v.as_str());
     let expression = control_source.filter(|s| s.trim_start().starts_with('='));
 
-    json!({
-        "left_px": left_twips.map(twips_to_px),
-        "top_px": top_twips.map(twips_to_px),
-        "width_px": width_twips.map(twips_to_px),
-        "height_px": height_twips.map(twips_to_px),
-        "tab_index": named.get("TabIndex").cloned().unwrap_or(serde_json::Value::Null),
-        "tab_stop": named.get("TabStop").cloned().unwrap_or(serde_json::Value::Null),
-        "visible": named.get("Visible").cloned().unwrap_or(serde_json::Value::Null),
-        "caption": named.get("Caption").cloned().unwrap_or(serde_json::Value::Null),
-        "control_source": control_source,
-        "expression": expression,
-    })
+    let mut out = serde_json::Map::new();
+    out.insert("left_px".into(), json!(left_twips.map(twips_to_px)));
+    out.insert("top_px".into(), json!(top_twips.map(twips_to_px)));
+    out.insert("width_px".into(), json!(width_twips.map(twips_to_px)));
+    out.insert("height_px".into(), json!(height_twips.map(twips_to_px)));
+    out.insert(
+        "tab_index".into(),
+        named.get("TabIndex").cloned().unwrap_or(serde_json::Value::Null),
+    );
+    out.insert("tab_stop".into(), bool_default_true(named.get("TabStop")));
+    out.insert("visible".into(), bool_default_true(named.get("Visible")));
+    out.insert(
+        "caption".into(),
+        named.get("Caption").cloned().unwrap_or(serde_json::Value::Null),
+    );
+    out.insert("control_source".into(), json!(control_source));
+    out.insert("expression".into(), json!(expression));
+    for (src, dst) in [
+        ("FontName", "font_name"),
+        ("FontSize", "font_size"),
+        ("BackColor", "back_color"),
+        ("ForeColor", "fore_color"),
+        ("RowSource", "row_source"),
+        ("RowSourceType", "row_source_type"),
+        ("SourceObject", "source_object"),
+        ("LinkChildFields", "link_child_fields"),
+        ("LinkMasterFields", "link_master_fields"),
+    ] {
+        if let Some(v) = named.get(src)
+            && !v.is_null()
+        {
+            out.insert(dst.into(), v.clone());
+        }
+    }
+    serde_json::Value::Object(out)
 }
 
 fn form_properties_to_json(fp: &jetdb::FormProperties) -> serde_json::Value {
+    form_properties_to_json_with_raw(fp, true)
+}
+
+fn form_properties_to_json_with_raw(
+    fp: &jetdb::FormProperties,
+    include_raw_properties: bool,
+) -> serde_json::Value {
     let (properties, named_properties) = encode_blob_properties(&fp.properties);
     let mut tab_entries: Vec<(i64, f64, f64, String)> = Vec::new();
     let controls: Vec<_> = fp
@@ -1449,14 +1826,17 @@ fn form_properties_to_json(fp: &jetdb::FormProperties) -> serde_json::Value {
             let top = json_as_f64(named_props.get("Top")).unwrap_or(f64::MAX);
             let left = json_as_f64(named_props.get("Left")).unwrap_or(f64::MAX);
             tab_entries.push((tab_idx, top, left, c.name.clone()));
-            json!({
+            let mut ctrl = json!({
                 "name": c.name,
                 "type": control_type_name(c.type_code),
                 "type_code": c.type_code,
                 "layout": layout,
                 "named_properties": named_props,
-                "properties": props,
-            })
+            });
+            if include_raw_properties {
+                ctrl["properties"] = serde_json::Value::Array(props);
+            }
+            ctrl
         })
         .collect();
     tab_entries.sort_by(|a, b| {
@@ -1472,14 +1852,17 @@ fn form_properties_to_json(fp: &jetdb::FormProperties) -> serde_json::Value {
         "default_view": named_properties.get("DefaultView").cloned().unwrap_or(serde_json::Value::Null),
         "tab_order": tab_order,
     });
-    json!({
+    let mut form_json = json!({
         "name": fp.form_name,
         "object_type": format!("{:?}", fp.object_type),
         "layout": form_layout,
         "named_properties": named_properties,
-        "properties": properties,
         "controls": controls,
-    })
+    });
+    if include_raw_properties {
+        form_json["properties"] = serde_json::Value::Array(properties);
+    }
+    form_json
 }
 
 /// Extract form or report properties and bound controls from an Access database.
@@ -1758,11 +2141,47 @@ fn build_jet_cross_references(
         })
         .collect();
 
+    let mut dangling_references: Vec<serde_json::Value> = Vec::new();
+    for f in forms {
+        let Some(fname) = f.get("name").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(rs) = f
+            .get("named_properties")
+            .and_then(|np| np.get("RecordSource"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let rs_upper = rs.to_ascii_uppercase();
+        if rs_upper.starts_with("SELECT ") || rs_upper.starts_with("PARAMETERS ") {
+            continue;
+        }
+        let rs_unbracketed = rs.trim_start_matches('[').trim_end_matches(']');
+        let matches_table = table_names
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(rs) || t.eq_ignore_ascii_case(rs_unbracketed));
+        let matches_query = query_names
+            .iter()
+            .any(|q| q.eq_ignore_ascii_case(rs) || q.eq_ignore_ascii_case(rs_unbracketed));
+        if !matches_table && !matches_query {
+            dangling_references.push(json!({
+                "object": fname,
+                "object_type": f.get("object_type").cloned().unwrap_or(json!("Form")),
+                "kind": "record_source",
+                "target": rs,
+            }));
+        }
+    }
+
     json!({
         "forms": form_refs,
         "queries": query_refs,
         "macros": macro_refs,
         "vba_modules": vba_refs,
+        "dangling_references": dangling_references,
     })
 }
 
@@ -1827,6 +2246,9 @@ pub fn jet_export_bundle_with_password(
                 json!({
                     "name": idx.name,
                     "columns": cols,
+                    "primary_key": idx.index_type == 0x01,
+                    "unique": (idx.flags & 0x01) != 0,
+                    "index_type": idx.index_type,
                 })
             })
             .collect();
@@ -1927,11 +2349,12 @@ pub fn jet_export_bundle_with_password(
     let form_entries = list_forms(&mut reader).unwrap_or_default();
     let mut forms = Vec::with_capacity(form_entries.len());
     for entry in &form_entries {
-        match read_form_properties(&mut reader, &entry.name) {
+        match read_form_properties_of_type(&mut reader, &entry.name, entry.object_type) {
             Ok(fp) => {
-                let mut form_json = form_properties_to_json(&fp);
+                let mut form_json = form_properties_to_json_with_raw(&fp, false);
                 if mode != JetBundleMode::Metadata
-                    && let Ok(embedded) = read_embedded_macros(&mut reader, &entry.name)
+                    && let Ok(embedded) =
+                        read_embedded_macros_of_type(&mut reader, &entry.name, entry.object_type)
                     && !embedded.is_empty()
                 {
                     let em_json: Vec<_> = embedded
@@ -2002,13 +2425,17 @@ pub fn jet_export_bundle_with_password(
         })
         .unwrap_or_default();
 
+    let linked_tables = read_linked_tables(&mut reader, &catalog);
+    let database_properties = read_database_properties(&mut reader);
     let cross_references = build_jet_cross_references(&tables, &queries, &forms, &macros, &vba_modules);
 
     let mut bundle = json!({
         "format": version,
         "mode": mode.as_str(),
+        "database_properties": database_properties,
         "summary": {
             "tables": tables.len(),
+            "linked_tables": linked_tables.len(),
             "relationships": relationships.len(),
             "queries": queries.len(),
             "forms": forms.len(),
@@ -2016,6 +2443,7 @@ pub fn jet_export_bundle_with_password(
             "vba_modules": vba_modules.len(),
         },
         "tables": tables,
+        "linked_tables": linked_tables,
         "relationships": relationships,
         "queries": queries,
         "forms": forms,
@@ -2034,7 +2462,7 @@ pub fn jet_export_bundle_with_password(
             let mut rows_out = Vec::new();
             let mut total_rows = 0usize;
             let mut truncated = false;
-            let visit_res = visit_jet_table(path, name, &[], false, |columns, row| {
+            let visit_res = scan_jet_table_from_reader(&mut reader, name, &[], false, |columns, row| {
                 if col_names.is_empty() {
                     col_names = columns.iter().map(|c| c.name.clone()).collect();
                 }
@@ -2059,7 +2487,7 @@ pub fn jet_export_bundle_with_password(
                 Ok(())
             });
             match visit_res {
-                Ok(()) => {
+                Ok(_) => {
                     table_data.insert(
                         name.clone(),
                         json!({
@@ -2132,7 +2560,8 @@ pub fn jet_export_sqlite_with_password(
         ));
     }
     let source_sha256 = jet_source_hash(input_path)?;
-    let available = jet_tables_with_password(input_path, password)?;
+    let mut reader = open_jet_with_password(input_path, password)?;
+    let available = jet_tables_from_reader(&mut reader)?;
     let target_tables: Vec<String> = match tables_filter {
         Some(filter) => {
             if filter.is_empty() {
@@ -2170,19 +2599,13 @@ pub fn jet_export_sqlite_with_password(
             .map_err(|e| e.to_string())
     };
 
-    let (catalog_opt, relationships, unresolved_links) = match open_jet_with_password(input_path, password) {
-        Ok(mut reader) => {
-            let catalog = read_catalog(&mut reader).ok();
-            let relationships = read_relationships(&mut reader).unwrap_or_default();
-            let links = catalog.as_ref().map(|catalog| {
-                read_linked_tables(&mut reader, catalog).into_iter().map(|link| {
-                    json!({ "name": link["name"], "kind": link["kind"], "foreign_name": link["foreign_name"] })
-                }).collect::<Vec<_>>()
-            });
-            (catalog, relationships, links)
-        }
-        Err(_) => (None, Vec::new(), None),
-    };
+    let catalog_opt = read_catalog(&mut reader).ok();
+    let relationships = read_relationships(&mut reader).unwrap_or_default();
+    let unresolved_links = catalog_opt.as_ref().map(|catalog| {
+        read_linked_tables(&mut reader, catalog).into_iter().map(|link| {
+            json!({ "name": link["name"], "kind": link["kind"], "foreign_name": link["foreign_name"] })
+        }).collect::<Vec<_>>()
+    });
 
     let mut exported = Vec::with_capacity(target_tables.len());
     let mut total_rows = 0usize;
@@ -2192,21 +2615,17 @@ pub fn jet_export_sqlite_with_password(
 
     for table_name in &target_tables {
         let identifier = super::sqlite_source::sql_identifier(table_name);
-        let table_def_opt = if let Some(catalog) = &catalog_opt {
-            open_jet_with_password(input_path, password).ok().and_then(|mut reader| {
-                let entry = find_table(catalog, table_name).ok()?;
-                read_table_def(&mut reader, &entry.name, entry.table_page).ok()
-            })
-        } else {
-            None
-        };
+        let table_def_opt = catalog_opt.as_ref().and_then(|catalog| {
+            let entry = find_table(catalog, table_name).ok()?;
+            read_table_def(&mut reader, &entry.name, entry.table_page).ok()
+        });
 
         let mut stmt_insert: Option<turso_core::Statement> = None;
         let mut row_count = 0usize;
         let mut batch_count = 0usize;
 
         execute("BEGIN")?;
-        let res = scan_jet_table(input_path, table_name, &[], false, password, |columns, row| {
+        let res = scan_jet_table_from_reader(&mut reader, table_name, &[], false, |columns, row| {
             if let Some(row) = row {
                 let stmt = stmt_insert
                     .as_mut()
@@ -2389,17 +2808,16 @@ pub fn jet_export_sqlite_with_password(
 
     let mut views = Vec::new();
     let mut skipped_views = Vec::new();
-    if let Ok(mut reader) = open_jet_with_password(input_path, password)
-        && let Ok(queries) = read_queries(&mut reader)
-    {
+    if let Ok(queries) = read_queries(&mut reader) {
         let mut pending: Vec<(String, String)> = Vec::new();
         for qdef in queries {
             if !matches!(qdef.query_type, jetdb::QueryType::Select) {
                 continue;
             }
             let raw_sql = query_to_sql(&qdef);
-            let (params, _) = parse_jet_parameters(&raw_sql);
-            if !params.is_empty() {
+            let (params, body) = parse_jet_parameters(&raw_sql);
+            let form_params = extract_form_control_params(body);
+            if !params.is_empty() || !form_params.is_empty() {
                 skipped_views.push(json!({
                     "name": qdef.name,
                     "error": "Parameterized query cannot be materialized as a SQLite VIEW; use sqlite_parameterized_sql from app_get_jet_schema / app_export_jet_bundle",
@@ -2877,6 +3295,43 @@ fn sniff_binary_ext(bytes: &[u8]) -> &'static str {
     }
 }
 
+/// Unwrap common image/PDF payloads inside an Access OLE 1.0 wrapper (`0x15 0x1C`).
+pub(super) fn unwrap_ole_payload(bytes: &[u8]) -> Option<(&'static str, &[u8])> {
+    if bytes.len() <= 20 || bytes[0] != 0x15 || bytes[1] != 0x1C {
+        return None;
+    }
+    let search_end = bytes.len().min(512);
+    let prefix = &bytes[..search_end];
+    if let Some(pos) = prefix.windows(2).position(|w| w == b"BM")
+        && pos >= 20
+        && bytes.len() - pos >= 54
+    {
+        let bf_size = u32::from_le_bytes([
+            bytes[pos + 2],
+            bytes[pos + 3],
+            bytes[pos + 4],
+            bytes[pos + 5],
+        ]) as usize;
+        if bf_size >= 54 && bf_size <= bytes.len() - pos {
+            return Some(("bmp", &bytes[pos..pos + bf_size]));
+        }
+    }
+    for (magic, ext) in [
+        (&b"\x89PNG\r\n\x1a\n"[..], "png"),
+        (&b"\xff\xd8\xff"[..], "jpg"),
+        (&b"GIF87a"[..], "gif"),
+        (&b"GIF89a"[..], "gif"),
+        (&b"%PDF-"[..], "pdf"),
+    ] {
+        if let Some(pos) = prefix.windows(magic.len()).position(|w| w == magic)
+            && pos >= 20
+        {
+            return Some((ext, &bytes[pos..]));
+        }
+    }
+    None
+}
+
 /// Export Access Attachment (`ComplexType`) and `Binary`/`Ole` column payloads to `output_dir`
 /// along with a `manifest.json` mapping table/row/column to exported file paths.
 pub fn jet_export_attachments(
@@ -2997,7 +3452,11 @@ pub fn jet_export_attachments(
                 } else if let Value::Binary(bytes) = val
                     && !bytes.is_empty()
                 {
-                    let ext = sniff_binary_ext(bytes);
+                    let unwrapped = unwrap_ole_payload(bytes);
+                    let (ext, payload, kind) = match unwrapped {
+                        Some((ext, inner)) => (ext, inner, "ole_unwrapped"),
+                        None => (sniff_binary_ext(bytes), bytes.as_slice(), "binary"),
+                    };
                     let file_name = format!("row{row_num}_{col_part}.{ext}");
                     std::fs::create_dir_all(&table_dir).map_err(|e| e.to_string())?;
                     let dest = table_dir.join(&file_name);
@@ -3007,16 +3466,20 @@ pub fn jet_export_attachments(
                             dest.display()
                         ));
                     }
-                    std::fs::write(&dest, bytes).map_err(|e| e.to_string())?;
-                    total_bytes = total_bytes.saturating_add(bytes.len());
-                    exported_files.push(json!({
+                    std::fs::write(&dest, payload).map_err(|e| e.to_string())?;
+                    total_bytes = total_bytes.saturating_add(payload.len());
+                    let mut entry = json!({
                         "table": table_name,
                         "row": row_num,
                         "column": col.name,
-                        "kind": "binary",
-                        "bytes": bytes.len(),
+                        "kind": kind,
+                        "bytes": payload.len(),
                         "relative_path": format!("{table_dir_name}/{file_name}"),
-                    }));
+                    });
+                    if unwrapped.is_some() {
+                        entry["container_bytes"] = json!(bytes.len());
+                    }
+                    exported_files.push(entry);
                 }
             }
         }
@@ -3579,6 +4042,29 @@ pub fn jet_sql_to_sqlite(sql: &str) -> String {
             }
             continue;
         }
+        // In Access SQL, double quotes denote string literals; convert them to SQLite single quotes.
+        if ch == '"' {
+            pass1.push('\'');
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '"' {
+                    if i + 1 < chars.len() && chars[i + 1] == '"' {
+                        pass1.push('"');
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                if chars[i] == '\'' {
+                    pass1.push('\'');
+                }
+                pass1.push(chars[i]);
+                i += 1;
+            }
+            pass1.push('\'');
+            continue;
+        }
         if ch == '[' {
             i += 1;
             pass1.push('"');
@@ -3615,18 +4101,163 @@ pub fn jet_sql_to_sqlite(sql: &str) -> String {
         i += 1;
     }
 
-    let rewritten = rewrite_jet_functions(&pass1);
-    let trimmed = rewritten.trim_start();
-    if trimmed.len() >= 13 && trimmed[..6].eq_ignore_ascii_case("DELETE") {
-        let after_del = trimmed[6..].trim_start();
-        if let Some(after_star) = after_del.strip_prefix('*') {
-            let after_ws = after_star.trim_start();
-            if after_ws.len() >= 4 && after_ws[..4].eq_ignore_ascii_case("FROM") {
-                return format!("DELETE {after_ws}");
-            }
+    let pass2 = rewrite_jet_functions(&pass1);
+    let rewritten = rewrite_jet_operators_and_like(&pass2);
+    normalize_jet_delete(&rewritten)
+}
+
+fn normalize_jet_delete(sql: &str) -> String {
+    let trimmed = sql.trim_start();
+    if !trimmed
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("DELETE"))
+        || !trimmed[6..].chars().next().is_some_and(char::is_whitespace)
+    {
+        return sql.to_owned();
+    }
+    let after_del = trimmed[6..].trim_start();
+    if let Some(after_star) = after_del.strip_prefix('*') {
+        let after_ws = after_star.trim_start();
+        if after_ws
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case("FROM"))
+            && after_ws[4..].chars().next().is_some_and(char::is_whitespace)
+        {
+            return format!("DELETE {after_ws}");
         }
     }
-    rewritten
+    // Single-table Access syntax: `DELETE tbl.col FROM tbl ...` -> `DELETE FROM tbl ...`
+    let skip_ident = |s: &str| -> Option<usize> {
+        if s.starts_with('"') {
+            let mut pos = 1usize;
+            while pos < s.len() {
+                let c = s[pos..].chars().next()?;
+                if c == '"' {
+                    if s[pos + 1..].starts_with('"') {
+                        pos += 2;
+                        continue;
+                    }
+                    return Some(pos + 1);
+                }
+                pos += c.len_utf8();
+            }
+            None
+        } else {
+            let end = s
+                .char_indices()
+                .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
+                .map(|(i, c)| i + c.len_utf8())
+                .last()?;
+            Some(end)
+        }
+    };
+    if let Some(t_end) = skip_ident(after_del)
+        && let Some(after_dot) = after_del[t_end..].strip_prefix('.')
+        && let Some(c_end) = skip_ident(after_dot)
+    {
+        let after_target = after_dot[c_end..].trim_start();
+        if after_target
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case("FROM"))
+            && after_target[4..]
+                .chars()
+                .next()
+                .is_some_and(char::is_whitespace)
+        {
+            return format!("DELETE {after_target}");
+        }
+    }
+    sql.to_owned()
+}
+
+fn rewrite_jet_operators_and_like(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    let mut convert_next_like_literal = false;
+
+    while i < input.len() {
+        let ch = input[i..].chars().next().unwrap();
+        if ch == '\'' {
+            out.push('\'');
+            i += 1;
+            let convert_wildcards = convert_next_like_literal;
+            convert_next_like_literal = false;
+            while i < input.len() {
+                let c = input[i..].chars().next().unwrap();
+                i += c.len_utf8();
+                if c == '\'' {
+                    out.push('\'');
+                    if input[i..].starts_with('\'') {
+                        out.push('\'');
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                if convert_wildcards {
+                    match c {
+                        '*' => out.push('%'),
+                        '?' => out.push('_'),
+                        other => out.push(other),
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            continue;
+        }
+        if ch == '"' {
+            convert_next_like_literal = false;
+            out.push('"');
+            i += 1;
+            while i < input.len() {
+                let c = input[i..].chars().next().unwrap();
+                out.push(c);
+                i += c.len_utf8();
+                if c == '"' {
+                    if input[i..].starts_with('"') {
+                        out.push('"');
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+            }
+            continue;
+        }
+        if ch == '&' {
+            convert_next_like_literal = false;
+            let is_hex = input[i + 1..].starts_with(['H', 'h']);
+            if is_hex {
+                out.push('&');
+            } else {
+                out.push_str("||");
+            }
+            i += 1;
+            continue;
+        }
+        if !ch.is_whitespace() {
+            let prev_is_ident = i > 0
+                && input[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_ident_char);
+            let rest = &input[i..];
+            if !prev_is_ident
+                && rest.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("LIKE"))
+                && rest[4..].chars().next().is_some_and(char::is_whitespace)
+            {
+                out.push_str(&rest[..4]);
+                i += 4;
+                convert_next_like_literal = true;
+                continue;
+            }
+            convert_next_like_literal = false;
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 fn is_ident_char(ch: char) -> bool {
@@ -3724,64 +4355,76 @@ fn find_matching_paren(s: &str, open_idx: usize) -> Option<usize> {
 fn rewrite_jet_functions(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut i = 0usize;
-    let bytes = input.as_bytes();
     let mut in_single = false;
     let mut in_double = false;
 
-    while i < bytes.len() {
-        let b = bytes[i];
+    while i < input.len() {
+        let ch = input[i..].chars().next().unwrap();
         if in_single {
-            out.push(b as char);
-            if b == b'\'' {
-                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+            out.push(ch);
+            i += ch.len_utf8();
+            if ch == '\'' {
+                if input[i..].starts_with('\'') {
                     out.push('\'');
-                    i += 2;
+                    i += 1;
                     continue;
                 }
                 in_single = false;
             }
-            i += 1;
             continue;
         }
         if in_double {
-            out.push(b as char);
-            if b == b'"' {
-                if i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+            out.push(ch);
+            i += ch.len_utf8();
+            if ch == '"' {
+                if input[i..].starts_with('"') {
                     out.push('"');
-                    i += 2;
+                    i += 1;
                     continue;
                 }
                 in_double = false;
             }
-            i += 1;
             continue;
         }
-        if b == b'\'' {
+        if ch == '\'' {
             in_single = true;
             out.push('\'');
             i += 1;
             continue;
         }
-        if b == b'"' {
+        if ch == '"' {
             in_double = true;
             out.push('"');
             i += 1;
             continue;
         }
 
-        let prev_is_ident = i > 0 && is_ident_char(bytes[i - 1] as char);
+        let prev_is_ident = i > 0
+            && input[..i]
+                .chars()
+                .next_back()
+                .is_some_and(is_ident_char);
         if !prev_is_ident {
             let rest = &input[i..];
-            if rest.len() >= 3 && rest[..3].eq_ignore_ascii_case("nz(") {
+            if rest.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("nz(")) {
                 if let Some(close) = find_matching_paren(input, i + 2) {
-                    let inner = rewrite_jet_functions(&input[i + 3..close]);
-                    out.push_str("COALESCE(");
-                    out.push_str(&inner);
-                    out.push(')');
+                    let raw_inner = &input[i + 3..close];
+                    let args = split_top_level_args(raw_inner);
+                    if args.len() == 1 {
+                        let first = rewrite_jet_functions(args[0]);
+                        out.push_str("COALESCE(");
+                        out.push_str(&first);
+                        out.push_str(", '')");
+                    } else {
+                        let inner = rewrite_jet_functions(raw_inner);
+                        out.push_str("COALESCE(");
+                        out.push_str(&inner);
+                        out.push(')');
+                    }
                     i = close + 1;
                     continue;
                 }
-            } else if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("iif(") {
+            } else if rest.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("iif(")) {
                 if let Some(close) = find_matching_paren(input, i + 3) {
                     let inner = &input[i + 4..close];
                     let args = split_top_level_args(inner);
@@ -3798,9 +4441,19 @@ fn rewrite_jet_functions(input: &str) -> String {
                         out.push_str(" END");
                         i = close + 1;
                         continue;
+                    } else if args.len() == 2 {
+                        let cond = rewrite_jet_functions(args[0]);
+                        let then_v = rewrite_jet_functions(args[1]);
+                        out.push_str("CASE WHEN ");
+                        out.push_str(&cond);
+                        out.push_str(" THEN ");
+                        out.push_str(&then_v);
+                        out.push_str(" ELSE NULL END");
+                        i = close + 1;
+                        continue;
                     }
                 }
-            } else if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case("isnull(") {
+            } else if rest.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("isnull(")) {
                 if let Some(close) = find_matching_paren(input, i + 6) {
                     let inner = rewrite_jet_functions(input[i + 7..close].trim());
                     out.push('(');
@@ -3809,7 +4462,16 @@ fn rewrite_jet_functions(input: &str) -> String {
                     i = close + 1;
                     continue;
                 }
-            } else if rest.len() >= 5 && rest[..5].eq_ignore_ascii_case("left(") {
+            } else if rest.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("weekday(")) {
+                if let Some(close) = find_matching_paren(input, i + 7) {
+                    let inner = rewrite_jet_functions(input[i + 8..close].trim());
+                    out.push_str("(CAST(strftime('%w', ");
+                    out.push_str(&inner);
+                    out.push_str(") AS INTEGER) + 1)");
+                    i = close + 1;
+                    continue;
+                }
+            } else if rest.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("left(")) {
                 if let Some(close) = find_matching_paren(input, i + 4) {
                     let args = split_top_level_args(&input[i + 5..close]);
                     if args.len() == 2 {
@@ -3834,7 +4496,7 @@ fn rewrite_jet_functions(input: &str) -> String {
                 ("mid(", "SUBSTR("),
             ]
             .into_iter()
-            .find(|(p, _)| rest.len() >= p.len() && rest[..p.len()].eq_ignore_ascii_case(p))
+            .find(|(p, _)| rest.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p)))
             {
                 if let Some(close) = find_matching_paren(input, i + prefix_len.len() - 1) {
                     let inner = rewrite_jet_functions(&input[i + prefix_len.len()..close]);
@@ -3850,7 +4512,7 @@ fn rewrite_jet_functions(input: &str) -> String {
                 ("day(", "%d"),
             ]
             .into_iter()
-            .find(|(p, _)| rest.len() >= p.len() && rest[..p.len()].eq_ignore_ascii_case(p))
+            .find(|(p, _)| rest.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p)))
             {
                 if let Some(close) = find_matching_paren(input, i + prefix_len.len() - 1) {
                     let inner = rewrite_jet_functions(input[i + prefix_len.len()..close].trim());
@@ -3862,20 +4524,156 @@ fn rewrite_jet_functions(input: &str) -> String {
                     i = close + 1;
                     continue;
                 }
-            } else if rest.len() >= 5 && rest[..5].eq_ignore_ascii_case("now()") {
+            } else if rest.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("now()")) {
                 out.push_str("CURRENT_TIMESTAMP");
                 i += 5;
                 continue;
-            } else if rest.len() >= 6 && rest[..6].eq_ignore_ascii_case("date()") {
+            } else if rest.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("date()")) {
                 out.push_str("CURRENT_DATE");
                 i += 6;
                 continue;
             }
         }
 
-        let ch = input[i..].chars().next().unwrap();
         out.push(ch);
         i += ch.len_utf8();
     }
     out
+}
+
+#[cfg(test)]
+mod access_improvement_tests {
+    use super::*;
+
+    #[test]
+    fn blob_value_and_control_layout_decode_short_and_not_default() {
+        assert_eq!(blob_value_to_json(&BlobValue::Short(1440)), json!(1440));
+        assert_eq!(blob_value_to_json(&BlobValue::NotDefault), json!("not_default"));
+
+        let mut named = serde_json::Map::new();
+        named.insert("Left".into(), blob_value_to_json(&BlobValue::Short(300)));
+        named.insert("Top".into(), blob_value_to_json(&BlobValue::Short(150)));
+        named.insert("Width".into(), blob_value_to_json(&BlobValue::Short(1500)));
+        named.insert("Height".into(), blob_value_to_json(&BlobValue::Short(450)));
+        named.insert("Visible".into(), blob_value_to_json(&BlobValue::NotDefault));
+        named.insert("TabStop".into(), blob_value_to_json(&BlobValue::Bool(false)));
+        named.insert("FontName".into(), json!("MS P明朝"));
+        named.insert("FontSize".into(), json!(11));
+        named.insert("BackColor".into(), json!(16777215));
+        named.insert("ForeColor".into(), json!(0));
+        named.insert("RowSource".into(), json!("SELECT id, name FROM tbl"));
+        named.insert("RowSourceType".into(), json!("Table/Query"));
+        named.insert("SourceObject".into(), json!("subForm"));
+        named.insert("LinkChildFields".into(), json!("pid"));
+        named.insert("LinkMasterFields".into(), json!("id"));
+
+        let layout = extract_control_layout(&named);
+        assert_eq!(layout["left_px"], json!(20.0));
+        assert_eq!(layout["top_px"], json!(10.0));
+        assert_eq!(layout["width_px"], json!(100.0));
+        assert_eq!(layout["height_px"], json!(30.0));
+        assert_eq!(layout["visible"], json!(false));
+        assert_eq!(layout["tab_stop"], json!(false));
+        assert_eq!(layout["font_name"], json!("MS P明朝"));
+        assert_eq!(layout["font_size"], json!(11));
+        assert_eq!(layout["row_source"], json!("SELECT id, name FROM tbl"));
+        assert_eq!(layout["source_object"], json!("subForm"));
+        assert_eq!(layout["link_child_fields"], json!("pid"));
+        assert_eq!(layout["link_master_fields"], json!("id"));
+    }
+
+    #[test]
+    fn jet_sql_to_sqlite_handles_japanese_literals_operators_and_functions() {
+        let converted = jet_sql_to_sqlite(
+            r#"SELECT "●" AS 印, Nz([漢字]) AS 字, IIf([フラグ]=1, "有") AS 有無, Weekday(Date()) AS 曜 FROM [辞書] WHERE [コード] Like "MK*" AND [ID] = "GJ00" & [Forms]![メイン]![入力]"#,
+        );
+        assert!(converted.contains("'●' AS 印"), "got: {converted}");
+        assert!(converted.contains(r#"COALESCE("漢字", '')"#), "got: {converted}");
+        assert!(converted.contains(r#"CASE WHEN "フラグ"=1 THEN '有' ELSE NULL END"#), "got: {converted}");
+        assert!(converted.contains("(CAST(strftime('%w', CURRENT_DATE) AS INTEGER) + 1)"), "got: {converted}");
+        assert!(converted.contains("Like 'MK%'") || converted.contains("LIKE 'MK%'"), "got: {converted}");
+        assert!(converted.contains(r#"'GJ00' || "Forms"!"メイン"!"入力""#), "got: {converted}");
+
+        let hex_sql = jet_sql_to_sqlite("SELECT &HFF AS 値 FROM [T]");
+        assert!(hex_sql.contains("&HFF"), "hex literal must be preserved: {hex_sql}");
+
+        let del = jet_sql_to_sqlite("DELETE T.Col FROM [T] WHERE [ID] = 1");
+        assert!(del.starts_with(r#"DELETE FROM "T""#), "got: {del}");
+        let del_star = jet_sql_to_sqlite("DELETE * FROM [T] WHERE [ID] = 1");
+        assert!(del_star.starts_with(r#"DELETE FROM "T""#), "got: {del_star}");
+
+        // Ensure multi-byte UTF-8 and escaped double quotes convert cleanly
+        let escaped = jet_sql_to_sqlite(r#"SELECT "あ""い'う" AS 文字 FROM [表]"#);
+        assert!(escaped.contains(r#"'あ"い''う'"#), "got: {escaped}");
+    }
+
+    #[test]
+    fn form_control_params_and_placeholders_are_utf8_safe() {
+        let sql = r#"SELECT [漢字] FROM [辞書] WHERE [接頭] = "GJ00" & [Forms]![メインメニュー]![検索] AND [区分] = Forms!Sub![区分] AND [備考] <> '[Forms]![ignored]![x]'"#;
+        let params = extract_form_control_params(sql);
+        assert_eq!(params, vec!["Forms!メインメニュー!検索", "Forms!Sub!区分"]);
+
+        let qparams: Vec<JetQueryParam> = params
+            .into_iter()
+            .map(|name| JetQueryParam {
+                name,
+                jet_type: "FormControl".into(),
+            })
+            .collect();
+        let converted = jet_sql_to_sqlite(sql);
+        let (replaced, positional) = replace_param_placeholders(&converted, &qparams);
+        assert_eq!(positional, vec!["Forms!メインメニュー!検索", "Forms!Sub!区分"]);
+        assert!(replaced.contains("'GJ00' || ?"), "got: {replaced}");
+        assert!(replaced.contains(r#""区分" = ?"#), "got: {replaced}");
+        assert!(replaced.contains("'[Forms]![ignored]![x]'"), "got: {replaced}");
+
+        // Byte 10 falls inside 'ユ' (bytes 8..11) — must not panic.
+        let jp_sql = "SELECT [ユニコード] FROM [表]";
+        let (parsed_params, parsed_body) = parse_jet_parameters(jp_sql);
+        assert!(parsed_params.is_empty());
+        assert_eq!(parsed_body, jp_sql);
+    }
+
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    fn unwrap_ole_payload_extracts_valid_bmp() {
+        // Synthetic Access OLE 1.0 wrapper (0x15 0x1C header) containing a 58-byte BMP at offset 40
+        let bmp_len: usize = 58;
+        let mut ole = vec![0u8; 40 + bmp_len + 8];
+        ole[0] = 0x15;
+        ole[1] = 0x1C;
+        let bmp = &mut ole[40..40 + bmp_len];
+        bmp[0] = b'B';
+        bmp[1] = b'M';
+        bmp[2..6].copy_from_slice(&(bmp_len as u32).to_le_bytes());
+
+        let (ext, payload) = desktop_exports::unwrap_ole_payload(&ole).expect("should unwrap BMP");
+        assert_eq!(ext, "bmp");
+        assert_eq!(payload.len(), bmp_len);
+        assert_eq!(&payload[..2], b"BM");
+
+        // Non-OLE raw BMP should return None
+        assert!(desktop_exports::unwrap_ole_payload(&ole[40..40 + bmp_len]).is_none());
+    }
+
+    #[test]
+    fn cross_references_report_only_dangling_record_sources() {
+        let tables = vec![json!({"name": "tblA"})];
+        let queries = vec![json!({"name": "qryB", "sql": "SELECT * FROM tblA"})];
+        let forms = vec![
+            json!({"name": "fOkTable", "object_type": "Form", "named_properties": {"RecordSource": "tblA"}}),
+            json!({"name": "fOkQuery", "object_type": "Form", "named_properties": {"RecordSource": "qryB"}}),
+            json!({"name": "fSql", "object_type": "Form", "named_properties": {"RecordSource": "SELECT * FROM tblA"}}),
+            json!({"name": "fEmpty", "object_type": "Form", "named_properties": {"RecordSource": ""}}),
+            json!({"name": "rMissing", "object_type": "Report", "named_properties": {"RecordSource": "no_such_src"}}),
+        ];
+
+        let xref = build_jet_cross_references(&tables, &queries, &forms, &[], &[]);
+        let dangling = xref["dangling_references"].as_array().expect("dangling_references array");
+        assert_eq!(dangling.len(), 1, "got: {dangling:?}");
+        assert_eq!(dangling[0]["object"], json!("rMissing"));
+        assert_eq!(dangling[0]["object_type"], json!("Report"));
+        assert_eq!(dangling[0]["kind"], json!("record_source"));
+        assert_eq!(dangling[0]["target"], json!("no_such_src"));
+    }
 }
