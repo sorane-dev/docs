@@ -1,12 +1,11 @@
-// Serialize xcode-27 runner acquisition across Apple CI workflows without
-// consuming macOS runner capacity while waiting. No third-party dependencies.
+// Serialize Apple macOS runner acquisition across Desktop CI and iOS App Store CI
+// without consuming macOS runner capacity while waiting. No third-party dependencies.
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 export const APPLE_WORKFLOW_PRIORITIES = new Map([
   ['.github/workflows/desktop-ci.yml', 0],
-  ['.github/workflows/mas-release.yml', 1],
-  ['.github/workflows/ios-release.yml', 2],
+  ['.github/workflows/ios-release.yml', 1],
 ]);
 
 const ACTIVE_RUN_STATUSES = new Set([
@@ -20,7 +19,6 @@ const ACTIVE_RUN_STATUSES = new Set([
 const APPLE_JOB_NAMES = new Set([
   'macOS arm64',
   'iOS arm64',
-  'macOS App Store (arm64)',
   'iOS / iPadOS App Store (arm64)',
 ]);
 
@@ -39,11 +37,11 @@ export function isHigherPriority(otherPriority, otherRunId, currentPriority, cur
 
 /**
  * Determine which active Apple-workflow runs should block this run from
- * acquiring an `xcode-27` runner right now.
+ * acquiring an Apple runner right now.
  *
  * Rules:
  * 1. If another active run has any non-completed Apple runner job (running or
- *    queued), always wait so we never stack multiple `xcode-27` requests at once.
+ *    queued), always wait so we never stack multiple Apple runner requests at once.
  * 2. If a higher-priority active run has not yet finished its Apple runner work
  *    (still starting up, validating source, or waiting in its own gate job),
  *    yield to it so strict priority order prevents deadlocks.
@@ -81,7 +79,7 @@ export function findBlockingRuns({ currentRunId, currentPriority, runs, jobsByRu
     if (completedAppleJobs.length > 0) {
       // Desktop build CI runs `macOS arm64` first and `iOS arm64` after `desktop`.
       // While `desktop` (Windows x64) is still running and `iOS arm64` hasn't
-      // started yet, `iOS arm64` will still need `xcode-27` unless skipped.
+      // started yet, `iOS arm64` will still need an Apple runner unless skipped.
       const hasPendingIosInDesktop =
         run.path === '.github/workflows/desktop-ci.yml' &&
         !jobs.some(j => j.name === 'iOS arm64' && j.status === 'completed') &&

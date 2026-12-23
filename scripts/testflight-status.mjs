@@ -175,7 +175,7 @@ async function main() {
   const { PLATFORM, MARKETING_VERSION, BUILD_NUMBER } = process.env;
   const exact = Boolean(BUILD_NUMBER);
   if (exact && (!MARKETING_VERSION || !PLATFORM)) throw new Error('Missing version or platform');
-  for (const platform of PLATFORM ? [PLATFORM] : ['MAC_OS', 'IOS']) {
+  for (const platform of PLATFORM ? [PLATFORM] : ['IOS']) {
     await pollPlatformBuilds({
       get,
       appId,

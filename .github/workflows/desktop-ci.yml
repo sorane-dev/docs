@@ -119,7 +119,7 @@ jobs:
           ref: ${{ env.EXPECTED_SOURCE_SHA }}
           sparse-checkout: scripts
           persist-credentials: false
-      - name: Wait for available xcode-27 runner slot
+      - name: Wait for available Apple runner slot
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CURRENT_WORKFLOW_PRIORITY: '0'
@@ -136,7 +136,7 @@ jobs:
       matrix:
         include:
           - name: macOS arm64
-            runner: xcode-27
+            runner: macos-26
             platform: macos-arm64
             python: python3
             timeout_minutes: 210
@@ -590,7 +590,9 @@ jobs:
     if: (!cancelled()) && needs.validate-source.result == 'success' && (github.event_name != 'workflow_dispatch' || !inputs.appimage_only)
     name: iOS arm64
     needs: [validate-source, desktop]
-    runs-on: xcode-27
+    # Apple App Store Connect minimum SDK is Xcode 26 / iOS 26 SDK (effective April 28, 2026);
+    # Xcode 27 / iOS 27 SDK becomes mandatory starting April 2027.
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

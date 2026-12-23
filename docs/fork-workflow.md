@@ -190,7 +190,7 @@ Apple の公証チケットを付けた `soraneDocs.app` が入る。Linux は A
 
 ### macOS 直接配布
 
-公開 Release 用の macOS ビルドは、次の Actions secrets で署名と公証を行う。
+Mac App Store 版は廃止し、macOS デスクトップ版は GitHub Actions の `macos-26`（Xcode 26）ランナーでビルドする直接配布に一本化している。公開 Release 用の macOS ビルドは、次の Actions secrets で署名と公証を行う。
 
 | Secret | 内容 |
 | --- | --- |
@@ -208,7 +208,7 @@ BOM と SHA-256 は検証済みの ZIP を対象とする。署名、公証、ZI
 `publish_release=false` で手動実行し、`desktop-ci-macos-arm64` の ZIP を使う。
 Finder からの初回起動、アプリに登録した絶対パスからの `claude-agent-acp` 起動と認証、
 作業フォルダーでの CLI による DOCX 書き出しと MCP 保存を確認する。
-App Store 版から切り替える場合は、設定の引き継ぎと既存の Passkey 保護ファイルの復号も確認する。
+旧 Mac App Store 版から切り替える場合は、設定の引き継ぎと既存の Passkey 保護ファイルの復号も確認する。
 
 ## Desktop branding and updates
 
