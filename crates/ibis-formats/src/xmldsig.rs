@@ -196,7 +196,81 @@ pub fn inspect_signatures(doc: &Document<'_>) -> Vec<XmlSignatureInfo> {
     out
 }
 
-pub use ibis_ooxml::signature::{Check as XmlSigCheck, StandaloneXmlSigCheck, verify_standalone_xml_signatures as verify_xml_signatures};
+pub use ibis_ooxml::signature::{Check as XmlSigCheck, StandaloneXmlSigCheck};
+
+fn map_gov_sig_check(
+    check: &sorane_gov_xml::signature::SignatureCheck,
+    for_reference: bool,
+) -> XmlSigCheck {
+    use ibis_ooxml::signature::Reason;
+    use sorane_gov_xml::signature::SignatureCheck;
+    match check {
+        SignatureCheck::Match => XmlSigCheck::Match,
+        SignatureCheck::Mismatch => XmlSigCheck::Mismatch,
+        SignatureCheck::Unsupported(s) => XmlSigCheck::Unsupported(s.clone()),
+        SignatureCheck::Unavailable(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            let reason = if lower.contains("missing") {
+                Reason::TargetMissing
+            } else if for_reference && lower.contains("ambiguous") {
+                return XmlSigCheck::Mismatch;
+            } else if for_reference {
+                Reason::NotXml
+            } else {
+                Reason::BadKey
+            };
+            XmlSigCheck::Uninspectable(reason)
+        }
+    }
+}
+
+/// Verify all `<ds:Signature>` elements in a standalone XML document.
+///
+/// Delegates to `sorane-gov-xml`'s offline XMLDSig verifier first and falls back to
+/// `ibis-ooxml` when `sorane-gov-xml` rejects or leaves a signature unsupported
+/// (for example duplicate-ID XSW checks, >4 MiB inputs, or legacy SHA-1/ECDSA).
+pub fn verify_xml_signatures(xml_bytes: &[u8]) -> Vec<StandaloneXmlSigCheck> {
+    use sorane_gov_xml::signature::SignatureCheck;
+    if let Ok(verifications) = sorane_gov_xml::signature::xml::verify_xml_signatures(xml_bytes) {
+        let has_unsupported = verifications.iter().any(|v| {
+            matches!(v.signature_value, SignatureCheck::Unsupported(_))
+                || v.references
+                    .iter()
+                    .any(|r| matches!(r.digest, SignatureCheck::Unsupported(_)))
+        });
+        if !verifications.is_empty() && !has_unsupported {
+            return verifications
+                .into_iter()
+                .map(|v| {
+                    let signer = v
+                        .embedded_certificates
+                        .iter()
+                        .find(|c| c.matching_key)
+                        .or_else(|| v.embedded_certificates.first())
+                        .and_then(|c| c.identity.subject.clone());
+                    let signature_check = map_gov_sig_check(&v.signature_value, false);
+                    let reference_checks = v
+                        .references
+                        .iter()
+                        .map(|r| {
+                            (
+                                r.uri.clone().unwrap_or_default(),
+                                map_gov_sig_check(&r.digest, true),
+                            )
+                        })
+                        .collect();
+                    StandaloneXmlSigCheck {
+                        id: v.id,
+                        signer,
+                        signature_check,
+                        reference_checks,
+                    }
+                })
+                .collect();
+        }
+    }
+    ibis_ooxml::signature::verify_standalone_xml_signatures(xml_bytes)
+}
 
 pub fn format_check_label(check: &XmlSigCheck) -> &'static str {
     match check {

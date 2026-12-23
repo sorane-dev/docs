@@ -3,221 +3,54 @@
 //! official document ZIPs (`XML + XSL + XMLDSig`), and Japan Pension Service
 //! XML notification packages.
 
-use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use roxmltree::Node;
+use sorane_gov_xml::GovDocument;
 
-use crate::format_util::{
-    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, SvgCanvas, decode_xml_bytes, escape_md_cell,
-    escape_xml, looks_like_xml, parse_xml_bounded, xml_sniff_head,
-};
-use crate::xmldsig::{
-    StandaloneXmlSigCheck, XmlSigCheck, XmlSignatureInfo, inspect_signatures, verify_xml_signatures,
-};
-use crate::zip::Archive;
+use crate::format_util::{SvgCanvas, escape_xml};
 use crate::{Error, Opened};
 
 const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_XML_BYTES: usize = 16 * 1024 * 1024;
-const MAX_FIELDS: usize = 300;
-
-fn has_egov_markers(head: &str) -> bool {
-    const MARKERS: [&str; 14] = [
-        "e-gov.go.jp",
-        "nenkin.go.jp",
-        "<申請書様式名称",
-        "<申請データ",
-        "<様式情報",
-        "<到達番号",
-        "<受付番号",
-        "<公文書",
-        "<通知書",
-        "<事業所整理記号",
-        "<被保険者整理番号",
-        "<手続名称",
-        "<提出先行政機関",
-        "<電子公文書",
-    ];
-    if MARKERS.iter().any(|m| head.contains(m)) {
-        return true;
-    }
-    // `<?xml-stylesheet ... .xsl` combined with Japanese official tags
-    head.contains("xml-stylesheet")
-        && (head.contains(".xsl") || head.contains("text/xsl"))
-        && (head.contains("様式")
-            || head.contains("申請")
-            || head.contains("通知")
-            || head.contains("届出")
-            || head.contains("機構"))
-}
 
 /// Returns `true` if `data` is an e-Gov / Japan Pension Service XML document.
 pub fn is_egov_xml(data: &[u8]) -> bool {
-    if data.is_empty() || data.len() > MAX_XML_BYTES || !looks_like_xml(data) {
-        return false;
-    }
-    let head = xml_sniff_head(data, 4096);
-    has_egov_markers(&head)
+    !data.is_empty()
+        && data.len() <= MAX_XML_BYTES
+        && sorane_gov_xml::formats::egov::is_egov_xml(data)
 }
 
 /// Returns `true` if `data` is an e-Gov official document ZIP (`XML + XSL` or e-Gov XML package).
 pub fn is_egov_zip(data: &[u8]) -> bool {
-    if !data.starts_with(b"PK\x03\x04") || data.len() > MAX_ARCHIVE_BYTES {
-        return false;
-    }
-    let Ok(archive) = Archive::new(data) else {
-        return false;
-    };
-    let mut has_xml = false;
-    let mut has_xsl = false;
-    let mut xml_matches_egov = false;
-    for name in archive.names().into_iter().take(256) {
-        let lower = name.to_ascii_lowercase();
-        if lower.ends_with(".xml") {
-            has_xml = true;
-            if let Ok(Some(bytes)) = archive.read(&name)
-                && is_egov_xml(&bytes)
-            {
-                xml_matches_egov = true;
-            }
-        } else if lower.ends_with(".xsl") || lower.ends_with(".xslt") {
-            has_xsl = true;
-        }
-    }
-    xml_matches_egov || (has_xml && has_xsl)
+    data.starts_with(b"PK\x03\x04")
+        && data.len() <= MAX_ARCHIVE_BYTES
+        && sorane_gov_xml::formats::egov::is_egov_zip(data)
 }
 
-fn extract_stylesheet_href(text: &str) -> Option<String> {
-    let pi_start = text.find("<?xml-stylesheet")?;
-    let pi_end = text[pi_start..].find("?>")?;
-    let pi = &text[pi_start..pi_start + pi_end];
-    for quote in ['"', '\''] {
-        let key = format!("href={quote}");
-        if let Some(pos) = pi.find(&key) {
-            let rest = &pi[pos + key.len()..];
-            if let Some(end) = rest.find(quote) {
-                return Some(rest[..end].to_string());
-            }
+fn inspect_egov(data: &[u8]) -> Result<(GovDocument, bool), Error> {
+    let is_zip = data.starts_with(b"PK\x03\x04");
+    if is_zip {
+        if data.len() > MAX_ARCHIVE_BYTES {
+            return Err(Error::new("e-Gov ZIP archive exceeds maximum allowed size"));
         }
-    }
-    None
-}
-
-fn collect_fields(node: Node<'_, '_>, prefix: &str, out: &mut Vec<(String, String)>) {
-    if out.len() >= MAX_FIELDS {
-        return;
-    }
-    let name = node.tag_name().name();
-    if matches!(name, "Signature" | "QualifyingProperties") {
-        return;
-    }
-    let path = if prefix.is_empty() {
-        name.to_string()
+        let doc = sorane_gov_xml::formats::egov::inspect_zip(data)
+            .map_err(|e| Error::new(e.to_string()))?;
+        Ok((doc, true))
     } else {
-        format!("{prefix}/{name}")
-    };
-    let children: Vec<_> = node.children().filter(|n| n.is_element()).collect();
-    if children.is_empty() {
-        let val = node.text().map(str::trim).unwrap_or("");
-        if !val.is_empty() {
-            out.push((path, val.to_string()));
+        if data.len() > MAX_XML_BYTES {
+            return Err(Error::new("e-Gov XML document exceeds maximum allowed size"));
         }
-        return;
-    }
-    for child in children {
-        collect_fields(child, &path, out);
+        let doc = sorane_gov_xml::formats::egov::inspect_xml(data)
+            .map_err(|e| Error::new(e.to_string()))?;
+        Ok((doc, false))
     }
 }
 
-struct EgovXmlPreview {
-    root_name: String,
-    namespace: Option<String>,
-    stylesheet_href: Option<String>,
-    fields: Vec<(String, String)>,
-    signatures: Vec<XmlSignatureInfo>,
-    signature_checks: Vec<StandaloneXmlSigCheck>,
-}
-
-fn inspect_xml_preview(data: &[u8]) -> Result<EgovXmlPreview, Error> {
-    let text = decode_xml_bytes(data);
-    let doc = parse_xml_bounded(
-        &text,
-        "e-Gov XML",
-        DEFAULT_MAX_XML_BYTES,
-        DEFAULT_MAX_XML_NODES,
-    )?;
-    let root = doc.root_element();
-    let mut fields = Vec::new();
-    for child in root.children().filter(Node::is_element) {
-        collect_fields(child, "", &mut fields);
-    }
-    Ok(EgovXmlPreview {
-        root_name: root.tag_name().name().to_owned(),
-        namespace: root.default_namespace().map(str::to_owned),
-        stylesheet_href: extract_stylesheet_href(&text),
-        fields,
-        signatures: inspect_signatures(&doc),
-        signature_checks: verify_xml_signatures(text.as_bytes()),
-    })
-}
-
-fn format_xml_report(name: Option<&str>, data: &[u8]) -> Result<String, Error> {
-    let EgovXmlPreview {
-        root_name,
-        namespace,
-        stylesheet_href,
-        fields,
-        signatures,
-        signature_checks,
-    } = inspect_xml_preview(data)?;
-
-    let mut md = String::new();
-    let title = name.unwrap_or("e-Gov 電子申請・公文書 XML");
-    let _ = writeln!(md, "# {title}\n");
-    md.push_str("| 項目 | 値 |\n| --- | --- |\n");
-    let _ = writeln!(md, "| ルート要素 | `{root_name}` |");
-    if let Some(ns) = namespace {
-        let _ = writeln!(md, "| 名前空間 | `{}` |", escape_md_cell(&ns));
-    }
-    if let Some(href) = stylesheet_href {
-        let _ = writeln!(md, "| 参照スタイルシート (XSL) | `{}` |", escape_md_cell(&href));
-    }
-    let _ = writeln!(md, "| 抽出フィールド数 | {} |", fields.len());
-    let _ = writeln!(md, "| 電子署名 (XMLDSig) | {} 件 |", signatures.len());
-
-    // Highlight key administrative metadata if present
-    let key_names = [
-        "申請書様式名称",
-        "手続名称",
-        "到達番号",
-        "受付番号",
-        "到達日時",
-        "提出先行政機関",
-        "発行機関",
-        "作成日",
-        "通知書名称",
-        "件名",
-        "宛名",
-        "事業所名称",
-        "事業所整理記号",
-    ];
-    let mut highlights: BTreeMap<&str, String> = BTreeMap::new();
-    for (path, val) in &fields {
-        let leaf = path.rsplit('/').next().unwrap_or(path);
-        if key_names.contains(&leaf) && !highlights.contains_key(leaf) {
-            highlights.insert(leaf, val.clone());
-        }
-    }
-    if !highlights.is_empty() {
-        md.push_str("\n## 主要メタデータ\n\n| 項目 | 値 |\n| --- | --- |\n");
-        for (k, v) in highlights {
-            let _ = writeln!(md, "| {} | {} |", escape_md_cell(k), escape_md_cell(&v));
-        }
-    }
-
-    crate::xmldsig::append_signature_markdown_with_checks(&mut md, &signatures, &signature_checks);
-    if !signatures.is_empty()
+/// Convert an e-Gov XML or official document ZIP (`XML + XSL`) into Markdown.
+pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
+    let (doc, is_zip) = inspect_egov(data)?;
+    let mut md = doc.to_markdown();
+    if (is_zip || !doc.signatures.is_empty())
         && let Ok(official) = crate::xml_signature::verify_official_document_signatures(
             data,
             &crate::xml_signature::OfflineTrustPolicy::default(),
@@ -226,106 +59,7 @@ fn format_xml_report(name: Option<&str>, data: &[u8]) -> Result<String, Error> {
     {
         crate::xml_signature::append_official_signature_markdown(&mut md, &official);
     }
-
-    if !fields.is_empty() {
-        md.push_str("\n## 記載項目一覧\n\n| パス | 値 |\n| --- | --- |\n");
-        for (path, val) in fields.iter().take(MAX_FIELDS) {
-            let _ = writeln!(
-                md,
-                "| `{}` | {} |",
-                escape_md_cell(path),
-                escape_md_cell(val)
-            );
-        }
-    }
     Ok(md)
-}
-
-fn inspect_xsl_summary(bytes: &[u8]) -> Option<(Option<String>, usize)> {
-    let text = decode_xml_bytes(bytes);
-    let doc = parse_xml_bounded(
-        &text,
-        "e-Gov XSL",
-        DEFAULT_MAX_XML_BYTES,
-        DEFAULT_MAX_XML_NODES,
-    )
-    .ok()?;
-    let root = doc.root_element();
-    let version = root.attribute("version").map(str::to_string);
-    let templates = doc
-        .descendants()
-        .filter(|n| n.is_element() && n.tag_name().name() == "template")
-        .count();
-    Some((version, templates))
-}
-
-/// Convert an e-Gov XML or official document ZIP (`XML + XSL`) into Markdown.
-pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
-    if data.starts_with(b"PK\x03\x04") {
-        let archive = Archive::new(data)?;
-        let mut entries = Vec::new();
-        let mut xml_reports = Vec::new();
-        let mut xsl_summaries = Vec::new();
-
-        let mut names = archive.names();
-        names.sort();
-        for name in names.into_iter().take(256) {
-            let size = archive.size_of(&name).and_then(|s| usize::try_from(s).ok()).unwrap_or(0);
-            entries.push((name.clone(), size));
-            let lower = name.to_ascii_lowercase();
-            if lower.ends_with(".xml") {
-                if let Ok(Some(bytes)) = archive.read(&name)
-                    && bytes.len() <= MAX_XML_BYTES
-                {
-                    if let Ok(report) = format_xml_report(Some(&name), &bytes) {
-                        xml_reports.push(report);
-                    }
-                }
-            } else if (lower.ends_with(".xsl") || lower.ends_with(".xslt"))
-                && let Ok(Some(bytes)) = archive.read(&name)
-                && let Some((ver, tpl_count)) = inspect_xsl_summary(&bytes)
-            {
-                xsl_summaries.push((name, ver, tpl_count));
-            }
-        }
-
-        if xml_reports.is_empty() {
-            return Err(Error::new("e-Gov ZIP archive contains no readable XML documents"));
-        }
-
-        let mut md = String::from("# e-Gov 電子公文書・申請パッケージ (ZIP)\n\n");
-        md.push_str("> スタイルシート (XSL) はスクリプトを実行せず安全にメタデータのみ検査しています。\n\n");
-        md.push_str("## 同梱ファイル一覧\n\n| ファイル名 | サイズ (bytes) |\n| --- | ---: |\n");
-        for (name, size) in &entries {
-            let _ = writeln!(md, "| `{}` | {} |", escape_md_cell(name), size);
-        }
-        if let Ok(official_zip) = crate::xml_signature::verify_official_document_signatures(
-            data,
-            &crate::xml_signature::OfflineTrustPolicy::default(),
-            1,
-        ) {
-            crate::xml_signature::append_official_signature_markdown(&mut md, &official_zip);
-        }
-        if !xsl_summaries.is_empty() {
-            md.push_str("\n## 同梱スタイルシート (XSL)\n\n| ファイル | XSLT 版 | テンプレート数 |\n| --- | --- | ---: |\n");
-            for (name, ver, cnt) in xsl_summaries {
-                let _ = writeln!(
-                    md,
-                    "| `{}` | {} | {} |",
-                    escape_md_cell(&name),
-                    ver.as_deref().unwrap_or("-"),
-                    cnt
-                );
-            }
-        }
-        for report in xml_reports {
-            md.push_str("\n---\n\n");
-            md.push_str(&report);
-        }
-        Ok(md)
-    } else {
-        format_xml_report(None, data)
-    }
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -338,53 +72,55 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn render_xml_form_svg(
-    source_name: Option<&str>,
-    data: &[u8],
-    zip_stats: Option<(usize, usize)>,
-) -> Result<String, Error> {
-    let EgovXmlPreview {
-        root_name,
-        stylesheet_href,
-        fields,
-        signatures: sigs,
-        signature_checks: sig_checks,
-        ..
-    } = inspect_xml_preview(data)?;
+fn field_leaf(path: &str) -> &str {
+    path.rsplit(['/', ':']).next().unwrap_or(path)
+}
 
+fn render_doc_form_svg(
+    data: &[u8],
+    doc: &GovDocument,
+    source_name: Option<&str>,
+    zip_stats: Option<(usize, usize)>,
+) -> String {
     let find_meta = |names: &[&str]| -> Option<String> {
         for wanted in names {
-            for (path, val) in &fields {
-                let leaf = path.rsplit('/').next().unwrap_or(path);
-                if leaf == *wanted {
-                    return Some(val.clone());
-                }
+            if let Some(kv) = doc.metadata.iter().find(|kv| kv.label == *wanted) {
+                return Some(kv.value.clone());
+            }
+            if let Some(field) = doc.fields.iter().find(|f| field_leaf(&f.path) == *wanted) {
+                return Some(field.value.clone());
             }
         }
         None
     };
 
     let form_title = find_meta(&["通知書名称", "手続名称", "申請書様式名称", "件名"])
-        .unwrap_or_else(|| root_name.clone());
+        .unwrap_or_else(|| doc.title.clone());
     let agency = find_meta(&["発行機関", "提出先行政機関"]);
     let arrival_no = find_meta(&["到達番号", "受付番号"]);
     let arrival_dt = find_meta(&["到達日時", "作成日"]);
     let recipient = find_meta(&["宛名", "事業所名称"]);
 
-    let (badge_bg, badge_fg, badge_text) = if sigs.is_empty() {
+    let official = if !doc.signatures.is_empty() {
+        crate::xml_signature::verify_official_document_signatures(
+            data,
+            &crate::xml_signature::OfflineTrustPolicy::default(),
+            1,
+        )
+        .ok()
+    } else {
+        None
+    };
+
+    let (badge_bg, badge_fg, badge_text) = if doc.signatures.is_empty() {
         ("#475569", "#f8fafc", "XML署名なし".to_string())
-    } else if sig_checks
-        .iter()
-        .any(|c| matches!(c.signature_check, XmlSigCheck::Mismatch))
-    {
+    } else if official.as_ref().is_some_and(|r| r.any_mismatch()) {
         ("#dc2626", "#ffffff", "XML署名: 不一致".to_string())
-    } else if sig_checks
-        .iter()
-        .any(|c| matches!(c.signature_check, XmlSigCheck::Match))
-    {
-        let ca_hint = sigs
+    } else if official.as_ref().is_some_and(|r| r.all_integrity_match()) {
+        let ca_hint = doc
+            .signatures
             .iter()
-            .find_map(|s| s.cert_ca_classification.as_deref())
+            .find_map(|s| s.x509_cert.as_ref()?.authority_hint.as_deref())
             .map(|ca| {
                 if ca.starts_with("GPKI") {
                     "GPKI"
@@ -398,18 +134,30 @@ fn render_xml_form_svg(
             });
         let label = match ca_hint {
             Some(ca) => format!("XML署名: 一致 ({ca})"),
-            None => format!("XML署名: 一致 ({}件)", sigs.len()),
+            None => format!("XML署名: 一致 ({}件)", doc.signatures.len()),
         };
         ("#15803d", "#ffffff", label)
     } else {
         (
             "#b45309",
             "#ffffff",
-            format!("XML署名あり ({}件・要確認)", sigs.len()),
+            format!("XML署名あり ({}件・要確認)", doc.signatures.len()),
         )
     };
 
-    let visible_fields: Vec<&(String, String)> = fields.iter().take(16).collect();
+    let visible_fields: Vec<(&str, &str)> = doc
+        .fields
+        .iter()
+        .take(16)
+        .map(|f| {
+            let display_path = if zip_stats.is_some() {
+                f.path.split_once(':').map(|(_, rest)| rest).unwrap_or(&f.path)
+            } else {
+                &f.path
+            };
+            (display_path, f.value.as_str())
+        })
+        .collect();
     let rows = visible_fields.len().max(1);
     let width = 800.0;
     let table_top = 188.0;
@@ -443,22 +191,10 @@ fn render_xml_form_svg(
         escape_xml(&truncate_chars(&form_title, 44))
     );
 
-    let meta_left_1 = format!(
-        "機関: {}",
-        agency.as_deref().unwrap_or("-")
-    );
-    let meta_left_2 = format!(
-        "宛名・事業所: {}",
-        recipient.as_deref().unwrap_or("-")
-    );
-    let meta_right_1 = format!(
-        "到達/受付番号: {}",
-        arrival_no.as_deref().unwrap_or("-")
-    );
-    let meta_right_2 = format!(
-        "日時/作成日: {}",
-        arrival_dt.as_deref().unwrap_or("-")
-    );
+    let meta_left_1 = format!("機関: {}", agency.as_deref().unwrap_or("-"));
+    let meta_left_2 = format!("宛名・事業所: {}", recipient.as_deref().unwrap_or("-"));
+    let meta_right_1 = format!("到達/受付番号: {}", arrival_no.as_deref().unwrap_or("-"));
+    let meta_right_2 = format!("日時/作成日: {}", arrival_dt.as_deref().unwrap_or("-"));
     let _ = writeln!(
         body,
         "<text x=\"36\" y=\"106\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>",
@@ -480,13 +216,17 @@ fn render_xml_form_svg(
         escape_xml(&truncate_chars(&meta_right_2, 32))
     );
 
-    let sub_info = match (zip_stats, stylesheet_href.as_deref()) {
+    let sub_info = match (zip_stats, doc.stylesheet_href.as_deref()) {
         (Some((files, xsls)), Some(xsl)) => {
             format!("ZIP同梱: {files}件 (XSL {xsls}件) / 参照XSL: {xsl}")
         }
         (Some((files, xsls)), None) => format!("ZIP同梱: {files}件 (XSL {xsls}件)"),
-        (None, Some(xsl)) => format!("参照XSL: {xsl} / 抽出項目: {}件", fields.len()),
-        (None, None) => format!("ルート: <{root_name}> / 抽出項目: {}件", fields.len()),
+        (None, Some(xsl)) => format!("参照XSL: {xsl} / 抽出項目: {}件", doc.fields.len()),
+        (None, None) => format!(
+            "ルート: <{}> / 抽出項目: {}件",
+            doc.root_element,
+            doc.fields.len()
+        ),
     };
     let _ = writeln!(
         body,
@@ -529,35 +269,32 @@ fn render_xml_form_svg(
         }
     }
 
-    Ok(canvas.finish())
+    canvas.finish()
 }
 
 /// Render an e-Gov XML or official document ZIP (`XML + XSL`) as a form-layout SVG preview.
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {
-    if data.starts_with(b"PK\x03\x04") {
-        let archive = Archive::new(data)?;
-        let mut names = archive.names();
-        names.sort();
-        let total_files = names.len();
-        let xsl_count = names
+    let (doc, is_zip) = inspect_egov(data)?;
+    if is_zip {
+        let total_files = doc.package_entries.len();
+        let xsl_count = doc
+            .package_entries
             .iter()
-            .filter(|n| {
-                let lower = n.to_ascii_lowercase();
-                lower.ends_with(".xsl") || lower.ends_with(".xslt")
-            })
+            .filter(|e| e.kind_hint == "xsl")
             .count();
-        for name in names.into_iter().take(256) {
-            if name.to_ascii_lowercase().ends_with(".xml")
-                && let Ok(Some(bytes)) = archive.read(&name)
-                && bytes.len() <= MAX_XML_BYTES
-                && let Ok(svg) = render_xml_form_svg(Some(&name), &bytes, Some((total_files, xsl_count)))
-            {
-                return Ok(svg);
-            }
-        }
-        Err(Error::new("e-Gov ZIP archive contains no readable XML documents"))
+        let source_name = doc
+            .package_entries
+            .iter()
+            .find(|e| e.kind_hint == "xml")
+            .map(|e| e.path.as_str());
+        Ok(render_doc_form_svg(
+            data,
+            &doc,
+            source_name,
+            Some((total_files, xsl_count)),
+        ))
     } else {
-        render_xml_form_svg(None, data, None)
+        Ok(render_doc_form_svg(data, &doc, None, None))
     }
 }
 

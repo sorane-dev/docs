@@ -4,10 +4,7 @@
 //! Pure-Rust reader for Japanese MLIT/MAFF/municipal CALS/EC electronic delivery XML files
 //! (`INDEX_D.XML`, `INDEX_C.XML`, `DRAWING.XML`, `PHOTO.XML`, etc.).
 
-use crate::format_util::{
-    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, decode_xml_bytes, escape_md_cell,
-    parse_xml_bounded, strip_external_doctype, xml_sniff_head,
-};
+use crate::format_util::escape_md_cell;
 use crate::{Error, Opened};
 
 pub fn is_cals_xml(data: &[u8]) -> bool {
@@ -16,23 +13,7 @@ pub fn is_cals_xml(data: &[u8]) -> bool {
     if !declaration.is_some_and(|start| xml[start..].starts_with(b"<?xml")) {
         return false;
     }
-    let head = xml_sniff_head(data, 2048);
-    if !head.contains('<') {
-        return false;
-    }
-    const MARKERS: [&str; 10] = [
-        "<基礎情報",
-        "<業務管理項目",
-        "<工事管理項目",
-        "<図面情報",
-        "<写真情報",
-        "<報告書ファイル情報",
-        "INDEX_D",
-        "INDEX_C",
-        "DRAWING",
-        "PHOTO",
-    ];
-    head.contains("<?xml") && MARKERS.iter().any(|m| head.contains(m))
+    sorane_gov_xml::formats::cals::is_cals_xml(data)
 }
 
 type CalsStructure = (
@@ -41,67 +22,51 @@ type CalsStructure = (
     Vec<(String, Vec<Vec<(String, String)>>)>,
 );
 
-fn parse_cals_structure(data: &[u8]) -> Result<CalsStructure, Error> {
-    let xml = decode_xml_bytes(data);
-    let clean = strip_external_doctype(&xml);
-    let doc = parse_xml_bounded(
-        &clean,
-        "CALS/EC XML",
-        DEFAULT_MAX_XML_BYTES,
-        DEFAULT_MAX_XML_NODES,
-    )?;
+fn inspect_cals(data: &[u8]) -> Result<sorane_gov_xml::GovDocument, Error> {
+    sorane_gov_xml::formats::cals::inspect(data).map_err(|e| Error::new(e.to_string()))
+}
 
-    let root = doc.root_element();
-    let root_tag = root.tag_name().name().to_string();
-
-    let mut kv_rows: Vec<(String, String)> = Vec::new();
+fn classify_cals_document(doc: sorane_gov_xml::GovDocument) -> CalsStructure {
+    let mut kv_rows: Vec<(String, String)> = doc
+        .metadata
+        .into_iter()
+        .map(|kv| (kv.label, kv.value))
+        .collect();
     let mut list_groups: Vec<(String, Vec<Vec<(String, String)>>)> = Vec::new();
 
-    for child in root.children().filter(|n| n.is_element()) {
-        let tag = child.tag_name().name().to_string();
-        let sub_elements: Vec<_> = child.children().filter(|n| n.is_element()).collect();
-        if sub_elements.is_empty() {
-            let text = child.text().unwrap_or("").trim();
-            if !text.is_empty() {
-                kv_rows.push((tag, text.to_string()));
-            }
-            continue;
-        }
-        // Check if this is a repeating record group (e.g., <図面情報> or <写真情報>) or a metadata section (<基礎情報>)
-        let has_nested_records = sub_elements
-            .iter()
-            .any(|el| el.children().any(|c| c.is_element()));
-        if has_nested_records {
-            for rec in sub_elements {
-                let rec_tag = rec.tag_name().name().to_string();
-                let mut pairs = Vec::new();
-                collect_leaf_pairs(rec, "", &mut pairs);
-                if !pairs.is_empty() {
-                    if let Some((_, rows)) = list_groups.iter_mut().find(|(g, _)| g == &rec_tag) {
-                        rows.push(pairs);
-                    } else {
-                        list_groups.push((rec_tag, vec![pairs]));
-                    }
+    for sec in doc.sections {
+        if !is_repeating_tag(&sec.title) && sec.rows.len() == 1 {
+            let row = &sec.rows[0];
+            for (h, v) in sec.headers.iter().zip(row.iter()) {
+                if !v.is_empty() {
+                    kv_rows.push((format!("{}/{h}", sec.title), v.clone()));
                 }
             }
         } else {
-            let mut pairs = Vec::new();
-            collect_leaf_pairs(child, &tag, &mut pairs);
-            if let Some((_, rows)) = list_groups.iter_mut().find(|(g, _)| g == &tag) {
-                rows.push(pairs);
-            } else if is_repeating_tag(&tag) {
-                list_groups.push((tag, vec![pairs]));
-            } else {
-                kv_rows.extend(pairs);
+            let rows = sec
+                .rows
+                .into_iter()
+                .map(|row| {
+                    sec.headers
+                        .iter()
+                        .zip(row)
+                        .filter(|(_, v)| !v.is_empty())
+                        .map(|(h, v)| (h.clone(), v))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|pairs| !pairs.is_empty())
+                .collect::<Vec<_>>();
+            if !rows.is_empty() {
+                list_groups.push((sec.title, rows));
             }
         }
     }
 
-    Ok((root_tag, kv_rows, list_groups))
+    (doc.root_element, kv_rows, list_groups)
 }
 
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
-    let (root_tag, kv_rows, list_groups) = parse_cals_structure(data)?;
+    let (root_tag, kv_rows, list_groups) = classify_cals_document(inspect_cals(data)?);
     let mut md = format!("# 電子納品管理XML ({root_tag})\n\n");
 
     if !kv_rows.is_empty() {
@@ -159,38 +124,13 @@ fn is_repeating_tag(tag: &str) -> bool {
     tag.ends_with("情報") || tag.ends_with("ファイル")
 }
 
-fn collect_leaf_pairs(node: roxmltree::Node<'_, '_>, prefix: &str, out: &mut Vec<(String, String)>) {
-    let mut has_child_elem = false;
-    for child in node.children().filter(|n| n.is_element()) {
-        has_child_elem = true;
-        let name = child.tag_name().name();
-        let next_prefix = if prefix.is_empty() {
-            name.to_string()
-        } else {
-            format!("{prefix}/{name}")
-        };
-        collect_leaf_pairs(child, &next_prefix, out);
-    }
-    if !has_child_elem {
-        let text = node.text().unwrap_or("").trim();
-        if !text.is_empty() {
-            let label = if prefix.is_empty() {
-                node.tag_name().name().to_string()
-            } else {
-                prefix.to_string()
-            };
-            out.push((label, text.to_string()));
-        }
-    }
-}
-
 fn text_cell(s: &str) -> ibis_doc_model::CellValue {
     ibis_doc_model::CellValue::Text(s.to_string().into())
 }
 
 /// Open a CALS/EC electronic delivery XML as a multi-sheet XLSX workbook (`基本情報` + repeating tables).
 pub fn open_workbook(data: &[u8]) -> Result<Opened, Error> {
-    let (root_tag, kv_rows, list_groups) = parse_cals_structure(data)?;
+    let (root_tag, kv_rows, list_groups) = classify_cals_document(inspect_cals(data)?);
     crate::workbook_assembly::assemble(|tpl| {
         let mut sheets = Vec::new();
         let mut info_rows = vec![vec![text_cell("項目"), text_cell("内容")]];

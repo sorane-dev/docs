@@ -91,105 +91,6 @@ fn first_desc_text(node: Node<'_, '_>, name: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn render_jats(doc: &Document<'_>) -> Result<String, Error> {
-    let root = doc.root_element();
-    let title = first_desc_text(root, "article-title").unwrap_or_else(|| "JATS 学術論文".to_string());
-    let journal = first_desc_text(root, "journal-title");
-    let doi = root
-        .descendants()
-        .find(|n| n.is_element() && n.tag_name().name() == "article-id" && n.attribute("pub-id-type") == Some("doi"))
-        .map(collect_text);
-
-    let mut authors = Vec::new();
-    for contrib in root.descendants().filter(|n| {
-        n.is_element()
-            && n.tag_name().name() == "contrib"
-            && n.attribute("contrib-type").unwrap_or("author") == "author"
-    }) {
-        let s = collect_text(contrib);
-        if !s.is_empty() {
-            authors.push(s);
-        }
-        if authors.len() >= 20 {
-            break;
-        }
-    }
-
-    let abstract_text = first_desc_text(root, "abstract");
-    let sections: Vec<String> = root
-        .descendants()
-        .filter(|n| n.is_element() && n.tag_name().name() == "sec")
-        .filter_map(|sec| {
-            sec.children()
-                .find(|c| c.is_element() && c.tag_name().name() == "title")
-                .map(collect_text)
-        })
-        .take(40)
-        .collect();
-    let ref_count = root
-        .descendants()
-        .filter(|n| n.is_element() && n.tag_name().name() == "ref")
-        .count();
-
-    let mut md = String::new();
-    let _ = writeln!(md, "# {title} (JATS XML)\n");
-    md.push_str("| 項目 | 値 |\n| --- | --- |\n");
-    if let Some(j) = journal {
-        let _ = writeln!(md, "| 収録誌 (Journal) | {} |", escape_md_cell(&j));
-    }
-    if let Some(d) = doi {
-        let _ = writeln!(md, "| DOI | `{}` |", escape_md_cell(&d));
-    }
-    if !authors.is_empty() {
-        let _ = writeln!(md, "| 著者 | {} |", escape_md_cell(&authors.join(", ")));
-    }
-    let _ = writeln!(md, "| 参考文献数 | {} 件 |", ref_count);
-
-    if let Some(abs) = abstract_text {
-        md.push_str("\n## 要旨 (Abstract)\n\n");
-        md.push_str(&abs);
-        md.push('\n');
-    }
-    if !sections.is_empty() {
-        md.push_str("\n## 章構成\n\n");
-        for sec in sections {
-            let _ = writeln!(md, "- {sec}");
-        }
-    }
-    Ok(md)
-}
-
-fn render_tei(doc: &Document<'_>) -> Result<String, Error> {
-    let root = doc.root_element();
-    let title = first_desc_text(root, "title").unwrap_or_else(|| "TEI デジタルアーカイブ文書".to_string());
-    let author = first_desc_text(root, "author");
-    let publisher = first_desc_text(root, "publisher");
-
-    let mut md = String::new();
-    let _ = writeln!(md, "# {title} (TEI P5 XML)\n");
-    md.push_str("| 項目 | 値 |\n| --- | --- |\n");
-    if let Some(a) = author {
-        let _ = writeln!(md, "| 著者 / 作成者 | {} |", escape_md_cell(&a));
-    }
-    if let Some(p) = publisher {
-        let _ = writeln!(md, "| 公開 / 発行 | {} |", escape_md_cell(&p));
-    }
-    let heads: Vec<String> = root
-        .descendants()
-        .filter(|n| n.is_element() && n.tag_name().name() == "head")
-        .map(collect_text)
-        .filter(|s| !s.is_empty())
-        .take(30)
-        .collect();
-    if !heads.is_empty() {
-        md.push_str("\n## 本文見出し\n\n");
-        for h in heads {
-            let _ = writeln!(md, "- {h}");
-        }
-    }
-    Ok(md)
-}
-
 fn render_ndl(doc: &Document<'_>) -> Result<String, Error> {
     let root = doc.root_element();
     let mut records = Vec::new();
@@ -302,6 +203,19 @@ fn render_docbook(doc: &Document<'_>) -> Result<String, Error> {
 }
 
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
+    if is_jats_xml(data) {
+        let mut doc = sorane_gov_xml::formats::publishing_xml::inspect_academic(data)
+            .map_err(|e| Error::new(e.to_string()))?;
+        if !doc.title.contains("JATS XML") {
+            doc.title = format!("{} (JATS XML)", doc.title);
+        }
+        return Ok(doc.to_markdown());
+    }
+    if is_tei_xml(data) {
+        let doc = sorane_gov_xml::formats::publishing_xml::inspect_academic(data)
+            .map_err(|e| Error::new(e.to_string()))?;
+        return Ok(doc.to_markdown());
+    }
     let text = decode_xml_bytes(data);
     let clean = strip_external_doctype(&text);
     let doc = parse_xml_bounded(
@@ -310,11 +224,7 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
         DEFAULT_MAX_XML_BYTES,
         DEFAULT_MAX_XML_NODES,
     )?;
-    if is_jats_xml(data) {
-        render_jats(&doc)
-    } else if is_tei_xml(data) {
-        render_tei(&doc)
-    } else if is_ndl_xml(data) {
+    if is_ndl_xml(data) {
         render_ndl(&doc)
     } else if is_dita_xml(data) {
         render_dita(&doc)

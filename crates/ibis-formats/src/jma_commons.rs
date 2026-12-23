@@ -3,34 +3,24 @@
 //! - JMA Disaster Prevention Information XML (気象庁防災情報 XML: `http://xml.kishou.go.jp/jmaxml1/...`)
 //! - L-Alert / Public Information Commons XML (`EDXLDistribution` and `commons`/`pcx_*`)
 
-use std::fmt::Write;
-
-use roxmltree::{Document, Node};
+use roxmltree::Node;
+use sorane_gov_xml::{DocKind, GovDocument};
 
 use crate::format_util::{
-    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, decode_xml_bytes, escape_md_cell, looks_like_xml,
-    parse_xml_bounded, xml_sniff_head,
+    DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, decode_xml_bytes, parse_xml_bounded,
 };
 use crate::{Error, Opened};
 
-const JMA_NS_PREFIX: &str = "http://xml.kishou.go.jp/jmaxml1/";
-const EDXL_NS: &str = "urn:oasis:names:tc:emergency:EDXL:DE:1.0";
-const COMMONS_NS_PREFIX: &str = "http://xml.public-commons.jp/";
-
 pub fn is_jma_xml(data: &[u8]) -> bool {
-    if data.is_empty() || data.len() > 16 * 1024 * 1024 || !looks_like_xml(data) {
-        return false;
-    }
-    let text = xml_sniff_head(data, 4096);
-    text.contains(JMA_NS_PREFIX)
+    !data.is_empty()
+        && data.len() <= DEFAULT_MAX_XML_BYTES
+        && sorane_gov_xml::formats::jma::is_jma_xml(data)
 }
 
 pub fn is_public_commons_xml(data: &[u8]) -> bool {
-    if data.is_empty() || data.len() > 16 * 1024 * 1024 || !looks_like_xml(data) {
-        return false;
-    }
-    let text = xml_sniff_head(data, 4096);
-    text.contains(EDXL_NS) || text.contains(COMMONS_NS_PREFIX)
+    !data.is_empty()
+        && data.len() <= DEFAULT_MAX_XML_BYTES
+        && sorane_gov_xml::formats::jma::is_l_alert_xml(data)
 }
 
 pub fn is_jma_or_commons(data: &[u8]) -> bool {
@@ -45,140 +35,73 @@ fn first_desc_text<'a>(node: Node<'a, 'a>, local: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-fn render_jma(doc: &Document<'_>) -> Result<String, Error> {
-    let root = doc.root_element();
-    let control = root
-        .children()
-        .find(|n| n.is_element() && n.tag_name().name() == "Control");
-    let head = root
-        .children()
-        .find(|n| n.is_element() && n.tag_name().name() == "Head");
-
-    let ctrl_title = control
-        .and_then(|c| first_desc_text(c, "Title"))
-        .unwrap_or("気象庁防災情報 XML");
-    let datetime = control
-        .and_then(|c| first_desc_text(c, "DateTime"))
-        .unwrap_or("-");
-    let status = control
-        .and_then(|c| first_desc_text(c, "Status"))
-        .unwrap_or("-");
-    let publishing = control
-        .and_then(|c| first_desc_text(c, "PublishingOffice"))
-        .unwrap_or("-");
-
-    let info_kind = head
-        .and_then(|h| first_desc_text(h, "InfoKind"))
-        .unwrap_or("-");
-    let info_ver = head
-        .and_then(|h| first_desc_text(h, "InfoKindVersion"))
-        .unwrap_or("-");
-    let info_type = head
-        .and_then(|h| first_desc_text(h, "InfoType"))
-        .unwrap_or("-");
-    let report_dt = head
-        .and_then(|h| first_desc_text(h, "ReportDateTime"))
-        .unwrap_or("-");
-    let headline = head
-        .and_then(|h| h.descendants().find(|n| n.is_element() && n.tag_name().name() == "Headline"))
-        .and_then(|hl| first_desc_text(hl, "Text"));
-
-    let mut md = format!("# {ctrl_title} (気象庁防災情報 XML)\n\n");
-    md.push_str("| 項目 | 値 |\n| --- | --- |\n");
-    let _ = writeln!(md, "| 情報種別 (InfoKind) | {} (`v{info_ver}`) |", escape_md_cell(info_kind));
-    let _ = writeln!(md, "| 発表形態 / 運用種別 | {} / {} |", escape_md_cell(info_type), escape_md_cell(status));
-    let _ = writeln!(md, "| 発表官署 | {} |", escape_md_cell(publishing));
-    let _ = writeln!(md, "| 発表時刻 (ReportDateTime) | `{}` |", escape_md_cell(report_dt));
-    let _ = writeln!(md, "| 配信時刻 (UTC) | `{}` |", escape_md_cell(datetime));
-
-    if let Some(hl) = headline {
-        md.push_str("\n## 見出し (Headline)\n\n");
-        md.push_str(hl);
-        md.push('\n');
+/// Work around `sorane-gov-xml` 0.8.0 picking `<Kind><Name>` before `<Areas><Area><Name>`
+/// inside generic JMA `<Body><Warning><Item>` elements.
+fn fixup_jma_warning_areas(doc: &mut GovDocument, data: &[u8]) {
+    if doc.kind != DocKind::JmaDisaster {
+        return;
     }
-
-    // Extract Warning / Item / Area summaries from Body
-    if let Some(body) = root
-        .children()
-        .find(|n| n.is_element() && n.tag_name().name() == "Body")
-    {
-        let mut items = Vec::new();
-        for item in body
-            .descendants()
-            .filter(|n| n.is_element() && n.tag_name().name() == "Item")
-            .take(100)
-        {
-            let area = item
-                .descendants()
-                .find(|n| n.is_element() && n.tag_name().name() == "Area")
-                .and_then(|a| first_desc_text(a, "Name"))
-                .unwrap_or("-");
-            let kind = item
-                .descendants()
-                .find(|n| n.is_element() && n.tag_name().name() == "Kind")
-                .and_then(|k| first_desc_text(k, "Name"))
-                .unwrap_or("-");
-            let status = item
-                .descendants()
-                .find(|n| n.is_element() && n.tag_name().name() == "Kind")
-                .and_then(|k| first_desc_text(k, "Status"))
-                .unwrap_or("-");
-            if area != "-" || kind != "-" {
-                items.push((area, kind, status));
-            }
-        }
-        if !items.is_empty() {
-            md.push_str("\n## 対象地域・警報等 (先頭 100 件)\n\n| 地域 | 種別 | 状態 |\n| --- | --- | --- |\n");
-            for (area, kind, st) in items {
-                let _ = writeln!(
-                    md,
-                    "| {} | {} | {} |",
-                    escape_md_cell(area),
-                    escape_md_cell(kind),
-                    escape_md_cell(st)
-                );
-            }
-        }
-    }
-    Ok(md)
-}
-
-fn render_commons(doc: &Document<'_>) -> Result<String, Error> {
-    let root = doc.root_element();
-    let sender = first_desc_text(root, "senderID").unwrap_or("-");
-    let sent = first_desc_text(root, "dateTimeSent").unwrap_or("-");
-    let status = first_desc_text(root, "distributionStatus").unwrap_or("-");
-    let dist_type = first_desc_text(root, "distributionType").unwrap_or("-");
-    let headline = first_desc_text(root, "Headline")
-        .or_else(|| first_desc_text(root, "Title"))
-        .unwrap_or("公共情報コモンズ (Lアラート)");
-
-    let mut md = format!("# {headline} (公共情報コモンズ / EDXL-DE)\n\n");
-    md.push_str("| 項目 | 値 |\n| --- | --- |\n");
-    let _ = writeln!(md, "| 送信元 ID | `{}` |", escape_md_cell(sender));
-    let _ = writeln!(md, "| 送信日時 | `{}` |", escape_md_cell(sent));
-    let _ = writeln!(md, "| 配信ステータス / 種別 | `{}` / `{}` |", escape_md_cell(status), escape_md_cell(dist_type));
-    if let Some(area) = first_desc_text(root, "AreaName").or_else(|| first_desc_text(root, "areaDesc")) {
-        let _ = writeln!(md, "| 対象地域 | {} |", escape_md_cell(area));
-    }
-    Ok(md)
-}
-
-pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
+    let Some(section) = doc
+        .sections
+        .iter_mut()
+        .find(|s| s.title == "対象区域・警報等")
+    else {
+        return;
+    };
     let text = decode_xml_bytes(data);
-    let doc = parse_xml_bounded(
+    let Ok(xml) = parse_xml_bounded(
         &text,
         "JMA / Public Commons XML",
         DEFAULT_MAX_XML_BYTES,
         DEFAULT_MAX_XML_NODES,
-    )?;
-    if is_jma_xml(data) {
-        render_jma(&doc)
-    } else if is_public_commons_xml(data) {
-        render_commons(&doc)
-    } else {
-        Err(Error::new("Not a JMA or Public Commons XML document"))
+    ) else {
+        return;
+    };
+    let Some(body) = xml
+        .root_element()
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "Body")
+    else {
+        return;
+    };
+    let mut rows = Vec::new();
+    for item in body
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "Item")
+        .take(100)
+    {
+        let area = item
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "Area")
+            .and_then(|a| first_desc_text(a, "Name"))
+            .unwrap_or("-");
+        let kind_node = item
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "Kind");
+        let kind = kind_node
+            .and_then(|k| first_desc_text(k, "Name"))
+            .unwrap_or("-");
+        let status = kind_node
+            .and_then(|k| first_desc_text(k, "Status"))
+            .unwrap_or("-");
+        if area != "-" || kind != "-" {
+            rows.push(vec![area.to_owned(), kind.to_owned(), status.to_owned()]);
+        }
     }
+    if !rows.is_empty() {
+        section.headers = vec!["地域".into(), "種別".into(), "状態".into()];
+        section.rows = rows;
+    }
+}
+
+pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
+    if !is_jma_or_commons(data) {
+        return Err(Error::new("Not a JMA or Public Commons XML document"));
+    }
+    let mut doc = sorane_gov_xml::formats::jma::inspect(data)
+        .map_err(|e| Error::new(e.to_string()))?;
+    fixup_jma_warning_areas(&mut doc, data);
+    Ok(doc.to_markdown())
 }
 
 pub fn open(data: &[u8]) -> Result<Opened, Error> {
@@ -229,5 +152,43 @@ mod tests {
         .as_bytes();
         assert!(is_public_commons_xml(edxl));
         assert!(to_markdown(edxl).unwrap().contains("lalert@example.jp"));
+    }
+
+    #[test]
+    fn accepts_jma_atom_feed_and_cap_alert() {
+        let atom = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>高頻度（気象警報・注意報等）</title>
+  <id>https://www.data.jma.go.jp/developer/xml/feed/extra.xml</id>
+  <updated>2026-12-10T00:00:00Z</updated>
+  <entry>
+    <id>urn:example:1</id>
+    <title>気象特別警報・警報・注意報</title>
+    <updated>2026-12-10T00:00:00Z</updated>
+    <author><name>気象庁</name></author>
+  </entry>
+</feed>"#
+        .as_bytes();
+        assert!(is_jma_xml(atom));
+        assert!(to_markdown(atom).unwrap().contains("高頻度"));
+
+        let cap = r#"<?xml version="1.0" encoding="UTF-8"?>
+<alert xmlns="urn:oasis:names:tc:emergency:cap:1.2">
+  <identifier>cap-2026-001</identifier>
+  <sender>bosai@example.jp</sender>
+  <sent>2026-12-10T09:00:00+09:00</sent>
+  <status>Actual</status>
+  <msgType>Alert</msgType>
+  <info>
+    <event>大雨警報</event>
+    <severity>Severe</severity>
+    <urgency>Immediate</urgency>
+    <certainty>Observed</certainty>
+    <area><areaDesc>東京都心</areaDesc></area>
+  </info>
+</alert>"#
+        .as_bytes();
+        assert!(is_public_commons_xml(cap));
+        assert!(to_markdown(cap).unwrap().contains("大雨警報"));
     }
 }

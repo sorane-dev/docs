@@ -8,23 +8,15 @@ use roxmltree::Node;
 
 use crate::format_util::{
     DEFAULT_MAX_XML_BYTES, DEFAULT_MAX_XML_NODES, collect_xml_text as collect_text,
-    decode_xml_bytes, escape_md_cell, looks_like_xml, parse_xml_bounded, strip_external_doctype,
-    xml_sniff_head,
+    decode_xml_bytes, escape_md_cell, parse_xml_bounded, strip_external_doctype,
 };
 use crate::{Error, Opened};
 
 /// Detect JPO / WIPO ST.96 or ST.36 patent/utility/design XML.
 pub fn is_jpo_xml(data: &[u8]) -> bool {
-    if data.is_empty() || data.len() > DEFAULT_MAX_XML_BYTES || !looks_like_xml(data) {
-        return false;
-    }
-    let head = xml_sniff_head(data, 4096);
-    head.contains("www.wipo.int/standards/XMLSchema/ST96")
-        || head.contains("www.jpo.go.jp/standards/XMLSchema/ST96")
-        || head.contains("<jp-official-gazette")
-        || head.contains("RegisteredPatentPublication")
-        || head.contains("UnexaminedPatentPublication")
-        || (head.contains("<invention-title") && head.contains("<claims"))
+    !data.is_empty()
+        && data.len() <= DEFAULT_MAX_XML_BYTES
+        && sorane_gov_xml::formats::jpo::is_jpo_xml(data)
 }
 
 fn first_desc_text(node: Node<'_, '_>, names: &[&str]) -> Option<String> {
@@ -34,7 +26,31 @@ fn first_desc_text(node: Node<'_, '_>, names: &[&str]) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
+struct JpoSummary {
+    title: String,
+    root_name: String,
+    is_st96: bool,
+    doc_number: Option<String>,
+    app_number: Option<String>,
+    filing_date: Option<String>,
+    pub_date: Option<String>,
+    applicants: Vec<String>,
+    inventors: Vec<String>,
+    ipc_codes: Vec<String>,
+    abstract_text: Option<String>,
+    claims: Vec<(String, String)>,
+}
+
+fn inspect_jpo(data: &[u8]) -> Result<JpoSummary, Error> {
+    let base = sorane_gov_xml::formats::jpo::inspect(data)
+        .map_err(|e| Error::new(e.to_string()))?;
+    let meta = |label: &str| {
+        base.metadata
+            .iter()
+            .find(|kv| kv.label == label)
+            .map(|kv| kv.value.clone())
+    };
+
     let text = decode_xml_bytes(data);
     let clean = strip_external_doctype(&text);
     let doc = parse_xml_bounded(
@@ -44,31 +60,11 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
         DEFAULT_MAX_XML_NODES,
     )?;
     let root = doc.root_element();
-    let root_name = root.tag_name().name();
-    let is_st96 = root
-        .namespaces()
-        .any(|ns| ns.uri().contains("ST96"));
+    let is_st96 = root.namespaces().any(|ns| ns.uri().contains("ST96"));
 
-    let title = first_desc_text(root, &["InventionTitle", "invention-title"])
-        .unwrap_or_else(|| "特許・実用新案 XML 文書".to_string());
-    let doc_number = first_desc_text(root, &["DocumentNumber", "doc-number", "PublicationNumber"]);
-    let app_number = first_desc_text(root, &["ApplicationNumberText", "ApplicationNumber"]);
-    let filing_date = first_desc_text(root, &["FilingDate", "date"]);
-    let pub_date = first_desc_text(root, &["PublicationDate", "date-publ"]);
-
-    let mut applicants = Vec::new();
-    for app in root.descendants().filter(|n| {
-        n.is_element() && matches!(n.tag_name().name(), "Applicant" | "applicant")
-    }) {
-        let name = first_desc_text(app, &["OrganizationStandardName", "PersonFullName", "name", "last-name"])
-            .unwrap_or_else(|| collect_text(app));
-        if !name.is_empty() && !applicants.contains(&name) {
-            applicants.push(name);
-        }
-        if applicants.len() >= 10 {
-            break;
-        }
-    }
+    let applicants = meta("出願人")
+        .map(|v| v.split(" / ").map(str::to_owned).collect())
+        .unwrap_or_default();
 
     let mut inventors = Vec::new();
     for inv in root.descendants().filter(|n| {
@@ -86,7 +82,11 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
 
     let mut ipc_codes = Vec::new();
     for ipc in root.descendants().filter(|n| {
-        n.is_element() && matches!(n.tag_name().name(), "MainClassification" | "classification-ipc" | "PatentClassificationText")
+        n.is_element()
+            && matches!(
+                n.tag_name().name(),
+                "MainClassification" | "classification-ipc" | "PatentClassificationText"
+            )
     }) {
         let code = collect_text(ipc);
         if !code.is_empty() && !ipc_codes.contains(&code) {
@@ -118,46 +118,82 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
         }
     }
 
+    Ok(JpoSummary {
+        title: base.title,
+        root_name: base.root_element,
+        is_st96,
+        doc_number: meta("公報番号"),
+        app_number: meta("出願番号"),
+        filing_date: meta("出願日"),
+        pub_date: meta("発行日"),
+        applicants,
+        inventors,
+        ipc_codes,
+        abstract_text,
+        claims,
+    })
+}
+
+pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
+    let summary = inspect_jpo(data)?;
+
     let mut md = String::new();
-    let _ = writeln!(md, "# {title}\n");
+    let _ = writeln!(md, "# {}\n", summary.title);
     md.push_str("| 項目 | 値 |\n| --- | --- |\n");
     let _ = writeln!(
         md,
-        "| 規格 / ルート要素 | {} (`{root_name}`) |",
-        if is_st96 { "WIPO ST.96" } else { "WIPO ST.36" }
+        "| 規格 / ルート要素 | {} (`{}`) |",
+        if summary.is_st96 {
+            "WIPO ST.96"
+        } else {
+            "WIPO ST.36"
+        },
+        summary.root_name
     );
-    if let Some(dn) = doc_number {
+    if let Some(dn) = summary.doc_number {
         let _ = writeln!(md, "| 公報・文書番号 | `{}` |", escape_md_cell(&dn));
     }
-    if let Some(an) = app_number {
+    if let Some(an) = summary.app_number {
         let _ = writeln!(md, "| 出願番号 | `{}` |", escape_md_cell(&an));
     }
-    if let Some(fd) = filing_date {
+    if let Some(fd) = summary.filing_date {
         let _ = writeln!(md, "| 出願日 | `{}` |", escape_md_cell(&fd));
     }
-    if let Some(pd) = pub_date {
+    if let Some(pd) = summary.pub_date {
         let _ = writeln!(md, "| 公開・発行日 | `{}` |", escape_md_cell(&pd));
     }
-    if !applicants.is_empty() {
-        let _ = writeln!(md, "| 出願人 | {} |", escape_md_cell(&applicants.join(", ")));
+    if !summary.applicants.is_empty() {
+        let _ = writeln!(
+            md,
+            "| 出願人 | {} |",
+            escape_md_cell(&summary.applicants.join(", "))
+        );
     }
-    if !inventors.is_empty() {
-        let _ = writeln!(md, "| 発明者 | {} |", escape_md_cell(&inventors.join(", ")));
+    if !summary.inventors.is_empty() {
+        let _ = writeln!(
+            md,
+            "| 発明者 | {} |",
+            escape_md_cell(&summary.inventors.join(", "))
+        );
     }
-    if !ipc_codes.is_empty() {
-        let _ = writeln!(md, "| 分類 (IPC/FI) | `{}` |", escape_md_cell(&ipc_codes.join(", ")));
+    if !summary.ipc_codes.is_empty() {
+        let _ = writeln!(
+            md,
+            "| 分類 (IPC/FI) | `{}` |",
+            escape_md_cell(&summary.ipc_codes.join(", "))
+        );
     }
-    let _ = writeln!(md, "| 請求項数 | {} |", claims.len());
+    let _ = writeln!(md, "| 請求項数 | {} |", summary.claims.len());
 
-    if let Some(abs) = abstract_text {
+    if let Some(abs) = summary.abstract_text {
         md.push_str("\n## 要約\n\n");
         md.push_str(&abs);
         md.push('\n');
     }
 
-    if !claims.is_empty() {
+    if !summary.claims.is_empty() {
         md.push_str("\n## 特許請求の範囲\n\n");
-        for (num, body) in claims {
+        for (num, body) in summary.claims {
             let _ = writeln!(md, "### 請求項 {num}\n\n{body}\n");
         }
     }
@@ -182,49 +218,21 @@ fn jpo_truncate(s: &str, max_chars: usize) -> String {
 
 /// Render a JPO / WIPO ST.96 or ST.36 patent XML document as a gazette-style SVG preview.
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {
-    let text = decode_xml_bytes(data);
-    let clean = strip_external_doctype(&text);
-    let doc = parse_xml_bounded(
-        &clean,
-        "JPO / WIPO XML",
-        DEFAULT_MAX_XML_BYTES,
-        DEFAULT_MAX_XML_NODES,
-    )?;
-    let root = doc.root_element();
-    let is_st96 = root.namespaces().any(|ns| ns.uri().contains("ST96"));
-    let std_label = if is_st96 { "WIPO ST.96" } else { "WIPO ST.36" };
-
-    let title = first_desc_text(root, &["InventionTitle", "invention-title"])
-        .unwrap_or_else(|| "特許・実用新案 XML 文書".to_string());
-    let doc_number = first_desc_text(root, &["DocumentNumber", "doc-number", "PublicationNumber"])
-        .unwrap_or_else(|| "-".to_string());
-    let app_number = first_desc_text(root, &["ApplicationNumberText", "ApplicationNumber"])
-        .unwrap_or_else(|| "-".to_string());
-    let filing_date = first_desc_text(root, &["FilingDate", "date"]).unwrap_or_else(|| "-".to_string());
-    let applicant = first_desc_text(
-        root,
-        &["OrganizationStandardName", "PersonFullName", "name", "last-name"],
-    )
-    .unwrap_or_else(|| "-".to_string());
-
-    let mut claims = Vec::new();
-    for claim in root.descendants().filter(|n| {
-        n.is_element() && matches!(n.tag_name().name(), "Claim" | "claim")
-    }) {
-        let num = claim
-            .attribute("num")
-            .map(str::to_string)
-            .or_else(|| first_desc_text(claim, &["ClaimNumber"]))
-            .unwrap_or_else(|| (claims.len() + 1).to_string());
-        let body = first_desc_text(claim, &["ClaimText", "claim-text"])
-            .unwrap_or_else(|| collect_text(claim));
-        if !body.is_empty() {
-            claims.push((num, body));
-        }
-        if claims.len() >= 12 {
-            break;
-        }
-    }
+    let summary = inspect_jpo(data)?;
+    let std_label = if summary.is_st96 {
+        "WIPO ST.96"
+    } else {
+        "WIPO ST.36"
+    };
+    let doc_number = summary.doc_number.as_deref().unwrap_or("-");
+    let app_number = summary.app_number.as_deref().unwrap_or("-");
+    let filing_date = summary.filing_date.as_deref().unwrap_or("-");
+    let applicant = summary
+        .applicants
+        .first()
+        .map(String::as_str)
+        .unwrap_or("-");
+    let claims: Vec<&(String, String)> = summary.claims.iter().take(12).collect();
 
     let rows = claims.len().max(1);
     let width = 800.0;
@@ -240,7 +248,7 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         body,
         "<rect x=\"604\" y=\"8\" width=\"180\" height=\"24\" rx=\"12\" fill=\"#1d4ed8\"/>\n\
          <text x=\"694\" y=\"24\" text-anchor=\"middle\" fill=\"#ffffff\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\">{}</text>",
-        crate::format_util::escape_xml(&jpo_truncate(&doc_number, 22))
+        crate::format_util::escape_xml(&jpo_truncate(doc_number, 22))
     );
     let _ = writeln!(
         body,
@@ -251,13 +259,13 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
          <text x=\"420\" y=\"106\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>\n\
          <text x=\"420\" y=\"128\" fill=\"#334155\" font-family=\"sans-serif\" font-size=\"12\">{}</text>\n\
          <text x=\"36\" y=\"154\" fill=\"#64748b\" font-family=\"sans-serif\" font-size=\"11\">{}</text>",
-        crate::format_util::escape_xml(&jpo_truncate(&title, 44)),
+        crate::format_util::escape_xml(&jpo_truncate(&summary.title, 44)),
         crate::format_util::escape_xml(&jpo_truncate(&format!("出願人: {applicant}"), 34)),
         crate::format_util::escape_xml(&jpo_truncate(&format!("出願番号: {app_number}"), 34)),
         crate::format_util::escape_xml(&jpo_truncate(&format!("文献番号: {doc_number}"), 32)),
         crate::format_util::escape_xml(&jpo_truncate(&format!("出願日: {filing_date}"), 32)),
         crate::format_util::escape_xml(&jpo_truncate(
-            &format!("ルート要素: <{}> / 請求項: {}件", root.tag_name().name(), claims.len()),
+            &format!("ルート要素: <{}> / 請求項: {}件", summary.root_name, claims.len()),
             72
         ))
     );
